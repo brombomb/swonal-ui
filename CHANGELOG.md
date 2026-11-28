@@ -2,6 +2,19 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.4.0](https://github.com/brombomb/swonal-ui/compare/v2.3.6...v2.4.0) (2026-11-28)
+
+
+### New Features
+
+* **kiosk,server:** main-screen dynamic mode % extra-load controls ([#38](https://github.com/brombomb/swonal-ui/issues/38)) ([8a7fa1d](https://github.com/brombomb/swonal-ui/commit/8a7fa1d8f9eb3f914f321d1f043201c453e9ca34))
+
+
+### Bug Fixes
+
+* **kiosk:** only take over the motor at boot when the swonal daemon is installed ([#57](https://github.com/brombomb/swonal-ui/issues/57)) ([9279896](https://github.com/brombomb/swonal-ui/commit/9279896e7b1343896a5e2e3338c12f63811fac61))
+* **server-app,kiosk:** refuse to delete an exercise that a saved routine uses ([#19](https://github.com/brombomb/swonal-ui/issues/19)) ([3fb7b44](https://github.com/brombomb/swonal-ui/commit/3fb7b44377bfc4ecf3052caf249c545a571f357e))
+
 ## [2.3.6](https://github.com/brombomb/swonal-ui/compare/v2.3.5...v2.3.6) (2026-11-28)
 
 
