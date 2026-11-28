@@ -51,9 +51,15 @@ ROTATION_HYSTERESIS_DEG = 8
 # Only a good frame resets the count: a timeout is not counted, but it is no sign of a live link either.
 LINK_LOST_IO_ERRORS = 3
 LINK_RECONNECT_INTERVAL_SEC = 1.0
-# After the reconnect disengage, how long to wait for a new telemetry sample (~50 Hz) in which the
-# board's own enable latch reads off. Without one the outage continues and the link is retried.
+# After the reconnect disengage, how long to wait for the board's own enable latch to read off.
+# Without that the outage continues and the link is retried.
 LINK_DISENGAGE_CONFIRM_SEC = 1.0
+# The latch must read off in every new sample seen for this long (and in at least
+# LINK_DISENGAGE_SETTLE_SAMPLES of them). swolectl's reader does read(512) with a 0.1 s timeout,
+# so frames arrive in batches up to ~100 ms old: the first sample after the write can predate the
+# board applying the disengage. The window spans more than two such batches.
+LINK_DISENGAGE_SETTLE_SEC = 0.25
+LINK_DISENGAGE_SETTLE_SAMPLES = 3
 
 
 def quantize_arm_rotation_notch(raw_value: int, prev_notch: int = 1) -> int:
@@ -1361,26 +1367,41 @@ class MotorBridge:
             # Read-only daemon: swolectl's SafetyPolicy refuses disable too; nothing to send.
             logger.warning("Read-only: no disengage sent after reconnect (%s)", exc)
             return
-        # A completed write is not proof the board applied it. Wait for its own feedback, from a
-        # sample received after the write returned: one that arrived while it was pending
+        # A completed write is not proof the board applied it. Wait for its own feedback, from
+        # samples received after the write returned: one that arrived while it was pending
         # says nothing about it.
         after_write = getattr(ctrl, "telemetry", None)
         await self._wait_for_board_resistance_off(ctrl, after_write)
 
     async def _wait_for_board_resistance_off(self, ctrl: Any, before: Any) -> None:
-        """Wait for a telemetry sample newer than `before` whose enable latch (device_enabled,
-        read from the board's 0x1024 status word) is off. swolectl decodes a new MotorTelemetry
-        object per frame, so a different object means a frame arrived after the disengage write."""
+        """Wait until the board's enable latch (device_enabled, read from its 0x1024 status word)
+        reads off in every telemetry sample newer than `before` for LINK_DISENGAGE_SETTLE_SEC, and
+        in at least LINK_DISENGAGE_SETTLE_SAMPLES of them. swolectl decodes a new MotorTelemetry
+        object per frame, so a different object means a newer frame. A sample with the latch on
+        (or unknown) restarts the window. Gives up after LINK_DISENGAGE_CONFIRM_SEC."""
         deadline = time.monotonic() + LINK_DISENGAGE_CONFIRM_SEC
+        last = before
+        off_since = None  # when the current run of off samples started
+        off_samples = 0
         while True:
             sample = getattr(ctrl, "telemetry", None)
+            now = time.monotonic()
+            if sample is not None and sample is not last:
+                last = sample
+                if getattr(sample, "device_enabled", None) is False:
+                    if off_since is None:
+                        off_since = now
+                    off_samples += 1
+                else:
+                    off_since = None
+                    off_samples = 0
             if (
-                sample is not None
-                and sample is not before
-                and getattr(sample, "device_enabled", None) is False
+                off_since is not None
+                and off_samples >= LINK_DISENGAGE_SETTLE_SAMPLES
+                and now - off_since >= LINK_DISENGAGE_SETTLE_SEC
             ):
                 return
-            if time.monotonic() >= deadline:
+            if now >= deadline:
                 raise RuntimeError(
                     "motor board did not report resistance off within %.1f s of the disengage"
                     % LINK_DISENGAGE_CONFIRM_SEC

@@ -1246,7 +1246,7 @@ async def test_reconnect_waits_for_board_to_report_resistance_off(monkeypatch, b
     """The outage only ends once a telemetry sample received after the reconnect disengage
     shows the board's own enable latch off; otherwise that link is closed and retried."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
-    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.2)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
     log: list = []
     first = LinkFakeController("old", log)
     bad = LinkFakeController("bad", log)
@@ -1291,7 +1291,7 @@ async def test_reconnect_ignores_an_off_sample_received_while_the_disengage_is_p
     """A sample that arrives while the disengage write is still pending says nothing about that
     write. Only a sample received after the write completes may end the outage."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
-    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.2)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
     log: list = []
     first = LinkFakeController("old", log)
     pending = LinkFakeController("pending", log)
@@ -1325,6 +1325,51 @@ async def test_reconnect_ignores_an_off_sample_received_while_the_disengage_is_p
         assert await _wait_for(lambda: restored_on), "link was not restored"
         assert restored_on == ["good"]  # never restored on the unconfirmed link
         assert pending.closed is True
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+    finally:
+        bridge._loop_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await bridge._loop_task
+
+
+async def test_reconnect_needs_the_latch_off_across_the_settle_window(monkeypatch):
+    """Frames arrive in batches up to ~100 ms old, so an off sample right after the disengage
+    write can predate the board applying it. A sample with the latch on inside the settle window
+    means the disengage is not confirmed on that link."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
+    log: list = []
+    first = LinkFakeController("old", log)
+    flaky = LinkFakeController("flaky", log)
+    flaky.telemetry.device_enabled = True
+
+    def disable_resistance():
+        flaky._write("disable_resistance")
+        flaky._new_sample(device_enabled=False, applied_resistance_lb=0.0)
+        # Off samples for ~60 ms after the write, then the latch reads on again and stays on.
+        threading.Timer(0.06, lambda: flaky._new_sample(device_enabled=True)).start()
+
+    flaky.disable_resistance = disable_resistance
+    good = LinkFakeController("good", log)
+    replacements = [flaky, good]
+    bridge = MotorBridge(
+        make_test_config(mock_mode=False, watchdog_timeout_sec=60.0),
+        controller=first,
+        controller_factory=lambda port: replacements.pop(0),
+    )
+    restored_on: list = []
+
+    def on_event(ev):
+        if ev.get("type") == "motor_link" and ev.get("status") == "restored":
+            restored_on.append(bridge._controller.name)
+
+    bridge.register_telemetry_callback(on_event)
+    await bridge.initialize()
+    try:
+        first.break_link()
+        assert await _wait_for(lambda: restored_on), "link was not restored"
+        assert restored_on == ["good"]  # never restored on the link whose latch came back on
+        assert flaky.closed is True
         assert bridge.state == "IDLE_WEIGHT_OFF"
     finally:
         bridge._loop_task.cancel()
