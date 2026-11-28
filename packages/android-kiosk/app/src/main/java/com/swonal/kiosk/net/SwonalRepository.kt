@@ -444,7 +444,7 @@ class SwonalRepository(
     /**
      * elapsedRealtime until which engaging is refused because Quick Preferences → Restart /
      * Shut Down is taking the device down. Every kiosk engage path (load dial, phone/Companion
-     * through EmbeddedSwonalServer, voice) goes through [toggleWeight], which checks this.
+     * through EmbeddedSwonalServer) goes through [toggleWeight], which checks this.
      * It expires by itself so a power command that never takes the device down can't keep
      * the motor locked out.
      */
