@@ -629,6 +629,19 @@ import threading
 import src.motor_bridge as motor_bridge_mod
 
 
+_LINK_FAKES: list = []
+
+
+@pytest.fixture(autouse=True)
+def _stop_link_fake_readers():
+    """Stop every fake reader thread a test created, including replacements the bridge never got."""
+    yield
+    while _LINK_FAKES:
+        fake = _LINK_FAKES.pop()
+        fake._stop.set()
+        fake._thread.join(timeout=1.0)
+
+
 class LinkFakeController:
     """swolectl-like sync controller whose serial link can be 'reset'."""
 
@@ -653,6 +666,7 @@ class LinkFakeController:
         self._stop = threading.Event()
         self._thread = threading.Thread(target=self._stop.wait, daemon=True)
         self._thread.start()
+        _LINK_FAKES.append(self)
 
     @property
     def is_open(self) -> bool:
