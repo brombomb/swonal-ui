@@ -61,4 +61,30 @@ class KioskUiStateAccessoryTest {
         assertEquals("HANDLES", asBen.activeAccessory)
         assertEquals("HANDLES", asBen.accessoryFor(bench))
     }
+
+    @Test
+    fun `the next set belongs to the next Work-In partner, wrapping around`() {
+        val workIn = state.copy(
+            sessionState = SharedSessionState(
+                activeUserId = "ana",
+                partnerModeEnabled = true,
+                partnerUserIds = listOf("ana", "ben"),
+                activePartnerIndex = 0
+            )
+        )
+        assertEquals("ben", workIn.nextLifterId)
+        assertEquals("HANDLES", workIn.accessoryFor(bench, steps[0], workIn.nextLifterId))
+
+        val bensTurn = workIn.copy(sessionState = workIn.sessionState.copy(activeUserId = "ben", activePartnerIndex = 1))
+        assertEquals("ana", bensTurn.nextLifterId)
+    }
+
+    @Test
+    fun `without Work-In the active lifter also lifts the next set`() {
+        assertEquals("ana", state.nextLifterId)
+        val oneListed = state.copy(
+            sessionState = SharedSessionState(activeUserId = "ana", partnerModeEnabled = true, partnerUserIds = listOf("ana"))
+        )
+        assertEquals("ana", oneListed.nextLifterId)
+    }
 }

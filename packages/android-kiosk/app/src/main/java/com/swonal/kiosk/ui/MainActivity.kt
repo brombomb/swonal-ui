@@ -1266,7 +1266,8 @@ class MainActivity : AppCompatActivity() {
             if (ui.sessionState.activeSessionId != null) View.VISIBLE else View.GONE
 
         val nextStep = ui.nextStep
-        val nextEx = ui.nextExercise?.let { ex -> ex.copy(accessory = ui.accessoryFor(ex, nextStep)) }
+        // In Work-In the next set is the next partner's, so preview their attachment.
+        val nextEx = ui.nextExercise?.let { ex -> ex.copy(accessory = ui.accessoryFor(ex, nextStep, ui.nextLifterId)) }
         if (nextStep != null && nextEx != null) {
             binding.tvUpNextTitle.text = nextEx.name
             binding.tvUpNextMeta.visibility = View.VISIBLE

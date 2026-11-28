@@ -142,6 +142,17 @@ data class KioskUiState(
     val nextStep: RoutineStep?
         get() = routineSteps.getOrNull(currentStepIdx + 1)
 
+    /**
+     * Who lifts the next set: in Work-In, the partner the engine rotates to after this set
+     * (same order as [com.swonal.kiosk.engine.LocalWorkoutEngine.logSet]); otherwise the active lifter.
+     */
+    val nextLifterId: String?
+        get() {
+            val ids = sessionState.partnerUserIds
+            if (!sessionState.partnerModeEnabled || ids.size < 2) return activeUser?.id
+            return ids[(sessionState.activePartnerIndex + 1) % ids.size]
+        }
+
     val activeExercise: Exercise?
         get() {
             val stepExId = currentStep?.exerciseId
