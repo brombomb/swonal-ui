@@ -48,7 +48,7 @@ data class BootPlan(
     val motorOutcome: MotorBootOutcome
 ) {
     /**
-     * Every state-changing command the boot hook runs, in order. [BootReceiver] runs the first one
+     * Every state-changing command the boot hook runs, in order. [BootSequence] runs the first one
      * (leave Tonal's lock-task mode) before the read-only daemon probe, then [afterKioskExit], then
      * the read-only [BootPlanner.motorStateCheckCommand] when there is a [motorCommand].
      */
@@ -96,6 +96,14 @@ object BootPlanner {
      * seen blocking for over 60 s; a probe that times out counts as [DaemonPresence.UNKNOWN].
      */
     const val ROOT_COMMAND_TIMEOUT_MS = 30_000L
+
+    /**
+     * How long [BootSequence] waits after a successful [EXIT_TONAL_KIOSK] before it relaunches the
+     * kiosk. Tonal's launcher opens Android's home screen about 0.5 s after handling the broadcast
+     * (seen on a V1); a relaunch before that ends up underneath it. The kiosk is launched once more
+     * at the end of the boot sequence either way, so this only has to cover the usual case.
+     */
+    const val KIOSK_EXIT_SETTLE_MS = 2_000L
 
     /**
      * Files that mean the daemon is installed. Any one is enough: a missed install would leave
