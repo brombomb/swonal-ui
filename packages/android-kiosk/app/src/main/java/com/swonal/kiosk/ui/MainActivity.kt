@@ -1413,6 +1413,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val alignment = ArmAlignmentHelper.evaluate(frame, ex)
+        val hasLiveTelemetry = app.repository.liveTelemetryOrNull() != null
         val arms = frame.armPositions
         val leftUnlocked = arms.rotation.leftUnlocked || arms.height.leftUnlocked || arms.angle.leftUnlocked
         val rightUnlocked = arms.rotation.rightUnlocked || arms.height.rightUnlocked || arms.angle.rightUnlocked
@@ -1440,7 +1441,7 @@ class MainActivity : AppCompatActivity() {
         val key = "${ArmPositionSets.targetCoords(ex)}:${ex.unilateral}|" +
             "${arms.height.left}:${arms.rotation.left}:${arms.angle.left}:${alignment.leftUnlocked}|" +
             "${arms.height.right}:${arms.rotation.right}:${arms.angle.right}:${alignment.rightUnlocked}|" +
-            "${alignment.status}|$armsSymmetric"
+            "${alignment.status}|$armsSymmetric|$hasLiveTelemetry"
         if (key == lastArmSyncKey) return
         lastArmSyncKey = key
 
@@ -1474,6 +1475,7 @@ class MainActivity : AppCompatActivity() {
             p.textMuted
         )
         when {
+            !hasLiveTelemetry -> appendColored("N/A\n", p.textMuted)
             leftUnlocked || rightUnlocked -> appendColored("UNLOCK\n", colorYellow)
             armsSymmetric -> appendColored("SYM ✓\n", colorGreen)
             else -> appendColored("ASYM !\n", colorRed)
