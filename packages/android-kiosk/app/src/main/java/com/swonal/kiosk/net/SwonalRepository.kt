@@ -1244,6 +1244,9 @@ class SwonalRepository(
     private fun consumeAutoCompleteFire(fired: AutoCompleteFire): Boolean = synchronized(telemetryLock) {
         if (autoCompleteFired != fired) return@synchronized false // cancelled, or already handled
         autoCompleteFired = null
+        // Locked or a safety cutout since it ran out: drop it (the timer is off in those states).
+        val ui = _uiStateFlow.value
+        if (ui.authRequired || ui.safetyEvent != null) return@synchronized false
         val current = autoCompleteTimer.generation == fired.generation &&
             autoCompleteKeys(_uiStateFlow.value, _telemetryFlow.value) == fired.keys
         if (!current) autoCompleteTimer.rearm()
