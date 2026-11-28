@@ -67,8 +67,8 @@ export function parseEnteredReps(text: string): number | null {
  *   the set is logged or a new set starts.
  * - A later engagement that counts reps replaces it (latest engagement wins): no adding up across
  *   a re-grip, no keeping the highest, so a second set done without logging is logged as itself.
- * - `reset()` (set logged, reps reset, workout ended) and a change of `setKey` (session, routine step
- *   or exercise) start a new set at 0. What the board still shows at that moment belongs to the
+ * - `reset()` (set logged, reps reset, workout started or ended) and a change of `setKey` (user,
+ *   routine step or exercise, see `setKeyOf`) start a new set at 0. What the board still shows at that moment belongs to the
  *   previous set and is subtracted until the board count drops again, so it is never counted twice.
  */
 export class SetRepTracker {
@@ -110,11 +110,17 @@ export function autoLogReps(setReps: number, targetReps: number): number | null 
   return setReps > 0 && setReps >= targetReps ? setReps : null;
 }
 
-/** Identifies the current set's context; a change starts a new set in `SetRepTracker`. */
-export function setKeyOf(
-  activeSessionId: string | null | undefined,
-  currentStepIdx: number,
-  activeExerciseId: string | null | undefined
-): string {
-  return `${activeSessionId ?? 'none'}:${currentStepIdx}:${activeExerciseId ?? 'none'}`;
+/**
+ * Identifies the set the count belongs to; a change starts a new set in `SetRepTracker`. A change of
+ * user, routine step or exercise is a new set, so one lifter's reps are never logged for another.
+ * The workout session is not part of it: Free Lift creates its session while logging the first set,
+ * which must not drop the count being logged (starting or finishing a workout resets explicitly).
+ * Mirrors the kiosk's `SetRepTracker.setKeyOf`.
+ */
+export function setKeyOf(set: {
+  userId: string | null | undefined;
+  stepIdx: number;
+  exerciseId: string | null | undefined;
+}): string {
+  return `${set.userId ?? 'none'}:${set.stepIdx}:${set.exerciseId ?? 'none'}`;
 }

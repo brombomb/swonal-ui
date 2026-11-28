@@ -306,7 +306,11 @@ export function useSwonalState() {
   const setRepTrackerRef = useRef(new SetRepTracker());
   const setRepCountRef = useRef(0);
   const [setRepCount, setSetRepCount] = useState(0);
-  const setKey = setKeyOf(sessionState.activeSessionId, currentStepIdx, activeExercise?.id);
+  const setKey = setKeyOf({
+    userId: activeUser?.id,
+    stepIdx: currentStepIdx,
+    exerciseId: activeExercise?.id,
+  });
   const setKeyRef = useRef(setKey);
   setKeyRef.current = setKey;
   const publishSetReps = useCallback((reps: number) => {
@@ -320,7 +324,7 @@ export function useSwonalState() {
     publishSetReps(setRepTrackerRef.current.setReps);
   }, [publishSetReps]);
   useEffect(() => {
-    // New session, routine step or exercise: a new set (the tracker also notices on the next frame).
+    // New user, routine step or exercise: a new set (the tracker also notices on the next frame).
     resetSetReps();
   }, [setKey, resetSetReps]);
 

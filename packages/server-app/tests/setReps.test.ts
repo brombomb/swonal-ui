@@ -91,7 +91,7 @@ describe('voice "complete set"', () => {
 
 describe('SetRepTracker (V1 board zeroes reps when the weight turns off)', () => {
   type Frame = [reps: number, enabled: boolean];
-  const KEY = setKeyOf('session-1', 0, 'ex-bench');
+  const KEY = setKeyOf({ userId: 'u-alex', stepIdx: 0, exerciseId: 'ex-bench' });
   /** Recorded on a real Tonal V1 (daemon WebSocket, printed on change). */
   const v1FourReps: Frame[] = [
     [0, true], // weight on
@@ -149,13 +149,30 @@ describe('SetRepTracker (V1 board zeroes reps when the weight turns off)', () =>
     expect(replay(t, [[4, true], [5, true], [6, true], [0, false]])).toBe(2);
   });
 
-  it('resets on an exercise, step or session change', () => {
+  it('resets on an exercise or step change', () => {
+    const t = new SetRepTracker();
+    const ROW = setKeyOf({ userId: 'u-alex', stepIdx: 1, exerciseId: 'ex-row' });
+    replay(t, v1FourReps);
+    expect(t.onFrame(0, ROW)).toBe(0);
+    replay(t, [[0, true], [5, true]], KEY);
+    expect(t.onFrame(5, ROW)).toBe(0);
+    expect(t.onFrame(6, ROW)).toBe(1);
+  });
+
+  it('resets when the user switches: one lifter\'s reps are never logged for another', () => {
     const t = new SetRepTracker();
     replay(t, v1FourReps);
-    expect(t.onFrame(0, setKeyOf('session-1', 1, 'ex-row'))).toBe(0);
-    replay(t, [[0, true], [5, true]], KEY);
-    expect(t.onFrame(5, setKeyOf('session-1', 1, 'ex-row'))).toBe(0);
-    expect(t.onFrame(6, setKeyOf('session-1', 1, 'ex-row'))).toBe(1);
+    expect(t.onFrame(0, setKeyOf({ userId: 'u-taylor', stepIdx: 0, exerciseId: 'ex-bench' }))).toBe(0);
+  });
+
+  it('keys the set by user, step and exercise, not by session', () => {
+    // Free Lift creates its session while logging the first set; that must not reset the count.
+    const key = setKeyOf({ userId: 'u-alex', stepIdx: 0, exerciseId: 'ex-bench' });
+    expect(key).toBe(KEY);
+    expect(key).not.toBe(setKeyOf({ userId: 'u-taylor', stepIdx: 0, exerciseId: 'ex-bench' }));
+    expect(key).not.toBe(setKeyOf({ userId: 'u-alex', stepIdx: 1, exerciseId: 'ex-bench' }));
+    expect(key).not.toBe(setKeyOf({ userId: 'u-alex', stepIdx: 0, exerciseId: 'ex-row' }));
+    expect(key).not.toBe(setKeyOf({ userId: null, stepIdx: 0, exerciseId: 'ex-bench' }));
   });
 
   it('re-grip within a set: the latest engagement wins (not the max, not the sum)', () => {
