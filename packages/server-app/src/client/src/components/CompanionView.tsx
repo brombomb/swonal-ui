@@ -418,11 +418,10 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   }, []);
 
   const executeCompanionVoiceAction = useCallback(
-    (action: CoachSuggestedAction): string => {
+    (action: CoachSuggestedAction): string | Promise<string> => {
       soundEngine.playVoiceCommandExecuted();
       return executeCoachSuggestedAction(action, {
         currentWeightLb: telemetry.target_weight_lb,
-        currentRepCount: setRepCount,
         activeUnit,
         exercises,
         setTargetWeight,
@@ -437,7 +436,6 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     },
     [
       telemetry.target_weight_lb,
-      setRepCount,
       activeUnit,
       exercises,
       setTargetWeight,
@@ -465,7 +463,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     let executedClientSide = false;
     if (fastAction) {
       executedClientSide = true;
-      const confirmText = executeCompanionVoiceAction(fastAction);
+      const confirmText = await executeCompanionVoiceAction(fastAction);
       setVoiceCoachReply(confirmText);
       showToast(`${fastAction.label}: ${confirmText}`);
       speakCoachAudio(confirmText, soundMuted);
@@ -500,8 +498,9 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
               : rawServerAction
             : null;
         if (safeServerAction && !executedClientSide) {
-          // The latest handler, not this render's: the rep count may have changed during the request.
-          const confirmText = executeCompanionVoiceActionRef.current(safeServerAction);
+          // The latest handler, not this render's: state may have changed during the request. A
+          // "complete set" reply waits for the log and says what it did.
+          const confirmText = await executeCompanionVoiceActionRef.current(safeServerAction);
           const finalReply = confirmText || data.reply;
           setVoiceCoachReply(finalReply);
           showToast(`${safeServerAction.label}: ${finalReply}`);

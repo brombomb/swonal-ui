@@ -406,11 +406,10 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
   );
 
   const executeVoiceAction = useCallback(
-    (action: CoachSuggestedAction): string => {
+    (action: CoachSuggestedAction): string | Promise<string> => {
       soundEngine.playVoiceCommandExecuted();
       return executeCoachSuggestedAction(action, {
         currentWeightLb: telemetry.target_weight_lb,
-        currentRepCount: setRepCount,
         activeUnit,
         exercises,
         setTargetWeight,
@@ -425,7 +424,6 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     },
     [
       telemetry.target_weight_lb,
-      setRepCount,
       activeUnit,
       exercises,
       setTargetWeight,
@@ -539,7 +537,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     let spokenConfirmation = '';
     if (fastAction) {
       executedClientSide = true;
-      spokenConfirmation = executeVoiceAction(fastAction);
+      spokenConfirmation = await executeVoiceAction(fastAction);
       setCoachReply(spokenConfirmation);
       setCoachAction(fastAction);
       showVoiceStatusToast(trimmed, spokenConfirmation, fastAction.label);
@@ -578,8 +576,9 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         setCoachAction(safeServerAction);
 
         if (safeServerAction && !executedClientSide) {
-          // The latest handler, not this render's: the rep count may have changed during the request.
-          const confirmText = executeVoiceActionRef.current(safeServerAction);
+          // The latest handler, not this render's: state may have changed during the request. A
+          // "complete set" reply waits for the log and says what it did.
+          const confirmText = await executeVoiceActionRef.current(safeServerAction);
           const finalReply = confirmText || data.reply;
           setCoachReply(finalReply);
           showVoiceStatusToast(trimmed, finalReply, safeServerAction.label);
@@ -2397,7 +2396,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                   <button
                     type="button"
                     onClick={() => {
-                      executeVoiceAction(coachAction);
+                      void executeVoiceAction(coachAction);
                       setCoachAction(null);
                     }}
                     className="px-3.5 py-3 rounded-xl bg-emerald-500/25 text-emerald-300 text-xs font-black shrink-0"

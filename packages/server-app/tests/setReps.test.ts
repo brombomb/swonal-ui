@@ -4,6 +4,8 @@ import {
   decideRepsToLog,
   isLoggedForCurrentSet,
   isRepConfirmForSet,
+  isWorkoutEnded,
+  type LogSetResult,
   parseEnteredReps,
   SetRepTracker,
   setKeyOf,
@@ -54,11 +56,11 @@ describe('parseEnteredReps', () => {
 });
 
 describe('voice "complete set"', () => {
-  function handlers(repCount: number) {
-    const calls: number[] = [];
+  /** `result` is what the hook's logCompletedSet did with the live held count. */
+  function handlers(result: LogSetResult | Error) {
+    let calls = 0;
     const h: VoiceActionHandlers = {
       currentWeightLb: 45,
-      currentRepCount: repCount,
       activeUnit: 'LB',
       exercises: [],
       setTargetWeight: () => {},
@@ -69,25 +71,40 @@ describe('voice "complete set"', () => {
       selectExercise: () => {},
       skipRest: () => {},
       completeSet: () => {
-        calls.push(repCount);
+        calls += 1;
+        return result instanceof Error ? Promise.reject(result) : Promise.resolve(result);
       },
     };
-    return { h, calls };
+    return { h, calls: () => calls };
   }
+  const say = (h: VoiceActionHandlers) =>
+    executeCoachSuggestedAction({ type: 'complete_set', label: 'Complete & Log Set' }, h);
 
-  it('logs and confirms when reps were counted', () => {
-    const { h, calls } = handlers(6);
-    const reply = executeCoachSuggestedAction({ type: 'complete_set', label: 'Complete & Log Set' }, h);
-    expect(calls).toEqual([6]);
-    expect(reply).toMatch(/set logged/i);
+  it('confirms only once the set was logged', async () => {
+    const { h, calls } = handlers('logged');
+    const reply = say(h);
+    expect(calls()).toBe(1); // logged at once, not after a microtask
+    expect(await reply).toMatch(/set logged/i);
   });
 
-  it('does not claim a set was logged when nothing was counted', () => {
-    const { h, calls } = handlers(0);
-    const reply = executeCoachSuggestedAction({ type: 'complete_set', label: 'Complete & Log Set' }, h);
-    expect(calls).toEqual([0]); // opens the rep prompt; the hook decides, nothing is logged yet
+  it('does not claim a set was logged when the log opened the rep prompt', async () => {
+    const { h } = handlers('needs_reps');
+    const reply = await say(h);
     expect(reply).not.toMatch(/set logged/i);
     expect(reply).toMatch(/no reps counted/i);
+  });
+
+  it('says what the log did, not what a count read earlier suggested', async () => {
+    // The held count changed between the render that started the coach request and the log:
+    // the reply follows the log in both directions.
+    expect(await say(handlers('logged').h)).toMatch(/set logged/i);
+    expect(await say(handlers('needs_reps').h)).toMatch(/no reps counted/i);
+  });
+
+  it('does not claim a set was logged when nothing was logged', async () => {
+    for (const r of ['not_logged', 'set_changed', new Error('offline')] as const) {
+      expect(await say(handlers(r).h)).not.toMatch(/set logged/i);
+    }
   });
 });
 
@@ -196,28 +213,74 @@ describe('SetRepTracker (V1 board zeroes reps when the weight turns off)', () =>
 
 describe('"No reps counted" prompt is bound to the set that opened it', () => {
   const bench = setKeyOf({ userId: 'u-alex', stepIdx: 0, exerciseId: 'ex-bench' });
-  const request = { suggestedReps: 10, rpe: 8, setKey: bench, sessionId: 'session-1' };
+  const request = { suggestedReps: 10, rpe: 8, setKey: bench, sessionId: 'session-1', generation: 3 };
 
   it('applies while the same set is current', () => {
-    expect(isRepConfirmForSet(request, bench, 'session-1')).toBe(true);
+    expect(isRepConfirmForSet(request, bench, 'session-1', 3)).toBe(true);
   });
 
   it('does not apply after the user or exercise changed (e.g. from another client)', () => {
     const taylor = setKeyOf({ userId: 'u-taylor', stepIdx: 0, exerciseId: 'ex-bench' });
-    expect(isRepConfirmForSet(request, taylor, 'session-1')).toBe(false);
-    expect(isRepConfirmForSet(request, setKeyOf({ userId: 'u-alex', stepIdx: 0, exerciseId: 'ex-row' }), 'session-1')).toBe(false);
-    expect(isRepConfirmForSet(null, bench, 'session-1')).toBe(false);
+    expect(isRepConfirmForSet(request, taylor, 'session-1', 3)).toBe(false);
+    expect(isRepConfirmForSet(request, setKeyOf({ userId: 'u-alex', stepIdx: 0, exerciseId: 'ex-row' }), 'session-1', 3)).toBe(false);
+    expect(isRepConfirmForSet(null, bench, 'session-1', 3)).toBe(false);
   });
 
   it('does not apply after its workout ended or another one started (e.g. finished from another client)', () => {
-    expect(isRepConfirmForSet(request, bench, null)).toBe(false);
-    expect(isRepConfirmForSet(request, bench, 'session-2')).toBe(false);
+    expect(isRepConfirmForSet(request, bench, null, 3)).toBe(false);
+    expect(isRepConfirmForSet(request, bench, 'session-2', 3)).toBe(false);
   });
 
   it('opened before a Free Lift session existed, applies to the session that logging creates', () => {
     const freeLift = { ...request, sessionId: null };
-    expect(isRepConfirmForSet(freeLift, bench, null)).toBe(true);
-    expect(isRepConfirmForSet(freeLift, bench, 'session-1')).toBe(true);
+    expect(isRepConfirmForSet(freeLift, bench, null, 3)).toBe(true);
+    expect(isRepConfirmForSet(freeLift, bench, 'session-1', 3)).toBe(true);
+  });
+
+  it('a matching set_logged before the confirm logs nothing, even before React re-renders', () => {
+    // The prompt opens; another client logs this set; its broadcast resets the tracker. The confirm
+    // handler still sees the old `repConfirm` (setRepConfirm(null) has not been rendered yet) and the
+    // same set key and session, but reads the generation from the tracker.
+    const t = new SetRepTracker();
+    t.onFrame(0, bench);
+    const open = { ...request, generation: t.generation };
+    expect(isRepConfirmForSet(open, bench, 'session-1', t.generation)).toBe(true);
+    t.reset(); // set_logged for the current set
+    expect(isRepConfirmForSet(open, bench, 'session-1', t.generation)).toBe(false);
+  });
+});
+
+describe('set generation', () => {
+  const bench = setKeyOf({ userId: 'u-alex', stepIdx: 0, exerciseId: 'ex-bench' });
+  const row = setKeyOf({ userId: 'u-alex', stepIdx: 1, exerciseId: 'ex-row' });
+
+  it('stays the same within a set and changes when it ends', () => {
+    const t = new SetRepTracker();
+    t.onFrame(0, bench);
+    const start = t.generation;
+    [[0, true], [2, true], [4, true], [0, false], [0, true], [3, true], [0, false]].forEach(([reps]) =>
+      t.onFrame(reps as number, bench)
+    );
+    expect(t.generation).toBe(start); // lifting, weight off and a re-grip: the same set
+    t.reset();
+    const afterReset = t.generation;
+    expect(afterReset).not.toBe(start); // logged, reset, workout ended
+    t.onFrame(0, row);
+    expect(t.generation).not.toBe(afterReset); // step or exercise changed
+  });
+});
+
+describe('a workout completed or replaced elsewhere ends the held set', () => {
+  it('ends on completion or replacement', () => {
+    expect(isWorkoutEnded('session-1', null)).toBe(true);
+    expect(isWorkoutEnded('session-1', undefined)).toBe(true);
+    expect(isWorkoutEnded('session-1', 'session-2')).toBe(true);
+  });
+
+  it('keeps the count while the session stays, or when a first Free Lift session appears', () => {
+    expect(isWorkoutEnded('session-1', 'session-1')).toBe(false);
+    expect(isWorkoutEnded(null, 'session-1')).toBe(false); // logging the first Free Lift set creates it
+    expect(isWorkoutEnded(null, null)).toBe(false);
   });
 });
 

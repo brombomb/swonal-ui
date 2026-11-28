@@ -26,20 +26,38 @@ export interface RepConfirmRequest {
   setKey: string;
   /** The workout session it opened in; null before a Free Lift's first set (logging creates one). */
   sessionId: string | null;
+  /** `SetRepTracker.generation` when it opened: any set boundary since then invalidates it. */
+  generation: number;
 }
 
 /**
  * Whether an open "No reps counted" prompt still belongs to the current set. Another client can
- * change the user or exercise, or finish the workout, while it is open; the count must not be
- * logged for the new set or into a new session.
+ * change the user or exercise, log the set, or finish the workout while it is open; the count must
+ * not be logged twice, for the new set or into a new session. `currentGeneration` is read from the
+ * tracker at confirm time: it changes synchronously when a set ends, before React re-renders the
+ * closed prompt.
  */
 export function isRepConfirmForSet(
   request: RepConfirmRequest | null,
   currentSetKey: string,
-  currentSessionId: string | null | undefined
+  currentSessionId: string | null | undefined,
+  currentGeneration: number
 ): boolean {
   if (request === null || request.setKey !== currentSetKey) return false;
+  if (request.generation !== currentGeneration) return false;
   return request.sessionId === null || request.sessionId === currentSessionId;
+}
+
+/**
+ * Whether a change of the shared session (a `session_state` broadcast) ends the current set: the
+ * workout was completed (X → none) or replaced (X → Y), possibly by another client. A session
+ * appearing (none → X) is how a Free Lift's first set gets its session, so it keeps the held count.
+ */
+export function isWorkoutEnded(
+  previousSessionId: string | null | undefined,
+  nextSessionId: string | null | undefined
+): boolean {
+  return Boolean(previousSessionId) && previousSessionId !== (nextSessionId ?? null);
 }
 
 export type RepsDecision =
@@ -97,10 +115,19 @@ export class SetRepTracker {
   private baseline = 0;
   private lastBoardReps = 0;
   private key: string | null = null;
+  private gen = 0;
 
   /** Reps of the current set: what COMPLETED REPS shows and what a log without an explicit count stores. */
   get setReps(): number {
     return this.held;
+  }
+
+  /**
+   * Changes whenever the current set ends (`reset()`, or a `setKey` change). A prompt opened for a
+   * set carries it, and is not logged once it no longer matches. Mirrors the kiosk's tracker.
+   */
+  get generation(): number {
+    return this.gen;
   }
 
   /** Feed one telemetry frame; returns the current set's reps after it. */
@@ -120,6 +147,7 @@ export class SetRepTracker {
   reset(): void {
     this.baseline = this.lastBoardReps;
     this.held = 0;
+    this.gen += 1;
   }
 }
 

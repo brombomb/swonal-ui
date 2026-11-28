@@ -32,6 +32,7 @@ import {
   decideRepsToLog,
   isLoggedForCurrentSet,
   isRepConfirmForSet,
+  isWorkoutEnded,
   LogSetResult,
   RepConfirmRequest,
   SetRepTracker,
@@ -350,6 +351,23 @@ export function useSwonalState() {
     resetSetReps();
     setRepConfirm(null);
   }, [setKey, resetSetReps]);
+  // The shared session as last reported by the server (bootstrap or `session_state`).
+  const sharedSessionIdRef = useRef<string | null>(null);
+  /**
+   * Apply a new shared session id. A workout completed or replaced, here or by another client, ends
+   * the current set: its held reps and any open prompt belong to the old workout. A first Free Lift
+   * session appearing keeps them (`isWorkoutEnded`).
+   */
+  const applySharedSessionId = useCallback(
+    (nextSessionId: string | null | undefined) => {
+      if (isWorkoutEnded(sharedSessionIdRef.current, nextSessionId)) {
+        resetSetReps();
+        setRepConfirm(null);
+      }
+      sharedSessionIdRef.current = nextSessionId ?? null;
+    },
+    [resetSetReps]
+  );
 
   const symmetryMetrics: SymmetryMetrics = useMemo(() => {
     const leftPos = telemetry.left_cable.position ?? 0;
@@ -474,6 +492,7 @@ export function useSwonalState() {
     setExercises(data.exercises);
     setExercisesLoaded(true);
     setTemplates(data.templates);
+    applySharedSessionId(data.sessionState?.activeSessionId);
     setSessionState(data.sessionState);
     setDaemonConnected(data.daemonConnected);
 
@@ -481,7 +500,7 @@ export function useSwonalState() {
       const bench = data.exercises.find((e) => e.name === 'Bench Press') ?? data.exercises[0];
       setSelectedExerciseId(bench.id);
     }
-  }, [selectedExerciseId]);
+  }, [selectedExerciseId, applySharedSessionId]);
 
   const refreshUserHistory = useCallback(async (userId: string) => {
     if (!userId) return;
@@ -714,6 +733,7 @@ export function useSwonalState() {
           } else if (msg.type === 'daemon_status') {
             setDaemonConnected(Boolean(msg.connected));
           } else if (msg.type === 'session_state') {
+            applySharedSessionId((msg.state as SharedSessionState | undefined)?.activeSessionId);
             setSessionState(msg.state);
           } else if (msg.type === 'workout_queued') {
             setSessionState((prev) => ({ ...prev, queuedWorkout: msg.workout }));
@@ -982,6 +1002,7 @@ export function useSwonalState() {
           rpe: rpe ?? null,
           setKey,
           sessionId: sessionState.activeSessionId ?? null,
+          generation: setRepTrackerRef.current.generation,
         });
         return 'needs_reps';
       }
@@ -1118,7 +1139,12 @@ export function useSwonalState() {
       const request = repConfirm;
       setRepConfirm(null);
       if (!request) return 'not_logged';
-      if (!isRepConfirmForSet(request, setKey, sessionState.activeSessionId)) return 'set_changed';
+      // The generation comes from the tracker, not React state: a matching `set_logged` broadcast
+      // resets it synchronously, before the closed prompt is rendered, so this can't log the set twice.
+      const generation = setRepTrackerRef.current.generation;
+      if (!isRepConfirmForSet(request, setKey, sessionState.activeSessionId, generation)) {
+        return 'set_changed';
+      }
       return logCompletedSet(reps, request.rpe);
     },
     [repConfirm, setKey, sessionState.activeSessionId, logCompletedSet]
