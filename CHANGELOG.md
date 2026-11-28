@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.3.6](https://github.com/brombomb/swonal-ui/compare/v2.3.5...v2.3.6) (2026-11-28)
+
+
+### Bug Fixes
+
+* **kiosk:** clear exercise notes on PATCH like server-app ([#55](https://github.com/brombomb/swonal-ui/issues/55)) ([3651fa7](https://github.com/brombomb/swonal-ui/commit/3651fa79b9ac419f1c14653f0704a1f6088bb20c))
+
 ## [2.3.5](https://github.com/brombomb/swonal-ui/compare/v2.3.4...v2.3.5) (2026-11-28)
 
 
