@@ -798,6 +798,10 @@ class MotorBridge:
                 await self._set_target_weight_unlocked(
                     self.target_weight_lb, self.profile_mode, self.modifier_pct
                 )
+            # The telemetry loop declares link loss without _cmd_lock, so it can happen while the
+            # profile write above runs in a worker thread. Don't send the enable after that.
+            if self._link_lost:
+                raise RuntimeError("Cannot enable resistance: motor board link lost (reconnecting)")
             if hasattr(self._controller, "enable_resistance") and callable(
                 self._controller.enable_resistance
             ):
@@ -806,6 +810,14 @@ class MotorBridge:
                 self._controller.enable_power
             ):
                 await _invoke_controller(self._controller.enable_power)
+            if self._link_lost:
+                # Lost during the enable write. It may have reached the board, so count the weight
+                # as possibly engaged (like a loss with weight on), but keep FAULT: the reconnect
+                # disengages first and clears weight_enabled.
+                self.weight_enabled = True
+                raise RuntimeError(
+                    "Motor board link lost during enable (reconnecting; the reconnect disengages first)"
+                )
         self.weight_enabled = True
         self.state = "ACTIVE_WEIGHT_ON"
         self._last_cable_activity_ts = time.monotonic()

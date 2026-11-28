@@ -996,6 +996,60 @@ async def test_initialize_waiting_on_reconnect_fails_if_release_port_runs_first(
     assert not any(name == "unexpected" for name, _ in log)
 
 
+@pytest.mark.parametrize("lost_during", ["profile", "enable"])
+async def test_link_lost_during_enable_keeps_fault_and_skips_later_writes(monkeypatch, lost_during):
+    """The telemetry loop declares link loss without _cmd_lock, so it can happen while
+    enable_resistance() waits on the profile write or the enable write (worker threads)."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    ctrl.configured_profile = None  # enable_resistance() has to send the profile first
+
+    def lose_reader_and_wait():
+        # The reader thread exits but the transport still accepts writes; the bridge's
+        # telemetry loop notices the dead reader while this write is still "in flight".
+        ctrl._stop.set()
+        ctrl._thread.join(timeout=1.0)
+        time.sleep(0.3)
+
+    def configure_resistance(profile):
+        ctrl._write("configure_resistance")
+        if lost_during == "profile":
+            lose_reader_and_wait()
+        ctrl.configured_profile = profile
+
+    real_enable = ctrl.enable_resistance
+
+    def enable_resistance():
+        real_enable()
+        if lost_during == "enable":
+            lose_reader_and_wait()
+
+    ctrl.configure_resistance = configure_resistance
+    ctrl.enable_resistance = enable_resistance
+
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    await bridge.initialize()
+    try:
+        with pytest.raises(RuntimeError, match="link lost"):
+            await bridge.enable_resistance()
+        assert any(e.get("reason") == "MOTOR_LINK_LOST" for e in events)
+        assert bridge.state == "FAULT"  # not overwritten with ACTIVE_WEIGHT_ON
+        if lost_during == "profile":
+            assert ("ctrl", "enable_resistance") not in log  # nothing sent after the loss
+            assert bridge.weight_enabled is False
+        else:
+            # The enable write went out, so the weight counts as possibly engaged (as for a loss
+            # with weight on) until the reconnect's disengage-first clears it.
+            assert bridge.weight_enabled is True
+    finally:
+        bridge._loop_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await bridge._loop_task
+
+
 @pytest.mark.asyncio
 async def test_uncommanded_hardware_engage_is_disengaged():
     """The motor board latching resistance on without a daemon command must be turned off."""
