@@ -47,6 +47,8 @@ import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.VbtMetrics
 import com.swonal.kiosk.net.KioskEffect
 import com.swonal.kiosk.net.KioskUiState
+import com.swonal.kiosk.net.MISSING_EXERCISE_HINT
+import com.swonal.kiosk.net.MISSING_EXERCISE_TITLE
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.net.TelemetryDisplayMode
 import com.swonal.kiosk.theme.SwonalFonts
@@ -68,6 +70,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
+
+/** [MainActivity.renderArmAlignmentBadgeIfChanged] cache key while there is no active exercise. */
+private const val NO_ARM_TARGET_KEY = "no-exercise"
 
 class MainActivity : AppCompatActivity() {
 
@@ -120,6 +125,7 @@ class MainActivity : AppCompatActivity() {
     private var lastFatigueAlert: Boolean? = null
     private var lastHardwareStatusKey: String = ""
     private var lastPartnerKey: String = ""
+    private var bootMotorOutcomeListener: android.content.SharedPreferences.OnSharedPreferenceChangeListener? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -151,6 +157,12 @@ class MainActivity : AppCompatActivity() {
 
         app.repository.start()
         observeStateFlows()
+        renderBootMotorNotice()
+        // The boot hook records its result after its root commands finish, which can be long after
+        // this activity opened: refresh the notice when it lands.
+        bootMotorOutcomeListener = app.prefs.registerBootMotorOutcomeListener {
+            runOnUiThread { if (!isFinishing && !isDestroyed) renderBootMotorNotice() }
+        }
 
         // Release any stale daemon maintenance lock left over from a completed update on fresh launch
         lifecycleScope.launch {
@@ -167,6 +179,7 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         applyImmersiveFullscreen()
         syncDeviceVolumeSlider()
+        renderBootMotorNotice()
         // If the user returned after cancelling or dismissing the fallback system installer,
         // release the maintenance lock and clear update ownership.
         if (com.swonal.kiosk.net.AppUpdateManager.pendingFallbackInstall.compareAndSet(true, false)) {
@@ -241,6 +254,27 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleLaunchIntent(intent)
+        renderBootMotorNotice()
+    }
+
+    /**
+     * Shows why the boot hook did not hand the motor to the swonal daemon (daemon not found,
+     * setting off, no root, or the result could not be confirmed), until dismissed. [com.swonal.kiosk.receiver.BootReceiver]
+     * records the outcome and relaunches this activity, so onNewIntent/onResume refresh it.
+     */
+    private fun renderBootMotorNotice() {
+        val prefs = app.prefs
+        val outcome = prefs.lastBootMotorOutcome
+        val notice = outcome?.let {
+            com.swonal.kiosk.receiver.BootPlanner.notice(it, prefs.lastBootDaemonPresence)
+        }
+        if (notice == null || prefs.bootMotorNoticeDismissed) {
+            binding.bootMotorNoticeBanner.visibility = View.GONE
+            return
+        }
+        binding.tvBootMotorNoticeTitle.text = notice.title
+        binding.tvBootMotorNoticeBody.text = notice.body
+        binding.bootMotorNoticeBanner.visibility = View.VISIBLE
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -354,6 +388,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        bootMotorOutcomeListener?.let { app.prefs.unregisterBootMotorOutcomeListener(it) }
+        bootMotorOutcomeListener = null
         stopInlineVoiceControl()
         runCatching { offlineVoiceRecognizer?.close() }
         offlineVoiceRecognizer = null
@@ -468,7 +504,11 @@ class MainActivity : AppCompatActivity() {
             binding.tvHardwareStatus,
             binding.btnAccHandles,
             binding.btnAccBar,
-            binding.btnAccRope
+            binding.btnAccRope,
+            binding.tvModifierModeLabel,
+            binding.btnModifierMinus,
+            binding.tvModifierValue,
+            binding.btnModifierPlus
         ).forEach {
             it.typeface = monoBold
             it.fontFeatureSettings = "tnum"
@@ -557,6 +597,10 @@ class MainActivity : AppCompatActivity() {
         binding.btnDismissQueued.setOnClickListener { repo.clearQueuedWorkout() }
         binding.btnStartQueued.setOnClickListener { repo.startQueuedWorkout() }
         binding.btnAckSafety.setOnClickListener { repo.acknowledgeSafetyEvent() }
+        binding.btnDismissBootMotorNotice.setOnClickListener {
+            app.prefs.bootMotorNoticeDismissed = true
+            renderBootMotorNotice()
+        }
 
         // Exercise Header Action Column
         binding.btnWorkoutLibrary.setOnClickListener {
@@ -652,6 +696,8 @@ class MainActivity : AppCompatActivity() {
         binding.btnModeSpotter.setOnClickListener { repo.setDynamicMode("spotter") }
         binding.btnModeBurnout.setOnClickListener { repo.setDynamicMode("burnout") }
         binding.btnModeSmartFlex.setOnClickListener { repo.setDynamicMode("smart_flex") }
+        binding.btnModifierMinus.setOnClickListener { repo.stepModifierPct(-5) }
+        binding.btnModifierPlus.setOnClickListener { repo.stepModifierPct(5) }
 
         // Voice Coach
         binding.btnOpenCoachModal.setOnClickListener {
@@ -746,6 +792,7 @@ class MainActivity : AppCompatActivity() {
             binding.btnDismissQueued,
             binding.btnStartQueued,
             binding.btnAckSafety,
+            binding.btnDismissBootMotorNotice,
             binding.btnWorkoutLibrary,
             binding.btnTodayRoutine,
             binding.btnArmSync,
@@ -773,6 +820,9 @@ class MainActivity : AppCompatActivity() {
             binding.btnModeChains,
             binding.btnModeSpotter,
             binding.btnModeBurnout,
+            binding.btnModeSmartFlex,
+            binding.btnModifierMinus,
+            binding.btnModifierPlus,
             binding.btnOpenCoachModal,
             binding.btnCoachSuggestedAction,
             binding.btnDismissMusicError,
@@ -910,7 +960,7 @@ class MainActivity : AppCompatActivity() {
 
         renderArmAlignmentBadgeIfChanged(frame, ui)
         renderAccessoryButtonsIfChanged(frame.accessory)
-        renderDynamicModeButtonsIfChanged(frame.profileMode, frame.modifierPct)
+        renderDynamicModeButtonsIfChanged(frame.profileMode, frame.modifierPct, frame.targetWeightLb, unit)
     }
 
     private fun renderVbtHotPath(vbt: VbtMetrics, ui: KioskUiState) {
@@ -1116,9 +1166,12 @@ class MainActivity : AppCompatActivity() {
         } else {
             "FREE LIFT MODE"
         }
+        val exerciseMissing = ex == null && ui.missingExerciseId != null
         binding.tvMuscleGroup.text = ex?.muscleGroup ?: ""
-        binding.tvExerciseTitle.text = ex?.name ?: "Select Movement"
-        binding.tvExerciseSubtitle.text = if (step != null) {
+        binding.tvExerciseTitle.text = ex?.name ?: if (exerciseMissing) MISSING_EXERCISE_TITLE else "Select Movement"
+        binding.tvExerciseSubtitle.text = if (exerciseMissing) {
+            MISSING_EXERCISE_HINT
+        } else if (step != null) {
             "Set ${step.setNumber} of ${step.totalSetsInItem} • Target ${step.targetReps} reps"
         } else {
             ex?.notes ?: "Tap weight gauge or use handle click to engage"
@@ -1338,7 +1391,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderArmAlignmentBadgeIfChanged(frame: TelemetryFrame, ui: KioskUiState) {
-        val ex = ui.activeExercise ?: return
+        val ex = ui.activeExercise ?: run {
+            // No exercise (e.g. a routine step whose exercise is missing): don't leave the previous
+            // movement's targets and aligned colors next to "Exercise not found".
+            if (lastArmSyncKey != NO_ARM_TARGET_KEY) {
+                lastArmSyncKey = NO_ARM_TARGET_KEY
+                lastArmExerciseId = null
+                lastArmStatus = null
+                binding.tvArmSync.text = android.text.SpannableString("Target  --\nNo movement selected").apply {
+                    setSpan(
+                        android.text.style.ForegroundColorSpan(currentPalette.textMuted),
+                        0,
+                        length,
+                        android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                }
+                binding.btnArmSync.background =
+                    currentPalette.elevatedPillDrawable(resources.displayMetrics.density, 10f, interactive = true)
+                binding.btnArmInfo.setColorFilter(currentPalette.textMuted)
+            }
+            return
+        }
         val alignment = ArmAlignmentHelper.evaluate(frame, ex)
         val arms = frame.armPositions
 
@@ -1492,9 +1565,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun renderDynamicModeButtonsIfChanged(activeMode: String, modifierPct: Int) {
+    private fun renderDynamicModeButtonsIfChanged(
+        activeMode: String,
+        modifierPct: Int,
+        targetWeightLb: Double,
+        unit: String
+    ) {
         val norm = activeMode.lowercase(Locale.US)
-        val key = "$norm|$modifierPct"
+        val effPct = Units.effectiveModifierPct(norm, modifierPct)
+        val key = "$norm|$effPct|$targetWeightLb|$unit"
         if (key == lastModeKey) return
         lastModeKey = key
 
@@ -1514,12 +1593,20 @@ class MainActivity : AppCompatActivity() {
             view.background = if (selected) p.accentPillDrawable(d, 12f) else p.elevatedPillDrawable(d, 12f)
             view.setTextColor(if (selected) p.accentTextColor else p.textPrimary)
         }
+        val showModifierRow = norm in setOf("eccentric", "chains", "smart_flex")
+        binding.modifierControlRow.visibility = if (showModifierRow) View.VISIBLE else View.GONE
+        if (showModifierRow) {
+            val addedLb = Units.calculateDynamicAddedWeightLb(targetWeightLb, norm, effPct)
+            val addedDisp = Units.formatCompactWeight(addedLb, unit)
+            binding.tvModifierModeLabel.text = "${norm.replace('_', ' ').uppercase(Locale.US)} EXTRA LOAD"
+            binding.tvModifierValue.text = "+$effPct% (+$addedDisp $unit)"
+        }
         binding.tvModeDescription.text = when (norm) {
-            "eccentric" -> "Eccentric — Adds +${modifierPct.coerceAtLeast(25)}% extra load during the lowering phase"
-            "chains" -> "Chains — Progressively adds up to +${modifierPct.coerceAtLeast(25)}% as you extend the cables"
+            "eccentric" -> "Eccentric — Adds +$effPct% extra load during the lowering phase"
+            "chains" -> "Chains — Progressively adds up to +$effPct% as you extend the cables"
             "spotter" -> "Spotter — Automatically reduces weight if you slow down or stall mid-rep"
             "burnout" -> "Burnout — Gradually drops weight as you fatigue so you can push further"
-            "smart_flex" -> "Smart Flex — Dynamically adds up to +${modifierPct.coerceAtLeast(25)}% at your strongest point"
+            "smart_flex" -> "Smart Flex — Dynamically adds up to +$effPct% at your strongest point"
             else -> "Standard — Constant resistance through the full range of motion"
         }
     }
@@ -1631,6 +1718,13 @@ class MainActivity : AppCompatActivity() {
         binding.btnAckSafety.background = p.criticalBannerDrawable(d, 10f, interactive = true)
         binding.btnAckSafety.setTextColor(p.textPrimary)
 
+        binding.bootMotorNoticeBanner.background = p.warningPillDrawable(d, 14f)
+        binding.ivBootMotorNoticeIcon.setColorFilter(p.warningText)
+        binding.tvBootMotorNoticeTitle.setTextColor(p.warningText)
+        binding.tvBootMotorNoticeBody.setTextColor(p.textPrimary)
+        binding.btnDismissBootMotorNotice.background = p.elevatedPillDrawable(d, 10f)
+        binding.btnDismissBootMotorNotice.setTextColor(p.textPrimary)
+
         // Top Bar Icon Pills
         binding.btnCompanionQr.background = p.elevatedPillDrawable(d, 12f)
         binding.ivCompanionQr.setColorFilter(p.accentInk)
@@ -1728,6 +1822,12 @@ class MainActivity : AppCompatActivity() {
         binding.tvUpNextMeta.setTextColor(p.accentInk)
         binding.deckDivider.setBackgroundColor(p.borderSubtle)
         binding.tvModeDescription.setTextColor(p.textMuted)
+        binding.tvModifierModeLabel.setTextColor(p.textMuted)
+        binding.btnModifierMinus.background = p.elevatedPillDrawable(d, 9f)
+        binding.btnModifierMinus.setTextColor(p.textPrimary)
+        binding.tvModifierValue.setTextColor(p.accentInk)
+        binding.btnModifierPlus.background = p.elevatedPillDrawable(d, 9f)
+        binding.btnModifierPlus.setTextColor(p.textPrimary)
 
         // Inline Coach (uses emerald successPillDrawable matching web bg-emerald-500/25)
         binding.inlineCoachRow.background = p.elevatedPillDrawable(d, 12f, interactive = false)
