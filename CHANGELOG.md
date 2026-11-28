@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.3.5](https://github.com/brombomb/swonal-ui/compare/v2.3.4...v2.3.5) (2026-11-28)
+
+
+### Bug Fixes
+
+* **kiosk:** show a library tile that sits alone on its row ([#51](https://github.com/brombomb/swonal-ui/issues/51)) ([e884161](https://github.com/brombomb/swonal-ui/commit/e884161b9e0a2eaac89dcd44934ac274434bd00e))
+
 ## [2.3.4](https://github.com/brombomb/swonal-ui/compare/v2.3.3...v2.3.4) (2026-11-28)
 
 
