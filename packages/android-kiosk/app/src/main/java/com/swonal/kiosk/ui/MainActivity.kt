@@ -254,7 +254,7 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Shows why the boot hook did not hand the motor to the swonal daemon (daemon not found,
-     * setting off, or no root), until dismissed. [com.swonal.kiosk.receiver.BootReceiver]
+     * setting off, no root, or the result could not be confirmed), until dismissed. [com.swonal.kiosk.receiver.BootReceiver]
      * records the outcome and relaunches this activity, so onNewIntent/onResume refresh it.
      */
     private fun renderBootMotorNotice() {

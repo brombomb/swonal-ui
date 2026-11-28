@@ -79,7 +79,19 @@ class BootReceiver : BroadcastReceiver() {
         for (command in plan.afterKioskExit) {
             runRoot(command)
         }
-        prefs.recordBootMotorOutcome(plan.motorOutcome, daemon)
+        val outcome = if (plan.motorCommand == null) plan.motorOutcome else confirmMotorState(plan.motorOutcome)
+        prefs.recordBootMotorOutcome(outcome, daemon)
+    }
+
+    /** Records what the motor state is after the motor command, not what the plan intended. */
+    private fun confirmMotorState(planned: MotorBootOutcome): MotorBootOutcome {
+        val result = BoundedShell.su(BootPlanner.motorStateCheckCommand(), BootPlanner.ROOT_COMMAND_TIMEOUT_MS)
+        val check = BootPlanner.parseMotorStateCheck(result.exitCode, result.stdout, result.timedOut)
+        val confirmed = BootPlanner.confirmOutcome(planned, check)
+        val detail = "planned=$planned check=$check (timedOut=${result.timedOut}, exit=${result.exitCode}, " +
+            "stdout='${result.stdout}', stderr='${result.stderr}') -> motor $confirmed"
+        if (confirmed == planned) Log.i(TAG, "Motor state confirmed: $detail") else Log.e(TAG, "Motor state NOT confirmed: $detail")
+        return confirmed
     }
 
     private fun runRoot(command: String): BoundedShell.Result {

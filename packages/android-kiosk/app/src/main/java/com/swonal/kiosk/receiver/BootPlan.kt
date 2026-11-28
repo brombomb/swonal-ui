@@ -26,7 +26,16 @@ enum class MotorBootOutcome(val wireValue: String) {
     SKIPPED_ROOT_UNAVAILABLE("root_unavailable"),
 
     /** "Take over motor on boot" is off: the stock motor service was re-enabled (whatever the daemon probe found). */
-    RETURNED_TO_STOCK("returned_to_stock");
+    RETURNED_TO_STOCK("returned_to_stock"),
+
+    /**
+     * The takeover command ran, but the check afterwards did not find the stock motor service disabled
+     * and the port root-only (or the check itself failed or timed out). Some steps may have run.
+     */
+    TAKEOVER_NOT_CONFIRMED("takeover_not_confirmed"),
+
+    /** `pm enable` ran, but the check afterwards did not find the stock motor service enabled. */
+    RETURN_TO_STOCK_NOT_CONFIRMED("return_to_stock_not_confirmed");
 
     companion object {
         fun fromWire(value: String?): MotorBootOutcome? = values().firstOrNull { it.wireValue == value }
@@ -39,11 +48,28 @@ data class BootPlan(
     val motorOutcome: MotorBootOutcome
 ) {
     /**
-     * Every command the boot hook runs, in order. [BootReceiver] runs the first one
-     * (leave Tonal's lock-task mode) before the daemon probe, then [afterKioskExit].
+     * Every state-changing command the boot hook runs, in order. [BootReceiver] runs the first one
+     * (leave Tonal's lock-task mode) before the read-only daemon probe, then [afterKioskExit], then
+     * the read-only [BootPlanner.motorStateCheckCommand] when there is a [motorCommand].
      */
     val commands: List<String> get() = listOf(BootPlanner.EXIT_TONAL_KIOSK) + afterKioskExit
+
+    /** The command that changes who owns the motor (always last), or null when the motor is left alone. */
+    val motorCommand: String? get() = when (motorOutcome) {
+        MotorBootOutcome.TAKEN_OVER -> BootPlanner.TAKE_OVER_MOTOR
+        MotorBootOutcome.RETURNED_TO_STOCK -> BootPlanner.RETURN_MOTOR_TO_STOCK
+        else -> null
+    }
 }
+
+enum class StockServiceState { ENABLED, DISABLED, UNKNOWN }
+
+/** What a root shell saw after the boot motor command. */
+data class MotorStateCheck(
+    val stockService: StockServiceState,
+    /** `/dev/ttyACM0` exists, is `crw-------` and owned by root:root (only root, i.e. the daemon, can open it). */
+    val portRootOnly: Boolean
+)
 
 data class BootNotice(val title: String, val body: String)
 
@@ -56,6 +82,7 @@ data class BootNotice(val title: String, val body: String)
  */
 object BootPlanner {
     const val MCB_SERVICE_PACKAGE = "com.riptlabs.mcb.service"
+    const val MOTOR_PORT = "/dev/ttyACM0"
 
     const val EXIT_TONAL_KIOSK = "am broadcast -a com.tonal.apps.machineclient2.EXIT_KIOSK"
     const val KEEP_WIFI_ADB =
@@ -82,6 +109,11 @@ object BootPlanner {
         "/data/adb/service.d/99-swonal.sh",
         "/data/local/swonal-daemon/src/main.py"
     )
+
+    private const val CHECK_PREFIX = "swonal-motor-check:"
+    private const val CHECK_STOCK = "${CHECK_PREFIX}stock="
+    private const val CHECK_PORT = "${CHECK_PREFIX}port="
+    private const val CHECK_DONE = "${CHECK_PREFIX}done"
 
     private const val PROBE_PREFIX = "swonal-daemon-probe:"
     private const val PROBE_FOUND = "${PROBE_PREFIX}found:"
@@ -110,6 +142,58 @@ object BootPlanner {
             exitCode == 0 && lines.any { it == PROBE_ABSENT } -> DaemonPresence.NOT_FOUND
             else -> DaemonPresence.UNKNOWN
         }
+    }
+
+    /**
+     * Read-only root shell check run after the motor command. The takeover command is
+     * `;`-separated (unchanged since v2.3.3), so its exit code only reflects the last step, and old
+     * `pm` can exit 0 on errors: the boot hook records the state it measures here instead.
+     */
+    fun motorStateCheckCommand(): String {
+        val pkg = "'package:$MCB_SERVICE_PACKAGE'"
+        return "if [ \"\$(id -u)\" != \"0\" ]; then echo '${CHECK_PREFIX}not-root'; exit 2; fi; " +
+            "if pm list packages -d | grep -qx $pkg; then s=disabled; " +
+            "elif pm list packages -e | grep -qx $pkg; then s=enabled; else s=unknown; fi; " +
+            "echo \"${CHECK_STOCK}\$s\"; " +
+            "if [ -c $MOTOR_PORT ]; then echo \"${CHECK_PORT}\$(ls -l $MOTOR_PORT)\"; " +
+            "else echo '${CHECK_PORT}missing'; fi; " +
+            "echo '$CHECK_DONE'"
+    }
+
+    /** Null when the check itself failed, timed out, was cut short or did not run as root. */
+    fun parseMotorStateCheck(exitCode: Int, stdout: String, timedOut: Boolean = false): MotorStateCheck? {
+        if (timedOut || exitCode != 0) return null
+        val lines = stdout.lineSequence().map { it.trim() }.toList()
+        if (CHECK_DONE !in lines) return null
+        val stock = when (lines.firstOrNull { it.startsWith(CHECK_STOCK) }?.removePrefix(CHECK_STOCK)) {
+            "disabled" -> StockServiceState.DISABLED
+            "enabled" -> StockServiceState.ENABLED
+            else -> StockServiceState.UNKNOWN
+        }
+        val port = lines.firstOrNull { it.startsWith(CHECK_PORT) }?.removePrefix(CHECK_PORT).orEmpty()
+        return MotorStateCheck(stock, isRootOnlyCharDevice(port))
+    }
+
+    /** Reads an `ls -l` line in Android 6 toolbox (`perms owner group …`) or toybox (`perms links owner group …`) form. */
+    private fun isRootOnlyCharDevice(lsLine: String): Boolean {
+        val fields = lsLine.trim().split(Regex("\\s+"))
+        if (fields.size < 3 || fields[0].take(10) != "crw-------") return false
+        val rest = fields.drop(1).let { if (it.first().all(Char::isDigit)) it.drop(1) else it }
+        return rest.size >= 2 && rest[0] == "root" && rest[1] == "root"
+    }
+
+    /**
+     * The outcome to record: the planned one only when [check] confirms it. A takeover that can't
+     * be confirmed is not undone (that could put a second owner on the motor); it is reported.
+     */
+    fun confirmOutcome(planned: MotorBootOutcome, check: MotorStateCheck?): MotorBootOutcome = when (planned) {
+        MotorBootOutcome.TAKEN_OVER ->
+            if (check?.stockService == StockServiceState.DISABLED && check.portRootOnly) planned
+            else MotorBootOutcome.TAKEOVER_NOT_CONFIRMED
+        MotorBootOutcome.RETURNED_TO_STOCK ->
+            if (check?.stockService == StockServiceState.ENABLED) planned
+            else MotorBootOutcome.RETURN_TO_STOCK_NOT_CONFIRMED
+        else -> planned
     }
 
     /**
@@ -157,6 +241,21 @@ object BootPlanner {
             "The kiosk's root shell failed or didn't answer within ${ROOT_COMMAND_TIMEOUT_MS / 1000} s, so it left " +
                 "the motor as it was (the daemon's own boot scripts, if installed, still hand it the motor). " +
                 "Make sure Magisk grants Swonal Kiosk root. Details: adb logcat -s BootReceiver."
+        )
+        MotorBootOutcome.TAKEOVER_NOT_CONFIRMED -> BootNotice(
+            "MOTOR HANDOFF NOT CONFIRMED",
+            "The kiosk ran the motor takeover at boot but could not confirm it: the stock motor service isn't " +
+                "disabled, $MOTOR_PORT isn't root-only, or the root shell failed or didn't answer within " +
+                "${ROOT_COMMAND_TIMEOUT_MS / 1000} s. Some steps may have run, and the kiosk does not undo them. " +
+                "Keep the weight off until you've checked as root: 'pm list packages -d | grep riptlabs' and " +
+                "'ls -l $MOTOR_PORT', then reboot. Details: adb logcat -s BootReceiver."
+        )
+        MotorBootOutcome.RETURN_TO_STOCK_NOT_CONFIRMED -> BootNotice(
+            "STOCK MOTOR SERVICE NOT CONFIRMED",
+            "'Take over motor on boot' is off, but after boot the stock motor service was not found enabled: " +
+                "'pm enable' failed or didn't answer within ${ROOT_COMMAND_TIMEOUT_MS / 1000} s, or the daemon's " +
+                "own boot scripts disabled it again. Run 'pm enable $MCB_SERVICE_PACKAGE' as root and reboot; " +
+                "while the daemon is installed its boot scripts still claim the motor. Details: adb logcat -s BootReceiver."
         )
         MotorBootOutcome.RETURNED_TO_STOCK -> BootNotice(
             "MOTOR LEFT WITH STOCK TONAL",

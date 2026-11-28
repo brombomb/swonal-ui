@@ -14,7 +14,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  *
  * In-process only: it covers every stock handoff the kiosk starts (app drawer, settings,
  * diagnostics, the embedded `/api/daemon/mode/stock` route). A boot command that timed out may still
- * be run by Magisk after the gate reopens; the kiosk can't see that.
+ * be run by Magisk after the gate reopens; the kiosk can't see that. Its motor state check runs
+ * right after the motor command, so a takeover that hadn't landed yet is recorded as not confirmed.
  */
 class BootMotorGate {
     private val bootWorkRunning = AtomicBoolean(false)
