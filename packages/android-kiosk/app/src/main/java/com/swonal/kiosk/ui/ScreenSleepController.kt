@@ -89,7 +89,12 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
             if (blankOverlay == null) repo.setEngageBlockedWhileAsleep(false)
             return "Tonal still reports weight engaged, so it won't sleep. Press WEIGHT OFF and try again."
         }
-        if (activity.isFinishing || activity.isDestroyed) {
+        // The confirm can take seconds. If the kiosk was stopped meanwhile, its tick loop has
+        // already run wake(); blanking now would leave the engage block set on an instance
+        // that may never start again, so give up instead (weight is already off).
+        if (activity.isFinishing || activity.isDestroyed ||
+            !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        ) {
             repo.setEngageBlockedWhileAsleep(false)
             return "Can't sleep right now"
         }
