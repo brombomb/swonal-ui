@@ -959,6 +959,43 @@ async def test_release_port_and_initialize_do_not_inherit_stale_link_lost(monkey
             await bridge._loop_task
 
 
+async def test_initialize_waiting_on_reconnect_fails_if_release_port_runs_first(monkeypatch):
+    # The telemetry loop never reconnects by itself here, so only release_port()/initialize() act.
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    first = LinkFakeController("first", log)
+    bridge = MotorBridge(
+        make_test_config(mock_mode=False, watchdog_timeout_sec=60.0),
+        controller=first,
+        controller_factory=lambda port: LinkFakeController("unexpected", log),
+    )
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    await bridge.initialize()
+    first.break_link()
+    assert await _wait_for(lambda: any(e.get("reason") == "MOTOR_LINK_LOST" for e in events))
+
+    # Stock handoff (release_port) and a custom switch (initialize) race during the outage.
+    # asyncio.Lock is FIFO: release_port queues on _cmd_lock first, then initialize() sees
+    # _link_lost still set and queues behind it inside _try_reconnect().
+    await bridge._cmd_lock.acquire()
+    release = asyncio.ensure_future(bridge.release_port())
+    await asyncio.sleep(0.05)
+    init = asyncio.ensure_future(bridge.initialize())
+    await asyncio.sleep(0.05)
+    assert not release.done() and not init.done()
+    bridge._cmd_lock.release()
+
+    await release
+    with pytest.raises(RuntimeError, match="port was released"):
+        await init
+    # Still in Stock mode with the port released: no controller, no telemetry loop, no new link.
+    assert bridge.state == "STOCK_MODE"
+    assert bridge._controller is None
+    assert bridge._loop_task is None
+    assert not any(name == "unexpected" for name, _ in log)
+
+
 @pytest.mark.asyncio
 async def test_uncommanded_hardware_engage_is_disengaged():
     """The motor board latching resistance on without a daemon command must be turned off."""

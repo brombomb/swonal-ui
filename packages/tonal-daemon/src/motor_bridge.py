@@ -572,6 +572,13 @@ class MotorBridge:
             # disengage while weight_enabled may still be True. Reconnect the way the telemetry
             # loop does (close, reopen, disengage first), which clears the flag on success.
             if await self._try_reconnect():
+                # _try_reconnect() also returns True when the flag was cleared while it waited for
+                # _cmd_lock. release_port() (Stock handoff) clears it too, but leaves no controller
+                # and no telemetry loop: that is not a reconnect, so don't report success.
+                if self._controller is None:
+                    raise RuntimeError(
+                        "Motor board link lost: port was released during reconnect; no controller open"
+                    )
                 return
             raise RuntimeError("Motor board link lost: reconnect failed (see log)")
 
