@@ -371,6 +371,48 @@ class AutoCompleteSetTimerTest {
     }
 
     @Test
+    fun `handles retracting while the weight is off do not move the rest point`() {
+        val sim = Sim(durationSec = 5)
+        sim.rep()
+        sim.rep()
+        sim.weightOn = false
+        sim.frame()
+        sim.timer.cancel()
+        // Slack handles retract to the arm while the weight is off.
+        sim.left = 10.0
+        sim.right = 10.0
+        sim.hold(3_000)
+        // Re-grip, re-engage, finish the set and rest at the usual bottom.
+        sim.left = bottom
+        sim.right = bottom
+        sim.weightOn = true
+        sim.frame()
+        sim.rep()
+        sim.hold(1_500)
+        assertNotNull(sim.timer.countdown)
+        sim.hold(5_000)
+        assertEquals(1, sim.fired)
+    }
+
+    @Test
+    fun `a mid-set re-grip with the weight on does not move the rest point for later reps`() {
+        val sim = Sim(durationSec = 5)
+        sim.rep()
+        // Walk the handles back toward the arm under load, then carry on.
+        for (i in 1..20) {
+            sim.left = bottom - i * 2.0
+            sim.right = bottom - i * 2.0
+            sim.frame(-20.0, -20.0)
+        }
+        sim.rep()
+        sim.rep()
+        sim.hold(1_500)
+        assertNotNull(sim.timer.countdown, "rest at the bottom of the latest reps counts")
+        sim.hold(5_000)
+        assertEquals(1, sim.fired)
+    }
+
+    @Test
     fun `nowMs is monotonic`() {
         val a = AutoCompleteSetTimer.nowMs()
         val b = AutoCompleteSetTimer.nowMs()

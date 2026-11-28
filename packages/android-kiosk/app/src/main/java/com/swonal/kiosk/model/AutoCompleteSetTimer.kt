@@ -35,8 +35,9 @@ data class AutoCompleteCountdown(
  * - **Weight turned off:** immediately.
  * - **Weight on:** once every cable used in this set has been nearly still
  *   (< [STILL_VELOCITY] cm/s) *and* back in its rest zone (within [REST_ZONE_CM] of the
- *   shortest cable length seen since the first rep, and at least [BELOW_TOP_CM] below the
- *   set's highest point) for [SETTLE_MS]. The rest-zone rule keeps
+ *   shortest cable length seen since the most recent rep, and at least [BELOW_TOP_CM] below the
+ *   set's highest point) for [SETTLE_MS]. Cable ranges are learned from weight-on frames only,
+ *   so handles retracting to the arm while the weight is off don't move the rest point. The rest-zone rule keeps
  *   the timer from starting during a slow grind or an isometric hold away from the bottom,
  *   so finishing a routine (which turns the weight off) can never happen under load.
  *
@@ -109,7 +110,11 @@ class AutoCompleteSetTimer {
     private class CableTrack {
         var setMin = Double.NaN
         var setMax = Double.NaN
-        /** Lowest position seen since the first rep of this set (NaN until then). */
+        /**
+         * Lowest position seen since the most recent rep was counted (NaN until the first rep).
+         * Restarting it on every rep means a mid-set re-grip (handles walked back to the arm)
+         * doesn't push the rest point below where the following reps bottom out.
+         */
         var restMin = Double.NaN
         var anchor = Double.NaN
 
@@ -120,6 +125,12 @@ class AutoCompleteSetTimer {
             anchor = Double.NaN
         }
 
+        /** A new rep was counted: the rest point is re-learned from here on. */
+        fun newRep() {
+            restMin = Double.NaN
+        }
+
+        /** Call for weight-on frames only. */
         fun track(pos: Double, repsCounted: Boolean) {
             setMin = if (setMin.isNaN()) pos else minOf(setMin, pos)
             setMax = if (setMax.isNaN()) pos else maxOf(setMax, pos)
@@ -225,6 +236,8 @@ class AutoCompleteSetTimer {
 
         // 4. A new rep re-arms (and restarts) the timer.
         if (reps > lastRepCount) {
+            left.newRep()
+            right.newRep()
             stopCountdown()
             suppressed = false
             generation++
@@ -234,11 +247,14 @@ class AutoCompleteSetTimer {
         val repsCounted = reps > repBaseline
         val l = frame.leftCable
         val r = frame.rightCable
-        left.track(l.position, repsCounted)
-        right.track(r.position, repsCounted)
+        val weightOn = frame.weightEnabled
+        // With the weight off the handles go slack (or retract to the arm): not part of the set.
+        if (weightOn) {
+            left.track(l.position, repsCounted)
+            right.track(r.position, repsCounted)
+        }
 
         // 5. Turning the weight on or off restarts the countdown.
-        val weightOn = frame.weightEnabled
         if (weightOn != prevWeightEnabled) {
             stopCountdown()
         }

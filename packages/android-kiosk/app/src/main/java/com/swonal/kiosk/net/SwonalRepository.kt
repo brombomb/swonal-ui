@@ -37,7 +37,6 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.ceil
@@ -448,8 +447,12 @@ class SwonalRepository(
     private var autoCompleteTickSec = 0
     /** What the countdown belonged to when it ran out; checked again before the deferred log. */
     private var autoCompleteFired: AutoCompleteFire? = null
-    /** Per-user count of timer-setting changes, so a slow settings refresh never undoes a newer choice. */
-    private val autoCompleteSettingEdits = ConcurrentHashMap<String, Long>()
+    /**
+     * Per-user count of timer-setting changes and of saves still in flight, so a settings
+     * refresh never replaces a newer choice with an older stored value. Guarded by itself.
+     */
+    private val autoCompleteSettingEdits = HashMap<String, Long>()
+    private val autoCompletePendingSaves = HashMap<String, Int>()
 
     private val started = AtomicBoolean(false)
     private val logSetInFlight = AtomicBoolean(false)
@@ -1299,29 +1302,42 @@ class SwonalRepository(
         val normalized = AutoCompleteSetTimer.normalizeSeconds(seconds)
         synchronized(autoCompleteSettingEdits) {
             autoCompleteSettingEdits[uid] = (autoCompleteSettingEdits[uid] ?: 0L) + 1L
+            autoCompletePendingSaves[uid] = (autoCompletePendingSaves[uid] ?: 0) + 1
         }
         _uiStateFlow.update {
             it.copy(autoCompleteTimerSecByUser = it.autoCompleteTimerSecByUser + (uid to normalized))
         }
         scope.launch {
-            runCatching { localEngine.setAutoCompleteTimerSec(uid, normalized) }
-                .onFailure { err ->
-                    _effectsFlow.tryEmit(KioskEffect.ShowMessage(err.message ?: "Failed to save timer setting"))
+            try {
+                runCatching { localEngine.setAutoCompleteTimerSec(uid, normalized) }
+                    .onFailure { err ->
+                        _effectsFlow.tryEmit(KioskEffect.ShowMessage(err.message ?: "Failed to save timer setting"))
+                    }
+            } finally {
+                synchronized(autoCompleteSettingEdits) {
+                    val stillSaving = (autoCompletePendingSaves[uid] ?: 1) - 1
+                    if (stillSaving > 0) autoCompletePendingSaves[uid] = stillSaving else autoCompletePendingSaves.remove(uid)
                 }
+            }
         }
     }
 
     private suspend fun refreshAutoCompleteSettings(users: List<User>) {
-        val editsBefore = synchronized(autoCompleteSettingEdits) { HashMap(autoCompleteSettingEdits) }
+        val (editsBefore, savingBefore) = synchronized(autoCompleteSettingEdits) {
+            HashMap(autoCompleteSettingEdits) to HashSet(autoCompletePendingSaves.keys)
+        }
         val byUser = users.associate { u ->
             u.id to (runCatching { localEngine.getAutoCompleteTimerSec(u.id) }.getOrNull() ?: 0)
         }
         synchronized(autoCompleteSettingEdits) {
             _uiStateFlow.update { state ->
-                // A choice made while we were reading wins over the (possibly older) stored value.
+                // A choice that was still being saved when we started, or was made while we were
+                // reading, wins over the (possibly older) stored value we just read. Saves only
+                // start with an edit, so "no save pending at the start and no edit since" means
+                // the stored value is current.
                 val merged = HashMap(byUser)
-                for ((uid, edits) in autoCompleteSettingEdits) {
-                    if (editsBefore[uid] != edits) {
+                for (uid in autoCompleteSettingEdits.keys) {
+                    if (uid in savingBefore || editsBefore[uid] != autoCompleteSettingEdits[uid]) {
                         state.autoCompleteTimerSecByUser[uid]?.let { merged[uid] = it }
                     }
                 }
