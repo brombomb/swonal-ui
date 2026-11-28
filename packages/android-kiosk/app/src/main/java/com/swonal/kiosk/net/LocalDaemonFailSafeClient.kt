@@ -189,8 +189,12 @@ class LocalDaemonFailSafeClient(
                         awaitingFirstFrame = false
                         runCatching { onFirstFrameAfterConnect?.invoke(frame, lastSeenAccessory, lastSeenAccessoryAtMs) }
                     }
-                    lastSeenAccessory = frame.accessory
-                    lastSeenAccessoryAtMs = MotorAccessoryGate.monotonicNowMs()
+                    // When the reported value last changed, not when a frame arrived: a frame the daemon
+                    // built before it applied our latest set must not look newer than that set.
+                    if (frame.accessory != lastSeenAccessory) {
+                        lastSeenAccessory = frame.accessory
+                        lastSeenAccessoryAtMs = MotorAccessoryGate.monotonicNowMs()
+                    }
                 }
             }
 

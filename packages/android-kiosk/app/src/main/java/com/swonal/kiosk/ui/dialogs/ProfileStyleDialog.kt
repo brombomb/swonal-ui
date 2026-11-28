@@ -154,7 +154,13 @@ class ProfileStyleDialog : BaseSwonalDialog() {
         accRow.setOnClickListener {
             localAccessory = Accessories.cycle(localAccessory)
             accValueTv.text = Accessories.defaultLabel(localAccessory)
-            repo.setPreferredAccessory(localAccessory)
+            repo.setPreferredAccessory(localAccessory) { saved ->
+                // A failed save keeps the old default: show it again, and cycle on from it next tap.
+                if (!saved) accValueTv.post {
+                    localAccessory = repo.uiStateFlow.value.preferredAccessory
+                    accValueTv.text = Accessories.defaultLabel(localAccessory)
+                }
+            }
         }
         body.addView(accRow)
 

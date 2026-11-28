@@ -93,6 +93,7 @@ import {
 } from '../types';
 import { soundEngine } from '../utils/soundEngine';
 import { armsMatchExercise, formatArmTarget } from '../utils/armPositions';
+import { resolveAccessory } from '../utils/accessories';
 import {
   formatDisplayWeight,
   getContrastTextColor,
@@ -2263,7 +2264,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                 <>
                   <p className="font-black text-base truncate">{nextExercise.name}</p>
                   <p className="text-xs font-mono font-bold opacity-80">
-                    {nextExercise.accessory} • {formatArmTarget(nextExercise)} •{' '}
+                    {resolveAccessory(nextExercise.accessory, nextStep.accessory)} • {formatArmTarget(nextExercise)} •{' '}
                     {nextStep.targetReps} reps
                   </p>
                 </>

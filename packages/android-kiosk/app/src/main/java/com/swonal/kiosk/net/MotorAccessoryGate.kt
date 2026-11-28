@@ -31,9 +31,17 @@ class MotorAccessoryGate(
     var target: String? = null
         private set
 
-    /** When [target] last changed, so a restore can tell whether it is newer than the daemon's report. */
+    /**
+     * When [target] last changed or a held change was finally sent, so a restore can tell whether
+     * it is newer than the daemon's report.
+     */
     @Volatile
     private var targetSetAtMs: Long = 0L
+
+    /** Bumped by every [sendNow] and [apply], so a slow caller can tell whether anything changed since it began. */
+    @Volatile
+    var generation: Long = 0L
+        private set
 
     /**
      * The lifter picked [accessory]: send it now; it replaces any change still waiting. If no link
@@ -43,7 +51,21 @@ class MotorAccessoryGate(
         synchronized(lock) {
             target = accessory
             targetSetAtMs = clock()
+            generation++
             pending = if (send(accessory)) null else accessory
+        }
+    }
+
+    /**
+     * [apply] [accessory] unless a pick or another automatic change happened after [sinceGeneration]
+     * (read from [generation] when the caller started). Lets slow work, like loading a new lifter's
+     * data, apply its result without overriding a tap the lifter made meanwhile. Returns whether it applied.
+     */
+    fun applyIfUnchangedSince(accessory: String, sinceGeneration: Long): Boolean {
+        synchronized(lock) {
+            if (generation != sinceGeneration) return false
+            apply(accessory)
+            return true
         }
     }
 
@@ -52,6 +74,7 @@ class MotorAccessoryGate(
         synchronized(lock) {
             target = accessory
             targetSetAtMs = clock()
+            generation++
             if (!canSendNow()) {
                 pending = accessory
                 return
@@ -91,6 +114,7 @@ class MotorAccessoryGate(
         synchronized(lock) {
             val accessory = pending ?: return true
             pending = if (send(accessory)) null else accessory
+            if (pending == null) targetSetAtMs = clock()
             return pending == null
         }
     }
@@ -103,6 +127,8 @@ class MotorAccessoryGate(
             val accessory = pending ?: return
             if (!canSendNow()) return
             pending = if (send(accessory)) null else accessory
+            // Sent now, not when it was held: newer than any daemon report that came before it.
+            if (pending == null) targetSetAtMs = clock()
         }
     }
 
@@ -121,11 +147,23 @@ class MotorAccessoryGate(
         const val DAEMON_BOOT_ACCESSORY = "HANDLES"
 
         /**
-         * Whether an automatic change may go out now: the Kiosk is unlocked and a recent frame says
-         * resistance is off. Fails closed: before the first frame (or when frames stop, or the clock
-         * steps back) "off" is unknown, so the change waits for the next idle frame's flush.
+         * Whether an automatic change may go out now: the Kiosk is unlocked, no engage was requested in
+         * the last [ENGAGE_SETTLE_MS] (telemetry can still say "off" until the daemon acts on it), and a
+         * recent frame says resistance is off. Fails closed: before the first frame (or when frames
+         * stop, or the clock steps back) "off" is unknown, so the change waits for the next idle frame.
          */
-        fun allowsAutomaticSend(authRequired: Boolean, engaged: Boolean, nowMs: Long, lastFrameAtMs: Long): Boolean =
-            !authRequired && !engaged && lastFrameAtMs > 0L && (nowMs - lastFrameAtMs) in 0L..TELEMETRY_FRESH_MS
+        fun allowsAutomaticSend(
+            authRequired: Boolean,
+            engaged: Boolean,
+            nowMs: Long,
+            lastFrameAtMs: Long,
+            lastEngageRequestAtMs: Long = 0L
+        ): Boolean =
+            !authRequired && !engaged &&
+                lastFrameAtMs > 0L && (nowMs - lastFrameAtMs) in 0L..TELEMETRY_FRESH_MS &&
+                (lastEngageRequestAtMs <= 0L || (nowMs - lastEngageRequestAtMs) !in 0L..ENGAGE_SETTLE_MS)
+
+        /** How long after an engage request automatic changes wait for telemetry to catch up. */
+        const val ENGAGE_SETTLE_MS = 750L
     }
 }

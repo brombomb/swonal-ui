@@ -284,7 +284,13 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         accRow.setOnClickListener {
             localAccessory = accessories.cycle(localAccessory)
             accValTv.text = accessories.defaultLabel(localAccessory)
-            repo.setPreferredAccessory(localAccessory)
+            repo.setPreferredAccessory(localAccessory) { saved ->
+                // A failed save keeps the old default: show it again, and cycle on from it next tap.
+                if (!saved) accValTv.post {
+                    localAccessory = repo.uiStateFlow.value.preferredAccessory
+                    accValTv.text = accessories.defaultLabel(localAccessory)
+                }
+            }
         }
         prefsCard.addView(accRow)
 

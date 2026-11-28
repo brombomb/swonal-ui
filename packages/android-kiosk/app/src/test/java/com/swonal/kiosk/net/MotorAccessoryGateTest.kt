@@ -210,6 +210,45 @@ class MotorAccessoryGateTest {
     }
 
     @Test
+    fun `a slow caller's result is dropped if the lifter picked something since it began`() {
+        val since = gate.generation
+        gate.sendNow("BAR")
+        assertFalse(gate.applyIfUnchangedSince("HANDLES", since))
+        assertEquals(listOf("BAR"), sent)
+        assertEquals("BAR", gate.target)
+
+        val again = gate.generation
+        assertTrue(gate.applyIfUnchangedSince("ROPE", again))
+        assertEquals(listOf("BAR", "ROPE"), sent)
+    }
+
+    @Test
+    fun `automatic sends wait out the settle window after an engage request`() {
+        val now = 50_000L
+        val frame = now - 20
+        val settle = MotorAccessoryGate.ENGAGE_SETTLE_MS
+        assertFalse(MotorAccessoryGate.allowsAutomaticSend(false, false, now, frame, lastEngageRequestAtMs = now - 10))
+        assertFalse(MotorAccessoryGate.allowsAutomaticSend(false, false, now, frame, lastEngageRequestAtMs = now - settle))
+        assertTrue(MotorAccessoryGate.allowsAutomaticSend(false, false, now, frame, lastEngageRequestAtMs = now - settle - 1))
+        assertTrue(MotorAccessoryGate.allowsAutomaticSend(false, false, now, frame, lastEngageRequestAtMs = 0L))
+    }
+
+    @Test
+    fun `a held change counts as new when it is finally sent, so a restart restores it`() {
+        // Held at t=1000 during a set; the daemon keeps reporting HANDLES until t=4000.
+        engaged = true
+        gate.apply("BAR")
+        now = 5_000L
+        engaged = false
+        gate.flush()
+        assertEquals(listOf("BAR"), sent)
+        // The send was lost with the socket and the daemon restarted on HANDLES; its last change
+        // before that was at t=4000, older than the delivery at t=5000, so BAR goes again.
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "HANDLES", lastSeenAtMs = 4_000L)
+        assertEquals(listOf("BAR", "BAR"), sent)
+    }
+
+    @Test
     fun `the monotonic clock never goes backwards`() {
         val a = MotorAccessoryGate.monotonicNowMs()
         val b = MotorAccessoryGate.monotonicNowMs()

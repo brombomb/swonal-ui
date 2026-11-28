@@ -513,7 +513,8 @@ class SwonalRepository(
                 authRequired = _uiStateFlow.value.authRequired,
                 engaged = isWeightCurrentlyEngaged(),
                 nowMs = System.currentTimeMillis(),
-                lastFrameAtMs = maxOf(lastLocalTelemetryAtMs, lastServerTelemetryAtMs)
+                lastFrameAtMs = maxOf(lastLocalTelemetryAtMs, lastServerTelemetryAtMs),
+                lastEngageRequestAtMs = lastEnableTapMs.get()
             )
         },
         send = ::sendAccessoryToMotor
@@ -524,6 +525,11 @@ class SwonalRepository(
 
     /** Set once the motor has been told the attachment resolved from the hydrated state. */
     private val motorAccessoryHydrated = AtomicBoolean(false)
+
+    /** Orders [switchUser] calls, and holds the attachment from before the first of a quick chain. */
+    private val switchUserSeq = AtomicLong(0L)
+    private val switchAccessoryLock = Any()
+    private var switchStartAccessory: String? = null
 
     /**
      * Server link only (the local link does the same inside [LocalDaemonFailSafeClient]): set when
@@ -1601,8 +1607,10 @@ class SwonalRepository(
             checkServerDaemonAccessory = false
             motorAccessoryGate.restoreAfterReconnect(frame.accessory, serverLastSeenAccessory, serverLastSeenAccessoryAtMs)
         }
-        serverLastSeenAccessory = frame.accessory
-        serverLastSeenAccessoryAtMs = MotorAccessoryGate.monotonicNowMs()
+        if (frame.accessory != serverLastSeenAccessory) {
+            serverLastSeenAccessory = frame.accessory
+            serverLastSeenAccessoryAtMs = MotorAccessoryGate.monotonicNowMs()
+        }
     }
 
     /**
@@ -1643,7 +1651,14 @@ class SwonalRepository(
 
     fun switchUser(userId: String) {
         if (_uiStateFlow.value.authRequired) return
-        val accessoryBefore = _uiStateFlow.value.activeAccessory
+        val seq = switchUserSeq.incrementAndGet()
+        // Quick switches A -> B -> C compare C's attachment with A's, the first of the chain: a
+        // switch overtaken by a newer one applies nothing.
+        synchronized(switchAccessoryLock) {
+            if (switchStartAccessory == null) switchStartAccessory = _uiStateFlow.value.activeAccessory ?: ""
+        }
+        // A tap or another automatic change after this point wins over this switch's result.
+        val gateGeneration = motorAccessoryGate.generation
         scope.launch {
             val nextState = localEngine.setActiveUser(userId)
             _uiStateFlow.update { it.copy(sessionState = nextState) }
@@ -1655,14 +1670,20 @@ class SwonalRepository(
                     }
                 )
             }
-            refreshUserScopedData(userId)
-            // The new lifter's default can change the current exercise's attachment. Skip it if
-            // another switch has already happened, so a slow load never applies a stale lifter's pick.
-            val switched = _uiStateFlow.value
-            if (switched.activeUser?.id == userId) {
-                val accessoryAfter = switched.activeAccessory
-                if (accessoryAfter != null && accessoryAfter != accessoryBefore) applyMotorAccessory(accessoryAfter)
+            // The new lifter's default can change the current exercise's attachment. Load it and
+            // apply it before the slower user-scoped refresh (music can take seconds).
+            loadPreferredAccessories(listOf(userId))
+            if (switchUserSeq.get() == seq) {
+                // The latest switch always ends the chain, even if it can't apply anything.
+                val accessoryBefore = synchronized(switchAccessoryLock) {
+                    switchStartAccessory.also { switchStartAccessory = null }
+                }
+                val accessoryAfter = _uiStateFlow.value.activeAccessory
+                if (_uiStateFlow.value.activeUser?.id == userId && accessoryAfter != null && accessoryAfter != accessoryBefore) {
+                    motorAccessoryGate.applyIfUnchangedSince(accessoryAfter, gateGeneration)
+                }
             }
+            refreshUserScopedData(userId)
             if (!isWeightCurrentlyEngaged()) {
                 val exId = _uiStateFlow.value.activeExercise?.id
                 val pr = _uiStateFlow.value.prs.firstOrNull { it.exerciseId == exId }
@@ -1761,7 +1782,7 @@ class SwonalRepository(
      * Saves the active lifter's default attachment (null = each exercise's own). When that changes
      * the current exercise's attachment, the motor follows (after the set, if weight is engaged).
      */
-    fun setPreferredAccessory(accessory: String?) {
+    fun setPreferredAccessory(accessory: String?, onSaved: ((Boolean) -> Unit)? = null) {
         if (_uiStateFlow.value.authRequired) return
         val uid = _uiStateFlow.value.activeUser?.id ?: return
         val clean = Accessories.normalize(accessory)
@@ -1780,6 +1801,7 @@ class SwonalRepository(
                         _effectsFlow.tryEmit(KioskEffect.ShowMessage(err.message ?: "Failed to save default accessory"))
                     }
                     .isSuccess
+                onSaved?.invoke(saved)
                 val ui = _uiStateFlow.value
                 if (saved && ui.activeUser?.id == uid) {
                     // Only when it changes the current exercise's attachment, so a default that does

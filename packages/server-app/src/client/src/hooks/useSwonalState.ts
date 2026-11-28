@@ -1009,6 +1009,10 @@ export function useSwonalState() {
           // Workout finished — complete session and show Post-Workout Summary
           sendWs({ type: 'disable_weight' });
           sendWs({ type: 'skip_rest_timer' });
+          // Back to a free lift: drop the last routine item's pick for the exercise's own attachment.
+          // Sent before the awaited /complete (as in finishActiveWorkout), so an exercise picked
+          // while it runs sends its own attachment after this one rather than being overwritten.
+          if (activeExercise) sendWs({ type: 'set_accessory', accessory: activeExercise.accessory });
           const completeResp = await fetch(
             `/api/sessions/${encodeURIComponent(sessionId)}/complete`,
             { method: 'POST' }
@@ -1023,8 +1027,6 @@ export function useSwonalState() {
           setActiveTemplateName(null);
           setRoutineSteps([]);
           setCurrentStepIdx(0);
-          // Back to a free lift: drop the last routine item's pick for the exercise's own attachment.
-          if (activeExercise) sendWs({ type: 'set_accessory', accessory: activeExercise.accessory });
         }
       }
 

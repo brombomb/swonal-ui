@@ -359,7 +359,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                 val itemEx = exMap[item.exerciseId]
                 // Bodyweight moves take no attachment, so they get no picker (unless one was already saved).
                 if (itemEx != null && (!itemEx.accessory.equals(Accessories.BODYWEIGHT, ignoreCase = true) || item.accessory != null)) {
-                    nameRow.addView(makeAccessoryPill(item, itemEx.accessory, ui.preferredAccessory).apply {
+                    nameRow.addView(makeAccessoryPill(item, itemEx.accessory, routineOwnerDefault()).apply {
                         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply {
                             if (blk.items.size > 1) marginEnd = dp(6)
                         }
@@ -476,6 +476,16 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
      * Tapping cycles Default -> HANDLES -> BAR -> ROPE -> Default. "Default" shows what the item will
      * use right now (the lifter's default, else the exercise's own), so the choice is never hidden.
      */
+    /**
+     * The default a "Default" pick resolves to when this routine runs: its owner's (a routine runs
+     * for the lifter it belongs to), or the active lifter's for a new routine, which saves as theirs.
+     */
+    private fun routineOwnerDefault(): String? {
+        val ui = repo.uiStateFlow.value
+        val owner = editingTemplateId?.let { tid -> ui.templates.firstOrNull { it.id == tid }?.userId } ?: ui.activeUser?.id
+        return owner?.let { ui.preferredAccessories[it] }
+    }
+
     private fun makeAccessoryPill(item: DraftItem, exerciseAccessory: String, userDefault: String?): TextView {
         val picked = Accessories.normalize(item.accessory)
         val label = picked ?: "Default · ${Accessories.resolve(exerciseAccessory, null, userDefault)}"
