@@ -69,6 +69,23 @@ class SetRepTracker {
             "${userId ?: "none"}:$stepIdx:${exerciseId ?: "none"}"
 
         /**
+         * Whether a set that another client logged (a server `set_logged` broadcast) used up the held
+         * count of the current set: same exercise, and the same session unless this kiosk has none
+         * yet. A set for another exercise or session leaves the count alone. Sets logged through the
+         * kiosk's own engine (the kiosk itself, or the companion via the embedded API) already reset
+         * the count through LocalWorkoutEngine's daemonResetReps.
+         */
+        fun isLoggedForCurrentSet(
+            loggedSessionId: String?,
+            loggedExerciseId: String?,
+            activeSessionId: String?,
+            activeExerciseId: String?
+        ): Boolean {
+            if (loggedExerciseId.isNullOrBlank() || loggedExerciseId != activeExerciseId) return false
+            return activeSessionId.isNullOrBlank() || loggedSessionId.isNullOrBlank() || loggedSessionId == activeSessionId
+        }
+
+        /**
          * Reps to auto-log when the weight turns off during a routine step, or null to not auto-log.
          * Uses the held set count, not the disengage frame's raw count (0 on a V1).
          */

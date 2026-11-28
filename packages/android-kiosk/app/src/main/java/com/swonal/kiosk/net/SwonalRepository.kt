@@ -1129,6 +1129,15 @@ class SwonalRepository(
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg.message))
             }
             is WsInboundMessage.SetLogged -> {
+                val current = _uiStateFlow.value
+                if (SetRepTracker.isLoggedForCurrentSet(
+                        msg.setLog.sessionId, msg.setLog.exerciseId,
+                        current.sessionState.activeSessionId, current.activeExercise?.id
+                    )
+                ) {
+                    // Another client logged the current set: its held reps are used up.
+                    resetSetReps()
+                }
                 val uid = _uiStateFlow.value.activeUser?.id
                 if (uid != null) {
                     scope.launch {

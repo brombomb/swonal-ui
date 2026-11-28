@@ -2,8 +2,10 @@ package com.swonal.kiosk.model
 
 import com.swonal.kiosk.model.SetRepsPolicy.Decision
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class SetRepTrackerTest {
@@ -114,6 +116,17 @@ class SetRepTrackerTest {
         val tracker = SetRepTracker()
         assertEquals(4, tracker.replay(v1FourReps, SetRepTracker.setKeyOf("u-alex", 0, "ex-bench")))
         assertEquals(0, tracker.onFrame(0, SetRepTracker.setKeyOf("u-taylor", 0, "ex-bench")))
+    }
+
+    @Test
+    fun `a set logged by another client matches the current exercise and session`() {
+        assertTrue(SetRepTracker.isLoggedForCurrentSet("session-1", "ex-bench", "session-1", "ex-bench"))
+        // This kiosk has no session yet: the other client created it.
+        assertTrue(SetRepTracker.isLoggedForCurrentSet("session-1", "ex-bench", null, "ex-bench"))
+        // Unrelated sets leave the held count alone.
+        assertFalse(SetRepTracker.isLoggedForCurrentSet("session-1", "ex-bench", "session-1", "ex-row"))
+        assertFalse(SetRepTracker.isLoggedForCurrentSet("session-1", "ex-bench", "session-2", "ex-bench"))
+        assertFalse(SetRepTracker.isLoggedForCurrentSet("session-1", "", "session-1", "ex-bench"))
     }
 
     @Test
