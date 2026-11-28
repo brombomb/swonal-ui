@@ -134,7 +134,7 @@ class LocalWorkoutEngineTest {
 
     @Test
     fun `refuses to delete an exercise a live routine uses, naming the routine`() = runBlocking<Unit> {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val alex = engine.listUsers()[0]
         val ex = engine.createExercise(name = "Guard Test Curl", muscleGroup = "Arms", accessory = "HANDLES")
         val tpl = engine.createTemplate(
@@ -164,7 +164,7 @@ class LocalWorkoutEngineTest {
 
     @Test
     fun `refuses to delete an exercise whose routine blocks mention it but cannot be read`() = runBlocking<Unit> {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val alex = engine.listUsers()[0]
         val ex = engine.createExercise(name = "Guard Test Corrupt", muscleGroup = "Arms", accessory = "HANDLES")
         val tpl = engine.createTemplate(
@@ -196,7 +196,7 @@ class LocalWorkoutEngineTest {
 
     @Test
     fun `refuses to delete an exercise when a routine mentioning it has blocks of the wrong shape`() = runBlocking<Unit> {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val alex = engine.listUsers()[0]
         val ex = engine.createExercise(name = "Guard Test Shape", muscleGroup = "Arms", accessory = "HANDLES")
         val tpl = engine.createTemplate(
@@ -253,7 +253,7 @@ class LocalWorkoutEngineTest {
 
     @Test
     fun `refuses to delete an exercise the queued workout uses until it is dismissed`() = runBlocking<Unit> {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val alex = engine.listUsers()[0]
         val ex = engine.createExercise(name = "Guard Test Queued Curl", muscleGroup = "Arms", accessory = "HANDLES")
         val tpl = engine.createTemplate(
@@ -408,7 +408,7 @@ class LocalWorkoutEngineTest {
 
     @Test
     fun `rejects routines that reference unknown or deleted exercises`() = runBlocking<Unit> {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val alex = engine.listUsers()[0]
         val valid = engine.getAppState(daemonConnected = true).exercises.first()
         val bogus = "00000000-0000-4000-8000-000000000000"
@@ -434,7 +434,7 @@ class LocalWorkoutEngineTest {
 
     @Test
     fun `queueTemplate refuses a routine whose exercise was deleted, and queues nothing`() = runBlocking<Unit> {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val alex = engine.listUsers()[0]
         val valid = engine.getAppState(daemonConnected = true).exercises.first()
         val doomed = engine.createExercise(name = "Queued then deleted", muscleGroup = "Test", accessory = "HANDLES")
@@ -459,7 +459,7 @@ class LocalWorkoutEngineTest {
 
     @Test
     fun `database checks routine exercises in one query inside the write transaction`() = runBlocking<Unit> {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val alex = engine.listUsers()[0]
         val valid = engine.getAppState(daemonConnected = true).exercises.take(2)
         val bogus = "00000000-0000-4000-8000-00000000beef"
