@@ -61,6 +61,8 @@ data class KioskUiState(
     val authError: String? = null,
     val users: List<User> = emptyList(),
     val exercises: List<Exercise> = emptyList(),
+    /** True once [exercises] has been loaded from the engine (it may be empty after that). */
+    val exercisesLoaded: Boolean = false,
     val templates: List<WorkoutTemplate> = emptyList(),
     val sessionState: SharedSessionState = SharedSessionState(),
     val activeExerciseId: String? = null,
@@ -135,11 +137,12 @@ data class KioskUiState(
     /**
      * The exercise id the current routine step (or free-lift selection) points at when that exercise
      * isn't in the library, e.g. it was deleted or the routine came from another install. Null while
-     * the library is still empty (loading) or when the exercise exists.
+     * the library is still empty and hasn't loaded yet, or when the exercise exists. After a load, an
+     * empty library still reports the id (e.g. the last exercise was removed).
      */
     val missingExerciseId: String?
         get() {
-            if (exercises.isEmpty()) return null
+            if (exercises.isEmpty() && !exercisesLoaded) return null
             val targetId = currentStep?.exerciseId ?: activeExerciseId ?: return null
             return targetId.takeIf { id -> exercises.none { it.id == id } }
         }
@@ -443,7 +446,9 @@ class SwonalRepository(
             developerMode = prefs.developerMode,
             users = initialCachedUsers,
             exercises = initialCachedExercises,
-            activeExerciseId = initialCachedExercises.firstOrNull()?.id
+            // Not a selection: [KioskUiState.activeExercise] already shows the first exercise while
+            // nothing is selected, and the first refresh picks a default from the loaded library.
+            activeExerciseId = null
         )
     )
     val uiStateFlow: StateFlow<KioskUiState> = _uiStateFlow.asStateFlow()
@@ -776,8 +781,10 @@ class SwonalRepository(
             val daemonOk = localDaemon.connected.value || _uiStateFlow.value.daemonConnected
             val state = localEngine.getAppState(daemonConnected = daemonOk)
             val current = _uiStateFlow.value
+            // Keep a selection even when its exercise is gone from the library: swapping in another
+            // one would log the next set against it. activeExercise is then null and the kiosk says
+            // the movement is missing. Only pick a default when nothing is selected.
             val nextExId = current.activeExerciseId
-                ?.takeIf { id -> state.exercises.any { it.id == id } }
                 ?: state.sessionState.activeExerciseId
                 ?: state.exercises.firstOrNull()?.id
             val dirty = runCatching { localDb.countDirtySyncRows() }.getOrDefault(0)
@@ -786,6 +793,7 @@ class SwonalRepository(
                     daemonConnected = daemonOk,
                     users = state.users,
                     exercises = state.exercises,
+                    exercisesLoaded = true,
                     templates = state.templates,
                     sessionState = state.sessionState,
                     activeExerciseId = nextExId,

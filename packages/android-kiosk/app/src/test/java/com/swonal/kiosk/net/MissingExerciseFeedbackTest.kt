@@ -83,22 +83,31 @@ class MissingExerciseFeedbackTest {
         // Nothing selected, or library still loading: not "missing".
         assertNull(KioskUiState(exercises = lib).missingExerciseId)
         assertNull(KioskUiState(exercises = emptyList(), routineSteps = listOf(step("ex-gone"))).missingExerciseId)
+        // Once the library has loaded, an empty one still reports the id (the last exercise was removed).
+        assertEquals("ex-gone", KioskUiState(exercises = emptyList(), exercisesLoaded = true, routineSteps = listOf(step("ex-gone"))).missingExerciseId)
+        assertEquals("ex-gone", KioskUiState(exercises = emptyList(), exercisesLoaded = true, activeExerciseId = "ex-gone").missingExerciseId)
+        assertNull(KioskUiState(exercises = emptyList(), exercisesLoaded = true).missingExerciseId)
     }
 
-    @Test
-    fun `Complete and Log Set on a step with a missing exercise shows a message and logs nothing`() {
+    private val seedJson = """
+        {
+          "users": [ { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" } ],
+          "exercises": [
+            { "id": "ex-bench", "name": "Bench Press", "muscleGroup": "Chest", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
+          ]
+        }
+    """.trimIndent()
+
+    /** A repository on an in-memory DB seeded with Alex and Bench Press; [effects] collects its effects. */
+    private fun withRepo(
+        setupPrefs: (SwonalPreferences) -> Unit = {},
+        body: suspend (repo: SwonalRepository, effects: List<KioskEffect>) -> Unit
+    ) {
         val tempDir = Files.createTempDirectory("swonal-missing-ex-test-").toFile()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        val seedJson = """
-            {
-              "users": [ { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" } ],
-              "exercises": [
-                { "id": "ex-bench", "name": "Bench Press", "muscleGroup": "Chest", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
-              ]
-            }
-        """.trimIndent()
+        val prefs = SwonalPreferences(testContext(tempDir)).also(setupPrefs)
         val repo = SwonalRepository(
-            prefs = SwonalPreferences(testContext(tempDir)),
+            prefs = prefs,
             scope = scope,
             localDaemonOverride = LocalDaemonFailSafeClient(
                 daemonBaseUrlProvider = { "http://127.0.0.1:9" },
@@ -117,45 +126,91 @@ class MissingExerciseFeedbackTest {
             runBlocking {
                 repo.localEngine.initialize(seedJson, includeDemoUsersAndRoutines = false)
                 repo.refreshAppState()
-                val alexId = repo.uiStateFlow.value.users.first { it.name == "Alex" }.id
-
-                // A routine whose only step points at an exercise this kiosk doesn't have.
-                repo.startWorkoutTemplate(
-                    WorkoutTemplate(
-                        id = "",
-                        userId = alexId,
-                        name = "Stale routine",
-                        blocks = listOf(
-                            WorkoutBlock(
-                                blockType = "STRAIGHT_SET",
-                                restSeconds = 60,
-                                items = listOf(WorkoutBlockItem(exerciseId = "ex-gone", sets = 1, targetReps = 10, targetWeightLb = 30.0))
-                            )
-                        )
-                    )
-                )
-                withTimeout(5_000) {
-                    while (repo.uiStateFlow.value.sessionState.activeSessionId == null) delay(20)
-                }
-                val ui = repo.uiStateFlow.value
-                assertNull(ui.activeExercise)
-                assertEquals("ex-gone", ui.missingExerciseId)
-
-                repo.logCompletedSet(10)
-                withTimeout(5_000) {
-                    while (effects.none { it is KioskEffect.ShowMessage }) delay(20)
-                }
-                val shown = effects.filterIsInstance<KioskEffect.ShowMessage>().map { it.message }
-                assertTrue(MISSING_EXERCISE_NOT_LOGGED in shown, "expected the missing-exercise message, got $shown")
-
-                val sessionId = ui.sessionState.activeSessionId
-                val session = repo.localEngine.listSessions(alexId).first { it.id == sessionId }
-                assertTrue(session.setLogs.isEmpty(), "no set may be logged against a substitute exercise")
+                body(repo, effects)
             }
         } finally {
             collector.cancel()
             scope.cancel()
             tempDir.deleteRecursively()
         }
+    }
+
+    @Test
+    fun `a free-lift selection removed from the library stays selected and is reported missing, not swapped`() = withRepo { repo, effects ->
+        val squat = repo.localEngine.createExercise(name = "Squat", muscleGroup = "Legs")
+        repo.refreshAppState()
+        repo.selectFreeExercise(squat)
+        assertEquals(squat.id, repo.uiStateFlow.value.activeExercise?.id)
+
+        repo.localEngine.deleteExercise(squat.id).getOrThrow()
+        repo.refreshAppState()
+        var ui = repo.uiStateFlow.value
+        assertEquals(squat.id, ui.activeExerciseId, "the selection must not be replaced by another exercise")
+        assertNull(ui.activeExercise)
+        assertEquals(squat.id, ui.missingExerciseId)
+
+        // Remove the last exercise too: the loaded, now empty, library still reports the selection missing.
+        val benchId = ui.exercises.single().id
+        repo.localEngine.deleteExercise(benchId).getOrThrow()
+        repo.refreshAppState()
+        ui = repo.uiStateFlow.value
+        assertTrue(ui.exercises.isEmpty())
+        assertEquals(squat.id, ui.missingExerciseId)
+
+        repo.logCompletedSet(10)
+        withTimeout(5_000) {
+            while (effects.none { it is KioskEffect.ShowMessage }) delay(20)
+        }
+        val shown = effects.filterIsInstance<KioskEffect.ShowMessage>().map { it.message }
+        assertEquals(listOf(MISSING_EXERCISE_NOT_LOGGED), shown)
+        val alexId = ui.users.first { it.name == "Alex" }.id
+        assertTrue(repo.localEngine.listSessions(alexId).all { it.setLogs.isEmpty() }, "no set may be logged")
+    }
+
+    @Test
+    fun `a cached exercise that is gone at startup is not treated as a selection`() = withRepo(
+        setupPrefs = { it.cachedExercisesJson = """[{ "id": "ex-cached-gone", "name": "Old move", "muscleGroup": "Test" }]""" }
+    ) { repo, _ ->
+        val ui = repo.uiStateFlow.value
+        assertEquals("Bench Press", ui.activeExercise?.name)
+        assertNull(ui.missingExerciseId)
+    }
+
+    @Test
+    fun `Complete and Log Set on a step with a missing exercise shows a message and logs nothing`() = withRepo { repo, effects ->
+        val alexId = repo.uiStateFlow.value.users.first { it.name == "Alex" }.id
+
+        // A routine whose only step points at an exercise this kiosk doesn't have.
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "",
+                userId = alexId,
+                name = "Stale routine",
+                blocks = listOf(
+                    WorkoutBlock(
+                        blockType = "STRAIGHT_SET",
+                        restSeconds = 60,
+                        items = listOf(WorkoutBlockItem(exerciseId = "ex-gone", sets = 1, targetReps = 10, targetWeightLb = 30.0))
+                    )
+                )
+            )
+        )
+        withTimeout(5_000) {
+            while (repo.uiStateFlow.value.sessionState.activeSessionId == null) delay(20)
+        }
+        val ui = repo.uiStateFlow.value
+        assertNull(ui.activeExercise)
+        assertEquals("ex-gone", ui.missingExerciseId)
+
+        repo.logCompletedSet(10)
+        withTimeout(5_000) {
+            while (effects.none { it is KioskEffect.ShowMessage }) delay(20)
+        }
+        val shown = effects.filterIsInstance<KioskEffect.ShowMessage>().map { it.message }
+        assertTrue(MISSING_EXERCISE_NOT_LOGGED in shown, "expected the missing-exercise message, got $shown")
+
+        val sessionId = ui.sessionState.activeSessionId
+        val session = repo.localEngine.listSessions(alexId).first { it.id == sessionId }
+        assertTrue(session.setLogs.isEmpty(), "no set may be logged against a substitute exercise")
     }
 }
