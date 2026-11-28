@@ -26,6 +26,7 @@ import {
 import { soundEngine } from '../utils/soundEngine';
 import { hexToRgba, WeightUnit } from '../utils/units';
 import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
+import { findMissingExerciseId } from '../utils/missingExercise';
 
 interface SpotifySdkPlayer {
   connect: () => Promise<boolean>;
@@ -174,6 +175,8 @@ function buildWorkoutSummary(
 export function useSwonalState() {
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [exercises, setExercises] = useState<Exercise[]>([]);
+  // False until the first /api/state load, so an empty list can mean "still loading" or "no exercises".
+  const [exercisesLoaded, setExercisesLoaded] = useState(false);
   const [templates, setTemplates] = useState<WorkoutTemplate[]>([]);
   const [personalRecords, setPersonalRecords] = useState<PersonalRecord[]>([]);
   const [sessions, setSessions] = useState<WorkoutSession[]>([]);
@@ -295,11 +298,10 @@ export function useSwonalState() {
 
   // The step's (or selection's) exercise id when it isn't in the library (deleted, or a routine from
   // another install). Null while exercises are still loading.
-  const missingExerciseId = useMemo(() => {
-    const targetId = currentStep?.exerciseId || selectedExerciseId;
-    if (!targetId || exercises.length === 0) return null;
-    return exercises.some((e) => e.id === targetId) ? null : targetId;
-  }, [exercises, currentStep, selectedExerciseId]);
+  const missingExerciseId = useMemo(
+    () => findMissingExerciseId(exercises, currentStep?.exerciseId || selectedExerciseId, exercisesLoaded),
+    [exercises, exercisesLoaded, currentStep, selectedExerciseId]
+  );
 
   const activeExercisePr = useMemo(() => {
     if (!activeExercise) return null;
@@ -427,6 +429,7 @@ export function useSwonalState() {
     };
     setUsers(data.users);
     setExercises(data.exercises);
+    setExercisesLoaded(true);
     setTemplates(data.templates);
     setSessionState(data.sessionState);
     setDaemonConnected(data.daemonConnected);
