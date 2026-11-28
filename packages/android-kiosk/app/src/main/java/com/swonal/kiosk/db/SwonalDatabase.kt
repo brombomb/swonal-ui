@@ -291,6 +291,11 @@ class SwonalDatabase(
     /**
      * Seeds an empty install. Built-in exercises come from [builtInExercises] (the shared exercise
      * catalog, see ExerciseCatalog); `exercises` in [seedJson] is only used when that is null.
+     *
+     * The demo routines and PRs refer to catalog ids. An older install (or one whose ids were
+     * remapped onto a server's) keeps its own ids for the built-ins, so each reference is resolved
+     * against the library: by id, then by the catalog entry's name. A PR whose exercise isn't there
+     * is skipped, and so is a routine with such an exercise, instead of failing the whole seed.
      */
     suspend fun seedIfEmpty(
         seedJson: String,
@@ -313,6 +318,11 @@ class SwonalDatabase(
             }
 
             if (includeDemoUsersAndRoutines) {
+                val catalogNameById = exercises.associate { it.id to it.name }
+                val resolved = HashMap<String, String?>()
+                fun libraryExerciseId(seedId: String): String? = resolved.getOrPut(seedId) {
+                    resolveSeedExerciseIdUnlocked(c, seedId, catalogNameById[seedId])
+                }
                 val userCount = queryLongUnlocked(c, "SELECT COUNT(*) FROM users WHERE deleted_at_ms IS NULL")
                 if (userCount == 0L) {
                     for (u in seed.users) {
@@ -341,6 +351,12 @@ class SwonalDatabase(
                     val tplCount = queryLongUnlocked(c, "SELECT COUNT(*) FROM workout_templates WHERE deleted_at_ms IS NULL")
                     if (tplCount == 0L) {
                         for (t in seed.templates) {
+                            val blocks = t.blocks.map { b ->
+                                b.copy(items = b.items.map { item ->
+                                    item.copy(exerciseId = libraryExerciseId(item.exerciseId) ?: "")
+                                })
+                            }
+                            if (blocks.any { b -> b.items.any { it.exerciseId.isEmpty() } }) continue
                             c.prepare(
                                 """
                                 INSERT OR IGNORE INTO workout_templates(
@@ -353,7 +369,7 @@ class SwonalDatabase(
                                 s.bindText(2, t.userId)
                                 s.bindText(3, t.name)
                                 bindNullableText(s, 4, t.description)
-                                s.bindText(5, SwonalJson.encodeToString(t.blocks))
+                                s.bindText(5, SwonalJson.encodeToString(blocks))
                                 s.bindText(6, SwonalJson.encodeToString(t.scheduleDays))
                                 s.bindText(7, seedIso)
                                 s.bindText(8, seedIso)
@@ -364,6 +380,7 @@ class SwonalDatabase(
                     }
 
                     for (pr in seed.personalRecords) {
+                        val exerciseId = libraryExerciseId(pr.exerciseId) ?: continue
                         c.prepare(
                             """
                             INSERT OR IGNORE INTO personal_records(
@@ -373,7 +390,7 @@ class SwonalDatabase(
                         ).useStmt { s ->
                             s.bindText(1, pr.id)
                             s.bindText(2, pr.userId)
-                            s.bindText(3, pr.exerciseId)
+                            s.bindText(3, exerciseId)
                             s.bindDouble(4, pr.oneRepMaxEst)
                             s.bindDouble(5, pr.maxWeightLb)
                             s.bindText(6, seedIso)
@@ -383,6 +400,19 @@ class SwonalDatabase(
                     }
                 }
             }
+        }
+    }
+
+    /** The library row a demo-seed exercise reference stands for: same id, else the catalog name; live rows first. */
+    private fun resolveSeedExerciseIdUnlocked(c: SQLiteConnection, seedId: String, catalogName: String?): String? {
+        val byId = c.prepare("SELECT id FROM exercises WHERE id = ?").useStmt { s ->
+            s.bindText(1, seedId)
+            if (s.step()) s.getText(0) else null
+        }
+        if (byId != null || catalogName == null) return byId
+        return c.prepare("SELECT id FROM exercises WHERE name = ? ORDER BY deleted_at_ms IS NOT NULL LIMIT 1").useStmt { s ->
+            s.bindText(1, catalogName)
+            if (s.step()) s.getText(0) else null
         }
     }
 

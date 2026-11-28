@@ -1,5 +1,6 @@
 package com.swonal.kiosk.db
 
+import androidx.sqlite.execSQL
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.SwonalJson
@@ -16,6 +17,7 @@ import org.junit.jupiter.api.io.TempDir
 import java.io.File
 import java.nio.file.Path
 import java.security.MessageDigest
+import java.util.UUID
 
 /** packages/catalog/exercises.json: the same file server-app seeds from (see its exerciseCatalog.test.ts). */
 class ExerciseCatalogTest {
@@ -168,6 +170,46 @@ class ExerciseCatalogTest {
             }
             assertEquals(2, state.users.size)
             assertEquals(4, state.templates.size)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
+    fun `demo seed on a library with older ids points at those rows and skips what is missing`() = runBlocking {
+        // An install from before the catalog: the same 50 moves under other ids (old kiosk ids, or
+        // ids remapped onto a server's), all profiles deleted (e.g. by sync), and one move gone.
+        val db = SwonalDatabase(tempDir.resolve("legacy.db").toFile().absolutePath)
+        try {
+            val legacy = catalog().map { it.toExercise().copy(id = UUID.randomUUID().toString()) }
+            db.seedIfEmpty("{}", includeDemoUsersAndRoutines = false, builtInExercises = legacy)
+            db.withTx { c -> c.execSQL("DELETE FROM exercises WHERE name = 'Pallof Press'") }
+
+            val engine = LocalWorkoutEngine(db = db, daemonSetWeight = { _, _, _ -> }, daemonResetReps = {})
+            engine.initialize(
+                File("src/main/assets/seed/seed_catalog.json").readText(),
+                includeDemoUsersAndRoutines = true,
+                builtInExercises = catalog().map { it.toExercise() }
+            )
+
+            val libraryIds = legacy.filter { it.name != "Pallof Press" }.map { it.id }.toSet()
+            val state = engine.getAppState(daemonConnected = false)
+            assertEquals(libraryIds, state.exercises.map { it.id }.toSet(), "no catalog rows added")
+            assertEquals(2, state.users.size)
+            // The one demo routine with Pallof Press is skipped; the others point at the old ids.
+            assertEquals(3, state.templates.size)
+            state.templates.flatMap { t -> t.blocks.flatMap { b -> b.items } }
+                .forEach { assertTrue(it.exerciseId in libraryIds, "routine item ${it.exerciseId}") }
+            val prExerciseIds = db.withDb { c ->
+                c.prepare("SELECT exercise_id FROM personal_records").useStmt { s ->
+                    val ids = mutableListOf<String>()
+                    while (s.step()) ids += s.getText(0)
+                    ids
+                }
+            }
+            // 24 demo PRs, minus the 2 for Pallof Press.
+            assertEquals(22, prExerciseIds.size)
+            prExerciseIds.forEach { assertTrue(it in libraryIds, "PR exercise $it") }
         } finally {
             db.close()
         }
