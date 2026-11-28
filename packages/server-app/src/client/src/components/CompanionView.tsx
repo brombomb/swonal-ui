@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   ArrowDown,
@@ -512,8 +512,11 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
 
   // The speech recognizer keeps the onresult handler from the render that started it. Call the
   // latest askCompanionCoach through a ref so voice commands see current state (rep count, weight, exercise).
+  // Set in a layout effect, not during render, so only a committed render's handler reaches the timer.
   const askCompanionCoachRef = useRef(askCompanionCoach);
-  askCompanionCoachRef.current = askCompanionCoach;
+  useLayoutEffect(() => {
+    askCompanionCoachRef.current = askCompanionCoach;
+  });
 
   const stopCompanionVoice = () => {
     voiceMicActiveRef.current = false;
