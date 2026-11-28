@@ -1776,6 +1776,9 @@ class SwonalRepository(
                 is SetRepsPolicy.Decision.Log -> decision.reps
                 is SetRepsPolicy.Decision.Confirm -> {
                     // Nothing counted and no explicit count: never log a guessed rep count; ask instead.
+                    // The prompt is modal and covers WEIGHT OFF, and the weight can still be on here
+                    // (no rep counted yet, or a set already logged with the weight on), so release it first.
+                    disableWeight()
                     _effectsFlow.tryEmit(KioskEffect.ConfirmReps(decision.suggestedReps))
                     return
                 }
