@@ -494,6 +494,9 @@ class SwonalRepository(
     /** Keeps a default-accessory save from being overwritten by a read that started before it. */
     private val preferredAccessoryLock = Mutex()
 
+    /** Set once the motor has been told the attachment resolved from the hydrated state. */
+    private val motorAccessoryHydrated = AtomicBoolean(false)
+
     private val started = AtomicBoolean(false)
     private val logSetInFlight = AtomicBoolean(false)
     private val lastEnableTapMs = AtomicLong(0L)
@@ -535,6 +538,8 @@ class SwonalRepository(
                         )
                     }
                     if (connected) {
+                        // The daemon boots on HANDLES, whatever it was told before a restart.
+                        restoreMotorAccessory()
                         val health = localDaemon.fetchDirectHealth()
                         if (health != null) {
                             _uiStateFlow.update { it.copy(isMockMode = health.mockMode) }
@@ -754,6 +759,7 @@ class SwonalRepository(
             )
         }
 
+        syncMotorAccessoryAfterHydration()
         refreshAuxiliaryState()
 
         // 2. Start or stop optional background Home / Cloud Server sync without blocking offline lifting
@@ -774,6 +780,7 @@ class SwonalRepository(
                         if (ok) {
                             _uiStateFlow.update { it.copy(authChecking = false, authRequired = false, authError = null) }
                             refreshAppState()
+                            syncMotorAccessoryAfterHydration()
                         } else {
                             _uiStateFlow.update {
                                 it.copy(authChecking = false, authRequired = true, authError = "Invalid passcode")
@@ -1159,6 +1166,8 @@ class SwonalRepository(
             is WsInboundMessage.DaemonStatus -> {
                 _uiStateFlow.update { it.copy(daemonConnected = msg.connected) }
                 if (msg.connected) {
+                    // The server's daemon came back (it boots on HANDLES): tell it the attachment again.
+                    restoreMotorAccessory()
                     scope.launch { refreshDaemonHealth() }
                 }
             }
@@ -1515,6 +1524,31 @@ class SwonalRepository(
         motorAccessoryGate.flush()
     }
 
+    /**
+     * Tells a (re)connected daemon the attachment it should be on: the last one it was told or
+     * held back, else what the current exercise resolves to. Re-sending the last one rather than
+     * re-resolving keeps an attachment the lifter picked by hand across a daemon restart.
+     */
+    private fun restoreMotorAccessory() {
+        val accessory = motorAccessoryGate.target ?: _uiStateFlow.value.activeAccessory ?: return
+        applyMotorAccessory(accessory)
+    }
+
+    /**
+     * Once the lifters' defaults are loaded, the first time: send the resolved attachment, since the
+     * daemon may already have been told one from the cached (default-less) state. Later calls only
+     * restore the last one, so a reconnect or settings change never overrides a hand-picked attachment.
+     * Not called from [refreshAppState]: that runs on every catalog/user sync message.
+     */
+    private fun syncMotorAccessoryAfterHydration() {
+        if (_uiStateFlow.value.authRequired) return
+        if (motorAccessoryHydrated.compareAndSet(false, true)) {
+            _uiStateFlow.value.activeAccessory?.let { applyMotorAccessory(it) }
+        } else {
+            restoreMotorAccessory()
+        }
+    }
+
     fun resetReps() {
         if (_uiStateFlow.value.authRequired) return
         val sentLocal = if (localDaemon.connected.value) localDaemon.resetRepsDirect() else false
@@ -1662,11 +1696,13 @@ class SwonalRepository(
         val uid = _uiStateFlow.value.activeUser?.id ?: return
         val clean = Accessories.normalize(accessory)
         scope.launch {
-            val accessoryBefore = _uiStateFlow.value.activeAccessory
             // Save first, then show it: a failed save leaves nothing to undo, and the lock keeps a
-            // refresh that read the old value from landing on top of the new one.
-            val saved = preferredAccessoryLock.withLock {
-                runCatching { localEngine.setPreferredAccessory(uid, clean) }
+            // refresh that read the old value from landing on top of the new one. The before/after
+            // comparison and the motor update sit inside the lock too, so quick taps on the cycle
+            // button each compare against the previous tap's result, never a stale one.
+            preferredAccessoryLock.withLock {
+                val accessoryBefore = _uiStateFlow.value.activeAccessory
+                val saved = runCatching { localEngine.setPreferredAccessory(uid, clean) }
                     .onSuccess {
                         _uiStateFlow.update { s -> s.copy(preferredAccessories = s.preferredAccessories.withEntry(uid, clean)) }
                     }
@@ -1674,11 +1710,14 @@ class SwonalRepository(
                         _effectsFlow.tryEmit(KioskEffect.ShowMessage(err.message ?: "Failed to save default accessory"))
                     }
                     .isSuccess
+                val ui = _uiStateFlow.value
+                if (saved && ui.activeUser?.id == uid) {
+                    // Only when it changes the current exercise's attachment, so a default that does
+                    // not apply here never overrides an attachment the lifter picked by hand.
+                    val accessoryAfter = ui.activeAccessory
+                    if (accessoryAfter != null && accessoryAfter != accessoryBefore) applyMotorAccessory(accessoryAfter)
+                }
             }
-            val ui = _uiStateFlow.value
-            if (!saved || ui.activeUser?.id != uid) return@launch
-            val accessoryAfter = ui.activeAccessory
-            if (accessoryAfter != null && accessoryAfter != accessoryBefore) applyMotorAccessory(accessoryAfter)
         }
     }
 
@@ -2010,6 +2049,9 @@ class SwonalRepository(
                 } else {
                     finishWorkoutInternal()
                 }
+            } else if (resp.partnerRotation != null) {
+                // Free-lift Work-In: same exercise, but the next partner's default may differ.
+                applyMotorAccessory(updatedUi.accessoryFor(exercise, null, effectiveUid))
             }
         } finally {
             logSetInFlight.set(false)
