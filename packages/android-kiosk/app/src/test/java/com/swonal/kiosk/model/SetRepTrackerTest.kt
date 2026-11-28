@@ -119,6 +119,19 @@ class SetRepTrackerTest {
     }
 
     @Test
+    fun `switching user drops the count at once, before the next frame`() {
+        val tracker = SetRepTracker()
+        assertEquals(4, tracker.replay(v1FourReps, SetRepTracker.setKeyOf("u-alex", 0, "ex-bench")))
+        val taylor = SetRepTracker.setKeyOf("u-taylor", 0, "ex-bench")
+        assertEquals(0, tracker.onSetKey(taylor))
+        assertEquals(0, tracker.setReps)
+        // The next frame for the same set changes nothing; the same key again keeps the count.
+        assertEquals(0, tracker.onFrame(0, taylor))
+        assertEquals(2, tracker.onFrame(2, taylor))
+        assertEquals(2, tracker.onSetKey(taylor))
+    }
+
+    @Test
     fun `a set logged by another client matches the current exercise and session`() {
         assertTrue(SetRepTracker.isLoggedForCurrentSet("session-1", "ex-bench", "session-1", "ex-bench"))
         // This kiosk has no session yet: the other client created it.

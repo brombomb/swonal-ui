@@ -6,6 +6,7 @@ import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.util.IdleActivityTracker
 import com.swonal.kiosk.util.PlaintextTestCipher
 import fi.iki.elonen.NanoHTTPD
+import fi.iki.elonen.NanoWSD
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -18,17 +19,23 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import java.io.IOException
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * The "No reps counted" prompt (upstream issue #16) as SwonalRepository drives it: with nothing counted,
  * "Complete & Log Set" releases the weight and asks; a confirmed count is logged only for the set that
  * opened the prompt.
+ *
+ * The mock daemon answers the fail-safe HTTP routes and, for tests that need telemetry, the local
+ * WebSocket: it sends [wsFrames] to each socket it accepts.
  */
 class RepCountPromptRepositoryTest {
 
@@ -40,29 +47,67 @@ class RepCountPromptRepositoryTest {
     private val disableCalls = AtomicInteger(0)
     private val effects = CopyOnWriteArrayList<KioskEffect>()
     private val loggedReps = CopyOnWriteArrayList<Int>()
-    private lateinit var mockDaemon: NanoHTTPD
+    private lateinit var mockDaemon: NanoWSD
+    private lateinit var localDaemon: LocalDaemonFailSafeClient
     private lateinit var repo: SwonalRepository
+
+    /** Telemetry frames the mock daemon sends to each WebSocket it accepts. */
+    @Volatile private var wsFrames: List<String> = emptyList()
+    /** Close each WebSocket right after [wsFrames], and refuse later ones (local daemon socket lost). */
+    @Volatile private var dropWsAfterFrames = false
+    private val wsOpens = AtomicInteger(0)
+    /** HTTP status of the daemon's disable routes; not OK means the local release fails. */
+    @Volatile private var disableStatus: NanoHTTPD.Response.Status = NanoHTTPD.Response.Status.OK
+    @Volatile private var disableDelayMs = 0L
+    /** Set when the prompt was already open while the daemon was still handling the release. */
+    private val promptOpenBeforeRelease = AtomicBoolean(false)
 
     @BeforeEach
     fun setUp() {
-        mockDaemon = object : NanoHTTPD("127.0.0.1", 0) {
+        mockDaemon = object : NanoWSD("127.0.0.1", 0) {
             override fun serve(session: IHTTPSession): Response {
-                if (session.uri == "/api/motor/disable") disableCalls.incrementAndGet()
+                val upgrade = session.headers["upgrade"]?.equals("websocket", ignoreCase = true) == true
+                if (upgrade && dropWsAfterFrames && wsOpens.get() > 0) {
+                    return newFixedLengthResponse(Response.Status.NOT_FOUND, "text/plain", "gone")
+                }
+                return super.serve(session)
+            }
+
+            override fun serveHttp(session: IHTTPSession): Response {
+                if (session.uri == "/api/motor/disable" || session.uri == "/api/mock/ble-event") {
+                    if (session.uri == "/api/motor/disable") disableCalls.incrementAndGet()
+                    if (disableDelayMs > 0) Thread.sleep(disableDelayMs)
+                    if (effects.any { it is KioskEffect.ConfirmReps }) promptOpenBeforeRelease.set(true)
+                    return newFixedLengthResponse(disableStatus, "application/json", """{"ok":true}""")
+                }
                 return newFixedLengthResponse(Response.Status.OK, "application/json", """{"ok":true}""")
+            }
+
+            override fun openWebSocket(handshake: IHTTPSession): WebSocket = object : WebSocket(handshake) {
+                override fun onOpen() {
+                    wsOpens.incrementAndGet()
+                    wsFrames.forEach { send(it) }
+                    if (dropWsAfterFrames) close(WebSocketFrame.CloseCode.GoingAway, "gone", false)
+                }
+                override fun onClose(code: WebSocketFrame.CloseCode?, reason: String?, initiatedByRemote: Boolean) = Unit
+                override fun onMessage(message: WebSocketFrame?) = Unit
+                override fun onPong(pong: WebSocketFrame?) = Unit
+                override fun onException(exception: IOException?) = Unit
             }
         }
         mockDaemon.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
         val tempDir = Files.createTempDirectory("swonal-rep-prompt-test-").toFile()
         val prefs = SwonalPreferences(testContext(tempDir))
         prefs.localDaemonUrl = "http://127.0.0.1:${mockDaemon.listeningPort}"
+        localDaemon = LocalDaemonFailSafeClient(
+            daemonBaseUrlProvider = { "http://127.0.0.1:${mockDaemon.listeningPort}" },
+            scope = scope,
+            uiAliveCheck = { true }
+        )
         repo = SwonalRepository(
             prefs = prefs,
             scope = scope,
-            localDaemonOverride = LocalDaemonFailSafeClient(
-                daemonBaseUrlProvider = { "http://127.0.0.1:${mockDaemon.listeningPort}" },
-                scope = scope,
-                uiAliveCheck = { true }
-            ),
+            localDaemonOverride = localDaemon,
             localDbPath = ":memory:",
             seedCatalogJson = SEED,
             secretCipherOverride = PlaintextTestCipher
@@ -87,18 +132,56 @@ class RepCountPromptRepositoryTest {
 
     @AfterEach
     fun tearDown() {
+        localDaemon.stop()
         scope.cancel()
         mockDaemon.stop()
     }
 
     @Test
     fun `nothing counted - releases the weight, asks, and logs nothing`() {
+        disableDelayMs = 300L // a slow release: the prompt must still wait for it
         repo.logCompletedSet()
         awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
         // The prompt is modal and covers WEIGHT OFF, so resistance is released before it opens.
-        awaitTrue("disable_weight sent to the daemon") { disableCalls.get() >= 1 }
+        assertTrue(disableCalls.get() >= 1, "disable_weight sent to the daemon")
+        assertFalse(promptOpenBeforeRelease.get(), "prompt opened before the daemon released the weight")
         Thread.sleep(200)
         assertTrue(loggedReps.isEmpty())
+    }
+
+    @Test
+    fun `release fails - no prompt, so WEIGHT OFF stays reachable`() {
+        // The daemon reported the weight on, then its socket dropped and HTTP disable fails.
+        wsFrames = listOf(telemetry(repCount = 0, weightEnabled = true))
+        dropWsAfterFrames = true
+        disableStatus = NanoHTTPD.Response.Status.INTERNAL_ERROR
+        localDaemon.start()
+        awaitTrue("weight reported on") { repo.isWeightCurrentlyEngaged() }
+        awaitTrue("local socket dropped") { wsOpens.get() == 1 && !localDaemon.connected.value }
+
+        repo.logCompletedSet()
+        awaitTrue("message about the failed release") {
+            effects.any { it is KioskEffect.ShowMessage && it.message.contains("Could not release the weight") }
+        }
+        assertTrue(disableCalls.get() >= 1, "release attempted")
+        assertTrue(effects.none { it is KioskEffect.ConfirmReps }, "blocking prompt opened over WEIGHT OFF")
+        assertTrue(loggedReps.isEmpty())
+    }
+
+    @Test
+    fun `reps counted for one user are not logged for the next`() {
+        wsFrames = listOf(telemetry(repCount = 3, weightEnabled = false))
+        repo.start()
+        awaitTrue("3 reps counted for Alex") { repo.setRepCountFlow.value == 3 }
+
+        repo.switchUser("u-sam")
+        awaitTrue("Sam active") { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
+        // Log at once: no telemetry frame has arrived since the switch, and the count must not wait for one.
+        repo.logCompletedSet()
+        awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
+        assertEquals(0, repo.setRepCountFlow.value)
+        Thread.sleep(200)
+        assertTrue(loggedReps.isEmpty(), "Alex's reps were logged for Sam: $loggedReps")
     }
 
     @Test
@@ -124,6 +207,9 @@ class RepCountPromptRepositoryTest {
         Thread.sleep(200)
         assertTrue(loggedReps.isEmpty())
     }
+
+    private fun telemetry(repCount: Int, weightEnabled: Boolean): String =
+        """{"type":"telemetry","weight_enabled":$weightEnabled,"rep_count":$repCount}"""
 
     private fun awaitTrue(what: String, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + 5_000L
@@ -178,7 +264,8 @@ class RepCountPromptRepositoryTest {
         val SEED = """
             {
               "users": [
-                { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" }
+                { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" },
+                { "id": "u-sam", "name": "Sam", "avatarColor": "#F97316", "weightUnit": "LB" }
               ],
               "exercises": [
                 { "id": "ex-bench", "name": "Bench Press", "muscleGroup": "Chest", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },

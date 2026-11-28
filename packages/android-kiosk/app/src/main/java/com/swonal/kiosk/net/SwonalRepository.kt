@@ -1226,6 +1226,15 @@ class SwonalRepository(
     private fun setKeyOf(ui: KioskUiState): String =
         SetRepTracker.setKeyOf(ui.activeUser?.id, ui.currentStepIdx, ui.activeExerciseId)
 
+    /**
+     * Apply a change of user, routine step or exercise to the held count now instead of on the next
+     * telemetry frame, so a log never reads the previous set's count (see [SetRepTracker.onSetKey]).
+     */
+    private fun syncSetRepKey(ui: KioskUiState = _uiStateFlow.value): Int =
+        synchronized(telemetryLock) {
+            setRepTracker.onSetKey(setKeyOf(ui)).also { _setRepCountFlow.value = it }
+        }
+
     /** Start the next set's rep count at 0 (set logged, reps reset, workout ended). */
     private fun resetSetReps() {
         synchronized(telemetryLock) {
@@ -1482,6 +1491,8 @@ class SwonalRepository(
         scope.launch {
             val nextState = localEngine.setActiveUser(userId)
             _uiStateFlow.update { it.copy(sessionState = nextState) }
+            // The held count belongs to the previous user: drop it now, not on the next telemetry frame.
+            syncSetRepKey()
             if (canSendMotorViaServer()) {
                 sendWs(
                     buildJsonObject {
@@ -1828,14 +1839,21 @@ class SwonalRepository(
             }
 
             // The held set count, not telemetry.repCount: the V1 board zeroes that when the weight turns off.
-            val countedReps = _setRepCountFlow.value
+            // Synced to this set first, so a user, step or exercise change since the last frame reads 0.
+            val countedReps = syncSetRepKey(ui)
             val reps = when (val decision = SetRepsPolicy.decide(repsOverride, countedReps, step?.targetReps)) {
                 is SetRepsPolicy.Decision.Log -> decision.reps
                 is SetRepsPolicy.Decision.Confirm -> {
                     // Nothing counted and no explicit count: never log a guessed rep count; ask instead.
                     // The prompt is modal and covers WEIGHT OFF, and the weight can still be on here
-                    // (no rep counted yet, or a set already logged with the weight on), so release it first.
-                    disableWeight()
+                    // (no rep counted yet, or a set already logged with the weight on), so release it
+                    // first and wait for that. If the release fails, keep WEIGHT OFF reachable: no prompt.
+                    if (!disableWeightAndAwait()) {
+                        _effectsFlow.tryEmit(
+                            KioskEffect.ShowMessage("Could not release the weight. Tap WEIGHT OFF, then log the set again.")
+                        )
+                        return
+                    }
                     repConfirmSetKey = setKeyOf(ui)
                     _effectsFlow.tryEmit(KioskEffect.ConfirmReps(decision.suggestedReps))
                     return

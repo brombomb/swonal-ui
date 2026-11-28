@@ -42,13 +42,24 @@ class SetRepTracker {
      */
     fun onFrame(boardReps: Int, setKey: String): Int {
         val reps = boardReps.coerceAtLeast(0)
-        val previousKey = this.setKey
-        this.setKey = setKey
-        if (previousKey != null && previousKey != setKey) reset()
+        onSetKey(setKey)
         if (reps < baseline) baseline = 0 // the board restarted its count
         lastBoardReps = reps
         val counted = reps - baseline
         if (counted > 0) setReps = counted
+        return setReps
+    }
+
+    /**
+     * Apply a set change without waiting for a telemetry frame: a change of [setKey] starts a new set
+     * at 0, as in [onFrame]. Called when the user changes and before a log reads [setReps], so the
+     * previous user's count is never shown or logged for the next one.
+     * @return the current set's reps.
+     */
+    fun onSetKey(setKey: String): Int {
+        val previousKey = this.setKey
+        this.setKey = setKey
+        if (previousKey != null && previousKey != setKey) reset()
         return setReps
     }
 
