@@ -25,7 +25,7 @@ enum class MotorBootOutcome(val wireValue: String) {
     /** "Take over motor on boot" is on, but the root shell failed or timed out, so nothing was changed. */
     SKIPPED_ROOT_UNAVAILABLE("root_unavailable"),
 
-    /** "Take over motor on boot" is off: the stock motor service was re-enabled. */
+    /** "Take over motor on boot" is off: the stock motor service was re-enabled (whatever the daemon probe found). */
     RETURNED_TO_STOCK("returned_to_stock");
 
     companion object {
@@ -112,6 +112,15 @@ object BootPlanner {
         }
     }
 
+    /**
+     * Precedence: the setting first, then the probe.
+     * - Setting off: re-enable the stock motor service whatever the probe found, [DaemonPresence.UNKNOWN]
+     *   included. Off is the user's choice to give the motor back to stock Tonal, `pm enable` only undoes
+     *   an earlier `pm disable`, and the port is not touched, so it can't put a second owner on the motor.
+     *   A probe that failed to answer is no reason to keep stock Tonal disabled against that choice.
+     * - Setting on: take over only when the probe positively found the daemon; [DaemonPresence.NOT_FOUND]
+     *   and [DaemonPresence.UNKNOWN] change nothing about the motor.
+     */
     fun plan(daemon: DaemonPresence, takeOverMotor: Boolean, keepWifiAdb: Boolean): BootPlan {
         val commands = mutableListOf<String>()
         // ADB off: leave the adb props alone rather than actively turning ADB off, so a

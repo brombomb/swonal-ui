@@ -58,7 +58,8 @@ class BootReceiver : BroadcastReceiver() {
                 TAG,
                 "Root shell probe for the Swonal daemon failed (timedOut=${probe.timedOut} after " +
                     "${BootPlanner.ROOT_COMMAND_TIMEOUT_MS} ms limit, exit=${probe.exitCode}, " +
-                    "stdout='${probe.stdout}', stderr='${probe.stderr}'). Leaving the motor untouched."
+                    "stdout='${probe.stdout}', stderr='${probe.stderr}'). " +
+                    if (takeOverMotor) "Not taking over the motor." else "Take over is off: still re-enabling stock."
             )
         } else {
             Log.i(TAG, "Swonal daemon probe: $daemon (${probe.stdout})")

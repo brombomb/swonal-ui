@@ -80,6 +80,18 @@ class BootPlannerTest {
     }
 
     @Test
+    fun `takeover off re-enables stock even when the probe could not answer`() {
+        // The setting wins over the probe: off means "give the motor back to stock Tonal", and
+        // pm enable never touches the port, so an unanswered probe is no reason to skip it.
+        for (adb in listOf(true, false)) {
+            val plan = BootPlanner.plan(DaemonPresence.UNKNOWN, takeOverMotor = false, keepWifiAdb = adb)
+            assertEquals(MotorBootOutcome.RETURNED_TO_STOCK, plan.motorOutcome)
+            assertEquals(enableStock, plan.afterKioskExit.last())
+            assertFalse(plan.commands.any { "pm disable" in it || "ttyACM0" in it }, plan.commands.toString())
+        }
+    }
+
+    @Test
     fun `probe covers installer and runbook layouts and only runs as root`() {
         val probe = BootPlanner.daemonProbeCommand()
         for (marker in listOf(
@@ -123,7 +135,7 @@ class BootPlannerTest {
     }
 
     @Test
-    fun `unknown daemon leaves the motor untouched and explains why`() {
+    fun `unknown daemon with takeover on leaves the motor untouched and explains why`() {
         for (adb in listOf(true, false)) {
             val plan = BootPlanner.plan(DaemonPresence.UNKNOWN, takeOverMotor = true, keepWifiAdb = adb)
             assertEquals(MotorBootOutcome.SKIPPED_ROOT_UNAVAILABLE, plan.motorOutcome)
