@@ -54,18 +54,19 @@ class MotorAccessoryGate(
     }
 
     /**
-     * A daemon this Kiosk (re)connected to reports [reported] in its first frame. If that is the
-     * daemon's boot default while this Kiosk had told it something else, the daemon restarted and
-     * lost it, so re-send [target] (held like [apply]). Any other value, e.g. a BAR another client
-     * picked meanwhile, is left alone. One step under the lock, so a concurrent [sendNow] is never
-     * overwritten by the value it replaced.
+     * The first frame after a link to the daemon came back reports [reported]; before the link went
+     * away the daemon reported [lastSeen]. If it now shows its boot default but had something else,
+     * it restarted and lost it, so send [lastSeen] again (held like [apply]). That restores what the
+     * daemon had, whoever picked it. Anything else is left alone, and a change this Kiosk is already
+     * holding wins (it goes out on the next idle frame). One step under the lock, so a concurrent
+     * [sendNow] is never overwritten.
      */
-    fun restoreAfterReconnect(reported: String) {
+    fun restoreAfterReconnect(reported: String, lastSeen: String?) {
         synchronized(lock) {
-            val accessory = target ?: return
+            if (lastSeen == null || pending != null) return
             if (!reported.equals(DAEMON_BOOT_ACCESSORY, ignoreCase = true)) return
-            if (accessory.equals(reported, ignoreCase = true)) return
-            apply(accessory)
+            if (lastSeen.equals(reported, ignoreCase = true)) return
+            apply(lastSeen)
         }
     }
 

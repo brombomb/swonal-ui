@@ -104,42 +104,48 @@ class MotorAccessoryGateTest {
     }
 
     @Test
-    fun `a daemon that came back on its HANDLES boot default gets this Kiosk's attachment again`() {
-        gate.apply("BAR")
-        gate.restoreAfterReconnect("HANDLES")
-        assertEquals(listOf("BAR", "BAR"), sent)
+    fun `a daemon that came back on its HANDLES boot default gets back what it had`() {
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "BAR")
+        assertEquals(listOf("BAR"), sent)
+        assertEquals("BAR", gate.target)
 
         // Under load the restore waits for resistance to be off, like any automatic change.
         engaged = true
-        gate.restoreAfterReconnect("HANDLES")
-        assertEquals("BAR", gate.pending)
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "ROPE")
+        assertEquals("ROPE", gate.pending)
         engaged = false
         gate.flush()
-        assertEquals(listOf("BAR", "BAR", "BAR"), sent)
+        assertEquals(listOf("BAR", "ROPE"), sent)
     }
 
     @Test
-    fun `a reconnect leaves the daemon alone unless it shows the boot default and differs`() {
-        // Nothing told yet: hydration does the first send, not the restore.
-        gate.restoreAfterReconnect("HANDLES")
+    fun `a reconnect leaves the daemon alone unless it lost a non-default attachment`() {
+        // Nothing seen before the link went away (first connect): hydration does the first send.
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = null)
+        // It had HANDLES anyway, or it still shows what it had, or another client moved it off HANDLES.
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "handles")
+        gate.restoreAfterReconnect(reported = "BAR", lastSeen = "BAR")
+        gate.restoreAfterReconnect(reported = "ROPE", lastSeen = "BAR")
         assertEquals(emptyList<String>(), sent)
-
-        gate.apply("HANDLES")
-        gate.restoreAfterReconnect("HANDLES")
-        assertEquals(listOf("HANDLES"), sent)
-
-        // Another client switched the daemon to BAR (or ROPE) meanwhile: never downgrade it.
-        gate.apply("ROPE")
-        gate.restoreAfterReconnect("BAR")
-        gate.restoreAfterReconnect("rope")
-        assertEquals(listOf("HANDLES", "ROPE"), sent)
     }
 
     @Test
-    fun `a restore after a lifter's pick re-sends the pick, never the value it replaced`() {
+    fun `a change this Kiosk is already holding wins over the restore`() {
+        engaged = true
+        gate.apply("ROPE")
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "BAR")
+        assertEquals("ROPE", gate.pending)
+        engaged = false
+        gate.flush()
+        assertEquals(listOf("ROPE"), sent)
+    }
+
+    @Test
+    fun `a restore after a lifter's pick never brings back the value the pick replaced`() {
         gate.apply("ROPE")
         gate.sendNow("BAR")
-        gate.restoreAfterReconnect("HANDLES")
+        // The daemon restarted after the pick: it last reported BAR, so BAR goes back, not ROPE.
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "BAR")
         assertEquals(listOf("ROPE", "BAR", "BAR"), sent)
         assertEquals("BAR", gate.target)
     }

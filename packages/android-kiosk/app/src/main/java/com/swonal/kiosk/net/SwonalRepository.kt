@@ -525,8 +525,16 @@ class SwonalRepository(
     /** Set once the motor has been told the attachment resolved from the hydrated state. */
     private val motorAccessoryHydrated = AtomicBoolean(false)
 
-    /** Set on a daemon (re)connect: the next frame shows whether the daemon restarted on HANDLES. */
-    private val checkDaemonAccessoryOnNextFrame = AtomicBoolean(false)
+    /**
+     * Set when a link to the daemon comes back (local socket, or the server reporting its daemon):
+     * that link's next frame shows whether the daemon restarted on HANDLES.
+     */
+    private val checkLocalDaemonAccessory = AtomicBoolean(false)
+    private val checkServerDaemonAccessory = AtomicBoolean(false)
+
+    /** The attachment the daemon reported in the latest frame from either link. */
+    @Volatile
+    private var lastSeenDaemonAccessory: String? = null
 
     private val started = AtomicBoolean(false)
     private val logSetInFlight = AtomicBoolean(false)
@@ -573,7 +581,7 @@ class SwonalRepository(
                     }
                     if (connected) {
                         // The daemon boots on HANDLES, whatever it was told before a restart.
-                        restoreMotorAccessory()
+                        checkLocalDaemonAccessory.set(true)
                         val health = localDaemon.fetchDirectHealth()
                         if (health != null) {
                             _uiStateFlow.update { it.copy(isMockMode = health.mockMode) }
@@ -608,7 +616,7 @@ class SwonalRepository(
                     if (ui.syncMode == SyncMode.STANDALONE || !ui.wsConnected || !ui.daemonConnected || serverStalled) {
                         handleTelemetryFrame(frame, TelemetrySource.LOCAL)
                     }
-                    checkDaemonAccessoryAfterReconnect(frame)
+                    noteDaemonAccessory(frame, checkLocalDaemonAccessory)
                     cloudSyncManager.forwardTelemetry(frame)
                 }
             }
@@ -1204,15 +1212,15 @@ class SwonalRepository(
                 if (msg.connected) {
                     // Sent when our socket connects and when the server's daemon comes back. Either way
                     // the daemon may have restarted on HANDLES meanwhile (even if we never saw it go
-                    // down), so check the next frame.
-                    restoreMotorAccessory()
+                    // down), so check the next frame from the server.
+                    checkServerDaemonAccessory.set(true)
                     scope.launch { refreshDaemonHealth() }
                 }
             }
             is WsInboundMessage.Telemetry -> {
                 lastServerTelemetryAtMs = System.currentTimeMillis()
                 handleTelemetryFrame(msg.frame, TelemetrySource.SERVER)
-                checkDaemonAccessoryAfterReconnect(msg.frame)
+                noteDaemonAccessory(msg.frame, checkServerDaemonAccessory)
             }
             is WsInboundMessage.SessionStateUpdate -> {
                 val prevUser = _uiStateFlow.value.sessionState.activeUserId
@@ -1570,36 +1578,31 @@ class SwonalRepository(
     }
 
     /**
-     * After a daemon (re)connect, re-sends the attachment this Kiosk last told the motor, but only if
-     * the next frame shows the daemon restarted on its HANDLES boot default (see
-     * [MotorAccessoryGate.restoreAfterReconnect]). A plain reconnect, or an attachment another client
-     * picked meanwhile, is left alone. Re-sending this Kiosk's own value rather than re-resolving
-     * keeps an attachment the lifter picked by hand. It goes through the gate, so it waits until a
-     * fresh frame shows resistance off. Before this Kiosk has told the motor anything,
+     * Records the daemon's reported attachment from every frame. On the first frame after [armed]'s
+     * link came back, if the daemon now shows its HANDLES boot default but had something else before,
+     * it restarted: the gate sends the earlier attachment again, whoever picked it, once resistance is
+     * off (see [MotorAccessoryGate.restoreAfterReconnect]). Re-sending what the daemon had, rather than
+     * re-resolving, keeps an attachment picked by hand. Before this Kiosk has told the motor anything,
      * [syncMotorAccessoryAfterHydration] does the first send.
      */
-    private fun restoreMotorAccessory() {
-        checkDaemonAccessoryOnNextFrame.set(true)
-    }
-
-    private fun checkDaemonAccessoryAfterReconnect(frame: TelemetryFrame) {
-        if (checkDaemonAccessoryOnNextFrame.compareAndSet(true, false)) {
-            motorAccessoryGate.restoreAfterReconnect(frame.accessory)
+    private fun noteDaemonAccessory(frame: TelemetryFrame, armed: AtomicBoolean) {
+        if (armed.compareAndSet(true, false)) {
+            motorAccessoryGate.restoreAfterReconnect(frame.accessory, lastSeenDaemonAccessory)
         }
+        lastSeenDaemonAccessory = frame.accessory
     }
 
     /**
      * Once the lifters' defaults are loaded, the first time: send the resolved attachment, since the
-     * daemon may already have been told one from the cached (default-less) state. Later calls only
-     * restore the last one, so a reconnect or settings change never overrides a hand-picked attachment.
-     * Not called from [refreshAppState]: that runs on every catalog/user sync message.
+     * daemon may already have been told one from the cached (default-less) state. Later calls (an
+     * unlock, a settings change) send nothing, so they never override a hand-picked attachment; a
+     * daemon restart is handled by [noteDaemonAccessory]. Not called from [refreshAppState]: that
+     * runs on every catalog/user sync message.
      */
     private fun syncMotorAccessoryAfterHydration() {
         if (_uiStateFlow.value.authRequired) return
         if (motorAccessoryHydrated.compareAndSet(false, true)) {
             _uiStateFlow.value.activeAccessory?.let { applyMotorAccessory(it) }
-        } else {
-            restoreMotorAccessory()
         }
     }
 
