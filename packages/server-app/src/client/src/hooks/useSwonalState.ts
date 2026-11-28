@@ -25,6 +25,7 @@ import {
 } from '../types';
 import { soundEngine } from '../utils/soundEngine';
 import { hexToRgba, WeightUnit } from '../utils/units';
+import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
 
 interface SpotifySdkPlayer {
   connect: () => Promise<boolean>;
@@ -1207,10 +1208,9 @@ export function useSwonalState() {
         setWeight(step.targetWeightLb, step.mode, step.modifierPct);
         return;
       }
-      if (exercises.length > 0 && activeExercise) {
-        const idx = exercises.findIndex((e) => e.id === activeExercise.id);
-        const nextIdx = (idx + delta + exercises.length) % exercises.length;
-        const nextEx = exercises[nextIdx];
+      // Also works when the selected exercise is gone: it then picks one from the library.
+      const nextEx = nextFreeLiftExercise(exercises, activeExercise?.id ?? null, delta);
+      if (nextEx) {
         setSelectedExerciseId(nextEx.id);
         sendWs({ type: 'set_accessory', accessory: nextEx.accessory });
       }
