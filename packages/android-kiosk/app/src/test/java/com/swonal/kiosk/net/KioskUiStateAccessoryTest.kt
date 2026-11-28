@@ -80,6 +80,19 @@ class KioskUiStateAccessoryTest {
     }
 
     @Test
+    fun `a free-lift rotation only changes the attachment when the next partner's default does`() {
+        // Row resolves to HANDLES for both (its own accessory for Ana, Ben's HANDLES default), so an
+        // attachment picked by hand, say BAR, is left alone.
+        assertNull(state.rotationAccessoryChange(row, fromUserId = "ana", toUserId = "ben"))
+        // Bench is BAR for Ana but Ben's default is HANDLES: switch for Ben, and back for Ana.
+        assertEquals("HANDLES", state.rotationAccessoryChange(bench, fromUserId = "ana", toUserId = "ben"))
+        assertEquals("BAR", state.rotationAccessoryChange(bench, fromUserId = "ben", toUserId = "ana"))
+        // Two lifters without defaults: never a change.
+        val noDefaults = state.copy(preferredAccessories = emptyMap())
+        assertNull(noDefaults.rotationAccessoryChange(bench, fromUserId = "ana", toUserId = "ben"))
+    }
+
+    @Test
     fun `without Work-In the active lifter also lifts the next set`() {
         assertEquals("ana", state.nextLifterId)
         val oneListed = state.copy(

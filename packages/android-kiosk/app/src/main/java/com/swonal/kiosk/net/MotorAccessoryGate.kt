@@ -64,4 +64,17 @@ class MotorAccessoryGate(
             send(accessory)
         }
     }
+
+    companion object {
+        /** How old the latest telemetry frame may be for its weight state to count. */
+        const val TELEMETRY_FRESH_MS = 1_000L
+
+        /**
+         * Whether an automatic change may go out now: the Kiosk is unlocked and a recent frame says
+         * resistance is off. Fails closed: before the first frame (or when frames stop, or the clock
+         * steps back) "off" is unknown, so the change waits for the next idle frame's flush.
+         */
+        fun allowsAutomaticSend(authRequired: Boolean, engaged: Boolean, nowMs: Long, lastFrameAtMs: Long): Boolean =
+            !authRequired && !engaged && lastFrameAtMs > 0L && (nowMs - lastFrameAtMs) in 0L..TELEMETRY_FRESH_MS
+    }
 }

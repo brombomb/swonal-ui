@@ -1,7 +1,9 @@
 package com.swonal.kiosk.net
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class MotorAccessoryGateTest {
@@ -61,6 +63,44 @@ class MotorAccessoryGateTest {
         engaged = false
         gate.flush()
         assertEquals(listOf("BAR"), sent)
+    }
+
+    @Test
+    fun `automatic sends need a fresh frame that says resistance is off`() {
+        val now = 10_000L
+        val fresh = MotorAccessoryGate.TELEMETRY_FRESH_MS
+        assertTrue(MotorAccessoryGate.allowsAutomaticSend(authRequired = false, engaged = false, nowMs = now, lastFrameAtMs = now - 30))
+        assertTrue(MotorAccessoryGate.allowsAutomaticSend(false, false, now, now - fresh))
+        // No frame yet, a stale frame, or a clock that stepped back: weight state unknown, so wait.
+        assertFalse(MotorAccessoryGate.allowsAutomaticSend(false, false, now, 0L))
+        assertFalse(MotorAccessoryGate.allowsAutomaticSend(false, false, now, now - fresh - 1))
+        assertFalse(MotorAccessoryGate.allowsAutomaticSend(false, false, now, now + 5_000))
+        // Engaged or locked.
+        assertFalse(MotorAccessoryGate.allowsAutomaticSend(false, true, now, now - 30))
+        assertFalse(MotorAccessoryGate.allowsAutomaticSend(true, false, now, now - 30))
+    }
+
+    @Test
+    fun `a change made before any telemetry is held until the first idle frame, not sent blind`() {
+        var lastFrameAt = 0L
+        var frameEngaged = false
+        val sends = mutableListOf<String>()
+        val g = MotorAccessoryGate(
+            canSendNow = { MotorAccessoryGate.allowsAutomaticSend(false, frameEngaged, 5_000L, lastFrameAt) },
+            send = { sends += it }
+        )
+        g.apply("HANDLES")
+        assertEquals(emptyList<String>(), sends)
+
+        // First frame says another client's set is under load: still held.
+        lastFrameAt = 4_990L
+        frameEngaged = true
+        g.flush()
+        assertEquals(emptyList<String>(), sends)
+
+        frameEngaged = false
+        g.flush()
+        assertEquals(listOf("HANDLES"), sends)
     }
 
     @Test

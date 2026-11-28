@@ -153,6 +153,16 @@ data class KioskUiState(
             return ids[(sessionState.activePartnerIndex + 1) % ids.size]
         }
 
+    /**
+     * The attachment to switch to when a free lift of [exercise] rotates from [fromUserId] to
+     * [toUserId], or null when it resolves the same for both, so an attachment picked by hand stays.
+     */
+    fun rotationAccessoryChange(exercise: Exercise, fromUserId: String, toUserId: String): String? {
+        val before = accessoryFor(exercise, null, fromUserId)
+        val after = accessoryFor(exercise, null, toUserId)
+        return after.takeIf { it != before }
+    }
+
     val activeExercise: Exercise?
         get() {
             val stepExId = currentStep?.exerciseId
@@ -498,7 +508,14 @@ class SwonalRepository(
      * (see [applyMotorAccessory]); an explicit pick ([setAccessory]) replaces anything waiting.
      */
     private val motorAccessoryGate = MotorAccessoryGate(
-        canSendNow = { !_uiStateFlow.value.authRequired && !isWeightCurrentlyEngaged() },
+        canSendNow = {
+            MotorAccessoryGate.allowsAutomaticSend(
+                authRequired = _uiStateFlow.value.authRequired,
+                engaged = isWeightCurrentlyEngaged(),
+                nowMs = System.currentTimeMillis(),
+                lastFrameAtMs = maxOf(lastLocalTelemetryAtMs, lastServerTelemetryAtMs)
+            )
+        },
         send = ::sendAccessoryToMotor
     )
 
@@ -519,6 +536,12 @@ class SwonalRepository(
     private var lastServerFrameAtMs: Long = 0L
     @Volatile
     private var lastServerTelemetryAtMs: Long = 0L
+    /** When the last frame arrived from the local daemon, so the accessory gate knows it is current. */
+    @Volatile
+    private var lastLocalTelemetryAtMs: Long = 0L
+    /** Set when the server reports its daemon gone, so its return (not every reconnect) restores the attachment. */
+    @Volatile
+    private var serverDaemonSeenDown = false
     @Volatile
     private var wsReconnectJob: Job? = null
     @Volatile
@@ -561,6 +584,7 @@ class SwonalRepository(
 
             managedJobs += scope.launch {
                 localDaemon.localTelemetry.collect { frame ->
+                    lastLocalTelemetryAtMs = System.currentTimeMillis()
                     emitRawLocalBroadcast(
                         SwonalJson.encodeToString(
                             buildJsonObject {
@@ -1176,9 +1200,14 @@ class SwonalRepository(
             WsInboundMessage.Pong -> Unit
             is WsInboundMessage.DaemonStatus -> {
                 _uiStateFlow.update { it.copy(daemonConnected = msg.connected) }
+                if (!msg.connected) serverDaemonSeenDown = true
                 if (msg.connected) {
-                    // The server's daemon came back (it boots on HANDLES): tell it the attachment again.
-                    restoreMotorAccessory()
+                    // The server also sends this on every connect of ours. Only a daemon that went away
+                    // and came back (it boots on HANDLES) needs the attachment again.
+                    if (serverDaemonSeenDown) {
+                        serverDaemonSeenDown = false
+                        restoreMotorAccessory()
+                    }
                     scope.launch { refreshDaemonHealth() }
                 }
             }
@@ -1536,12 +1565,13 @@ class SwonalRepository(
     }
 
     /**
-     * Tells a (re)connected daemon the attachment it should be on: the last one it was told or
-     * held back, else what the current exercise resolves to. Re-sending the last one rather than
-     * re-resolving keeps an attachment the lifter picked by hand across a daemon restart.
+     * Tells a (re)connected daemon the attachment this Kiosk last told it (or held back). Re-sending
+     * that rather than re-resolving keeps an attachment the lifter picked by hand across a daemon
+     * restart. Before this Kiosk has told it anything, [syncMotorAccessoryAfterHydration] does.
+     * It goes through the gate, so it waits until a fresh frame shows resistance off.
      */
     private fun restoreMotorAccessory() {
-        val accessory = motorAccessoryGate.target ?: _uiStateFlow.value.activeAccessory ?: return
+        val accessory = motorAccessoryGate.target ?: return
         applyMotorAccessory(accessory)
     }
 
@@ -2061,8 +2091,13 @@ class SwonalRepository(
                     finishWorkoutInternal()
                 }
             } else if (resp.partnerRotation != null) {
-                // Free-lift Work-In: same exercise, but the next partner's default may differ.
-                applyMotorAccessory(updatedUi.accessoryFor(exercise, null, effectiveUid))
+                // Free-lift Work-In: same exercise, next partner. Only their default can change the
+                // attachment, so a hand-picked one is kept, and skip it if the lifter has moved on to
+                // another exercise meanwhile (selecting it already applied that one's attachment).
+                val ex = updatedUi.activeExercise
+                if (ex != null && ex.id == exercise.id) {
+                    updatedUi.rotationAccessoryChange(ex, user.id, effectiveUid)?.let { applyMotorAccessory(it) }
+                }
             }
         } finally {
             logSetInFlight.set(false)
