@@ -71,6 +71,9 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
 
+/** [MainActivity.renderArmAlignmentBadgeIfChanged] cache key while there is no active exercise. */
+private const val NO_ARM_TARGET_KEY = "no-exercise"
+
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityKioskBinding
@@ -1343,7 +1346,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderArmAlignmentBadgeIfChanged(frame: TelemetryFrame, ui: KioskUiState) {
-        val ex = ui.activeExercise ?: return
+        val ex = ui.activeExercise ?: run {
+            // No exercise (e.g. a routine step whose exercise is missing): don't leave the previous
+            // movement's targets and aligned colors next to "Exercise not found".
+            if (lastArmSyncKey != NO_ARM_TARGET_KEY) {
+                lastArmSyncKey = NO_ARM_TARGET_KEY
+                lastArmExerciseId = null
+                lastArmStatus = null
+                binding.tvArmSync.text = android.text.SpannableString("Target  --\nNo movement selected").apply {
+                    setSpan(
+                        android.text.style.ForegroundColorSpan(currentPalette.textMuted),
+                        0,
+                        length,
+                        android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+                    )
+                }
+                binding.btnArmSync.background =
+                    currentPalette.elevatedPillDrawable(resources.displayMetrics.density, 10f, interactive = true)
+                binding.btnArmInfo.setColorFilter(currentPalette.textMuted)
+            }
+            return
+        }
         val alignment = ArmAlignmentHelper.evaluate(frame, ex)
         val arms = frame.armPositions
 
