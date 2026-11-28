@@ -1056,10 +1056,9 @@ export function useSwonalState() {
     sendWs({ type: 'skip_rest_timer' });
     // Back to a free lift, as on natural completion: drop the routine item's pick for the
     // exercise's own attachment. Sent before the awaited /complete, so an exercise picked while it
-    // runs sends its own attachment after this one, not before. Through the Node server the daemon
-    // handles the disable_weight above first; the Kiosk-embedded server doesn't strictly order the
-    // two (a follow-up holds automatic changes until telemetry shows resistance off). A free-lift
-    // session keeps whatever attachment the lifter chose.
+    // runs sends its own attachment after this one, not before. Both the Node server and the
+    // Kiosk-embedded server put the disable_weight above on the daemon socket first, so the daemon
+    // applies this with resistance off. A free-lift session keeps whatever attachment the lifter chose.
     if (wasInRoutine && activeExercise) {
       sendWs({ type: 'set_accessory', accessory: activeExercise.accessory });
     }

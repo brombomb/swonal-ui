@@ -525,6 +525,9 @@ class SwonalRepository(
     /** Set once the motor has been told the attachment resolved from the hydrated state. */
     private val motorAccessoryHydrated = AtomicBoolean(false)
 
+    /** Set on a daemon (re)connect: the next frame shows whether the daemon restarted on HANDLES. */
+    private val checkDaemonAccessoryOnNextFrame = AtomicBoolean(false)
+
     private val started = AtomicBoolean(false)
     private val logSetInFlight = AtomicBoolean(false)
     private val lastEnableTapMs = AtomicLong(0L)
@@ -605,6 +608,7 @@ class SwonalRepository(
                     if (ui.syncMode == SyncMode.STANDALONE || !ui.wsConnected || !ui.daemonConnected || serverStalled) {
                         handleTelemetryFrame(frame, TelemetrySource.LOCAL)
                     }
+                    checkDaemonAccessoryAfterReconnect(frame)
                     cloudSyncManager.forwardTelemetry(frame)
                 }
             }
@@ -1199,8 +1203,8 @@ class SwonalRepository(
                 _uiStateFlow.update { it.copy(daemonConnected = msg.connected) }
                 if (msg.connected) {
                     // Sent when our socket connects and when the server's daemon comes back. Either way
-                    // the daemon may have restarted on HANDLES meanwhile, so tell it this Kiosk's
-                    // attachment again (held until a fresh frame shows resistance off).
+                    // the daemon may have restarted on HANDLES meanwhile (even if we never saw it go
+                    // down), so check the next frame.
                     restoreMotorAccessory()
                     scope.launch { refreshDaemonHealth() }
                 }
@@ -1208,6 +1212,7 @@ class SwonalRepository(
             is WsInboundMessage.Telemetry -> {
                 lastServerTelemetryAtMs = System.currentTimeMillis()
                 handleTelemetryFrame(msg.frame, TelemetrySource.SERVER)
+                checkDaemonAccessoryAfterReconnect(msg.frame)
             }
             is WsInboundMessage.SessionStateUpdate -> {
                 val prevUser = _uiStateFlow.value.sessionState.activeUserId
@@ -1420,6 +1425,9 @@ class SwonalRepository(
 
     /** Always allowed (even while locked or backgrounded): disengages via local fail-safe + server WS in parallel. */
     fun disableWeight() {
+        // Queue it on the local socket now, so a command sent right after (e.g. a web client's
+        // disable_weight then set_accessory) reaches the daemon after the disable, not before.
+        localDaemon.disableWeightDirect()
         scope.launch(Dispatchers.IO) {
             localDaemon.emergencyDisableWeight()
         }
@@ -1562,13 +1570,22 @@ class SwonalRepository(
     }
 
     /**
-     * Tells a (re)connected daemon the attachment this Kiosk last told it (or held back). Re-sending
-     * that rather than re-resolving keeps an attachment the lifter picked by hand across a daemon
-     * restart. Before this Kiosk has told it anything, [syncMotorAccessoryAfterHydration] does.
-     * It goes through the gate, so it waits until a fresh frame shows resistance off.
+     * After a daemon (re)connect, re-sends the attachment this Kiosk last told the motor, but only if
+     * the next frame shows the daemon restarted on its HANDLES boot default (see
+     * [MotorAccessoryGate.restoreAfterReconnect]). A plain reconnect, or an attachment another client
+     * picked meanwhile, is left alone. Re-sending this Kiosk's own value rather than re-resolving
+     * keeps an attachment the lifter picked by hand. It goes through the gate, so it waits until a
+     * fresh frame shows resistance off. Before this Kiosk has told the motor anything,
+     * [syncMotorAccessoryAfterHydration] does the first send.
      */
     private fun restoreMotorAccessory() {
-        motorAccessoryGate.reapplyTarget()
+        checkDaemonAccessoryOnNextFrame.set(true)
+    }
+
+    private fun checkDaemonAccessoryAfterReconnect(frame: TelemetryFrame) {
+        if (checkDaemonAccessoryOnNextFrame.compareAndSet(true, false)) {
+            motorAccessoryGate.restoreAfterReconnect(frame.accessory)
+        }
     }
 
     /**

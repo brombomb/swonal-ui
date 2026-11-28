@@ -240,6 +240,14 @@ class LocalDaemonFailSafeClient(
     fun enableWeightDirect(): Boolean =
         sendIfOpen(buildJsonObject { put("type", "enable_weight") })
 
+    /**
+     * Queues `disable_weight` on the open socket right away, on the caller's thread, so anything the
+     * caller sends next on this socket reaches the daemon after it. [emergencyDisableWeight] is still
+     * the fail-safe (HTTP fallback, retries); sending disable twice is harmless.
+     */
+    fun disableWeightDirect(): Boolean =
+        sendIfOpen(buildJsonObject { put("type", "disable_weight") })
+
     fun setWeightDirect(weightLb: Double, profile: String, modifierPct: Int): Boolean {
         return sendIfOpen(
             buildJsonObject {

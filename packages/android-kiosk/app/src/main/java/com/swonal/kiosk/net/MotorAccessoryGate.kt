@@ -54,13 +54,17 @@ class MotorAccessoryGate(
     }
 
     /**
-     * Re-send [target] (e.g. to a daemon that restarted on HANDLES), holding it like [apply] does.
-     * Reading and applying it is one step under the lock, so a concurrent [sendNow] can never be
+     * A daemon this Kiosk (re)connected to reports [reported] in its first frame. If that is the
+     * daemon's boot default while this Kiosk had told it something else, the daemon restarted and
+     * lost it, so re-send [target] (held like [apply]). Any other value, e.g. a BAR another client
+     * picked meanwhile, is left alone. One step under the lock, so a concurrent [sendNow] is never
      * overwritten by the value it replaced.
      */
-    fun reapplyTarget() {
+    fun restoreAfterReconnect(reported: String) {
         synchronized(lock) {
             val accessory = target ?: return
+            if (!reported.equals(DAEMON_BOOT_ACCESSORY, ignoreCase = true)) return
+            if (accessory.equals(reported, ignoreCase = true)) return
             apply(accessory)
         }
     }
@@ -93,6 +97,9 @@ class MotorAccessoryGate(
     companion object {
         /** How old the latest telemetry frame may be for its weight state to count. */
         const val TELEMETRY_FRESH_MS = 1_000L
+
+        /** What tonal-daemon's motor bridge sets as `active_accessory` when it starts. */
+        const val DAEMON_BOOT_ACCESSORY = "HANDLES"
 
         /**
          * Whether an automatic change may go out now: the Kiosk is unlocked and a recent frame says
