@@ -3,6 +3,10 @@ package com.swonal.kiosk.net
 import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.TelemetryFrame
+import com.swonal.kiosk.model.WorkoutBlock
+import com.swonal.kiosk.model.WorkoutBlockItem
+import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.util.IdleActivityTracker
 import com.swonal.kiosk.util.PlaintextTestCipher
 import fi.iki.elonen.NanoHTTPD
@@ -11,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -26,6 +31,9 @@ import org.junit.jupiter.api.Test
 import java.io.IOException
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -96,38 +104,46 @@ class RepCountPromptRepositoryTest {
             }
         }
         mockDaemon.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+        localDaemon = newLocalDaemon(scope)
+        repo = newRepo(scope, localDaemon)
+        val ui = repo.uiStateFlow.value
+        assertEquals("u-alex", ui.activeUser?.id)
+        assertTrue(ui.activeExercise != null)
+    }
+
+    private fun newLocalDaemon(repoScope: CoroutineScope) = LocalDaemonFailSafeClient(
+        daemonBaseUrlProvider = { "http://127.0.0.1:${mockDaemon.listeningPort}" },
+        scope = repoScope,
+        uiAliveCheck = { true }
+    )
+
+    /** A repository on [repoScope]; its effects and logged sets are collected on [scope]. */
+    private fun newRepo(repoScope: CoroutineScope, daemon: LocalDaemonFailSafeClient): SwonalRepository {
         val tempDir = Files.createTempDirectory("swonal-rep-prompt-test-").toFile()
         val prefs = SwonalPreferences(testContext(tempDir))
         prefs.localDaemonUrl = "http://127.0.0.1:${mockDaemon.listeningPort}"
-        localDaemon = LocalDaemonFailSafeClient(
-            daemonBaseUrlProvider = { "http://127.0.0.1:${mockDaemon.listeningPort}" },
-            scope = scope,
-            uiAliveCheck = { true }
-        )
-        repo = SwonalRepository(
+        val r = SwonalRepository(
             prefs = prefs,
-            scope = scope,
-            localDaemonOverride = localDaemon,
+            scope = repoScope,
+            localDaemonOverride = daemon,
             localDbPath = ":memory:",
             seedCatalogJson = SEED,
             secretCipherOverride = PlaintextTestCipher
         )
         runBlocking {
-            repo.localEngine.initialize(SEED, includeDemoUsersAndRoutines = false)
-            repo.refreshAppState()
+            r.localEngine.initialize(SEED, includeDemoUsersAndRoutines = false)
+            r.refreshAppState()
         }
-        scope.launch(start = CoroutineStart.UNDISPATCHED) { repo.effectsFlow.collect { effects += it } }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) { r.effectsFlow.collect { effects += it } }
         scope.launch(start = CoroutineStart.UNDISPATCHED) {
-            repo.wsBroadcastFlow.collect { text ->
+            r.wsBroadcastFlow.collect { text ->
                 val obj = SwonalJson.parseToJsonElement(text).jsonObject
                 if (obj["type"]?.jsonPrimitive?.content == "set_logged") {
                     loggedReps += obj["setLog"]!!.jsonObject["repsCompleted"]!!.jsonPrimitive.int
                 }
             }
         }
-        val ui = repo.uiStateFlow.value
-        assertEquals("u-alex", ui.activeUser?.id)
-        assertTrue(ui.activeExercise != null)
+        return r
     }
 
     @AfterEach
@@ -169,6 +185,22 @@ class RepCountPromptRepositoryTest {
     }
 
     @Test
+    fun `release accepted but telemetry still reports the weight on - no prompt`() {
+        // The local socket stays open and takes the disable message, and HTTP disable answers OK,
+        // but the daemon keeps reporting the weight on.
+        wsFrames = listOf(telemetry(repCount = 0, weightEnabled = true))
+        localDaemon.start()
+        awaitTrue("weight reported on") { repo.isWeightCurrentlyEngaged() && localDaemon.connected.value }
+
+        repo.logCompletedSet()
+        awaitTrue("message about the failed release") {
+            effects.any { it is KioskEffect.ShowMessage && it.message.contains("Could not release the weight") }
+        }
+        assertTrue(effects.none { it is KioskEffect.ConfirmReps }, "blocking prompt opened while the weight is on")
+        assertTrue(loggedReps.isEmpty())
+    }
+
+    @Test
     fun `reps counted for one user are not logged for the next`() {
         wsFrames = listOf(telemetry(repCount = 3, weightEnabled = false))
         repo.start()
@@ -206,6 +238,99 @@ class RepCountPromptRepositoryTest {
         }
         Thread.sleep(200)
         assertTrue(loggedReps.isEmpty())
+    }
+
+    @Test
+    fun `confirmed count is not logged after the workout ended`() {
+        repo.logCompletedSet(5) // first set: creates the session
+        awaitTrue("first set logged") { loggedReps == listOf(5) }
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId
+        assertTrue(sessionId != null)
+
+        repo.logCompletedSet()
+        awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
+        // The companion finishes the workout while the prompt is open (EmbeddedApiRouter's complete route).
+        runBlocking {
+            repo.localEngine.completeSession(sessionId!!)
+            repo.refreshAppState()
+        }
+        repo.confirmRepCount(8)
+        awaitTrue("message saying nothing was logged") {
+            effects.any { it is KioskEffect.ShowMessage && it.message.contains("Nothing was logged") }
+        }
+        Thread.sleep(200)
+        assertEquals(listOf(5), loggedReps, "the entered reps went into a new session")
+    }
+
+    @Test
+    fun `confirmed count is not logged after the companion logged the set`() {
+        repo.logCompletedSet()
+        awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
+        // The companion logs this set through the kiosk's engine (EmbeddedApiRouter's sets route).
+        runBlocking {
+            val exerciseId = repo.uiStateFlow.value.activeExercise!!.id
+            val session = repo.localEngine.createSession("u-alex", null)
+            repo.localEngine.logSet(
+                sessionId = session.id, userId = "u-alex", exerciseId = exerciseId,
+                setNumber = 1, weightLb = 25.0, repsCompleted = 6
+            )
+            repo.refreshAppState()
+        }
+        repo.confirmRepCount(8)
+        awaitTrue("message saying nothing was logged") {
+            effects.any { it is KioskEffect.ShowMessage && it.message.contains("Nothing was logged") }
+        }
+        Thread.sleep(200)
+        assertTrue(loggedReps.isEmpty(), "the set was logged twice: $loggedReps")
+    }
+
+    @Test
+    fun `auto-logged reps are not logged for a step that changed before the log ran`() {
+        // A single-threaded repository scope that the test can hold, so the step changes after the
+        // disengage frame queued the auto-log and before it runs.
+        val executor = Executors.newSingleThreadExecutor()
+        val gatedScope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
+        try {
+            val r = newRepo(gatedScope, newLocalDaemon(gatedScope))
+            r.startWorkoutTemplate(
+                WorkoutTemplate(
+                    id = "t-test", userId = "u-alex", name = "Test",
+                    blocks = listOf(
+                        WorkoutBlock(
+                            items = listOf(
+                                WorkoutBlockItem("ex-bench", sets = 1, targetReps = 3),
+                                WorkoutBlockItem("ex-row", sets = 1, targetReps = 3)
+                            )
+                        )
+                    )
+                )
+            )
+            awaitTrue("routine started") { r.uiStateFlow.value.sessionState.activeSessionId != null }
+            val started = CountDownLatch(1)
+            val release = CountDownLatch(1)
+            gatedScope.launch {
+                started.countDown()
+                release.await(5, TimeUnit.SECONDS)
+            }
+            assertTrue(started.await(5, TimeUnit.SECONDS))
+
+            // 3 bench reps (the step's target), weight off: the V1 reads 0 in that frame.
+            listOf(0 to true, 2 to true, 3 to true, 0 to false).forEach { (reps, on) ->
+                r.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = on, repCount = reps))
+            }
+            r.stepRoutine(1) // e.g. from the companion, before the queued auto-log runs
+            assertEquals("ex-row", r.uiStateFlow.value.activeExerciseId)
+            release.countDown()
+
+            awaitTrue("message saying nothing was logged") {
+                effects.any { it is KioskEffect.ShowMessage && it.message.contains("before it was auto-logged") }
+            }
+            Thread.sleep(200)
+            assertTrue(loggedReps.isEmpty(), "bench reps were logged for the next step: $loggedReps")
+        } finally {
+            gatedScope.cancel()
+            executor.shutdownNow()
+        }
     }
 
     private fun telemetry(repCount: Int, weightEnabled: Boolean): String =

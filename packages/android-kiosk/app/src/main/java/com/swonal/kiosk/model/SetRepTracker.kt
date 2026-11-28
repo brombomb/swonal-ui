@@ -80,6 +80,15 @@ class SetRepTracker {
             "${userId ?: "none"}:$stepIdx:${exerciseId ?: "none"}"
 
         /**
+         * Whether a "No reps counted" prompt opened in [promptSessionId] still belongs to the current
+         * workout. A workout that ended (e.g. finished from the companion) or was replaced since then
+         * invalidates it. No session yet when it opened (Free Lift before its first set) matches the
+         * session that logging the set creates.
+         */
+        fun isSameWorkout(promptSessionId: String?, activeSessionId: String?): Boolean =
+            promptSessionId == null || promptSessionId == activeSessionId
+
+        /**
          * Whether a set that another client logged (a server `set_logged` broadcast) used up the held
          * count of the current set: same exercise, and the same session unless this kiosk has none
          * yet. A set for another exercise or session leaves the count alone. Sets logged through the

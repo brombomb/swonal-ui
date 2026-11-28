@@ -143,6 +143,17 @@ class SetRepTrackerTest {
     }
 
     @Test
+    fun `rep prompt belongs to the workout it opened in`() {
+        assertTrue(SetRepTracker.isSameWorkout("session-1", "session-1"))
+        // Free Lift before its first set: logging creates the session.
+        assertTrue(SetRepTracker.isSameWorkout(null, "session-1"))
+        assertTrue(SetRepTracker.isSameWorkout(null, null))
+        // The workout ended (e.g. finished from the companion) or another one started.
+        assertFalse(SetRepTracker.isSameWorkout("session-1", null))
+        assertFalse(SetRepTracker.isSameWorkout("session-1", "session-2"))
+    }
+
+    @Test
     fun `key change mid-set does not carry the board's count into the new set`() {
         val tracker = SetRepTracker()
         tracker.replay(listOf(Frame(0, true), Frame(5, true)))

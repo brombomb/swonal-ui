@@ -1173,8 +1173,12 @@ class SwonalRepository(
         }
     }
 
+    /** For tests: handle one local daemon frame on the caller's thread, as the local telemetry collector does. */
+    internal fun handleLocalTelemetryFrame(frame: TelemetryFrame) = handleTelemetryFrame(frame, TelemetrySource.LOCAL)
+
     private fun handleTelemetryFrame(frame: TelemetryFrame, source: TelemetrySource) {
         var shouldAutoLogReps: Int? = null
+        var shouldAutoLogSetKey: String? = null
 
         synchronized(telemetryLock) {
             val sourceSwitched = (activeTelemetrySource != TelemetrySource.NONE && activeTelemetrySource != source)
@@ -1205,6 +1209,7 @@ class SwonalRepository(
                     if (autoReps != null && stepKey != lastAutoLoggedStepKey) {
                         lastAutoLoggedStepKey = stepKey
                         shouldAutoLogReps = autoReps
+                        shouldAutoLogSetKey = setKeyOf(ui)
                     }
                 }
                 if (frame.repCount > oldReps) {
@@ -1217,8 +1222,16 @@ class SwonalRepository(
         }
 
         val repsToLog = shouldAutoLogReps
-        if (repsToLog != null) {
-            scope.launch { logCompletedSetInternal(repsToLog) }
+        val setKeyToLog = shouldAutoLogSetKey
+        if (repsToLog != null && setKeyToLog != null) {
+            // Bound to the set the reps were counted for: the step or exercise can change before this runs.
+            scope.launch {
+                logCompletedSetInternal(
+                    repsToLog,
+                    expectedSetKey = setKeyToLog,
+                    setChangedMessage = "The set changed before it was auto-logged. Nothing was logged."
+                )
+            }
         }
     }
 
@@ -1241,6 +1254,8 @@ class SwonalRepository(
             setRepTracker.reset()
             _setRepCountFlow.value = setRepTracker.setReps
         }
+        // The set an open "No reps counted" prompt asks about is used up too (e.g. logged from the companion).
+        repConfirmTarget = null
     }
 
     private fun handleSafetyEvent(event: SafetyEvent) {
@@ -1808,22 +1823,35 @@ class SwonalRepository(
         scope.launch { logCompletedSetInternal(repsOverride) }
     }
 
-    /** The set (see [setKeyOf]) that the open "No reps counted" prompt asks about. */
+    /** The set (see [setKeyOf]) and workout session that the open "No reps counted" prompt asks about. */
+    private data class RepConfirmTarget(val setKey: String, val sessionId: String?)
+
     @Volatile
-    private var repConfirmSetKey: String? = null
+    private var repConfirmTarget: RepConfirmTarget? = null
 
     /**
      * "No reps counted" prompt: log the entered count, but only for the set that opened the prompt.
-     * If the user, routine step or exercise changed while it was open (e.g. from the companion),
-     * nothing is logged and the kiosk says so.
+     * If the user, routine step or exercise changed while it was open (e.g. from the companion), the
+     * set was logged elsewhere or its workout ended, nothing is logged and the kiosk says so.
      */
     fun confirmRepCount(reps: Int) {
         if (_uiStateFlow.value.authRequired) return
-        val setKey = repConfirmSetKey ?: return
-        scope.launch { logCompletedSetInternal(reps, expectedSetKey = setKey) }
+        val target = repConfirmTarget
+        if (target == null) {
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(PROMPT_SET_CHANGED))
+            return
+        }
+        scope.launch {
+            logCompletedSetInternal(reps, expectedSetKey = target.setKey, expectedSessionId = target.sessionId)
+        }
     }
 
-    private suspend fun logCompletedSetInternal(repsOverride: Int? = null, expectedSetKey: String? = null) {
+    private suspend fun logCompletedSetInternal(
+        repsOverride: Int? = null,
+        expectedSetKey: String? = null,
+        expectedSessionId: String? = null,
+        setChangedMessage: String = PROMPT_SET_CHANGED
+    ) {
         if (!logSetInFlight.compareAndSet(false, true)) return
         try {
             val ui = _uiStateFlow.value
@@ -1831,10 +1859,11 @@ class SwonalRepository(
             val exercise = ui.activeExercise ?: return
             val telemetry = _telemetryFlow.value
             val step = ui.currentStep
-            if (expectedSetKey != null && setKeyOf(ui) != expectedSetKey) {
-                _effectsFlow.tryEmit(
-                    KioskEffect.ShowMessage("The set changed while the rep prompt was open. Nothing was logged.")
-                )
+            if (expectedSetKey != null &&
+                (setKeyOf(ui) != expectedSetKey ||
+                    !SetRepTracker.isSameWorkout(expectedSessionId, ui.sessionState.activeSessionId))
+            ) {
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage(setChangedMessage))
                 return
             }
 
@@ -1848,13 +1877,14 @@ class SwonalRepository(
                     // The prompt is modal and covers WEIGHT OFF, and the weight can still be on here
                     // (no rep counted yet, or a set already logged with the weight on), so release it
                     // first and wait for that. If the release fails, keep WEIGHT OFF reachable: no prompt.
-                    if (!disableWeightAndAwait()) {
+                    // A disable request the daemon accepted is not enough: telemetry must show the weight off.
+                    if (!disableWeightAndAwait() || isWeightCurrentlyEngaged()) {
                         _effectsFlow.tryEmit(
                             KioskEffect.ShowMessage("Could not release the weight. Tap WEIGHT OFF, then log the set again.")
                         )
                         return
                     }
-                    repConfirmSetKey = setKeyOf(ui)
+                    repConfirmTarget = RepConfirmTarget(setKeyOf(ui), ui.sessionState.activeSessionId)
                     _effectsFlow.tryEmit(KioskEffect.ConfirmReps(decision.suggestedReps))
                     return
                 }
@@ -2452,6 +2482,7 @@ class SwonalRepository(
 
     companion object {
         const val MAX_COACH_DELTA_LB = 20.0
+        private const val PROMPT_SET_CHANGED = "The set changed while the rep prompt was open. Nothing was logged."
 
         fun findLibrespotDevice(devices: List<MusicDevice>): MusicDevice? {
             return devices.firstOrNull {
