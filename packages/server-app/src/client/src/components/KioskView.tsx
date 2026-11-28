@@ -608,6 +608,11 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     };
   }, []);
 
+  // The speech recognizer keeps the onresult handler from the render that started it. Call the
+  // latest askCoach through a ref so voice commands see current state (rep count, weight, exercise).
+  const askCoachRef = useRef(askCoach);
+  askCoachRef.current = askCoach;
+
   const stopVoiceListening = () => {
     voiceMicActiveRef.current = false;
     if (voicePauseTimerRef.current) {
@@ -683,7 +688,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             voiceLastSubmittedIdxRef.current = event.results.length;
             voicePendingRef.current = '';
             setCoachPrompt('');
-            void askCoach(query);
+            void askCoachRef.current(query);
           }
         }, 1400);
       };
