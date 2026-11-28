@@ -1896,31 +1896,34 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Restart / Shut Down from Quick Preferences. Kiosk engage requests are blocked for the whole
-     * attempt, and the device only goes down once telemetry confirms weight is off.
+     * attempt, and the device only goes down once fresh telemetry confirms weight is off.
      */
     private fun runPowerAction(action: com.swonal.kiosk.util.DevicePower.Action) {
         if (powerActionInFlight) return
         powerActionInFlight = true
         val repo = app.repository
-        repo.blockEngageForPowerAction()
+        // No expiry while confirming and while the root command runs: it can't lapse before the
+        // command has either failed or been issued.
+        repo.holdEngageBlockForPowerAction()
         lifecycleScope.launch {
-            // Keep the block on once the command succeeds: the device may take a few seconds to go down.
-            var keepEngageBlock = false
+            var commandIssued = false
+            var commandFailed = false
             try {
-                if (!repo.disableWeightAndConfirmOff()) {
-                    showPowerActionStillEngaged(action)
+                val confirmation = repo.disableWeightAndConfirmOff()
+                if (confirmation != com.swonal.kiosk.util.WeightOffConfirmation.Result.CONFIRMED_OFF) {
+                    showPowerActionNotConfirmedOff(action, confirmation)
                     return@launch
                 }
                 Toast.makeText(this@MainActivity, action.progressMessage, Toast.LENGTH_LONG).show()
                 // Last check right before going down: the separate server app can reach the daemon directly.
                 if (repo.isWeightCurrentlyEngaged()) {
-                    showPowerActionStillEngaged(action)
+                    showPowerActionNotConfirmedOff(action, com.swonal.kiosk.util.WeightOffConfirmation.Result.STILL_ENGAGED)
                     return@launch
                 }
+                commandIssued = true
                 val res = com.swonal.kiosk.util.DevicePower.perform(action)
-                if (res.isSuccess) {
-                    keepEngageBlock = true
-                } else {
+                if (!res.isSuccess) {
+                    commandFailed = true
                     val reason = res.stderr.ifBlank { "root access denied" }
                     Toast.makeText(
                         this@MainActivity,
@@ -1929,18 +1932,29 @@ class MainActivity : AppCompatActivity() {
                     ).show()
                 }
             } finally {
-                if (!keepEngageBlock) repo.clearPowerActionEngageBlock()
+                if (!commandIssued || commandFailed) {
+                    // Aborted before the command, or the command failed: engaging is allowed again.
+                    repo.clearPowerActionEngageBlock()
+                } else {
+                    // Succeeded (or interrupted mid-command): the device may take a few seconds to go down.
+                    repo.blockEngageForPowerAction()
+                }
                 powerActionInFlight = false
             }
         }
     }
 
-    private fun showPowerActionStillEngaged(action: com.swonal.kiosk.util.DevicePower.Action) {
-        Toast.makeText(
-            this,
-            "Tonal still reports weight engaged, so it won't ${action.failureVerb}. Press WEIGHT OFF and try again.",
-            Toast.LENGTH_LONG
-        ).show()
+    private fun showPowerActionNotConfirmedOff(
+        action: com.swonal.kiosk.util.DevicePower.Action,
+        result: com.swonal.kiosk.util.WeightOffConfirmation.Result
+    ) {
+        val message = if (result == com.swonal.kiosk.util.WeightOffConfirmation.Result.STILL_ENGAGED) {
+            "Tonal still reports weight engaged, so it won't ${action.failureVerb}. Press WEIGHT OFF and try again."
+        } else {
+            "Couldn't confirm weight is off (the motor isn't reporting), so Tonal won't ${action.failureVerb}. " +
+                "Try again, or use the power button."
+        }
+        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
 
     private fun showDialogOnce(tag: String, factory: () -> androidx.fragment.app.DialogFragment) {

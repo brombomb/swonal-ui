@@ -28,6 +28,7 @@ import com.swonal.kiosk.theme.SwonalPalette
 import com.swonal.kiosk.theme.SwonalThemeTokens
 import com.swonal.kiosk.util.IdleActivityTracker
 import com.swonal.kiosk.util.ScreenSleepPolicy
+import com.swonal.kiosk.util.WeightOffConfirmation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -72,8 +73,11 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
     /** [IdleActivityTracker.clock] time when [sleepNow] blanked the screen, or null when not manually asleep. */
     private var manualSleepStartedMs: Long? = null
 
+    /** Bumped each time the kiosk stops, so a [sleepNow] that was waiting through a stop gives up. */
+    private var stopGeneration = 0
+
     /**
-     * Turns weight off (waiting for telemetry to confirm it), then blanks the screen (touch
+     * Turns weight off (waiting for fresh telemetry to confirm it), then blanks the screen (touch
      * anywhere to wake). Returns null on success, or a message saying why it didn't sleep:
      * a rest timer is running, an update is installing, or weight couldn't be confirmed off.
      */
@@ -84,14 +88,21 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
         if (AppUpdateManager.isUpdateInProgress.get()) return "Can't sleep while an update is installing"
 
         // Refuse new engage requests first, then turn weight off and wait for confirmation.
+        val generation = stopGeneration
         repo.setEngageBlockedWhileAsleep(true)
-        if (!repo.disableWeightAndConfirmOff()) {
+        val confirmation = repo.disableWeightAndConfirmOff()
+        // The confirm can take seconds. If the kiosk was stopped meanwhile (even if it has started
+        // again since), its tick loop has already run wake() and released the engage block, so this
+        // request is stale: give up instead of blanking or touching the block again.
+        if (generation != stopGeneration) return "Can't sleep right now"
+        if (confirmation != WeightOffConfirmation.Result.CONFIRMED_OFF) {
             if (blankOverlay == null) repo.setEngageBlockedWhileAsleep(false)
-            return "Tonal still reports weight engaged, so it won't sleep. Press WEIGHT OFF and try again."
+            return if (confirmation == WeightOffConfirmation.Result.STILL_ENGAGED) {
+                "Tonal still reports weight engaged, so it won't sleep. Press WEIGHT OFF and try again."
+            } else {
+                "Couldn't confirm weight is off (the motor isn't reporting), so Tonal won't sleep. Try again."
+            }
         }
-        // The confirm can take seconds. If the kiosk was stopped meanwhile, its tick loop has
-        // already run wake(); blanking now would leave the engage block set on an instance
-        // that may never start again, so give up instead (weight is already off).
         if (activity.isFinishing || activity.isDestroyed ||
             !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         ) {
@@ -121,6 +132,7 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
                         delay(TICK_MS)
                     }
                 } finally {
+                    stopGeneration++
                     dismissWarning()
                     wake()
                 }

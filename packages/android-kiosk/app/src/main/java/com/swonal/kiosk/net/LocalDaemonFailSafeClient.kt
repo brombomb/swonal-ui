@@ -37,6 +37,7 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Phase 3 — Local Fail-Safe Fast Path (`tonal-daemon` Direct Control on http://127.0.0.1:8765).
@@ -73,6 +74,15 @@ class LocalDaemonFailSafeClient(
 
     private val _lastLocalTelemetry = MutableStateFlow<TelemetryFrame?>(null)
     val lastLocalTelemetry: StateFlow<TelemetryFrame?> = _lastLocalTelemetry.asStateFlow()
+
+    private val telemetryFrames = AtomicLong(0L)
+
+    /**
+     * Telemetry frames received so far. [lastLocalTelemetry] keeps its last frame after the socket
+     * closes, so callers that need a fresh reading compare this count before and after a request.
+     */
+    val telemetryFrameCount: Long
+        get() = telemetryFrames.get()
 
     private val _localTelemetry = MutableSharedFlow<TelemetryFrame>(extraBufferCapacity = 32)
     val localTelemetry: SharedFlow<TelemetryFrame> = _localTelemetry.asSharedFlow()
@@ -157,6 +167,7 @@ class LocalDaemonFailSafeClient(
                 when (val msg = WsMessageParser.parse(text)) {
                     is WsInboundMessage.Telemetry -> {
                         _lastLocalTelemetry.value = msg.frame
+                        telemetryFrames.incrementAndGet()
                         _localTelemetry.tryEmit(msg.frame)
                     }
                     is WsInboundMessage.Safety -> _localSafety.tryEmit(msg.event)

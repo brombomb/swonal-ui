@@ -13,6 +13,7 @@ import com.swonal.kiosk.music.LocalSpotifyController
 import com.swonal.kiosk.social.LocalNostrSwocialEngine
 import com.swonal.kiosk.util.PlaintextTestCipher
 import com.swonal.kiosk.util.SecretCipher
+import com.swonal.kiosk.util.WeightOffConfirmation
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -456,6 +457,9 @@ class SwonalRepository(
      */
     @Volatile
     private var engageBlockedWhileAsleep = false
+
+    /** Server telemetry frames received so far; lets [disableWeightAndConfirmOff] tell fresh frames from cached ones. */
+    private val serverTelemetryFrames = AtomicLong(0L)
     private val autoSelectedLibrespot = AtomicBoolean(false)
 
     @Volatile
@@ -1106,6 +1110,7 @@ class SwonalRepository(
             is WsInboundMessage.Telemetry -> {
                 lastServerTelemetryAtMs = System.currentTimeMillis()
                 handleTelemetryFrame(msg.frame, TelemetrySource.SERVER)
+                serverTelemetryFrames.incrementAndGet()
             }
             is WsInboundMessage.SessionStateUpdate -> {
                 val prevUser = _uiStateFlow.value.sessionState.activeUserId
@@ -1342,7 +1347,17 @@ class SwonalRepository(
         }
     }
 
-    /** Refuse kiosk engage requests for [durationMs] while a restart / shut down is underway. */
+    /**
+     * Refuse kiosk engage requests until [clearPowerActionEngageBlock] or
+     * [blockEngageForPowerAction] replaces it. Held while a restart / shut down is being
+     * confirmed and its root command is in flight, so the block can't lapse before the
+     * command has either failed or been issued.
+     */
+    fun holdEngageBlockForPowerAction() {
+        powerActionEngageBlockUntilMs.set(Long.MAX_VALUE)
+    }
+
+    /** Refuse kiosk engage requests for [durationMs] while the device goes down. */
     fun blockEngageForPowerAction(durationMs: Long = POWER_ACTION_ENGAGE_BLOCK_MS) {
         powerActionEngageBlockUntilMs.set(SystemClock.elapsedRealtime() + durationMs)
     }
@@ -1359,18 +1374,34 @@ class SwonalRepository(
         SystemClock.elapsedRealtime() < powerActionEngageBlockUntilMs.get()
 
     /**
-     * Disengages, then waits until telemetry (server and local daemon) actually reports weight
-     * off. Unlike [disableWeightAndAwait], a successful send is not treated as proof.
-     * Returns false if weight is still reported engaged after [timeoutMs].
+     * Disengages, then waits up to [timeoutMs] for telemetry received *after* the request to
+     * report weight off (see [WeightOffConfirmation]). Unlike [disableWeightAndAwait], neither a
+     * successful send nor a cached / default "off" frame counts as proof. Fails with
+     * [WeightOffConfirmation.Result.NO_RESPONSE] if the request couldn't be delivered at all.
      */
-    suspend fun disableWeightAndConfirmOff(timeoutMs: Long = 3_000L): Boolean {
-        disableWeightAndAwait()
-        val deadline = SystemClock.elapsedRealtime() + timeoutMs
-        while (SystemClock.elapsedRealtime() < deadline) {
-            if (!isWeightCurrentlyEngaged()) return true
-            delay(100L)
+    suspend fun disableWeightAndConfirmOff(timeoutMs: Long = 3_000L): WeightOffConfirmation.Result {
+        val localBefore = localDaemon.telemetryFrameCount
+        val serverBefore = serverTelemetryFrames.get()
+        val wsSent = sendWs(buildJsonObject { put("type", "disable_weight") })
+        val localSent = localDaemon.emergencyDisableWeight()
+        if (!wsSent && !localSent) {
+            return if (isWeightCurrentlyEngaged()) {
+                WeightOffConfirmation.Result.STILL_ENGAGED
+            } else {
+                WeightOffConfirmation.Result.NO_RESPONSE
+            }
         }
-        return !isWeightCurrentlyEngaged()
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (true) {
+            val result = WeightOffConfirmation.evaluate(
+                newLocalFrames = localDaemon.telemetryFrameCount - localBefore,
+                newServerFrames = serverTelemetryFrames.get() - serverBefore,
+                engagedNow = isWeightCurrentlyEngaged(),
+                timedOut = SystemClock.elapsedRealtime() >= deadline
+            )
+            if (result != null) return result
+            delay(50L)
+        }
     }
 
     suspend fun disableWeightAndAwait(): Boolean {
