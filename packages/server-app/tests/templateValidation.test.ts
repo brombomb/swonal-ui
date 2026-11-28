@@ -254,6 +254,40 @@ describe('Workout templates reject unknown exercise ids', () => {
       expect(session?.templateId).toBeNull();
       expect(session?.setLogs.map((l) => l.id)).toEqual([setId]);
     });
+
+    it('checks each entry when one push repeats a template id', async () => {
+      const bogus = randomUUID();
+      const dupTplId = randomUUID();
+      createdTemplateIds.push(dupTplId);
+      const entry = (exerciseId: string) => ({
+        id: dupTplId,
+        userId: DEFAULT_USERS.USER_ONE_ID,
+        name: 'Repeated id',
+        blocksJson: JSON.stringify([block(exerciseId)]),
+        updatedAtMs: 0,
+      });
+
+      const res = await fetch(`${baseUrl}/api/sync/push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'template-validation-test',
+          pushedAtMs: Date.now(),
+          // The unknown entry first, then a valid one with the same id: the first must not be
+          // written on the strength of the second entry's exercises.
+          templates: [entry(bogus), entry(validExerciseId)],
+        }),
+      });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        rejectedTemplates: Array<{ id: string; unknownExerciseIds: string[] }>;
+      };
+      expect(body.rejectedTemplates).toEqual([
+        expect.objectContaining({ id: dupTplId, unknownExerciseIds: [bogus] }),
+      ]);
+      const stored = await prisma.workoutTemplate.findUnique({ where: { id: dupTplId } });
+      expect(stored?.blocksJson ?? '').not.toContain(bogus);
+    });
   });
 
   describe('queueing a routine', () => {

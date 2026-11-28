@@ -328,26 +328,25 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         // reported in rejectedTemplates, instead of failing the push (which would also drop its
         // sessions and sets). Soft-deleted exercises still count as known: sync mirrors the
         // device's state, and a routine whose exercise was deleted later is handled at run time.
-        const templateExerciseIds = new Map<string, string[]>();
-        for (const tpl of bundle.templates) {
-          if (tpl.deletedAtMs) continue;
-          const cleanBlocks = rewriteBlocksExerciseIds(tpl.blocksJson, exerciseIdRemap);
-          templateExerciseIds.set(tpl.id, exerciseIdsInBlocks(parseJsonOrNull(cleanBlocks)));
-        }
-        const unknownExerciseIds = new Set(
-          await findUnknownExerciseIds(
-            Array.from(new Set(Array.from(templateExerciseIds.values()).flat())),
-            { db: tx, includeDeleted: true }
-          )
+        // Indexed by position, not template id: a push may repeat an id, and each entry is checked
+        // against its own blocks.
+        const templateExerciseIds = bundle.templates.map((tpl) =>
+          tpl.deletedAtMs
+            ? []
+            : exerciseIdsInBlocks(parseJsonOrNull(rewriteBlocksExerciseIds(tpl.blocksJson, exerciseIdRemap)))
         );
-        for (const tpl of bundle.templates) {
+        const unknownExerciseIds = new Set(
+          await findUnknownExerciseIds(Array.from(new Set(templateExerciseIds.flat())), {
+            db: tx,
+            includeDeleted: true,
+          })
+        );
+        for (const [tplIdx, tpl] of bundle.templates.entries()) {
           const existing = await tx.workoutTemplate.findUnique({ where: { id: tpl.id } });
           const cleanBlocks = rewriteBlocksExerciseIds(tpl.blocksJson, exerciseIdRemap);
           const scheduleStr = JSON.stringify(tpl.scheduleDays);
           const deletedAt = tpl.deletedAtMs ? new Date(tpl.deletedAtMs) : null;
-          const missing = (templateExerciseIds.get(tpl.id) ?? []).filter((id) =>
-            unknownExerciseIds.has(id)
-          );
+          const missing = templateExerciseIds[tplIdx].filter((id) => unknownExerciseIds.has(id));
           const wouldWrite = !existing || tpl.updatedAtMs >= existing.updatedAt.getTime();
           if (wouldWrite && missing.length > 0) {
             rejectedTemplates.push({ id: tpl.id, name: tpl.name, unknownExerciseIds: missing });
