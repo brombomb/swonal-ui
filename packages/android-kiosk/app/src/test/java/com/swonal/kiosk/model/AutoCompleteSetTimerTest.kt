@@ -549,6 +549,28 @@ class AutoCompleteSetTimerTest {
     }
 
     @Test
+    fun `re-engaging the weight right after a weight-off fire invalidates it`() {
+        val sim = Sim(durationSec = 3)
+        sim.rep()
+        sim.weightOn = false
+        sim.hold(3_200)
+        assertEquals(1, sim.fired)
+        val atFire = sim.timer.generation
+        // The weight-on frame arrives before the caller has logged the fire.
+        sim.weightOn = true
+        sim.frame()
+        assertNotEquals(atFire, sim.timer.generation)
+        // While the weight stays off, the fire stays valid.
+        val sim2 = Sim(durationSec = 3)
+        sim2.rep()
+        sim2.weightOn = false
+        sim2.hold(3_200)
+        val atFire2 = sim2.timer.generation
+        sim2.hold(500)
+        assertEquals(atFire2, sim2.timer.generation)
+    }
+
+    @Test
     fun `nowMs is monotonic`() {
         val a = AutoCompleteSetTimer.nowMs()
         val b = AutoCompleteSetTimer.nowMs()

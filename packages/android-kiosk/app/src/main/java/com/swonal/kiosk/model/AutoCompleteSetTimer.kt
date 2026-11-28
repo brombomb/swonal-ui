@@ -191,7 +191,7 @@ class AutoCompleteSetTimer {
     private var suppressed: Boolean = false
 
     /**
-     * Bumped on every new rep, rep reset, lifter/exercise/settings change and [cancel].
+     * Bumped on every new rep, rep reset, lifter/exercise/settings change, weight on/off and [cancel].
      * Capture it when [onFrame] returns `true` and compare before acting on it later.
      */
     var generation: Long = 0L
@@ -292,9 +292,11 @@ class AutoCompleteSetTimer {
 
         val repsCounted = reps > repBaseline
 
-        // 5. Turning the weight on or off restarts the countdown.
+        // 5. Turning the weight on or off restarts the countdown, and invalidates a fire that
+        // hasn't been logged yet (it was decided under the other weight state).
         if (weightOn != prevWeightEnabled) {
             stopCountdown()
+            generation++
         }
         prevWeightEnabled = weightOn
 
