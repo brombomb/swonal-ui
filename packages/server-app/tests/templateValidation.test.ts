@@ -177,6 +177,20 @@ describe('Workout templates reject unknown exercise ids', () => {
       expect(await prisma.workoutTemplate.count()).toBe(before);
     });
 
+    it('stores a block without items, or with null items, with an empty item list', async () => {
+      const noItems = { blockType: 'STRAIGHT_SET', restSeconds: 60 };
+      const nullItems = { blockType: 'STRAIGHT_SET', restSeconds: 60, items: null };
+      const eventId = await cacheSharedRoutine([block(validExerciseId), noItems, nullItems]);
+      const res = await importIt(eventId);
+      expect(res.status).toBe(200);
+      const created = (await res.json()) as { id: string; blocks: unknown };
+      createdTemplateIds.push(created.id);
+      const expected = [block(validExerciseId), { ...noItems, items: [] }, { ...nullItems, items: [] }];
+      expect(created.blocks).toEqual(expected);
+      const stored = await prisma.workoutTemplate.findUniqueOrThrow({ where: { id: created.id } });
+      expect(JSON.parse(stored.blocksJson)).toEqual(expected);
+    });
+
     it('still imports blocks sent as a JSON-encoded list', async () => {
       const eventId = await cacheSharedRoutine(JSON.stringify([block(validExerciseId)]));
       const res = await importIt(eventId);

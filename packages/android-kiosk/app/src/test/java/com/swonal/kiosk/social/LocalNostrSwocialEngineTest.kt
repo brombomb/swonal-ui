@@ -16,6 +16,7 @@ import com.swonal.kiosk.util.IsoTime
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
@@ -224,6 +225,21 @@ class LocalNostrSwocialEngineTest {
             assertEquals("Corrupt routine payload in activity record", err.message, blocks.toString())
         }
         assertEquals(before, db.listTemplates(alex.id).size)
+    }
+
+    @Test
+    fun `stores a block without items, or with null items, with an empty item list, like the server`() = runBlocking<Unit> {
+        val eventId = cacheShared(buildJsonObject {
+            put("blocks", buildJsonArray {
+                add(blocksJson(block(exA.id)).jsonArray[0])
+                add(buildJsonObject { put("blockType", "STRAIGHT_SET"); put("restSeconds", 60) })
+                add(buildJsonObject { put("blockType", "STRAIGHT_SET"); put("restSeconds", 60); put("items", JsonNull) })
+            })
+        })
+        val imported = social.importRoutine(alex.id, eventId)
+        val expected = listOf(block(exA.id), WorkoutBlock(blockType = "STRAIGHT_SET", restSeconds = 60, items = emptyList()), WorkoutBlock(blockType = "STRAIGHT_SET", restSeconds = 60, items = emptyList()))
+        assertEquals(expected, imported.blocks)
+        assertEquals(expected, db.getTemplateById(imported.id)!!.blocks)
     }
 
     @Test
