@@ -25,6 +25,8 @@ import {
 } from '../types';
 import { soundEngine } from '../utils/soundEngine';
 import { hexToRgba, WeightUnit } from '../utils/units';
+import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
+import { findMissingExerciseId } from '../utils/missingExercise';
 
 interface SpotifySdkPlayer {
   connect: () => Promise<boolean>;
@@ -173,6 +175,8 @@ function buildWorkoutSummary(
 export function useSwonalState() {
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [exercises, setExercises] = useState<Exercise[]>([]);
+  // False until the first /api/state load, so an empty list can mean "still loading" or "no exercises".
+  const [exercisesLoaded, setExercisesLoaded] = useState(false);
   const [templates, setTemplates] = useState<WorkoutTemplate[]>([]);
   const [personalRecords, setPersonalRecords] = useState<PersonalRecord[]>([]);
   const [sessions, setSessions] = useState<WorkoutSession[]>([]);
@@ -284,8 +288,20 @@ export function useSwonalState() {
 
   const activeExercise = useMemo(() => {
     const targetId = currentStep?.exerciseId || selectedExerciseId;
-    return exercises.find((e) => e.id === targetId) ?? exercises[0] ?? null;
+    if (targetId) {
+      // Never substitute another exercise for a missing/deleted one: sets would be logged against
+      // the wrong movement. Returning null blocks logging until a valid exercise is chosen.
+      return exercises.find((e) => e.id === targetId) ?? null;
+    }
+    return exercises[0] ?? null;
   }, [exercises, currentStep, selectedExerciseId]);
+
+  // The step's (or selection's) exercise id when it isn't in the library (deleted, or a routine from
+  // another install). Null while exercises are still loading.
+  const missingExerciseId = useMemo(
+    () => findMissingExerciseId(exercises, currentStep?.exerciseId || selectedExerciseId, exercisesLoaded),
+    [exercises, exercisesLoaded, currentStep, selectedExerciseId]
+  );
 
   const activeExercisePr = useMemo(() => {
     if (!activeExercise) return null;
@@ -413,6 +429,7 @@ export function useSwonalState() {
     };
     setUsers(data.users);
     setExercises(data.exercises);
+    setExercisesLoaded(true);
     setTemplates(data.templates);
     setSessionState(data.sessionState);
     setDaemonConnected(data.daemonConnected);
@@ -1194,10 +1211,9 @@ export function useSwonalState() {
         setWeight(step.targetWeightLb, step.mode, step.modifierPct);
         return;
       }
-      if (exercises.length > 0 && activeExercise) {
-        const idx = exercises.findIndex((e) => e.id === activeExercise.id);
-        const nextIdx = (idx + delta + exercises.length) % exercises.length;
-        const nextEx = exercises[nextIdx];
+      // Also works when the selected exercise is gone: it then picks one from the library.
+      const nextEx = nextFreeLiftExercise(exercises, activeExercise?.id ?? null, delta);
+      if (nextEx) {
         setSelectedExerciseId(nextEx.id);
         sendWs({ type: 'set_accessory', accessory: nextEx.accessory });
       }
@@ -1406,6 +1422,7 @@ export function useSwonalState() {
     showDemoPip,
     setShowDemoPip,
     activeExercise,
+    missingExerciseId,
     activeExercisePr,
     overloadSuggestion,
     vbtMetrics,

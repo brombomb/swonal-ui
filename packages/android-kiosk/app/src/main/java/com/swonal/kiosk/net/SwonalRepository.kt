@@ -127,7 +127,23 @@ data class KioskUiState(
         get() {
             val stepExId = currentStep?.exerciseId
             val targetId = stepExId ?: activeExerciseId
-            return exercises.firstOrNull { it.id == targetId } ?: exercises.firstOrNull()
+            // Never substitute another exercise for a missing/deleted one (e.g. a routine step whose
+            // exercise was deleted, or a shared routine from another install): sets would be logged
+            // against the wrong movement. Only fall back to the first exercise when nothing is selected.
+            if (targetId != null) return exercises.firstOrNull { it.id == targetId }
+            return exercises.firstOrNull()
+        }
+
+    /**
+     * The exercise id the current routine step (or free-lift selection) points at when that exercise
+     * isn't in the library, e.g. it was deleted or the routine came from another install. Null while
+     * the library is still empty (loading) or when the exercise exists.
+     */
+    val missingExerciseId: String?
+        get() {
+            if (exercises.isEmpty()) return null
+            val targetId = currentStep?.exerciseId ?: activeExerciseId ?: return null
+            return targetId.takeIf { id -> exercises.none { it.id == id } }
         }
 
     val nextExercise: Exercise?
@@ -148,6 +164,12 @@ data class KioskUiState(
     val hardwareConnected: Boolean
         get() = localFailSafeConnected || (wsConnected && daemonConnected)
 }
+
+/** Shown in the exercise header when [KioskUiState.missingExerciseId] is set. */
+const val MISSING_EXERCISE_TITLE = "Exercise not found"
+const val MISSING_EXERCISE_HINT = "This movement was deleted or isn't on this Tonal. Skip this step or edit the routine."
+const val MISSING_EXERCISE_NOT_LOGGED = "Set not logged: this movement was deleted or isn't on this Tonal."
+const val NO_EXERCISE_NOT_LOGGED = "Set not logged: select a movement first."
 
 sealed interface KioskEffect {
     data class PlayCue(val cue: SwonalSoundEngine.Cue) : KioskEffect
@@ -1456,8 +1478,35 @@ class SwonalRepository(
 
     fun setDynamicMode(mode: String) {
         if (_uiStateFlow.value.authRequired) return
-        val defaultPct = Units.dynamicModeDefaultPct(mode)
-        setWeight(_telemetryFlow.value.targetWeightLb, mode, defaultPct, allowWhileEngaged = true)
+        val current = _telemetryFlow.value
+        val norm = mode.lowercase(Locale.US)
+        val targetPct = if (current.profileMode.equals(norm, ignoreCase = true) && current.modifierPct > 0) {
+            Units.clampModifierPctForMode(norm, current.modifierPct)
+        } else {
+            Units.dynamicModeDefaultPct(norm)
+        }
+        setWeight(current.targetWeightLb, norm, targetPct, allowWhileEngaged = true)
+    }
+
+    fun stepModifierPct(deltaPct: Int) {
+        if (_uiStateFlow.value.authRequired || deltaPct == 0) return
+        val current = _telemetryFlow.value
+        val norm = current.profileMode.lowercase(Locale.US)
+        if (norm !in setOf("eccentric", "chains", "smart_flex")) return
+        val bounded = Units.clampModifierPctForMode(norm, current.modifierPct + deltaPct)
+        if (bounded == current.modifierPct) return
+        if (deltaPct < 0 && bounded > current.modifierPct) return
+        if (deltaPct > 0 && bounded < current.modifierPct) return
+        setWeight(current.targetWeightLb, norm, bounded, allowWhileEngaged = true)
+    }
+
+    fun setModifierPct(pct: Int) {
+        if (_uiStateFlow.value.authRequired) return
+        val current = _telemetryFlow.value
+        val norm = current.profileMode.lowercase(Locale.US)
+        if (norm !in setOf("eccentric", "chains", "smart_flex")) return
+        val bounded = Units.clampModifierPctForMode(norm, pct)
+        setWeight(current.targetWeightLb, norm, bounded, allowWhileEngaged = true)
     }
 
     fun setAccessory(accessory: String) {
@@ -1820,7 +1869,12 @@ class SwonalRepository(
         try {
             val ui = _uiStateFlow.value
             val user = ui.activeUser ?: return
-            val exercise = ui.activeExercise ?: return
+            val exercise = ui.activeExercise ?: run {
+                // Say why instead of silently doing nothing (never log against a substitute exercise).
+                val msg = if (ui.missingExerciseId != null) MISSING_EXERCISE_NOT_LOGGED else NO_EXERCISE_NOT_LOGGED
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
+                return
+            }
             val telemetry = _telemetryFlow.value
             val step = ui.currentStep
 
@@ -2373,8 +2427,21 @@ class SwonalRepository(
         }
     }
 
+    /**
+     * True (and tells the user) while the boot hook is still handing the motor over. Stock handoff
+     * callers check this first so they don't disengage, start the overlay or launch Tonal for nothing.
+     */
+    fun stockHandoffBlockedByBoot(): Boolean {
+        if (com.swonal.kiosk.receiver.BootMotorGate.shared.stockHandoffAllowed()) return false
+        _effectsFlow.tryEmit(
+            KioskEffect.ShowMessage(com.swonal.kiosk.receiver.BootMotorGate.STOCK_HANDOFF_REFUSED_MESSAGE)
+        )
+        return true
+    }
+
     suspend fun switchToStockMode(): Boolean {
         if (_uiStateFlow.value.authRequired) return false
+        if (stockHandoffBlockedByBoot()) return false
         val ok = localDaemon.switchToStockModeDirect() ||
             runCatching { api.switchToStockMode(); true }.getOrDefault(false)
         if (ok) {
