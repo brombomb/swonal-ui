@@ -148,7 +148,8 @@ object Units {
                                 targetWeightLb = item.targetWeightLb,
                                 mode = item.mode,
                                 modifierPct = item.modifierPct,
-                                restSeconds = block.restSeconds
+                                restSeconds = block.restSeconds,
+                                accessory = item.accessory
                             )
                         }
                     }
@@ -167,7 +168,8 @@ object Units {
                             targetWeightLb = item.targetWeightLb,
                             mode = item.mode,
                             modifierPct = item.modifierPct,
-                            restSeconds = block.restSeconds
+                            restSeconds = block.restSeconds,
+                            accessory = item.accessory
                         )
                     }
                 }
