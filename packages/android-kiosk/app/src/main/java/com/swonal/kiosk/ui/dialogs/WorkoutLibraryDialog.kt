@@ -12,6 +12,7 @@ import android.view.ViewGroup
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
+import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.Exercise
@@ -367,7 +368,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
         val ui = repo.uiStateFlow.value
         val d = resources.displayMetrics.density
         val allMuscles = listOf("ALL") + ui.exercises.map { it.muscleGroup }.distinct().sorted()
-        val accessories = listOf("ALL", "HANDLES", "BAR", "ROPE", "BODYWEIGHT")
+        val accessories = listOf("ALL") + AccessoryCatalog.ALL
 
         val searchRow = LinearLayout(requireContext()).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -416,15 +417,17 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
         searchRow.addView(diceBtn)
         contentContainer.addView(searchRow)
 
-        val accRow = LinearLayout(requireContext()).apply {
-            orientation = LinearLayout.HORIZONTAL
+        // Scrolls like the muscle row so the accessory chips never clip on a narrow dialog.
+        val accScroll = HorizontalScrollView(requireContext()).apply {
+            isHorizontalScrollBarEnabled = false
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(8) }
         }
+        val accRow = LinearLayout(requireContext()).apply { orientation = LinearLayout.HORIZONTAL }
         accessories.forEach { acc ->
-            accRow.addView(makePillButton(acc, active = selectedAccessory == acc, mono = true) {
+            accRow.addView(makePillButton(AccessoryCatalog.label(acc), active = selectedAccessory == acc, mono = true) {
                 selectedAccessory = acc
                 renderContent()
             }.apply {
@@ -435,7 +438,8 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
                 ).apply { marginEnd = dp(6) }
             })
         }
-        contentContainer.addView(accRow)
+        accScroll.addView(accRow)
+        contentContainer.addView(accScroll)
 
         val muscleScroll = HorizontalScrollView(requireContext()).apply {
             isHorizontalScrollBarEnabled = false

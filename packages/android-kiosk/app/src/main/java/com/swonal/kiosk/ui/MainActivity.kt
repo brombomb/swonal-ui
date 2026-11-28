@@ -37,6 +37,7 @@ import com.swonal.kiosk.R
 import com.swonal.kiosk.SwonalApp
 import com.swonal.kiosk.audio.SwonalSoundEngine
 import com.swonal.kiosk.databinding.ActivityKioskBinding
+import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmAlignmentHelper
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.ArmAlignmentStatus
@@ -468,7 +469,8 @@ class MainActivity : AppCompatActivity() {
             binding.tvHardwareStatus,
             binding.btnAccHandles,
             binding.btnAccBar,
-            binding.btnAccRope
+            binding.btnAccRope,
+            binding.btnAccStraps
         ).forEach {
             it.typeface = monoBold
             it.fontFeatureSettings = "tnum"
@@ -594,6 +596,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnAccHandles.setOnClickListener { confirmAttachment("HANDLES") }
         binding.btnAccBar.setOnClickListener { confirmAttachment("BAR") }
         binding.btnAccRope.setOnClickListener { confirmAttachment("ROPE") }
+        binding.btnAccStraps.setOnClickListener { confirmAttachment(AccessoryCatalog.ANKLE_STRAPS) }
 
         // Docked Stepper & Form Demo Row
         binding.btnPrevExercise.setOnClickListener { repo.stepRoutine(-1) }
@@ -753,6 +756,7 @@ class MainActivity : AppCompatActivity() {
             binding.btnAccHandles,
             binding.btnAccBar,
             binding.btnAccRope,
+            binding.btnAccStraps,
             binding.btnPrevExercise,
             binding.btnNextExercise,
             binding.btnCloseFormDemo,
@@ -1456,7 +1460,8 @@ class MainActivity : AppCompatActivity() {
         val mapping = listOf(
             "HANDLES" to binding.btnAccHandles,
             "BAR" to binding.btnAccBar,
-            "ROPE" to binding.btnAccRope
+            "ROPE" to binding.btnAccRope,
+            AccessoryCatalog.ANKLE_STRAPS to binding.btnAccStraps
         )
         mapping.forEach { (acc, view) ->
             // Only the attachment that is actually selected is highlighted. The exercise's
