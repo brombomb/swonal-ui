@@ -2,6 +2,7 @@ package com.swonal.kiosk.model
 
 import com.swonal.kiosk.model.SetRepsPolicy.Decision
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 
@@ -91,11 +92,28 @@ class SetRepTrackerTest {
     }
 
     @Test
-    fun `exercise, step or session change resets to 0`() {
+    fun `a new set key (user, step or exercise change) resets to 0`() {
         val tracker = SetRepTracker()
         tracker.replay(v1FourReps)
         assertEquals(0, tracker.onFrame(0, "session-1:1:ex-row"))
         assertEquals(Decision.Confirm(8), SetRepsPolicy.decide(null, tracker.setReps, 8))
+    }
+
+    @Test
+    fun `the set key is the user, routine step and exercise`() {
+        val key = SetRepTracker.setKeyOf("u-alex", 0, "ex-bench")
+        assertEquals(key, SetRepTracker.setKeyOf("u-alex", 0, "ex-bench"))
+        assertNotEquals(key, SetRepTracker.setKeyOf("u-taylor", 0, "ex-bench"))
+        assertNotEquals(key, SetRepTracker.setKeyOf("u-alex", 1, "ex-bench"))
+        assertNotEquals(key, SetRepTracker.setKeyOf("u-alex", 0, "ex-row"))
+        assertNotEquals(key, SetRepTracker.setKeyOf(null, 0, "ex-bench"))
+    }
+
+    @Test
+    fun `switching user starts a new set - one lifter's reps are never logged for another`() {
+        val tracker = SetRepTracker()
+        assertEquals(4, tracker.replay(v1FourReps, SetRepTracker.setKeyOf("u-alex", 0, "ex-bench")))
+        assertEquals(0, tracker.onFrame(0, SetRepTracker.setKeyOf("u-taylor", 0, "ex-bench")))
     }
 
     @Test

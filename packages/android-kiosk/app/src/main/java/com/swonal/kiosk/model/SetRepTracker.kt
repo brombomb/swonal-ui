@@ -17,8 +17,8 @@ package com.swonal.kiosk.model
  * - A later engagement that counts reps again replaces it: the latest engagement wins. Counts are
  *   not added up across a re-grip, and the highest count is not kept, so a second set done without
  *   logging the first is logged as itself, never as the sum or the larger of the two.
- * - [reset] (a set was logged, reps were reset) and a change of [setKey] (exercise, routine step or
- *   session changed) start a new set at 0. Whatever the board still shows at that moment (a set
+ * - [reset] (a set was logged, reps were reset, a workout started or ended) and a change of [setKey]
+ *   (user, routine step or exercise changed, see [setKeyOf]) start a new set at 0. Whatever the board still shows at that moment (a set
  *   logged with the weight still on) belongs to the previous set: it becomes a baseline that is
  *   subtracted until the board count drops again, so those reps are never counted twice.
  *
@@ -37,7 +37,7 @@ class SetRepTracker {
     /**
      * Feed one telemetry frame.
      * @param boardReps the board's raw rep counter from the frame.
-     * @param setKey identifies the current set's context (session, routine step, exercise); a change starts a new set.
+     * @param setKey identifies the current set ([setKeyOf]); a change starts a new set.
      * @return the current set's reps after this frame.
      */
     fun onFrame(boardReps: Int, setKey: String): Int {
@@ -59,6 +59,15 @@ class SetRepTracker {
     }
 
     companion object {
+        /**
+         * Identifies the set the count belongs to: a change of user, routine step or exercise starts a
+         * new set, so one lifter's reps are never logged for another. The workout session is not part
+         * of it: Free Lift creates its session while logging the first set, which must not drop the
+         * count being logged (starting or finishing a workout resets the count explicitly).
+         */
+        fun setKeyOf(userId: String?, stepIdx: Int, exerciseId: String?): String =
+            "${userId ?: "none"}:$stepIdx:${exerciseId ?: "none"}"
+
         /**
          * Reps to auto-log when the weight turns off during a routine step, or null to not auto-log.
          * Uses the held set count, not the disengage frame's raw count (0 on a V1).

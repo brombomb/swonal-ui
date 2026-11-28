@@ -1213,9 +1213,9 @@ class SwonalRepository(
         }
     }
 
-    /** A change of session, routine step or exercise starts a new set for [setRepTracker]. */
+    /** A change of user, routine step or exercise starts a new set for [setRepTracker]. */
     private fun setKeyOf(ui: KioskUiState): String =
-        "${ui.sessionState.activeSessionId}:${ui.currentStepIdx}:${ui.activeExerciseId}"
+        SetRepTracker.setKeyOf(ui.activeUser?.id, ui.currentStepIdx, ui.activeExerciseId)
 
     /** Start the next set's rep count at 0 (set logged, reps reset, workout ended). */
     private fun resetSetReps() {
