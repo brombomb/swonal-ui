@@ -115,6 +115,7 @@ class DiagnosticsDialog : BaseSwonalDialog() {
         })
         tonalModeRow.addView(makePillButton("Switch to Stock Mode") {
             viewLifecycleOwner.lifecycleScope.launch {
+                if (repo.stockHandoffBlockedByBoot()) return@launch
                 val safe = repo.disableWeightAndAwait()
                 if (!safe) {
                     Toast.makeText(requireContext(), "Disengage weight before switching to Stock mode", Toast.LENGTH_SHORT).show()

@@ -347,6 +347,8 @@ class EmbeddedApiRouter(
             val unilateral = b["unilateral"]?.jsonPrimitive?.booleanOrNull ?: b["isUnilateral"]?.jsonPrimitive?.booleanOrNull
             val updated = engine.updateExercise(
                 exerciseId = exId,
+                // Same as server-app: "notes": null or "" clears them; leaving "notes" out keeps them.
+                updateNotes = b.containsKey("notes"),
                 name = b["name"]?.jsonPrimitive?.contentOrNull,
                 muscleGroup = b["muscleGroup"]?.jsonPrimitive?.contentOrNull,
                 accessory = b["accessory"]?.jsonPrimitive?.contentOrNull,
@@ -622,6 +624,12 @@ class EmbeddedApiRouter(
                 jsonOk(SwonalJson.encodeToString(h))
             }
             m == Method.POST && route == "mode/stock" -> {
+                if (!com.swonal.kiosk.receiver.BootMotorGate.shared.stockHandoffAllowed()) {
+                    return server.jsonError(
+                        Status.SERVICE_UNAVAILABLE,
+                        com.swonal.kiosk.receiver.BootMotorGate.STOCK_HANDOFF_REFUSED_MESSAGE
+                    )
+                }
                 if (repo.isWeightCurrentlyEngaged()) repo.disableWeightAndAwait()
                 val ok = repo.localDaemon.switchToStockModeDirect()
                 jsonOk("""{"ok":$ok,"mode":"STOCK"}""")

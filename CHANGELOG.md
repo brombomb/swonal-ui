@@ -2,6 +2,47 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.4.0](https://github.com/brombomb/swonal-ui/compare/v2.3.6...v2.4.0) (2026-11-28)
+
+
+### New Features
+
+* **kiosk,server:** main-screen dynamic mode % extra-load controls ([#38](https://github.com/brombomb/swonal-ui/issues/38)) ([8a7fa1d](https://github.com/brombomb/swonal-ui/commit/8a7fa1d8f9eb3f914f321d1f043201c453e9ca34))
+
+
+### Bug Fixes
+
+* **kiosk:** only take over the motor at boot when the swonal daemon is installed ([#57](https://github.com/brombomb/swonal-ui/issues/57)) ([9279896](https://github.com/brombomb/swonal-ui/commit/9279896e7b1343896a5e2e3338c12f63811fac61))
+* **server-app,kiosk:** refuse to delete an exercise that a saved routine uses ([#19](https://github.com/brombomb/swonal-ui/issues/19)) ([3fb7b44](https://github.com/brombomb/swonal-ui/commit/3fb7b44377bfc4ecf3052caf249c545a571f357e))
+
+## [2.3.6](https://github.com/brombomb/swonal-ui/compare/v2.3.5...v2.3.6) (2026-11-28)
+
+
+### Bug Fixes
+
+* **kiosk:** clear exercise notes on PATCH like server-app ([#55](https://github.com/brombomb/swonal-ui/issues/55)) ([3651fa7](https://github.com/brombomb/swonal-ui/commit/3651fa79b9ac419f1c14653f0704a1f6088bb20c))
+
+## [2.3.5](https://github.com/brombomb/swonal-ui/compare/v2.3.4...v2.3.5) (2026-11-28)
+
+
+### Bug Fixes
+
+* **kiosk:** show a library tile that sits alone on its row ([#51](https://github.com/brombomb/swonal-ui/issues/51)) ([e884161](https://github.com/brombomb/swonal-ui/commit/e884161b9e0a2eaac89dcd44934ac274434bd00e))
+
+## [2.3.4](https://github.com/brombomb/swonal-ui/compare/v2.3.3...v2.3.4) (2026-11-28)
+
+
+### Bug Fixes
+
+* **server-app:** keep relays saved before the Nostr identity is created ([#59](https://github.com/brombomb/swonal-ui/issues/59)) ([2f33f3e](https://github.com/brombomb/swonal-ui/commit/2f33f3e79a1f98edb2584e26c2bcadb5da7cda0c))
+
+## [2.3.3](https://github.com/brombomb/swonal-ui/compare/v2.3.2...v2.3.3) (2026-11-28)
+
+
+### Bug Fixes
+
+* **server-app,kiosk:** a set with 0 completed reps never becomes a PR ([#18](https://github.com/brombomb/swonal-ui/issues/18)) ([08d8959](https://github.com/brombomb/swonal-ui/commit/08d8959324c4aaf39373bb7da7086107209238fa))
+
 ## [2.3.2](https://github.com/brombomb/swonal-ui/compare/v2.3.1...v2.3.2) (2026-11-28)
 
 
