@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useSwonalState } from '../hooks/useSwonalState';
 import { AccessoryType } from '../types';
+import { accessoryLabel } from '../utils/accessoryLabels';
 import { getContrastTextColor } from '../utils/units';
 import { formatArmTarget, parsePositionSetInput, withRecommended } from '../utils/armPositions';
 
@@ -23,7 +24,7 @@ interface AdminViewProps {
 }
 
 const MUSCLE_GROUPS = ['Chest', 'Back', 'Shoulders', 'Legs', 'Arms', 'Core', 'Full Body'];
-const ACCESSORIES: AccessoryType[] = ['HANDLES', 'BAR', 'ROPE'];
+const ACCESSORIES: AccessoryType[] = ['HANDLES', 'BAR', 'ROPE', 'ANKLE_STRAPS'];
 
 export const AdminView: React.FC<AdminViewProps> = ({ swonal }) => {
   const {
@@ -440,7 +441,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ swonal }) => {
                 >
                   {ACCESSORIES.map((acc) => (
                     <option key={acc} value={acc}>
-                      {acc}
+                      {accessoryLabel(acc)}
                     </option>
                   ))}
                 </select>
