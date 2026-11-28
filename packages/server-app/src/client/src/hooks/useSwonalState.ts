@@ -1054,6 +1054,15 @@ export function useSwonalState() {
     const wasInRoutine = routineSteps.length > 0;
     sendWs({ type: 'disable_weight' });
     sendWs({ type: 'skip_rest_timer' });
+    // Back to a free lift, as on natural completion: drop the routine item's pick for the
+    // exercise's own attachment. Sent before the awaited /complete, so an exercise picked while it
+    // runs sends its own attachment after this one, not before. Through the Node server the daemon
+    // handles the disable_weight above first; the Kiosk-embedded server doesn't strictly order the
+    // two (a follow-up holds automatic changes until telemetry shows resistance off). A free-lift
+    // session keeps whatever attachment the lifter chose.
+    if (wasInRoutine && activeExercise) {
+      sendWs({ type: 'set_accessory', accessory: activeExercise.accessory });
+    }
     if (sessionId) {
       const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/complete`, {
         method: 'POST',
@@ -1069,12 +1078,6 @@ export function useSwonalState() {
     setActiveTemplateName(null);
     setRoutineSteps([]);
     setCurrentStepIdx(0);
-    // Back to a free lift, as on natural completion: drop the routine item's pick for the
-    // exercise's own attachment. `disable_weight` went first on the same socket. A free-lift
-    // session keeps whatever attachment the lifter chose.
-    if (wasInRoutine && activeExercise) {
-      sendWs({ type: 'set_accessory', accessory: activeExercise.accessory });
-    }
     if (activeUser) {
       await refreshUserHistory(activeUser.id);
     }

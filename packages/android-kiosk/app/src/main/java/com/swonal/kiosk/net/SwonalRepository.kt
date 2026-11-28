@@ -539,9 +539,6 @@ class SwonalRepository(
     /** When the last frame arrived from the local daemon, so the accessory gate knows it is current. */
     @Volatile
     private var lastLocalTelemetryAtMs: Long = 0L
-    /** Set when the server reports its daemon gone, so its return (not every reconnect) restores the attachment. */
-    @Volatile
-    private var serverDaemonSeenDown = false
     @Volatile
     private var wsReconnectJob: Job? = null
     @Volatile
@@ -1200,14 +1197,11 @@ class SwonalRepository(
             WsInboundMessage.Pong -> Unit
             is WsInboundMessage.DaemonStatus -> {
                 _uiStateFlow.update { it.copy(daemonConnected = msg.connected) }
-                if (!msg.connected) serverDaemonSeenDown = true
                 if (msg.connected) {
-                    // The server also sends this on every connect of ours. Only a daemon that went away
-                    // and came back (it boots on HANDLES) needs the attachment again.
-                    if (serverDaemonSeenDown) {
-                        serverDaemonSeenDown = false
-                        restoreMotorAccessory()
-                    }
+                    // Sent when our socket connects and when the server's daemon comes back. Either way
+                    // the daemon may have restarted on HANDLES meanwhile, so tell it this Kiosk's
+                    // attachment again (held until a fresh frame shows resistance off).
+                    restoreMotorAccessory()
                     scope.launch { refreshDaemonHealth() }
                 }
             }
@@ -1408,6 +1402,9 @@ class SwonalRepository(
         if (now - prevTap < 350L) return
         lastEnableTapMs.set(now)
 
+        // A held attachment change (e.g. before the first telemetry frame) goes out first, on the
+        // same path as the engage, so the set never starts on the attachment the motor had before.
+        motorAccessoryGate.flushBeforeEngage()
         val localOk = if (localDaemon.connected.value) localDaemon.enableWeightDirect() else false
         if (!localOk) {
             val sent = if (canSendMotorViaServer()) {
@@ -1571,8 +1568,7 @@ class SwonalRepository(
      * It goes through the gate, so it waits until a fresh frame shows resistance off.
      */
     private fun restoreMotorAccessory() {
-        val accessory = motorAccessoryGate.target ?: return
-        applyMotorAccessory(accessory)
+        motorAccessoryGate.reapplyTarget()
     }
 
     /**
@@ -2094,8 +2090,11 @@ class SwonalRepository(
                 // Free-lift Work-In: same exercise, next partner. Only their default can change the
                 // attachment, so a hand-picked one is kept, and skip it if the lifter has moved on to
                 // another exercise meanwhile (selecting it already applied that one's attachment).
+                // The engine's own state says who lifts now (the UI's sessionState can lag a frame), so a
+                // switch back to the previous lifter meanwhile makes this result stale.
                 val ex = updatedUi.activeExercise
-                if (ex != null && ex.id == exercise.id) {
+                val stillTheirTurn = localEngine.getSessionState().activeUserId == effectiveUid
+                if (ex != null && ex.id == exercise.id && stillTheirTurn) {
                     updatedUi.rotationAccessoryChange(ex, user.id, effectiveUid)?.let { applyMotorAccessory(it) }
                 }
             }
@@ -2111,6 +2110,7 @@ class SwonalRepository(
     private suspend fun finishWorkoutInternal() {
         val sessionId = _uiStateFlow.value.sessionState.activeSessionId
         val prHits = _uiStateFlow.value.sessionPrHits
+        val wasInRoutine = _uiStateFlow.value.routineSteps.isNotEmpty()
         disableWeight()
         skipRestTimer()
         val completed = if (sessionId != null) {
@@ -2129,7 +2129,10 @@ class SwonalRepository(
             )
         }
         // Back to a free lift: drop the last routine item's pick (e.g. BAR) for the exercise's own.
-        _uiStateFlow.value.let { ui -> ui.activeExercise?.let { applyMotorAccessory(ui.accessoryFor(it)) } }
+        // Finishing a free-lift session keeps whatever attachment the lifter chose.
+        if (wasInRoutine) {
+            _uiStateFlow.value.let { ui -> ui.activeExercise?.let { applyMotorAccessory(ui.accessoryFor(it)) } }
+        }
         if (completed != null) {
             _uiStateFlow.value.activeUser?.id?.let { uid ->
                 runCatching { localEngine.listSessions(uid) }.onSuccess { sessions ->

@@ -53,6 +53,31 @@ class MotorAccessoryGate(
         }
     }
 
+    /**
+     * Re-send [target] (e.g. to a daemon that restarted on HANDLES), holding it like [apply] does.
+     * Reading and applying it is one step under the lock, so a concurrent [sendNow] can never be
+     * overwritten by the value it replaced.
+     */
+    fun reapplyTarget() {
+        synchronized(lock) {
+            val accessory = target ?: return
+            apply(accessory)
+        }
+    }
+
+    /**
+     * Resistance is about to be engaged: send a held change now, ahead of the engage on the same
+     * ordered connection, so the set starts on it rather than on what the motor had. Weight is off
+     * at this point (the caller is turning it on), so this cannot switch attachments under load.
+     */
+    fun flushBeforeEngage() {
+        synchronized(lock) {
+            val accessory = pending ?: return
+            pending = null
+            send(accessory)
+        }
+    }
+
     /** Send the held-back change, if there is one and it is allowed now. */
     fun flush() {
         // Runs on every idle telemetry frame (30 Hz), so skip the lock when nothing is waiting.

@@ -104,6 +104,46 @@ class MotorAccessoryGateTest {
     }
 
     @Test
+    fun `reapplying the target re-sends it, held while engaged, and does nothing before any change`() {
+        gate.reapplyTarget()
+        assertEquals(emptyList<String>(), sent)
+
+        gate.apply("BAR")
+        gate.reapplyTarget()
+        assertEquals(listOf("BAR", "BAR"), sent)
+
+        engaged = true
+        gate.reapplyTarget()
+        assertEquals("BAR", gate.pending)
+        engaged = false
+        gate.flush()
+        assertEquals(listOf("BAR", "BAR", "BAR"), sent)
+    }
+
+    @Test
+    fun `a restore after a lifter's pick re-sends the pick, never the value it replaced`() {
+        gate.apply("ROPE")
+        gate.sendNow("BAR")
+        gate.reapplyTarget()
+        assertEquals(listOf("ROPE", "BAR", "BAR"), sent)
+        assertEquals("BAR", gate.target)
+    }
+
+    @Test
+    fun `engaging sends a held change first, even before fresh telemetry`() {
+        engaged = true
+        gate.apply("BAR")
+        assertEquals(emptyList<String>(), sent)
+        // The lifter engages once the earlier set is off; canSendNow may still be false (no fresh frame).
+        gate.flushBeforeEngage()
+        assertEquals(listOf("BAR"), sent)
+        assertNull(gate.pending)
+        gate.flush()
+        gate.flushBeforeEngage()
+        assertEquals(listOf("BAR"), sent)
+    }
+
+    @Test
     fun `a pick racing a flush on another thread is never overwritten by the stale value`() {
         repeat(500) {
             val sends = java.util.Collections.synchronizedList(mutableListOf<String>())
