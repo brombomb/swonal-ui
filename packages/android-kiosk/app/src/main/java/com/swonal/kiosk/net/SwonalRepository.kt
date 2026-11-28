@@ -1224,9 +1224,10 @@ class SwonalRepository(
         val fired = autoCompleteFire
         if (repsToLog != null) {
             scope.launch { logCompletedSetInternal(repsToLog) }
-        } else if (fired != null && !_uiStateFlow.value.authRequired) {
+        } else if (fired != null) {
             // Exactly what the "Complete & Log Set" button does, but only if the countdown is still
             // current once this log owns the in-flight flag (checked atomically with claiming it).
+            // The guard also drops it (and re-arms) if the kiosk got locked in the meantime.
             scope.launch {
                 logCompletedSetInternal(
                     guard = { consumeAutoCompleteFire(fired) },
@@ -1244,9 +1245,13 @@ class SwonalRepository(
     private fun consumeAutoCompleteFire(fired: AutoCompleteFire): Boolean = synchronized(telemetryLock) {
         if (autoCompleteFired != fired) return@synchronized false // cancelled, or already handled
         autoCompleteFired = null
-        // Locked or a safety cutout since it ran out: drop it (the timer is off in those states).
+        // Locked (or still checking the lock) or a safety cutout since it ran out: drop it, and
+        // re-arm so that once unlocked / cleared the set gets a fresh countdown instead of none.
         val ui = _uiStateFlow.value
-        if (ui.authRequired || ui.safetyEvent != null) return@synchronized false
+        if (ui.authRequired || ui.authChecking || ui.safetyEvent != null) {
+            autoCompleteTimer.rearm()
+            return@synchronized false
+        }
         val current = autoCompleteTimer.generation == fired.generation &&
             autoCompleteKeys(_uiStateFlow.value, _telemetryFlow.value) == fired.keys
         if (!current) autoCompleteTimer.rearm()
@@ -1285,7 +1290,9 @@ class SwonalRepository(
     /** Called under [telemetryLock] for every frame. Returns non-null when the countdown just ran out. */
     private fun updateAutoCompleteTimer(frame: TelemetryFrame): AutoCompleteFire? {
         val ui = _uiStateFlow.value
-        val seconds = if (ui.authRequired || ui.safetyEvent != null || ui.activeExercise == null) {
+        // Off while locked, while the lock state is still being checked at startup, during a
+        // safety cutout, or with no exercise selected.
+        val seconds = if (ui.authRequired || ui.authChecking || ui.safetyEvent != null || ui.activeExercise == null) {
             0
         } else {
             ui.autoCompleteTimerSec
@@ -1334,6 +1341,15 @@ class SwonalRepository(
         }
         _uiStateFlow.update {
             it.copy(autoCompleteTimerSecByUser = it.autoCompleteTimerSecByUser + (uid to normalized))
+        }
+        // A countdown that ran out just before this change (e.g. switching to Off) must not log.
+        // Done after publishing the new value, so any frame that still read the old one has
+        // finished under the lock and its fire is dropped here; a re-armed countdown uses the new one.
+        synchronized(telemetryLock) {
+            if (autoCompleteFired != null) {
+                autoCompleteFired = null
+                autoCompleteTimer.rearm()
+            }
         }
         scope.launch {
             try {
@@ -2015,27 +2031,61 @@ class SwonalRepository(
                 }
             }
 
+            // A Partner Work-In rotation sets the partner's weight inside logSet, but that is
+            // skipped while the weight is engaged (never change weight under load). Still owed?
+            val rotation = resp.partnerRotation
+            val rotationWeightOwed = rotation != null &&
+                _telemetryFlow.value.targetWeightLb != rotation.targetWeightLb
+
             // Advance routine step if active
             val updatedUi = _uiStateFlow.value
-            if (updatedUi.routineSteps.isNotEmpty()) {
+            if (updatedUi.routineSteps.isEmpty()) {
+                // Free Lift: same exercise, so only the partner's weight can still be owed.
+                if (rotation != null && rotationWeightOwed) {
+                    if (isWeightCurrentlyEngaged()) {
+                        disableWeightAndAwait()
+                        // The user may have moved on while we waited (another exercise, a routine,
+                        // a weight or mode change): don't overwrite their choice.
+                        val afterUi = _uiStateFlow.value
+                        val afterFrame = _telemetryFlow.value
+                        if (afterUi.routineSteps.isNotEmpty() ||
+                            afterUi.activeExerciseId != updatedUi.activeExerciseId ||
+                            afterFrame.targetWeightLb != telemetry.targetWeightLb ||
+                            afterFrame.profileMode != telemetry.profileMode ||
+                            afterFrame.modifierPct != telemetry.modifierPct
+                        ) return
+                    }
+                    if (isWeightCurrentlyEngaged()) {
+                        _effectsFlow.tryEmit(
+                            KioskEffect.ShowMessage("Set logged, but the weight is still on. Turn it off and check the partner's weight.")
+                        )
+                    } else {
+                        setWeight(rotation.targetWeightLb, telemetry.profileMode, telemetry.modifierPct, allowWhileEngaged = false)
+                    }
+                }
+            } else {
                 val nextIdx = updatedUi.currentStepIdx + 1
                 if (nextIdx < updatedUi.routineSteps.size) {
                     val nextStep = updatedUi.routineSteps[nextIdx]
                     val nextEx = updatedUi.exercises.firstOrNull { it.id == nextStep.exerciseId }
-                    val applyMotor = resp.partnerRotation == null
                     val changesExercise = nextStep.exerciseId != exercise.id ||
                         (nextEx != null && nextEx.accessory != exercise.accessory)
-                    // Compare what setWeight would actually send with what the motor has now.
-                    val nextMod = Units.effectiveModifierPct(nextStep.mode, nextStep.modifierPct)
-                    val nextLb = Units.clampWeightForDynamicMode(nextStep.targetWeightLb, nextStep.mode, nextMod)
-                    val current = _telemetryFlow.value
-                    val changesLoad = nextLb != current.targetWeightLb ||
-                        nextStep.mode != current.profileMode ||
-                        nextMod != current.modifierPct
+                    // The load for the next set: after a rotation the rotation decides it (as before);
+                    // otherwise the step's template. Compare what setWeight would actually send.
+                    val changesLoad = if (rotation != null) {
+                        rotationWeightOwed
+                    } else {
+                        val nextMod = Units.effectiveModifierPct(nextStep.mode, nextStep.modifierPct)
+                        val nextLb = Units.clampWeightForDynamicMode(nextStep.targetWeightLb, nextStep.mode, nextMod)
+                        val current = _telemetryFlow.value
+                        nextLb != current.targetWeightLb ||
+                            nextStep.mode != current.profileMode ||
+                            nextMod != current.modifierPct
+                    }
                     // Safety invariant: never switch exercise, attachment or weight under load. The
                     // set may have been logged with the weight still on (button or Auto-Complete
                     // timer), so turn it off first, as stepping through the routine does.
-                    if ((changesExercise || (applyMotor && changesLoad)) && isWeightCurrentlyEngaged()) {
+                    if ((changesExercise || changesLoad) && isWeightCurrentlyEngaged()) {
                         disableWeightAndAwait()
                         // The user may have moved on while we waited (Finish, Next, a free exercise).
                         val afterWait = _uiStateFlow.value
@@ -2048,16 +2098,19 @@ class SwonalRepository(
                     _uiStateFlow.update {
                         it.copy(currentStepIdx = nextIdx, activeExerciseId = nextStep.exerciseId)
                     }
-                    if (applyMotor) {
-                        if (!stillEngaged) {
-                            if (nextEx != null) setAccessory(nextEx.accessory)
+                    if (!stillEngaged) {
+                        // The next step's attachment applies after a partner rotation too.
+                        if (nextEx != null && (rotation == null || changesExercise)) setAccessory(nextEx.accessory)
+                        if (rotation == null) {
                             setWeight(nextStep.targetWeightLb, nextStep.mode, nextStep.modifierPct, allowWhileEngaged = false)
-                        } else if (changesExercise || changesLoad) {
-                            // Couldn't confirm the weight is off: send nothing to the motor.
-                            _effectsFlow.tryEmit(
-                                KioskEffect.ShowMessage("Set logged, but the weight is still on. Turn it off and check the next step's weight.")
-                            )
+                        } else if (rotationWeightOwed) {
+                            setWeight(rotation.targetWeightLb, telemetry.profileMode, telemetry.modifierPct, allowWhileEngaged = false)
                         }
+                    } else if (changesExercise || changesLoad) {
+                        // Couldn't confirm the weight is off: send nothing to the motor.
+                        _effectsFlow.tryEmit(
+                            KioskEffect.ShowMessage("Set logged, but the weight is still on. Turn it off and check the next step's weight.")
+                        )
                     }
                     refreshOverload(effectiveUid, nextStep.exerciseId)
                 } else {

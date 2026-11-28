@@ -304,6 +304,8 @@ class AutoCompleteSetTimer {
             stopCountdown()
             return false
         }
+        // The setting changed mid-countdown: restart with the new length.
+        if (countdown?.let { it.totalMs != duration * 1000L } == true) stopCountdown()
 
         if (!weightOn) {
             // 6a. Weight off with at least 1 rep: start right away.

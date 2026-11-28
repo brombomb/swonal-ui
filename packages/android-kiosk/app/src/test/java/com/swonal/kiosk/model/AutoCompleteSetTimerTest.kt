@@ -571,6 +571,24 @@ class AutoCompleteSetTimerTest {
     }
 
     @Test
+    fun `changing the timer length mid-countdown restarts it with the new length`() {
+        val sim = Sim(durationSec = 10)
+        sim.rep()
+        sim.weightOn = false
+        sim.frame()
+        sim.hold(2_000)
+        sim.durationSec = 20
+        sim.frame()
+        val cd = sim.timer.countdown
+        assertNotNull(cd)
+        assertEquals(20, cd!!.secondsRemaining(sim.now))
+        sim.hold(19_000)
+        assertEquals(0, sim.fired, "the old 10 s countdown must not fire")
+        sim.hold(1_500)
+        assertEquals(1, sim.fired)
+    }
+
+    @Test
     fun `nowMs is monotonic`() {
         val a = AutoCompleteSetTimer.nowMs()
         val b = AutoCompleteSetTimer.nowMs()
