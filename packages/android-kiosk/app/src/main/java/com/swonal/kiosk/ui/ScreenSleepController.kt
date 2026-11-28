@@ -100,7 +100,8 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
             return if (confirmation == WeightOffConfirmation.Result.STILL_ENGAGED) {
                 "Tonal still reports weight engaged, so it won't sleep. Press WEIGHT OFF and try again."
             } else {
-                "Couldn't confirm weight is off (the motor isn't reporting), so Tonal won't sleep. Try again."
+                "Couldn't confirm weight is off (the motor isn't reporting), so Tonal won't sleep. " +
+                    "Press WEIGHT OFF, check the motor connection, and try again."
             }
         }
         if (activity.isFinishing || activity.isDestroyed ||

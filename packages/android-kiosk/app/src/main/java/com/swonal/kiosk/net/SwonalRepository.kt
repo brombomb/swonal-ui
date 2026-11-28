@@ -457,9 +457,6 @@ class SwonalRepository(
      */
     @Volatile
     private var engageBlockedWhileAsleep = false
-
-    /** Server telemetry frames received so far; lets [disableWeightAndConfirmOff] tell fresh frames from cached ones. */
-    private val serverTelemetryFrames = AtomicLong(0L)
     private val autoSelectedLibrespot = AtomicBoolean(false)
 
     @Volatile
@@ -1110,7 +1107,6 @@ class SwonalRepository(
             is WsInboundMessage.Telemetry -> {
                 lastServerTelemetryAtMs = System.currentTimeMillis()
                 handleTelemetryFrame(msg.frame, TelemetrySource.SERVER)
-                serverTelemetryFrames.incrementAndGet()
             }
             is WsInboundMessage.SessionStateUpdate -> {
                 val prevUser = _uiStateFlow.value.sessionState.activeUserId
@@ -1349,9 +1345,8 @@ class SwonalRepository(
 
     /**
      * Refuse kiosk engage requests until [clearPowerActionEngageBlock] or
-     * [blockEngageForPowerAction] replaces it. Held while a restart / shut down is being
-     * confirmed and its root command is in flight, so the block can't lapse before the
-     * command has either failed or been issued.
+     * [blockEngageForPowerAction] replaces it. Held while a restart / shut down confirms weight
+     * is off (bounded by that confirmation's own timeout).
      */
     fun holdEngageBlockForPowerAction() {
         powerActionEngageBlockUntilMs.set(Long.MAX_VALUE)
@@ -1374,17 +1369,18 @@ class SwonalRepository(
         SystemClock.elapsedRealtime() < powerActionEngageBlockUntilMs.get()
 
     /**
-     * Disengages, then waits up to [timeoutMs] for telemetry received *after* the request to
-     * report weight off (see [WeightOffConfirmation]). Unlike [disableWeightAndAwait], neither a
-     * successful send nor a cached / default "off" frame counts as proof. Fails with
-     * [WeightOffConfirmation.Result.NO_RESPONSE] if the request couldn't be delivered at all.
+     * Disengages, then waits up to [timeoutMs] for telemetry from this Tonal's own daemon,
+     * received *after* the request, to report weight off (see [WeightOffConfirmation]). Unlike
+     * [disableWeightAndAwait], neither a successful send nor a cached / default "off" frame counts
+     * as proof, and server-relayed frames never do. Fails with
+     * [WeightOffConfirmation.Result.NO_RESPONSE] if the local daemon didn't take the request.
      */
     suspend fun disableWeightAndConfirmOff(timeoutMs: Long = 3_000L): WeightOffConfirmation.Result {
         val localBefore = localDaemon.telemetryFrameCount
-        val serverBefore = serverTelemetryFrames.get()
-        val wsSent = sendWs(buildJsonObject { put("type", "disable_weight") })
+        // Best effort only: the server may not be connected to this Tonal's daemon.
+        sendWs(buildJsonObject { put("type", "disable_weight") })
         val localSent = localDaemon.emergencyDisableWeight()
-        if (!wsSent && !localSent) {
+        if (!localSent) {
             return if (isWeightCurrentlyEngaged()) {
                 WeightOffConfirmation.Result.STILL_ENGAGED
             } else {
@@ -1395,7 +1391,6 @@ class SwonalRepository(
         while (true) {
             val result = WeightOffConfirmation.evaluate(
                 newLocalFrames = localDaemon.telemetryFrameCount - localBefore,
-                newServerFrames = serverTelemetryFrames.get() - serverBefore,
                 engagedNow = isWeightCurrentlyEngaged(),
                 timedOut = SystemClock.elapsedRealtime() >= deadline
             )
@@ -2409,6 +2404,13 @@ class SwonalRepository(
 
         /** Covers a slow framework shutdown; cleared early if the power action is aborted or fails. */
         const val POWER_ACTION_ENGAGE_BLOCK_MS = 60_000L
+
+        /**
+         * Engage block while the root restart / shut down command runs. A successful command never
+         * returns (the device goes down), so this bounds a command that hangs without doing so;
+         * well beyond Magisk's ~10 s grant prompt and a slow framework shutdown.
+         */
+        const val POWER_COMMAND_ENGAGE_BLOCK_MS = 120_000L
 
         fun findLibrespotDevice(devices: List<MusicDevice>): MusicDevice? {
             return devices.firstOrNull {

@@ -1902,8 +1902,7 @@ class MainActivity : AppCompatActivity() {
         if (powerActionInFlight) return
         powerActionInFlight = true
         val repo = app.repository
-        // No expiry while confirming and while the root command runs: it can't lapse before the
-        // command has either failed or been issued.
+        // No expiry while confirming weight is off (that has its own timeout).
         repo.holdEngageBlockForPowerAction()
         lifecycleScope.launch {
             var commandIssued = false
@@ -1921,6 +1920,9 @@ class MainActivity : AppCompatActivity() {
                     return@launch
                 }
                 commandIssued = true
+                // A successful command never returns; bound the block in case it hangs without
+                // taking the device down.
+                repo.blockEngageForPowerAction(com.swonal.kiosk.net.SwonalRepository.POWER_COMMAND_ENGAGE_BLOCK_MS)
                 val res = com.swonal.kiosk.util.DevicePower.perform(action)
                 if (!res.isSuccess) {
                     commandFailed = true
@@ -1952,7 +1954,7 @@ class MainActivity : AppCompatActivity() {
             "Tonal still reports weight engaged, so it won't ${action.failureVerb}. Press WEIGHT OFF and try again."
         } else {
             "Couldn't confirm weight is off (the motor isn't reporting), so Tonal won't ${action.failureVerb}. " +
-                "Try again, or use the power button."
+                "Press WEIGHT OFF, check the motor connection, and try again."
         }
         Toast.makeText(this, message, Toast.LENGTH_LONG).show()
     }
