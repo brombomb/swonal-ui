@@ -108,6 +108,7 @@ class AppDrawerDialog : BaseSwonalDialog() {
             d
         ) {
             viewLifecycleOwner.lifecycleScope.launch {
+                if (repo.stockHandoffBlockedByBoot()) return@launch
                 val disengaged = repo.disableWeightAndAwait()
                 if (!disengaged) {
                     Toast.makeText(
