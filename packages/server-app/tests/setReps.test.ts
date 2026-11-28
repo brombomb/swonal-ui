@@ -196,16 +196,28 @@ describe('SetRepTracker (V1 board zeroes reps when the weight turns off)', () =>
 
 describe('"No reps counted" prompt is bound to the set that opened it', () => {
   const bench = setKeyOf({ userId: 'u-alex', stepIdx: 0, exerciseId: 'ex-bench' });
-  const request = { suggestedReps: 10, rpe: 8, setKey: bench };
+  const request = { suggestedReps: 10, rpe: 8, setKey: bench, sessionId: 'session-1' };
 
   it('applies while the same set is current', () => {
-    expect(isRepConfirmForSet(request, bench)).toBe(true);
+    expect(isRepConfirmForSet(request, bench, 'session-1')).toBe(true);
   });
 
   it('does not apply after the user or exercise changed (e.g. from another client)', () => {
-    expect(isRepConfirmForSet(request, setKeyOf({ userId: 'u-taylor', stepIdx: 0, exerciseId: 'ex-bench' }))).toBe(false);
-    expect(isRepConfirmForSet(request, setKeyOf({ userId: 'u-alex', stepIdx: 0, exerciseId: 'ex-row' }))).toBe(false);
-    expect(isRepConfirmForSet(null, bench)).toBe(false);
+    const taylor = setKeyOf({ userId: 'u-taylor', stepIdx: 0, exerciseId: 'ex-bench' });
+    expect(isRepConfirmForSet(request, taylor, 'session-1')).toBe(false);
+    expect(isRepConfirmForSet(request, setKeyOf({ userId: 'u-alex', stepIdx: 0, exerciseId: 'ex-row' }), 'session-1')).toBe(false);
+    expect(isRepConfirmForSet(null, bench, 'session-1')).toBe(false);
+  });
+
+  it('does not apply after its workout ended or another one started (e.g. finished from another client)', () => {
+    expect(isRepConfirmForSet(request, bench, null)).toBe(false);
+    expect(isRepConfirmForSet(request, bench, 'session-2')).toBe(false);
+  });
+
+  it('opened before a Free Lift session existed, applies to the session that logging creates', () => {
+    const freeLift = { ...request, sessionId: null };
+    expect(isRepConfirmForSet(freeLift, bench, null)).toBe(true);
+    expect(isRepConfirmForSet(freeLift, bench, 'session-1')).toBe(true);
   });
 });
 

@@ -24,14 +24,22 @@ export interface RepConfirmRequest {
   rpe: number | null;
   /** The set (`setKeyOf`) that opened the prompt; the entered count is only logged for it. */
   setKey: string;
+  /** The workout session it opened in; null before a Free Lift's first set (logging creates one). */
+  sessionId: string | null;
 }
 
 /**
  * Whether an open "No reps counted" prompt still belongs to the current set. Another client can
- * change the user or exercise while it is open; the count must not be logged for the new set.
+ * change the user or exercise, or finish the workout, while it is open; the count must not be
+ * logged for the new set or into a new session.
  */
-export function isRepConfirmForSet(request: RepConfirmRequest | null, currentSetKey: string): boolean {
-  return request !== null && request.setKey === currentSetKey;
+export function isRepConfirmForSet(
+  request: RepConfirmRequest | null,
+  currentSetKey: string,
+  currentSessionId: string | null | undefined
+): boolean {
+  if (request === null || request.setKey !== currentSetKey) return false;
+  return request.sessionId === null || request.sessionId === currentSessionId;
 }
 
 export type RepsDecision =

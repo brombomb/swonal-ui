@@ -523,6 +523,11 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     soundMuted,
   ]);
 
+  const executeVoiceActionRef = useRef(executeVoiceAction);
+  useLayoutEffect(() => {
+    executeVoiceActionRef.current = executeVoiceAction;
+  });
+
   const askCoach = async (promptText: string) => {
     const trimmed = promptText.trim();
     if (!trimmed || !activeUser) return;
@@ -572,7 +577,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         setCoachAction(safeServerAction);
 
         if (safeServerAction && !executedClientSide) {
-          const confirmText = executeVoiceAction(safeServerAction);
+          // The latest handler, not this render's: the rep count may have changed during the request.
+          const confirmText = executeVoiceActionRef.current(safeServerAction);
           const finalReply = confirmText || data.reply;
           setCoachReply(finalReply);
           showVoiceStatusToast(trimmed, finalReply, safeServerAction.label);

@@ -729,8 +729,10 @@ export function useSwonalState() {
               msg.type === 'set_logged' &&
               isLoggedForCurrentSet(msg.setLog, current.sessionId, current.exerciseId)
             ) {
-              // Another client (or this one) logged the current set: its held reps are used up.
+              // Another client (or this one) logged the current set: its held reps are used up,
+              // and an open "No reps counted" prompt for it would log it a second time.
               resetSetReps();
+              setRepConfirm(null);
             }
             if (activeUserIdRef.current) {
               void refreshUserHistoryRef.current(activeUserIdRef.current);
@@ -958,7 +960,12 @@ export function useSwonalState() {
         // still be on here (no rep counted yet, or a set already logged with the weight on), so
         // release it first, like finishing a workout does.
         sendWs({ type: 'disable_weight' });
-        setRepConfirm({ suggestedReps: decision.suggestedReps, rpe: rpe ?? null, setKey });
+        setRepConfirm({
+          suggestedReps: decision.suggestedReps,
+          rpe: rpe ?? null,
+          setKey,
+          sessionId: sessionState.activeSessionId ?? null,
+        });
         return 'needs_reps';
       }
       const repsCompleted = decision.reps;
@@ -1094,10 +1101,10 @@ export function useSwonalState() {
       const request = repConfirm;
       setRepConfirm(null);
       if (!request) return 'not_logged';
-      if (!isRepConfirmForSet(request, setKey)) return 'set_changed';
+      if (!isRepConfirmForSet(request, setKey, sessionState.activeSessionId)) return 'set_changed';
       return logCompletedSet(reps, request.rpe);
     },
-    [repConfirm, setKey, logCompletedSet]
+    [repConfirm, setKey, sessionState.activeSessionId, logCompletedSet]
   );
   const cancelRepConfirm = useCallback(() => setRepConfirm(null), []);
 

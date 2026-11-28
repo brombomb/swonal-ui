@@ -451,6 +451,11 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     ]
   );
 
+  const executeCompanionVoiceActionRef = useRef(executeCompanionVoiceAction);
+  useLayoutEffect(() => {
+    executeCompanionVoiceActionRef.current = executeCompanionVoiceAction;
+  });
+
   const askCompanionCoach = async (promptText: string) => {
     const trimmed = promptText.trim();
     if (!trimmed || !activeUser) return;
@@ -495,7 +500,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
               : rawServerAction
             : null;
         if (safeServerAction && !executedClientSide) {
-          const confirmText = executeCompanionVoiceAction(safeServerAction);
+          // The latest handler, not this render's: the rep count may have changed during the request.
+          const confirmText = executeCompanionVoiceActionRef.current(safeServerAction);
           const finalReply = confirmText || data.reply;
           setVoiceCoachReply(finalReply);
           showToast(`${safeServerAction.label}: ${finalReply}`);
