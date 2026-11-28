@@ -45,7 +45,9 @@ ROTATION_HYSTERESIS_DEG = 8
 # from the host for ~3 s it resets its USB link and drops resistance by itself; /dev/ttyACM0
 # disappears and comes back ~0.25 s later (as /dev/ttyACM1). The old serial handle then fails
 # every read/write with EIO, so the daemon must reopen the port instead of retrying the dead one.
-LINK_LOST_IO_ERRORS = 3  # consecutive I/O failures in the telemetry loop before declaring loss
+# I/O failures in the telemetry loop, with no good telemetry frame in between, before declaring loss.
+# Only a good frame resets the count: a timeout is not counted, but it is no sign of a live link either.
+LINK_LOST_IO_ERRORS = 3
 LINK_RECONNECT_INTERVAL_SEC = 1.0
 # After the reconnect disengage, how long to wait for a new telemetry sample (~50 Hz) in which the
 # board's own enable latch reads off. Without one the outage continues and the link is retried.
