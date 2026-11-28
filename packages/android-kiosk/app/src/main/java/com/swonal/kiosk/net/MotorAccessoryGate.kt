@@ -14,7 +14,8 @@ package com.swonal.kiosk.net
  */
 class MotorAccessoryGate(
     private val canSendNow: () -> Boolean,
-    private val send: (String) -> Unit
+    private val send: (String) -> Unit,
+    private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
     private val lock = Any()
 
@@ -23,19 +24,21 @@ class MotorAccessoryGate(
     var pending: String? = null
         private set
 
-    /**
-     * The attachment the motor should end up on: the last one sent or held back. Lets a
-     * reconnect restore it, since the daemon starts on HANDLES whatever it was told before.
-     */
+    /** The attachment this Kiosk last asked the motor to end up on: the last one sent or held back. */
     @Volatile
     var target: String? = null
         private set
+
+    /** When [target] last changed, so a restore can tell whether it is newer than the daemon's report. */
+    @Volatile
+    private var targetSetAtMs: Long = 0L
 
     /** The lifter picked [accessory]: send it now and drop any change still waiting. */
     fun sendNow(accessory: String) {
         synchronized(lock) {
             pending = null
             target = accessory
+            targetSetAtMs = clock()
             send(accessory)
         }
     }
@@ -44,6 +47,7 @@ class MotorAccessoryGate(
     fun apply(accessory: String) {
         synchronized(lock) {
             target = accessory
+            targetSetAtMs = clock()
             if (!canSendNow()) {
                 pending = accessory
                 return
@@ -54,19 +58,22 @@ class MotorAccessoryGate(
     }
 
     /**
-     * The first frame after a link to the daemon came back reports [reported]; before the link went
-     * away the daemon reported [lastSeen]. If it now shows its boot default but had something else,
-     * it restarted and lost it, so send [lastSeen] again (held like [apply]). That restores what the
-     * daemon had, whoever picked it. Anything else is left alone, and a change this Kiosk is already
-     * holding wins (it goes out on the next idle frame). One step under the lock, so a concurrent
-     * [sendNow] is never overwritten.
+     * The first frame on a link to the daemon that just (re)connected reports [reported]. Before the
+     * link went away, the daemon last reported [lastSeen], at [lastSeenAtMs]. If it now shows its boot
+     * default, it may have restarted and lost its attachment, so send the newest intent again (held
+     * like [apply]): this Kiosk's [target] if it changed after that report (e.g. a tap while the link
+     * was down, which couldn't be delivered), else what the daemon had, whoever picked it. Nothing is
+     * sent if that already matches, and a change this Kiosk is holding wins (it goes out on the next
+     * idle frame). One step under the lock, so a concurrent [sendNow] is never overwritten.
      */
-    fun restoreAfterReconnect(reported: String, lastSeen: String?) {
+    fun restoreAfterReconnect(reported: String, lastSeen: String?, lastSeenAtMs: Long) {
         synchronized(lock) {
-            if (lastSeen == null || pending != null) return
+            if (pending != null) return
             if (!reported.equals(DAEMON_BOOT_ACCESSORY, ignoreCase = true)) return
-            if (lastSeen.equals(reported, ignoreCase = true)) return
-            apply(lastSeen)
+            val mine = target
+            val restoreTo = if (mine != null && (lastSeen == null || targetSetAtMs > lastSeenAtMs)) mine else lastSeen
+            if (restoreTo == null || restoreTo.equals(reported, ignoreCase = true)) return
+            apply(restoreTo)
         }
     }
 

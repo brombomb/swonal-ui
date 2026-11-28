@@ -9,8 +9,9 @@ import org.junit.jupiter.api.Test
 class MotorAccessoryGateTest {
 
     private var engaged = false
+    private var now = 1_000L
     private val sent = mutableListOf<String>()
-    private val gate = MotorAccessoryGate(canSendNow = { !engaged }, send = { sent += it })
+    private val gate = MotorAccessoryGate(canSendNow = { !engaged }, send = { sent += it }, clock = { now })
 
     @Test
     fun `an automatic change goes out at once while resistance is off`() {
@@ -105,13 +106,15 @@ class MotorAccessoryGateTest {
 
     @Test
     fun `a daemon that came back on its HANDLES boot default gets back what it had`() {
-        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "BAR")
+        // The daemon reported BAR (another client's pick, or ours long ago), then restarted.
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "BAR", lastSeenAtMs = 900L)
         assertEquals(listOf("BAR"), sent)
         assertEquals("BAR", gate.target)
 
         // Under load the restore waits for resistance to be off, like any automatic change.
+        now = 5_000L
         engaged = true
-        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "ROPE")
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "ROPE", lastSeenAtMs = 6_000L)
         assertEquals("ROPE", gate.pending)
         engaged = false
         gate.flush()
@@ -119,13 +122,33 @@ class MotorAccessoryGateTest {
     }
 
     @Test
-    fun `a reconnect leaves the daemon alone unless it lost a non-default attachment`() {
-        // Nothing seen before the link went away (first connect): hydration does the first send.
-        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = null)
-        // It had HANDLES anyway, or it still shows what it had, or another client moved it off HANDLES.
-        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "handles")
-        gate.restoreAfterReconnect(reported = "BAR", lastSeen = "BAR")
-        gate.restoreAfterReconnect(reported = "ROPE", lastSeen = "BAR")
+    fun `a pick made while the link was down wins over what the daemon had before`() {
+        // Last frame before the drop said ROPE at t=1000. The lifter taps BAR at t=3000 while the
+        // link is down, so it can't be delivered. The restarted daemon then shows HANDLES.
+        now = 3_000L
+        gate.sendNow("BAR")
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "ROPE", lastSeenAtMs = 1_000L)
+        assertEquals(listOf("BAR", "BAR"), sent)
+        assertEquals("BAR", gate.target)
+    }
+
+    @Test
+    fun `an older pick of this Kiosk loses to what the daemon reported after it`() {
+        now = 1_000L
+        gate.sendNow("ROPE")
+        // Another client switched the daemon to BAR at t=2000; then it restarted on HANDLES.
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "BAR", lastSeenAtMs = 2_000L)
+        assertEquals(listOf("ROPE", "BAR"), sent)
+    }
+
+    @Test
+    fun `a reconnect sends nothing when the daemon still has the newest intent`() {
+        // First connection ever, nothing picked: hydration does the first send.
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = null, lastSeenAtMs = 0L)
+        // It had HANDLES anyway, or it shows something other than the boot default.
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "handles", lastSeenAtMs = 900L)
+        gate.restoreAfterReconnect(reported = "BAR", lastSeen = "BAR", lastSeenAtMs = 900L)
+        gate.restoreAfterReconnect(reported = "ROPE", lastSeen = "BAR", lastSeenAtMs = 900L)
         assertEquals(emptyList<String>(), sent)
     }
 
@@ -133,21 +156,11 @@ class MotorAccessoryGateTest {
     fun `a change this Kiosk is already holding wins over the restore`() {
         engaged = true
         gate.apply("ROPE")
-        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "BAR")
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "BAR", lastSeenAtMs = 5_000L)
         assertEquals("ROPE", gate.pending)
         engaged = false
         gate.flush()
         assertEquals(listOf("ROPE"), sent)
-    }
-
-    @Test
-    fun `a restore after a lifter's pick never brings back the value the pick replaced`() {
-        gate.apply("ROPE")
-        gate.sendNow("BAR")
-        // The daemon restarted after the pick: it last reported BAR, so BAR goes back, not ROPE.
-        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "BAR")
-        assertEquals(listOf("ROPE", "BAR", "BAR"), sent)
-        assertEquals("BAR", gate.target)
     }
 
     @Test

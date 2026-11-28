@@ -90,6 +90,19 @@ class LocalDaemonFailSafeClient(
     private var webSocket: WebSocket? = null
     @Volatile
     private var lastFrameAtMs: Long = 0L
+
+    /**
+     * Called with the first telemetry frame of each new connection, plus the attachment the daemon
+     * reported in the last frame before it (null if none yet) and when that frame arrived. Runs on
+     * the socket's reader thread in frame order, so it can't race the frames around it. Used to put
+     * the attachment back after a daemon restart; keep it non-blocking.
+     */
+    @Volatile
+    var onFirstFrameAfterConnect: ((frame: TelemetryFrame, previousAccessory: String?, previousAtMs: Long) -> Unit)? = null
+
+    private val frameLock = Any()
+    private var lastSeenAccessory: String? = null
+    private var lastSeenAccessoryAtMs: Long = 0L
     @Volatile
     private var reconnectJob: Job? = null
     @Volatile
@@ -146,6 +159,8 @@ class LocalDaemonFailSafeClient(
         val wsUrl = SwonalPreferences.toWebSocketUrl(safeLoopbackBaseUrl())
         val req = Request.Builder().url(wsUrl).build()
         webSocket = wsClient.newWebSocket(req, object : WebSocketListener() {
+            private var awaitingFirstFrame = true
+
             override fun onOpen(ws: WebSocket, response: Response) {
                 lastFrameAtMs = System.currentTimeMillis()
                 _connected.value = true
@@ -157,6 +172,7 @@ class LocalDaemonFailSafeClient(
                 when (val msg = WsMessageParser.parse(text)) {
                     is WsInboundMessage.Telemetry -> {
                         _lastLocalTelemetry.value = msg.frame
+                        noteAccessory(msg.frame)
                         _localTelemetry.tryEmit(msg.frame)
                     }
                     is WsInboundMessage.Safety -> _localSafety.tryEmit(msg.event)
@@ -164,6 +180,17 @@ class LocalDaemonFailSafeClient(
                     is WsInboundMessage.ServerError -> _localErrors.tryEmit(msg.message)
                     WsInboundMessage.Pong -> Unit
                     else -> Unit
+                }
+            }
+
+            private fun noteAccessory(frame: TelemetryFrame) {
+                synchronized(frameLock) {
+                    if (awaitingFirstFrame) {
+                        awaitingFirstFrame = false
+                        runCatching { onFirstFrameAfterConnect?.invoke(frame, lastSeenAccessory, lastSeenAccessoryAtMs) }
+                    }
+                    lastSeenAccessory = frame.accessory
+                    lastSeenAccessoryAtMs = System.currentTimeMillis()
                 }
             }
 

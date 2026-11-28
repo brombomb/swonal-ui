@@ -526,15 +526,17 @@ class SwonalRepository(
     private val motorAccessoryHydrated = AtomicBoolean(false)
 
     /**
-     * Set when a link to the daemon comes back (local socket, or the server reporting its daemon):
-     * that link's next frame shows whether the daemon restarted on HANDLES.
+     * Server link only (the local link does the same inside [LocalDaemonFailSafeClient]): set when
+     * the server reports its daemon connected, so the next server frame shows whether the daemon
+     * restarted on HANDLES; plus the attachment the last server frame reported, and when. All of it
+     * is touched only on the server socket's reader thread, in message order.
      */
-    private val checkLocalDaemonAccessory = AtomicBoolean(false)
-    private val checkServerDaemonAccessory = AtomicBoolean(false)
-
-    /** The attachment the daemon reported in the latest frame from either link. */
     @Volatile
-    private var lastSeenDaemonAccessory: String? = null
+    private var checkServerDaemonAccessory = false
+    @Volatile
+    private var serverLastSeenAccessory: String? = null
+    @Volatile
+    private var serverLastSeenAccessoryAtMs: Long = 0L
 
     private val started = AtomicBoolean(false)
     private val logSetInFlight = AtomicBoolean(false)
@@ -568,6 +570,11 @@ class SwonalRepository(
     fun start() {
         if (!started.compareAndSet(false, true)) return
 
+        // The daemon boots on HANDLES, whatever it was told before a restart: on each new local
+        // connection, its first frame decides whether to send the attachment again.
+        localDaemon.onFirstFrameAfterConnect = { frame, previous, previousAtMs ->
+            motorAccessoryGate.restoreAfterReconnect(frame.accessory, previous, previousAtMs)
+        }
         localDaemon.start()
 
         synchronized(managedJobs) {
@@ -580,8 +587,6 @@ class SwonalRepository(
                         )
                     }
                     if (connected) {
-                        // The daemon boots on HANDLES, whatever it was told before a restart.
-                        checkLocalDaemonAccessory.set(true)
                         val health = localDaemon.fetchDirectHealth()
                         if (health != null) {
                             _uiStateFlow.update { it.copy(isMockMode = health.mockMode) }
@@ -616,7 +621,6 @@ class SwonalRepository(
                     if (ui.syncMode == SyncMode.STANDALONE || !ui.wsConnected || !ui.daemonConnected || serverStalled) {
                         handleTelemetryFrame(frame, TelemetrySource.LOCAL)
                     }
-                    noteDaemonAccessory(frame, checkLocalDaemonAccessory)
                     cloudSyncManager.forwardTelemetry(frame)
                 }
             }
@@ -1213,14 +1217,14 @@ class SwonalRepository(
                     // Sent when our socket connects and when the server's daemon comes back. Either way
                     // the daemon may have restarted on HANDLES meanwhile (even if we never saw it go
                     // down), so check the next frame from the server.
-                    checkServerDaemonAccessory.set(true)
+                    checkServerDaemonAccessory = true
                     scope.launch { refreshDaemonHealth() }
                 }
             }
             is WsInboundMessage.Telemetry -> {
                 lastServerTelemetryAtMs = System.currentTimeMillis()
                 handleTelemetryFrame(msg.frame, TelemetrySource.SERVER)
-                noteDaemonAccessory(msg.frame, checkServerDaemonAccessory)
+                noteServerDaemonAccessory(msg.frame)
             }
             is WsInboundMessage.SessionStateUpdate -> {
                 val prevUser = _uiStateFlow.value.sessionState.activeUserId
@@ -1578,25 +1582,27 @@ class SwonalRepository(
     }
 
     /**
-     * Records the daemon's reported attachment from every frame. On the first frame after [armed]'s
-     * link came back, if the daemon now shows its HANDLES boot default but had something else before,
-     * it restarted: the gate sends the earlier attachment again, whoever picked it, once resistance is
-     * off (see [MotorAccessoryGate.restoreAfterReconnect]). Re-sending what the daemon had, rather than
-     * re-resolving, keeps an attachment picked by hand. Before this Kiosk has told the motor anything,
+     * Server-link twin of [LocalDaemonFailSafeClient.onFirstFrameAfterConnect]: on the first server
+     * frame after the server reported its daemon connected, if the daemon shows its HANDLES boot
+     * default, the gate sends the newest intent again once resistance is off (see
+     * [MotorAccessoryGate.restoreAfterReconnect]). Re-sending rather than re-resolving keeps an
+     * attachment picked by hand. Before this Kiosk has told the motor anything,
      * [syncMotorAccessoryAfterHydration] does the first send.
      */
-    private fun noteDaemonAccessory(frame: TelemetryFrame, armed: AtomicBoolean) {
-        if (armed.compareAndSet(true, false)) {
-            motorAccessoryGate.restoreAfterReconnect(frame.accessory, lastSeenDaemonAccessory)
+    private fun noteServerDaemonAccessory(frame: TelemetryFrame) {
+        if (checkServerDaemonAccessory) {
+            checkServerDaemonAccessory = false
+            motorAccessoryGate.restoreAfterReconnect(frame.accessory, serverLastSeenAccessory, serverLastSeenAccessoryAtMs)
         }
-        lastSeenDaemonAccessory = frame.accessory
+        serverLastSeenAccessory = frame.accessory
+        serverLastSeenAccessoryAtMs = System.currentTimeMillis()
     }
 
     /**
      * Once the lifters' defaults are loaded, the first time: send the resolved attachment, since the
      * daemon may already have been told one from the cached (default-less) state. Later calls (an
      * unlock, a settings change) send nothing, so they never override a hand-picked attachment; a
-     * daemon restart is handled by [noteDaemonAccessory]. Not called from [refreshAppState]: that
+     * daemon restart is handled by [MotorAccessoryGate.restoreAfterReconnect]. Not called from [refreshAppState]: that
      * runs on every catalog/user sync message.
      */
     private fun syncMotorAccessoryAfterHydration() {
