@@ -21,7 +21,9 @@ from src.mock_motor import MockMotorSimulator
 
 logger = logging.getLogger("tonal-daemon.motor")
 
-VALID_ACCESSORIES = {"HANDLES", "BAR", "ROPE", "BODYWEIGHT"}
+# What the kiosk/companion says is attached; the Tonal does not detect attachments. It only
+# changes behaviour in one place: the bar-tilt cutout runs with BAR and nothing else.
+VALID_ACCESSORIES = {"HANDLES", "BAR", "ROPE", "ANKLE_STRAPS", "BODYWEIGHT"}
 VALID_PROFILES = {"standard", "eccentric", "chains", "spotter", "burnout", "smart_flex"}
 
 MSG_CART_POSITION = 0x1020
@@ -806,7 +808,7 @@ class MotorBridge:
             return self.weight_enabled
 
     def set_accessory(self, accessory: str) -> None:
-        """Set active attached accessory (HANDLES, BAR, ROPE, BODYWEIGHT)."""
+        """Set the selected accessory (HANDLES, BAR, ROPE, ANKLE_STRAPS, BODYWEIGHT)."""
         normalized = accessory.upper().strip()
         if normalized not in VALID_ACCESSORIES:
             raise ValueError(f"Unsupported accessory: {accessory}")

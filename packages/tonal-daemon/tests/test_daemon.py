@@ -137,6 +137,80 @@ async def test_bar_tilt_safety_cutout():
     assert safety_events[0]["delta"] == 45.0
 
 
+def test_set_accessory_accepts_ankle_straps_and_rejects_unknown():
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+
+    bridge.set_accessory("ANKLE_STRAPS")
+    assert bridge.active_accessory == "ANKLE_STRAPS"
+
+    # Same normalization as the other attachments (case and surrounding spaces ignored).
+    bridge.set_accessory("  ankle_straps ")
+    assert bridge.active_accessory == "ANKLE_STRAPS"
+
+    with pytest.raises(ValueError, match="Unsupported accessory"):
+        bridge.set_accessory("ANKLE_STRAP")
+    with pytest.raises(ValueError, match="Unsupported accessory"):
+        bridge.set_accessory("KETTLEBELL")
+    assert bridge.active_accessory == "ANKLE_STRAPS"
+
+
+@pytest.mark.asyncio
+async def test_bar_tilt_cutout_stays_off_with_ankle_straps_and_rearms_on_bar():
+    """Ankle straps are used one leg at a time, so a big left/right cable gap is normal."""
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    events = []
+    bridge.register_telemetry_callback(events.append)
+
+    bridge.set_accessory("ANKLE_STRAPS")
+    await bridge.enable_resistance()
+    assert await bridge._check_bar_tilt_safety(120.0, 0.0) is False
+    await asyncio.sleep(0.28)
+    assert await bridge._check_bar_tilt_safety(120.0, 0.0) is False
+    assert bridge.weight_enabled is True
+    assert not [e for e in events if e.get("type") == "safety_event"]
+
+    # Back on the bar, the same gap cuts out after the dwell.
+    bridge.set_accessory("BAR")
+    assert await bridge._check_bar_tilt_safety(120.0, 0.0) is False
+    await asyncio.sleep(0.27)
+    assert await bridge._check_bar_tilt_safety(120.0, 0.0) is True
+    assert bridge.weight_enabled is False
+    safety_events = [e for e in events if e.get("type") == "safety_event"]
+    assert [e["reason"] for e in safety_events] == ["BAR_TILT_CUTOUT"]
+
+
+def test_websocket_set_accessory_ankle_straps_reported_in_telemetry(monkeypatch):
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    daemon_main._cli_mock_override = True
+
+    with TestClient(daemon_main.app) as client:
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "set_accessory", "accessory": "ANKLE_STRAPS"})
+            reported = None
+            for _ in range(15):
+                msg = ws.receive_json()
+                assert msg.get("type") != "error", msg
+                if msg.get("type") == "telemetry" and msg.get("accessory") == "ANKLE_STRAPS":
+                    reported = msg
+                    break
+            assert reported is not None
+            assert daemon_main.motor.active_accessory == "ANKLE_STRAPS"
+
+            ws.send_json({"type": "set_accessory", "accessory": "NOT_A_THING"})
+            got_error = False
+            for _ in range(15):
+                msg = ws.receive_json()
+                if msg.get("type") == "error":
+                    assert "Unsupported accessory" in msg["message"]
+                    got_error = True
+                    break
+            assert got_error is True
+            assert daemon_main.motor.active_accessory == "ANKLE_STRAPS"
+
+        assert client.get("/health").json()["accessory"] == "ANKLE_STRAPS"
+        daemon_main.motor.set_accessory("HANDLES")
+
+
 @pytest.mark.asyncio
 async def test_mock_simulator_reps_and_dynamic_modes():
     bridge = MotorBridge(make_test_config(mock_mode=True))
