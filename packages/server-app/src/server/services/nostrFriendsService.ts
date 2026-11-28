@@ -10,6 +10,7 @@ import {
 import { SimplePool, useWebSocketImplementation as usePoolWebSocket } from 'nostr-tools/pool';
 import { useWebSocketImplementation as useRelayWebSocket } from 'nostr-tools/relay';
 import { prisma } from '../db';
+import { isBlocksShape } from './exerciseValidation';
 import {
   parseSharedExerciseRefs,
   resolveSharedRoutineExercises,
@@ -529,8 +530,10 @@ export async function importRoutine(
   try {
     blocks = JSON.parse(blocksJson);
   } catch {
-    throw new Error('Corrupt routine payload in activity record');
+    blocks = null;
   }
+  // Same rule as the Android kiosk, which can't decode anything else: fail closed.
+  if (!isBlocksShape(blocks)) throw new Error('Corrupt routine payload in activity record');
   const resolved = await resolveSharedRoutineExercises(
     blocks,
     parseSharedExerciseRefs(parsed.exercises),

@@ -47,6 +47,23 @@ export function unknownExerciseErrorBody(err: UnknownExerciseError) {
 }
 
 /**
+ * True when received blocks have the shape the kiosks read: a list of block objects whose `items`
+ * (if present) is a list of objects. Anything else would slip past [exerciseIdsInBlocks] (it skips
+ * what it can't read) and then break the kiosks, so callers refuse it instead.
+ */
+export function isBlocksShape(blocks: unknown): blocks is unknown[] {
+  const isObject = (v: unknown) => typeof v === 'object' && v !== null && !Array.isArray(v);
+  return (
+    Array.isArray(blocks) &&
+    blocks.every((block) => {
+      if (!isObject(block)) return false;
+      const items = (block as { items?: unknown }).items;
+      return items == null || (Array.isArray(items) && items.every(isObject));
+    })
+  );
+}
+
+/**
  * Distinct exercise ids referenced by a blocks array of unknown shape (stored or received JSON).
  * An item without a string exerciseId is reported as '' so it can never pass validation.
  */

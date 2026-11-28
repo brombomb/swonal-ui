@@ -113,7 +113,7 @@ describe('Workout templates reject unknown exercise ids', () => {
   });
 
   describe('Nostr routine import', () => {
-    async function cacheSharedRoutine(blocks: unknown[]) {
+    async function cacheSharedRoutine(blocks: unknown) {
       const eventId = randomUUID().replace(/-/g, '');
       await prisma.friendActivity.create({
         data: {
@@ -156,6 +156,34 @@ describe('Workout templates reject unknown exercise ids', () => {
       expect(res.status).toBe(400);
       const body = (await res.json()) as { unknownExerciseIds: string[] };
       expect(body.unknownExerciseIds).toEqual(['']);
+    });
+
+    it('refuses blocks that are not a list of blocks with item lists, and stores nothing', async () => {
+      const bogus = randomUUID();
+      const malformed: unknown[] = [
+        { items: [{ exerciseId: bogus }] },
+        JSON.stringify({ items: [{ exerciseId: bogus }] }),
+        [{ blockType: 'STRAIGHT_SET', items: { exerciseId: bogus } }],
+        [{ blockType: 'STRAIGHT_SET', items: [bogus] }],
+        [block(validExerciseId), 'not a block'],
+      ];
+      const before = await prisma.workoutTemplate.count();
+      for (const blocks of malformed) {
+        const res = await importIt(await cacheSharedRoutine(blocks));
+        expect(res.status, JSON.stringify(blocks)).toBe(400);
+        const body = (await res.json()) as { error: string };
+        expect(body.error).toBe('Corrupt routine payload in activity record');
+      }
+      expect(await prisma.workoutTemplate.count()).toBe(before);
+    });
+
+    it('still imports blocks sent as a JSON-encoded list', async () => {
+      const eventId = await cacheSharedRoutine(JSON.stringify([block(validExerciseId)]));
+      const res = await importIt(eventId);
+      expect(res.status).toBe(200);
+      const created = (await res.json()) as { id: string; blocks: unknown };
+      createdTemplateIds.push(created.id);
+      expect(created.blocks).toEqual([block(validExerciseId)]);
     });
 
     it('still imports a shared routine whose exercises all exist', async () => {
