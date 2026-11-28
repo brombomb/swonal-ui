@@ -10,12 +10,14 @@ package com.swonal.kiosk.net
  *
  * Every read-and-send of the held-back value runs under one lock, so a flush on the telemetry
  * thread can never send a stale value after a lifter's tap on the main thread.
- * [send] must not block or take other locks: it runs while the lock is held.
+ * [send] returns whether a link to the daemon accepted the message; one that reached nothing (link
+ * down) stays held and goes out on the next idle frame, so a change made during an outage isn't
+ * lost. [send] must not block or take other locks: it runs while the lock is held.
  */
 class MotorAccessoryGate(
     private val canSendNow: () -> Boolean,
-    private val send: (String) -> Unit,
-    private val clock: () -> Long = { System.currentTimeMillis() }
+    private val send: (String) -> Boolean,
+    private val clock: () -> Long = ::monotonicNowMs
 ) {
     private val lock = Any()
 
@@ -36,10 +38,9 @@ class MotorAccessoryGate(
     /** The lifter picked [accessory]: send it now and drop any change still waiting. */
     fun sendNow(accessory: String) {
         synchronized(lock) {
-            pending = null
             target = accessory
             targetSetAtMs = clock()
-            send(accessory)
+            pending = if (send(accessory)) null else accessory
         }
     }
 
@@ -52,8 +53,7 @@ class MotorAccessoryGate(
                 pending = accessory
                 return
             }
-            pending = null
-            send(accessory)
+            pending = if (send(accessory)) null else accessory
         }
     }
 
@@ -85,8 +85,7 @@ class MotorAccessoryGate(
     fun flushBeforeEngage() {
         synchronized(lock) {
             val accessory = pending ?: return
-            pending = null
-            send(accessory)
+            pending = if (send(accessory)) null else accessory
         }
     }
 
@@ -97,12 +96,18 @@ class MotorAccessoryGate(
         synchronized(lock) {
             val accessory = pending ?: return
             if (!canSendNow()) return
-            pending = null
-            send(accessory)
+            pending = if (send(accessory)) null else accessory
         }
     }
 
     companion object {
+        /**
+         * Milliseconds on a clock that never steps (unlike wall time), for ordering this Kiosk's
+         * picks against the daemon's reports. Every timestamp passed to [restoreAfterReconnect]
+         * must come from here.
+         */
+        fun monotonicNowMs(): Long = System.nanoTime() / 1_000_000L
+
         /** How old the latest telemetry frame may be for its weight state to count. */
         const val TELEMETRY_FRESH_MS = 1_000L
 

@@ -9,9 +9,14 @@ import org.junit.jupiter.api.Test
 class MotorAccessoryGateTest {
 
     private var engaged = false
+    private var linkUp = true
     private var now = 1_000L
     private val sent = mutableListOf<String>()
-    private val gate = MotorAccessoryGate(canSendNow = { !engaged }, send = { sent += it }, clock = { now })
+    private val gate = MotorAccessoryGate(
+        canSendNow = { !engaged },
+        send = { if (linkUp) { sent += it; true } else false },
+        clock = { now }
+    )
 
     @Test
     fun `an automatic change goes out at once while resistance is off`() {
@@ -88,7 +93,7 @@ class MotorAccessoryGateTest {
         val sends = mutableListOf<String>()
         val g = MotorAccessoryGate(
             canSendNow = { MotorAccessoryGate.allowsAutomaticSend(false, frameEngaged, 5_000L, lastFrameAt) },
-            send = { sends += it }
+            send = { sends += it; true }
         )
         g.apply("HANDLES")
         assertEquals(emptyList<String>(), sends)
@@ -164,6 +169,44 @@ class MotorAccessoryGateTest {
     }
 
     @Test
+    fun `a pick made while no link is up is kept and goes out on the next idle frame`() {
+        linkUp = false
+        gate.sendNow("BAR")
+        assertEquals(emptyList<String>(), sent)
+        assertEquals("BAR", gate.pending)
+
+        // The link comes back without a daemon restart: its first frame reports the old ROPE, so
+        // the restore does nothing, but the held pick goes out on the next idle frame.
+        linkUp = true
+        gate.restoreAfterReconnect(reported = "ROPE", lastSeen = "ROPE", lastSeenAtMs = 500L)
+        assertEquals(emptyList<String>(), sent)
+        gate.flush()
+        assertEquals(listOf("BAR"), sent)
+        assertNull(gate.pending)
+    }
+
+    @Test
+    fun `an automatic change that reached no link stays held, and a failed flush keeps it`() {
+        linkUp = false
+        gate.apply("BAR")
+        assertEquals("BAR", gate.pending)
+        gate.flush()
+        gate.flushBeforeEngage()
+        assertEquals("BAR", gate.pending)
+        linkUp = true
+        gate.flush()
+        assertEquals(listOf("BAR"), sent)
+        assertNull(gate.pending)
+    }
+
+    @Test
+    fun `the monotonic clock never goes backwards`() {
+        val a = MotorAccessoryGate.monotonicNowMs()
+        val b = MotorAccessoryGate.monotonicNowMs()
+        assertTrue(b >= a)
+    }
+
+    @Test
     fun `engaging sends a held change first, even before fresh telemetry`() {
         engaged = true
         gate.apply("BAR")
@@ -182,7 +225,7 @@ class MotorAccessoryGateTest {
         repeat(500) {
             val sends = java.util.Collections.synchronizedList(mutableListOf<String>())
             var on = true
-            val g = MotorAccessoryGate(canSendNow = { !on }, send = { sends += it })
+            val g = MotorAccessoryGate(canSendNow = { !on }, send = { sends += it; true })
             g.apply("ROPE")
             on = false
             val flusher = Thread { g.flush() }

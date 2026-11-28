@@ -190,7 +190,7 @@ class LocalDaemonFailSafeClient(
                         runCatching { onFirstFrameAfterConnect?.invoke(frame, lastSeenAccessory, lastSeenAccessoryAtMs) }
                     }
                     lastSeenAccessory = frame.accessory
-                    lastSeenAccessoryAtMs = System.currentTimeMillis()
+                    lastSeenAccessoryAtMs = MotorAccessoryGate.monotonicNowMs()
                 }
             }
 

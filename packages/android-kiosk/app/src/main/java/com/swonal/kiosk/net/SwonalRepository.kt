@@ -1554,17 +1554,20 @@ class SwonalRepository(
         motorAccessoryGate.sendNow(accessory)
     }
 
-    /** Runs under [motorAccessoryGate]'s lock, so it must stay non-blocking (both sends only queue). */
-    private fun sendAccessoryToMotor(accessory: String) {
+    /**
+     * Runs under [motorAccessoryGate]'s lock, so it must stay non-blocking (both sends only queue).
+     * Returns whether a link accepted it; if none did, the gate keeps the change for the next idle frame.
+     */
+    private fun sendAccessoryToMotor(accessory: String): Boolean {
         val sentLocal = if (localDaemon.connected.value) localDaemon.setAccessoryDirect(accessory) else false
-        if (!sentLocal && canSendMotorViaServer()) {
-            sendWs(
-                buildJsonObject {
-                    put("type", "set_accessory")
-                    put("accessory", accessory)
-                }
-            )
-        }
+        if (sentLocal) return true
+        if (!canSendMotorViaServer()) return false
+        return sendWs(
+            buildJsonObject {
+                put("type", "set_accessory")
+                put("accessory", accessory)
+            }
+        )
     }
 
     /**
@@ -1595,7 +1598,7 @@ class SwonalRepository(
             motorAccessoryGate.restoreAfterReconnect(frame.accessory, serverLastSeenAccessory, serverLastSeenAccessoryAtMs)
         }
         serverLastSeenAccessory = frame.accessory
-        serverLastSeenAccessoryAtMs = System.currentTimeMillis()
+        serverLastSeenAccessoryAtMs = MotorAccessoryGate.monotonicNowMs()
     }
 
     /**
