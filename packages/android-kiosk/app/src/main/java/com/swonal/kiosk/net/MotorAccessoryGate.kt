@@ -35,7 +35,10 @@ class MotorAccessoryGate(
     @Volatile
     private var targetSetAtMs: Long = 0L
 
-    /** The lifter picked [accessory]: send it now and drop any change still waiting. */
+    /**
+     * The lifter picked [accessory]: send it now; it replaces any change still waiting. If no link
+     * accepted it (daemon link down), it is held instead and goes out on the next idle frame.
+     */
     fun sendNow(accessory: String) {
         synchronized(lock) {
             target = accessory
@@ -81,11 +84,14 @@ class MotorAccessoryGate(
      * Resistance is about to be engaged: send a held change now, ahead of the engage on the same
      * ordered connection, so the set starts on it rather than on what the motor had. Weight is off
      * at this point (the caller is turning it on), so this cannot switch attachments under load.
+     * Returns false if a change is still held because no link accepted it: the caller must not
+     * engage then, or the change could reach the motor just after the load comes on.
      */
-    fun flushBeforeEngage() {
+    fun flushBeforeEngage(): Boolean {
         synchronized(lock) {
-            val accessory = pending ?: return
+            val accessory = pending ?: return true
             pending = if (send(accessory)) null else accessory
+            return pending == null
         }
     }
 

@@ -191,12 +191,22 @@ class MotorAccessoryGateTest {
         gate.apply("BAR")
         assertEquals("BAR", gate.pending)
         gate.flush()
-        gate.flushBeforeEngage()
+        // Engaging must wait: the change couldn't be delivered.
+        assertFalse(gate.flushBeforeEngage())
         assertEquals("BAR", gate.pending)
         linkUp = true
         gate.flush()
         assertEquals(listOf("BAR"), sent)
         assertNull(gate.pending)
+    }
+
+    @Test
+    fun `engaging is allowed once nothing is held or the held change was delivered`() {
+        assertTrue(gate.flushBeforeEngage())
+        engaged = true
+        gate.apply("ROPE")
+        assertTrue(gate.flushBeforeEngage())
+        assertEquals(listOf("ROPE"), sent)
     }
 
     @Test

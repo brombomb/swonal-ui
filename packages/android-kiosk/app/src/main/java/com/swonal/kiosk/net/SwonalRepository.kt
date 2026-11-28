@@ -1421,7 +1421,11 @@ class SwonalRepository(
 
         // A held attachment change (e.g. before the first telemetry frame) goes out first, on the
         // same path as the engage, so the set never starts on the attachment the motor had before.
-        motorAccessoryGate.flushBeforeEngage()
+        // If it couldn't be delivered, don't engage: it would land just after the load comes on.
+        if (!motorAccessoryGate.flushBeforeEngage()) {
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage("Waiting for the motor to take the attachment change. Try again."))
+            return
+        }
         val localOk = if (localDaemon.connected.value) localDaemon.enableWeightDirect() else false
         if (!localOk) {
             val sent = if (canSendMotorViaServer()) {
