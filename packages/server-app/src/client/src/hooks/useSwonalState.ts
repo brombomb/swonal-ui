@@ -1051,6 +1051,7 @@ export function useSwonalState() {
 
   const finishActiveWorkout = useCallback(async () => {
     const sessionId = sessionState.activeSessionId;
+    const wasInRoutine = routineSteps.length > 0;
     sendWs({ type: 'disable_weight' });
     sendWs({ type: 'skip_rest_timer' });
     if (sessionId) {
@@ -1068,10 +1069,16 @@ export function useSwonalState() {
     setActiveTemplateName(null);
     setRoutineSteps([]);
     setCurrentStepIdx(0);
+    // Back to a free lift, as on natural completion: drop the routine item's pick for the
+    // exercise's own attachment. `disable_weight` went first on the same socket. A free-lift
+    // session keeps whatever attachment the lifter chose.
+    if (wasInRoutine && activeExercise) {
+      sendWs({ type: 'set_accessory', accessory: activeExercise.accessory });
+    }
     if (activeUser) {
       await refreshUserHistory(activeUser.id);
     }
-  }, [sessionState.activeSessionId, activeUser, sendWs, refreshUserHistory]);
+  }, [sessionState.activeSessionId, routineSteps, activeUser, activeExercise, sendWs, refreshUserHistory]);
 
   // Music Controls
   const handleMusicResponse = useCallback(async (resp: Response): Promise<boolean> => {
