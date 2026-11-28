@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   autoLogReps,
   decideRepsToLog,
+  isLoggedForCurrentSet,
   isRepConfirmForSet,
   parseEnteredReps,
   SetRepTracker,
@@ -205,5 +206,24 @@ describe('"No reps counted" prompt is bound to the set that opened it', () => {
     expect(isRepConfirmForSet(request, setKeyOf({ userId: 'u-taylor', stepIdx: 0, exerciseId: 'ex-bench' }))).toBe(false);
     expect(isRepConfirmForSet(request, setKeyOf({ userId: 'u-alex', stepIdx: 0, exerciseId: 'ex-row' }))).toBe(false);
     expect(isRepConfirmForSet(null, bench)).toBe(false);
+  });
+});
+
+describe('a set logged by another client clears the matching held count', () => {
+  const benchSet = { sessionId: 'session-1', exerciseId: 'ex-bench' };
+
+  it('matches the current session and exercise', () => {
+    expect(isLoggedForCurrentSet(benchSet, 'session-1', 'ex-bench')).toBe(true);
+  });
+
+  it('matches when this client has no session yet (the other client created it)', () => {
+    expect(isLoggedForCurrentSet(benchSet, null, 'ex-bench')).toBe(true);
+  });
+
+  it('leaves an unrelated set alone', () => {
+    expect(isLoggedForCurrentSet(benchSet, 'session-1', 'ex-row')).toBe(false);
+    expect(isLoggedForCurrentSet(benchSet, 'session-2', 'ex-bench')).toBe(false);
+    expect(isLoggedForCurrentSet(undefined, 'session-1', 'ex-bench')).toBe(false);
+    expect(isLoggedForCurrentSet({ sessionId: 'session-1' }, 'session-1', 'ex-bench')).toBe(false);
   });
 });

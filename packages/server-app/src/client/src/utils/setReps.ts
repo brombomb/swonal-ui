@@ -116,6 +116,21 @@ export class SetRepTracker {
 }
 
 /**
+ * Whether a `set_logged` broadcast (a set logged by any client) used up the held count of the
+ * current set: same exercise, and the same session unless this client has none yet. Without this a
+ * second client keeps showing the same reps after weight off and could log them again. An
+ * unrelated set (another exercise or session) leaves the count alone.
+ */
+export function isLoggedForCurrentSet(
+  setLog: { sessionId?: string | null; exerciseId?: string | null } | null | undefined,
+  activeSessionId: string | null | undefined,
+  activeExerciseId: string | null | undefined
+): boolean {
+  if (!setLog?.exerciseId || setLog.exerciseId !== activeExerciseId) return false;
+  return !activeSessionId || !setLog.sessionId || setLog.sessionId === activeSessionId;
+}
+
+/**
  * Reps to auto-log when the weight turns off during a routine step, or null to not auto-log.
  * Uses the held set count, not the disengage frame's raw count (0 on a V1).
  */

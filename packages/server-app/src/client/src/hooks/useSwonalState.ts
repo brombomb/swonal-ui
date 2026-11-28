@@ -28,6 +28,7 @@ import { hexToRgba, WeightUnit } from '../utils/units';
 import {
   autoLogReps,
   decideRepsToLog,
+  isLoggedForCurrentSet,
   isRepConfirmForSet,
   LogSetResult,
   RepConfirmRequest,
@@ -314,6 +315,9 @@ export function useSwonalState() {
   });
   const setKeyRef = useRef(setKey);
   setKeyRef.current = setKey;
+  // For matching `set_logged` broadcasts against the current set (the WS handler is created once).
+  const loggedSetMatchRef = useRef({ sessionId: sessionState.activeSessionId, exerciseId: activeExercise?.id });
+  loggedSetMatchRef.current = { sessionId: sessionState.activeSessionId, exerciseId: activeExercise?.id };
   const publishSetReps = useCallback((reps: number) => {
     if (reps === setRepCountRef.current) return;
     setRepCountRef.current = reps;
@@ -720,6 +724,14 @@ export function useSwonalState() {
               [msg.userId as string]: Boolean(msg.enabled),
             }));
           } else if (msg.type === 'set_logged' || msg.type === 'partner_rotated') {
+            const current = loggedSetMatchRef.current;
+            if (
+              msg.type === 'set_logged' &&
+              isLoggedForCurrentSet(msg.setLog, current.sessionId, current.exerciseId)
+            ) {
+              // Another client (or this one) logged the current set: its held reps are used up.
+              resetSetReps();
+            }
             if (activeUserIdRef.current) {
               void refreshUserHistoryRef.current(activeUserIdRef.current);
             }
