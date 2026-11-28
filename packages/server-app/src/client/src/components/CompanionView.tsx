@@ -2439,6 +2439,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         onConfirm={(reps) => {
           void confirmRepCount(reps).then((result) => {
             if (result === 'logged') showToast('Logged set!');
+            else if (result === 'set_changed') showToast('The set changed. Nothing was logged.');
           });
         }}
         onCancel={cancelRepConfirm}

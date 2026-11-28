@@ -12,13 +12,26 @@ export const FREE_LIFT_DEFAULT_REPS = 10;
 /** Same upper bound the sets API accepts. */
 export const MAX_LOGGED_REPS = 500;
 
-/** Outcome of a log attempt, so callers only say "Logged set!" when it was. */
-export type LogSetResult = 'logged' | 'needs_reps' | 'not_logged';
+/**
+ * Outcome of a log attempt, so callers only say "Logged set!" when it was. `set_changed`: a
+ * "No reps counted" entry was not logged because its set is no longer the current one.
+ */
+export type LogSetResult = 'logged' | 'needs_reps' | 'not_logged' | 'set_changed';
 
 /** A pending "No reps counted" prompt; `rpe` carries the companion's RPE through to the log. */
 export interface RepConfirmRequest {
   suggestedReps: number;
   rpe: number | null;
+  /** The set (`setKeyOf`) that opened the prompt; the entered count is only logged for it. */
+  setKey: string;
+}
+
+/**
+ * Whether an open "No reps counted" prompt still belongs to the current set. Another client can
+ * change the user or exercise while it is open; the count must not be logged for the new set.
+ */
+export function isRepConfirmForSet(request: RepConfirmRequest | null, currentSetKey: string): boolean {
+  return request !== null && request.setKey === currentSetKey;
 }
 
 export type RepsDecision =

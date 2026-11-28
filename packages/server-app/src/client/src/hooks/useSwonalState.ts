@@ -28,6 +28,7 @@ import { hexToRgba, WeightUnit } from '../utils/units';
 import {
   autoLogReps,
   decideRepsToLog,
+  isRepConfirmForSet,
   LogSetResult,
   RepConfirmRequest,
   SetRepTracker,
@@ -325,7 +326,9 @@ export function useSwonalState() {
   }, [publishSetReps]);
   useEffect(() => {
     // New user, routine step or exercise: a new set (the tracker also notices on the next frame).
+    // An open "No reps counted" prompt was about the previous set, so close it.
     resetSetReps();
+    setRepConfirm(null);
   }, [setKey, resetSetReps]);
 
   const symmetryMetrics: SymmetryMetrics = useMemo(() => {
@@ -943,7 +946,7 @@ export function useSwonalState() {
         // still be on here (no rep counted yet, or a set already logged with the weight on), so
         // release it first, like finishing a workout does.
         sendWs({ type: 'disable_weight' });
-        setRepConfirm({ suggestedReps: decision.suggestedReps, rpe: rpe ?? null });
+        setRepConfirm({ suggestedReps: decision.suggestedReps, rpe: rpe ?? null, setKey });
         return 'needs_reps';
       }
       const repsCompleted = decision.reps;
@@ -1066,17 +1069,23 @@ export function useSwonalState() {
       setWeight,
       refreshUserHistory,
       resetSetReps,
+      setKey,
     ]
   );
 
-  /** "No reps counted" prompt: log the entered count (with any RPE from the original tap). */
+  /**
+   * "No reps counted" prompt: log the entered count (with any RPE from the original tap), only for
+   * the set that opened the prompt. Another client may have changed the user or exercise meanwhile.
+   */
   const confirmRepCount = useCallback(
-    (reps: number): Promise<LogSetResult> => {
-      const rpe = repConfirm?.rpe ?? null;
+    async (reps: number): Promise<LogSetResult> => {
+      const request = repConfirm;
       setRepConfirm(null);
-      return logCompletedSet(reps, rpe);
+      if (!request) return 'not_logged';
+      if (!isRepConfirmForSet(request, setKey)) return 'set_changed';
+      return logCompletedSet(reps, request.rpe);
     },
-    [repConfirm, logCompletedSet]
+    [repConfirm, setKey, logCompletedSet]
   );
   const cancelRepConfirm = useCallback(() => setRepConfirm(null), []);
 

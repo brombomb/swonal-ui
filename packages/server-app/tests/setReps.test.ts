@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   autoLogReps,
   decideRepsToLog,
+  isRepConfirmForSet,
   parseEnteredReps,
   SetRepTracker,
   setKeyOf,
@@ -189,5 +190,20 @@ describe('SetRepTracker (V1 board zeroes reps when the weight turns off)', () =>
     const t = new SetRepTracker();
     expect(replay(t, [[0, true], [4, true], [4, false]])).toBe(4);
     expect(new SetRepTracker().onFrame(-1, KEY)).toBe(0);
+  });
+});
+
+describe('"No reps counted" prompt is bound to the set that opened it', () => {
+  const bench = setKeyOf({ userId: 'u-alex', stepIdx: 0, exerciseId: 'ex-bench' });
+  const request = { suggestedReps: 10, rpe: 8, setKey: bench };
+
+  it('applies while the same set is current', () => {
+    expect(isRepConfirmForSet(request, bench)).toBe(true);
+  });
+
+  it('does not apply after the user or exercise changed (e.g. from another client)', () => {
+    expect(isRepConfirmForSet(request, setKeyOf({ userId: 'u-taylor', stepIdx: 0, exerciseId: 'ex-bench' }))).toBe(false);
+    expect(isRepConfirmForSet(request, setKeyOf({ userId: 'u-alex', stepIdx: 0, exerciseId: 'ex-row' }))).toBe(false);
+    expect(isRepConfirmForSet(null, bench)).toBe(false);
   });
 });
