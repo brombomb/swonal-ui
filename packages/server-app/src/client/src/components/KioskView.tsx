@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { KioskCableBar } from './KioskCableBar';
 
@@ -610,8 +610,11 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
 
   // The speech recognizer keeps the onresult handler from the render that started it. Call the
   // latest askCoach through a ref so voice commands see current state (rep count, weight, exercise).
+  // Set in a layout effect, not during render, so only a committed render's handler reaches the timer.
   const askCoachRef = useRef(askCoach);
-  askCoachRef.current = askCoach;
+  useLayoutEffect(() => {
+    askCoachRef.current = askCoach;
+  });
 
   const stopVoiceListening = () => {
     voiceMicActiveRef.current = false;
