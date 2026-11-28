@@ -3,7 +3,10 @@ package com.swonal.kiosk.model
 import kotlin.math.abs
 import kotlin.math.ceil
 
-/** A running "Auto-Complete Set" countdown. Times are `System.currentTimeMillis()` based. */
+/**
+ * A running "Auto-Complete Set" countdown. Times come from [AutoCompleteSetTimer.nowMs], a
+ * monotonic clock, so a wall-clock change (e.g. an NTP sync after boot) can't end it early.
+ */
 data class AutoCompleteCountdown(
     val startedAtMs: Long,
     val endsAtMs: Long
@@ -37,13 +40,25 @@ data class AutoCompleteCountdown(
  *   the timer from starting during a slow grind or an isometric hold away from the bottom,
  *   so finishing a routine (which turns the weight off) can never happen under load.
  *
+ * With the weight on it fails closed: if neither cable traveled at least [USED_TRAVEL_CM] since
+ * the set started, there is no evidence of where "rest" is, so no countdown starts until the
+ * weight is turned off.
+ *
  * What restarts it from the beginning:
- * - a new rep, the weight being turned back on, or any context change (lifter, exercise,
- *   routine step, weight, mode) — the caller encodes those in `contextKey`;
+ * - a new rep, the weight being turned back on, or any settings change (routine step, weight,
+ *   mode) — the caller encodes those in `contextKey`. The set's cable ranges are kept, so the
+ *   rest-zone rule still applies after e.g. a +5 lb tap;
+ * - a different lifter or exercise (`setKey`): the cable ranges are forgotten and only reps
+ *   counted after the change arm the timer, so one lifter's reps never complete another's set;
  * - with the weight on: a used cable leaving its rest zone or being pulled out more than
  *   [MOVE_RESET_CM] past where the countdown started (letting it retract is fine).
  *
- * [cancel] (the ✕ button) stops the current countdown; it re-arms on the next rep or a new set.
+ * [cancel] (the ✕ button, or the caller finishing the workout) stops the current countdown and
+ * keeps it off until the rep counter changes (a new rep, or the reset after a set is logged).
+ * Settings changes do not re-arm it.
+ *
+ * [generation] changes whenever the set the countdown belongs to may have changed, so a caller
+ * that acts on [onFrame] returning `true` later (asynchronously) can check it is still current.
  *
  * Kept free of Android dependencies so it can be unit tested on the JVM. Not thread-safe:
  * the repository calls it under its telemetry lock.
@@ -81,6 +96,9 @@ class AutoCompleteSetTimer {
             seconds <= 0 -> 0
             else -> seconds.coerceIn(MIN_SECONDS, MAX_SECONDS)
         }
+
+        /** Monotonic milliseconds for [onFrame] and for rendering a [AutoCompleteCountdown]. */
+        fun nowMs(): Long = System.nanoTime() / 1_000_000L
 
         fun label(seconds: Int): String {
             val s = normalizeSeconds(seconds)
@@ -127,58 +145,99 @@ class AutoCompleteSetTimer {
     private val left = CableTrack()
     private val right = CableTrack()
 
+    private var setKey: String? = null
     private var contextKey: String? = null
     private var lastRepCount: Int = 0
+    /** Reps already on the counter when the lifter or exercise changed; only reps above it count. */
+    private var repBaseline: Int = 0
     private var prevWeightEnabled: Boolean = false
     private var settleSinceMs: Long? = null
 
-    /** Set after the countdown fired or was cancelled; cleared by a new rep or a new set. */
+    /** Set after the countdown fired or was cancelled; cleared only when the rep counter changes. */
     private var suppressed: Boolean = false
+
+    /**
+     * Bumped on every new rep, rep reset, lifter/exercise/settings change and [cancel].
+     * Capture it when [onFrame] returns `true` and compare before acting on it later.
+     */
+    var generation: Long = 0L
+        private set
 
     /** The running countdown, or `null` when none is showing. */
     var countdown: AutoCompleteCountdown? = null
         private set
 
-    /** The ✕ button: stop this countdown. It re-arms on the next rep or the next set. */
+    /** The ✕ button: stop this countdown. It re-arms when the rep counter next changes. */
     fun cancel() {
-        countdown = null
-        settleSinceMs = null
+        stopCountdown()
         suppressed = true
+        generation++
     }
 
     /**
+     * @param nowMs a monotonic clock reading.
+     * @param setKey who is lifting what (lifter, exercise). A change starts a new set.
+     * @param contextKey the set's settings (routine step, target weight, mode). A change
+     *   restarts the countdown but keeps the set's reps and cable ranges.
      * @param durationSec the active lifter's setting; `0` (Off) disables the countdown.
-     * @param contextKey anything that, when changed, means "this is a different set"
-     *   (lifter, exercise, routine step, target weight, mode).
      * @return `true` exactly once, when the countdown runs out.
      */
-    fun onFrame(nowMs: Long, frame: TelemetryFrame, contextKey: String, durationSec: Int): Boolean {
+    fun onFrame(
+        nowMs: Long,
+        frame: TelemetryFrame,
+        setKey: String,
+        contextKey: String,
+        durationSec: Int
+    ): Boolean {
         val reps = frame.repCount
         val duration = normalizeSeconds(durationSec)
 
-        // 1. A new set: different context, or the rep counter was reset.
-        if (contextKey != this.contextKey || reps < lastRepCount) {
-            this.contextKey = contextKey
+        // 1. The rep counter was reset (a set was logged, or a new exercise): a fresh set.
+        if (reps < lastRepCount) {
             left.reset()
             right.reset()
+            repBaseline = 0
             stopCountdown()
             suppressed = false
+            generation++
         }
 
-        // 2. A new rep re-arms (and restarts) the timer.
+        // 2. A different lifter or exercise: forget the cable ranges, and don't let reps that
+        // were already on the counter complete this set (they belong to someone/something else).
+        if (setKey != this.setKey) {
+            if (this.setKey != null) {
+                left.reset()
+                right.reset()
+                repBaseline = reps
+                stopCountdown()
+                generation++
+            }
+            this.setKey = setKey
+            this.contextKey = contextKey
+        }
+
+        // 3. Different settings for the same set (step, weight, mode): restart the countdown only.
+        if (contextKey != this.contextKey) {
+            this.contextKey = contextKey
+            stopCountdown()
+            generation++
+        }
+
+        // 4. A new rep re-arms (and restarts) the timer.
         if (reps > lastRepCount) {
             stopCountdown()
             suppressed = false
+            generation++
         }
         lastRepCount = reps
 
-        val repsCounted = reps >= 1
+        val repsCounted = reps > repBaseline
         val l = frame.leftCable
         val r = frame.rightCable
         left.track(l.position, repsCounted)
         right.track(r.position, repsCounted)
 
-        // 3. Turning the weight on or off restarts the countdown.
+        // 5. Turning the weight on or off restarts the countdown.
         val weightOn = frame.weightEnabled
         if (weightOn != prevWeightEnabled) {
             stopCountdown()
@@ -191,30 +250,29 @@ class AutoCompleteSetTimer {
         }
 
         if (!weightOn) {
-            // 4a. Weight off with at least 1 rep: start right away.
+            // 6a. Weight off with at least 1 rep: start right away.
             if (countdown == null) startCountdown(nowMs, duration, l.position, r.position)
         } else {
-            // 4b. Weight on: only the cables used in this set matter.
-            // If neither cable traveled far enough to tell, watch both and use stillness alone.
-            var useLeft = left.travel >= USED_TRAVEL_CM
-            var useRight = right.travel >= USED_TRAVEL_CM
-            val checkZone = useLeft || useRight
-            if (!checkZone) {
-                useLeft = true
-                useRight = true
+            // 6b. Weight on: only the cables used in this set matter. If neither traveled far
+            // enough to tell where the bottom of the rep is, fail closed: no countdown under load.
+            val useLeft = left.travel >= USED_TRAVEL_CM
+            val useRight = right.travel >= USED_TRAVEL_CM
+            if (!useLeft && !useRight) {
+                stopCountdown()
+                return false
             }
 
             if (countdown != null) {
-                val leftMoved = useLeft && ((checkZone && !left.inRestZone(l.position)) || moved(left, l.position))
-                val rightMoved = useRight && ((checkZone && !right.inRestZone(r.position)) || moved(right, r.position))
+                val leftMoved = useLeft && (!left.inRestZone(l.position) || moved(left, l.position))
+                val rightMoved = useRight && (!right.inRestZone(r.position) || moved(right, r.position))
                 if (leftMoved || rightMoved) stopCountdown()
             }
 
             if (countdown == null) {
                 val leftAtRest = !useLeft ||
-                    (abs(l.velocity) < STILL_VELOCITY && (!checkZone || left.inRestZone(l.position)))
+                    (abs(l.velocity) < STILL_VELOCITY && left.inRestZone(l.position))
                 val rightAtRest = !useRight ||
-                    (abs(r.velocity) < STILL_VELOCITY && (!checkZone || right.inRestZone(r.position)))
+                    (abs(r.velocity) < STILL_VELOCITY && right.inRestZone(r.position))
                 if (leftAtRest && rightAtRest) {
                     val since = settleSinceMs ?: nowMs.also { settleSinceMs = it }
                     if (nowMs - since >= SETTLE_MS) {
@@ -226,7 +284,7 @@ class AutoCompleteSetTimer {
             }
         }
 
-        // 5. Ran out: fire once, then stay quiet until the next rep or set.
+        // 7. Ran out: fire once, then stay quiet until the rep counter changes.
         val running = countdown
         if (running != null && nowMs >= running.endsAtMs) {
             stopCountdown()

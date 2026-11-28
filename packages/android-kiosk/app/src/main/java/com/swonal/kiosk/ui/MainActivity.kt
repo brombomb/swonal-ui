@@ -40,6 +40,7 @@ import com.swonal.kiosk.audio.SwonalSoundEngine
 import com.swonal.kiosk.databinding.ActivityKioskBinding
 import com.swonal.kiosk.model.ArmAlignmentHelper
 import com.swonal.kiosk.model.ArmPositionSets
+import com.swonal.kiosk.model.AutoCompleteSetTimer
 import com.swonal.kiosk.model.ArmAlignmentStatus
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.SymmetryStatus
@@ -945,7 +946,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         if (cd == null) return
-        val now = System.currentTimeMillis()
+        val now = AutoCompleteSetTimer.nowMs()
         completeSetCountdownBg?.setLevel((cd.elapsedFraction(now) * 10000f).roundToInt())
         val label = "Logging set in ${cd.secondsRemaining(now)}s"
         if (label != lastAutoCompleteLabel) {

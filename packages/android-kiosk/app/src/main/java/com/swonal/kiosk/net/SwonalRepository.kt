@@ -37,6 +37,7 @@ import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.ceil
@@ -445,6 +446,10 @@ class SwonalRepository(
     private var lastAutoLoggedStepKey: String? = null
     private val autoCompleteTimer = AutoCompleteSetTimer()
     private var autoCompleteTickSec = 0
+    /** What the countdown belonged to when it ran out; checked again before the deferred log. */
+    private var autoCompleteFired: AutoCompleteFire? = null
+    /** Per-user count of timer-setting changes, so a slow settings refresh never undoes a newer choice. */
+    private val autoCompleteSettingEdits = ConcurrentHashMap<String, Long>()
 
     private val started = AtomicBoolean(false)
     private val logSetInFlight = AtomicBoolean(false)
@@ -1167,7 +1172,7 @@ class SwonalRepository(
 
     private fun handleTelemetryFrame(frame: TelemetryFrame, source: TelemetrySource) {
         var shouldAutoLogReps: Int? = null
-        var shouldAutoComplete = false
+        var autoCompleteFire: AutoCompleteFire? = null
 
         synchronized(telemetryLock) {
             val sourceSwitched = (activeTelemetrySource != TelemetrySource.NONE && activeTelemetrySource != source)
@@ -1198,7 +1203,7 @@ class SwonalRepository(
                 if (frame.repCount > oldReps) {
                     _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.REP_COMPLETE))
                 }
-                shouldAutoComplete = updateAutoCompleteTimer(frame)
+                autoCompleteFire = updateAutoCompleteTimer(frame)
             }
 
             prevWeightEnabled = frame.weightEnabled
@@ -1206,34 +1211,58 @@ class SwonalRepository(
         }
 
         val repsToLog = shouldAutoLogReps
+        val fired = autoCompleteFire
         if (repsToLog != null) {
             scope.launch { logCompletedSetInternal(repsToLog) }
-        } else if (shouldAutoComplete) {
-            // Exactly what the "Complete & Log Set" button does.
-            logCompletedSet()
+        } else if (fired != null && !_uiStateFlow.value.authRequired) {
+            scope.launch {
+                // The log runs a moment later: only go ahead if it is still the same lifter,
+                // exercise, step and weight, and nothing (✕, a rep, a reset) happened since.
+                val stillCurrent = synchronized(telemetryLock) {
+                    val current = autoCompleteFired == fired &&
+                        autoCompleteTimer.generation == fired.generation &&
+                        autoCompleteKeys(_uiStateFlow.value, _telemetryFlow.value) == fired.keys
+                    if (autoCompleteFired == fired) autoCompleteFired = null
+                    current
+                }
+                // Exactly what the "Complete & Log Set" button does.
+                if (stillCurrent) logCompletedSetInternal()
+            }
         }
     }
 
-    /** Called under [telemetryLock] for every frame. Returns true when the countdown just ran out. */
-    private fun updateAutoCompleteTimer(frame: TelemetryFrame): Boolean {
-        val ui = _uiStateFlow.value
-        val seconds = if (ui.authRequired || ui.safetyEvent != null || ui.activeExercise == null) {
-            0
-        } else {
-            ui.autoCompleteTimerSec
-        }
-        // Anything here changing means "a different set": restart the timer from scratch.
+    /** What an Auto-Complete countdown belonged to when it ran out. */
+    private data class AutoCompleteFire(val generation: Long, val keys: Pair<String, String>)
+
+    /**
+     * (setKey, contextKey) for [AutoCompleteSetTimer.onFrame]: who is lifting what, and with
+     * which settings. A different lifter or exercise is a new set; a different session,
+     * routine step, weight or mode restarts the countdown.
+     */
+    private fun autoCompleteKeys(ui: KioskUiState, frame: TelemetryFrame): Pair<String, String> {
+        val setKey = "${ui.activeUser?.id}|${ui.activeExercise?.id}"
         val contextKey = listOf(
-            ui.activeUser?.id,
-            ui.activeExercise?.id,
+            ui.sessionState.activeSessionId,
             ui.activeTemplateName,
             ui.currentStepIdx,
             frame.targetWeightLb,
             frame.profileMode,
             frame.modifierPct
         ).joinToString("|")
-        val now = System.currentTimeMillis()
-        val fire = autoCompleteTimer.onFrame(now, frame, contextKey, seconds)
+        return setKey to contextKey
+    }
+
+    /** Called under [telemetryLock] for every frame. Returns non-null when the countdown just ran out. */
+    private fun updateAutoCompleteTimer(frame: TelemetryFrame): AutoCompleteFire? {
+        val ui = _uiStateFlow.value
+        val seconds = if (ui.authRequired || ui.safetyEvent != null || ui.activeExercise == null) {
+            0
+        } else {
+            ui.autoCompleteTimerSec
+        }
+        val keys = autoCompleteKeys(ui, frame)
+        val now = AutoCompleteSetTimer.nowMs()
+        val fire = autoCompleteTimer.onFrame(now, frame, keys.first, keys.second, seconds)
         val countdown = autoCompleteTimer.countdown
 
         if (countdown != null) {
@@ -1250,7 +1279,8 @@ class SwonalRepository(
         if (countdown != ui.autoCompleteCountdown) {
             _uiStateFlow.update { it.copy(autoCompleteCountdown = countdown) }
         }
-        return fire
+        if (!fire) return null
+        return AutoCompleteFire(autoCompleteTimer.generation, keys).also { autoCompleteFired = it }
     }
 
     /** The countdown's ✕ button: stop it for this set (the next rep re-arms it). */
@@ -1258,6 +1288,7 @@ class SwonalRepository(
         synchronized(telemetryLock) {
             autoCompleteTimer.cancel()
             autoCompleteTickSec = 0
+            autoCompleteFired = null
         }
         _uiStateFlow.update { it.copy(autoCompleteCountdown = null) }
     }
@@ -1266,6 +1297,9 @@ class SwonalRepository(
         if (_uiStateFlow.value.authRequired) return
         val uid = _uiStateFlow.value.activeUser?.id ?: return
         val normalized = AutoCompleteSetTimer.normalizeSeconds(seconds)
+        synchronized(autoCompleteSettingEdits) {
+            autoCompleteSettingEdits[uid] = (autoCompleteSettingEdits[uid] ?: 0L) + 1L
+        }
         _uiStateFlow.update {
             it.copy(autoCompleteTimerSecByUser = it.autoCompleteTimerSecByUser + (uid to normalized))
         }
@@ -1278,10 +1312,22 @@ class SwonalRepository(
     }
 
     private suspend fun refreshAutoCompleteSettings(users: List<User>) {
+        val editsBefore = synchronized(autoCompleteSettingEdits) { HashMap(autoCompleteSettingEdits) }
         val byUser = users.associate { u ->
             u.id to (runCatching { localEngine.getAutoCompleteTimerSec(u.id) }.getOrNull() ?: 0)
         }
-        _uiStateFlow.update { it.copy(autoCompleteTimerSecByUser = byUser) }
+        synchronized(autoCompleteSettingEdits) {
+            _uiStateFlow.update { state ->
+                // A choice made while we were reading wins over the (possibly older) stored value.
+                val merged = HashMap(byUser)
+                for ((uid, edits) in autoCompleteSettingEdits) {
+                    if (editsBefore[uid] != edits) {
+                        state.autoCompleteTimerSecByUser[uid]?.let { merged[uid] = it }
+                    }
+                }
+                state.copy(autoCompleteTimerSecByUser = merged)
+            }
+        }
     }
 
     private fun handleSafetyEvent(event: SafetyEvent) {
@@ -1914,6 +1960,16 @@ class SwonalRepository(
                 if (nextIdx < updatedUi.routineSteps.size) {
                     val nextStep = updatedUi.routineSteps[nextIdx]
                     val nextEx = updatedUi.exercises.firstOrNull { it.id == nextStep.exerciseId }
+                    val changesExercise = nextStep.exerciseId != exercise.id ||
+                        (nextEx != null && nextEx.accessory != exercise.accessory)
+                    // Safety invariant: never switch exercise or attachment under load. The set may
+                    // have been logged with the weight still on (button or Auto-Complete timer).
+                    if (changesExercise && isWeightCurrentlyEngaged() && !disableWeightAndAwait()) {
+                        _effectsFlow.tryEmit(
+                            KioskEffect.ShowMessage("Set logged. Turn the weight off to move to the next exercise.")
+                        )
+                        return
+                    }
                     _uiStateFlow.update {
                         it.copy(currentStepIdx = nextIdx, activeExerciseId = nextStep.exerciseId)
                     }
@@ -1938,6 +1994,9 @@ class SwonalRepository(
     private suspend fun finishWorkoutInternal() {
         val sessionId = _uiStateFlow.value.sessionState.activeSessionId
         val prHits = _uiStateFlow.value.sessionPrHits
+        // Turning the weight off below would otherwise start a countdown for reps left on the
+        // counter and log them into a new session. It stays off until the rep counter changes.
+        cancelAutoComplete()
         disableWeight()
         skipRestTimer()
         val completed = if (sessionId != null) {

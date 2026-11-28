@@ -1,6 +1,7 @@
 package com.swonal.kiosk.model
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
@@ -17,7 +18,11 @@ class AutoCompleteSetTimerTest {
     private val top = 120.0
 
     /** Drives an [AutoCompleteSetTimer] with simulated 30Hz telemetry. */
-    private inner class Sim(var durationSec: Int = 10, var context: String = "user:ex:0") {
+    private inner class Sim(
+        var durationSec: Int = 10,
+        var setKey: String = "user|ex",
+        var context: String = "session|step0|50lb"
+    ) {
         val timer = AutoCompleteSetTimer()
         var now = 1_000_000L
         var reps = 0
@@ -33,7 +38,7 @@ class AutoCompleteSetTimerTest {
                 leftCable = CableData(position = left, velocity = leftVel),
                 rightCable = CableData(position = right, velocity = rightVel)
             )
-            val result = timer.onFrame(now, f, context, durationSec)
+            val result = timer.onFrame(now, f, setKey, context, durationSec)
             if (result) fired++
             now += frameMs
             return result
@@ -264,17 +269,112 @@ class AutoCompleteSetTimerTest {
     }
 
     @Test
-    fun `a context change (exercise, weight, lifter) resets the countdown`() {
+    fun `a settings change (weight, mode, step) restarts the countdown`() {
         val sim = Sim(durationSec = 5)
         sim.rep()
         sim.hold(1_500)
         assertNotNull(sim.timer.countdown)
-        sim.context = "user:ex:0:+5lb"
+        sim.context = "session|step0|55lb"
         sim.frame()
         assertNull(sim.timer.countdown)
-        // Reps still on the counter, so it re-arms from scratch for the new context.
+        // Reps still on the counter, so it re-arms from scratch for the new settings.
         sim.hold(1_500)
         assertNotNull(sim.timer.countdown)
+    }
+
+    @Test
+    fun `after a weight change mid-set a hold mid-rep still never starts the countdown`() {
+        val sim = Sim(durationSec = 5)
+        sim.rep()
+        // Pull halfway up, then tap +5 lb while holding there: the set's cable range (and so
+        // the rest-zone rule) must survive the weight change.
+        sim.left = 95.0
+        sim.right = 95.0
+        sim.frame()
+        sim.context = "session|step0|55lb"
+        sim.hold(20_000)
+        assertNull(sim.timer.countdown)
+        assertEquals(0, sim.fired)
+    }
+
+    @Test
+    fun `weight on with no cable travel fails closed until the weight is turned off`() {
+        val sim = Sim(durationSec = 5)
+        // A rep is counted but neither cable moved far enough to locate the bottom of the rep.
+        sim.reps = 1
+        sim.left = 95.0
+        sim.right = 95.0
+        sim.hold(20_000)
+        assertNull(sim.timer.countdown)
+        assertEquals(0, sim.fired)
+        sim.weightOn = false
+        sim.frame()
+        assertNotNull(sim.timer.countdown, "weight off still starts it immediately")
+    }
+
+    @Test
+    fun `a different lifter or exercise does not reuse reps already on the counter`() {
+        val sim = Sim(durationSec = 5)
+        sim.rep()
+        sim.rep()
+        sim.setKey = "partner|ex"
+        sim.frame()
+        sim.weightOn = false
+        sim.hold(20_000)
+        assertNull(sim.timer.countdown, "those reps belong to the previous lifter")
+        assertEquals(0, sim.fired)
+        sim.weightOn = true
+        sim.frame()
+        sim.rep()
+        sim.hold(1_500)
+        assertNotNull(sim.timer.countdown, "the new lifter's own rep arms it")
+    }
+
+    @Test
+    fun `cancel survives a settings change and routine finish until the rep counter changes`() {
+        val sim = Sim(durationSec = 5)
+        sim.rep()
+        sim.hold(1_500)
+        sim.timer.cancel()
+        // Finishing a routine: the step context changes and the weight goes off.
+        sim.context = "none|free|50lb"
+        sim.weightOn = false
+        sim.hold(20_000)
+        assertNull(sim.timer.countdown)
+        assertEquals(0, sim.fired)
+        sim.reps = 0
+        sim.frame()
+        sim.weightOn = true
+        sim.frame()
+        sim.rep()
+        sim.hold(1_500)
+        assertNotNull(sim.timer.countdown)
+    }
+
+    @Test
+    fun `generation changes with the set and stays put while idle`() {
+        val sim = Sim(durationSec = 5)
+        sim.rep()
+        val afterRep = sim.timer.generation
+        sim.hold(3_000)
+        assertEquals(afterRep, sim.timer.generation, "idle frames and the countdown itself don't change it")
+        sim.timer.cancel()
+        val afterCancel = sim.timer.generation
+        assertNotEquals(afterRep, afterCancel)
+        sim.context = "session|step0|55lb"
+        sim.frame()
+        assertNotEquals(afterCancel, sim.timer.generation)
+        val afterContext = sim.timer.generation
+        sim.reps = 0
+        sim.frame()
+        assertNotEquals(afterContext, sim.timer.generation)
+    }
+
+    @Test
+    fun `nowMs is monotonic`() {
+        val a = AutoCompleteSetTimer.nowMs()
+        val b = AutoCompleteSetTimer.nowMs()
+        assertTrue(b >= a)
     }
 
     @Test
