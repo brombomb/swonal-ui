@@ -206,6 +206,27 @@ class LocalNostrSwocialEngineTest {
     }
 
     @Test
+    fun `refuses blocks that are not a list of blocks with item lists, like the server`() = runBlocking<Unit> {
+        val before = db.listTemplates(alex.id).size
+        val item = buildJsonObject { put("exerciseId", "missing") }
+        val malformed = listOf(
+            buildJsonObject { put("items", buildJsonArray { add(item) }) },
+            JsonPrimitive(SwonalJson.encodeToString(JsonObject.serializer(), buildJsonObject { put("items", buildJsonArray { add(item) }) })),
+            buildJsonArray { add(buildJsonObject { put("blockType", "STRAIGHT_SET"); put("items", item) }) },
+            buildJsonArray { add(buildJsonObject { put("blockType", "STRAIGHT_SET"); put("items", buildJsonArray { add(JsonPrimitive("missing")) }) }) },
+            buildJsonArray { add(blocksJson(block(exA.id)).jsonArray[0]); add(JsonPrimitive("not a block")) }
+        )
+        for (blocks in malformed) {
+            val eventId = cacheShared(JsonObject(mapOf("blocks" to blocks)))
+            val err = assertThrows(IllegalArgumentException::class.java) {
+                runBlocking { social.importRoutine(alex.id, eventId) }
+            }
+            assertEquals("Corrupt routine payload in activity record", err.message, blocks.toString())
+        }
+        assertEquals(before, db.listTemplates(alex.id).size)
+    }
+
+    @Test
     fun `pickByName matches trimmed and case-insensitively, preferring an exact match, then name order, then id`() {
         val lib = listOf(
             ExerciseName("b", "bench press"),
