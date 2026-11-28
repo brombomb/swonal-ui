@@ -107,15 +107,17 @@ async def test_bar_tilt_safety_cutout():
     bridge.register_telemetry_callback(events.append)
 
     # 1. Should NOT trigger with HANDLES even with large delta
-    bridge.set_accessory("HANDLES")
+    await bridge.set_accessory("HANDLES")
     await bridge.enable_resistance()
     assert await bridge._check_bar_tilt_safety(120.0, 20.0) is False
     await asyncio.sleep(0.28)
     assert await bridge._check_bar_tilt_safety(120.0, 20.0) is False
     assert bridge.weight_enabled is True
 
-    # 2. Switch to BAR: delta <= 35.0 should NOT trigger
-    bridge.set_accessory("BAR")
+    # 2. Switch to BAR (weight off for the switch, then back on): delta <= 35.0 should NOT trigger
+    await bridge.disable_resistance()
+    await bridge.set_accessory("BAR")
+    await bridge.enable_resistance()
     assert await bridge._check_bar_tilt_safety(100.0, 70.0) is False
     await asyncio.sleep(0.28)
     assert await bridge._check_bar_tilt_safety(100.0, 70.0) is False
@@ -137,20 +139,21 @@ async def test_bar_tilt_safety_cutout():
     assert safety_events[0]["delta"] == 45.0
 
 
-def test_set_accessory_accepts_ankle_straps_and_rejects_unknown():
+@pytest.mark.asyncio
+async def test_set_accessory_accepts_ankle_straps_and_rejects_unknown():
     bridge = MotorBridge(make_test_config(mock_mode=True))
 
-    bridge.set_accessory("ANKLE_STRAPS")
+    await bridge.set_accessory("ANKLE_STRAPS")
     assert bridge.active_accessory == "ANKLE_STRAPS"
 
     # Same normalization as the other attachments (case and surrounding spaces ignored).
-    bridge.set_accessory("  ankle_straps ")
+    await bridge.set_accessory("  ankle_straps ")
     assert bridge.active_accessory == "ANKLE_STRAPS"
 
     with pytest.raises(ValueError, match="Unsupported accessory"):
-        bridge.set_accessory("ANKLE_STRAP")
+        await bridge.set_accessory("ANKLE_STRAP")
     with pytest.raises(ValueError, match="Unsupported accessory"):
-        bridge.set_accessory("KETTLEBELL")
+        await bridge.set_accessory("KETTLEBELL")
     assert bridge.active_accessory == "ANKLE_STRAPS"
 
 
@@ -161,7 +164,7 @@ async def test_bar_tilt_cutout_stays_off_with_ankle_straps_and_rearms_on_bar():
     events = []
     bridge.register_telemetry_callback(events.append)
 
-    bridge.set_accessory("ANKLE_STRAPS")
+    await bridge.set_accessory("ANKLE_STRAPS")
     await bridge.enable_resistance()
     assert await bridge._check_bar_tilt_safety(120.0, 0.0) is False
     await asyncio.sleep(0.28)
@@ -169,14 +172,55 @@ async def test_bar_tilt_cutout_stays_off_with_ankle_straps_and_rearms_on_bar():
     assert bridge.weight_enabled is True
     assert not [e for e in events if e.get("type") == "safety_event"]
 
-    # Back on the bar, the same gap cuts out after the dwell.
-    bridge.set_accessory("BAR")
+    # Back on the bar (weight off for the switch, then back on), the same gap cuts out after the dwell.
+    await bridge.disable_resistance()
+    await bridge.set_accessory("BAR")
+    await bridge.enable_resistance()
     assert await bridge._check_bar_tilt_safety(120.0, 0.0) is False
     await asyncio.sleep(0.27)
     assert await bridge._check_bar_tilt_safety(120.0, 0.0) is True
     assert bridge.weight_enabled is False
     safety_events = [e for e in events if e.get("type") == "safety_event"]
     assert [e["reason"] for e in safety_events] == ["BAR_TILT_CUTOUT"]
+
+
+@pytest.mark.asyncio
+async def test_set_accessory_change_disengages_resistance_first():
+    """Switching attachments with the weight on turns it off (BAR -> straps would drop the tilt cutout)."""
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    events = []
+    bridge.register_telemetry_callback(events.append)
+
+    await bridge.set_accessory("BAR")
+    await bridge.enable_resistance()
+    await bridge.set_accessory("ANKLE_STRAPS")
+    assert bridge.active_accessory == "ANKLE_STRAPS"
+    assert bridge.weight_enabled is False
+    assert bridge.state == "IDLE_WEIGHT_OFF"
+
+    # Any real change does the same, not only leaving BAR.
+    await bridge.enable_resistance()
+    await bridge.set_accessory("HANDLES")
+    assert bridge.weight_enabled is False
+
+    # Re-selecting the current attachment (case/spaces ignored) leaves the weight on.
+    await bridge.enable_resistance()
+    await bridge.set_accessory(" handles ")
+    assert bridge.weight_enabled is True
+
+    # With the weight off, switching just switches and never engages.
+    await bridge.disable_resistance()
+    await bridge.set_accessory("BAR")
+    assert bridge.active_accessory == "BAR"
+    assert bridge.weight_enabled is False
+
+    # An unknown name is rejected without touching the weight or the selection.
+    await bridge.enable_resistance()
+    with pytest.raises(ValueError, match="Unsupported accessory"):
+        await bridge.set_accessory("KETTLEBELL")
+    assert bridge.active_accessory == "BAR"
+    assert bridge.weight_enabled is True
+    assert not [e for e in events if e.get("type") == "safety_event"]
 
 
 def test_websocket_set_accessory_ankle_straps_reported_in_telemetry(monkeypatch):
@@ -208,7 +252,7 @@ def test_websocket_set_accessory_ankle_straps_reported_in_telemetry(monkeypatch)
             assert daemon_main.motor.active_accessory == "ANKLE_STRAPS"
 
         assert client.get("/health").json()["accessory"] == "ANKLE_STRAPS"
-        daemon_main.motor.set_accessory("HANDLES")
+        daemon_main.motor.active_accessory = "HANDLES"
 
 
 @pytest.mark.asyncio
