@@ -2041,19 +2041,26 @@ class SwonalRepository(
             val updatedUi = _uiStateFlow.value
             if (updatedUi.routineSteps.isEmpty()) {
                 // Free Lift: same exercise, so only the partner's weight can still be owed.
-                if (rotation != null && rotationWeightOwed) {
+                // Only while the kiosk is still on the set that was just logged: same exercise and
+                // session, still Free Lift, and the load it was logged at. The user may have picked
+                // another exercise, a routine, a weight or a mode at any point since (while the set
+                // was saving, or during the disengage wait); never put this exercise's partner
+                // weight on their new choice.
+                val sessionLogged = sessionId
+                val stillOnLoggedSet = {
+                    val nowUi = _uiStateFlow.value
+                    val nowFrame = _telemetryFlow.value
+                    nowUi.routineSteps.isEmpty() &&
+                        nowUi.activeExerciseId == exercise.id &&
+                        nowUi.sessionState.activeSessionId == sessionLogged &&
+                        nowFrame.targetWeightLb == telemetry.targetWeightLb &&
+                        nowFrame.profileMode == telemetry.profileMode &&
+                        nowFrame.modifierPct == telemetry.modifierPct
+                }
+                if (rotation != null && rotationWeightOwed && stillOnLoggedSet()) {
                     if (isWeightCurrentlyEngaged()) {
                         disableWeightAndAwait()
-                        // The user may have moved on while we waited (another exercise, a routine,
-                        // a weight or mode change): don't overwrite their choice.
-                        val afterUi = _uiStateFlow.value
-                        val afterFrame = _telemetryFlow.value
-                        if (afterUi.routineSteps.isNotEmpty() ||
-                            afterUi.activeExerciseId != updatedUi.activeExerciseId ||
-                            afterFrame.targetWeightLb != telemetry.targetWeightLb ||
-                            afterFrame.profileMode != telemetry.profileMode ||
-                            afterFrame.modifierPct != telemetry.modifierPct
-                        ) return
+                        if (!stillOnLoggedSet()) return
                     }
                     if (isWeightCurrentlyEngaged()) {
                         _effectsFlow.tryEmit(
