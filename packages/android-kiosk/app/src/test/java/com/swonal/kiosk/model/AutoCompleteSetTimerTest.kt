@@ -67,6 +67,25 @@ class AutoCompleteSetTimerTest {
             reps++
             frame()
         }
+
+        /** Move both cables linearly to [to] over [ms]. */
+        fun moveTo(to: Double, ms: Long) {
+            val steps = (ms / frameMs).toInt().coerceAtLeast(1)
+            val from = left
+            val vel = (to - from) / (ms / 1000.0)
+            for (i in 1..steps) {
+                left = from + (to - from) * i / steps
+                right = left
+                frame(vel, vel)
+            }
+        }
+
+        /** Concentric to the top, where firmware counts the rep; stays at the top. */
+        fun repCountedAtTop() {
+            moveTo(top, 1_400)
+            reps++
+            frame()
+        }
     }
 
     @Test
@@ -300,6 +319,7 @@ class AutoCompleteSetTimerTest {
     @Test
     fun `weight on with no cable travel fails closed until the weight is turned off`() {
         val sim = Sim(durationSec = 5)
+        sim.frame()
         // A rep is counted but neither cable moved far enough to locate the bottom of the rep.
         sim.reps = 1
         sim.left = 95.0
@@ -395,7 +415,7 @@ class AutoCompleteSetTimerTest {
     }
 
     @Test
-    fun `a mid-set re-grip with the weight on does not move the rest point for later reps`() {
+    fun `a mid-set re-grip under load fails closed until the weight is turned off`() {
         val sim = Sim(durationSec = 5)
         sim.rep()
         // Walk the handles back toward the arm under load, then carry on.
@@ -406,10 +426,126 @@ class AutoCompleteSetTimerTest {
         }
         sim.rep()
         sim.rep()
+        sim.hold(10_000)
+        assertNull(sim.timer.countdown, "the set's bottom is now the re-grip point: stricter, never looser")
+        sim.weightOn = false
+        sim.frame()
+        assertNotNull(sim.timer.countdown, "turning the weight off still starts it")
+    }
+
+    @Test
+    fun `partial reps after full reps never make a hold partway down count as rest`() {
+        val sim = Sim(durationSec = 5)
+        sim.repCountedAtTop()
+        sim.moveTo(bottom, 1_400)
+        sim.repCountedAtTop()
+        sim.moveTo(bottom, 1_400)
+        sim.repCountedAtTop()
+        // Partials: lower only to 95 and back up, twice, then hold at 95.
+        repeat(2) {
+            sim.moveTo(95.0, 700)
+            sim.repCountedAtTop()
+        }
+        sim.moveTo(95.0, 700)
+        sim.hold(20_000)
+        assertNull(sim.timer.countdown)
+        assertEquals(0, sim.fired)
+    }
+
+    @Test
+    fun `a single rep started from the docked handles only completes once the weight is off`() {
+        val sim = Sim(durationSec = 5)
+        // Weight engaged with the handles at the arm, then walked out to the start position.
+        sim.left = 10.0
+        sim.right = 10.0
+        sim.hold(1_000)
+        sim.moveTo(bottom, 1_000)
+        sim.rep()
+        sim.hold(10_000)
+        assertNull(sim.timer.countdown, "rep 1's bottom can't be told apart from the walk-in: fail closed")
+        sim.weightOn = false
+        sim.frame()
+        assertNotNull(sim.timer.countdown)
+    }
+
+    @Test
+    fun `with reps counted at the top a hold partway down never starts the countdown`() {
+        val sim = Sim(durationSec = 5)
+        sim.repCountedAtTop()
+        sim.moveTo(bottom, 1_400)
+        sim.repCountedAtTop()
+        // Lower partway (bottom 60, top 120) and hold still at 95.
+        sim.moveTo(95.0, 1_000)
+        sim.hold(20_000)
+        assertNull(sim.timer.countdown)
+        assertEquals(0, sim.fired)
+    }
+
+    @Test
+    fun `with reps counted at the top resting at the bottom starts the countdown`() {
+        val sim = Sim(durationSec = 5)
+        sim.repCountedAtTop()
+        sim.moveTo(bottom, 1_400)
+        sim.repCountedAtTop()
+        sim.moveTo(bottom, 1_400)
         sim.hold(1_500)
-        assertNotNull(sim.timer.countdown, "rest at the bottom of the latest reps counts")
+        assertNotNull(sim.timer.countdown)
         sim.hold(5_000)
         assertEquals(1, sim.fired)
+    }
+
+    @Test
+    fun `rearm after a dropped fire allows a fresh countdown without a new rep`() {
+        val sim = Sim(durationSec = 3)
+        sim.rep()
+        sim.weightOn = false
+        sim.hold(3_200)
+        assertEquals(1, sim.fired)
+        // The caller couldn't log it (e.g. the weight changed in the same instant): re-arm.
+        sim.context = "session|step0|55lb"
+        sim.timer.rearm()
+        sim.frame()
+        assertNotNull(sim.timer.countdown)
+        sim.hold(3_200)
+        assertEquals(2, sim.fired)
+    }
+
+    @Test
+    fun `a single rep counted at the top from a mid-range start fails closed under load`() {
+        val sim = Sim(durationSec = 5)
+        // Weight engaged with the handles already partway out, rep 1 counted at the top.
+        sim.left = 90.0
+        sim.right = 90.0
+        sim.frame()
+        sim.repCountedAtTop()
+        sim.moveTo(95.0, 700)
+        sim.hold(20_000)
+        assertNull(sim.timer.countdown, "rep 1's cycle has no proven bottom")
+        assertEquals(0, sim.fired)
+        sim.weightOn = false
+        sim.frame()
+        assertNotNull(sim.timer.countdown, "turning the weight off still starts it")
+    }
+
+    @Test
+    fun `reps already on the counter at the first frame (app restart mid-set) are not counted`() {
+        val sim = Sim(durationSec = 5)
+        sim.reps = 4
+        sim.left = 95.0
+        sim.right = 95.0
+        sim.frame()
+        sim.weightOn = false
+        sim.hold(20_000)
+        assertNull(sim.timer.countdown)
+        assertEquals(0, sim.fired)
+        sim.weightOn = true
+        sim.left = bottom
+        sim.right = bottom
+        sim.frame()
+        sim.rep()
+        sim.weightOn = false
+        sim.frame()
+        assertNotNull(sim.timer.countdown, "a rep after the restart arms it")
     }
 
     @Test

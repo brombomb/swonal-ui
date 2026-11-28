@@ -34,10 +34,17 @@ data class AutoCompleteCountdown(
  * When the countdown starts (only once at least 1 rep has been counted for this set):
  * - **Weight turned off:** immediately.
  * - **Weight on:** once every cable used in this set has been nearly still
- *   (< [STILL_VELOCITY] cm/s) *and* back in its rest zone (within [REST_ZONE_CM] of the
- *   shortest cable length seen since the most recent rep, and at least [BELOW_TOP_CM] below the
- *   set's highest point) for [SETTLE_MS]. Cable ranges are learned from weight-on frames only,
- *   so handles retracting to the arm while the weight is off don't move the rest point. The rest-zone rule keeps
+ *   (< [STILL_VELOCITY] cm/s) *and* back in its rest zone (within [REST_ZONE_CM] of the set's
+ *   bottom, and at least [BELOW_TOP_CM] below the set's highest point) for [SETTLE_MS].
+ *   The set's bottom is the lowest weight-on position across its *complete* rep cycles after
+ *   rep 1 (a cycle runs from one rep count to the next, so it holds a real bottom whether the
+ *   firmware counts the rep at the top or at the bottom). Frames after the latest rep count
+ *   never lower it, so a hold partway down never counts as rest. The cycle ending at rep 1 is
+ *   left out once later cycles exist, because it may include walking the handles out from the
+ *   arm; so if every rep after the first is a partial, the bottom of those partials is the
+ *   bottom. With only one rep, that first cycle is used only if the rep was counted at its low
+ *   point (bottom-counting firmware); otherwise it fails closed until rep 2. Weight-off frames
+ *   are ignored, so slack handles retracting to the arm don't move it. The rest-zone rule keeps
  *   the timer from starting during a slow grind or an isometric hold away from the bottom,
  *   so finishing a routine (which turns the weight off) can never happen under load.
  *
@@ -110,44 +117,60 @@ class AutoCompleteSetTimer {
     private class CableTrack {
         var setMin = Double.NaN
         var setMax = Double.NaN
+        /** Lowest weight-on position in the rep cycle in progress (since the last rep count, or the set start). */
+        var cycleMin = Double.NaN
         /**
-         * Lowest position seen since the most recent rep was counted (NaN until the first rep).
-         * Restarting it on every rep means a mid-set re-grip (handles walked back to the arm)
-         * doesn't push the rest point below where the following reps bottom out.
+         * Lowest position of the cycle that ended with the set's first rep, kept only if that rep
+         * was counted near it (otherwise the cycle may have started mid-range: NaN, fail closed).
          */
-        var restMin = Double.NaN
+        var firstCycleMin = Double.NaN
+        /** Lowest position across the complete cycles after the first rep (NaN until rep 2). */
+        var repsBottom = Double.NaN
+        var cyclesClosed = 0
         var anchor = Double.NaN
+
+        /** The rest point (NaN = unknown, which fails closed). */
+        val restMin: Double
+            get() = if (!repsBottom.isNaN()) repsBottom else firstCycleMin
 
         fun reset() {
             setMin = Double.NaN
             setMax = Double.NaN
-            restMin = Double.NaN
+            cycleMin = Double.NaN
+            firstCycleMin = Double.NaN
+            repsBottom = Double.NaN
+            cyclesClosed = 0
             anchor = Double.NaN
         }
 
-        /** A new rep was counted: the rest point is re-learned from here on. */
-        fun newRep() {
-            restMin = Double.NaN
+        /** A rep was counted on this frame: close the cycle (it includes this frame) and start the next. */
+        fun newRep(pos: Double, weightOn: Boolean) {
+            if (cyclesClosed == 0) {
+                val countedAtLow = weightOn && !cycleMin.isNaN() && pos <= cycleMin + REST_ZONE_CM
+                firstCycleMin = if (countedAtLow) cycleMin else Double.NaN
+            } else if (!cycleMin.isNaN()) {
+                repsBottom = if (repsBottom.isNaN()) cycleMin else minOf(repsBottom, cycleMin)
+            }
+            cyclesClosed++
+            cycleMin = if (weightOn) pos else Double.NaN
         }
 
         /** Call for weight-on frames only. */
-        fun track(pos: Double, repsCounted: Boolean) {
+        fun track(pos: Double) {
             setMin = if (setMin.isNaN()) pos else minOf(setMin, pos)
             setMax = if (setMax.isNaN()) pos else maxOf(setMax, pos)
-            if (repsCounted) {
-                restMin = if (restMin.isNaN()) pos else minOf(restMin, pos)
-            }
+            cycleMin = if (cycleMin.isNaN()) pos else minOf(cycleMin, pos)
         }
 
         val travel: Double
             get() = if (setMin.isNaN() || setMax.isNaN()) 0.0 else setMax - setMin
 
         /**
-         * Near the bottom of this set's reps, and clearly below the highest point of the set
-         * (so a hold at the top right after rep 1 — when [restMin] is still the top — never counts).
+         * Near the set's bottom ([restMin]), and clearly below the highest point of the set (so a
+         * hold at the top right after a rep never counts). Without a known bottom it fails closed.
          */
         fun inRestZone(pos: Double): Boolean {
-            val nearBottom = restMin.isNaN() || pos <= restMin + REST_ZONE_CM
+            val nearBottom = !restMin.isNaN() && pos <= restMin + REST_ZONE_CM
             val belowTop = setMax.isNaN() || pos <= setMax - BELOW_TOP_CM
             return nearBottom && belowTop
         }
@@ -186,6 +209,16 @@ class AutoCompleteSetTimer {
     }
 
     /**
+     * The caller dropped a fire it could no longer act on (the set changed before it could be
+     * logged): allow a fresh countdown instead of staying quiet until the next rep.
+     */
+    fun rearm() {
+        stopCountdown()
+        suppressed = false
+        generation++
+    }
+
+    /**
      * @param nowMs a monotonic clock reading.
      * @param setKey who is lifting what (lifter, exercise). A change starts a new set.
      * @param contextKey the set's settings (routine step, target weight, mode). A change
@@ -215,14 +248,18 @@ class AutoCompleteSetTimer {
 
         // 2. A different lifter or exercise: forget the cable ranges, and don't let reps that
         // were already on the counter complete this set (they belong to someone/something else).
+        // The very first frame counts as a change too: after an app restart mid-set, the reps
+        // already on the counter were never seen by this timer.
         if (setKey != this.setKey) {
-            if (this.setKey != null) {
+            if (this.setKey == null) {
+                lastRepCount = reps
+            } else {
                 left.reset()
                 right.reset()
-                repBaseline = reps
                 stopCountdown()
                 generation++
             }
+            repBaseline = reps
             this.setKey = setKey
             this.contextKey = contextKey
         }
@@ -234,10 +271,19 @@ class AutoCompleteSetTimer {
             generation++
         }
 
-        // 4. A new rep re-arms (and restarts) the timer.
+        val l = frame.leftCable
+        val r = frame.rightCable
+        val weightOn = frame.weightEnabled
+        // With the weight off the handles go slack (or retract to the arm): not part of the set.
+        if (weightOn) {
+            left.track(l.position)
+            right.track(r.position)
+        }
+
+        // 4. A new rep re-arms (and restarts) the timer and closes the rep cycle.
         if (reps > lastRepCount) {
-            left.newRep()
-            right.newRep()
+            left.newRep(l.position, weightOn)
+            right.newRep(r.position, weightOn)
             stopCountdown()
             suppressed = false
             generation++
@@ -245,14 +291,6 @@ class AutoCompleteSetTimer {
         lastRepCount = reps
 
         val repsCounted = reps > repBaseline
-        val l = frame.leftCable
-        val r = frame.rightCable
-        val weightOn = frame.weightEnabled
-        // With the weight off the handles go slack (or retract to the arm): not part of the set.
-        if (weightOn) {
-            left.track(l.position, repsCounted)
-            right.track(r.position, repsCounted)
-        }
 
         // 5. Turning the weight on or off restarts the countdown.
         if (weightOn != prevWeightEnabled) {
