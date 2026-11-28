@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.3.4](https://github.com/brombomb/swonal-ui/compare/v2.3.3...v2.3.4) (2026-11-28)
+
+
+### Bug Fixes
+
+* **server-app:** keep relays saved before the Nostr identity is created ([#59](https://github.com/brombomb/swonal-ui/issues/59)) ([2f33f3e](https://github.com/brombomb/swonal-ui/commit/2f33f3e79a1f98edb2584e26c2bcadb5da7cda0c))
+
 ## [2.3.3](https://github.com/brombomb/swonal-ui/compare/v2.3.2...v2.3.3) (2026-11-28)
 
 
