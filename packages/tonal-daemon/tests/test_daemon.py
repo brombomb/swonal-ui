@@ -1191,6 +1191,49 @@ async def test_link_lost_during_enable_keeps_fault_and_skips_later_writes(monkey
             await bridge._loop_task
 
 
+@pytest.mark.parametrize("failure", ["link_lost_then_raises", "write_raises_eio", "refused_before_write"])
+async def test_enable_that_raises_after_a_possible_send_counts_weight_as_on(monkeypatch, failure):
+    """An enable call that raises after its write may have reached the board (link lost under
+    it, or an I/O error from the write) must leave the weight counted as possibly on, in FAULT.
+    A refusal raised before anything is written (swolectl's SafetyError) changes nothing."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+
+    def enable_resistance():
+        if failure == "refused_before_write":
+            raise RuntimeError("motor-controller firmware is unknown")  # SafetyError's base
+        log.append(("ctrl", "enable_resistance"))  # the bytes went out...
+        if failure == "link_lost_then_raises":
+            # ...the reader exits and the telemetry loop declares the loss while the call is
+            # still in flight, then the call fails.
+            ctrl._stop.set()
+            ctrl._thread.join(timeout=1.0)
+            time.sleep(0.3)
+        raise OSError(5, "write failed: [Errno 5] I/O error")
+
+    ctrl.enable_resistance = enable_resistance
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    await bridge.initialize()
+    try:
+        with pytest.raises((OSError, RuntimeError)):
+            await bridge.enable_resistance()
+        if failure == "refused_before_write":
+            assert bridge.weight_enabled is False
+            assert bridge.state == "IDLE_WEIGHT_OFF"
+        else:
+            assert bridge.weight_enabled is True  # possibly engaged until a disengage clears it
+            assert bridge.state == "FAULT"  # never ACTIVE_WEIGHT_ON, and enable stays refused
+        if failure == "link_lost_then_raises":
+            assert any(e.get("reason") == "MOTOR_LINK_LOST" for e in events)
+    finally:
+        bridge._loop_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await bridge._loop_task
+
+
 @pytest.mark.parametrize("board", ["latch_still_on", "no_new_sample"])
 async def test_reconnect_waits_for_board_to_report_resistance_off(monkeypatch, board):
     """The outage only ends once a telemetry sample received after the reconnect disengage

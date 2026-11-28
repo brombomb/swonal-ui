@@ -847,14 +847,24 @@ class MotorBridge:
             # profile write above runs in a worker thread. Don't send the enable after that.
             if self._link_lost:
                 raise RuntimeError("Cannot enable resistance: motor board link lost (reconnecting)")
-            if hasattr(self._controller, "enable_resistance") and callable(
-                self._controller.enable_resistance
-            ):
-                await _invoke_controller(self._controller.enable_resistance)
-            elif hasattr(self._controller, "enable_power") and callable(
-                self._controller.enable_power
-            ):
-                await _invoke_controller(self._controller.enable_power)
+            try:
+                if hasattr(self._controller, "enable_resistance") and callable(
+                    self._controller.enable_resistance
+                ):
+                    await _invoke_controller(self._controller.enable_resistance)
+                elif hasattr(self._controller, "enable_power") and callable(
+                    self._controller.enable_power
+                ):
+                    await _invoke_controller(self._controller.enable_power)
+            except Exception as exc:
+                if self._link_lost or self._is_link_error(exc):
+                    # The write failed mid-way or the link dropped under it, so the enable may
+                    # still have reached the board. Treat the weight as possibly engaged and
+                    # enter FAULT, as for a failed disengage.
+                    logger.critical("Hardware enable_resistance FAILED (weight may be on): %s", exc)
+                    self.weight_enabled = True
+                    self.state = "FAULT"
+                raise
             if self._link_lost:
                 # Lost during the enable write. It may have reached the board, so count the weight
                 # as possibly engaged (like a loss with weight on), but keep FAULT: the reconnect
