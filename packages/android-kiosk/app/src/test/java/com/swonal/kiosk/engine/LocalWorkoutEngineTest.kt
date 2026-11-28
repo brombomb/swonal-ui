@@ -1,5 +1,6 @@
 package com.swonal.kiosk.engine
 
+import com.swonal.kiosk.db.ExerciseCatalog
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
@@ -52,9 +53,13 @@ class LocalWorkoutEngineTest {
         return file.readText()
     }
 
+    /** Built-in exercises from packages/catalog (the APK gets a copy at build time). */
+    private fun loadCatalog() =
+        ExerciseCatalog.parse(File("../../catalog/exercises.json").readText()).map { it.toExercise() }
+
     @Test
     fun `initializes cold from bundled seed catalog with 50 exercises, users, templates, and PRs`() = runBlocking {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val state = engine.getAppState(daemonConnected = true)
         assertEquals(50, state.exercises.size)
         assertEquals(2, state.users.size)
@@ -69,7 +74,7 @@ class LocalWorkoutEngineTest {
 
     @Test
     fun `logs sets, detects PRs, computes progressive overload, and rotates partner weight`() = runBlocking {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val state = engine.getAppState(daemonConnected = true)
         val alex = state.users[0]
         val taylor = state.users[1]
@@ -126,7 +131,7 @@ class LocalWorkoutEngineTest {
 
     @Test
     fun `a set with 0 reps is logged but never becomes a PR`() = runBlocking<Unit> {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val state = engine.getAppState(daemonConnected = true)
         val alex = state.users[0]
         val withPr = engine.getPrs(alex.id).map { it.exerciseId }.toSet()
@@ -166,7 +171,7 @@ class LocalWorkoutEngineTest {
 
     @Test
     fun `escapes CSV formulas, converts KG routine weights on create, and vacuums SQLite backup`() = runBlocking {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val alex = engine.listUsers()[0]
         val customEx = engine.createExercise(name = "=CMD|'/C calc'!A0", muscleGroup = "Chest", accessory = "HANDLES")
 
@@ -212,7 +217,7 @@ class LocalWorkoutEngineTest {
 
     @Test
     fun `local PBKDF2 passcode lock verifies hashes, locks out after 5 failures, and Base64Compat works`() = runBlocking {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val initial = engine.getAuthStatus(isLoopbackClient = false)
         assertFalse(initial.enabled)
         assertTrue(initial.authenticated)

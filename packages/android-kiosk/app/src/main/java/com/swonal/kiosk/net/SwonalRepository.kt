@@ -1,6 +1,7 @@
 package com.swonal.kiosk.net
 
 import com.swonal.kiosk.audio.SwonalSoundEngine
+import com.swonal.kiosk.db.ExerciseCatalog
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.countDirtySyncRows
 import com.swonal.kiosk.engine.LocalAiCoachEngine
@@ -161,7 +162,9 @@ class SwonalRepository(
     localDaemonOverride: LocalDaemonFailSafeClient? = null,
     localDbPath: String? = null,
     private val seedCatalogJson: String? = null,
-    secretCipherOverride: SecretCipher? = null
+    secretCipherOverride: SecretCipher? = null,
+    /** Built-in exercises: assets/catalog/exercises.json, copied from packages/catalog at build time. */
+    private val exerciseCatalogJson: String? = null
 ) {
     private enum class TelemetrySource { NONE, SERVER, LOCAL }
 
@@ -664,7 +667,14 @@ class SwonalRepository(
     private suspend fun ensureLocalDatabaseReady() {
         if (localDbInitialized) return
         val seedJson = seedCatalogJson ?: "{}"
-        localEngine.initialize(seedJson, includeDemoUsersAndRoutines = true)
+        val builtInExercises = exerciseCatalogJson?.let { json ->
+            runCatching { ExerciseCatalog.parse(json).map { it.toExercise() } }
+                .onFailure { t ->
+                    runCatching { android.util.Log.e("SwonalRepo", "Exercise catalog unreadable: ${t.message}", t) }
+                }
+                .getOrNull()
+        }
+        localEngine.initialize(seedJson, includeDemoUsersAndRoutines = true, builtInExercises = builtInExercises)
         localDbInitialized = true
     }
 

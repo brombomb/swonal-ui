@@ -48,14 +48,16 @@ class SwonalApp : Application(), ImageLoaderFactory {
             start()
         }
         val localDbFile = getDatabasePath("swonal_local.db")
-        val seedCatalogJson = runCatching {
-            assets.open("seed/seed_catalog.json").bufferedReader().use { it.readText() }
+        fun readAsset(path: String): String? = runCatching {
+            assets.open(path).bufferedReader().use { it.readText() }
         }.getOrNull()
         repository = SwonalRepository(
             prefs = prefs,
             tlsConfig = tlsConfig,
             localDbPath = localDbFile.absolutePath,
-            seedCatalogJson = seedCatalogJson
+            // Demo profiles, routines and PRs; the built-in exercises come from the catalog.
+            seedCatalogJson = readAsset("seed/seed_catalog.json"),
+            exerciseCatalogJson = readAsset(com.swonal.kiosk.db.ExerciseCatalog.ASSET_PATH)
         )
         startEmbeddedCompanionServer()
 

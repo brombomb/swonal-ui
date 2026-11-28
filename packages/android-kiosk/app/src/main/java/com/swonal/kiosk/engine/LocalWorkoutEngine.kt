@@ -57,8 +57,13 @@ class LocalWorkoutEngine(
     private data class LoginAttemptState(var failures: Int = 0, var lockedUntilMs: Long = 0L)
     private val loginAttempts = ConcurrentHashMap<String, LoginAttemptState>()
 
-    suspend fun initialize(seedJson: String, includeDemoUsersAndRoutines: Boolean = true) {
-        db.seedIfEmpty(seedJson, includeDemoUsersAndRoutines)
+    /** Seeds an empty install: built-in exercises from [builtInExercises] (the catalog), demo data from [seedJson]. */
+    suspend fun initialize(
+        seedJson: String,
+        includeDemoUsersAndRoutines: Boolean = true,
+        builtInExercises: List<Exercise>? = null
+    ) {
+        db.seedIfEmpty(seedJson, includeDemoUsersAndRoutines, builtInExercises)
         val users = db.listUsers()
         val firstUserId = users.firstOrNull()?.id.orEmpty()
         val partnerIds = users.take(2).map { it.id }

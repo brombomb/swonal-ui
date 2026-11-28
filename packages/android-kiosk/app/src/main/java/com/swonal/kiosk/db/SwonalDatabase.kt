@@ -278,8 +278,17 @@ class SwonalDatabase(
         }
     }
 
-    suspend fun seedIfEmpty(seedJson: String, includeDemoUsersAndRoutines: Boolean = true) {
+    /**
+     * Seeds an empty install. Built-in exercises come from [builtInExercises] (the shared exercise
+     * catalog, see ExerciseCatalog); `exercises` in [seedJson] is only used when that is null.
+     */
+    suspend fun seedIfEmpty(
+        seedJson: String,
+        includeDemoUsersAndRoutines: Boolean = true,
+        builtInExercises: List<Exercise>? = null
+    ) {
         val seed = SwonalJson.decodeFromString<SeedCatalogDto>(seedJson)
+        val exercises = builtInExercises ?: seed.exercises
         withTx { c ->
             // Seed placeholder records with epoch+1ms (NOT wall-clock now) so any real server-app
             // profile, routine, exercise, or PR always has a newer updated_at_ms and wins LWW sync.
@@ -288,7 +297,7 @@ class SwonalDatabase(
 
             val exCount = queryLongUnlocked(c, "SELECT COUNT(*) FROM exercises WHERE deleted_at_ms IS NULL")
             if (exCount == 0L) {
-                for (ex in seed.exercises) {
+                for (ex in exercises) {
                     insertOrIgnoreExerciseUnlocked(c, ex, seedMs)
                 }
             }
@@ -362,19 +371,6 @@ class SwonalDatabase(
                             s.step()
                         }
                     }
-                }
-            }
-        }
-    }
-
-    /** Seeds only the 50 canonical exercises if missing (safe before server import). */
-    suspend fun ensureSeedExercisesPresent(seedJson: String) {
-        val seed = SwonalJson.decodeFromString<SeedCatalogDto>(seedJson)
-        withTx { c ->
-            val count = queryLongUnlocked(c, "SELECT COUNT(*) FROM exercises WHERE deleted_at_ms IS NULL")
-            if (count == 0L) {
-                for (ex in seed.exercises) {
-                    insertOrIgnoreExerciseUnlocked(c, ex, 1L)
                 }
             }
         }
