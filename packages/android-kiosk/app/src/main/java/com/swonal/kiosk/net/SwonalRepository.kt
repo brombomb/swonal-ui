@@ -2290,8 +2290,21 @@ class SwonalRepository(
         }
     }
 
+    /**
+     * True (and tells the user) while the boot hook is still handing the motor over. Stock handoff
+     * callers check this first so they don't disengage, start the overlay or launch Tonal for nothing.
+     */
+    fun stockHandoffBlockedByBoot(): Boolean {
+        if (com.swonal.kiosk.receiver.BootMotorGate.shared.stockHandoffAllowed()) return false
+        _effectsFlow.tryEmit(
+            KioskEffect.ShowMessage(com.swonal.kiosk.receiver.BootMotorGate.STOCK_HANDOFF_REFUSED_MESSAGE)
+        )
+        return true
+    }
+
     suspend fun switchToStockMode(): Boolean {
         if (_uiStateFlow.value.authRequired) return false
+        if (stockHandoffBlockedByBoot()) return false
         val ok = localDaemon.switchToStockModeDirect() ||
             runCatching { api.switchToStockMode(); true }.getOrDefault(false)
         if (ok) {

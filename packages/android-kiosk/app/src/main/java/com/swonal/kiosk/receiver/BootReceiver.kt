@@ -20,7 +20,8 @@ import kotlinx.coroutines.launch
  * first `su` after BOOT_COMPLETED can block for over 60 s while Magisk finishes boot, which
  * exceeds the background broadcast timeout and gets the process killed (ANR) before the kiosk
  * opens. Instead the kiosk is launched first, which keeps the process in the foreground, and the
- * root commands run afterwards with a time limit each.
+ * root commands run afterwards with a time limit each. While they run, [BootMotorGate] refuses
+ * any switch to Stock Tonal, so the boot takeover and a stock handoff can't both take effect.
  */
 class BootReceiver : BroadcastReceiver() {
 
@@ -28,13 +29,17 @@ class BootReceiver : BroadcastReceiver() {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
             Log.i(TAG, "BOOT_COMPLETED received. Launching Swonal, then clearing the Kiosk lock in the background.")
             val appContext = context.applicationContext
+            // Before the kiosk opens: no stock handoff may start until the boot motor work is done.
+            BootMotorGate.shared.begin()
             launchKiosk(appContext)
 
             CoroutineScope(Dispatchers.IO).launch {
-                try {
-                    runBootSequence(appContext)
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed to initialize Swonal on boot", e)
+                BootMotorGate.shared.runBootWork {
+                    try {
+                        runBootSequence(appContext)
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Failed to initialize Swonal on boot", e)
+                    }
                 }
             }
         }

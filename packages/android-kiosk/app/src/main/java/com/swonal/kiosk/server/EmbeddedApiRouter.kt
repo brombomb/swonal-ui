@@ -622,6 +622,12 @@ class EmbeddedApiRouter(
                 jsonOk(SwonalJson.encodeToString(h))
             }
             m == Method.POST && route == "mode/stock" -> {
+                if (!com.swonal.kiosk.receiver.BootMotorGate.shared.stockHandoffAllowed()) {
+                    return server.jsonError(
+                        Status.SERVICE_UNAVAILABLE,
+                        com.swonal.kiosk.receiver.BootMotorGate.STOCK_HANDOFF_REFUSED_MESSAGE
+                    )
+                }
                 if (repo.isWeightCurrentlyEngaged()) repo.disableWeightAndAwait()
                 val ok = repo.localDaemon.switchToStockModeDirect()
                 jsonOk("""{"ok":$ok,"mode":"STOCK"}""")

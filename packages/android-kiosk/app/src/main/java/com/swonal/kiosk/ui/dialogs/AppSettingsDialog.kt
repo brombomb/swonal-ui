@@ -1105,6 +1105,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         }
         row2.addView(makePillButton("Switch to Stock Tonal UI (shows floating Return to Swonal button)") {
             viewLifecycleOwner.lifecycleScope.launch {
+                if (repo.stockHandoffBlockedByBoot()) return@launch
                 val safe = repo.disableWeightAndAwait()
                 if (!safe) {
                     Toast.makeText(requireContext(), "Disengage weight before switching to Stock mode", Toast.LENGTH_LONG).show()
