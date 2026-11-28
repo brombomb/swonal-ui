@@ -154,6 +154,24 @@ class SetRepTrackerTest {
     }
 
     @Test
+    fun `a new set gets a new generation, the same set keeps it`() {
+        val tracker = SetRepTracker()
+        val start = tracker.generation
+        // Lifting, weight off, re-grip and the same key again: still the same set.
+        tracker.replay(v1FourReps)
+        tracker.replay(listOf(Frame(0, true), Frame(3, true), Frame(0, false)))
+        tracker.onSetKey(KEY)
+        assertEquals(start, tracker.generation)
+        // Logged (here or elsewhere), reset or workout ended: a new set.
+        tracker.reset()
+        val afterReset = tracker.generation
+        assertNotEquals(start, afterReset)
+        // User, step or exercise changed: a new set, also when nothing was counted.
+        tracker.onSetKey(SetRepTracker.setKeyOf("u-alex", 1, "ex-row"))
+        assertNotEquals(afterReset, tracker.generation)
+    }
+
+    @Test
     fun `key change mid-set does not carry the board's count into the new set`() {
         val tracker = SetRepTracker()
         tracker.replay(listOf(Frame(0, true), Frame(5, true)))

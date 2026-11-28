@@ -244,6 +244,9 @@ class SwonalRepository(
             sessionEventListener?.invoke(evType, payload)
         },
         onSessionCompletedHook = { completed ->
+            // Every completion of a kiosk workout (the kiosk's own finish, the companion through the
+            // embedded API) ends its set: drop the held count and any open rep prompt now.
+            resetSetReps()
             handleLocalSessionCompleted(completed)
             sessionCompletedListener?.invoke(completed)
             notifyDirtySync()
@@ -1226,7 +1229,7 @@ class SwonalRepository(
 
     private fun handleTelemetryFrame(frame: TelemetryFrame, source: TelemetrySource) {
         var shouldAutoLogReps: Int? = null
-        var shouldAutoLogSetKey: String? = null
+        var shouldAutoLogClaim: SetClaim? = null
 
         synchronized(telemetryLock) {
             val sourceSwitched = (activeTelemetrySource != TelemetrySource.NONE && activeTelemetrySource != source)
@@ -1257,7 +1260,7 @@ class SwonalRepository(
                     if (autoReps != null && stepKey != lastAutoLoggedStepKey) {
                         lastAutoLoggedStepKey = stepKey
                         shouldAutoLogReps = autoReps
-                        shouldAutoLogSetKey = setKeyOf(ui)
+                        shouldAutoLogClaim = SetClaim(setRepTracker.generation, ui.sessionState.activeSessionId)
                     }
                 }
                 if (frame.repCount > oldReps) {
@@ -1270,13 +1273,13 @@ class SwonalRepository(
         }
 
         val repsToLog = shouldAutoLogReps
-        val setKeyToLog = shouldAutoLogSetKey
-        if (repsToLog != null && setKeyToLog != null) {
-            // Bound to the set the reps were counted for: the step or exercise can change before this runs.
+        val claimToLog = shouldAutoLogClaim
+        if (repsToLog != null && claimToLog != null) {
+            // Bound to the set and workout the reps were counted in: either can change before this runs.
             scope.launch {
                 logCompletedSetInternal(
                     repsToLog,
-                    expectedSetKey = setKeyToLog,
+                    claim = claimToLog,
                     setChangedMessage = "The set changed before it was auto-logged. Nothing was logged."
                 )
             }
@@ -1288,12 +1291,23 @@ class SwonalRepository(
         SetRepTracker.setKeyOf(ui.activeUser?.id, ui.currentStepIdx, ui.activeExerciseId)
 
     /**
+     * The set a queued log is for: the tracker's [SetRepTracker.generation] and the workout session
+     * when it was queued. The log runs only if both still match (see [logCompletedSetInternal]).
+     */
+    private data class SetClaim(val generation: Long, val sessionId: String?)
+
+    /** The current set's held count, and the claim a log queued for it now carries. */
+    private data class CurrentSet(val reps: Int, val claim: SetClaim)
+
+    /**
      * Apply a change of user, routine step or exercise to the held count now instead of on the next
      * telemetry frame, so a log never reads the previous set's count (see [SetRepTracker.onSetKey]).
      */
-    private fun syncSetRepKey(ui: KioskUiState = _uiStateFlow.value): Int =
+    private fun syncSetRepKey(ui: KioskUiState = _uiStateFlow.value): CurrentSet =
         synchronized(telemetryLock) {
-            setRepTracker.onSetKey(setKeyOf(ui)).also { _setRepCountFlow.value = it }
+            val reps = setRepTracker.onSetKey(setKeyOf(ui))
+            _setRepCountFlow.value = reps
+            CurrentSet(reps, SetClaim(setRepTracker.generation, ui.sessionState.activeSessionId))
         }
 
     /** Start the next set's rep count at 0 (set logged, reps reset, workout ended). */
@@ -1362,6 +1376,20 @@ class SwonalRepository(
     fun isWeightCurrentlyEngaged(): Boolean {
         return _telemetryFlow.value.weightEnabled ||
             (localDaemon.lastLocalTelemetry.value?.weightEnabled == true)
+    }
+
+    /**
+     * Whether live telemetry shows the weight off. Stricter than `!isWeightCurrentlyEngaged()`: a
+     * frame must have arrived from a source that is still connected (the local daemon socket, or
+     * server telemetry within [TELEMETRY_LIVE_MS]). Before any telemetry the default frame also
+     * reads "off", which says nothing about the motor.
+     */
+    fun isWeightConfirmedOff(): Boolean {
+        val ui = _uiStateFlow.value
+        val localLive = localDaemon.connected.value && localDaemon.lastLocalTelemetry.value != null
+        val serverLive = ui.wsConnected && ui.daemonConnected &&
+            System.currentTimeMillis() - lastServerTelemetryAtMs < TELEMETRY_LIVE_MS
+        return (localLive || serverLive) && !isWeightCurrentlyEngaged()
     }
 
     /**
@@ -1944,11 +1972,9 @@ class SwonalRepository(
         scope.launch { logCompletedSetInternal(repsOverride) }
     }
 
-    /** The set (see [setKeyOf]) and workout session that the open "No reps counted" prompt asks about. */
-    private data class RepConfirmTarget(val setKey: String, val sessionId: String?)
-
+    /** The set that the open "No reps counted" prompt asks about; cleared when that set ends. */
     @Volatile
-    private var repConfirmTarget: RepConfirmTarget? = null
+    private var repConfirmTarget: SetClaim? = null
 
     /**
      * "No reps counted" prompt: log the entered count, but only for the set that opened the prompt.
@@ -1962,15 +1988,17 @@ class SwonalRepository(
             _effectsFlow.tryEmit(KioskEffect.ShowMessage(PROMPT_SET_CHANGED))
             return
         }
-        scope.launch {
-            logCompletedSetInternal(reps, expectedSetKey = target.setKey, expectedSessionId = target.sessionId)
-        }
+        scope.launch { logCompletedSetInternal(reps, claim = target) }
     }
 
+    /**
+     * @param claim for a log queued for a particular set (auto-log, rep prompt): checked here, after
+     *   the queueing, so a set that ended meanwhile (logged elsewhere, reset, workout ended or
+     *   replaced, user/step/exercise changed) logs nothing and shows [setChangedMessage].
+     */
     private suspend fun logCompletedSetInternal(
         repsOverride: Int? = null,
-        expectedSetKey: String? = null,
-        expectedSessionId: String? = null,
+        claim: SetClaim? = null,
         setChangedMessage: String = PROMPT_SET_CHANGED
     ) {
         if (!logSetInFlight.compareAndSet(false, true)) return
@@ -1985,32 +2013,32 @@ class SwonalRepository(
             }
             val telemetry = _telemetryFlow.value
             val step = ui.currentStep
-            if (expectedSetKey != null &&
-                (setKeyOf(ui) != expectedSetKey ||
-                    !SetRepTracker.isSameWorkout(expectedSessionId, ui.sessionState.activeSessionId))
+            // The held set count, not telemetry.repCount: the V1 board zeroes that when the weight turns off.
+            // Synced to this set first, so a user, step or exercise change since the last frame reads 0.
+            val current = syncSetRepKey(ui)
+            if (claim != null &&
+                (current.claim.generation != claim.generation ||
+                    !SetRepTracker.isSameWorkout(claim.sessionId, ui.sessionState.activeSessionId))
             ) {
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(setChangedMessage))
                 return
             }
-
-            // The held set count, not telemetry.repCount: the V1 board zeroes that when the weight turns off.
-            // Synced to this set first, so a user, step or exercise change since the last frame reads 0.
-            val countedReps = syncSetRepKey(ui)
-            val reps = when (val decision = SetRepsPolicy.decide(repsOverride, countedReps, step?.targetReps)) {
+            val reps = when (val decision = SetRepsPolicy.decide(repsOverride, current.reps, step?.targetReps)) {
                 is SetRepsPolicy.Decision.Log -> decision.reps
                 is SetRepsPolicy.Decision.Confirm -> {
                     // Nothing counted and no explicit count: never log a guessed rep count; ask instead.
                     // The prompt is modal and covers WEIGHT OFF, and the weight can still be on here
                     // (no rep counted yet, or a set already logged with the weight on), so release it
                     // first and wait for that. If the release fails, keep WEIGHT OFF reachable: no prompt.
-                    // A disable request the daemon accepted is not enough: telemetry must show the weight off.
-                    if (!disableWeightAndAwait() || isWeightCurrentlyEngaged()) {
+                    // A disable request the daemon accepted is not enough: live telemetry must show the weight off.
+                    if (!disableWeightAndAwait() || !isWeightConfirmedOff()) {
                         _effectsFlow.tryEmit(
                             KioskEffect.ShowMessage("Could not release the weight. Tap WEIGHT OFF, then log the set again.")
                         )
                         return
                     }
-                    repConfirmTarget = RepConfirmTarget(setKeyOf(ui), ui.sessionState.activeSessionId)
+                    // Claimed before the release: if the set ends meanwhile, the entered count is not logged.
+                    repConfirmTarget = current.claim
                     _effectsFlow.tryEmit(KioskEffect.ConfirmReps(decision.suggestedReps))
                     return
                 }
@@ -2609,6 +2637,8 @@ class SwonalRepository(
     companion object {
         const val MAX_COACH_DELTA_LB = 20.0
         private const val PROMPT_SET_CHANGED = "The set changed while the rep prompt was open. Nothing was logged."
+        /** Server telemetry older than this does not confirm the weight state (local socket uses the same 2.5 s). */
+        private const val TELEMETRY_LIVE_MS = 2_500L
 
         /** Covers a slow framework shutdown; cleared early if the power action is aborted or fails. */
         const val POWER_ACTION_ENGAGE_BLOCK_MS = 60_000L
