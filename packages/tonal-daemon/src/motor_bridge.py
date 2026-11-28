@@ -47,6 +47,9 @@ ROTATION_HYSTERESIS_DEG = 8
 # every read/write with EIO, so the daemon must reopen the port instead of retrying the dead one.
 LINK_LOST_IO_ERRORS = 3  # consecutive I/O failures in the telemetry loop before declaring loss
 LINK_RECONNECT_INTERVAL_SEC = 1.0
+# After the reconnect disengage, how long to wait for a new telemetry sample (~50 Hz) in which the
+# board's own enable latch reads off. Without one the outage continues and the link is retried.
+LINK_DISENGAGE_CONFIRM_SEC = 1.0
 
 
 def quantize_arm_rotation_notch(raw_value: int, prev_notch: int = 1) -> int:
@@ -865,7 +868,8 @@ class MotorBridge:
         """Zero and disengage motor resistance (serialized under command lock)."""
         # Unlike enable/toggle/set_target, this deliberately does NOT fail fast on _link_lost before
         # taking the lock. If a reconnect holds the lock, waiting lets it finish (bounded by
-        # bring_up()'s per-step timeouts, 3 s each), so a disengage during an outage is then sent
+        # bring_up()'s per-step timeouts, 3 s each, plus LINK_DISENGAGE_CONFIRM_SEC while it waits
+        # for the board to report resistance off), so a disengage during an outage is then sent
         # on the new link and confirmed instead of refused. If the link is still down once we
         # hold the lock, _disable_resistance_unlocked() raises.
         async with self._cmd_lock:
@@ -1170,6 +1174,7 @@ class MotorBridge:
 
     async def _send_disengage_after_reconnect(self) -> None:
         ctrl = self._controller
+        before = getattr(ctrl, "telemetry", None)
         try:
             if hasattr(ctrl, "disable_resistance") and callable(ctrl.disable_resistance):
                 await _invoke_controller(ctrl.disable_resistance)
@@ -1180,6 +1185,29 @@ class MotorBridge:
                 raise
             # Read-only daemon: swolectl's SafetyPolicy refuses disable too; nothing to send.
             logger.warning("Read-only: no disengage sent after reconnect (%s)", exc)
+            return
+        # A completed write is not proof the board applied it. Wait for its own feedback.
+        await self._wait_for_board_resistance_off(ctrl, before)
+
+    async def _wait_for_board_resistance_off(self, ctrl: Any, before: Any) -> None:
+        """Wait for a telemetry sample newer than `before` whose enable latch (device_enabled,
+        read from the board's 0x1024 status word) is off. swolectl decodes a new MotorTelemetry
+        object per frame, so a different object means a frame arrived after the disengage began."""
+        deadline = time.monotonic() + LINK_DISENGAGE_CONFIRM_SEC
+        while True:
+            sample = getattr(ctrl, "telemetry", None)
+            if (
+                sample is not None
+                and sample is not before
+                and getattr(sample, "device_enabled", None) is False
+            ):
+                return
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    "motor board did not report resistance off within %.1f s of the disengage"
+                    % LINK_DISENGAGE_CONFIRM_SEC
+                )
+            await asyncio.sleep(0.02)
 
     async def _try_reconnect(self) -> bool:
         """Close the dead controller, reopen the (re-enumerated) port, disengage first."""
@@ -1214,8 +1242,22 @@ class MotorBridge:
             self._last_cable_activity_ts = time.monotonic()
             self._last_activity_cable_pos = None
             self._prev_cable_pos = None
-        logger.warning("Motor board link restored on %s; resistance disengaged.", port)
-        self._emit_event({"type": "motor_link", "status": "restored", "port": port, "timestamp": time.time()})
+        # With motor commands allowed, bring_up(disable_first=True) only returns once the board
+        # reported resistance off. A read-only daemon cannot send a disengage, so don't claim one.
+        disengaged = bool(self.config.get("safety", {}).get("allow_motor_commands", True))
+        if disengaged:
+            logger.warning("Motor board link restored on %s; board reports resistance off.", port)
+        else:
+            logger.warning("Motor board link restored on %s (read-only: no disengage sent).", port)
+        self._emit_event(
+            {
+                "type": "motor_link",
+                "status": "restored",
+                "port": port,
+                "disengaged": disengaged,
+                "timestamp": time.time(),
+            }
+        )
         return True
 
     async def _link_recovery_step(self) -> None:
