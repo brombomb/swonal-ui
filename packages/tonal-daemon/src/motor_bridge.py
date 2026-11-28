@@ -863,7 +863,7 @@ class MotorBridge:
                 ):
                     await _invoke_controller(self._controller.enable_power)
             except Exception as exc:
-                if self._link_lost or self._is_link_error(exc):
+                if self._link_lost or self._is_link_error(exc) or self._is_short_write(exc):
                     # The write failed mid-way or the link dropped under it, so the enable may
                     # still have reached the board. Treat the weight as possibly engaged and
                     # enter FAULT, as for a failed disengage.
@@ -1317,6 +1317,13 @@ class MotorBridge:
     def _is_link_error(exc: BaseException) -> bool:
         # pyserial's SerialException subclasses OSError ("write failed: [Errno 5] I/O error").
         return isinstance(exc, OSError) and not isinstance(exc, TimeoutError)
+
+    @staticmethod
+    def _is_short_write(exc: BaseException) -> bool:
+        # swolectl's _send() raises ControllerError("short write: n/m") after part of a frame was
+        # written. Its other ControllerErrors (not open, SafetyError) are raised before any byte
+        # is sent, so match this one by its message, by class name to avoid importing swolectl.
+        return type(exc).__name__ == "ControllerError" and str(exc).startswith("short write")
 
     async def _on_link_lost(self, detail: str) -> None:
         if self._link_lost:

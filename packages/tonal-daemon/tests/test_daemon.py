@@ -746,6 +746,7 @@ async def test_maintenance_lock_disengages_and_blocks_enable():
 import threading
 
 import src.motor_bridge as motor_bridge_mod
+from swolectl.controller import ControllerError
 
 
 _LINK_FAKES: list = []
@@ -1198,7 +1199,16 @@ async def test_link_lost_during_enable_keeps_fault_and_skips_later_writes(monkey
             await bridge._loop_task
 
 
-@pytest.mark.parametrize("failure", ["link_lost_then_raises", "write_raises_eio", "refused_before_write"])
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "link_lost_then_raises",
+        "link_lost_then_runtime_error",
+        "write_raises_eio",
+        "short_write",
+        "refused_before_write",
+    ],
+)
 async def test_enable_that_raises_after_a_possible_send_counts_weight_as_on(monkeypatch, failure):
     """An enable call that raises after its write may have reached the board (link lost under
     it, or an I/O error from the write) must leave the weight counted as possibly on, in FAULT.
@@ -1211,12 +1221,16 @@ async def test_enable_that_raises_after_a_possible_send_counts_weight_as_on(monk
         if failure == "refused_before_write":
             raise RuntimeError("motor-controller firmware is unknown")  # SafetyError's base
         log.append(("ctrl", "enable_resistance"))  # the bytes went out...
-        if failure == "link_lost_then_raises":
+        if failure == "short_write":
+            raise ControllerError("short write: 7/18")  # part of the frame went out
+        if failure.startswith("link_lost_then"):
             # ...the reader exits and the telemetry loop declares the loss while the call is
             # still in flight, then the call fails.
             ctrl._stop.set()
             ctrl._thread.join(timeout=1.0)
             time.sleep(0.3)
+        if failure == "link_lost_then_runtime_error":
+            raise RuntimeError("not an I/O error")  # only the declared link loss says "maybe sent"
         raise OSError(5, "write failed: [Errno 5] I/O error")
 
     ctrl.enable_resistance = enable_resistance
@@ -1233,7 +1247,7 @@ async def test_enable_that_raises_after_a_possible_send_counts_weight_as_on(monk
         else:
             assert bridge.weight_enabled is True  # possibly engaged until a disengage clears it
             assert bridge.state == "FAULT"  # never ACTIVE_WEIGHT_ON, and enable stays refused
-        if failure == "link_lost_then_raises":
+        if failure.startswith("link_lost_then"):
             assert any(e.get("reason") == "MOTOR_LINK_LOST" for e in events)
     finally:
         bridge._loop_task.cancel()
