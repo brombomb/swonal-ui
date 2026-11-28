@@ -618,11 +618,11 @@ class MainActivity : AppCompatActivity() {
                 context = this,
                 anchor = anchor,
                 palette = currentPalette,
-                telemetry = repo.telemetryFlow.value,
+                telemetry = repo.liveTelemetryOrNull(),
                 exercise = ui.activeExercise,
                 isMockMode = ui.isMockMode,
                 onSyncMockArms = if (ui.isMockMode) { { repo.syncMockArmsToActiveExercise() } } else null,
-                liveTelemetryProvider = { repo.telemetryFlow.value }
+                liveTelemetryProvider = { repo.liveTelemetryOrNull() }
             )
         }
         binding.btnArmSync.setOnClickListener { openArmGuide(binding.btnArmInfo) }

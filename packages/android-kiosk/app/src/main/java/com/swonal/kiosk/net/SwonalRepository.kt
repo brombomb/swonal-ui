@@ -420,6 +420,19 @@ class SwonalRepository(
     private val _telemetryFlow = MutableStateFlow(TelemetryFrame())
     val telemetryFlow: StateFlow<TelemetryFrame> = _telemetryFlow.asStateFlow()
 
+    /**
+     * Returns the latest measured telemetry frame only when a real packet has been received
+     * and the motor link is currently connected; returns null otherwise so UI panels never
+     * display a default or stale disconnected frame as live sensor data.
+     */
+    fun liveTelemetryOrNull(): TelemetryFrame? {
+        return if (hasLiveTelemetryFrame && _uiStateFlow.value.hardwareConnected) {
+            _telemetryFlow.value
+        } else {
+            null
+        }
+    }
+
     private val _vbtFlow = MutableStateFlow(VbtMetrics())
     val vbtFlow: StateFlow<VbtMetrics> = _vbtFlow.asStateFlow()
 
@@ -456,6 +469,8 @@ class SwonalRepository(
     private var prevWeightEnabled = false
     private var prevRepCount = 0
     private var activeTelemetrySource = TelemetrySource.NONE
+    @Volatile
+    private var hasLiveTelemetryFrame = false
     private var lastAutoLoggedStepKey: String? = null
 
     private val started = AtomicBoolean(false)
@@ -1186,6 +1201,7 @@ class SwonalRepository(
             val wasEnabled = prevWeightEnabled
             val oldReps = prevRepCount
 
+            hasLiveTelemetryFrame = true
             _telemetryFlow.value = frame
             _vbtFlow.value = vbtTracker.update(frame)
 

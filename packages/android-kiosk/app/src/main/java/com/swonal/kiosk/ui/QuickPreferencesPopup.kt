@@ -137,7 +137,7 @@ object KioskPopups {
         exercise: com.swonal.kiosk.model.Exercise? = null,
         isMockMode: Boolean = false,
         onSyncMockArms: (() -> Unit)? = null,
-        liveTelemetryProvider: (() -> com.swonal.kiosk.model.TelemetryFrame)? = null
+        liveTelemetryProvider: (() -> com.swonal.kiosk.model.TelemetryFrame?)? = null
     ) {
         val d = context.resources.displayMetrics.density
         fun dp(v: Int) = (v * d).toInt()
