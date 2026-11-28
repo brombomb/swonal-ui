@@ -782,10 +782,16 @@ class LinkFakeController:
             rep_count=0,
             device_enabled=False,
         )
+        self._sample_lock = threading.Lock()
         self._stop = threading.Event()
-        self._thread = threading.Thread(target=self._stop.wait, daemon=True)
+        self._thread = threading.Thread(target=self._stream_samples, daemon=True)
         self._thread.start()
         _LINK_FAKES.append(self)
+
+    def _stream_samples(self) -> None:
+        """The reader thread: the board streams motor telemetry at about 50 Hz."""
+        while not self._stop.wait(0.02):
+            self._new_sample()
 
     @property
     def is_open(self) -> bool:
@@ -807,8 +813,9 @@ class LinkFakeController:
 
     def _new_sample(self, **changes) -> None:
         """A new telemetry sample (swolectl decodes a new MotorTelemetry object per frame)."""
-        if self.sends_samples:
-            self.telemetry = SimpleNamespace(**dict(vars(self.telemetry), **changes))
+        with self._sample_lock:
+            if self.sends_samples:
+                self.telemetry = SimpleNamespace(**dict(vars(self.telemetry), **changes))
 
     def enable_resistance(self):
         self._write("enable_resistance")
@@ -1274,6 +1281,51 @@ async def test_reconnect_waits_for_board_to_report_resistance_off(monkeypatch, b
         assert [what for name, what in log if name == "good"][:2] == ["bring_up", "disable_resistance"]
         assert bridge.state == "IDLE_WEIGHT_OFF"
         assert bridge.weight_enabled is False
+    finally:
+        bridge._loop_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await bridge._loop_task
+
+
+async def test_reconnect_ignores_an_off_sample_received_while_the_disengage_is_pending(monkeypatch):
+    """A sample that arrives while the disengage write is still pending says nothing about that
+    write. Only a sample received after the write completes may end the outage."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.2)
+    log: list = []
+    first = LinkFakeController("old", log)
+    pending = LinkFakeController("pending", log)
+    pending.telemetry.device_enabled = True  # latch on when the replacement link opens
+
+    def disable_resistance():
+        pending._write("disable_resistance")
+        # An "off" frame arrives while the write is still pending, then nothing more.
+        pending._new_sample(device_enabled=False, applied_resistance_lb=0.0)
+        pending.sends_samples = False
+        time.sleep(0.05)
+
+    pending.disable_resistance = disable_resistance
+    good = LinkFakeController("good", log)
+    replacements = [pending, good]
+    bridge = MotorBridge(
+        make_test_config(mock_mode=False, watchdog_timeout_sec=60.0),
+        controller=first,
+        controller_factory=lambda port: replacements.pop(0),
+    )
+    restored_on: list = []
+
+    def on_event(ev):
+        if ev.get("type") == "motor_link" and ev.get("status") == "restored":
+            restored_on.append(bridge._controller.name)
+
+    bridge.register_telemetry_callback(on_event)
+    await bridge.initialize()
+    try:
+        first.break_link()
+        assert await _wait_for(lambda: restored_on), "link was not restored"
+        assert restored_on == ["good"]  # never restored on the unconfirmed link
+        assert pending.closed is True
+        assert bridge.state == "IDLE_WEIGHT_OFF"
     finally:
         bridge._loop_task.cancel()
         with pytest.raises(asyncio.CancelledError):

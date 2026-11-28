@@ -1350,7 +1350,6 @@ class MotorBridge:
 
     async def _send_disengage_after_reconnect(self) -> None:
         ctrl = self._controller
-        before = getattr(ctrl, "telemetry", None)
         try:
             if hasattr(ctrl, "disable_resistance") and callable(ctrl.disable_resistance):
                 await _invoke_controller(ctrl.disable_resistance)
@@ -1362,13 +1361,16 @@ class MotorBridge:
             # Read-only daemon: swolectl's SafetyPolicy refuses disable too; nothing to send.
             logger.warning("Read-only: no disengage sent after reconnect (%s)", exc)
             return
-        # A completed write is not proof the board applied it. Wait for its own feedback.
-        await self._wait_for_board_resistance_off(ctrl, before)
+        # A completed write is not proof the board applied it. Wait for its own feedback, from a
+        # sample received after the write returned: one that arrived while it was pending
+        # says nothing about it.
+        after_write = getattr(ctrl, "telemetry", None)
+        await self._wait_for_board_resistance_off(ctrl, after_write)
 
     async def _wait_for_board_resistance_off(self, ctrl: Any, before: Any) -> None:
         """Wait for a telemetry sample newer than `before` whose enable latch (device_enabled,
         read from the board's 0x1024 status word) is off. swolectl decodes a new MotorTelemetry
-        object per frame, so a different object means a frame arrived after the disengage began."""
+        object per frame, so a different object means a frame arrived after the disengage write."""
         deadline = time.monotonic() + LINK_DISENGAGE_CONFIRM_SEC
         while True:
             sample = getattr(ctrl, "telemetry", None)
