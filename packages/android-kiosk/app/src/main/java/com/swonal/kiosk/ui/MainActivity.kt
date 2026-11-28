@@ -1895,19 +1895,34 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Restart / Shut Down from Quick Preferences. Kiosk engage requests are blocked for the whole
-     * attempt, and the device only goes down once fresh telemetry confirms weight is off.
+     * Restart / Shut Down from Quick Preferences. Kiosk engage requests are blocked and the
+     * daemon's motor maintenance lock is held for the whole attempt (the lock also refuses handle
+     * buttons and other clients that reach the daemon directly), and the device only goes down
+     * once fresh telemetry confirms weight is off. The daemon starts unlocked after boot.
      */
     private fun runPowerAction(action: com.swonal.kiosk.util.DevicePower.Action) {
         if (powerActionInFlight) return
+        // The update owns the maintenance lock while it installs; releasing it here would drop that lock.
+        if (com.swonal.kiosk.net.AppUpdateManager.isUpdateInProgress.get()) {
+            Toast.makeText(this, "Can't ${action.failureVerb} while an update is installing", Toast.LENGTH_LONG).show()
+            return
+        }
         powerActionInFlight = true
         val repo = app.repository
+        val daemonUrl = app.prefs.localDaemonUrl
         // No expiry while confirming weight is off (that has its own timeout).
         repo.holdEngageBlockForPowerAction()
         lifecycleScope.launch {
+            var lockAcquired = false
             var commandIssued = false
             var commandFailed = false
             try {
+                // Daemon-enforced: disengages and refuses every engage path until released or reboot.
+                lockAcquired = com.swonal.kiosk.net.AppUpdateManager.setDaemonMaintenanceLock(daemonUrl, locked = true)
+                if (!lockAcquired) {
+                    showPowerActionNotConfirmedOff(action, com.swonal.kiosk.util.WeightOffConfirmation.Result.NO_RESPONSE)
+                    return@launch
+                }
                 val confirmation = repo.disableWeightAndConfirmOff()
                 if (confirmation != com.swonal.kiosk.util.WeightOffConfirmation.Result.CONFIRMED_OFF) {
                     showPowerActionNotConfirmedOff(action, confirmation)
@@ -1936,9 +1951,16 @@ class MainActivity : AppCompatActivity() {
             } finally {
                 if (!commandIssued || commandFailed) {
                     // Aborted before the command, or the command failed: engaging is allowed again.
+                    if (lockAcquired) {
+                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                            com.swonal.kiosk.net.AppUpdateManager.setDaemonMaintenanceLock(daemonUrl, locked = false)
+                        }
+                    }
                     repo.clearPowerActionEngageBlock()
                 } else {
-                    // Succeeded (or interrupted mid-command): the device may take a few seconds to go down.
+                    // Succeeded (or interrupted mid-command): the device may take a few seconds to go
+                    // down. Keep the daemon lock; it is gone after the reboot, and a fresh kiosk launch
+                    // releases a stale one.
                     repo.blockEngageForPowerAction()
                 }
                 powerActionInFlight = false
