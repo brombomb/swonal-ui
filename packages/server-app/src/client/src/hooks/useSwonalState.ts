@@ -935,6 +935,10 @@ export function useSwonalState() {
       const decision = decideRepsToLog(repsOverride, countedReps, currentStep?.targetReps);
       if (decision.kind === 'confirm') {
         // Nothing counted and no explicit count: never log a guessed rep count; ask instead.
+        // The prompt is a modal <dialog> that makes WEIGHT OFF unreachable, and the weight can
+        // still be on here (no rep counted yet, or a set already logged with the weight on), so
+        // release it first, like finishing a workout does.
+        sendWs({ type: 'disable_weight' });
         setRepConfirm({ suggestedReps: decision.suggestedReps, rpe: rpe ?? null });
         return 'needs_reps';
       }
