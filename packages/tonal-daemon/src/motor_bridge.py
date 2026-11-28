@@ -1225,6 +1225,9 @@ class MotorBridge:
                 self._controller = self._make_controller(port)
                 self.port = port
                 await self.bring_up(disable_first=True)
+                if self._controller_link_dead():
+                    # poll_arm_sensors() swallows write errors, so check the new reader directly.
+                    raise RuntimeError("serial reader stopped during reconnect bring-up")
             except Exception as exc:
                 logger.warning("Motor link reconnect on %s failed: %s", port, exc)
                 failed, self._controller = self._controller, None

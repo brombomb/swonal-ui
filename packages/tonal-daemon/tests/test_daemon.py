@@ -1104,6 +1104,50 @@ async def test_reconnect_waits_for_board_to_report_resistance_off(monkeypatch, b
             await bridge._loop_task
 
 
+async def test_reconnect_fails_if_new_reader_stops_during_bring_up(monkeypatch):
+    """poll_arm_sensors() swallows write errors, so a replacement link whose reader thread dies
+    during bring-up must be caught before the outage is declared over."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
+    log: list = []
+    first = LinkFakeController("old", log)
+    dying = LinkFakeController("dying", log)
+    good = LinkFakeController("good", log)
+
+    def send_raw(*_args, **_kwargs):  # the arm-sensor queries at the end of bring_up()
+        dying._write("send_raw")
+        dying._stop.set()
+        dying._thread.join(timeout=1.0)
+
+    dying.send_raw = send_raw
+    replacements = [dying, good]
+    bridge = MotorBridge(
+        make_test_config(mock_mode=False, watchdog_timeout_sec=60.0),
+        controller=first,
+        controller_factory=lambda port: replacements.pop(0),
+    )
+    events: list = []
+    restored_on: list = []
+
+    def on_event(ev):
+        events.append(ev)
+        if ev.get("type") == "motor_link" and ev.get("status") == "restored":
+            restored_on.append(bridge._controller.name)
+
+    bridge.register_telemetry_callback(on_event)
+    await bridge.initialize()
+    try:
+        first.break_link()
+        assert await _wait_for(lambda: restored_on), "link was not restored"
+        assert restored_on == ["good"]
+        assert dying.closed is True
+        assert sum(1 for e in events if e.get("reason") == "MOTOR_LINK_LOST") == 1
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+    finally:
+        bridge._loop_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await bridge._loop_task
+
+
 async def test_read_only_reconnect_does_not_claim_a_disengage(monkeypatch, caplog):
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
     log: list = []
