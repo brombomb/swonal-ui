@@ -1,6 +1,5 @@
 import { PrismaClient } from '@prisma/client';
-import { CATALOG_EXERCISES } from '../src/server/services/exerciseCatalog';
-import { normalizeSyncedAllowedPositions } from '../src/server/utils/armPositions';
+import { reconcileExerciseCatalog } from '../src/server/services/exerciseCatalog';
 
 export const DEFAULT_USERS = {
   USER_ONE_ID: '11111111-1111-4111-8111-111111111111',
@@ -10,40 +9,14 @@ export const DEFAULT_USERS = {
 };
 
 export async function seedDatabase(prisma: PrismaClient): Promise<void> {
-  console.log(`Seeding ${CATALOG_EXERCISES.length} Tonal exercises...`);
+  // Built-in exercises: the catalog reconcile (packages/catalog), the same one the server runs at
+  // every start. It inserts missing moves and updates untouched ones, and leaves rows the owner
+  // edited, renamed or deleted alone; existing rows keep their ids.
+  await reconcileExerciseCatalog(prisma);
+  // Demo data below refers to exercises by name (soft-deleted rows included, as before).
   const exerciseMap = new Map<string, string>();
-
-  for (const entry of CATALOG_EXERCISES) {
-    const { id, key: _key, allowedHeights, allowedRotations, allowedAngles, ...ex } = entry;
-    // The catalog id is already taken by a row with another name: the owner renamed this built-in.
-    // Leave it alone (and don't try to create a second row with the same id).
-    const renamed = await prisma.exercise.findFirst({
-      where: { id, NOT: { name: ex.name } },
-      select: { id: true },
-    });
-    if (renamed) {
-      exerciseMap.set(ex.name, renamed.id);
-      continue;
-    }
-    // Seed sets are ours, but normalise like sync: drop out-of-range values, add recommended*.
-    const allowed = normalizeSyncedAllowedPositions({ ...ex, allowedHeights, allowedRotations, allowedAngles });
-    // Matched by name, so rows an older seed created keep their generated id.
-    const record = await prisma.exercise.upsert({
-      where: { name: ex.name },
-      update: {
-        muscleGroup: ex.muscleGroup,
-        accessory: ex.accessory,
-        recommendedHeight: ex.recommendedHeight,
-        recommendedRotation: ex.recommendedRotation,
-        recommendedAngle: ex.recommendedAngle,
-        ...allowed,
-        unilateral: ex.unilateral,
-        notes: ex.notes,
-        mediaUrl: ex.mediaUrl,
-      },
-      create: { id, ...ex, ...allowed },
-    });
-    exerciseMap.set(ex.name, record.id);
+  for (const ex of await prisma.exercise.findMany({ select: { id: true, name: true } })) {
+    exerciseMap.set(ex.name, ex.id);
   }
 
   // Upsert Household Profiles: Alex & Taylor

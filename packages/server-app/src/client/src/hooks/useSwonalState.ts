@@ -3,6 +3,7 @@ import {
   AccessoryType,
   DynamicMode,
   Exercise,
+  isPickableExercise,
   MusicDevice,
   MusicPlaybackState,
   MusicPlaylist,
@@ -305,6 +306,10 @@ export function useSwonalState() {
     return routineSteps[Math.min(currentStepIdx, routineSteps.length - 1)] ?? null;
   }, [routineSteps, currentStepIdx]);
 
+  // `exercises` keeps retired built-ins so routines and history still resolve them by id;
+  // pickers, the library and free-lift cycling use `libraryExercises`.
+  const libraryExercises = useMemo(() => exercises.filter(isPickableExercise), [exercises]);
+
   const activeExercise = useMemo(() => {
     const targetId = currentStep?.exerciseId || selectedExerciseId;
     if (targetId) {
@@ -312,8 +317,8 @@ export function useSwonalState() {
       // the wrong movement. Returning null blocks logging until a valid exercise is chosen.
       return exercises.find((e) => e.id === targetId) ?? null;
     }
-    return exercises[0] ?? null;
-  }, [exercises, currentStep, selectedExerciseId]);
+    return libraryExercises[0] ?? exercises[0] ?? null;
+  }, [exercises, libraryExercises, currentStep, selectedExerciseId]);
 
   // The step's (or selection's) exercise id when it isn't in the library (deleted, or a routine from
   // another install). Null while exercises are still loading.
@@ -491,8 +496,9 @@ export function useSwonalState() {
     setSessionState(data.sessionState);
     setDaemonConnected(data.daemonConnected);
 
-    if (!selectedExerciseId && data.exercises.length > 0) {
-      const bench = data.exercises.find((e) => e.name === 'Bench Press') ?? data.exercises[0];
+    const pickable = data.exercises.filter(isPickableExercise);
+    if (!selectedExerciseId && pickable.length > 0) {
+      const bench = pickable.find((e) => e.name === 'Bench Press') ?? pickable[0];
       setSelectedExerciseId(bench.id);
     }
   }, [selectedExerciseId]);
@@ -1369,14 +1375,15 @@ export function useSwonalState() {
         return;
       }
       // Also works when the selected exercise is gone: it then picks one from the library.
-      const nextEx = nextFreeLiftExercise(exercises, activeExercise?.id ?? null, delta);
+      // Retired built-ins are skipped (libraryExercises).
+      const nextEx = nextFreeLiftExercise(libraryExercises, activeExercise?.id ?? null, delta);
       if (nextEx) {
         workoutStartSeqRef.current += 1;
         setSelectedExerciseId(nextEx.id);
         sendWs({ type: 'set_accessory', accessory: nextEx.accessory });
       }
     },
-    [routineSteps, currentStepIdx, exercises, activeExercise, sendWs, setWeight]
+    [routineSteps, currentStepIdx, exercises, libraryExercises, activeExercise, sendWs, setWeight]
   );
 
   const toggleSoundMuted = useCallback(() => {
@@ -1565,6 +1572,7 @@ export function useSwonalState() {
     activeUnit,
     activeProviderId,
     exercises,
+    libraryExercises,
     templates,
     personalRecords,
     sessions,

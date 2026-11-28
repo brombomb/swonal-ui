@@ -69,6 +69,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     activeUser,
     activeUnit,
     exercises,
+    libraryExercises,
     templates,
     personalRecords,
     sessions,
@@ -426,7 +427,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         currentWeightLb: telemetry.target_weight_lb,
         currentRepCount: setRepCount,
         activeUnit,
-        exercises,
+        exercises: libraryExercises,
         setTargetWeight,
         setWeightEnabled,
         toggleWeight,
@@ -441,7 +442,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       telemetry.target_weight_lb,
       setRepCount,
       activeUnit,
-      exercises,
+      libraryExercises,
       setTargetWeight,
       setWeightEnabled,
       toggleWeight,
@@ -639,8 +640,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   );
   const displayTargetWeight = formatDisplayWeight(telemetry.target_weight_lb, activeUnit);
 
-  const groupByBodyArea = (list: typeof exercises) => {
-    const groups = new Map<string, typeof exercises>();
+  const groupByBodyArea = (list: typeof libraryExercises) => {
+    const groups = new Map<string, typeof libraryExercises>();
     for (const ex of list) {
       const group = ex.muscleGroup || 'Other';
       const arr = groups.get(group) ?? [];
@@ -650,20 +651,20 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     return Array.from(groups.entries()).sort((a, b) => a[0].localeCompare(b[0]));
   };
 
-  const allGroupedExercises = useMemo(() => groupByBodyArea(exercises), [exercises]);
+  const allGroupedExercises = useMemo(() => groupByBodyArea(libraryExercises), [libraryExercises]);
 
   const searchedGroupedExercises = useMemo(() => {
     const q = exerciseSearch.trim().toLowerCase();
     if (!q) return allGroupedExercises;
     return groupByBodyArea(
-      exercises.filter(
+      libraryExercises.filter(
         (e) =>
           e.name.toLowerCase().includes(q) ||
           e.muscleGroup.toLowerCase().includes(q) ||
           e.accessory.toLowerCase().includes(q)
       )
     );
-  }, [exercises, exerciseSearch, allGroupedExercises]);
+  }, [libraryExercises, exerciseSearch, allGroupedExercises]);
 
   // Called whenever blocks shift position or a different routine loads, so search text
   // never ends up attached to the wrong block.

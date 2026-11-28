@@ -46,9 +46,41 @@ const SyncExerciseSchema = z.object({
   unilateral: z.boolean().default(false),
   notes: z.string().nullable().optional(),
   mediaUrl: z.string().nullable().optional(),
+  // Built-in catalog bookkeeping (optional: older peers omit it; absent = keep the stored value).
+  // Invalid values are treated as absent rather than failing the push.
+  catalogKey: z.string().min(1).max(120).nullish().catch(undefined),
+  catalogRev: z.number().int().min(1).nullish().catch(undefined),
+  /** managedHash of the content the catalog last wrote to this row; null = none. */
+  catalogHash: z.string().regex(/^[0-9a-f]{64}$/).nullish().catch(undefined),
+  retiredAtMs: z.number().positive().nullish().catch(undefined),
   updatedAtMs: z.number().nonnegative().default(0),
   deletedAtMs: z.number().nullable().optional(),
 });
+
+type SyncExercise = z.infer<typeof SyncExerciseSchema>;
+
+/**
+ * Catalog fields for a synced exercise write. Absent fields are left out, so an update keeps the
+ * stored value. catalogKey and retiredAt are fill-only: a push can set them on a row where they are
+ * null, never change or clear them. catalogRev (when set) and catalogHash travel with the row (last
+ * writer wins) unless the row already belongs to another key. All of them only follow an id match: a
+ * row matched by name or key to a different server row keeps its own (so a catalog key never lands
+ * on a user's own exercise that happens to share a move's name).
+ */
+function syncedCatalogFields(
+  ex: SyncExercise,
+  existing?: { catalogKey: string | null; retiredAt: Date | null } | null,
+  matchedById = true
+) {
+  if (!matchedById) return {};
+  const keyAllowed = !existing || existing.catalogKey === null || existing.catalogKey === ex.catalogKey;
+  return {
+    ...(ex.catalogKey && keyAllowed ? { catalogKey: ex.catalogKey } : {}),
+    ...(ex.catalogRev && keyAllowed ? { catalogRev: ex.catalogRev } : {}),
+    ...(ex.catalogHash !== undefined && keyAllowed ? { catalogHash: ex.catalogHash } : {}),
+    ...(ex.retiredAtMs && !existing?.retiredAt ? { retiredAt: new Date(ex.retiredAtMs) } : {}),
+  };
+}
 
 const SyncTemplateSchema = z.object({
   id: z.string().min(1).max(120),
@@ -268,17 +300,27 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
           }
         }
 
-        // 2. Exercises (match by id OR unique name, build canonical remap)
+        // 2. Exercises (match by id, then unique name, then catalog key; build canonical remap)
         for (const ex of bundle.exercises) {
           const byId = await tx.exercise.findUnique({ where: { id: ex.id } });
           const byName = !byId
             ? await tx.exercise.findUnique({ where: { name: ex.name } })
             : null;
-          const existing = byId ?? byName;
+          // A built-in this server holds under another id (older installs keep their own ids, or the
+          // owner renamed it) is the same move: merge into it instead of adding a second row with that
+          // key. Live row first, then the newest.
+          const byKey = !byId && !byName && ex.catalogKey
+            ? await tx.exercise.findFirst({
+                where: { catalogKey: ex.catalogKey },
+                orderBy: [{ deletedAt: { sort: 'asc', nulls: 'first' } }, { updatedAt: 'desc' }],
+              })
+            : null;
+          const matched = byName ?? byKey;
+          const existing = byId ?? matched;
           const deletedAt = ex.deletedAtMs ? new Date(ex.deletedAtMs) : null;
 
-          if (byName && byName.id !== ex.id) {
-            exerciseIdRemap[ex.id] = byName.id;
+          if (matched && matched.id !== ex.id) {
+            exerciseIdRemap[ex.id] = matched.id;
           }
 
           if (!existing) {
@@ -295,6 +337,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
                 unilateral: ex.unilateral,
                 notes: ex.notes ?? null,
                 mediaUrl: ex.mediaUrl ?? null,
+                ...syncedCatalogFields(ex),
                 deletedAt,
               },
             });
@@ -316,6 +359,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
                 unilateral: ex.unilateral,
                 notes: ex.notes ?? null,
                 mediaUrl: ex.mediaUrl ?? null,
+                ...syncedCatalogFields(ex, existing, existing.id === ex.id),
                 deletedAt,
               },
             });
@@ -578,7 +622,11 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         prisma.exercise.findMany({
           where: {
             ...(includeDeleted ? {} : { deletedAt: null }),
-            ...(sinceDate ? { updatedAt: { gte: sinceDate } } : {}),
+            // Catalog reconcile writes keep last-writer-wins stamps (often far in the past), so
+            // catalogAppliedAt brings them into delta pulls.
+            ...(sinceDate
+              ? { OR: [{ updatedAt: { gte: sinceDate } }, { catalogAppliedAt: { gte: sinceDate } }] }
+              : {}),
           },
           orderBy: { name: 'asc' },
         }),
@@ -647,6 +695,10 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         unilateral: e.unilateral,
         notes: e.notes,
         mediaUrl: e.mediaUrl,
+        catalogKey: e.catalogKey,
+        catalogRev: e.catalogRev,
+        catalogHash: e.catalogHash,
+        retiredAtMs: e.retiredAt ? e.retiredAt.getTime() : null,
         updatedAtMs: e.updatedAt.getTime(),
         deletedAtMs: e.deletedAt ? e.deletedAt.getTime() : null,
       })),

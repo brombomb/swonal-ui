@@ -1,14 +1,21 @@
-// Built-in exercises shared with the Android kiosk: packages/catalog/exercises.json (see its README).
-// esbuild inlines the JSON into dist/server, so the built server needs no catalog file at runtime;
-// `tsx prisma/seed.ts` and the tests read it from the repo. The Docker image gets it as the named
-// build context "catalog" (docker-compose.yml), which lands at /catalog.
+// Built-in exercises shared with the Android kiosk: packages/catalog/exercises.json (see its README),
+// plus legacy-seed.json, the values older seeds wrote (to find and update rows older installs made).
+// esbuild inlines both JSON files into dist/server, so the built server needs no catalog file at
+// runtime; `tsx prisma/seed.ts` and the tests read them from the repo. The Docker image gets them as
+// the named build context "catalog" (docker-compose.yml), which lands at /catalog.
+import crypto from 'crypto';
+import { Exercise as ExerciseRow, Prisma, PrismaClient } from '@prisma/client';
 import catalogFile from '../../../../catalog/exercises.json';
+import legacyFile from '../../../../catalog/legacy-seed.json';
+import { ARM_POSITION_RANGES, parsePositionSet, serializePositionSet } from '../utils/armPositions';
 
 export interface CatalogExercise {
   /** uuidv5(SWONAL_CATALOG_NAMESPACE, key); never changes. */
   id: string;
   /** Stable slug, e.g. "bench-press"; never reused or changed. */
   key: string;
+  /** Content revision: bump it when the entry changes, so installs apply the new values. */
+  rev: number;
   name: string;
   muscleGroup: string;
   accessory: string;
@@ -22,9 +29,452 @@ export interface CatalogExercise {
   unilateral: boolean;
   notes: string;
   mediaUrl: string;
+  /** Removed from the catalog: existing rows are hidden from pickers (never deleted), no new inserts. */
+  retired?: boolean;
+}
+
+/** The exercise columns an older swonal seed wrote (legacy-seed.json). */
+export interface LegacyValues {
+  name: string;
+  muscleGroup: string;
+  accessory: string;
+  recommendedHeight: number;
+  recommendedRotation: number;
+  recommendedAngle: number;
+  allowedHeights: number[];
+  allowedRotations: number[];
+  allowedAngles: number[];
+  unilateral: boolean;
+  notes: string | null;
+  mediaUrl: string | null;
+}
+
+export interface LegacyEntry {
+  key: string;
+  /** Ids older installs used for this move (the kiosk's old fixed ids). */
+  ids: string[];
+  values: LegacyValues[];
 }
 
 /** Namespace for built-in exercise ids: id = uuidv5(SWONAL_CATALOG_NAMESPACE, key). */
 export const SWONAL_CATALOG_NAMESPACE = 'c0a421c4-d8b1-4b97-865f-0030209e4b18';
 
-export const CATALOG_EXERCISES: readonly CatalogExercise[] = catalogFile.exercises;
+export const CATALOG_EXERCISES: readonly CatalogExercise[] = catalogFile.exercises as CatalogExercise[];
+export const LEGACY_SEED: readonly LegacyEntry[] = legacyFile.entries;
+
+export const CATALOG_KEY_PATTERN = /^[a-z0-9]+(-[a-z0-9]+)*$/;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+const AXES = [
+  ['height', 'recommendedHeight', 'allowedHeights'],
+  ['rotation', 'recommendedRotation', 'allowedRotations'],
+  ['angle', 'recommendedAngle', 'allowedAngles'],
+] as const;
+
+/**
+ * Problems that stop the reconcile from writing anything (empty = valid). The kiosk runs the same
+ * checks. Allowed sets must already be in the stored form (sorted, no duplicates, holding the
+ * recommended value), so both engines store an entry exactly as written.
+ */
+export function validateCatalog(
+  entries: readonly CatalogExercise[],
+  legacy: readonly LegacyEntry[] = []
+): string[] {
+  const errors: string[] = [];
+  const seen = { id: new Set<string>(), key: new Set<string>(), name: new Set<string>() };
+  for (const e of entries) {
+    const at = `exercise ${e.key}`;
+    for (const field of ['id', 'key', 'name'] as const) {
+      if (seen[field].has(e[field])) errors.push(`${at}: duplicate ${field} ${e[field]}`);
+      seen[field].add(e[field]);
+    }
+    if (!UUID_PATTERN.test(e.id)) errors.push(`${at}: id ${e.id} is not a lowercase UUID`);
+    if (!CATALOG_KEY_PATTERN.test(e.key)) errors.push(`${at}: key is not a slug`);
+    if (!Number.isInteger(e.rev) || e.rev < 1) errors.push(`${at}: rev ${e.rev} is not an integer >= 1`);
+    if (e.name.trim() === '') errors.push(`${at}: name is blank`);
+    if (e.muscleGroup.trim() === '') errors.push(`${at}: muscleGroup is blank`);
+    for (const [axis, recommended, allowed] of AXES) {
+      const { min, max } = ARM_POSITION_RANGES[axis];
+      const rec = e[recommended];
+      const set = e[allowed];
+      if (!Number.isInteger(rec) || rec < min || rec > max) errors.push(`${at}: ${recommended} ${rec} not in ${min}-${max}`);
+      if (set.some((v) => !Number.isInteger(v) || v < min || v > max)) errors.push(`${at}: ${allowed} out of ${min}-${max}`);
+      if (set.some((v, i) => i > 0 && v <= set[i - 1])) errors.push(`${at}: ${allowed} must be sorted, without duplicates`);
+      if (set.length > 0 && !set.includes(rec)) errors.push(`${at}: ${allowed} must include ${recommended} ${rec}`);
+    }
+  }
+  const legacyIds = new Set<string>();
+  for (const l of legacy) {
+    if (!seen.key.has(l.key)) errors.push(`legacy entry ${l.key}: key is not in the catalog`);
+    for (const id of l.ids) {
+      if (seen.id.has(id) || legacyIds.has(id)) errors.push(`legacy entry ${l.key}: id ${id} is used twice`);
+      legacyIds.add(id);
+    }
+  }
+  return errors;
+}
+
+/** The exercise columns the catalog manages (everything in managedHash), allowed sets sorted. */
+export interface ManagedExerciseFields {
+  name: string;
+  muscleGroup: string;
+  accessory: string;
+  recommendedHeight: number;
+  recommendedRotation: number;
+  recommendedAngle: number;
+  allowedHeights: number[];
+  allowedRotations: number[];
+  allowedAngles: number[];
+  unilateral: boolean;
+  notes: string | null;
+}
+
+const sorted = (values: readonly number[]) => [...values].sort((a, b) => a - b);
+
+export function managedFieldsFromEntry(e: CatalogExercise): ManagedExerciseFields {
+  return {
+    name: e.name,
+    muscleGroup: e.muscleGroup,
+    accessory: e.accessory,
+    recommendedHeight: e.recommendedHeight,
+    recommendedRotation: e.recommendedRotation,
+    recommendedAngle: e.recommendedAngle,
+    allowedHeights: sorted(e.allowedHeights),
+    allowedRotations: sorted(e.allowedRotations),
+    allowedAngles: sorted(e.allowedAngles),
+    unilateral: e.unilateral,
+    notes: e.notes,
+  };
+}
+
+export function managedFieldsFromRow(row: ExerciseRow): ManagedExerciseFields {
+  return {
+    name: row.name,
+    muscleGroup: row.muscleGroup,
+    accessory: row.accessory,
+    recommendedHeight: row.recommendedHeight,
+    recommendedRotation: row.recommendedRotation,
+    recommendedAngle: row.recommendedAngle,
+    allowedHeights: parsePositionSet(row.allowedHeights),
+    allowedRotations: parsePositionSet(row.allowedRotations),
+    allowedAngles: parsePositionSet(row.allowedAngles),
+    unilateral: row.unilateral,
+    notes: row.notes,
+  };
+}
+
+/**
+ * SHA-256 hex of the UTF-8 bytes of the compact JSON array (JSON.stringify, no whitespace,
+ * non-ASCII not escaped) of the managed fields. Byte-identical with the kiosk, and synced as
+ * catalogHash: "the content the catalog last wrote to this row". mediaUrl is not managed (a custom
+ * demo URL never blocks a catalog fix). A later field (e.g. muscleGroups) is appended at the end.
+ */
+export function managedHash(f: ManagedExerciseFields): string {
+  const payload = [
+    f.name,
+    f.muscleGroup,
+    f.accessory,
+    f.recommendedHeight,
+    f.recommendedRotation,
+    f.recommendedAngle,
+    sorted(f.allowedHeights),
+    sorted(f.allowedRotations),
+    sorted(f.allowedAngles),
+    f.unilateral,
+    f.notes ?? '',
+  ];
+  return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+}
+
+const sameList = (a: readonly number[], b: readonly number[]) => {
+  const x = sorted(a);
+  const y = sorted(b);
+  return x.length === y.length && x.every((v, i) => v === y[i]);
+};
+
+/** Blank or whitespace-only media counts as none. */
+const mediaOrEmpty = (url: string | null | undefined) => (url && url.trim() !== '' ? url : '');
+
+/** The old columns other than name and mediaUrl equal (allowed sets as sorted lists, null notes = ""). */
+function sameContent(row: ExerciseRow, v: Omit<LegacyValues, 'name' | 'mediaUrl'>): boolean {
+  return (
+    v.muscleGroup === row.muscleGroup &&
+    v.accessory === row.accessory &&
+    v.recommendedHeight === row.recommendedHeight &&
+    v.recommendedRotation === row.recommendedRotation &&
+    v.recommendedAngle === row.recommendedAngle &&
+    sameList(v.allowedHeights, parsePositionSet(row.allowedHeights)) &&
+    sameList(v.allowedRotations, parsePositionSet(row.allowedRotations)) &&
+    sameList(v.allowedAngles, parsePositionSet(row.allowedAngles)) &&
+    v.unilateral === row.unilateral &&
+    (v.notes ?? '') === (row.notes ?? '')
+  );
+}
+
+/** Still one of an older seed's values (mediaUrl not compared: a custom demo URL isn't an edit). */
+export function rowMatchesLegacy(row: ExerciseRow, values: readonly LegacyValues[]): boolean {
+  return values.some((v) => v.name === row.name && sameContent(row, v));
+}
+
+/** A built-in its owner renamed: every old column but the name equal, mediaUrl included. */
+function fingerprintMatches(row: ExerciseRow, v: LegacyValues): boolean {
+  return sameContent(row, v) && mediaOrEmpty(v.mediaUrl) === mediaOrEmpty(row.mediaUrl);
+}
+
+function contentData(t: ManagedExerciseFields) {
+  return {
+    name: t.name,
+    muscleGroup: t.muscleGroup,
+    accessory: t.accessory,
+    recommendedHeight: t.recommendedHeight,
+    recommendedRotation: t.recommendedRotation,
+    recommendedAngle: t.recommendedAngle,
+    allowedHeights: serializePositionSet(t.allowedHeights),
+    allowedRotations: serializePositionSet(t.allowedRotations),
+    allowedAngles: serializePositionSet(t.allowedAngles),
+    unilateral: t.unilateral,
+    notes: t.notes,
+  };
+}
+
+/** The kiosk's seed timestamp: any real edit on either engine wins sync against an inserted row. */
+export const CATALOG_INSERT_UPDATED_AT_MS = 1;
+
+export interface ReconcileResult {
+  inserted: number;
+  /** Untouched rows moved to the catalog's current values (or their empty media filled). */
+  updated: number;
+  /** Rows whose only change was catalogKey / catalogRev / catalogHash. */
+  linked: number;
+  retired: number;
+  /** Rows left alone because they already hold a newer catalog rev than this file. */
+  newer: number;
+  /** One message per catalog entry that could not be applied. */
+  skipped: string[];
+  /** Catalog problems; when non-empty nothing was written. */
+  errors: string[];
+}
+
+export interface ReconcileOptions {
+  entries?: readonly CatalogExercise[];
+  legacy?: readonly LegacyEntry[];
+  now?: Date;
+  log?: Pick<Console, 'log' | 'warn'>;
+}
+
+/**
+ * Applies the catalog to the exercise table, on every start (packages/catalog/README.md has the
+ * rules; the kiosk implements the same ones). Idempotent: a second run writes nothing. One
+ * transaction; never deletes, undeletes or changes the primary key of a row.
+ *
+ * Content writes keep last-writer-wins stamps (inserts epoch + 1 ms, updates the row's updatedAt
+ * + 1 ms), so a real edit made later on either engine still wins sync, and set catalogAppliedAt so
+ * paired kiosks still get them in their next delta pull.
+ */
+export async function reconcileExerciseCatalog(
+  client: PrismaClient,
+  options: ReconcileOptions = {}
+): Promise<ReconcileResult> {
+  const entries = options.entries ?? CATALOG_EXERCISES;
+  const legacy = options.legacy ?? LEGACY_SEED;
+  const log = options.log ?? console;
+  const now = options.now ?? new Date();
+  const result: ReconcileResult = { inserted: 0, updated: 0, linked: 0, retired: 0, newer: 0, skipped: [], errors: [] };
+
+  result.errors = validateCatalog(entries, legacy);
+  if (result.errors.length > 0) {
+    log.warn(`[catalog] not applied, ${result.errors.length} problem(s): ${result.errors.join('; ')}`);
+    return result;
+  }
+
+  const legacyByKey = new Map(legacy.map((l) => [l.key, l]));
+  // Demo paths that came with swonal; a row holding one of these (or none) follows the catalog.
+  const builtInMedia = new Set<string>([
+    ...entries.map((e) => e.mediaUrl),
+    ...legacy.flatMap((l) => l.values.map((v) => v.mediaUrl ?? '')),
+  ]);
+  const followsCatalogMedia = (url: string | null) => mediaOrEmpty(url) === '' || builtInMedia.has(url!);
+  // Ids that belong to some entry (catalog ids and the old kiosk ids).
+  const ownerOfId = new Map<string, string>();
+  for (const e of entries) ownerOfId.set(e.id, e.key);
+  for (const l of legacy) for (const id of l.ids) ownerOfId.set(id, l.key);
+  const skip = (msg: string) => {
+    result.skipped.push(msg);
+    log.warn(`[catalog] skipped ${msg}`);
+  };
+
+  await client.$transaction(
+    async (tx) => {
+      const rows = await tx.exercise.findMany();
+      const byId = new Map(rows.map((r) => [r.id, r]));
+      const byName = new Map(rows.map((r) => [r.name, r]));
+      // Several rows can carry a key (e.g. a renamed copy): prefer a live one, then the newest.
+      const byKey = (key: string): ExerciseRow | undefined =>
+        rows
+          .filter((r) => r.catalogKey === key)
+          .sort(
+            (a, b) =>
+              Number(a.deletedAt !== null) - Number(b.deletedAt !== null) ||
+              b.updatedAt.getTime() - a.updatedAt.getTime()
+          )[0];
+      const stamp = (row: ExerciseRow) => ({
+        updatedAt: new Date(row.updatedAt.getTime() + 1),
+        catalogAppliedAt: now,
+      });
+      // Passing updatedAt explicitly also keeps Prisma's @updatedAt from moving it.
+      const write = async (row: ExerciseRow, data: Prisma.ExerciseUpdateInput & { updatedAt: Date }) => {
+        const updated = await tx.exercise.update({ where: { id: row.id }, data });
+        if (updated.name !== row.name) {
+          byName.delete(row.name);
+          byName.set(updated.name, row);
+        }
+        Object.assign(row, updated);
+      };
+
+      for (const entry of entries) {
+        const target = managedFieldsFromEntry(entry);
+        const targetHash = managedHash(target);
+        const old = legacyByKey.get(entry.key);
+        const legacyValues = old?.values ?? [];
+        const isOriginalSeed = old !== undefined;
+        const bookkeeping = { catalogKey: entry.key, catalogRev: entry.rev, catalogHash: targetHash };
+
+        // 1. Find the row: id -> old kiosk id -> catalog key -> name -> legacy names -> fingerprint.
+        let row: ExerciseRow | undefined =
+          byId.get(entry.id) ??
+          (old?.ids ?? []).map((id) => byId.get(id)).find((r) => r !== undefined) ??
+          byKey(entry.key);
+        let renamed = false;
+        if (!row) {
+          const named = [entry.name, ...legacyValues.map((v) => v.name)]
+            .map((n) => byName.get(n))
+            .find((r) => r !== undefined);
+          if (named && named.catalogKey === null && !isOriginalSeed) {
+            // Only the original seed adopts rows by name: for a newer move, a key-less row with its
+            // name is the user's own exercise (and the unique name blocks an insert).
+            skip(`${entry.key}: the name "${named.name}" belongs to a user exercise (${named.id})`);
+            continue;
+          }
+          row = named;
+        }
+        if (!row) {
+          const prints: LegacyValues[] = [...legacyValues, { ...target, mediaUrl: entry.mediaUrl }];
+          const matches = rows.filter(
+            (r) =>
+              r.deletedAt === null &&
+              r.catalogKey === null &&
+              (ownerOfId.get(r.id) ?? entry.key) === entry.key && // not another entry's row
+              prints.some((p) => fingerprintMatches(r, p))
+          );
+          if (matches.length > 1) {
+            skip(`${entry.key}: ${matches.length} renamed rows match its values (${matches.map((m) => m.id).join(', ')})`);
+            continue;
+          }
+          row = matches[0];
+          renamed = row !== undefined;
+        }
+        if (row && row.catalogKey !== null && row.catalogKey !== entry.key) {
+          skip(`${entry.key}: matched row ${row.id} already belongs to ${row.catalogKey}`);
+          continue;
+        }
+
+        // 2. Missing -> insert (a retired entry is never inserted).
+        if (!row) {
+          if (entry.retired) continue;
+          if (byId.has(entry.id) || byName.has(entry.name)) {
+            skip(`${entry.key}: id or name already taken`);
+            continue;
+          }
+          const created = await tx.exercise.create({
+            data: {
+              id: entry.id,
+              ...contentData(target),
+              mediaUrl: entry.mediaUrl,
+              ...bookkeeping,
+              updatedAt: new Date(CATALOG_INSERT_UPDATED_AT_MS),
+              catalogAppliedAt: now,
+            },
+          });
+          rows.push(created);
+          byId.set(created.id, created);
+          byName.set(created.name, created);
+          result.inserted += 1;
+          continue;
+        }
+
+        // Never downgrade: the row already follows a newer catalog than this file.
+        if (row.catalogRev !== null && row.catalogRev > entry.rev) {
+          result.newer += 1;
+          continue;
+        }
+
+        // 3. Soft-deleted by the user -> stays deleted, content untouched.
+        if (row.deletedAt) {
+          if (row.catalogKey === null) {
+            await write(row, { catalogKey: entry.key, updatedAt: row.updatedAt });
+            result.linked += 1;
+          }
+          continue;
+        }
+
+        const rowHash = managedHash(managedFieldsFromRow(row));
+        const mediaFill =
+          row.mediaUrl !== entry.mediaUrl && followsCatalogMedia(row.mediaUrl) ? { mediaUrl: entry.mediaUrl } : {};
+        // The user changed this row (renamed or edited it): the catalog leaves its content alone.
+        let edited = false;
+        if (renamed) {
+          // 4. Found by fingerprint = renamed by its owner: link the key, keep the content.
+          edited = true;
+          await write(row, { catalogKey: entry.key, updatedAt: row.updatedAt });
+          result.linked += 1;
+        } else if (rowHash === targetHash) {
+          // 5. Already current -> bookkeeping without a timestamp (an empty/demo media fill is stamped).
+          if ('mediaUrl' in mediaFill) {
+            await write(row, { ...bookkeeping, ...mediaFill, ...stamp(row) });
+            result.updated += 1;
+          } else if (
+            row.catalogKey !== entry.key ||
+            row.catalogRev !== entry.rev ||
+            row.catalogHash !== targetHash
+          ) {
+            await write(row, { ...bookkeeping, updatedAt: row.updatedAt });
+            result.linked += 1;
+          }
+        } else if (rowHash === row.catalogHash || rowMatchesLegacy(row, legacyValues)) {
+          // 6. Untouched (what the catalog or an old seed wrote) -> the catalog's current values.
+          const holder = byName.get(target.name);
+          if (holder && holder.id !== row.id) {
+            skip(`${entry.key}: renaming ${row.id} to "${target.name}" collides with ${holder.id}`);
+            continue;
+          }
+          await write(row, { ...contentData(target), ...mediaFill, ...bookkeeping, ...stamp(row) });
+          result.updated += 1;
+        } else {
+          // 7. Edited by the user -> content left alone, key linked.
+          edited = true;
+          if (row.catalogKey === null) {
+            await write(row, { catalogKey: entry.key, updatedAt: row.updatedAt });
+            result.linked += 1;
+          }
+        }
+
+        // 8. Retired entry -> hide the row (never delete it). A row the user edited stays visible:
+        //    it may be the user's own exercise that sync merged by name into this move.
+        if (entry.retired && !row.retiredAt && !edited) {
+          await write(row, { retiredAt: now, ...stamp(row) });
+          result.retired += 1;
+        }
+      }
+    },
+    { timeout: 60_000 }
+  );
+
+  const changed = result.inserted + result.updated + result.linked + result.retired;
+  if (changed > 0 || result.skipped.length > 0) {
+    log.log(
+      `[catalog] ${entries.length} built-in exercises: ${result.inserted} added, ${result.updated} updated, ` +
+        `${result.linked} linked, ${result.retired} retired, ${result.newer} newer, ${result.skipped.length} skipped`
+    );
+  }
+  return result;
+}

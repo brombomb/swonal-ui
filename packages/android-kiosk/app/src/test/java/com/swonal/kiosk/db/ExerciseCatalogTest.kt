@@ -29,7 +29,7 @@ class ExerciseCatalogTest {
         // Unit tests run from packages/android-kiosk/app.
         val CATALOG_FILE = File("../../catalog/exercises.json")
         val FIELDS = setOf(
-            "id", "key", "name", "muscleGroup", "accessory",
+            "id", "key", "rev", "name", "muscleGroup", "accessory",
             "recommendedHeight", "recommendedRotation", "recommendedAngle",
             "allowedHeights", "allowedRotations", "allowedAngles",
             "unilateral", "notes", "mediaUrl"

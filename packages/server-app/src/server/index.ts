@@ -29,6 +29,7 @@ import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { prisma } from './db';
 import { seedDatabase } from '../../prisma/seed';
+import { reconcileExerciseCatalog } from './services/exerciseCatalog';
 import { createSwonalMcpServer, clearPendingQueuedWorkout, getPendingQueuedWorkout } from './mcp/mcpServer';
 import { UnknownExerciseError, unknownExerciseErrorBody } from './services/exerciseValidation';
 import { musicRegistry } from './music/Registry';
@@ -76,6 +77,14 @@ export async function createSwonalServer(
   options: SwonalServerOptions = {}
 ): Promise<SwonalServerHandle> {
   const serverConfig = getServerConfig();
+
+  // Bring built-in exercises up to date with packages/catalog on every start (idempotent).
+  // A failure is logged, not fatal: the server still runs on the exercises it already has.
+  try {
+    await reconcileExerciseCatalog(prisma);
+  } catch (err) {
+    console.error('[catalog] exercise catalog reconcile failed:', err);
+  }
 
   // Auto-seed fresh SQLite databases cleanly (essential for first Docker boot)
   const existingUsers = await prisma.user.count();

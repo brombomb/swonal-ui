@@ -136,6 +136,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     activeUnit,
     activeProviderId,
     exercises,
+    libraryExercises,
     templates,
     personalRecords,
     sessionState,
@@ -414,7 +415,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         currentWeightLb: telemetry.target_weight_lb,
         currentRepCount: setRepCount,
         activeUnit,
-        exercises,
+        exercises: libraryExercises,
         setTargetWeight,
         setWeightEnabled,
         toggleWeight,
@@ -429,7 +430,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
       telemetry.target_weight_lb,
       setRepCount,
       activeUnit,
-      exercises,
+      libraryExercises,
       setTargetWeight,
       setWeightEnabled,
       toggleWeight,
@@ -975,12 +976,12 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
   }, [activeExercise, activeAccessory, telemetry.arm_positions, telemetry.accessory]);
 
   const muscleGroups = useMemo(
-    () => ['ALL', ...Array.from(new Set(exercises.map((e) => e.muscleGroup)))],
-    [exercises]
+    () => ['ALL', ...Array.from(new Set(libraryExercises.map((e) => e.muscleGroup)))],
+    [libraryExercises]
   );
 
   const filteredExercises = useMemo(() => {
-    return exercises.filter((e) => {
+    return libraryExercises.filter((e) => {
       if (muscleFilter !== 'ALL' && e.muscleGroup !== muscleFilter) return false;
       if (accessoryFilter !== 'ALL' && e.accessory !== accessoryFilter) return false;
       if (
@@ -991,7 +992,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
       }
       return true;
     });
-  }, [exercises, muscleFilter, accessoryFilter, exerciseSearch]);
+  }, [libraryExercises, muscleFilter, accessoryFilter, exerciseSearch]);
 
   const groupedCatalogExercises = useMemo(() => {
     const groups = new Map<string, Exercise[]>();
@@ -2532,7 +2533,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                     : undefined
                 }
               >
-                Free Lift Catalog ({exercises.length})
+                Free Lift Catalog ({libraryExercises.length})
               </button>
             </div>
           </div>

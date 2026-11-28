@@ -29,7 +29,7 @@ const ACCESSORIES: AccessoryType[] = ['HANDLES', 'BAR', 'ROPE', 'ANKLE_STRAPS'];
 export const AdminView: React.FC<AdminViewProps> = ({ swonal }) => {
   const {
     activeUser,
-    exercises,
+    libraryExercises: exercises, // retired built-ins are left out of the list
     telemetry,
     daemonConnected,
     wsConnected,

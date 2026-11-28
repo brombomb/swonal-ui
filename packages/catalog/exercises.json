@@ -3,6 +3,7 @@
     {
       "id": "c8c570ef-f6a7-504c-9db3-d16cb88ab3cd",
       "key": "bench-press",
+      "rev": 1,
       "name": "Bench Press",
       "muscleGroup": "Chest",
       "accessory": "BAR",
@@ -22,6 +23,7 @@
     {
       "id": "bc4e3265-c2a9-5f8e-9a05-f8fea8de844e",
       "key": "incline-bench-press",
+      "rev": 1,
       "name": "Incline Bench Press",
       "muscleGroup": "Chest",
       "accessory": "BAR",
@@ -41,6 +43,7 @@
     {
       "id": "2e07a654-8575-5e55-95c4-31c4b9967f59",
       "key": "decline-bench-press",
+      "rev": 1,
       "name": "Decline Bench Press",
       "muscleGroup": "Chest",
       "accessory": "HANDLES",
@@ -60,6 +63,7 @@
     {
       "id": "46e704c3-43c1-5627-95a6-ca8e228ababa",
       "key": "cable-fly",
+      "rev": 1,
       "name": "Cable Fly",
       "muscleGroup": "Chest",
       "accessory": "HANDLES",
@@ -84,6 +88,7 @@
     {
       "id": "c9e2e7b0-9a41-587c-ac43-fd7588511cd9",
       "key": "incline-cable-fly",
+      "rev": 1,
       "name": "Incline Cable Fly",
       "muscleGroup": "Chest",
       "accessory": "HANDLES",
@@ -103,6 +108,7 @@
     {
       "id": "90d5b9ef-56c7-5daa-a7a5-bc3e249cace2",
       "key": "decline-cable-fly",
+      "rev": 1,
       "name": "Decline Cable Fly",
       "muscleGroup": "Chest",
       "accessory": "HANDLES",
@@ -122,6 +128,7 @@
     {
       "id": "d7b7d785-8aa1-5589-a521-0d99dc8723c2",
       "key": "single-arm-chest-press",
+      "rev": 1,
       "name": "Single-Arm Chest Press",
       "muscleGroup": "Chest",
       "accessory": "HANDLES",
@@ -146,6 +153,7 @@
     {
       "id": "2e907b66-18cb-523c-836d-736833bd2cf6",
       "key": "push-up",
+      "rev": 1,
       "name": "Push-Up",
       "muscleGroup": "Chest",
       "accessory": "BODYWEIGHT",
@@ -162,6 +170,7 @@
     {
       "id": "ca792585-ffb7-5baa-bd11-3bfc409301ef",
       "key": "lat-pulldown",
+      "rev": 1,
       "name": "Lat Pulldown",
       "muscleGroup": "Back",
       "accessory": "BAR",
@@ -181,6 +190,7 @@
     {
       "id": "c6f09648-5965-5416-9217-cc2c620ab303",
       "key": "neutral-grip-lat-pulldown",
+      "rev": 1,
       "name": "Neutral-Grip Lat Pulldown",
       "muscleGroup": "Back",
       "accessory": "HANDLES",
@@ -200,6 +210,7 @@
     {
       "id": "9e59e19e-0a82-5578-9c81-138d4381281c",
       "key": "seated-cable-row",
+      "rev": 1,
       "name": "Seated Cable Row",
       "muscleGroup": "Back",
       "accessory": "HANDLES",
@@ -219,6 +230,7 @@
     {
       "id": "9fc31359-9c4b-5793-90eb-7780b4edea12",
       "key": "single-arm-low-row",
+      "rev": 1,
       "name": "Single-Arm Low Row",
       "muscleGroup": "Back",
       "accessory": "HANDLES",
@@ -238,6 +250,7 @@
     {
       "id": "722dc0ab-0dfe-5066-941d-84ecbf854d44",
       "key": "bent-over-barbell-row",
+      "rev": 1,
       "name": "Bent-Over Barbell Row",
       "muscleGroup": "Back",
       "accessory": "BAR",
@@ -257,6 +270,7 @@
     {
       "id": "116e00cf-dce3-5cad-9df6-67fb8e407369",
       "key": "face-pull",
+      "rev": 1,
       "name": "Face Pull",
       "muscleGroup": "Back",
       "accessory": "ROPE",
@@ -276,6 +290,7 @@
     {
       "id": "7d18e1dc-7ba4-5f53-b578-d92e81d03348",
       "key": "straight-arm-pulldown",
+      "rev": 1,
       "name": "Straight-Arm Pulldown",
       "muscleGroup": "Back",
       "accessory": "ROPE",
@@ -295,6 +310,7 @@
     {
       "id": "e133533f-8774-51cb-812e-869f4e9099b3",
       "key": "standing-reverse-fly",
+      "rev": 1,
       "name": "Standing Reverse Fly",
       "muscleGroup": "Back",
       "accessory": "HANDLES",
@@ -319,6 +335,7 @@
     {
       "id": "0436956c-b932-5e0e-8293-28237beee68d",
       "key": "single-arm-lat-pulldown",
+      "rev": 1,
       "name": "Single-Arm Lat Pulldown",
       "muscleGroup": "Back",
       "accessory": "HANDLES",
@@ -338,6 +355,7 @@
     {
       "id": "2e11b98f-af67-50d8-8eb6-8eb451ca235f",
       "key": "standing-overhead-press",
+      "rev": 1,
       "name": "Standing Overhead Press",
       "muscleGroup": "Shoulders",
       "accessory": "BAR",
@@ -357,6 +375,7 @@
     {
       "id": "3a5248a9-6acf-59dd-893d-055e7af60698",
       "key": "seated-overhead-press",
+      "rev": 1,
       "name": "Seated Overhead Press",
       "muscleGroup": "Shoulders",
       "accessory": "HANDLES",
@@ -376,6 +395,7 @@
     {
       "id": "e438183c-61e0-5150-a3e0-a511b35b9cea",
       "key": "lateral-raise",
+      "rev": 1,
       "name": "Lateral Raise",
       "muscleGroup": "Shoulders",
       "accessory": "HANDLES",
@@ -395,6 +415,7 @@
     {
       "id": "8cc2040f-9e64-5a90-8ae6-89a1c04dff7f",
       "key": "single-arm-cable-lateral-raise",
+      "rev": 1,
       "name": "Single-Arm Cable Lateral Raise",
       "muscleGroup": "Shoulders",
       "accessory": "HANDLES",
@@ -414,6 +435,7 @@
     {
       "id": "fdb52b28-1927-5560-a262-d5e4b552bb1c",
       "key": "front-raise",
+      "rev": 1,
       "name": "Front Raise",
       "muscleGroup": "Shoulders",
       "accessory": "BAR",
@@ -433,6 +455,7 @@
     {
       "id": "523efe24-e207-545e-bd75-bf96f4897953",
       "key": "arnold-press",
+      "rev": 1,
       "name": "Arnold Press",
       "muscleGroup": "Shoulders",
       "accessory": "HANDLES",
@@ -452,6 +475,7 @@
     {
       "id": "c68a1c53-c315-5b55-8b04-32439c2a7f3a",
       "key": "upright-row",
+      "rev": 1,
       "name": "Upright Row",
       "muscleGroup": "Shoulders",
       "accessory": "BAR",
@@ -471,6 +495,7 @@
     {
       "id": "bc9f3133-d6c1-5de7-bc1f-da7d42f24334",
       "key": "cable-shrug",
+      "rev": 1,
       "name": "Cable Shrug",
       "muscleGroup": "Shoulders",
       "accessory": "HANDLES",
@@ -490,6 +515,7 @@
     {
       "id": "1dd06b30-07ea-52f4-b10b-d2dc935c0694",
       "key": "bicep-curl",
+      "rev": 1,
       "name": "Bicep Curl",
       "muscleGroup": "Arms",
       "accessory": "HANDLES",
@@ -509,6 +535,7 @@
     {
       "id": "cd0ad5e2-73b7-505e-803e-162493eb77ae",
       "key": "barbell-bicep-curl",
+      "rev": 1,
       "name": "Barbell Bicep Curl",
       "muscleGroup": "Arms",
       "accessory": "BAR",
@@ -528,6 +555,7 @@
     {
       "id": "cdca9f28-8b23-51cb-b8ae-00dc4ea70d86",
       "key": "hammer-curl",
+      "rev": 1,
       "name": "Hammer Curl",
       "muscleGroup": "Arms",
       "accessory": "ROPE",
@@ -547,6 +575,7 @@
     {
       "id": "55cb9f66-e986-5443-8ad3-d33b5327724f",
       "key": "single-arm-concentration-curl",
+      "rev": 1,
       "name": "Single-Arm Concentration Curl",
       "muscleGroup": "Arms",
       "accessory": "HANDLES",
@@ -566,6 +595,7 @@
     {
       "id": "9a0f7c99-8df2-5c99-b336-bf747866a572",
       "key": "overhead-bicep-curl",
+      "rev": 1,
       "name": "Overhead Bicep Curl",
       "muscleGroup": "Arms",
       "accessory": "HANDLES",
@@ -585,6 +615,7 @@
     {
       "id": "7a2bfc37-0c7e-5f57-b7e9-934a979b3d65",
       "key": "tricep-extension",
+      "rev": 1,
       "name": "Tricep Extension",
       "muscleGroup": "Arms",
       "accessory": "ROPE",
@@ -604,6 +635,7 @@
     {
       "id": "31ae9e2a-e409-5b59-8384-0761676fb13d",
       "key": "overhead-tricep-extension",
+      "rev": 1,
       "name": "Overhead Tricep Extension",
       "muscleGroup": "Arms",
       "accessory": "ROPE",
@@ -623,6 +655,7 @@
     {
       "id": "ef36e2c1-aef5-5788-8ef8-ea107d7437a4",
       "key": "single-arm-tricep-kickback",
+      "rev": 1,
       "name": "Single-Arm Tricep Kickback",
       "muscleGroup": "Arms",
       "accessory": "HANDLES",
@@ -642,6 +675,7 @@
     {
       "id": "4eb647a4-8dce-52af-bf59-187a3bba4f6a",
       "key": "close-grip-bench-press",
+      "rev": 1,
       "name": "Close-Grip Bench Press",
       "muscleGroup": "Arms",
       "accessory": "BAR",
@@ -661,6 +695,7 @@
     {
       "id": "42b53f90-853d-5c59-a602-2095abe76982",
       "key": "goblet-squat",
+      "rev": 1,
       "name": "Goblet Squat",
       "muscleGroup": "Legs",
       "accessory": "BAR",
@@ -680,6 +715,7 @@
     {
       "id": "b26fddc1-cdfa-5cad-a17b-79df546273db",
       "key": "barbell-front-squat",
+      "rev": 1,
       "name": "Barbell Front Squat",
       "muscleGroup": "Legs",
       "accessory": "BAR",
@@ -699,6 +735,7 @@
     {
       "id": "ed8c6ac7-f3cf-52ae-a1bf-28b3175274a3",
       "key": "resisted-split-squat",
+      "rev": 1,
       "name": "Resisted Split Squat",
       "muscleGroup": "Legs",
       "accessory": "HANDLES",
@@ -718,6 +755,7 @@
     {
       "id": "9b3888bf-8aaa-599c-b77f-49764b0ba178",
       "key": "bulgarian-split-squat",
+      "rev": 1,
       "name": "Bulgarian Split Squat",
       "muscleGroup": "Legs",
       "accessory": "HANDLES",
@@ -737,6 +775,7 @@
     {
       "id": "db4636c3-c388-50a9-b6f5-e9d2d358dbbe",
       "key": "alternating-reverse-lunge",
+      "rev": 1,
       "name": "Alternating Reverse Lunge",
       "muscleGroup": "Legs",
       "accessory": "HANDLES",
@@ -756,6 +795,7 @@
     {
       "id": "fdb43d88-aef2-577c-b800-7c2283f2e8df",
       "key": "lateral-lunge",
+      "rev": 1,
       "name": "Lateral Lunge",
       "muscleGroup": "Legs",
       "accessory": "HANDLES",
@@ -775,6 +815,7 @@
     {
       "id": "60d3a246-5902-58e7-bcdf-4da679855cd6",
       "key": "standing-calf-raise",
+      "rev": 1,
       "name": "Standing Calf Raise",
       "muscleGroup": "Legs",
       "accessory": "BAR",
@@ -794,6 +835,7 @@
     {
       "id": "79683d48-1bb6-52d0-ae64-6acbbebba6e9",
       "key": "romanian-deadlift",
+      "rev": 1,
       "name": "Romanian Deadlift",
       "muscleGroup": "Legs / Posterior",
       "accessory": "BAR",
@@ -813,6 +855,7 @@
     {
       "id": "624a50b8-76b5-55eb-af48-61bb757c2547",
       "key": "sumo-deadlift",
+      "rev": 1,
       "name": "Sumo Deadlift",
       "muscleGroup": "Legs / Posterior",
       "accessory": "BAR",
@@ -832,6 +875,7 @@
     {
       "id": "341e91c3-1e7e-5533-ad89-22e620d770ad",
       "key": "barbell-hip-thrust",
+      "rev": 1,
       "name": "Barbell Hip Thrust",
       "muscleGroup": "Legs / Posterior",
       "accessory": "BAR",
@@ -851,6 +895,7 @@
     {
       "id": "cbec0b89-c1ed-5dba-9595-8797cae170c4",
       "key": "single-leg-rdl",
+      "rev": 1,
       "name": "Single-Leg RDL",
       "muscleGroup": "Legs / Posterior",
       "accessory": "HANDLES",
@@ -870,6 +915,7 @@
     {
       "id": "417a3406-0a54-5893-a7ee-b0bec0c89b72",
       "key": "cable-pull-through",
+      "rev": 1,
       "name": "Cable Pull-Through",
       "muscleGroup": "Legs / Posterior",
       "accessory": "ROPE",
@@ -889,6 +935,7 @@
     {
       "id": "337029cf-0225-57e9-93a3-3af7c6c4ae5c",
       "key": "pallof-press",
+      "rev": 1,
       "name": "Pallof Press",
       "muscleGroup": "Core",
       "accessory": "HANDLES",
@@ -913,6 +960,7 @@
     {
       "id": "e6bec81a-268b-5594-baa6-7d067e890ee4",
       "key": "standing-woodchopper",
+      "rev": 1,
       "name": "Standing Woodchopper",
       "muscleGroup": "Core",
       "accessory": "HANDLES",
@@ -932,6 +980,7 @@
     {
       "id": "16b54b6b-560b-539f-9220-203e559e8e32",
       "key": "kneeling-cable-crunch",
+      "rev": 1,
       "name": "Kneeling Cable Crunch",
       "muscleGroup": "Core",
       "accessory": "ROPE",
@@ -951,6 +1000,7 @@
     {
       "id": "4bd00786-5a11-51f0-b388-bf6b8e54fd73",
       "key": "rotational-lift",
+      "rev": 1,
       "name": "Rotational Lift",
       "muscleGroup": "Core",
       "accessory": "HANDLES",
