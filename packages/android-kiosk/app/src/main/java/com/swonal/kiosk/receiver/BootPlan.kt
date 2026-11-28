@@ -120,7 +120,7 @@ object BootPlanner {
 
     /** Magisk boot scripts that claim the motor (SECURITY.md lists them with full paths). */
     private const val DAEMON_BOOT_SCRIPTS_HINT =
-        "/data/adb/service.d/98-swonal-daemon.sh or 99-swonal.sh, and the 00-swonal-adbd.sh scripts"
+        "every one that exists: /data/adb/service.d/98-swonal-daemon.sh, 99-swonal.sh and the 00-swonal-adbd.sh scripts"
 
     private const val CHECK_PREFIX = "swonal-motor-check:"
     private const val CHECK_STOCK = "${CHECK_PREFIX}stock="
