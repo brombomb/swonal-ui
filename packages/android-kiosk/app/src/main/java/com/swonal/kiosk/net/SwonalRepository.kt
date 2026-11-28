@@ -1761,7 +1761,22 @@ class SwonalRepository(
         scope.launch { logCompletedSetInternal(repsOverride) }
     }
 
-    private suspend fun logCompletedSetInternal(repsOverride: Int? = null) {
+    /** The set (see [setKeyOf]) that the open "No reps counted" prompt asks about. */
+    @Volatile
+    private var repConfirmSetKey: String? = null
+
+    /**
+     * "No reps counted" prompt: log the entered count, but only for the set that opened the prompt.
+     * If the user, routine step or exercise changed while it was open (e.g. from the companion),
+     * nothing is logged and the kiosk says so.
+     */
+    fun confirmRepCount(reps: Int) {
+        if (_uiStateFlow.value.authRequired) return
+        val setKey = repConfirmSetKey ?: return
+        scope.launch { logCompletedSetInternal(reps, expectedSetKey = setKey) }
+    }
+
+    private suspend fun logCompletedSetInternal(repsOverride: Int? = null, expectedSetKey: String? = null) {
         if (!logSetInFlight.compareAndSet(false, true)) return
         try {
             val ui = _uiStateFlow.value
@@ -1769,6 +1784,12 @@ class SwonalRepository(
             val exercise = ui.activeExercise ?: return
             val telemetry = _telemetryFlow.value
             val step = ui.currentStep
+            if (expectedSetKey != null && setKeyOf(ui) != expectedSetKey) {
+                _effectsFlow.tryEmit(
+                    KioskEffect.ShowMessage("The set changed while the rep prompt was open. Nothing was logged.")
+                )
+                return
+            }
 
             // The held set count, not telemetry.repCount: the V1 board zeroes that when the weight turns off.
             val countedReps = _setRepCountFlow.value
@@ -1779,6 +1800,7 @@ class SwonalRepository(
                     // The prompt is modal and covers WEIGHT OFF, and the weight can still be on here
                     // (no rep counted yet, or a set already logged with the weight on), so release it first.
                     disableWeight()
+                    repConfirmSetKey = setKeyOf(ui)
                     _effectsFlow.tryEmit(KioskEffect.ConfirmReps(decision.suggestedReps))
                     return
                 }

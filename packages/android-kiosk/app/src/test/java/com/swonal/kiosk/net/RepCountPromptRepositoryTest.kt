@@ -101,6 +101,30 @@ class RepCountPromptRepositoryTest {
         assertTrue(loggedReps.isEmpty())
     }
 
+    @Test
+    fun `confirmed count is logged for the set that opened the prompt`() {
+        repo.logCompletedSet()
+        awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
+        repo.confirmRepCount(8)
+        awaitTrue("set logged") { loggedReps.isNotEmpty() }
+        assertEquals(listOf(8), loggedReps)
+    }
+
+    @Test
+    fun `confirmed count is not logged after the exercise changed`() {
+        repo.logCompletedSet()
+        awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
+        val ui = repo.uiStateFlow.value
+        val other = ui.exercises.first { it.id != ui.activeExercise?.id }
+        repo.selectFreeExercise(other) // e.g. from the companion while the prompt is open
+        repo.confirmRepCount(8)
+        awaitTrue("message saying nothing was logged") {
+            effects.any { it is KioskEffect.ShowMessage && it.message.contains("Nothing was logged") }
+        }
+        Thread.sleep(200)
+        assertTrue(loggedReps.isEmpty())
+    }
+
     private fun awaitTrue(what: String, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + 5_000L
         while (System.currentTimeMillis() < deadline) {

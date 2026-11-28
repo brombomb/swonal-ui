@@ -13,7 +13,8 @@ import com.swonal.kiosk.theme.SwonalFonts
 /**
  * Shown when "Complete & Log Set" is tapped with COMPLETED REPS at 0 (upstream issue #16).
  * Prefilled with the step's target reps (10 in Free Lift); the first key press replaces the
- * prefill. "Log Set" only works for 1..500 reps; Cancel logs nothing.
+ * prefill. "Log Set" only works for 1..500 reps and only logs for the set that opened the prompt
+ * (see [com.swonal.kiosk.net.SwonalRepository.confirmRepCount]); Cancel logs nothing.
  */
 class RepCountDialog : BaseSwonalDialog() {
 
@@ -115,7 +116,7 @@ class RepCountDialog : BaseSwonalDialog() {
         })
         logButton = makeAccentButton("Log Set") {
             val reps = SetRepsPolicy.parseEnteredReps(draftText) ?: return@makeAccentButton
-            repo.logCompletedSet(reps)
+            repo.confirmRepCount(reps)
             dismiss()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
