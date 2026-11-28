@@ -483,11 +483,13 @@ class SwonalRepository(
     private var lastAutoLoggedStepKey: String? = null
 
     /**
-     * An attachment change that is waiting for resistance to disengage (see [applyMotorAccessory]).
-     * Cleared when it is sent, or when the lifter confirms an attachment on the Kiosk.
+     * Holds automatic attachment changes until resistance is off and the Kiosk is unlocked
+     * (see [applyMotorAccessory]); an explicit pick ([setAccessory]) replaces anything waiting.
      */
-    @Volatile
-    private var pendingMotorAccessory: String? = null
+    private val motorAccessoryGate = MotorAccessoryGate(
+        canSendNow = { !_uiStateFlow.value.authRequired && !isWeightCurrentlyEngaged() },
+        send = ::sendAccessoryToMotor
+    )
 
     /** Keeps a default-accessory save from being overwritten by a read that started before it. */
     private val preferredAccessoryLock = Mutex()
@@ -1480,10 +1482,14 @@ class SwonalRepository(
         setWeight(current.targetWeightLb, norm, bounded, allowWhileEngaged = true)
     }
 
+    /** The lifter picked an attachment: it applies at once and replaces any change still waiting. */
     fun setAccessory(accessory: String) {
         if (_uiStateFlow.value.authRequired) return
-        // An explicit attachment (or a deferred one being sent now) replaces any change still waiting.
-        pendingMotorAccessory = null
+        motorAccessoryGate.sendNow(accessory)
+    }
+
+    /** Runs under [motorAccessoryGate]'s lock, so it must stay non-blocking (both sends only queue). */
+    private fun sendAccessoryToMotor(accessory: String) {
         val sentLocal = if (localDaemon.connected.value) localDaemon.setAccessoryDirect(accessory) else false
         if (!sentLocal && canSendMotorViaServer()) {
             sendWs(
@@ -1497,22 +1503,16 @@ class SwonalRepository(
 
     /**
      * Tells the motor which attachment the lifter should be using now. While resistance is engaged
-     * the change waits until it disengages: the daemon only runs the bar-tilt cutout while the
+     * (or the Kiosk is locked) the change waits: the daemon only runs the bar-tilt cutout while the
      * accessory is BAR, so switching attachments under load could turn that protection off mid-set.
      */
     private fun applyMotorAccessory(accessory: String) {
-        if (isWeightCurrentlyEngaged()) {
-            pendingMotorAccessory = accessory
-            return
-        }
-        setAccessory(accessory)
+        motorAccessoryGate.apply(accessory)
     }
 
     /** Sends the attachment change [applyMotorAccessory] held back, once resistance is off. */
     private fun flushPendingMotorAccessory() {
-        val accessory = pendingMotorAccessory ?: return
-        if (_uiStateFlow.value.authRequired || isWeightCurrentlyEngaged()) return
-        setAccessory(accessory)
+        motorAccessoryGate.flush()
     }
 
     fun resetReps() {

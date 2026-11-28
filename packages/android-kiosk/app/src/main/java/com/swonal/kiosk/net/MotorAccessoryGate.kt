@@ -1,0 +1,67 @@
+package com.swonal.kiosk.net
+
+/**
+ * Decides when an attachment change reaches the motor.
+ *
+ * The daemon only runs the bar-tilt cutout while its accessory is BAR, so an automatic change
+ * (next routine step, a new lifter's default, ...) must not land while resistance is engaged.
+ * [apply] holds such a change back until [canSendNow] is true again, and [flush] sends it then.
+ * An explicit pick by the lifter ([sendNow]) goes out at once and replaces anything held back.
+ *
+ * Every read-and-send of the held-back value runs under one lock, so a flush on the telemetry
+ * thread can never send a stale value after a lifter's tap on the main thread.
+ * [send] must not block or take other locks: it runs while the lock is held.
+ */
+class MotorAccessoryGate(
+    private val canSendNow: () -> Boolean,
+    private val send: (String) -> Unit
+) {
+    private val lock = Any()
+
+    /** A change waiting for [canSendNow], or null. */
+    @Volatile
+    var pending: String? = null
+        private set
+
+    /**
+     * The attachment the motor should end up on: the last one sent or held back. Lets a
+     * reconnect restore it, since the daemon starts on HANDLES whatever it was told before.
+     */
+    @Volatile
+    var target: String? = null
+        private set
+
+    /** The lifter picked [accessory]: send it now and drop any change still waiting. */
+    fun sendNow(accessory: String) {
+        synchronized(lock) {
+            pending = null
+            target = accessory
+            send(accessory)
+        }
+    }
+
+    /** Send [accessory] now if allowed, otherwise hold it until [flush] can. */
+    fun apply(accessory: String) {
+        synchronized(lock) {
+            target = accessory
+            if (!canSendNow()) {
+                pending = accessory
+                return
+            }
+            pending = null
+            send(accessory)
+        }
+    }
+
+    /** Send the held-back change, if there is one and it is allowed now. */
+    fun flush() {
+        // Runs on every idle telemetry frame (30 Hz), so skip the lock when nothing is waiting.
+        if (pending == null) return
+        synchronized(lock) {
+            val accessory = pending ?: return
+            if (!canSendNow()) return
+            pending = null
+            send(accessory)
+        }
+    }
+}
