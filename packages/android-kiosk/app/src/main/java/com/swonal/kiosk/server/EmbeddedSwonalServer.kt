@@ -581,14 +581,14 @@ class EmbeddedSwonalServer(
                 "disable_weight" -> repo.disableWeight()
                 "enable_weight" -> {
                     if (repo.isUiAliveForWatchdog() && repo.uiStateFlow.value.safetyEvent == null) {
-                        repo.setWeightEnabled(true)
+                        enableWeightFromCompanion()
                     }
                 }
                 "toggle_weight" -> {
                     if (repo.isWeightCurrentlyEngaged()) {
                         repo.disableWeight()
                     } else if (repo.isUiAliveForWatchdog() && repo.uiStateFlow.value.safetyEvent == null) {
-                        repo.setWeightEnabled(true)
+                        enableWeightFromCompanion()
                     }
                 }
                 "set_accessory" -> obj["accessory"]?.jsonPrimitive?.contentOrNull?.let { repo.setAccessory(it) }
@@ -608,6 +608,22 @@ class EmbeddedSwonalServer(
                 "clear_queued_workout" -> repo.localEngine.clearQueuedWorkout()
                 "music_updated" -> broadcastRawWsFrame(rawText)
             }
+        }
+
+        /**
+         * The repository refuses it (and says why on the kiosk) while the attachment a step change
+         * skipped is not selected yet; tell this companion why too.
+         */
+        private fun enableWeightFromCompanion() {
+            repo.weightOnRefusal()?.let { msg ->
+                runCatching {
+                    send(SwonalJson.encodeToString(buildJsonObject {
+                        put("type", "error")
+                        put("message", msg)
+                    }))
+                }
+            }
+            repo.setWeightEnabled(true)
         }
 
         override fun onPong(pong: WebSocketFrame?) = Unit

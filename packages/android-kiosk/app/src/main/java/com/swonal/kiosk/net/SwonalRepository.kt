@@ -480,6 +480,12 @@ class SwonalRepository(
      */
     private var finishHolds = 0
     private val autoCompleteTimer = AutoCompleteSetTimer()
+    /**
+     * The attachment a step, exercise or workout change skipped because the weight could not be
+     * confirmed off; turning the weight on waits for it. Guarded by [telemetryLock], like the
+     * telemetry frame it is checked against.
+     */
+    private val attachmentInterlock = AttachmentInterlock()
     private var autoCompleteTickSec = 0
     /** What the countdown belonged to when it ran out; checked again before the deferred log. */
     private var autoCompleteFired: AutoCompleteFire? = null
@@ -1225,6 +1231,9 @@ class SwonalRepository(
         }
     }
 
+    /** Unit tests only: handles [frame] as if the local daemon had sent it (the app's frames come from [start]). */
+    internal fun handleLocalTelemetryFrameForTest(frame: TelemetryFrame) = handleTelemetryFrame(frame, TelemetrySource.LOCAL)
+
     private fun handleTelemetryFrame(frame: TelemetryFrame, source: TelemetrySource) {
         var shouldAutoLogReps: Int? = null
         var autoCompleteFire: AutoCompleteFire? = null
@@ -1238,6 +1247,7 @@ class SwonalRepository(
 
             _telemetryFlow.value = frame
             _vbtFlow.value = vbtTracker.update(frame)
+            attachmentInterlock.onTelemetry(frame.accessory)
 
             // Suppress edge-triggered cues & auto-log when transitioning between server WS & local fail-safe
             // so a stale cached frame on reconnect can never jump resistance mid-lift.
@@ -1563,6 +1573,10 @@ class SwonalRepository(
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Acknowledge safety cutout banner before re-engaging"))
             return
         }
+        weightOnRefusal()?.let { msg ->
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
+            return
+        }
 
         val now = System.currentTimeMillis()
         val prevTap = lastEnableTapMs.get()
@@ -1580,6 +1594,33 @@ class SwonalRepository(
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage("Unable to reach local daemon or server"))
             }
         }
+    }
+
+    /**
+     * Non-null (the message to show) while turning the weight on must be refused because a step,
+     * exercise or workout change skipped its attachment and the daemon still reports another one
+     * (see [AttachmentInterlock]). Every kiosk path that turns the weight on checks it: [toggleWeight]
+     * (and through it [setWeightEnabled], used by the companion WebSocket), [triggerMockBle] and
+     * [triggerMockBarTilt], and the embedded API's mock BLE and bar-tilt routes. Turning the weight
+     * off never does.
+     *
+     * Limit: this only covers what goes through the kiosk. The daemon engages on its own when a
+     * Smart Handle / Bar button press arrives over BLE (it toggles resistance itself, then tells the
+     * kiosk), and the server app relays `enable_weight` / `toggle_weight` from its own web clients
+     * straight to the daemon. Neither checks this requirement.
+     */
+    fun weightOnRefusal(): String? = synchronized(telemetryLock) {
+        attachmentInterlock.weightOnRefusal(_telemetryFlow.value.accessory)
+    }
+
+    /** A change skipped its attachment [accessory] (null: unknown exercise): replaces any earlier requirement. */
+    private fun requireSkippedAttachment(accessory: String?) = synchronized(telemetryLock) {
+        attachmentInterlock.onAttachmentSkipped(accessory, _telemetryFlow.value.accessory)
+    }
+
+    /** Superseded (a later change sent its own attachment), or the workout or lifter changed. */
+    private fun clearRequiredAttachment() = synchronized(telemetryLock) {
+        attachmentInterlock.clear()
     }
 
     /** Always allowed (even while locked or backgrounded): disengages via local fail-safe + server WS in parallel. */
@@ -1729,6 +1770,7 @@ class SwonalRepository(
 
     fun switchUser(userId: String) {
         if (_uiStateFlow.value.authRequired) return
+        clearRequiredAttachment()
         scope.launch {
             val nextState = localEngine.setActiveUser(userId)
             _uiStateFlow.update { it.copy(sessionState = nextState) }
@@ -1973,9 +2015,11 @@ class SwonalRepository(
             }
             // Never switch the attachment under load (the wait above may not have confirmed it off).
             if (isWeightCurrentlyEngaged()) {
+                requireSkippedAttachment(ex0?.accessory)
                 warnStepNotApplied(ex0?.accessory)
-            } else if (ex0 != null) {
-                setAccessory(ex0.accessory)
+            } else {
+                clearRequiredAttachment()
+                if (ex0 != null) setAccessory(ex0.accessory)
             }
             setWeight(step0.targetWeightLb, step0.mode, step0.modifierPct, allowWhileEngaged = false)
             resetReps()
@@ -2010,7 +2054,13 @@ class SwonalRepository(
             // Turn the weight off before switching the attachment, and never switch it under load.
             // Skip it if another pick has replaced this one since (its own launch sends that one).
             if (_uiStateFlow.value.activeExerciseId == exercise.id) {
-                if (isWeightCurrentlyEngaged()) warnStepNotApplied(exercise.accessory) else setAccessory(exercise.accessory)
+                if (isWeightCurrentlyEngaged()) {
+                    requireSkippedAttachment(exercise.accessory)
+                    warnStepNotApplied(exercise.accessory)
+                } else {
+                    clearRequiredAttachment()
+                    setAccessory(exercise.accessory)
+                }
             }
             if (suggested != null) {
                 setWeight(suggested, allowWhileEngaged = false)
@@ -2042,9 +2092,11 @@ class SwonalRepository(
                 // Skip it if the lifter has stepped again since (that step's launch sends its own).
                 if (_uiStateFlow.value.activeExerciseId == step.exerciseId) {
                     if (isWeightCurrentlyEngaged()) {
+                        requireSkippedAttachment(ex?.accessory)
                         warnStepNotApplied(ex?.accessory)
-                    } else if (ex != null) {
-                        setAccessory(ex.accessory)
+                    } else {
+                        clearRequiredAttachment()
+                        if (ex != null) setAccessory(ex.accessory)
                     }
                 }
                 setWeight(step.targetWeightLb, step.mode, step.modifierPct, allowWhileEngaged = false)
@@ -2062,7 +2114,8 @@ class SwonalRepository(
     /**
      * Starting, stepping or picking couldn't confirm the weight is off, so the new attachment and
      * weight were not sent (never under load) and nothing re-sends them later: say what to do.
-     * Names the attachment only when it differs from the one the daemon reports.
+     * Names the attachment only when it differs from the one the daemon reports (the caller has
+     * then recorded it, so turning the weight back on waits until it is selected).
      */
     private fun warnStepNotApplied(accessory: String?) {
         val msg = if (accessory != null && !accessory.equals(_telemetryFlow.value.accessory, ignoreCase = true)) {
@@ -2295,8 +2348,12 @@ class SwonalRepository(
                     }
                     if (!advanced) return
                     if (!stillEngaged) {
-                        // The next step's attachment applies after a partner rotation too.
-                        if (nextEx != null && (rotation == null || changesExercise)) setAccessory(nextEx.accessory)
+                        // The next step's attachment applies after a partner rotation too. Sending it
+                        // supersedes an attachment an earlier change still had owed.
+                        if (rotation == null || changesExercise) {
+                            clearRequiredAttachment()
+                            if (nextEx != null) setAccessory(nextEx.accessory)
+                        }
                         if (rotation == null) {
                             setWeight(nextStep.targetWeightLb, nextStep.mode, nextStep.modifierPct, allowWhileEngaged = false)
                         } else if (rotationWeightOwed && onRotatedLifter()) {
@@ -2304,7 +2361,9 @@ class SwonalRepository(
                         }
                     } else if (changesExercise || changesLoad) {
                         // Couldn't confirm the weight is off: send nothing to the motor, and say which
-                        // attachment the next step needs, since it wasn't switched either.
+                        // attachment the next step needs, since it wasn't switched either. Turning
+                        // the weight back on waits until the daemon reports it.
+                        requireSkippedAttachment(nextEx?.accessory)
                         val msg = if (nextEx != null && nextEx.accessory != exercise.accessory) {
                             val attachment = nextEx.accessory.lowercase(Locale.US).replace('_', ' ')
                             "Set logged, but the weight is still on. Turn it off, then select the $attachment attachment and check the next step's weight."
@@ -2345,6 +2404,8 @@ class SwonalRepository(
                 null
             }
             lastAutoLoggedStepKey = null
+            // The workout is over: an attachment one of its steps still had owed is no longer needed.
+            clearRequiredAttachment()
             _uiStateFlow.update {
                 it.copy(
                     activeTemplateName = null,
@@ -2723,6 +2784,13 @@ class SwonalRepository(
     fun triggerMockBle(action: String) {
         val ui = _uiStateFlow.value
         if (ui.authRequired || !ui.isMockMode) return
+        // A simulated handle press toggles the weight in the daemon: turning it on waits for the attachment.
+        if (action == "toggle_weight" && !isWeightCurrentlyEngaged()) {
+            weightOnRefusal()?.let { msg ->
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
+                return
+            }
+        }
         scope.launch {
             val ok = localDaemon.triggerMockBleDirect(action)
             if (!ok) {
@@ -2735,6 +2803,13 @@ class SwonalRepository(
     fun triggerMockBarTilt() {
         val ui = _uiStateFlow.value
         if (ui.authRequired || !ui.isMockMode) return
+        // With auto-enable the simulator turns the weight on if it is off: that waits for the attachment too.
+        if (!isWeightCurrentlyEngaged()) {
+            weightOnRefusal()?.let { msg ->
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
+                return
+            }
+        }
         scope.launch {
             val ok = localDaemon.triggerMockBarTiltDirect(autoEnable = true)
             if (!ok) {

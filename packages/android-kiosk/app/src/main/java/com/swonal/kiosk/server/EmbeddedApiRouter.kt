@@ -641,12 +641,20 @@ class EmbeddedApiRouter(
             m == Method.POST && route == "mock/ble-event" -> {
                 val b = parseJsonBody(session)
                 val action = b["action"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                // A simulated handle press toggles the weight: turning it on waits for the attachment.
+                if (action == "toggle_weight" && !repo.isWeightCurrentlyEngaged()) {
+                    repo.weightOnRefusal()?.let { return server.jsonError(Status.CONFLICT, it) }
+                }
                 val ok = repo.localDaemon.triggerMockBleDirect(action)
                 jsonOk("""{"ok":$ok}""")
             }
             m == Method.POST && route == "mock/bar-tilt" -> {
                 val b = runCatching { parseJsonBody(session) }.getOrNull()
                 val auto = b?.get("auto_enable")?.jsonPrimitive?.booleanOrNull ?: true
+                // With auto-enable the simulator turns the weight on if it is off: that waits too.
+                if (auto && !repo.isWeightCurrentlyEngaged()) {
+                    repo.weightOnRefusal()?.let { return server.jsonError(Status.CONFLICT, it) }
+                }
                 val ok = repo.localDaemon.triggerMockBarTiltDirect(autoEnable = auto)
                 jsonOk("""{"ok":$ok}""")
             }
