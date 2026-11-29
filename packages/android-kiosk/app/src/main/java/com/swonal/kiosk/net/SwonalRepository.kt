@@ -490,6 +490,8 @@ class SwonalRepository(
 
     private val started = AtomicBoolean(false)
     private val logSetInFlight = AtomicBoolean(false)
+    /** Bumped each time a set is committed, so a queued button tap can tell another log beat it. */
+    private val committedSetSeq = AtomicLong(0L)
     private val lastEnableTapMs = AtomicLong(0L)
     private val autoSelectedLibrespot = AtomicBoolean(false)
 
@@ -1260,7 +1262,7 @@ class SwonalRepository(
             // The guard also drops it (and re-arms) if the kiosk got locked in the meantime.
             scope.launch {
                 logCompletedSetInternal(
-                    guard = { consumeAutoCompleteFire(fired) },
+                    guard = { ui, frame -> consumeAutoCompleteFire(fired, ui, frame) },
                     onBusy = { rearmAutoCompleteIfPending(fired) }
                 )
             }
@@ -1271,19 +1273,24 @@ class SwonalRepository(
      * The log after a countdown ran out happens a moment later: go ahead only if it is still the
      * same lifter, exercise, step and weight, and nothing (✕, a rep, a reset) happened since.
      * If something else changed it, re-arm the timer so the new context gets its own countdown.
+     *
+     * [ui] and [frame] are the snapshot the log will use, so what is checked is what is logged.
      */
-    private fun consumeAutoCompleteFire(fired: AutoCompleteFire): Boolean = synchronized(telemetryLock) {
+    private fun consumeAutoCompleteFire(
+        fired: AutoCompleteFire,
+        ui: KioskUiState,
+        frame: TelemetryFrame
+    ): Boolean = synchronized(telemetryLock) {
         if (autoCompleteFired != fired) return@synchronized false // cancelled, or already handled
         autoCompleteFired = null
         // Locked (or still checking the lock) or a safety cutout since it ran out: drop it, and
         // re-arm so that once unlocked / cleared the set gets a fresh countdown instead of none.
-        val ui = _uiStateFlow.value
         if (ui.authRequired || ui.authChecking || ui.safetyEvent != null) {
             autoCompleteTimer.rearm()
             return@synchronized false
         }
         val current = autoCompleteTimer.generation == fired.generation &&
-            autoCompleteKeys(_uiStateFlow.value, _telemetryFlow.value) == fired.keys
+            autoCompleteKeys(ui, frame) == fired.keys
         if (!current) autoCompleteTimer.rearm()
         current
     }
@@ -1991,19 +1998,26 @@ class SwonalRepository(
         }
     }
 
+    /** The "Complete & Log Set" button. */
     fun logCompletedSet(repsOverride: Int? = null) {
         if (_uiStateFlow.value.authRequired) return
-        scope.launch { logCompletedSetInternal(repsOverride) }
+        // A tap made just as another log (e.g. the Auto-Complete timer) commits this set must not
+        // log the next step as a second set: skip it if any set was committed since the tap.
+        val committedAtTap = committedSetSeq.get()
+        scope.launch {
+            logCompletedSetInternal(repsOverride, guard = { _, _ -> committedSetSeq.get() == committedAtTap })
+        }
     }
 
     /**
      * @param guard checked right after this call owns the in-flight flag (so no other log can run
-     *   between the check and the log); `false` skips the log.
+     *   between the check and the log), with the UI state and telemetry the set will be logged
+     *   from; `false` skips the log.
      * @param onBusy called instead when another log is already running.
      */
     private suspend fun logCompletedSetInternal(
         repsOverride: Int? = null,
-        guard: (() -> Boolean)? = null,
+        guard: ((KioskUiState, TelemetryFrame) -> Boolean)? = null,
         onBusy: (() -> Unit)? = null
     ) {
         if (!logSetInFlight.compareAndSet(false, true)) {
@@ -2011,10 +2025,12 @@ class SwonalRepository(
             return
         }
         try {
-            if (guard != null && !guard()) return
+            // One snapshot for both the guard and the log.
+            val ui = _uiStateFlow.value
+            val telemetry = _telemetryFlow.value
+            if (guard != null && !guard(ui, telemetry)) return
             // However this set is being logged (button, timer, release, voice), its countdown is done.
             cancelAutoComplete()
-            val ui = _uiStateFlow.value
             val user = ui.activeUser ?: return
             val exercise = ui.activeExercise ?: run {
                 // Say why instead of silently doing nothing (never log against a substitute exercise).
@@ -2022,8 +2038,11 @@ class SwonalRepository(
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
                 return
             }
-            val telemetry = _telemetryFlow.value
             val step = ui.currentStep
+            // Where this set was logged; the routine advances from here, not from wherever the UI is now.
+            val loggedSteps = ui.routineSteps
+            val loggedIdx = ui.currentStepIdx
+            val loggedExerciseId = ui.activeExerciseId
 
             var sessionId = ui.sessionState.activeSessionId
             if (sessionId == null) {
@@ -2054,6 +2073,7 @@ class SwonalRepository(
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(err.message ?: "Failed to log set"))
                 return
             }
+            committedSetSeq.incrementAndGet()
 
             emitLocalBroadcast("set_logged") {
                 put("setLog", SwonalJson.encodeToJsonElement(SetLog.serializer(), resp.setLog))
@@ -2109,15 +2129,23 @@ class SwonalRepository(
                 _telemetryFlow.value.targetWeightLb != rotation.targetWeightLb
 
             // Advance routine step if active
+            val sessionLogged = sessionId
+            // The lifter may have stepped (Next/Prev), finished or switched while this set was
+            // saving or during the disengage wait. The set stays logged; just don't advance.
+            val stillOnLoggedStep = { now: KioskUiState ->
+                now.routineSteps == loggedSteps &&
+                    now.currentStepIdx == loggedIdx &&
+                    now.activeExerciseId == loggedExerciseId &&
+                    now.sessionState.activeSessionId == sessionLogged
+            }
             val updatedUi = _uiStateFlow.value
-            if (updatedUi.routineSteps.isEmpty()) {
+            if (loggedSteps.isEmpty()) {
                 // Free Lift: same exercise, so only the partner's weight can still be owed.
                 // Only while the kiosk is still on the set that was just logged: same exercise and
                 // session, still Free Lift, and the load it was logged at. The user may have picked
                 // another exercise, a routine, a weight or a mode at any point since (while the set
                 // was saving, or during the disengage wait); never put this exercise's partner
                 // weight on their new choice.
-                val sessionLogged = sessionId
                 val stillOnLoggedSet = {
                     val nowUi = _uiStateFlow.value
                     val nowFrame = _telemetryFlow.value
@@ -2142,9 +2170,10 @@ class SwonalRepository(
                     }
                 }
             } else {
-                val nextIdx = updatedUi.currentStepIdx + 1
-                if (nextIdx < updatedUi.routineSteps.size) {
-                    val nextStep = updatedUi.routineSteps[nextIdx]
+                if (!stillOnLoggedStep(updatedUi)) return
+                val nextIdx = loggedIdx + 1
+                if (nextIdx < loggedSteps.size) {
+                    val nextStep = loggedSteps[nextIdx]
                     val nextEx = updatedUi.exercises.firstOrNull { it.id == nextStep.exerciseId }
                     val changesExercise = nextStep.exerciseId != exercise.id ||
                         (nextEx != null && nextEx.accessory != exercise.accessory)
@@ -2167,16 +2196,17 @@ class SwonalRepository(
                     if ((changesExercise || changesLoad) && isWeightCurrentlyEngaged()) {
                         disableWeightAndAwait()
                         // The user may have moved on while we waited (Finish, Next, a free exercise).
-                        val afterWait = _uiStateFlow.value
-                        if (afterWait.routineSteps != updatedUi.routineSteps ||
-                            afterWait.currentStepIdx != updatedUi.currentStepIdx ||
-                            afterWait.activeExerciseId != updatedUi.activeExerciseId
-                        ) return
+                        if (!stillOnLoggedStep(_uiStateFlow.value)) return
                     }
                     val stillEngaged = isWeightCurrentlyEngaged()
+                    // Only advance if still on the logged step. update() may run the lambda more than
+                    // once; `advanced` holds the result of the run that was committed.
+                    var advanced = false
                     _uiStateFlow.update {
-                        it.copy(currentStepIdx = nextIdx, activeExerciseId = nextStep.exerciseId)
+                        advanced = stillOnLoggedStep(it)
+                        if (advanced) it.copy(currentStepIdx = nextIdx, activeExerciseId = nextStep.exerciseId) else it
                     }
+                    if (!advanced) return
                     if (!stillEngaged) {
                         // The next step's attachment applies after a partner rotation too.
                         if (nextEx != null && (rotation == null || changesExercise)) setAccessory(nextEx.accessory)
