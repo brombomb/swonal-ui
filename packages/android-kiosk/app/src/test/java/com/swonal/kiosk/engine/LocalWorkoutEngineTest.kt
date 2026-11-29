@@ -3,6 +3,7 @@ package com.swonal.kiosk.engine
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.model.UnknownExerciseException
+import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.util.Base64Compat
@@ -68,6 +69,41 @@ class LocalWorkoutEngineTest {
         val alexPrs = engine.getPrs(state.users[0].id)
         assertEquals(12, alexPrs.size)
         assertTrue(state.exercises.all { !it.mediaUrl.isNullOrBlank() && it.mediaUrl!!.startsWith("/media/") })
+    }
+
+    @Test
+    fun `overload suggestion stops at the daemon's weight range`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        val state = engine.getAppState(daemonConnected = true)
+        val alex = state.users[0]
+        val bench = state.exercises.first { it.name == "Bench Press" }
+        // One set per exercise: sets logged in the same instant have no defined "latest"
+        val other = state.exercises.first { it.id != bench.id }
+        val cap60 = WeightLimits(5.0, 60.0)
+        val session = engine.createSession(alex.id, templateId = null)
+
+        // 10 reps at 58 lb under a 60 lb cap: the bump stops at the cap (+2, not +5 to 63)
+        engine.logSet(sessionId = session.id, userId = alex.id, exerciseId = bench.id, setNumber = 1,
+            weightLb = 58.0, repsCompleted = 10, restSeconds = 0)
+        val near = engine.getOverloadSuggestion(alex.id, bench.id, cap60)
+        assertTrue(near.ready)
+        assertEquals(60.0, near.recommendedWeightLb, 0.01)
+        assertEquals(2.0, near.recommendedBumpLb, 0.01)
+
+        // 10 reps at the cap: nothing to add, so the pill isn't offered ("+5 -> 65" did nothing)
+        engine.logSet(sessionId = session.id, userId = alex.id, exerciseId = other.id, setNumber = 1,
+            weightLb = 60.0, repsCompleted = 10, restSeconds = 0)
+        val atCap = engine.getOverloadSuggestion(alex.id, other.id, cap60)
+        assertFalse(atCap.ready)
+        assertEquals(0.0, atCap.recommendedBumpLb, 0.01)
+        assertEquals(60.0, atCap.recommendedWeightLb, 0.01)
+        assertTrue(atCap.reason.contains("top of the weight range"), atCap.reason)
+
+        // Without a reported range it is the old 5-200 lb behaviour
+        val noRange = engine.getOverloadSuggestion(alex.id, other.id)
+        assertTrue(noRange.ready)
+        assertEquals(65.0, noRange.recommendedWeightLb, 0.01)
+        assertEquals(5.0, noRange.recommendedBumpLb, 0.01)
     }
 
     @Test

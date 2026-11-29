@@ -14,6 +14,7 @@ import com.swonal.kiosk.model.SharedSessionState
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.UnknownExerciseException
 import com.swonal.kiosk.model.Units
+import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.model.User
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutSession
@@ -466,7 +467,15 @@ class LocalWorkoutEngine(
 
     suspend fun getPrs(userId: String): List<PersonalRecord> = db.listPrs(userId)
 
-    suspend fun getOverloadSuggestion(userId: String, exerciseId: String): OverloadSuggestion {
+    /**
+     * Progressive overload hint for the pill. [limits] is the daemon's weight range: at its top
+     * there is nothing to add, so the hint isn't "ready", and below it the bump stops at the top.
+     */
+    suspend fun getOverloadSuggestion(
+        userId: String,
+        exerciseId: String,
+        limits: WeightLimits = WeightLimits.DEFAULT
+    ): OverloadSuggestion {
         val recentSets = db.getRecentSetLogsForExercise(userId, exerciseId, limit = 4)
         val pr = db.getPrForExercise(userId, exerciseId)
         val latest = recentSets.firstOrNull()
@@ -475,22 +484,25 @@ class LocalWorkoutEngine(
             recentSets[1].repsCompleted >= 8 &&
             recentSets[0].weightLb >= recentSets[1].weightLb
         val highRepLatest = latest != null && latest.repsCompleted >= 10
-        val ready = latest != null && (twoStrongSets || highRepLatest) && latest.weightLb < Units.MAX_WEIGHT_LB
+        val strong = latest != null && (twoStrongSets || highRepLatest)
+        val atTop = latest != null && latest.weightLb >= limits.maxLb
+        val ready = strong && !atTop
         val recommendedWeightLb = when {
-            latest != null -> minOf(Units.MAX_WEIGHT_LB, latest.weightLb + if (ready) 5.0 else 0.0)
-            pr != null -> (round((pr.maxWeightLb * 0.85) / 5.0) * 5.0).coerceIn(Units.MIN_WEIGHT_LB, Units.MAX_WEIGHT_LB)
-            else -> 45.0
+            latest != null -> minOf(limits.maxLb, latest.weightLb + if (ready) 5.0 else 0.0)
+            pr != null -> limits.clamp(round((pr.maxWeightLb * 0.85) / 5.0) * 5.0)
+            else -> limits.clamp(45.0)
         }
+        val bumpLb = if (ready && latest != null) recommendedWeightLb - latest.weightLb else 0.0
         return OverloadSuggestion(
             ready = ready,
-            recommendedBumpLb = if (ready) 5.0 else 0.0,
+            recommendedBumpLb = bumpLb,
             recommendedWeightLb = recommendedWeightLb,
             lastWeightLb = latest?.weightLb,
             lastReps = latest?.repsCompleted,
-            reason = if (ready) {
-                "Strong rep consistency detected — ready for +5 lb progressive overload"
-            } else {
-                "Log 8+ reps across 2 sets (or 10+ reps) to unlock +5 lb overload suggestion"
+            reason = when {
+                ready -> "Strong rep consistency detected — ready for +${Units.formatCompactWeight(bumpLb, "LB")} lb progressive overload"
+                strong -> "At the top of the weight range (${Units.formatCompactWeight(limits.maxLb, "LB")} lb)"
+                else -> "Log 8+ reps across 2 sets (or 10+ reps) to unlock +5 lb overload suggestion"
             }
         )
     }

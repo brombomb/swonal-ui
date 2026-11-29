@@ -540,7 +540,7 @@ class EmbeddedApiRouter(
 
     private suspend fun handleOverload(m: Method, segs: List<String>): Response {
         if (m != Method.GET || segs.size < 4) return server.jsonError(Status.NOT_FOUND, "Not found")
-        val sug = engine.getOverloadSuggestion(segs[2], segs[3])
+        val sug = engine.getOverloadSuggestion(segs[2], segs[3], repo.uiStateFlow.value.weightLimits)
         return jsonOk(SwonalJson.encodeToString(sug))
     }
 

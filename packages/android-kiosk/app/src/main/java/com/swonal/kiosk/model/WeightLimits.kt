@@ -1,8 +1,6 @@
 package com.swonal.kiosk.model
 
 import java.util.Locale
-import kotlin.math.ceil
-import kotlin.math.floor
 
 /**
  * The resistance range the kiosk lets you dial: the daemon's configured
@@ -20,9 +18,19 @@ data class WeightLimits(
 ) {
     fun clamp(weightLb: Double): Double = weightLb.coerceIn(minLb, maxLb)
 
+    fun contains(weightLb: Double): Boolean = weightLb in minLb..maxLb
+
     /**
-     * "5–60 LB" or "2.5–27 KG". The kg ends round inward to the dial's 0.5 kg steps, so the
-     * label never shows a kg value the dial can't reach.
+     * The error for a remote `set_weight` outside this range, or null when it's inside. Same
+     * shape as server-app's `Invalid weight_lb: <value>` reply.
+     */
+    fun remoteWeightError(weightLb: Double): String? =
+        if (contains(weightLb)) null
+        else "Invalid weight_lb: ${format(weightLb)} (allowed ${buildRangeLabel("LB", "–")})"
+
+    /**
+     * "5–60 LB" or "2.5–27 KG", or "5 LB" for a one-value range. The kg ends are rounded like the
+     * dial shows kg ([Units.lbToKg], nearest 0.5 kg), so the label and the dial agree at the ends.
      */
     fun rangeLabel(unit: String, separator: String = "–"): String {
         if (separator == "–") return if (Units.isKg(unit)) kgLabel else lbLabel
@@ -35,24 +43,25 @@ data class WeightLimits(
 
     private fun buildRangeLabel(unit: String, separator: String): String {
         val suffix = if (Units.isKg(unit)) "KG" else "LB"
-        return "${format(minDisplay(unit))}$separator${format(maxDisplay(unit))} $suffix"
+        val lo = minDisplay(unit)
+        val hi = maxDisplay(unit)
+        return if (lo == hi) "${format(lo)} $suffix" else "${format(lo)}$separator${format(hi)} $suffix"
     }
 
-    /** Lowest weight in [unit]; kg rounds up to the next 0.5 kg so it stays inside the range. */
-    fun minDisplay(unit: String): Double =
-        if (Units.isKg(unit)) ceil(minLb * Units.LB_TO_KG * 2.0 - 1e-9) / 2.0 else minLb
+    /** Lowest weight as the dial shows it in [unit] (kg: [Units.lbToKg]). */
+    fun minDisplay(unit: String): Double = Units.formatDisplayWeight(minLb, unit)
 
-    /** Highest weight in [unit]; kg rounds down to a 0.5 kg step so it stays inside the range. */
-    fun maxDisplay(unit: String): Double =
-        if (Units.isKg(unit)) floor(maxLb * Units.LB_TO_KG * 2.0 + 1e-9) / 2.0 else maxLb
+    /** Highest weight as the dial shows it in [unit] (kg: [Units.lbToKg]). */
+    fun maxDisplay(unit: String): Double = Units.formatDisplayWeight(maxLb, unit)
 
     /**
-     * The routine builder's weight button: up one step (5 lb / 2.5 kg), back to one step after
-     * the top of the range.
+     * The routine builder's weight button: up one step (5 lb / 2.5 kg), back to the bottom of the
+     * range after the top.
      */
     fun nextRoutineWeightDisplay(currentDisplay: Double, unit: String): Double {
         val step = if (Units.isKg(unit)) 2.5 else 5.0
-        return if (currentDisplay + step > maxDisplay(unit) + 1e-9) step else currentDisplay + step
+        val next = currentDisplay + step
+        return if (next > maxDisplay(unit) + 1e-9) minDisplay(unit) else next
     }
 
     private fun format(value: Double): String =
@@ -63,15 +72,16 @@ data class WeightLimits(
 
         /**
          * Range from the daemon's `/health` fields. A missing or unusable end keeps the kiosk
-         * default for that end; the result never goes outside 5–200 lb, and an empty range
-         * (min not below max) falls back to the default entirely.
+         * default for that end; the result never goes outside 5–200 lb. A one-value range
+         * (min == max, e.g. a first light-weight motor test) is kept; an empty one (min above
+         * max) falls back to the default entirely.
          */
         fun fromDaemon(minimumLb: Double?, maximumLb: Double?): WeightLimits {
             val lo = minimumLb?.takeIf { it.isFinite() && it > 0.0 }
                 ?.coerceAtLeast(Units.MIN_WEIGHT_LB) ?: Units.MIN_WEIGHT_LB
             val hi = maximumLb?.takeIf { it.isFinite() && it > 0.0 }
                 ?.coerceAtMost(Units.MAX_WEIGHT_LB) ?: Units.MAX_WEIGHT_LB
-            return if (lo < hi) WeightLimits(lo, hi) else DEFAULT
+            return if (lo <= hi) WeightLimits(lo, hi) else DEFAULT
         }
 
         fun fromDaemon(health: DaemonHealth): WeightLimits =

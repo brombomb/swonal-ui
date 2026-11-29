@@ -703,8 +703,8 @@ def test_target_weight_starts_at_configured_minimum():
     assert MotorBridge(cfg).target_weight_lb == 7.0
 
 def test_health_reports_configured_resistance_range(monkeypatch):
-    # The kiosk and web views read the cap from /health so their dial and steppers match what
-    # set_weight accepts, instead of a hardcoded 5-200 lb range.
+    # The kiosk reads the range from /health so its dial and steppers match what set_weight
+    # accepts, instead of a hardcoded 5-200 lb range.
     monkeypatch.setenv("MOCK_TONAL", "true")
     daemon_main._cli_mock_override = True
     cfg = make_test_config(mock_mode=True)

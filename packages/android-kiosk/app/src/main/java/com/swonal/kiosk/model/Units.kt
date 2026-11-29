@@ -102,7 +102,9 @@ object Units {
     /**
      * Base weight to send for [profileMode]: within [limits], and lowered when the mode's added
      * percentage would take the total (base x (1 + pct)) over [limits]'s max, which the daemon
-     * refuses.
+     * refuses. It never goes below [limits]'s min. When even the min is too heavy for the mode
+     * (min x (1 + pct) > max) it returns the min: the daemon refuses that, and its refusal tells
+     * the lifter why, which a silently changed mode or percentage would not.
      */
     fun clampWeightForDynamicMode(
         weightLb: Double,
@@ -114,7 +116,7 @@ object Units {
         val effMod = effectiveModifierPct(profileMode, modifierPct)
         val multiplier = 1.0 + effMod / 100.0
         return if (clamped * multiplier > limits.maxLb) {
-            floor((limits.maxLb / multiplier) * 2.0) / 2.0
+            max(floor((limits.maxLb / multiplier) * 2.0) / 2.0, limits.minLb)
         } else {
             clamped
         }

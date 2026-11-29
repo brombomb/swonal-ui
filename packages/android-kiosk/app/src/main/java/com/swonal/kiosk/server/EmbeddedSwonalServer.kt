@@ -565,8 +565,16 @@ class EmbeddedSwonalServer(
                 "ping" -> runCatching { send("""{"type":"pong"}""") }
                 "set_weight" -> {
                     val w = obj["weight_lb"]?.jsonPrimitive?.doubleOrNull ?: return
-                    if (w !in 5.0..200.0) {
-                        runCatching { send("""{"type":"error","message":"Invalid weight_lb"}""") }
+                    // Refuse (like server-app and the daemon) rather than set a weight the
+                    // companion didn't ask for; the range is the daemon's once it reports one.
+                    val rangeError = if (w.isFinite()) repo.uiStateFlow.value.weightLimits.remoteWeightError(w) else "Invalid weight_lb"
+                    if (rangeError != null) {
+                        runCatching {
+                            send(SwonalJson.encodeToString(buildJsonObject {
+                                put("type", "error")
+                                put("message", rangeError)
+                            }))
+                        }
                         return
                     }
                     val rawProfile = obj["profile"]?.jsonPrimitive?.contentOrNull?.trim()

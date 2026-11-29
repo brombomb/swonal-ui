@@ -817,8 +817,15 @@ class SwonalRepository(
     }
 
     private fun applyDaemonHealth(health: DaemonHealth) {
-        _uiStateFlow.update {
-            it.copy(isMockMode = health.mockMode, weightLimits = WeightLimits.fromDaemon(health))
+        val limits = WeightLimits.fromDaemon(health)
+        val previous = _uiStateFlow.value.weightLimits
+        _uiStateFlow.update { it.copy(isMockMode = health.mockMode, weightLimits = limits) }
+        if (limits != previous) {
+            // The overload pill was worked out against the old range
+            val ui = _uiStateFlow.value
+            val userId = ui.activeUser?.id
+            val exerciseId = ui.activeExercise?.id
+            if (userId != null && exerciseId != null) scope.launch { refreshOverload(userId, exerciseId) }
         }
     }
 
@@ -905,7 +912,7 @@ class SwonalRepository(
     }
 
     private suspend fun refreshOverload(userId: String, exerciseId: String) {
-        runCatching { localEngine.getOverloadSuggestion(userId, exerciseId) }
+        runCatching { localEngine.getOverloadSuggestion(userId, exerciseId, _uiStateFlow.value.weightLimits) }
             .onSuccess { sug ->
                 if (_uiStateFlow.value.activeUser?.id == userId) {
                     _uiStateFlow.update { it.copy(overloadSuggestion = sug) }
