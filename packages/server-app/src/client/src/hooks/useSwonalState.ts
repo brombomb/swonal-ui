@@ -231,6 +231,9 @@ export function useSwonalState() {
   const [lastCompletedWorkoutSummary, setLastCompletedWorkoutSummary] =
     useState<WorkoutSummaryData | null>(null);
   const sessionPrsRef = useRef<SessionPrHit[]>([]);
+  // Bumped by each startWorkoutTemplate, so one overtaken while its session request ran doesn't
+  // send its first step's attachment over the newer routine's.
+  const workoutStartSeqRef = useRef(0);
 
   // Music state
   const [musicProviders, setMusicProviders] = useState<MusicProviderMeta[]>([]);
@@ -888,6 +891,7 @@ export function useSwonalState() {
       const targetUserId = template.userId || activeUser?.id;
       if (!targetUserId) return;
 
+      const startSeq = ++workoutStartSeqRef.current;
       const steps = flattenTemplateBlocks(template.blocks);
       setActiveTemplateName(template.name);
       setRoutineSteps(steps);
@@ -904,6 +908,7 @@ export function useSwonalState() {
         setSessionState((prev) => ({ ...prev, activeSessionId: session.id }));
       }
 
+      if (startSeq !== workoutStartSeqRef.current) return;
       if (steps[0]) {
         const firstStep = steps[0];
         setSelectedExerciseId(firstStep.exerciseId);

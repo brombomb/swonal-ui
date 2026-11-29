@@ -6,7 +6,8 @@ package com.swonal.kiosk.net
  * The daemon only runs the bar-tilt cutout while its accessory is BAR, so an automatic change
  * (next routine step, a new lifter's default, ...) must not land while resistance is engaged.
  * [apply] holds such a change back until [canSendNow] is true again, and [flush] sends it then.
- * An explicit pick by the lifter ([sendNow]) goes out at once and replaces anything held back.
+ * An explicit pick by the lifter ([sendNow]) replaces anything held back and is held the same way:
+ * an attachment never changes while resistance may be on.
  *
  * Every read-and-send of the held-back value runs under one lock, so a flush on the telemetry
  * thread can never send a stale value after a lifter's tap on the main thread.
@@ -39,13 +40,15 @@ class MotorAccessoryGate(
         private set
 
     /**
-     * The lifter picked [accessory]: send it now; it replaces any change still waiting. If no link
-     * accepted it (daemon link down), it is held instead and goes out on the next idle frame.
+     * The lifter picked [accessory]: it becomes the newest intent and replaces any change still
+     * waiting. It goes out at once if [canSendNow] confirms resistance is off; otherwise (weight on,
+     * no fresh telemetry, or no link accepted it) it is held and goes out on the next idle frame, or
+     * just before the next engage.
      */
     fun sendNow(accessory: String) {
         synchronized(lock) {
             setTarget(accessory)
-            pending = if (send(accessory)) null else accessory
+            deliverOrHold(accessory)
         }
     }
 
@@ -80,19 +83,24 @@ class MotorAccessoryGate(
 
     /**
      * The first frame on a link to the daemon that just (re)connected reports [reported]; before the
-     * link went away the daemon last reported [lastSeen]. If it now shows its boot default, it may
-     * have restarted and lost its attachment, so send this Kiosk's [target] again (held like
-     * [apply]), or, if this Kiosk never set one, what the daemon had. Telemetry can't prove whether
-     * the daemon applied a set before it went down (a frame built earlier can still carry the old
-     * value), so the Kiosk's own last intent wins. Nothing is sent if that already matches, and a
-     * change this Kiosk is holding wins (it goes out on the next idle frame). One step under the
-     * lock, so a concurrent [sendNow] is never overwritten; it doesn't bump [generation].
+     * link went away the daemon last reported [lastSeen]. A socket accepting a message only means it
+     * was queued, so a change sent just before the link dropped may never have arrived, and a
+     * daemon that restarted is back on its boot default. So if this Kiosk has a [target] and the
+     * daemon reports something else, send the target again (held like [apply]). If this Kiosk never
+     * set one and the daemon shows its HANDLES boot default, restore what the daemon had before.
+     * Nothing is sent if the report already matches, and a change this Kiosk is holding wins (it
+     * goes out on the next idle frame). One step under the lock, so a concurrent [sendNow] is never
+     * overwritten; it doesn't bump [generation].
      */
     fun restoreAfterReconnect(reported: String, lastSeen: String?) {
         synchronized(lock) {
             if (pending != null) return
-            if (!reported.equals(DAEMON_BOOT_ACCESSORY, ignoreCase = true)) return
-            val restoreTo = target ?: lastSeen ?: return
+            val own = target
+            val restoreTo = when {
+                own != null -> own
+                reported.equals(DAEMON_BOOT_ACCESSORY, ignoreCase = true) -> lastSeen ?: return
+                else -> return
+            }
             if (restoreTo.equals(reported, ignoreCase = true)) return
             target = restoreTo
             deliverOrHold(restoreTo)
@@ -100,20 +108,27 @@ class MotorAccessoryGate(
     }
 
     /**
-     * Resistance is about to be engaged: send a held change first, then run [engage] (which sends
-     * the enable) while still holding the lock, so no automatic change can slip in between and the
-     * set starts on the held attachment rather than on what the motor had. Weight is off at this
-     * point (the caller is turning it on), so the flush cannot switch attachments under load.
-     * Returns false, without calling [engage], if a held change couldn't be delivered: engaging then
-     * could let it land just after the load comes on. [sendHeld] sends the held change (defaults to
-     * the gate's own [send]); pass one bound to the link [engage] will use, so both messages go out
-     * on the same ordered connection. Neither may block or take other locks.
+     * Resistance is about to be engaged: send this Kiosk's [target] (a held change, or the last one
+     * sent) first, then run [engage] (which sends the enable) while still holding the lock, so no
+     * automatic change can slip in between and the set starts on the intended attachment rather
+     * than on what the motor had. The caller must have confirmed resistance is off (see
+     * [confirmsWeightOff]), so this send cannot switch attachments under load.
+     *
+     * The target goes out again even when nothing is held: an earlier send may have gone out on the
+     * other link (the server) and still be in flight, and only a copy on [engage]'s own ordered
+     * connection is sure to reach the daemon before the enable (the daemon ignores a set to the
+     * attachment it already has). [sendHeld] sends it (defaults to the gate's own [send]); pass one
+     * bound to the link [engage] will use. Returns false, without calling [engage], if it couldn't be
+     * sent: the change stays held. Neither may block or take other locks.
      */
     fun engageAfterFlush(sendHeld: (String) -> Boolean = send, engage: () -> Unit): Boolean {
         synchronized(lock) {
-            val accessory = pending
+            val accessory = pending ?: target
             if (accessory != null) {
-                if (!sendHeld(accessory)) return false
+                if (!sendHeld(accessory)) {
+                    pending = accessory
+                    return false
+                }
                 pending = null
             }
             engage()
@@ -148,12 +163,26 @@ class MotorAccessoryGate(
         const val ENGAGE_SETTLE_MS = 750L
 
         /**
-         * Whether an automatic change may go out now: the Kiosk is unlocked, and a recent frame that
-         * arrived after the last engage request says resistance is off, with at least
-         * [ENGAGE_SETTLE_MS] since that request (telemetry can still say "off" until the daemon acts
-         * on it). Fails closed: before the first frame, when frames stop, after an engage with no
-         * newer frame, or when the clock steps back, "off" is unknown and the change waits for the
-         * next idle frame.
+         * Whether telemetry shows resistance is off: a recent frame that arrived after the last
+         * engage request says so, with at least [ENGAGE_SETTLE_MS] since that request (telemetry can
+         * still say "off" until the daemon acts on it). Fails closed: before the first frame, when
+         * frames stop, after an engage with no newer frame, or when the clock steps back, "off" is
+         * unknown.
+         */
+        fun confirmsWeightOff(
+            engaged: Boolean,
+            nowMs: Long,
+            lastFrameAtMs: Long,
+            lastEngageRequestAtMs: Long = 0L
+        ): Boolean =
+            !engaged &&
+                lastFrameAtMs > 0L && (nowMs - lastFrameAtMs) in 0L..TELEMETRY_FRESH_MS &&
+                (lastEngageRequestAtMs <= 0L ||
+                    (lastFrameAtMs > lastEngageRequestAtMs && (nowMs - lastEngageRequestAtMs) !in 0L..ENGAGE_SETTLE_MS))
+
+        /**
+         * Whether a change may go out now: the Kiosk is unlocked and [confirmsWeightOff]. Otherwise
+         * it waits for the next idle frame.
          */
         fun allowsAutomaticSend(
             authRequired: Boolean,
@@ -161,10 +190,6 @@ class MotorAccessoryGate(
             nowMs: Long,
             lastFrameAtMs: Long,
             lastEngageRequestAtMs: Long = 0L
-        ): Boolean =
-            !authRequired && !engaged &&
-                lastFrameAtMs > 0L && (nowMs - lastFrameAtMs) in 0L..TELEMETRY_FRESH_MS &&
-                (lastEngageRequestAtMs <= 0L ||
-                    (lastFrameAtMs > lastEngageRequestAtMs && (nowMs - lastEngageRequestAtMs) !in 0L..ENGAGE_SETTLE_MS))
+        ): Boolean = !authRequired && confirmsWeightOff(engaged, nowMs, lastFrameAtMs, lastEngageRequestAtMs)
     }
 }

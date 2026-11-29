@@ -5,6 +5,8 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class MotorAccessoryGateTest {
 
@@ -51,9 +53,17 @@ class MotorAccessoryGateTest {
     }
 
     @Test
-    fun `a lifter's pick goes out even while engaged`() {
+    fun `a lifter's pick made under load waits until resistance is off`() {
         engaged = true
         gate.sendNow("BAR")
+        assertEquals(emptyList<String>(), sent)
+        assertEquals("BAR", gate.pending)
+        assertEquals("BAR", gate.target)
+        gate.flush()
+        assertEquals(emptyList<String>(), sent)
+
+        engaged = false
+        gate.flush()
         assertEquals(listOf("BAR"), sent)
         assertNull(gate.pending)
     }
@@ -152,6 +162,21 @@ class MotorAccessoryGateTest {
     }
 
     @Test
+    fun `a reconnect re-sends the target when the daemon reports another attachment`() {
+        // BAR was queued on a socket that closed before delivering it: the daemon still has ROPE.
+        gate.sendNow("BAR")
+        gate.restoreAfterReconnect(reported = "ROPE", lastSeen = "ROPE")
+        assertEquals(listOf("BAR", "BAR"), sent)
+        // Already on the target: nothing more.
+        gate.restoreAfterReconnect(reported = "bar", lastSeen = "ROPE")
+        assertEquals(listOf("BAR", "BAR"), sent)
+        // Under load it waits like any automatic change.
+        engaged = true
+        gate.restoreAfterReconnect(reported = "ROPE", lastSeen = "BAR")
+        assertEquals("BAR", gate.pending)
+    }
+
+    @Test
     fun `a reconnect sends nothing when the daemon still has the newest intent`() {
         // First connection ever, nothing picked: hydration does the first send.
         gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = null)
@@ -214,8 +239,31 @@ class MotorAccessoryGateTest {
         assertTrue(gate.engageAfterFlush { sent += "ENGAGE" })
         assertEquals(listOf("BAR", "ENGAGE"), sent)
         assertNull(gate.pending)
+        // Nothing held: the target still goes out again ahead of the enable.
         assertTrue(gate.engageAfterFlush { sent += "ENGAGE" })
-        assertEquals(listOf("BAR", "ENGAGE", "ENGAGE"), sent)
+        assertEquals(listOf("BAR", "ENGAGE", "BAR", "ENGAGE"), sent)
+    }
+
+    @Test
+    fun `with no attachment set the engage goes out alone`() {
+        assertTrue(gate.engageAfterFlush { sent += "ENGAGE" })
+        assertEquals(listOf("ENGAGE"), sent)
+    }
+
+    @Test
+    fun `an attachment flushed via the server is re-sent on the local link before a local enable`() {
+        // The server socket accepted BAR (queued, not yet delivered), then the local link came back
+        // and carries the enable: BAR must go ahead of it on the local link too.
+        engaged = true
+        gate.apply("BAR")
+        engaged = false
+        gate.flush()
+        assertEquals(listOf("BAR"), sent)
+        assertNull(gate.pending)
+
+        val local = mutableListOf<String>()
+        assertTrue(gate.engageAfterFlush(sendHeld = { local += it; true }) { local += "ENGAGE" })
+        assertEquals(listOf("BAR", "ENGAGE"), local)
     }
 
     @Test
@@ -234,18 +282,40 @@ class MotorAccessoryGateTest {
     }
 
     @Test
+    fun `a target that can't be re-sent before the engage refuses it and is held`() {
+        gate.sendNow("BAR")
+        assertNull(gate.pending)
+        var engageSent = false
+        assertFalse(gate.engageAfterFlush(sendHeld = { false }) { engageSent = true })
+        assertFalse(engageSent)
+        assertEquals("BAR", gate.pending)
+    }
+
+    @Test
     fun `nothing can be sent between the pre-engage flush and the engage`() {
         engaged = true
         gate.apply("BAR")
         // Another thread's automatic change made while the engage runs has to wait for the lock,
         // so it can only land after the engage (and then it is held, since the weight is going on).
-        val other = Thread { gate.apply("ROPE") }
+        val started = CountDownLatch(1)
+        val applied = CountDownLatch(1)
+        val other = Thread {
+            started.countDown()
+            gate.apply("ROPE")
+            applied.countDown()
+        }
+        var enteredDuringEngage = false
         assertTrue(gate.engageAfterFlush {
             other.start()
-            Thread.sleep(50)
+            assertTrue(started.await(2, TimeUnit.SECONDS))
+            // If apply could run while the lock is held, it would finish here.
+            enteredDuringEngage = applied.await(200, TimeUnit.MILLISECONDS)
             sent += "ENGAGE"
         })
-        other.join()
+        assertTrue(applied.await(2, TimeUnit.SECONDS))
+        other.join(2_000)
+        assertFalse(other.isAlive)
+        assertFalse(enteredDuringEngage)
         assertEquals(listOf("BAR", "ENGAGE"), sent)
         assertEquals("ROPE", gate.pending)
     }
@@ -261,6 +331,22 @@ class MotorAccessoryGateTest {
         val again = gate.generation
         assertTrue(gate.applyIfUnchangedSince("ROPE", again))
         assertEquals(listOf("BAR", "ROPE"), sent)
+    }
+
+    @Test
+    fun `weight-off confirmation ignores the lock but needs fresh telemetry and the settle window`() {
+        val engageAt = 50_000L
+        val settle = MotorAccessoryGate.ENGAGE_SETTLE_MS
+        assertTrue(MotorAccessoryGate.confirmsWeightOff(false, engageAt + settle + 1, engageAt + settle, engageAt))
+        // A second tap while the first enable may still be landing: not confirmed.
+        assertFalse(MotorAccessoryGate.confirmsWeightOff(false, engageAt + 400, engageAt + 380, engageAt))
+        // No telemetry, stale telemetry, or engaged: not confirmed.
+        assertFalse(MotorAccessoryGate.confirmsWeightOff(false, engageAt, 0L))
+        assertFalse(MotorAccessoryGate.confirmsWeightOff(false, engageAt, engageAt - MotorAccessoryGate.TELEMETRY_FRESH_MS - 1))
+        assertFalse(MotorAccessoryGate.confirmsWeightOff(true, engageAt, engageAt - 10))
+        // allowsAutomaticSend adds the lock.
+        assertFalse(MotorAccessoryGate.allowsAutomaticSend(true, false, engageAt, engageAt - 10))
+        assertTrue(MotorAccessoryGate.allowsAutomaticSend(false, false, engageAt, engageAt - 10))
     }
 
     @Test

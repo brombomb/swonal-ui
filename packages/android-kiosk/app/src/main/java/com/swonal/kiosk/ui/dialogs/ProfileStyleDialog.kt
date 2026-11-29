@@ -33,6 +33,8 @@ class ProfileStyleDialog : BaseSwonalDialog() {
         var localDark = p.isDark
         var localDemoPip = ui.showDemoPip
         var localAccessory = ui.preferredAccessory
+        val cardUserId = ui.activeUser?.id
+        var accessorySaveSeq = 0
         var localTelemetry = ui.telemetryDisplayMode
 
         val root = createCardRoot(20)
@@ -154,10 +156,14 @@ class ProfileStyleDialog : BaseSwonalDialog() {
         accRow.setOnClickListener {
             localAccessory = Accessories.cycle(localAccessory)
             accValueTv.text = Accessories.defaultLabel(localAccessory)
-            repo.setPreferredAccessory(localAccessory) { saved ->
-                // A failed save keeps the old default: show it again, and cycle on from it next tap.
-                if (!saved) accValueTv.post {
-                    localAccessory = repo.uiStateFlow.value.preferredAccessory
+            // Saved for the profile this card shows (refused if another lifter is active now). Once
+            // the latest tap's save is done, show what is actually saved, whatever the order the
+            // saves finished in, so the next tap cycles on from the saved value.
+            val request = ++accessorySaveSeq
+            repo.setPreferredAccessory(cardUserId, localAccessory) { _ ->
+                accValueTv.post {
+                    if (request != accessorySaveSeq) return@post
+                    localAccessory = cardUserId?.let { repo.uiStateFlow.value.preferredAccessories[it] }
                     accValueTv.text = Accessories.defaultLabel(localAccessory)
                 }
             }
