@@ -2024,8 +2024,6 @@ class MainActivity : AppCompatActivity() {
         com.swonal.kiosk.util.DevicePower.scope.launch {
             var lockAttempted = false
             var lockAcquired = false
-            var commandIssued = false
-            var commandFailed = false
             try {
                 // A late startup release must not clear the lock taken below.
                 startupLockReleaseJob?.join()
@@ -2048,43 +2046,46 @@ class MainActivity : AppCompatActivity() {
                     showPowerActionNotConfirmedOff(ctx, action, com.swonal.kiosk.util.WeightOffConfirmation.Result.STILL_ENGAGED)
                     return@launch
                 }
-                commandIssued = true
                 // A successful command never returns; bound the block in case it hangs without
                 // taking the device down.
                 repo.blockEngageForPowerAction(com.swonal.kiosk.net.SwonalRepository.POWER_COMMAND_ENGAGE_BLOCK_MS)
                 val res = com.swonal.kiosk.util.DevicePower.perform(action)
                 if (!res.isSuccess) {
-                    commandFailed = true
                     val reason = res.stderr.ifBlank { "root access denied" }
                     Toast.makeText(
                         ctx,
                         "Couldn't ${action.failureVerb}: $reason",
                         Toast.LENGTH_LONG
                     ).show()
+                } else {
+                    // Reported success but we're still running. Keep the lock, the engage block and
+                    // actionInProgress while the device goes down; if it's still up after the
+                    // timeout, it didn't go down, so treat it as a failure and release everything.
+                    kotlinx.coroutines.delay(com.swonal.kiosk.util.DevicePower.STILL_UP_TIMEOUT_MS)
+                    Toast.makeText(
+                        ctx,
+                        "Tonal didn't ${action.failureVerb}. Weight can be engaged again.",
+                        Toast.LENGTH_LONG
+                    ).show()
                 }
             } finally {
-                if (!commandIssued || commandFailed) {
-                    // Aborted before the command, or the command failed: engaging is allowed again.
-                    if (lockAttempted) {
-                        val released = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                            releaseDaemonLockAfterPowerAction(daemonUrl)
-                        }
-                        // Warn after any attempt: the daemon may have applied the lock even if its
-                        // response was lost.
-                        if (!released) {
-                            Toast.makeText(
-                                ctx,
-                                "Couldn't confirm the motor lock was released, so weight may not engage until Tonal restarts.",
-                                Toast.LENGTH_LONG
-                            ).show()
-                        }
+                // Only reached if the attempt was aborted, the command failed, or the device stayed
+                // up (a working command takes the device down first), so engaging is allowed again.
+                if (lockAttempted) {
+                    val released = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                        releaseDaemonLockAfterPowerAction(daemonUrl)
                     }
-                    repo.clearPowerActionEngageBlock()
-                } else {
-                    // Succeeded: the device may take a few seconds to go down. Keep the daemon lock;
-                    // it is gone after the reboot.
-                    repo.blockEngageForPowerAction()
+                    // Warn after any attempt: the daemon may have applied the lock even if its
+                    // response was lost.
+                    if (!released) {
+                        Toast.makeText(
+                            ctx,
+                            "Couldn't confirm the motor lock was released, so weight may not engage until Tonal restarts.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
+                repo.clearPowerActionEngageBlock()
                 com.swonal.kiosk.util.DevicePower.actionInProgress.set(false)
             }
         }

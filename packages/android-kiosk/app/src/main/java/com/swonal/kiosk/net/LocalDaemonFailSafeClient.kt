@@ -259,6 +259,20 @@ class LocalDaemonFailSafeClient(
         false
     }
 
+    /**
+     * Disengages and returns true only once the daemon has acknowledged it: its HTTP disable
+     * endpoint responds after the motor has been disabled. A WS send is also made, best effort,
+     * but only proves the request was queued, so it never counts.
+     */
+    suspend fun disableWeightAcknowledged(): Boolean {
+        sendIfOpen(buildJsonObject { put("type", "disable_weight") })
+        repeat(3) { attempt ->
+            if (postEmergencyDisableHttp()) return true
+            if (attempt < 2) delay(80L)
+        }
+        return false
+    }
+
     fun enableWeightDirect(): Boolean =
         sendIfOpen(buildJsonObject { put("type", "enable_weight") })
 

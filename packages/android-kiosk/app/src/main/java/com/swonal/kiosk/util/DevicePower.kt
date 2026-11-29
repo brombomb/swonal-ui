@@ -14,9 +14,10 @@ import kotlinx.coroutines.SupervisorJob
 object DevicePower {
 
     /**
-     * Process-wide, so a recreated activity can't start a second action or release the motor
-     * lock at startup while one is pending. Set until the action is aborted or its command fails;
-     * a successful command never returns (the device goes down).
+     * Process-wide, so a recreated activity can't start a second action, and neither it nor an app
+     * update can release the motor lock, while one is pending. Set until the action is aborted,
+     * its command fails, or the device is still up [STILL_UP_TIMEOUT_MS] after the command
+     * reported success; a working command never returns (the device goes down).
      */
     val actionInProgress = AtomicBoolean(false)
 
@@ -31,7 +32,9 @@ object DevicePower {
     ) {
         /** Framework reboot (`PowerManager.reboot`), falling back to init's reboot. */
         RESTART(
-            command = "sync; svc power reboot || reboot",
+            // Android 6's `svc power reboot` can swallow a framework error and exit 0, so init's
+            // reboot runs anyway if the framework hasn't taken the device down within 10 s.
+            command = "sync; svc power reboot; sleep 10; reboot",
             progressMessage = "Restarting Tonal…",
             failureVerb = "restart"
         ),
@@ -46,6 +49,9 @@ object DevicePower {
             failureVerb = "shut down"
         )
     }
+
+    /** How long the device may stay up after a command reports success before it counts as failed. */
+    const val STILL_UP_TIMEOUT_MS = 60_000L
 
     suspend fun perform(action: Action): RootShell.CommandResult = RootShell.run(action.command)
 }

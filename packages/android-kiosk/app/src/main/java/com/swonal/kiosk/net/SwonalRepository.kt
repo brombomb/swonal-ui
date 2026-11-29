@@ -1395,14 +1395,13 @@ class SwonalRepository(
      * received *after* the request, to report weight off (see [WeightOffConfirmation]). Unlike
      * [disableWeightAndAwait], neither a successful send nor a cached / default "off" frame counts
      * as proof, and server-relayed frames never do. Fails with
-     * [WeightOffConfirmation.Result.NO_RESPONSE] if the local daemon didn't take the request.
+     * [WeightOffConfirmation.Result.NO_RESPONSE] if the local daemon didn't acknowledge the request.
      */
     suspend fun disableWeightAndConfirmOff(timeoutMs: Long = 3_000L): WeightOffConfirmation.Result {
         // Best effort only: the server may not be connected to this Tonal's daemon.
         sendWs(buildJsonObject { put("type", "disable_weight") })
-        val localSent = localDaemon.emergencyDisableWeight()
-        // Baseline once the local daemon has taken the request: only frames after it count. Those
-        // frames are the daemon's acknowledgement (a WS send alone only proves it was queued).
+        val localSent = localDaemon.disableWeightAcknowledged()
+        // Baseline once the daemon has acknowledged applying the disable: only frames after it count.
         val localBefore = localDaemon.telemetryFrameCount
         if (!localSent) {
             return if (isWeightCurrentlyEngaged()) {
