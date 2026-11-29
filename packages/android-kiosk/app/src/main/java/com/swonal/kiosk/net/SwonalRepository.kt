@@ -533,6 +533,11 @@ class SwonalRepository(
         // A server frame between publishing its weight state and reconciling its attachment: the
         // timestamp still belongs to the previous frame, so "off" isn't confirmed for this one yet.
         if (reconcilingServerFrame) return false
+        // The local link has just (re)connected and its first frame isn't reconciled: the daemon
+        // may have restarted on HANDLES, and a fresh server frame can still describe it as it was
+        // before (the server may not have reported the restart yet), while an engage would go out
+        // on this new socket. Nothing is admitted until that first frame has run the restore check.
+        if (localDaemon.isConnectionAwaitingFirstFrame()) return false
         // A local frame counts only while its connection is still open and that connection's first
         // frame has been reconciled: a frame from a socket that dropped (or one reopened before its
         // first frame, e.g. after a daemon restart on HANDLES) says nothing about the motor now.

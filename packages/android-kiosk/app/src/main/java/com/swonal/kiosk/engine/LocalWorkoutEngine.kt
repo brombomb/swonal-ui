@@ -77,14 +77,20 @@ class LocalWorkoutEngine(
 
     fun getSessionState(): SharedSessionState = synchronized(stateLock) { sessionState }
 
-    private fun updateSessionState(transform: SharedSessionState.() -> SharedSessionState): SharedSessionState {
-        val next = synchronized(stateLock) {
+    /** Tests only: runs between a session-state change and its publication. */
+    @Volatile
+    internal var beforeSessionStatePublishForTest: (() -> Unit)? = null
+
+    private fun updateSessionState(transform: SharedSessionState.() -> SharedSessionState): SharedSessionState =
+        // Published under the same lock as the change, so updates reach the flow in the order they
+        // were made: a slow update can't publish its older state over a newer one (e.g. an old
+        // session's completion over a new routine's session). Setting a StateFlow never blocks.
+        synchronized(stateLock) {
             sessionState = sessionState.transform()
+            beforeSessionStatePublishForTest?.invoke()
+            _sessionStateFlow.value = sessionState
             sessionState
         }
-        _sessionStateFlow.value = next
-        return next
-    }
 
     suspend fun getAppState(daemonConnected: Boolean): AppStateResponse {
         val users = db.listUsers()

@@ -1024,7 +1024,11 @@ export function useSwonalState() {
           // Back to a free lift: drop the last routine item's pick for the exercise's own attachment.
           // Sent before the awaited /complete (as in finishActiveWorkout), so an exercise picked
           // while it runs sends its own attachment after this one rather than being overwritten.
-          if (activeExercise) sendWs({ type: 'set_accessory', accessory: activeExercise.accessory });
+          // Not on a partner rotation, as on main: the next lifter may already have resistance back
+          // on (the web-runtime gate follow-up handles that).
+          if (activeExercise && !result.partnerRotation) {
+            sendWs({ type: 'set_accessory', accessory: activeExercise.accessory });
+          }
           // Leave the routine now too, so activeAccessory reports the exercise's own attachment
           // (what was just sent) while /complete runs. The summary uses the PRs captured here; if
           // the request fails the routine stays finished, as it did when /complete returned an error.

@@ -115,6 +115,16 @@ class LocalDaemonFailSafeClient(
         val ws = currentSocket() ?: return false
         return ws === reconciledSocket
     }
+
+    /**
+     * True while a connection is open but its first frame hasn't been through [onTelemetryAccessory]
+     * yet: the daemon may just have restarted on HANDLES, and nothing else (not even a fresh frame
+     * relayed by the server, which may predate the restart) shows that yet.
+     */
+    fun isConnectionAwaitingFirstFrame(): Boolean {
+        val ws = currentSocket() ?: return false
+        return ws !== reconciledSocket
+    }
     @Volatile
     private var reconnectJob: Job? = null
     @Volatile

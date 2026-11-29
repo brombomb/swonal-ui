@@ -91,8 +91,10 @@ class LocalDaemonReconnectTest {
         val daemon1 = daemonSockets.poll(5, TimeUnit.SECONDS)!!
         waitUntil("first connection") { client.currentSocket() != null }
         assertFalse(client.hasReconciledCurrentConnection())
+        assertTrue(client.isConnectionAwaitingFirstFrame())
         daemon1.send(frame("BAR"))
         waitUntil("first frame reconciled") { client.hasReconciledCurrentConnection() }
+        assertFalse(client.isConnectionAwaitingFirstFrame())
         assertEquals("BAR", firstFrames.poll(1, TimeUnit.SECONDS))
 
         // The daemon restarts: the old connection drops, so its frames stop counting at once.
@@ -100,18 +102,24 @@ class LocalDaemonReconnectTest {
         daemon1.close(1001, "restart")
         waitUntil("old connection closed") { client.currentSocket() == null }
         assertFalse(client.hasReconciledCurrentConnection())
+        // No local connection: nothing to wait for on this link (the server link has its own check).
+        assertFalse(client.isConnectionAwaitingFirstFrame())
 
         // The new connection opens before its first frame: still not reconciled.
         val daemon2 = daemonSockets.poll(10, TimeUnit.SECONDS)!!
         waitUntil("second connection") { client.currentSocket() != null }
         assertFalse(client.hasReconciledCurrentConnection())
+        // Open before its first frame: admission is held, even if the server's frames look fresh.
+        assertTrue(client.isConnectionAwaitingFirstFrame())
 
         // Its first frame (the HANDLES boot default) is being reconciled: still not until it's done.
         daemon2.send(frame("HANDLES"))
         assertTrue(inCallback.await(5, TimeUnit.SECONDS))
         assertFalse(client.hasReconciledCurrentConnection())
+        assertTrue(client.isConnectionAwaitingFirstFrame())
         releaseCallback.countDown()
         waitUntil("second frame reconciled") { client.hasReconciledCurrentConnection() }
+        assertFalse(client.isConnectionAwaitingFirstFrame())
         assertEquals("HANDLES", firstFrames.poll(1, TimeUnit.SECONDS))
 
         client.stop()

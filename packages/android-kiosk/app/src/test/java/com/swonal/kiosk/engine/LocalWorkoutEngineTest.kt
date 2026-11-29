@@ -494,4 +494,29 @@ class LocalWorkoutEngineTest {
         // Completing it afterwards still records it.
         assertNotNull(engine.completeSession(newer.id)?.completedAt)
     }
+
+    @Test
+    fun `a slow session-state update cannot publish over a newer one`() {
+        // Update A (e.g. an old session's completion) pauses between its change and its publication;
+        // update B (e.g. a new routine's session) comes in meanwhile. The flow must end on B.
+        val aPaused = java.util.concurrent.CountDownLatch(1)
+        val releaseA = java.util.concurrent.CountDownLatch(1)
+        val pauseOnce = java.util.concurrent.atomic.AtomicBoolean(true)
+        engine.beforeSessionStatePublishForTest = {
+            if (pauseOnce.compareAndSet(true, false)) {
+                aPaused.countDown()
+                releaseA.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
+        val a = Thread { engine.setRestTimer(1_000L) }.apply { start() }
+        assertTrue(aPaused.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        val b = Thread { engine.setRestTimer(2_000L) }.apply { start() }
+        Thread.sleep(100) // give B the chance to overtake A, if it can
+        releaseA.countDown()
+        a.join(5_000)
+        b.join(5_000)
+        engine.beforeSessionStatePublishForTest = null
+        assertEquals(2_000L, engine.getSessionState().restTimerEndsAt)
+        assertEquals(engine.getSessionState(), engine.sessionStateFlow.value)
+    }
 }
