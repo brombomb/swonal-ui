@@ -522,6 +522,8 @@ class SwonalRepository(
      * way to one asked for while that set was saving or waiting.
      */
     private val exerciseChangeSeq = AtomicLong(0L)
+    /** The last [exerciseChangeSeq] request that changed the screen. Guarded by [telemetryLock]. */
+    private var appliedExerciseChangeSeq = 0L
     private val lastEnableTapMs = AtomicLong(0L)
     private val autoSelectedLibrespot = AtomicBoolean(false)
 
@@ -2181,6 +2183,7 @@ class SwonalRepository(
             if (applied) change(it) else it
         }
         if (applied) {
+            appliedExerciseChangeSeq = request
             lastAutoLoggedStepKey = null
             loggedAwaitingAdvance = null
             dropPendingAutoCompleteFire()
@@ -2379,9 +2382,11 @@ class SwonalRepository(
                 showsLoggedStep(now) && exerciseChangeSeq.get() == changeSeqAtLog
             }
             // Not advancing while the logged step is still shown: don't log it again meanwhile.
+            // Unless a change has applied since the log: then the lifter came back to this step
+            // themselves (e.g. Next, then Prev, with the weight off), and it is theirs to log again.
             val holdLoggedStep = {
                 synchronized(telemetryLock) {
-                    if (showsLoggedStep(_uiStateFlow.value)) {
+                    if (showsLoggedStep(_uiStateFlow.value) && appliedExerciseChangeSeq <= changeSeqAtLog) {
                         loggedAwaitingAdvance = LoggedStep(loggedSteps, loggedIdx, loggedExerciseId, user.id)
                     }
                 }
