@@ -702,6 +702,22 @@ def test_target_weight_starts_at_configured_minimum():
     cfg["safety"]["maximum_resistance_lb"] = 60.0
     assert MotorBridge(cfg).target_weight_lb == 7.0
 
+def test_health_reports_configured_resistance_range(monkeypatch):
+    # The kiosk and web views read the cap from /health so their dial and steppers match what
+    # set_weight accepts, instead of a hardcoded 5-200 lb range.
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    daemon_main._cli_mock_override = True
+    cfg = make_test_config(mock_mode=True)
+    cfg["safety"]["minimum_resistance_lb"] = 7.0
+    cfg["safety"]["maximum_resistance_lb"] = 60.0
+    monkeypatch.setattr(daemon_main, "load_config", lambda path=None: cfg)
+
+    with TestClient(daemon_main.app) as client:
+        body = client.get("/health").json()
+    assert body["minimum_resistance_lb"] == 7.0
+    assert body["maximum_resistance_lb"] == 60.0
+
+
 def test_load_config_reads_yaml_and_logs_source(tmp_path, caplog):
     cfg_file = tmp_path / "config.yaml"
     cfg_file.write_text('daemon:\n  host: "127.0.0.1"\nsafety:\n  allow_motor_commands: false\n')
