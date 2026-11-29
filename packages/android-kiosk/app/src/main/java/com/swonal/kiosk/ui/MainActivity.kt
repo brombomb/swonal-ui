@@ -927,7 +927,8 @@ class MainActivity : AppCompatActivity() {
             enabled = frame.weightEnabled,
             targetLb = frame.targetWeightLb,
             appliedLb = frame.appliedResistanceLb,
-            unit = unit
+            unit = unit,
+            maxLb = ui.weightLimits.maxLb
         )
         binding.leftCableBar.updateCable(frame.leftCable, unit)
         binding.rightCableBar.updateCable(frame.rightCable, unit)
@@ -941,8 +942,7 @@ class MainActivity : AppCompatActivity() {
         val centerInfo = when {
             pr1Rm != null && pr1Rm > 0 -> "${((frame.targetWeightLb / pr1Rm) * 100.0).roundToInt()}% 1RM"
             frame.modifierPct > 0 -> "+${frame.modifierPct}% ${frame.profileMode.uppercase(Locale.US)}"
-            Units.isKg(unit) -> "2.5–90 KG"
-            else -> "5–200 LB"
+            else -> ui.weightLimits.rangeLabel(unit)
         }
         if (centerInfo != lastWeightCenterInfo) {
             lastWeightCenterInfo = centerInfo

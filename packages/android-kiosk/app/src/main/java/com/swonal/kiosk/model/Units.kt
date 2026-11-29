@@ -46,20 +46,29 @@ object Units {
         return String.format(Locale.US, "%.1f", value)
     }
 
-    fun parseDisplayWeightToLb(displayValue: Double, unit: String): Double {
+    fun parseDisplayWeightToLb(
+        displayValue: Double,
+        unit: String,
+        limits: WeightLimits = WeightLimits.DEFAULT
+    ): Double {
         val rawLb = if (isKg(unit)) displayValue * KG_TO_LB else displayValue
         val halfRounded = round(rawLb * 2.0) / 2.0
-        return halfRounded.coerceIn(MIN_WEIGHT_LB, MAX_WEIGHT_LB)
+        return limits.clamp(halfRounded)
     }
 
-    fun stepWeightLb(currentLb: Double, deltaDisplay: Double, unit: String): Double {
+    fun stepWeightLb(
+        currentLb: Double,
+        deltaDisplay: Double,
+        unit: String,
+        limits: WeightLimits = WeightLimits.DEFAULT
+    ): Double {
         val nextLb = if (isKg(unit)) {
             val currentKg = lbToKg(currentLb)
             round(((currentKg + deltaDisplay) * KG_TO_LB) * 2.0) / 2.0
         } else {
             round((currentLb + deltaDisplay) * 2.0) / 2.0
         }
-        return nextLb.coerceIn(MIN_WEIGHT_LB, MAX_WEIGHT_LB)
+        return limits.clamp(nextLb)
     }
 
     fun dynamicModeDefaultPct(mode: String): Int = when (mode.lowercase(Locale.US)) {
@@ -90,12 +99,22 @@ object Units {
         return if (eff <= 0) 0.0 else round((baseWeightLb * eff / 100.0) * 2.0) / 2.0
     }
 
-    fun clampWeightForDynamicMode(weightLb: Double, profileMode: String, modifierPct: Int): Double {
-        val clamped = (round(weightLb * 2.0) / 2.0).coerceIn(MIN_WEIGHT_LB, MAX_WEIGHT_LB)
+    /**
+     * Base weight to send for [profileMode]: within [limits], and lowered when the mode's added
+     * percentage would take the total (base x (1 + pct)) over [limits]'s max, which the daemon
+     * refuses.
+     */
+    fun clampWeightForDynamicMode(
+        weightLb: Double,
+        profileMode: String,
+        modifierPct: Int,
+        limits: WeightLimits = WeightLimits.DEFAULT
+    ): Double {
+        val clamped = limits.clamp(round(weightLb * 2.0) / 2.0)
         val effMod = effectiveModifierPct(profileMode, modifierPct)
         val multiplier = 1.0 + effMod / 100.0
-        return if (clamped * multiplier > MAX_WEIGHT_LB) {
-            floor((MAX_WEIGHT_LB / multiplier) * 2.0) / 2.0
+        return if (clamped * multiplier > limits.maxLb) {
+            floor((limits.maxLb / multiplier) * 2.0) / 2.0
         } else {
             clamped
         }

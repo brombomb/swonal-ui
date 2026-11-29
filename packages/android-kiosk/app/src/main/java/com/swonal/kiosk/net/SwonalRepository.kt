@@ -56,6 +56,8 @@ data class KioskUiState(
     val daemonConnected: Boolean = false,
     val localFailSafeConnected: Boolean = false,
     val isMockMode: Boolean = false,
+    /** Resistance range to offer: the daemon's configured one once /health reports it, else 5–200 lb. */
+    val weightLimits: WeightLimits = WeightLimits.DEFAULT,
     val authRequired: Boolean = false,
     val authChecking: Boolean = false,
     val authError: String? = null,
@@ -500,9 +502,7 @@ class SwonalRepository(
                     }
                     if (connected) {
                         val health = localDaemon.fetchDirectHealth()
-                        if (health != null) {
-                            _uiStateFlow.update { it.copy(isMockMode = health.mockMode) }
-                        }
+                        if (health != null) applyDaemonHealth(health)
                     }
                 }
             }
@@ -813,8 +813,12 @@ class SwonalRepository(
             ?: runCatching {
                 if (prefs.syncMode == SyncMode.SERVER_SYNC && prefs.syncServerUrl.isNotBlank()) api.getDaemonHealth() else null
             }.getOrNull()
-        if (health != null) {
-            _uiStateFlow.update { it.copy(isMockMode = health.mockMode) }
+        if (health != null) applyDaemonHealth(health)
+    }
+
+    private fun applyDaemonHealth(health: DaemonHealth) {
+        _uiStateFlow.update {
+            it.copy(isMockMode = health.mockMode, weightLimits = WeightLimits.fromDaemon(health))
         }
     }
 
@@ -1362,7 +1366,9 @@ class SwonalRepository(
         val mode = profileMode ?: current.profileMode
         val rawMod = modifierPct ?: current.modifierPct
         val effMod = Units.effectiveModifierPct(mode, rawMod)
-        val safeLb = Units.clampWeightForDynamicMode(weightLb, mode, effMod)
+        // Never send outside the daemon's range: it would refuse, after the optimistic update
+        // below already showed the refused weight.
+        val safeLb = Units.clampWeightForDynamicMode(weightLb, mode, effMod, _uiStateFlow.value.weightLimits)
 
         // Optimistic target update so rapid +/-5 taps accumulate without server RTT loss
         _telemetryFlow.update {
@@ -1389,7 +1395,7 @@ class SwonalRepository(
         if (_uiStateFlow.value.authRequired) return
         val current = _telemetryFlow.value
         val unit = _uiStateFlow.value.activeUnit
-        val nextLb = Units.stepWeightLb(current.targetWeightLb, deltaDisplay, unit)
+        val nextLb = Units.stepWeightLb(current.targetWeightLb, deltaDisplay, unit, _uiStateFlow.value.weightLimits)
         setWeight(nextLb, current.profileMode, current.modifierPct, allowWhileEngaged = true)
     }
 

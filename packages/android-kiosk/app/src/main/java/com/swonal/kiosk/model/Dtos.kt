@@ -354,7 +354,10 @@ data class DaemonHealth(
     @SerialName("modifier_pct") val modifierPct: Int = 0,
     val accessory: String = "HANDLES",
     @SerialName("rep_count") val repCount: Int = 0,
-    @SerialName("mock_mode") val mockMode: Boolean = false
+    @SerialName("mock_mode") val mockMode: Boolean = false,
+    // The daemon's configured safety range; null from daemons that don't report it.
+    @SerialName("minimum_resistance_lb") val minimumResistanceLb: Double? = null,
+    @SerialName("maximum_resistance_lb") val maximumResistanceLb: Double? = null
 )
 
 @Serializable

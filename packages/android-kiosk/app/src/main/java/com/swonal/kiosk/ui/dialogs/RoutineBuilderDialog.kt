@@ -102,7 +102,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     mutableListOf(
                         DraftItem(
                             exerciseId = firstEx,
-                            targetWeightDisplay = Units.formatDisplayWeight(45.0, unit)
+                            targetWeightDisplay = Units.formatDisplayWeight(repo.uiStateFlow.value.weightLimits.clamp(45.0), unit)
                         )
                     )
                 } else {
@@ -166,7 +166,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     mutableListOf(
                         DraftItem(
                             exerciseId = defaultEx,
-                            targetWeightDisplay = Units.formatDisplayWeight(45.0, unit)
+                            targetWeightDisplay = Units.formatDisplayWeight(repo.uiStateFlow.value.weightLimits.clamp(45.0), unit)
                         )
                     )
                 } else {
@@ -381,9 +381,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     layoutParams = LinearLayout.LayoutParams(0, dp(32), 1f).apply { marginEnd = dp(4) }
                 })
                 paramsRow.addView(makeStepperButton("${formatWeight(item.targetWeightDisplay)} $unit") {
-                    val maxDisp = Units.formatDisplayWeight(Units.MAX_WEIGHT_LB, unit)
-                    val step = if (unit == "KG") 2.5 else 5.0
-                    item.targetWeightDisplay = if (item.targetWeightDisplay + step > maxDisp) step else item.targetWeightDisplay + step
+                    item.targetWeightDisplay = ui.weightLimits.nextRoutineWeightDisplay(item.targetWeightDisplay, unit)
                     renderBlocks()
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(0, dp(32), 1.2f).apply { marginEnd = dp(4) }
@@ -425,7 +423,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     pickExercise { chosenId ->
                         blk.items += DraftItem(
                             exerciseId = chosenId,
-                            targetWeightDisplay = Units.formatDisplayWeight(45.0, unit)
+                            targetWeightDisplay = Units.formatDisplayWeight(repo.uiStateFlow.value.weightLimits.clamp(45.0), unit)
                         )
                         renderBlocks()
                     }
