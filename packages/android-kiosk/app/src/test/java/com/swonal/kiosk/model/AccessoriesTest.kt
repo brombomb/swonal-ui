@@ -22,6 +22,13 @@ class AccessoriesTest {
     }
 
     @Test
+    fun `ankle-strap moves ignore the lifter default but honor an explicit item pick`() {
+        assertEquals("ANKLE_STRAPS", Accessories.resolve("ANKLE_STRAPS", null, "HANDLES"))
+        assertEquals("ANKLE_STRAPS", Accessories.resolve("ankle_straps", null, "BAR"))
+        assertEquals("ROPE", Accessories.resolve("ANKLE_STRAPS", "ROPE", "HANDLES"))
+    }
+
+    @Test
     fun `unknown or blank values are treated as unset`() {
         assertNull(Accessories.normalize("KETTLEBELL"))
         assertNull(Accessories.normalize("BODYWEIGHT"))

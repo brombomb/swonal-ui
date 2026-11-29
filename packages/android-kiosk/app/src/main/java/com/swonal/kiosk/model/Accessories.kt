@@ -4,7 +4,9 @@ import java.util.Locale
 
 /**
  * Tonal attachments a routine item or a lifter can pick, and the rule for which one an exercise
- * actually uses. BODYWEIGHT is a property of the exercise, never a pick.
+ * actually uses. BODYWEIGHT is a property of the exercise, never a pick. Ankle straps
+ * ([AccessoryCatalog.ANKLE_STRAPS]) belong to the movement too: a lifter's handles/bar/rope
+ * default doesn't replace them.
  */
 object Accessories {
     const val HANDLES = "HANDLES"
@@ -23,13 +25,13 @@ object Accessories {
 
     /**
      * The attachment an exercise uses, most specific first: the routine item's own pick, then the
-     * lifter's default, then the exercise's catalog accessory. Bodyweight movements stay bodyweight
-     * unless the routine item itself picks an attachment.
+     * lifter's default, then the exercise's catalog accessory. Bodyweight and ankle-strap movements
+     * keep their own accessory unless the routine item itself picks an attachment.
      */
     fun resolve(exerciseAccessory: String?, itemAccessory: String? = null, userDefault: String? = null): String {
         normalize(itemAccessory)?.let { return it }
         val catalog = exerciseAccessory?.trim()?.uppercase(Locale.US)?.ifEmpty { null } ?: HANDLES
-        if (catalog == BODYWEIGHT) return catalog
+        if (catalog == BODYWEIGHT || catalog == AccessoryCatalog.ANKLE_STRAPS) return catalog
         return normalize(userDefault) ?: catalog
     }
 
