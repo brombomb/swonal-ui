@@ -1,5 +1,6 @@
 package com.swonal.kiosk.ui.dialogs
 
+import com.swonal.kiosk.model.pickable
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.text.Editable
@@ -65,7 +66,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(40), 1f).apply { marginEnd = dp(8) }
         }
-        tabExercises = makePillButton("Free Lift Catalog (${ui.exercises.size})", active = false) {
+        tabExercises = makePillButton("Free Lift Catalog (${ui.exercises.pickable().size})", active = false) {
             selectedTab = 1
             renderContent()
         }.apply {
@@ -371,7 +372,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
     private fun renderExercisesTab() {
         val ui = repo.uiStateFlow.value
         val d = resources.displayMetrics.density
-        val allMuscles = listOf("ALL") + ui.exercises.map { it.muscleGroup }.distinct().sorted()
+        val allMuscles = listOf("ALL") + ui.exercises.pickable().map { it.muscleGroup }.distinct().sorted()
         val accessories = listOf("ALL") + AccessoryCatalog.ALL
 
         val searchRow = LinearLayout(requireContext()).apply {
@@ -400,11 +401,12 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
         val diceBtn = makePillButton("🎲", active = true) {
             val currentUi = repo.uiStateFlow.value
             val q = searchQuery.trim().lowercase()
-            val pool = currentUi.exercises.filter { ex ->
+            val library = currentUi.exercises.pickable()
+            val pool = library.filter { ex ->
                 (selectedMuscle == "ALL" || ex.muscleGroup == selectedMuscle) &&
                     (selectedAccessory == "ALL" || ex.accessory == selectedAccessory) &&
                     (q.isEmpty() || ex.name.lowercase().contains(q) || ex.muscleGroup.lowercase().contains(q))
-            }.ifEmpty { currentUi.exercises }
+            }.ifEmpty { library }
             if (pool.isNotEmpty()) {
                 val currentId = currentUi.activeExercise?.id
                 val candidates = pool.filter { it.id != currentId }.ifEmpty { pool }
@@ -488,7 +490,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
         val q = searchQuery.trim().lowercase()
         val prByEx = ui.prs.associateBy { it.exerciseId }
 
-        val filtered = ui.exercises.filter { ex ->
+        val filtered = ui.exercises.pickable().filter { ex ->
             (selectedMuscle == "ALL" || ex.muscleGroup.equals(selectedMuscle, ignoreCase = true)) &&
                 (selectedAccessory == "ALL" || ex.accessory.equals(selectedAccessory, ignoreCase = true)) &&
                 (q.isEmpty() || ex.name.lowercase().contains(q) || ex.muscleGroup.lowercase().contains(q))

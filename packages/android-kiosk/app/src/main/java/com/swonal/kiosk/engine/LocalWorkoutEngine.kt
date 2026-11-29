@@ -1,5 +1,7 @@
 package com.swonal.kiosk.engine
 
+import com.swonal.kiosk.db.BuiltInExerciseCatalog
+import com.swonal.kiosk.db.CatalogReconcileReport
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.model.Accessories
 import com.swonal.kiosk.model.AppStateResponse
@@ -60,13 +62,18 @@ class LocalWorkoutEngine(
     private data class LoginAttemptState(var failures: Int = 0, var lockedUntilMs: Long = 0L)
     private val loginAttempts = ConcurrentHashMap<String, LoginAttemptState>()
 
-    /** Seeds an empty install: built-in exercises from [builtInExercises] (the catalog), demo data from [seedJson]. */
+    /**
+     * Runs at every start: reconciles the built-in exercises with [catalog] (packages/catalog), then
+     * seeds demo data from [seedJson] into an empty install. Returns the reconcile report.
+     */
     suspend fun initialize(
         seedJson: String,
         includeDemoUsersAndRoutines: Boolean = true,
-        builtInExercises: List<Exercise>? = null
-    ) {
-        db.seedIfEmpty(seedJson, includeDemoUsersAndRoutines, builtInExercises)
+        catalog: BuiltInExerciseCatalog? = null,
+        /** Server sync configured: catalog writes are queued for the push. */
+        catalogInsertsDirty: Boolean = false
+    ): CatalogReconcileReport? {
+        val report = db.seedIfEmpty(seedJson, includeDemoUsersAndRoutines, catalog, catalogInsertsDirty)
         val users = db.listUsers()
         val firstUserId = users.firstOrNull()?.id.orEmpty()
         val partnerIds = users.take(2).map { it.id }
@@ -79,6 +86,7 @@ class LocalWorkoutEngine(
                 partnerUserIds = if (partnerUserIds.isNotEmpty()) partnerUserIds else listOfNotNull(savedActiveUser.takeIf { it.isNotBlank() })
             )
         }
+        return report
     }
 
     fun getSessionState(): SharedSessionState = synchronized(stateLock) { sessionState }
@@ -100,7 +108,9 @@ class LocalWorkoutEngine(
 
     suspend fun getAppState(daemonConnected: Boolean): AppStateResponse {
         val users = db.listUsers()
-        val exercises = db.listExercises()
+        // Retired built-ins included (marked retiredAt): history and routines resolve them by id;
+        // pickers and the library leave them out.
+        val exercises = db.listExercises(includeRetired = true)
         val templates = db.listTemplates()
         val state = getSessionState()
         val validActive = if (users.any { it.id == state.activeUserId }) {

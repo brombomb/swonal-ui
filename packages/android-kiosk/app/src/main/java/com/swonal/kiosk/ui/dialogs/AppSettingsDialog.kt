@@ -1,5 +1,6 @@
 package com.swonal.kiosk.ui.dialogs
 
+import com.swonal.kiosk.model.pickable
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
@@ -1399,7 +1400,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         val d = resources.displayMetrics.density
         val card = createSurfaceCard()
         card.addView(makeCardHeading(
-            "Exercise Catalog & Form Media (${repo.uiStateFlow.value.exercises.size})",
+            "Exercise Catalog & Form Media (${repo.uiStateFlow.value.exercises.pickable().size})",
             "Tap any exercise to edit its Form Demo Video/Image URL, or create a custom exercise"
         ))
 
@@ -1473,7 +1474,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         }
 
         fun renderCatalog() {
-            val all = repo.uiStateFlow.value.exercises
+            val all = repo.uiStateFlow.value.exercises.pickable()
             val muscles = listOf("All") + all.map { it.muscleGroup }.distinct().sorted()
             filterRow.removeAllViews()
             muscles.take(8).forEachIndexed { idx, m ->

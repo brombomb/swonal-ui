@@ -1,6 +1,7 @@
 package com.swonal.kiosk.net
 
 import android.os.SystemClock
+import com.swonal.kiosk.model.pickable
 import com.swonal.kiosk.audio.SwonalSoundEngine
 import com.swonal.kiosk.db.ExerciseCatalog
 import com.swonal.kiosk.db.SwonalDatabase
@@ -242,7 +243,9 @@ class SwonalRepository(
     private val seedCatalogJson: String? = null,
     secretCipherOverride: SecretCipher? = null,
     /** Built-in exercises: assets/catalog/exercises.json, copied from packages/catalog at build time. */
-    private val exerciseCatalogJson: String? = null
+    private val exerciseCatalogJson: String? = null,
+    /** Values older seeds wrote (assets/catalog/legacy-seed.json): lets the reconcile update old rows. */
+    private val exerciseLegacySeedJson: String? = null
 ) {
     private enum class TelemetrySource { NONE, SERVER, LOCAL }
 
@@ -868,14 +871,33 @@ class SwonalRepository(
     private suspend fun ensureLocalDatabaseReady() {
         if (localDbInitialized) return
         val seedJson = seedCatalogJson ?: "{}"
-        val builtInExercises = exerciseCatalogJson?.let { json ->
-            runCatching { ExerciseCatalog.parse(json).map { it.toExercise() } }
+        val catalog = exerciseCatalogJson?.let { json ->
+            runCatching { ExerciseCatalog.load(json, exerciseLegacySeedJson) }
                 .onFailure { t ->
                     runCatching { android.util.Log.e("SwonalRepo", "Exercise catalog unreadable: ${t.message}", t) }
                 }
                 .getOrNull()
         }
-        localEngine.initialize(seedJson, includeDemoUsersAndRoutines = true, builtInExercises = builtInExercises)
+        // Every start: brings the built-in exercises up to the bundled catalog (see ExerciseCatalogReconciler).
+        val report = localEngine.initialize(
+            seedJson,
+            includeDemoUsersAndRoutines = true,
+            catalog = catalog,
+            catalogInsertsDirty = hasRemoteSync()
+        )
+        report?.let { r ->
+            runCatching {
+                if (r.errors.isNotEmpty()) {
+                    android.util.Log.e("SwonalRepo", "Exercise catalog not applied: ${r.errors.joinToString("; ")}")
+                } else if (r.inserted + r.updated + r.linked + r.retired > 0 || r.skipped.isNotEmpty()) {
+                    android.util.Log.i(
+                        "SwonalRepo",
+                        "Exercise catalog: ${r.inserted} added, ${r.updated} updated, ${r.linked} linked, " +
+                            "${r.retired} retired, ${r.newer} newer, skipped ${r.skipped}"
+                    )
+                }
+            }
+        }
         localDbInitialized = true
     }
 
@@ -972,7 +994,7 @@ class SwonalRepository(
             // the movement is missing. Only pick a default when nothing is selected.
             val nextExId = current.activeExerciseId
                 ?: state.sessionState.activeExerciseId
-                ?: state.exercises.firstOrNull()?.id
+                ?: state.exercises.pickable().firstOrNull()?.id
             val dirty = runCatching { localDb.countDirtySyncRows() }.getOrDefault(0)
             _uiStateFlow.update {
                 it.copy(
@@ -2475,10 +2497,12 @@ class SwonalRepository(
                     refreshOverload(uid, step.exerciseId)
                 }
             }
-        } else if (ui.exercises.isNotEmpty()) {
-            val curIdx = ui.exercises.indexOfFirst { it.id == ui.activeExercise?.id }.coerceAtLeast(0)
-            val nextIdx = (curIdx + delta + ui.exercises.size) % ui.exercises.size
-            selectFreeExercise(ui.exercises[nextIdx])
+        } else if (ui.exercises.pickable().isNotEmpty()) {
+            // Free-lift cycling skips retired built-ins.
+            val library = ui.exercises.pickable()
+            val curIdx = library.indexOfFirst { it.id == ui.activeExercise?.id }.coerceAtLeast(0)
+            val nextIdx = (curIdx + delta + library.size) % library.size
+            selectFreeExercise(library[nextIdx])
         }
     }
 

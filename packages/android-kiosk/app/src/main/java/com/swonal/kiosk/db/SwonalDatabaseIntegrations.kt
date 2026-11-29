@@ -391,7 +391,7 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
 
     val exercises = mutableListOf<StoredExerciseSyncRecord>()
     c.prepare(
-        "SELECT id, name, muscle_group, accessory, recommended_height, recommended_rotation, recommended_angle, unilateral, notes, media_url, updated_at_ms, deleted_at_ms, allowed_heights, allowed_rotations, allowed_angles FROM exercises WHERE dirty_sync = 1"
+        "SELECT id, name, muscle_group, accessory, recommended_height, recommended_rotation, recommended_angle, unilateral, notes, media_url, updated_at_ms, deleted_at_ms, allowed_heights, allowed_rotations, allowed_angles, catalog_key, catalog_rev, catalog_hash, retired_at_ms FROM exercises WHERE dirty_sync = 1"
     ).useStmt { s ->
         while (s.step()) {
             exercises += StoredExerciseSyncRecord(
@@ -402,7 +402,11 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
                 updatedAtMs = s.getLong(10), deletedAtMs = getNullableLong(s, 11),
                 allowedHeights = getAllowedList(s, 12, ArmPositionSets.HEIGHT_RANGE),
                 allowedRotations = getAllowedList(s, 13, ArmPositionSets.ROTATION_RANGE),
-                allowedAngles = getAllowedList(s, 14, ArmPositionSets.ANGLE_RANGE)
+                allowedAngles = getAllowedList(s, 14, ArmPositionSets.ANGLE_RANGE),
+                catalogKey = getNullableText(s, 15),
+                catalogRev = getNullableLong(s, 16)?.toInt(),
+                catalogHash = getNullableText(s, 17),
+                retiredAtMs = getNullableLong(s, 18)
             )
         }
     }
@@ -582,6 +586,21 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
         bindAllowedSets(s, 12, existingOld.toPublicExercise())
         s.step()
     }
+    // The canonical row keeps the local catalog bookkeeping (the pull then fills or keeps it).
+    c.prepare(
+        """
+        UPDATE exercises SET
+            catalog_key = (SELECT catalog_key FROM exercises WHERE id = ?),
+            catalog_rev = (SELECT catalog_rev FROM exercises WHERE id = ?),
+            catalog_hash = (SELECT catalog_hash FROM exercises WHERE id = ?),
+            retired_at_ms = (SELECT retired_at_ms FROM exercises WHERE id = ?)
+        WHERE id = ? AND catalog_key IS NULL
+        """.trimIndent()
+    ).useStmt { s ->
+        for (i in 1..4) s.bindText(i, oldId)
+        s.bindText(5, newId)
+        s.step()
+    }
     c.prepare("UPDATE set_logs SET exercise_id = ? WHERE exercise_id = ?").useStmt { s ->
         s.bindText(1, newId)
         s.bindText(2, oldId)
@@ -624,6 +643,9 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
     }
 }
 
+/** A managedHash: 64 lowercase hex digits. */
+private val HASH_PATTERN = Regex("^[0-9a-f]{64}$")
+
 suspend fun SwonalDatabase.applyPulledSync(
     pull: SyncPullResponse,
     preferRemoteOnInitialImport: Boolean = false
@@ -641,22 +663,37 @@ suspend fun SwonalDatabase.applyPulledSync(
         ).useStmt { it.step() }
     }
 
-    // 1. Exercises (match by name first so server canonical UUIDs win cleanly)
+    // 1. Exercises (match by name, then by catalog key, so server canonical UUIDs win cleanly)
     for (ex in pull.exercises) {
+        val hasId = c.prepare("SELECT 1 FROM exercises WHERE id = ?").useStmt { s ->
+            s.bindText(1, ex.id)
+            s.step()
+        }
         val existingIdByName = c.prepare("SELECT id FROM exercises WHERE name = ?").useStmt { s ->
             s.bindText(1, ex.name)
             if (s.step()) s.getText(0) else null
         }
-        if (existingIdByName != null && existingIdByName != ex.id) {
-            remapExerciseIdUnlocked(c, existingIdByName, ex.id)
+        // The same built-in held here under another id and name (e.g. renamed on one side): merge by key.
+        val existingIdByKey = if (!hasId && existingIdByName == null && !ex.catalogKey.isNullOrBlank()) {
+            c.prepare(
+                "SELECT id FROM exercises WHERE catalog_key = ? ORDER BY deleted_at_ms IS NOT NULL, updated_at_ms DESC LIMIT 1"
+            ).useStmt { s ->
+                s.bindText(1, ex.catalogKey!!)
+                if (s.step()) s.getText(0) else null
+            }
+        } else null
+        val localId = existingIdByName ?: existingIdByKey
+        if (localId != null && localId != ex.id) {
+            remapExerciseIdUnlocked(c, localId, ex.id)
         }
         c.prepare(
             """
             INSERT INTO exercises(
                 id, name, muscle_group, accessory, recommended_height, recommended_rotation, recommended_angle,
                 unilateral, notes, media_url, updated_at_ms, deleted_at_ms, dirty_sync,
-                allowed_heights, allowed_rotations, allowed_angles
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                allowed_heights, allowed_rotations, allowed_angles,
+                catalog_key, catalog_rev, catalog_hash, retired_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = CASE WHEN $exWins THEN excluded.name ELSE exercises.name END,
                 muscle_group = CASE WHEN $exWins THEN excluded.muscle_group ELSE exercises.muscle_group END,
@@ -671,6 +708,15 @@ suspend fun SwonalDatabase.applyPulledSync(
                 allowed_rotations = CASE WHEN $exWins AND ? = 1 THEN excluded.allowed_rotations ELSE exercises.allowed_rotations END,
                 allowed_angles = CASE WHEN $exWins AND ? = 1 THEN excluded.allowed_angles ELSE exercises.allowed_angles END,
                 deleted_at_ms = CASE WHEN $exWins THEN excluded.deleted_at_ms ELSE exercises.deleted_at_ms END,
+                -- Catalog bookkeeping: key and retiredAt fill-only; rev and hash ride a winning write of the same key.
+                catalog_key = COALESCE(exercises.catalog_key, excluded.catalog_key),
+                catalog_rev = CASE WHEN $exWins AND excluded.catalog_rev IS NOT NULL
+                    AND (exercises.catalog_key IS NULL OR exercises.catalog_key = excluded.catalog_key)
+                    THEN excluded.catalog_rev ELSE exercises.catalog_rev END,
+                catalog_hash = CASE WHEN $exWins AND excluded.catalog_hash IS NOT NULL
+                    AND (exercises.catalog_key IS NULL OR exercises.catalog_key = excluded.catalog_key)
+                    THEN excluded.catalog_hash ELSE exercises.catalog_hash END,
+                retired_at_ms = COALESCE(exercises.retired_at_ms, excluded.retired_at_ms),
                 updated_at_ms = CASE WHEN $exWins THEN excluded.updated_at_ms ELSE exercises.updated_at_ms END,
                 dirty_sync = CASE WHEN $exWins THEN 0 ELSE exercises.dirty_sync END
             """.trimIndent()
@@ -689,9 +735,13 @@ suspend fun SwonalDatabase.applyPulledSync(
             bindNullableLong(s, 12, ex.deletedAtMs)
             // Missing allowed* -> '' for brand-new rows; existing rows keep local sets (flags 16-18).
             bindAllowedSets(s, 13, ex.toPublicExercise())
-            s.bindInt(16, if (ex.allowedHeights != null) 1 else 0)
-            s.bindInt(17, if (ex.allowedRotations != null) 1 else 0)
-            s.bindInt(18, if (ex.allowedAngles != null) 1 else 0)
+            bindNullableText(s, 16, ex.catalogKey?.takeIf { it.isNotBlank() })
+            if (ex.catalogRev != null && ex.catalogRev >= 1) s.bindInt(17, ex.catalogRev) else s.bindNull(17)
+            bindNullableText(s, 18, ex.catalogHash?.takeIf { HASH_PATTERN.matches(it) })
+            if (ex.retiredAtMs != null && ex.retiredAtMs > 0) s.bindLong(19, ex.retiredAtMs) else s.bindNull(19)
+            s.bindInt(20, if (ex.allowedHeights != null) 1 else 0)
+            s.bindInt(21, if (ex.allowedRotations != null) 1 else 0)
+            s.bindInt(22, if (ex.allowedAngles != null) 1 else 0)
             s.step()
         }
     }
@@ -903,7 +953,7 @@ suspend fun SwonalDatabase.exportRestoreBundle(): RestoreBundleDto = withDb { c 
         }
     }
     val exercises = mutableListOf<StoredExerciseSyncRecord>()
-    c.prepare("SELECT id, name, muscle_group, accessory, recommended_height, recommended_rotation, recommended_angle, unilateral, notes, media_url, updated_at_ms, deleted_at_ms, allowed_heights, allowed_rotations, allowed_angles FROM exercises").useStmt { s ->
+    c.prepare("SELECT id, name, muscle_group, accessory, recommended_height, recommended_rotation, recommended_angle, unilateral, notes, media_url, updated_at_ms, deleted_at_ms, allowed_heights, allowed_rotations, allowed_angles, catalog_key, catalog_rev, catalog_hash, retired_at_ms FROM exercises").useStmt { s ->
         while (s.step()) {
             exercises += StoredExerciseSyncRecord(
                 id = s.getText(0), name = s.getText(1), muscleGroup = s.getText(2), accessory = s.getText(3),
@@ -912,7 +962,11 @@ suspend fun SwonalDatabase.exportRestoreBundle(): RestoreBundleDto = withDb { c 
                 updatedAtMs = s.getLong(10), deletedAtMs = getNullableLong(s, 11),
                 allowedHeights = getAllowedList(s, 12, ArmPositionSets.HEIGHT_RANGE),
                 allowedRotations = getAllowedList(s, 13, ArmPositionSets.ROTATION_RANGE),
-                allowedAngles = getAllowedList(s, 14, ArmPositionSets.ANGLE_RANGE)
+                allowedAngles = getAllowedList(s, 14, ArmPositionSets.ANGLE_RANGE),
+                catalogKey = getNullableText(s, 15),
+                catalogRev = getNullableLong(s, 16)?.toInt(),
+                catalogHash = getNullableText(s, 17),
+                retiredAtMs = getNullableLong(s, 18)
             )
         }
     }

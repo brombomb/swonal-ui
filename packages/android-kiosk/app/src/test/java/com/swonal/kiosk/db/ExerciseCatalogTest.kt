@@ -5,6 +5,7 @@ import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.SwonalJson
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -43,6 +44,12 @@ class ExerciseCatalogTest {
         }
 
         fun catalog(): List<CatalogExercise> = ExerciseCatalog.parse(catalogJson())
+
+        val LEGACY_FILE = File("../../catalog/legacy-seed.json")
+
+        /** The catalog and the old seed values, as the app loads them for the startup reconcile. */
+        fun builtIn(entries: List<CatalogExercise> = catalog()): BuiltInExerciseCatalog =
+            BuiltInExerciseCatalog(entries, ExerciseCatalog.parseLegacy(LEGACY_FILE.readText()))
 
         /** RFC 9562 UUIDv5 (SHA-1 via MessageDigest; API 23 safe). The server test computes the same ids. */
         fun uuidV5(namespace: String, name: String): String {
@@ -136,6 +143,9 @@ class ExerciseCatalogTest {
         val generated = File("build/generated/catalogAssets/${ExerciseCatalog.ASSET_PATH}")
         assertTrue(generated.exists(), "${generated.path} missing: syncCatalogAssets did not run")
         assertEquals(catalogJson(), generated.readText())
+        val legacy = File("build/generated/catalogAssets/${ExerciseCatalog.LEGACY_ASSET_PATH}")
+        assertTrue(legacy.exists(), "${legacy.path} missing: syncCatalogAssets did not copy legacy-seed.json")
+        assertEquals(LEGACY_FILE.readText(), legacy.readText())
     }
 
     @Test
@@ -157,7 +167,7 @@ class ExerciseCatalogTest {
             engine.initialize(
                 File("src/main/assets/seed/seed_catalog.json").readText(),
                 includeDemoUsersAndRoutines = true,
-                builtInExercises = catalog().map { it.toExercise() }
+                catalog = builtIn()
             )
             val state = engine.getAppState(daemonConnected = false)
             val expected = catalog()
@@ -178,18 +188,19 @@ class ExerciseCatalogTest {
     @Test
     fun `demo seed on a library with older ids points at those rows and skips what is missing`() = runBlocking {
         // An install from before the catalog: the same 50 moves under other ids (old kiosk ids, or
-        // ids remapped onto a server's), all profiles deleted (e.g. by sync), and one move gone.
+        // ids remapped onto a server's), all profiles deleted (e.g. by sync), and one move gone
+        // (here: retired from the catalog, so the reconcile does not add it back).
         val db = SwonalDatabase(tempDir.resolve("legacy.db").toFile().absolutePath)
         try {
-            val legacy = catalog().map { it.toExercise().copy(id = UUID.randomUUID().toString()) }
-            db.seedIfEmpty("{}", includeDemoUsersAndRoutines = false, builtInExercises = legacy)
+            val legacy = catalog().map { it.toExercise().copy(id = UUID.randomUUID().toString(), catalogKey = null, catalogRev = null) }
+            db.seedIfEmpty(SwonalJson.encodeToString(SeedCatalogDto(exercises = legacy)), includeDemoUsersAndRoutines = false)
             db.withTx { c -> c.execSQL("DELETE FROM exercises WHERE name = 'Pallof Press'") }
 
             val engine = LocalWorkoutEngine(db = db, daemonSetWeight = { _, _, _ -> }, daemonResetReps = {})
             engine.initialize(
                 File("src/main/assets/seed/seed_catalog.json").readText(),
                 includeDemoUsersAndRoutines = true,
-                builtInExercises = catalog().map { it.toExercise() }
+                catalog = builtIn(catalog().map { if (it.name == "Pallof Press") it.copy(retired = true) else it })
             )
 
             val libraryIds = legacy.filter { it.name != "Pallof Press" }.map { it.id }.toSet()
