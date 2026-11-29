@@ -708,6 +708,49 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a step shown during a long outage gets its attachment once the weight is off after the link is back`() = withRepo {
+        repo.motorLinkGraceMs = 300L
+        startRepo()
+        startRoutine()
+        dropLink()
+        delay(700) // longer than the grace: no motor is expected any more
+        // Next goes through with no link to carry its attachment.
+        repo.stepRoutine(1)
+        assertOnStep(1, "Front Squat")
+        assertEquals("BAR", repo.pendingAttachmentResendForTest())
+
+        restoreLink()
+        // Under load: the attachment waits.
+        streamFrames(weightOn = true, forMs = 1_000)
+        assertEquals(emptyList<JsonObject>(), motorChanges())
+        // The weight reads off: the attachment shown goes out, once.
+        streamFrames(weightOn = false, forMs = 5_000) { accessoriesSent().isNotEmpty() }
+        streamFrames(weightOn = false, forMs = 500)
+        streamFrames(weightOn = true, forMs = 200)
+        streamFrames(weightOn = false, forMs = 500)
+        assertEquals(listOf("BAR"), accessoriesSent())
+        assertEquals(emptyList<JsonObject>(), commands("set_weight"))
+        assertEquals(null, repo.pendingAttachmentResendForTest())
+    }
+
+    @Test
+    fun `a step change that sends its own attachment leaves nothing to resend`() = withRepo {
+        startRepo()
+        startRoutine()
+        dropLink()
+        restoreLink()
+        clearCommands()
+        // The link is back with no frame yet: the attachment shown is owed.
+        withTimeout(5_000) { while (repo.pendingAttachmentResendForTest() != "HANDLES") delay(20) }
+
+        repo.stepRoutine(1)
+        assertOnStep(1, "Front Squat")
+        assertEquals(null, repo.pendingAttachmentResendForTest())
+        streamFrames(weightOn = false, forMs = 500)
+        assertEquals(listOf("BAR"), accessoriesSent())
+    }
+
+    @Test
     fun `with no motor at all a routine still steps through`() = withRepo {
         // No daemon link has carried anything or been seen by the repository this run.
         repo.localDaemon.stop()

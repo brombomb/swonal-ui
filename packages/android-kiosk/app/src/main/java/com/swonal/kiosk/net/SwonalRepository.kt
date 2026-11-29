@@ -28,7 +28,6 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
@@ -596,6 +595,8 @@ class SwonalRepository(
                     if (connected || wasConnected) motorLinkSeenAtMs = System.currentTimeMillis()
                     if (!connected) {
                         interruptAutoComplete()
+                        // Nothing to send it over now; the next reconnect decides again.
+                        synchronized(telemetryLock) { pendingAttachmentResend = null }
                     } else if (wasConnected) {
                         resendAttachmentAfterReconnect()
                     }
@@ -1291,7 +1292,7 @@ class SwonalRepository(
             val oldReps = prevRepCount
 
             _telemetryFlow.value = frame
-            telemetryFrameSeq.incrementAndGet()
+            resendPendingAttachment(frame)
             _vbtFlow.value = vbtTracker.update(frame)
 
             // Suppress edge-triggered cues & auto-log when transitioning between server WS & local fail-safe
@@ -1735,13 +1736,20 @@ class SwonalRepository(
      * (or just after) [KioskUiState.hardwareConnected] caught up. With no motor at all (no daemon,
      * or none seen for longer than that) the step changes as it always has, so routines still run
      * without a Tonal and a long outage doesn't leave the kiosk stuck on a step; the attachment of
-     * the step shown is resent once a link is back ([resendAttachmentAfterReconnect]).
+     * the step shown is resent once a link is back and the weight reads off ([pendingAttachmentResend]).
      */
     private fun motorLinkExpected(): Boolean {
         if (_uiStateFlow.value.hardwareConnected || localDaemon.connected.value) return true
         val seenAt = motorLinkSeenAtMs
-        return seenAt > 0L && System.currentTimeMillis() - seenAt <= MOTOR_LINK_GRACE_MS
+        return seenAt > 0L && System.currentTimeMillis() - seenAt <= motorLinkGraceMs
     }
+
+    /** [MOTOR_LINK_GRACE_MS]; unit tests shorten it rather than wait out the real one. */
+    @Volatile
+    internal var motorLinkGraceMs = MOTOR_LINK_GRACE_MS
+
+    /** Unit tests only: the attachment still owed to the motor ([pendingAttachmentResend]), if any. */
+    internal fun pendingAttachmentResendForTest(): String? = synchronized(telemetryLock) { pendingAttachmentResend?.accessory }
 
     /** [MotorSend.NO_LINK] counts as sent when there is no motor to keep in step ([motorLinkExpected]). */
     private fun sentUnlessMotorExpected(result: MotorSend): MotorSend =
@@ -1835,11 +1843,15 @@ class SwonalRepository(
     /**
      * @param allowWhileEngaged false for a step, exercise or workout change: skipped if the weight
      *   reads on by now (never switch the attachment under load), like [setWeight].
+     *   Left true (the default) only by a lifter's own pick (an attachment pill, or a set_accessory
+     *   command from the embedded server), which replaces
+     *   any attachment still owed for the exercise shown ([pendingAttachmentResend]).
      * @return whether it was sent, refused or reached no link, like [setWeight].
      */
     fun setAccessory(accessory: String, allowWhileEngaged: Boolean = true): MotorSend {
         beforeSetAccessoryForTest?.invoke()
         if (_uiStateFlow.value.authRequired) return MotorSend.REFUSED
+        if (allowWhileEngaged) synchronized(telemetryLock) { pendingAttachmentResend = null }
         if (!allowWhileEngaged && isWeightCurrentlyEngaged()) return MotorSend.REFUSED
         val sentLocal = if (localDaemon.connected.value) localDaemon.setAccessoryDirect(accessory) else false
         val sentServer = if (!sentLocal && canSendMotorViaServer()) {
@@ -1872,6 +1884,7 @@ class SwonalRepository(
      * still on the old step: with [disengageIfRefused] the weight is turned off, so that attachment
      * is never left under load. A weight no link carried is also taken back off the screen (the
      * target, mode and modifier [setWeight] shows before it sends), as the step stays the old one.
+     * Called under [telemetryLock]; notes what became of the attachment in [changeAttachmentSend].
      * Makes no suspend call.
      */
     private fun sendAttachmentAndWeight(
@@ -1879,9 +1892,12 @@ class SwonalRepository(
         disengageIfRefused: Boolean = true,
         sendWeight: () -> MotorSend
     ): MotorSend {
+        changeAttachmentSend = null
         if (accessory != null) {
-            val attachment = sentUnlessMotorExpected(setAccessory(accessory, allowWhileEngaged = false))
+            val sent = setAccessory(accessory, allowWhileEngaged = false)
+            val attachment = sentUnlessMotorExpected(sent)
             if (attachment != MotorSend.SENT) return attachment
+            changeAttachmentSend = sent
         }
         val before = _telemetryFlow.value
         val weight = sentUnlessMotorExpected(sendWeight())
@@ -1895,34 +1911,77 @@ class SwonalRepository(
         return weight
     }
 
-    /** Telemetry frames handled so far ([handleTelemetryFrame]). */
-    private val telemetryFrameSeq = AtomicLong(0L)
+    /** An attachment still owed to the motor for the exercise shown ([pendingAttachmentResend]). */
+    private class PendingAttachment(val exerciseId: String, val accessory: String)
 
-    @Volatile
-    private var attachmentResendJob: Job? = null
+    /**
+     * The attachment of the exercise shown, still to be sent once a link is up and a frame reads
+     * the weight off ([resendPendingAttachment]): set when a link comes back after a drop
+     * ([resendAttachmentAfterReconnect]) and when a step, exercise or workout change is shown
+     * without its attachment because no link carried it ([noteChangeAttachment]). Sent once.
+     * Cleared by a change that sends its own attachment, by the lifter picking an attachment
+     * ([setAccessory]), by Finish and when the link drops (the next reconnect sets it again).
+     * Guarded by [telemetryLock].
+     */
+    private var pendingAttachmentResend: PendingAttachment? = null
+
+    /**
+     * What the last [sendAttachmentAndWeight] did with its attachment: [MotorSend.SENT] if a link
+     * carried it, [MotorSend.NO_LINK] if none did and it counted as sent (no motor expected), null
+     * if it had none (or didn't get that far). Read by the change that called it, in the same
+     * [telemetryLock] block ([noteChangeAttachment]).
+     */
+    private var changeAttachmentSend: MotorSend? = null
+
+    /** Under [telemetryLock]: the attachment of the exercise now shown is owed to the motor. */
+    private fun markAttachmentResendPending() {
+        val ex = _uiStateFlow.value.activeExercise
+        pendingAttachmentResend = if (ex != null) PendingAttachment(ex.id, ex.accessory) else null
+    }
+
+    /**
+     * Under [telemetryLock], as a step, exercise or workout change is shown: if a link carried its
+     * attachment, nothing is owed any more; if none did, the attachment now shown is owed.
+     */
+    private fun noteChangeAttachment() {
+        when (changeAttachmentSend) {
+            MotorSend.SENT -> pendingAttachmentResend = null
+            MotorSend.NO_LINK -> markAttachmentResendPending()
+            else -> Unit
+        }
+        changeAttachmentSend = null
+    }
 
     /**
      * A motor link is back after a drop ([start]): a step, exercise or workout change shown while
      * it was down (once no motor was expected any more, see [motorLinkExpected]) never reached the
-     * motor. Resends the attachment of the exercise shown, once, and only if the weight reads off;
-     * not the weight, which the lifter may have set since. Decided on the first telemetry frame
-     * handled after the link came back, not the last one from before the drop (nothing is sent if
-     * none comes within [RECONNECT_FRAME_WAIT_MS]). Read and sent under [telemetryLock], so it
-     * can't land between a step change's send and the step it shows. A later reconnect replaces
-     * one still waiting.
+     * motor. The attachment of the exercise shown is resent once a telemetry frame from that link
+     * reads the weight off ([resendPendingAttachment]); not the weight, which the lifter may have
+     * set since.
      */
     private fun resendAttachmentAfterReconnect() {
-        val framesAtReconnect = telemetryFrameSeq.get()
-        attachmentResendJob?.cancel()
-        attachmentResendJob = scope.launch {
-            val fresh = withTimeoutOrNull(RECONNECT_FRAME_WAIT_MS) {
-                while (telemetryFrameSeq.get() == framesAtReconnect) delay(50L)
-            }
-            if (fresh == null) return@launch
-            synchronized(telemetryLock) {
-                val accessory = _uiStateFlow.value.activeExercise?.accessory ?: return@synchronized
-                setAccessory(accessory, allowWhileEngaged = false)
-            }
+        synchronized(telemetryLock) { markAttachmentResendPending() }
+    }
+
+    /**
+     * Called by [handleTelemetryFrame], under [telemetryLock], for a [frame] already made the
+     * current one: with an attachment owed, the hardware connected and the weight reading off,
+     * sends it (refused if the weight reads on by then), but only while the exercise it is for is
+     * still the one shown. Sent once: cleared when sent, or when the exercise shown is another;
+     * otherwise tried again on the next frame that reads off. Nothing to do on most frames.
+     */
+    private fun resendPendingAttachment(frame: TelemetryFrame) {
+        val pending = pendingAttachmentResend ?: return
+        if (frame.weightEnabled) return
+        val ui = _uiStateFlow.value
+        if (!ui.hardwareConnected) return
+        val ex = ui.activeExercise
+        if (ex == null || ex.id != pending.exerciseId || ex.accessory != pending.accessory) {
+            pendingAttachmentResend = null
+            return
+        }
+        if (setAccessory(pending.accessory, allowWhileEngaged = false) == MotorSend.SENT) {
+            pendingAttachmentResend = null
         }
     }
 
@@ -2385,6 +2444,7 @@ class SwonalRepository(
             lastAutoLoggedStepKey = null
             loggedAwaitingAdvance = null
             dropPendingAutoCompleteFire()
+            noteChangeAttachment()
         } else {
             // Sent, but no longer the change to show (the screen moved on meanwhile).
             disableWeight()
@@ -2697,6 +2757,7 @@ class SwonalRepository(
                             // Engaged but nothing to change (same exercise and load): nothing to send.
                             // Nor anything to hold for if the weight comes on (or the link drops)
                             // during the send: the step shown keeps its attachment and load either way.
+                            changeAttachmentSend = null
                             if (!stillEngaged) sendResult = sendNextStep()
                             val sent = !stillEngaged && sendResult == MotorSend.SENT
                             refused = needsWeightOff && !sent
@@ -2707,6 +2768,7 @@ class SwonalRepository(
                                 }
                                 if (advanced) {
                                     loggedAwaitingAdvance = null
+                                    noteChangeAttachment()
                                 } else if (needsWeightOff) {
                                     // Sent, but a step change was asked for meanwhile: don't leave
                                     // the next step's attachment and load on under the step shown.
@@ -2766,7 +2828,10 @@ class SwonalRepository(
                 null
             }
             lastAutoLoggedStepKey = null
-            synchronized(telemetryLock) { loggedAwaitingAdvance = null }
+            synchronized(telemetryLock) {
+                loggedAwaitingAdvance = null
+                pendingAttachmentResend = null
+            }
             _uiStateFlow.update {
                 it.copy(
                     activeTemplateName = null,
@@ -3260,9 +3325,6 @@ class SwonalRepository(
          * the step rather than show it without its setup.
          */
         private const val MOTOR_LINK_GRACE_MS = 15_000L
-
-        /** How long [resendAttachmentAfterReconnect] waits for a frame from the link that came back. */
-        private const val RECONNECT_FRAME_WAIT_MS = 2_000L
 
         fun findLibrespotDevice(devices: List<MusicDevice>): MusicDevice? {
             return devices.firstOrNull {
