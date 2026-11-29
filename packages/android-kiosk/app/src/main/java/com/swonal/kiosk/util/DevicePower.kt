@@ -20,9 +20,12 @@ object DevicePower {
      * update can release the motor lock, while one is pending. Cleared only if the attempt is
      * aborted before the command, or the command fails quickly ([QUICK_FAILURE_MS]). Once the
      * command is really running, a timed-out su client doesn't stop it (Magisk runs it in a shell
-     * of its own), so the lock is kept until the device reboots ([markLockedUntilReboot]).
+     * of its own), so the lock is kept until the device reboots ([lockedUntilReboot]).
      */
     val actionInProgress = AtomicBoolean(false)
+
+    /** Guards a retry from the locked-until-reboot state against double taps. */
+    val retryInFlight = AtomicBoolean(false)
 
     /** Runs power actions outside any activity's lifecycle, so recreating the activity can't cancel one. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -67,29 +70,68 @@ object DevicePower {
     const val QUICK_FAILURE_MS = 5_000L
 
     private const val PREFS = "swonal_power_action"
-    private const val KEY_LOCKED_BOOT = "locked_until_reboot_boot_ms"
+    private const val KEY_BOOT_ID = "locked_until_reboot_boot_id"
+    private const val KEY_ELAPSED = "locked_until_reboot_elapsed_ms"
 
-    /** Wall-clock time of this boot; the same for the whole boot, different after a reboot. */
-    private fun bootTimeMs(): Long = System.currentTimeMillis() - SystemClock.elapsedRealtime()
+    /**
+     * Set while the motor stays locked until the next reboot: a power command was issued and may
+     * still take the device down. [actionInProgress] is set too. Restart / Shut Down may be retried
+     * from this state (the lock stays held), but nothing releases the lock.
+     */
+    val lockedUntilReboot = AtomicBoolean(false)
 
-    /** Remembers (across kiosk process restarts) that the motor lock must stay held until the next reboot. */
+    /** Kernel boot ID: unique per boot and readable by apps. Null if it can't be read. */
+    private fun bootId(): String? =
+        runCatching { java.io.File("/proc/sys/kernel/random/boot_id").readText().trim() }
+            .getOrNull()?.takeIf { it.isNotEmpty() }
+
+    /**
+     * Remembers, across kiosk process restarts, that the motor lock must stay held until the next
+     * reboot. Written synchronously, before the command runs, so a crash mid-command can't lose it.
+     */
     fun markLockedUntilReboot(context: Context) {
+        lockedUntilReboot.set(true)
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
-            .putLong(KEY_LOCKED_BOOT, bootTimeMs()).apply()
+            .putString(KEY_BOOT_ID, bootId() ?: "")
+            .putLong(KEY_ELAPSED, SystemClock.elapsedRealtime())
+            .commit()
+    }
+
+    /** Forgets the marker: the command failed quickly, so nothing is pending. */
+    fun clearLockedUntilReboot(context: Context) {
+        lockedUntilReboot.set(false)
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().clear().commit()
     }
 
     /**
      * Call at startup, before anything may release the maintenance lock. If an earlier kiosk process
-     * left the lock held for this boot, mark an action as in progress again so nothing releases it.
-     * Returns true in that case.
+     * left the lock held for this boot, mark it locked again so nothing releases it, and return true.
+     * A marker from an earlier boot is deleted.
      */
     fun restoreLockedUntilReboot(context: Context): Boolean {
-        val stored = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_LOCKED_BOOT, 0L)
-        // Same boot if the boot time matches (allowing for clock adjustments); otherwise it's stale.
-        val sameBoot = stored > 0L && kotlin.math.abs(bootTimeMs() - stored) < 120_000L
-        if (sameBoot) actionInProgress.set(true)
-        return sameBoot
+        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!prefs.contains(KEY_ELAPSED)) return false
+        val storedBootId = prefs.getString(KEY_BOOT_ID, "").orEmpty()
+        val storedElapsed = prefs.getLong(KEY_ELAPSED, Long.MAX_VALUE)
+        val currentBootId = bootId()
+        val sameBoot = if (storedBootId.isNotEmpty() && currentBootId != null) {
+            storedBootId == currentBootId
+        } else {
+            // No boot ID: uptime only grows within a boot, so a smaller uptime means a reboot.
+            // (Unsure means same boot: staying locked is the safe side.)
+            SystemClock.elapsedRealtime() >= storedElapsed
+        }
+        if (!sameBoot) {
+            prefs.edit().clear().commit()
+            return false
+        }
+        lockedUntilReboot.set(true)
+        actionInProgress.set(true)
+        return true
     }
+
+    const val LOCKED_UNTIL_REBOOT_MESSAGE =
+        "Weight is locked until Tonal restarts. Tap Restart in Settings, or hold the power button."
 
     /** Runs the root command; null if the device is still up after [COMMAND_TIMEOUT_MS]. */
     suspend fun perform(action: Action): RootShell.CommandResult? =

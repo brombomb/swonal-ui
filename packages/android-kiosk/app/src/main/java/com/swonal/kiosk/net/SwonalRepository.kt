@@ -1307,7 +1307,12 @@ class SwonalRepository(
         }
 
         if (isEngageBlockedForPowerAction()) {
-            _effectsFlow.tryEmit(KioskEffect.ShowMessage("Tonal is restarting or shutting down"))
+            val message = if (com.swonal.kiosk.util.DevicePower.lockedUntilReboot.get()) {
+                com.swonal.kiosk.util.DevicePower.LOCKED_UNTIL_REBOOT_MESSAGE
+            } else {
+                "Tonal is restarting or shutting down"
+            }
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(message))
             return
         }
         if (engageBlockedWhileAsleep) {
