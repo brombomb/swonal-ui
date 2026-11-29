@@ -309,6 +309,39 @@ async def test_flagged_loads_accepted_while_weight_off():
 
 
 @pytest.mark.asyncio
+async def test_flagged_loads_refused_while_hardware_latch_engaged():
+    """A firmware-handled handle press engages the board while the daemon's flag stays off."""
+
+    class LatchedCtrl:
+        def __init__(self):
+            self.telemetry = SimpleNamespace(device_enabled=True)
+            self.configured_profile = object()
+            self.profiles = []
+
+        def configure_resistance(self, profile):
+            self.profiles.append(profile)
+
+    ctrl = LatchedCtrl()
+    bridge = MotorBridge(make_test_config(mock_mode=False), controller=ctrl)
+    bridge.state = "IDLE_WEIGHT_OFF"
+    assert bridge.weight_enabled is False
+
+    with pytest.raises(MotorLoadRefused) as weight_exc:
+        await bridge.set_target_weight(80.0, require_disengaged=True)
+    assert weight_exc.value.code == "ENGAGED"
+    with pytest.raises(MotorLoadRefused) as acc_exc:
+        await bridge.set_accessory("ROPE", require_disengaged=True)
+    assert acc_exc.value.code == "ENGAGED"
+    assert ctrl.profiles == []
+    assert bridge.active_accessory == "HANDLES"
+
+    # Both report weight off: accepted
+    ctrl.telemetry.device_enabled = False
+    await bridge.set_accessory("ROPE", require_disengaged=True)
+    assert bridge.active_accessory == "ROPE"
+
+
+@pytest.mark.asyncio
 async def test_unflagged_loads_unchanged_while_engaged():
     """The lifter's own +/- and mode adjust the lift in hand; an attachment change disengages first."""
     bridge = MotorBridge(make_test_config(mock_mode=True))

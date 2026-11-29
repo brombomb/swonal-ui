@@ -803,8 +803,20 @@ class MotorBridge:
         """Raise MotorLoadRefused unless a ``require_disengaged`` load may go to the motor now."""
         if self._link_lost:
             raise MotorLoadRefused("LINK_LOST", "Refused: motor board link lost (reconnecting)")
-        if self.weight_enabled:
+        if self.weight_enabled or self._hardware_reports_engaged():
             raise MotorLoadRefused("ENGAGED", "Refused: weight is engaged")
+
+    def _hardware_reports_engaged(self) -> bool:
+        """The motor board's own enable latch (device_enabled) is on.
+
+        It can be on while ``weight_enabled`` is False: the board engages by itself on a handle
+        button it handles in firmware, until _check_uncommanded_engage disengages it after its
+        grace period. A flagged load must not land on the motor in that window either.
+        """
+        if self.mock_mode or self._controller is None:
+            return False
+        telemetry = getattr(self._controller, "telemetry", None)
+        return bool(getattr(telemetry, "device_enabled", False))
 
     async def set_target_weight(
         self,
