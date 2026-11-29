@@ -195,9 +195,7 @@ const PUBLIC_USER_SELECT = {
           select: PUBLIC_USER_SELECT,
           orderBy: { createdAt: 'asc' },
         }),
-        // Retired built-ins stay in /state so routines and history still resolve them by id; the web
-        // client keeps them out of its pickers and library (they carry retiredAt).
-        getExercisesCatalog({ includeRetired: true }),
+        getExercisesCatalog(),
         prisma.workoutTemplate.findMany({ where: { deletedAt: null }, orderBy: { createdAt: 'desc' } }),
       ]);
       res.json({
@@ -346,8 +344,7 @@ const PUBLIC_USER_SELECT = {
           : req.query.unilateral === 'false'
             ? false
             : undefined;
-      const includeRetired = req.query.includeRetired === 'true';
-      const exercises = await getExercisesCatalog({ muscleGroup, accessory, unilateral, includeRetired });
+      const exercises = await getExercisesCatalog({ muscleGroup, accessory, unilateral });
       res.json(exercises);
     } catch (err) {
       next(err);

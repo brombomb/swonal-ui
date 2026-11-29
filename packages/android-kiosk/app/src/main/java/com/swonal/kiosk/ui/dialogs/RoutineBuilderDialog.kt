@@ -1,6 +1,5 @@
 package com.swonal.kiosk.ui.dialogs
 
-import com.swonal.kiosk.model.pickable
 import android.app.AlertDialog
 import android.graphics.Color
 import android.os.Bundle
@@ -100,7 +99,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
             }
         }
         if (draftBlocks.isEmpty()) {
-            val firstEx = ui.exercises.pickable().firstOrNull()?.id.orEmpty()
+            val firstEx = ui.exercises.firstOrNull()?.id.orEmpty()
             draftBlocks += DraftBlock(
                 blockType = "STRAIGHT_SET",
                 restSeconds = 60,
@@ -164,7 +163,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         })
         blockHeader.addView(makePillButton("+ Add Block", active = true) {
-            val defaultEx = repo.uiStateFlow.value.exercises.pickable().firstOrNull()?.id.orEmpty()
+            val defaultEx = repo.uiStateFlow.value.exercises.firstOrNull()?.id.orEmpty()
             draftBlocks += DraftBlock(
                 blockType = "STRAIGHT_SET",
                 restSeconds = 60,
@@ -433,7 +432,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
             }
 
             card.addView(makePillButton("+ Add Exercise to Block") {
-                val defaultEx = ui.exercises.pickable().firstOrNull()?.id.orEmpty()
+                val defaultEx = ui.exercises.firstOrNull()?.id.orEmpty()
                 if (defaultEx.isNotEmpty()) {
                     pickExercise { chosenId ->
                         blk.items += DraftItem(
@@ -498,7 +497,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
     }
 
     private fun pickExercise(onChosen: (String) -> Unit) {
-        val exercises = repo.uiStateFlow.value.exercises.pickable()
+        val exercises = repo.uiStateFlow.value.exercises
         if (exercises.isEmpty()) return
         val names = exercises.map { "${it.name} (${it.muscleGroup})" }.toTypedArray()
         val builder = AlertDialog.Builder(requireContext())

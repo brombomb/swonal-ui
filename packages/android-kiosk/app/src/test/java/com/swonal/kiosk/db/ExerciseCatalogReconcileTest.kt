@@ -2,7 +2,6 @@ package com.swonal.kiosk.db
 
 import androidx.sqlite.execSQL
 import com.swonal.kiosk.model.ArmPositionSets
-import com.swonal.kiosk.model.pickable
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -42,23 +41,21 @@ class ExerciseCatalogReconcileTest {
         val dirty: Int,
         val catalogKey: String?,
         val catalogRev: Int?,
-        val catalogHash: String?,
-        val retiredAtMs: Long?
+        val catalogHash: String?
     )
 
     private fun rows(): List<Row> = runBlocking {
         db.withDb { c ->
             c.prepare(
                 "SELECT id, name, recommended_rotation, allowed_rotations, notes, media_url, updated_at_ms, deleted_at_ms, " +
-                    "dirty_sync, catalog_key, catalog_rev, catalog_hash, retired_at_ms FROM exercises ORDER BY id"
+                    "dirty_sync, catalog_key, catalog_rev, catalog_hash FROM exercises ORDER BY id"
             ).useStmt { s ->
                 val out = mutableListOf<Row>()
                 while (s.step()) {
                     out += Row(
                         s.getText(0), s.getText(1), s.getInt(2), s.getText(3), db.getNullableText(s, 4),
                         db.getNullableText(s, 5), s.getLong(6), db.getNullableLong(s, 7), s.getInt(8),
-                        db.getNullableText(s, 9), db.getNullableLong(s, 10)?.toInt(), db.getNullableText(s, 11),
-                        db.getNullableLong(s, 12)
+                        db.getNullableText(s, 9), db.getNullableLong(s, 10)?.toInt(), db.getNullableText(s, 11)
                     )
                 }
                 out
@@ -180,7 +177,6 @@ class ExerciseCatalogReconcileTest {
         assertEquals("bench-press", pushed.catalogKey)
         assertEquals(1, pushed.catalogRev)
         assertEquals(entry("bench-press").managed().managedHash(), pushed.catalogHash)
-        assertNull(pushed.retiredAtMs)
     }
 
     @Test
@@ -276,29 +272,6 @@ class ExerciseCatalogReconcileTest {
     }
 
     @Test
-    fun `retired entries are hidden but still load by id, never inserted, never hide an edited row`() = runBlocking {
-        run()
-        val retired = withEntry("face-pull") { it.copy(retired = true) }
-        assertEquals(1, run(retired).retired)
-        val faceId = entry("face-pull").id
-        assertNotNull(row(faceId)!!.retiredAtMs)
-        assertNull(row(faceId)!!.deletedAtMs)
-        assertTrue(db.listExercises().none { it.id == faceId })
-        assertTrue(db.listExercises(includeRetired = true).first { it.id == faceId }.isRetired)
-        assertNotNull(db.getExerciseById(faceId))
-        assertEquals(49, db.listExercises(includeRetired = true).pickable().size)
-        assertEquals(0, run(retired).retired)
-
-        exec("UPDATE exercises SET notes = 'my cues', updated_at_ms = 5000 WHERE id = '${entry("cable-fly").id}'")
-        assertEquals(0, run(withEntry("cable-fly") { it.copy(retired = true) }).retired)
-        assertNull(row(entry("cable-fly").id)!!.retiredAtMs)
-
-        exec("DELETE FROM exercises")
-        assertEquals(49, run(retired).inserted)
-        assertNull(row(faceId))
-    }
-
-    @Test
     fun `a user exercise named like a newer move is left alone and the move skipped`() {
         val newMove = entry("bench-press").copy(
             id = "0f8e6a52-4c1d-5b7e-9a3f-2d5c8b1e7a90", key = "zz-sled-push", name = "Sled Push (test)"
@@ -318,7 +291,7 @@ class ExerciseCatalogReconcileTest {
     }
 
     @Test
-    fun `pull keeps catalog key and retiredAt are fill-only, rev and hash ride a winning write, merge by key`() = runBlocking {
+    fun `pull keeps the catalog key fill-only, rev and hash ride a winning write, merge by key`() = runBlocking {
         run()
         val benchId = entry("bench-press").id
         val base = db.exportRestoreBundle().exercises.first { it.id == benchId }
@@ -333,21 +306,20 @@ class ExerciseCatalogReconcileTest {
             assertEquals(1, it.catalogRev, "another key's rev is ignored")
         }
         db.applyPulledSync(SyncPullResponse(exercises = listOf(
-            base.copy(catalogRev = 2, catalogHash = h, retiredAtMs = 20_000, updatedAtMs = 10_000)
+            base.copy(catalogRev = 2, catalogHash = h, updatedAtMs = 10_000)
         )))
         row(benchId)!!.let {
             assertEquals(2, it.catalogRev)
             assertEquals(h, it.catalogHash)
-            assertEquals(20_000L, it.retiredAtMs)
         }
-        // An older server omits the fields: all kept; retiredAt never cleared.
+        // An older server omits the fields: all kept.
         db.applyPulledSync(SyncPullResponse(exercises = listOf(
-            base.copy(catalogKey = null, catalogRev = null, catalogHash = null, retiredAtMs = null, updatedAtMs = 11_000)
+            base.copy(catalogKey = null, catalogRev = null, catalogHash = null, updatedAtMs = 11_000)
         )))
         row(benchId)!!.let {
             assertEquals("bench-press", it.catalogKey)
             assertEquals(2, it.catalogRev)
-            assertEquals(20_000L, it.retiredAtMs)
+            assertEquals(h, it.catalogHash)
         }
 
         // The server holds Cable Fly under another id and a new name: merged into the local row by key.

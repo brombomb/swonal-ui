@@ -9,7 +9,6 @@ private class CatalogRowState(
     val id: String,
     var exercise: Exercise,
     var catalogHash: String?,
-    var retiredAtMs: Long?,
     var updatedAtMs: Long,
     val deletedAtMs: Long?
 ) {
@@ -34,8 +33,7 @@ internal const val CATALOG_INSERT_UPDATED_AT_MS = 1L
 internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
     c: SQLiteConnection,
     catalog: BuiltInExerciseCatalog,
-    insertsDirty: Boolean,
-    nowMs: Long = System.currentTimeMillis()
+    insertsDirty: Boolean
 ): CatalogReconcileReport {
     val errors = catalog.validate()
     if (errors.isNotEmpty()) return CatalogReconcileReport(errors = errors)
@@ -43,7 +41,6 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
     var inserted = 0
     var updated = 0
     var linked = 0
-    var retired = 0
     var newer = 0
     val skipped = mutableListOf<String>()
 
@@ -56,10 +53,9 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
             rows += CatalogRowState(
                 id = ex.id,
                 exercise = ex,
-                catalogHash = getNullableText(s, 16),
-                retiredAtMs = getNullableLong(s, 15),
-                updatedAtMs = s.getLong(17),
-                deletedAtMs = getNullableLong(s, 18)
+                catalogHash = getNullableText(s, 15),
+                updatedAtMs = s.getLong(16),
+                deletedAtMs = getNullableLong(s, 17)
             )
         }
     }
@@ -159,9 +155,8 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
             continue
         }
 
-        // 2. Missing -> insert (a retired entry is never inserted).
+        // 2. Missing -> insert.
         if (row == null) {
-            if (entry.retired) continue
             if (byId.containsKey(entry.id) || byName.containsKey(entry.name)) {
                 skip("id or name already taken")
                 continue
@@ -195,7 +190,7 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
                 s.bindText(18, targetHash)
                 s.step()
             }
-            val created = CatalogRowState(entry.id, entry.toExercise(), targetHash, null, CATALOG_INSERT_UPDATED_AT_MS, null)
+            val created = CatalogRowState(entry.id, entry.toExercise(), targetHash, CATALOG_INSERT_UPDATED_AT_MS, null)
             rows += created
             byId[created.id] = created
             byName[created.name] = created
@@ -223,11 +218,8 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
         val rowHash = ManagedExercise.of(row.exercise).managedHash()
         val fillMedia = row.exercise.mediaUrl != entry.mediaUrl && catalog.isBuiltInOrEmptyMedia(row.exercise.mediaUrl)
         val mediaCols = if (fillMedia) listOf("media_url" to entry.mediaUrl) else emptyList()
-        // The user changed this row (renamed or edited it): the catalog leaves its content alone.
-        var edited = false
         if (renamed) {
             // 4. Found by fingerprint = renamed by its owner: link the key, keep the content.
-            edited = true
             write(row, listOf("catalog_key" to entry.key), stamped = false)
             row.exercise = row.exercise.copy(catalogKey = entry.key)
             linked++
@@ -253,30 +245,20 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
             byName.remove(row.name)
             row.exercise = entry.toExercise().copy(
                 id = row.id,
-                mediaUrl = if (fillMedia) entry.mediaUrl else row.exercise.mediaUrl,
-                retiredAt = row.exercise.retiredAt
+                mediaUrl = if (fillMedia) entry.mediaUrl else row.exercise.mediaUrl
             )
             byName[row.name] = row
             row.catalogHash = targetHash
             updated++
         } else {
             // 7. Edited by the user -> content left alone, key linked.
-            edited = true
             if (row.catalogKey == null) {
                 write(row, listOf("catalog_key" to entry.key), stamped = false)
                 row.exercise = row.exercise.copy(catalogKey = entry.key)
                 linked++
             }
         }
-
-        // 8. Retired entry -> hide the row (never delete it). A row the user edited stays visible:
-        //    it may be the user's own exercise that sync merged by name into this move.
-        if (entry.retired && row.retiredAtMs == null && !edited) {
-            write(row, listOf("retired_at_ms" to nowMs), stamped = true)
-            row.retiredAtMs = nowMs
-            retired++
-        }
     }
 
-    return CatalogReconcileReport(inserted, updated, linked, retired, newer, skipped)
+    return CatalogReconcileReport(inserted, updated, linked, newer, skipped)
 }

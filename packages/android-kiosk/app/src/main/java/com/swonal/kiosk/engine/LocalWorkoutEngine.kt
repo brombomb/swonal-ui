@@ -108,9 +108,7 @@ class LocalWorkoutEngine(
 
     suspend fun getAppState(daemonConnected: Boolean): AppStateResponse {
         val users = db.listUsers()
-        // Retired built-ins included (marked retiredAt): history and routines resolve them by id;
-        // pickers and the library leave them out.
-        val exercises = db.listExercises(includeRetired = true)
+        val exercises = db.listExercises()
         val templates = db.listTemplates()
         val state = getSessionState()
         val validActive = if (users.any { it.id == state.activeUserId }) {

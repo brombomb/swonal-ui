@@ -52,7 +52,6 @@ const SyncExerciseSchema = z.object({
   catalogRev: z.number().int().min(1).nullish().catch(undefined),
   /** managedHash of the content the catalog last wrote to this row; null = none. */
   catalogHash: z.string().regex(/^[0-9a-f]{64}$/).nullish().catch(undefined),
-  retiredAtMs: z.number().positive().nullish().catch(undefined),
   updatedAtMs: z.number().nonnegative().default(0),
   deletedAtMs: z.number().nullable().optional(),
 });
@@ -61,15 +60,15 @@ type SyncExercise = z.infer<typeof SyncExerciseSchema>;
 
 /**
  * Catalog fields for a synced exercise write. Absent fields are left out, so an update keeps the
- * stored value. catalogKey and retiredAt are fill-only: a push can set them on a row where they are
- * null, never change or clear them. catalogRev (when set) and catalogHash travel with the row (last
+ * stored value. catalogKey is fill-only: a push can set it on a row where it is null, never change
+ * or clear it. catalogRev (when set) and catalogHash travel with the row (last
  * writer wins) unless the row already belongs to another key. All of them only follow an id match: a
  * row matched by name or key to a different server row keeps its own (so a catalog key never lands
  * on a user's own exercise that happens to share a move's name).
  */
 function syncedCatalogFields(
   ex: SyncExercise,
-  existing?: { catalogKey: string | null; retiredAt: Date | null } | null,
+  existing?: { catalogKey: string | null } | null,
   matchedById = true
 ) {
   if (!matchedById) return {};
@@ -78,7 +77,6 @@ function syncedCatalogFields(
     ...(ex.catalogKey && keyAllowed ? { catalogKey: ex.catalogKey } : {}),
     ...(ex.catalogRev && keyAllowed ? { catalogRev: ex.catalogRev } : {}),
     ...(ex.catalogHash !== undefined && keyAllowed ? { catalogHash: ex.catalogHash } : {}),
-    ...(ex.retiredAtMs && !existing?.retiredAt ? { retiredAt: new Date(ex.retiredAtMs) } : {}),
   };
 }
 
@@ -698,7 +696,6 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         catalogKey: e.catalogKey,
         catalogRev: e.catalogRev,
         catalogHash: e.catalogHash,
-        retiredAtMs: e.retiredAt ? e.retiredAt.getTime() : null,
         updatedAtMs: e.updatedAt.getTime(),
         deletedAtMs: e.deletedAt ? e.deletedAt.getTime() : null,
       })),

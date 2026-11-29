@@ -29,16 +29,6 @@ export interface Exercise {
   unilateral: boolean;
   notes?: string | null;
   mediaUrl?: string | null;
-  /** Built-in catalog key (null = the user's own exercise); absent from older kiosk/server builds. */
-  catalogKey?: string | null;
-  catalogRev?: number | null;
-  /** Set when the built-in catalog retired this exercise: hidden from pickers, still loads by id. */
-  retiredAt?: string | number | null;
-}
-
-/** Exercises offered in pickers, the library and free-lift cycling (retired built-ins left out). */
-export function isPickableExercise(e: Pick<Exercise, 'retiredAt'>): boolean {
-  return !e.retiredAt;
 }
 
 export interface WorkoutBlockItem {

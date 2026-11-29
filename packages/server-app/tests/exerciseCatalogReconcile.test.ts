@@ -84,7 +84,7 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
 
   it('fills a fresh database with every catalog exercise under its catalog id, at epoch + 1 ms', async () => {
     const result = await run();
-    expect(result).toMatchObject({ inserted: CATALOG_EXERCISES.length, updated: 0, retired: 0, skipped: [], errors: [] });
+    expect(result).toMatchObject({ inserted: CATALOG_EXERCISES.length, updated: 0, skipped: [], errors: [] });
     const rows = await db.exercise.findMany();
     expect(rows).toHaveLength(CATALOG_EXERCISES.length);
     for (const e of CATALOG_EXERCISES) {
@@ -105,7 +105,6 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
       inserted: 0,
       updated: 0,
       linked: 0,
-      retired: 0,
       skipped: [],
     });
     expect(await snapshot()).toBe(before);
@@ -248,49 +247,6 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
     expect(after).toMatchObject({ notes: 'Rev 2 cue.', catalogRev: 2 });
     expect(after.catalogHash).not.toBe(v1.catalogHash);
     expect(after.updatedAt.getTime()).toBe(9_001);
-  });
-
-  it('retires an entry marked retired (hidden, never deleted) and does not insert it', async () => {
-    await run();
-    const later = new Date('2026-11-28T12:00:00.000Z');
-    const retired = withEntry('face-pull', { retired: true });
-    expect(await run(retired, later)).toMatchObject({ retired: 1 });
-    const row = await db.exercise.findUniqueOrThrow({ where: { id: entry('face-pull').id } });
-    expect(row.retiredAt?.getTime()).toBe(later.getTime());
-    expect(row.deletedAt).toBeNull();
-    expect(row.updatedAt.getTime()).toBe(CATALOG_INSERT_UPDATED_AT_MS + 1);
-    expect(row.catalogAppliedAt?.getTime()).toBe(later.getTime());
-    const settled = await snapshot();
-    expect((await run(retired, new Date(later.getTime() + 60_000))).retired).toBe(0);
-    expect(await snapshot()).toBe(settled);
-
-    // A retired entry is never inserted.
-    await db.exercise.deleteMany();
-    expect((await run(retired)).inserted).toBe(CATALOG_EXERCISES.length - 1);
-    expect(await db.exercise.findUnique({ where: { id: entry('face-pull').id } })).toBeNull();
-    expect(await db.exercise.count({ where: { retiredAt: { not: null } } })).toBe(0);
-  });
-
-  it('retires nothing that is merely missing from the file (an older file never retires newer moves)', async () => {
-    await run();
-    const result = await reconcileExerciseCatalog(db, {
-      entries: CATALOG_EXERCISES.filter((e) => e.key !== 'cable-fly'),
-      legacy: LEGACY_SEED.filter((l) => l.key !== 'cable-fly'),
-      now: NOW,
-      log: quietLog,
-    });
-    expect(result).toMatchObject({ retired: 0, errors: [] });
-    expect(await db.exercise.count({ where: { retiredAt: { not: null } } })).toBe(0);
-  });
-
-  it('does not retire a built-in the user edited', async () => {
-    await run();
-    const fly = entry('cable-fly');
-    await db.exercise.update({ where: { id: fly.id }, data: { notes: 'my cues', updatedAt: new Date(5_000) } });
-    expect((await run(withEntry('cable-fly', { retired: true }))).retired).toBe(0);
-    const row = await db.exercise.findUniqueOrThrow({ where: { id: fly.id } });
-    expect(row).toMatchObject({ retiredAt: null, notes: 'my cues', catalogKey: 'cable-fly' });
-    expect(row.updatedAt.getTime()).toBe(5_000);
   });
 
   it('never touches the user’s own exercises', async () => {

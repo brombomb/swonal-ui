@@ -20,15 +20,13 @@ runs in one transaction, and a catalog that fails validation writes nothing.
    name (current or an old seed's), then a renamed row whose other values equal an old seed's.
    Only the original 50 adopt a row by name; for a newer move a row with its name is the user's own
    exercise, and the move is skipped.
-2. **Missing**: inserted under its catalog id (never for a `retired` entry).
+2. **Missing**: inserted under its catalog id.
 3. **Deleted by the user**: stays deleted and unchanged, and is not added back.
-4. **Untouched** (its values equal what the catalog last wrote, `catalogHash`, or an old seed's
-   values): moved to the entry's current values. Existing rows keep their id.
+4. **Untouched** (its values equal what the catalog last wrote, `catalogHash`; or, for a row the
+   catalog never wrote, an old seed's values): moved to the entry's current values. Existing rows keep
+   their id.
 5. **Edited or renamed by the user**: content left alone; only `catalogKey` is filled in.
-6. **`retired: true`**: the row is hidden from pickers, the library and lists (`retiredAt`), never
-   deleted, and still loads by id for routines and history. A row the user edited stays visible.
-   An entry that is merely missing from the file retires nothing.
-7. **Newer rev already applied** (`catalogRev` greater than the file's): left alone, never downgraded.
+6. **Newer rev already applied** (`catalogRev` greater than the file's): left alone, never downgraded.
 
 A demo URL (`mediaUrl`) is not a user edit: a row with no media or a built-in `/media/` path follows
 the catalog's; a custom URL is kept.
@@ -48,7 +46,6 @@ Each entry has the same fields as an exercise row, plus `key` and `rev`:
 | `id` | `uuidv5(SWONAL_CATALOG_NAMESPACE, key)`, see below |
 | `key` | stable slug, lowercase words joined by `-` (e.g. `bench-press`) |
 | `rev` | content revision, an integer from 1; bump it whenever you change the entry |
-| `retired` | optional, `true` to retire the move (see above); never delete an entry |
 | `name` | unique, shown in the UI |
 | `muscleGroup` | e.g. `Chest`, `Back`, `Legs / Posterior` |
 | `accessory` | `HANDLES`, `BAR`, `ROPE` or `BODYWEIGHT` |
@@ -79,11 +76,11 @@ python3 -c "import uuid,sys; print(uuid.uuid5(uuid.UUID('c0a421c4-d8b1-4b97-865f
 **Never change or reuse a `key` or `id`.** Routines, set logs, personal records and shared routines
 refer to exercises by id. Renaming a move changes `name`, never `key`.
 
-## Changing or retiring a move
+## Changing a move
 
 Edit the entry and bump its `rev` by one. Installs move untouched rows to the new values at their next
-start and leave rows their owner edited alone. To remove a move, set `"retired": true` (and bump
-`rev`); never delete the entry or reuse its key.
+start and leave rows their owner edited alone. Never delete an entry or reuse its key (retiring moves
+is not supported yet).
 
 ## Adding a move
 

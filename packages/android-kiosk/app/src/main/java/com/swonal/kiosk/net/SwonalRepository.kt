@@ -1,7 +1,6 @@
 package com.swonal.kiosk.net
 
 import android.os.SystemClock
-import com.swonal.kiosk.model.pickable
 import com.swonal.kiosk.audio.SwonalSoundEngine
 import com.swonal.kiosk.db.ExerciseCatalog
 import com.swonal.kiosk.db.SwonalDatabase
@@ -889,11 +888,11 @@ class SwonalRepository(
             runCatching {
                 if (r.errors.isNotEmpty()) {
                     android.util.Log.e("SwonalRepo", "Exercise catalog not applied: ${r.errors.joinToString("; ")}")
-                } else if (r.inserted + r.updated + r.linked + r.retired > 0 || r.skipped.isNotEmpty()) {
+                } else if (r.inserted + r.updated + r.linked > 0 || r.skipped.isNotEmpty()) {
                     android.util.Log.i(
                         "SwonalRepo",
                         "Exercise catalog: ${r.inserted} added, ${r.updated} updated, ${r.linked} linked, " +
-                            "${r.retired} retired, ${r.newer} newer, skipped ${r.skipped}"
+                            "${r.newer} newer, skipped ${r.skipped}"
                     )
                 }
             }
@@ -994,7 +993,7 @@ class SwonalRepository(
             // the movement is missing. Only pick a default when nothing is selected.
             val nextExId = current.activeExerciseId
                 ?: state.sessionState.activeExerciseId
-                ?: state.exercises.pickable().firstOrNull()?.id
+                ?: state.exercises.firstOrNull()?.id
             val dirty = runCatching { localDb.countDirtySyncRows() }.getOrDefault(0)
             _uiStateFlow.update {
                 it.copy(
@@ -2497,12 +2496,10 @@ class SwonalRepository(
                     refreshOverload(uid, step.exerciseId)
                 }
             }
-        } else if (ui.exercises.pickable().isNotEmpty()) {
-            // Free-lift cycling skips retired built-ins.
-            val library = ui.exercises.pickable()
-            val curIdx = library.indexOfFirst { it.id == ui.activeExercise?.id }.coerceAtLeast(0)
-            val nextIdx = (curIdx + delta + library.size) % library.size
-            selectFreeExercise(library[nextIdx])
+        } else if (ui.exercises.isNotEmpty()) {
+            val curIdx = ui.exercises.indexOfFirst { it.id == ui.activeExercise?.id }.coerceAtLeast(0)
+            val nextIdx = (curIdx + delta + ui.exercises.size) % ui.exercises.size
+            selectFreeExercise(ui.exercises[nextIdx])
         }
     }
 

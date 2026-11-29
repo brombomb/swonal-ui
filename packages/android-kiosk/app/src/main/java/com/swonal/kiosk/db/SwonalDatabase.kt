@@ -126,8 +126,7 @@ class SwonalDatabase(
                 allowed_angles TEXT NOT NULL DEFAULT '',
                 catalog_key TEXT,
                 catalog_rev INTEGER,
-                catalog_hash TEXT,
-                retired_at_ms INTEGER
+                catalog_hash TEXT
             );
             """.trimIndent()
         )
@@ -139,7 +138,6 @@ class SwonalDatabase(
         ensureColumnUnlocked(c, "exercises", "catalog_key", "TEXT")
         ensureColumnUnlocked(c, "exercises", "catalog_rev", "INTEGER")
         ensureColumnUnlocked(c, "exercises", "catalog_hash", "TEXT")
-        ensureColumnUnlocked(c, "exercises", "retired_at_ms", "INTEGER")
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS workout_templates (
@@ -654,19 +652,13 @@ class SwonalDatabase(
 
     // --- Exercises ---
 
-    /**
-     * Live exercises. Retired catalog moves are left out unless [includeRetired]: pickers and the
-     * library never offer them, while app state (history, routines) still resolves them by id.
-     */
     suspend fun listExercises(
         muscleGroup: String? = null,
         accessory: String? = null,
         unilateral: Boolean? = null,
-        searchQuery: String? = null,
-        includeRetired: Boolean = false
+        searchQuery: String? = null
     ): List<Exercise> = withDb { c ->
         val sb = StringBuilder("SELECT $EXERCISE_COLUMNS FROM exercises WHERE deleted_at_ms IS NULL")
-        if (!includeRetired) sb.append(" AND retired_at_ms IS NULL")
         val args = mutableListOf<Any>()
         if (!muscleGroup.isNullOrBlank()) {
             sb.append(" AND muscle_group = ?")
@@ -1568,16 +1560,15 @@ class SwonalDatabase(
         allowedRotations = getAllowedList(s, offset + 11, ArmPositionSets.ROTATION_RANGE),
         allowedAngles = getAllowedList(s, offset + 12, ArmPositionSets.ANGLE_RANGE),
         catalogKey = getNullableText(s, offset + 13),
-        catalogRev = if (s.isNull(offset + 14)) null else s.getInt(offset + 14),
-        retiredAt = getNullableLong(s, offset + 15)?.let { IsoTime.formatUtc(it) }
+        catalogRev = if (s.isNull(offset + 14)) null else s.getInt(offset + 14)
     )
 
     internal companion object {
-        /** The public exercise projection [readExerciseFromRow] reads (16 columns). */
+        /** The public exercise projection [readExerciseFromRow] reads (15 columns). */
         const val EXERCISE_COLUMNS =
             "id, name, muscle_group, accessory, recommended_height, recommended_rotation, recommended_angle, " +
                 "unilateral, notes, media_url, allowed_heights, allowed_rotations, allowed_angles, " +
-                "catalog_key, catalog_rev, retired_at_ms"
+                "catalog_key, catalog_rev"
         val EXERCISE_COLUMNS_EX: String = EXERCISE_COLUMNS.split(", ").joinToString(", ") { "ex.$it" }
     }
 

@@ -96,7 +96,6 @@ model Exercise {
   // Server-only delta-pull marker: when the catalog reconcile last wrote this row. updatedAt keeps
   // the last-writer-wins stamp (epoch + 1 ms / + 1 ms), so a later real edit still wins sync.
   catalogAppliedAt    DateTime?
-  retiredAt           DateTime? // retired from the catalog: hidden from pickers, still loads by id
   updatedAt           DateTime         @default(now()) @updatedAt
   deletedAt           DateTime?
   setLogs             SetLog[]

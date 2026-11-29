@@ -29,9 +29,7 @@ data class CatalogExercise(
     val allowedAngles: List<Int>,
     val unilateral: Boolean,
     val notes: String,
-    val mediaUrl: String,
-    /** Removed from the catalog: existing rows are hidden from pickers (never deleted), no new inserts. */
-    val retired: Boolean = false
+    val mediaUrl: String
 ) {
     fun toExercise(): Exercise = Exercise(
         id = id,
@@ -272,7 +270,6 @@ data class CatalogReconcileReport(
     val updated: Int = 0,
     /** Rows whose only change was catalog_key / catalog_rev / catalog_hash. */
     val linked: Int = 0,
-    val retired: Int = 0,
     /** Rows left alone because they already hold a newer catalog rev than this file. */
     val newer: Int = 0,
     /** One message per entry that could not be applied. */

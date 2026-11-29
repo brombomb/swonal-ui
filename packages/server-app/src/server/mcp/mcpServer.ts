@@ -91,13 +91,10 @@ export async function getExercisesCatalog(filters?: {
   muscleGroup?: string;
   accessory?: string;
   unilateral?: boolean;
-  /** Retired built-ins are hidden from lists and agents unless asked for (they still load by id). */
-  includeRetired?: boolean;
 }) {
   const rows = await prisma.exercise.findMany({
     where: {
       deletedAt: null,
-      ...(filters?.includeRetired ? {} : { retiredAt: null }),
       ...(filters?.muscleGroup ? { muscleGroup: filters.muscleGroup } : {}),
       ...(filters?.accessory ? { accessory: filters.accessory } : {}),
       ...(filters?.unilateral !== undefined ? { unilateral: filters.unilateral } : {}),

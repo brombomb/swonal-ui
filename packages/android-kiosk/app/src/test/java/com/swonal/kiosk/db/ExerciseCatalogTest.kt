@@ -189,7 +189,7 @@ class ExerciseCatalogTest {
     fun `demo seed on a library with older ids points at those rows and skips what is missing`() = runBlocking {
         // An install from before the catalog: the same 50 moves under other ids (old kiosk ids, or
         // ids remapped onto a server's), all profiles deleted (e.g. by sync), and one move gone
-        // (here: retired from the catalog, so the reconcile does not add it back).
+        // (here: a move the bundled catalog doesn't have, so the reconcile does not add it back).
         val db = SwonalDatabase(tempDir.resolve("legacy.db").toFile().absolutePath)
         try {
             val legacy = catalog().map { it.toExercise().copy(id = UUID.randomUUID().toString(), catalogKey = null, catalogRev = null) }
@@ -200,7 +200,10 @@ class ExerciseCatalogTest {
             engine.initialize(
                 File("src/main/assets/seed/seed_catalog.json").readText(),
                 includeDemoUsersAndRoutines = true,
-                catalog = builtIn(catalog().map { if (it.name == "Pallof Press") it.copy(retired = true) else it })
+                catalog = BuiltInExerciseCatalog(
+                    catalog().filter { it.name != "Pallof Press" },
+                    builtIn().legacy.filter { it.key != "pallof-press" }
+                )
             )
 
             val libraryIds = legacy.filter { it.name != "Pallof Press" }.map { it.id }.toSet()

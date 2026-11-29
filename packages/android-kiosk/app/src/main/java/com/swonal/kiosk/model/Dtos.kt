@@ -128,15 +128,8 @@ data class Exercise(
     val allowedAngles: List<Int> = emptyList(),
     /** Built-in catalog key (packages/catalog); null = the user's own exercise. */
     val catalogKey: String? = null,
-    val catalogRev: Int? = null,
-    /** ISO time the catalog retired this move: hidden from pickers and the library, still loads by id. */
-    val retiredAt: String? = null
-) {
-    val isRetired: Boolean get() = retiredAt != null
-}
-
-/** Exercises offered in pickers, the library and free-lift cycling (retired built-ins left out). */
-fun List<Exercise>.pickable(): List<Exercise> = filter { !it.isRetired }
+    val catalogRev: Int? = null
+)
 
 @Serializable
 data class WorkoutBlockItem(

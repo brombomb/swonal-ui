@@ -100,13 +100,12 @@ data class StoredExerciseSyncRecord(
     val allowedHeights: List<Int>? = null,
     val allowedRotations: List<Int>? = null,
     val allowedAngles: List<Int>? = null,
-    // Built-in catalog bookkeeping; null = absent (older peer) or none. Pull keeps the stored key and
-    // retiredAt (fill-only); rev and hash travel with a winning write of the same key.
+    // Built-in catalog bookkeeping; null = absent (older peer) or none. Pull keeps the stored key
+    // (fill-only); rev and hash travel with a winning write of the same key.
     val catalogKey: String? = null,
     val catalogRev: Int? = null,
     /** managedHash of the content the catalog last wrote to this row. */
-    val catalogHash: String? = null,
-    val retiredAtMs: Long? = null
+    val catalogHash: String? = null
 ) {
     fun toPublicExercise(): Exercise = Exercise(
         id = id,

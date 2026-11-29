@@ -29,8 +29,6 @@ export interface CatalogExercise {
   unilateral: boolean;
   notes: string;
   mediaUrl: string;
-  /** Removed from the catalog: existing rows are hidden from pickers (never deleted), no new inserts. */
-  retired?: boolean;
 }
 
 /** The exercise columns an older swonal seed wrote (legacy-seed.json). */
@@ -246,7 +244,6 @@ export interface ReconcileResult {
   updated: number;
   /** Rows whose only change was catalogKey / catalogRev / catalogHash. */
   linked: number;
-  retired: number;
   /** Rows left alone because they already hold a newer catalog rev than this file. */
   newer: number;
   /** One message per catalog entry that could not be applied. */
@@ -279,7 +276,7 @@ export async function reconcileExerciseCatalog(
   const legacy = options.legacy ?? LEGACY_SEED;
   const log = options.log ?? console;
   const now = options.now ?? new Date();
-  const result: ReconcileResult = { inserted: 0, updated: 0, linked: 0, retired: 0, newer: 0, skipped: [], errors: [] };
+  const result: ReconcileResult = { inserted: 0, updated: 0, linked: 0, newer: 0, skipped: [], errors: [] };
 
   result.errors = validateCatalog(entries, legacy);
   if (result.errors.length > 0) {
@@ -378,9 +375,8 @@ export async function reconcileExerciseCatalog(
           continue;
         }
 
-        // 2. Missing -> insert (a retired entry is never inserted).
+        // 2. Missing -> insert.
         if (!row) {
-          if (entry.retired) continue;
           if (byId.has(entry.id) || byName.has(entry.name)) {
             skip(`${entry.key}: id or name already taken`);
             continue;
@@ -420,11 +416,8 @@ export async function reconcileExerciseCatalog(
         const rowHash = managedHash(managedFieldsFromRow(row));
         const mediaFill =
           row.mediaUrl !== entry.mediaUrl && followsCatalogMedia(row.mediaUrl) ? { mediaUrl: entry.mediaUrl } : {};
-        // The user changed this row (renamed or edited it): the catalog leaves its content alone.
-        let edited = false;
         if (renamed) {
           // 4. Found by fingerprint = renamed by its owner: link the key, keep the content.
-          edited = true;
           await write(row, { catalogKey: entry.key, updatedAt: row.updatedAt });
           result.linked += 1;
         } else if (rowHash === targetHash) {
@@ -451,29 +444,21 @@ export async function reconcileExerciseCatalog(
           result.updated += 1;
         } else {
           // 7. Edited by the user -> content left alone, key linked.
-          edited = true;
           if (row.catalogKey === null) {
             await write(row, { catalogKey: entry.key, updatedAt: row.updatedAt });
             result.linked += 1;
           }
-        }
-
-        // 8. Retired entry -> hide the row (never delete it). A row the user edited stays visible:
-        //    it may be the user's own exercise that sync merged by name into this move.
-        if (entry.retired && !row.retiredAt && !edited) {
-          await write(row, { retiredAt: now, ...stamp(row) });
-          result.retired += 1;
         }
       }
     },
     { timeout: 60_000 }
   );
 
-  const changed = result.inserted + result.updated + result.linked + result.retired;
+  const changed = result.inserted + result.updated + result.linked;
   if (changed > 0 || result.skipped.length > 0) {
     log.log(
       `[catalog] ${entries.length} built-in exercises: ${result.inserted} added, ${result.updated} updated, ` +
-        `${result.linked} linked, ${result.retired} retired, ${result.newer} newer, ${result.skipped.length} skipped`
+        `${result.linked} linked, ${result.newer} newer, ${result.skipped.length} skipped`
     );
   }
   return result;

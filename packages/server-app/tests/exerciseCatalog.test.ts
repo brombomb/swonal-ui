@@ -30,7 +30,7 @@ const RAW = JSON.parse(fs.readFileSync(path.join(CATALOG_DIR, 'exercises.json'),
   exercises: Record<string, unknown>[];
 };
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-const FIELDS: Record<Exclude<keyof CatalogExercise, 'retired'>, 'string' | 'number' | 'boolean' | 'number[]'> = {
+const FIELDS: Record<keyof CatalogExercise, 'string' | 'number' | 'boolean' | 'number[]'> = {
   id: 'string',
   key: 'string',
   rev: 'number',
@@ -64,10 +64,7 @@ describe('Exercise catalog (packages/catalog/exercises.json)', () => {
   it('every entry has exactly the known fields with the right types', () => {
     expect(RAW.exercises.length).toBe(50);
     for (const entry of RAW.exercises) {
-      // `retired: true` is the only optional field.
-      const { retired, ...fields } = entry;
-      if (retired !== undefined) expect(retired, String(entry.key)).toBe(true);
-      expect(Object.keys(fields).sort(), String(entry.key)).toEqual(Object.keys(FIELDS).sort());
+      expect(Object.keys(entry).sort(), String(entry.key)).toEqual(Object.keys(FIELDS).sort());
       for (const [field, type] of Object.entries(FIELDS)) {
         const v = entry[field];
         const label = `${String(entry.key)}.${field}`;
@@ -193,7 +190,7 @@ describe('legacy-seed.json (the values older seeds wrote)', () => {
   it('lists the current catalog values and the pre-#25 values (rotation 2) of the original seed', () => {
     for (const e of CATALOG_EXERCISES) {
       const l = LEGACY_SEED.find((x) => x.key === e.key)!;
-      const { id: _id, key: _key, rev: _rev, retired: _retired, ...current } = e;
+      const { id: _id, key: _key, rev: _rev, ...current } = e;
       expect(l.values, e.key).toContainEqual(current);
     }
     const bench = LEGACY_SEED.find((x) => x.key === 'bench-press')!;
