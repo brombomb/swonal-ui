@@ -450,6 +450,53 @@ class StepChangeWeightOffTest {
         withTimeout(5_000) { while (accessoriesSent() != listOf("BAR")) delay(20) }
     }
 
+    /**
+     * The weight reads on once, right after the next attachment was sent and before its weight is:
+     * what a Smart Handle press landing in between looks like.
+     */
+    private fun Harness.weightOnAfterAttachmentSend(): AtomicBoolean {
+        val attachmentSent = AtomicBoolean(false)
+        val flipped = AtomicBoolean(false)
+        repo.beforeSetAccessoryForTest = { attachmentSent.set(true) }
+        repo.beforeSetWeightForTest = {
+            if (attachmentSent.get() && flipped.compareAndSet(false, true)) daemonReports(weightOn = true)
+        }
+        return flipped
+    }
+
+    @Test
+    fun `a weight that reads on just after the next attachment is sent is turned off`() = withRepo {
+        // A logged set's advance.
+        startRoutine()
+        val flipped = weightOnAfterAttachmentSend()
+        assertEquals(listOf(SET_LOGGED_WEIGHT_ON), messagesFrom(1) { repo.logCompletedSet(10) })
+        assertTrue(flipped.get())
+        assertOnStep(0, "Bench Press")
+        withTimeout(5_000) { while (accessoriesSent() != listOf("BAR")) delay(20) }
+        assertEquals(emptyList<JsonObject>(), commands("set_weight"))
+        // The squat's attachment isn't left under load while the bench step is shown.
+        withTimeout(5_000) { while (disableRequests() < 1) delay(20) }
+
+        // A workout start.
+        repo.beforeSetAccessoryForTest = null
+        repo.beforeSetWeightForTest = null
+        daemonReports(weightOn = false)
+        clearCommands()
+        val disablesBefore = disableRequests()
+        val flippedAtStart = weightOnAfterAttachmentSend()
+        assertEquals(
+            listOf(WEIGHT_ON_NOT_CHANGED),
+            messagesFrom(1) {
+                repo.startWorkoutTemplate(WorkoutTemplate(id = "", userId = userId("Alex"), name = "Arms", blocks = armsBlocks()))
+            }
+        )
+        assertTrue(flippedAtStart.get())
+        assertEquals("Mixed", repo.uiStateFlow.value.activeTemplateName)
+        withTimeout(5_000) { while (accessoriesSent() != listOf("ROPE")) delay(20) }
+        assertEquals(emptyList<JsonObject>(), commands("set_weight"))
+        withTimeout(5_000) { while (disableRequests() <= disablesBefore) delay(20) }
+    }
+
     @Test
     fun `a set of the same exercise and load still advances if the weight comes on during the send`() = withRepo {
         val bench = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }

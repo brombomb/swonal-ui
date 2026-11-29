@@ -1693,6 +1693,7 @@ class SwonalRepository(
         modifierPct: Int? = null,
         allowWhileEngaged: Boolean = true
     ): Boolean {
+        beforeSetWeightForTest?.invoke()
         if (_uiStateFlow.value.authRequired) return false
         if (!allowWhileEngaged && isWeightCurrentlyEngaged()) return false
 
@@ -1789,6 +1790,28 @@ class SwonalRepository(
     /** Unit tests only: runs as [setAccessory] is called, before it checks the weight. */
     @Volatile
     internal var beforeSetAccessoryForTest: (() -> Unit)? = null
+
+    /** Unit tests only: runs as [setWeight] is called, before it checks the weight. */
+    @Volatile
+    internal var beforeSetWeightForTest: (() -> Unit)? = null
+
+    /**
+     * Sends a step's or exercise's [accessory] (none if null) and then its weight ([sendWeight]),
+     * each refused if the weight reads on by then (`allowWhileEngaged = false`); returns false if
+     * either was. If the attachment went out but the weight was refused, the weight came on in
+     * between, with the screen still on the old step: with [disengageIfRefused] it is turned off,
+     * so that attachment is never left under load. Makes no suspend call.
+     */
+    private fun sendAttachmentAndWeight(
+        accessory: String?,
+        disengageIfRefused: Boolean = true,
+        sendWeight: () -> Boolean
+    ): Boolean {
+        if (accessory != null && !setAccessory(accessory, allowWhileEngaged = false)) return false
+        if (sendWeight()) return true
+        if (accessory != null && disengageIfRefused) disableWeight()
+        return false
+    }
 
     fun resetReps() {
         if (_uiStateFlow.value.authRequired) return
@@ -2059,8 +2082,9 @@ class SwonalRepository(
             val applied = applyExerciseChange(
                 request,
                 send = {
-                    (ex0 == null || setAccessory(ex0.accessory, allowWhileEngaged = false)) &&
+                    sendAttachmentAndWeight(ex0?.accessory) {
                         setWeight(step0.targetWeightLb, step0.mode, step0.modifierPct, allowWhileEngaged = false)
+                    }
                 }
             ) {
                 it.copy(
@@ -2123,8 +2147,9 @@ class SwonalRepository(
                 )
             },
             send = {
-                setAccessory(exercise.accessory, allowWhileEngaged = false) &&
-                    (suggested == null || setWeight(suggested, allowWhileEngaged = false))
+                sendAttachmentAndWeight(exercise.accessory) {
+                    suggested == null || setWeight(suggested, allowWhileEngaged = false)
+                }
             },
             afterChange = {
                 resetReps()
@@ -2152,8 +2177,9 @@ class SwonalRepository(
                 },
                 change = { it.copy(currentStepIdx = nextIdx, activeExerciseId = step.exerciseId) },
                 send = {
-                    (ex == null || setAccessory(ex.accessory, allowWhileEngaged = false)) &&
+                    sendAttachmentAndWeight(ex?.accessory) {
                         setWeight(step.targetWeightLb, step.mode, step.modifierPct, allowWhileEngaged = false)
+                    }
                 },
                 afterChange = {
                     resetReps()
@@ -2207,8 +2233,9 @@ class SwonalRepository(
      * between. The local daemon's own copy of its last frame isn't under that lock, and the daemon
      * can engage on its own (a Smart Handle press), so [send] checks the weight again
      * (`allowWhileEngaged = false`) and returns false if it refused: the screen then keeps what it
-     * shows rather than show a step whose attachment wasn't sent. (An attachment sent just before
-     * the weight was refused stays sent; it went out with the weight off.)
+     * shows rather than show a step whose attachment wasn't sent. An attachment that went out
+     * without being shown (the weight was refused just after it, or the change no longer applied)
+     * is not left under load: the weight is turned off ([sendAttachmentAndWeight], and below).
      */
     private fun applyExerciseChange(
         request: Long,
@@ -2229,6 +2256,9 @@ class SwonalRepository(
             lastAutoLoggedStepKey = null
             loggedAwaitingAdvance = null
             dropPendingAutoCompleteFire()
+        } else {
+            // Sent, but no longer the change to show (the screen moved on meanwhile).
+            disableWeight()
         }
         applied
     }
@@ -2499,9 +2529,13 @@ class SwonalRepository(
                     // The next step's attachment and weight, sent before it is shown. False if refused:
                     // the weight reads on again (see applyExerciseChange for how), or the kiosk locked.
                     // The next step's attachment applies after a partner rotation too.
+                    // With nothing needing the weight off, that attachment is the logged step's own:
+                    // the weight isn't turned off if it comes on during the send.
                     val sendNextStep = {
-                        (nextEx == null || !(rotation == null || changesExercise) ||
-                            setAccessory(nextEx.accessory, allowWhileEngaged = false)) &&
+                        sendAttachmentAndWeight(
+                            nextEx?.accessory?.takeIf { rotation == null || changesExercise },
+                            disengageIfRefused = needsWeightOff
+                        ) {
                             when {
                                 rotation == null ->
                                     setWeight(nextStep.targetWeightLb, nextStep.mode, nextStep.modifierPct, allowWhileEngaged = false)
@@ -2509,6 +2543,7 @@ class SwonalRepository(
                                     setWeight(rotation.targetWeightLb, telemetry.profileMode, telemetry.modifierPct, allowWhileEngaged = false)
                                 else -> true
                             }
+                        }
                     }
                     // Only advance if still on the logged step (the user may have moved on, or asked
                     // to, while we waited: Finish, Next, a free exercise). Checked, sent and advanced
@@ -2532,7 +2567,13 @@ class SwonalRepository(
                                     advanced = stillOnLoggedStep(it)
                                     if (advanced) it.copy(currentStepIdx = nextIdx, activeExerciseId = nextStep.exerciseId) else it
                                 }
-                                if (advanced) loggedAwaitingAdvance = null
+                                if (advanced) {
+                                    loggedAwaitingAdvance = null
+                                } else if (needsWeightOff) {
+                                    // Sent, but a step change was asked for meanwhile: don't leave
+                                    // the next step's attachment and load on under the step shown.
+                                    disableWeight()
+                                }
                             }
                         }
                     }
@@ -2540,8 +2581,8 @@ class SwonalRepository(
                         holdLoggedStep()
                         // Couldn't confirm the weight is off: the logged step stays on screen and
                         // nothing more is sent to the motor (if only the weight was refused, the
-                        // attachment went out just before, with the weight off); Next applies the next
-                        // step once it is off.
+                        // attachment went out just before, and the weight was turned off again);
+                        // Next applies the next step once it is off.
                         if ((refused || (needsWeightOff && stillEngaged)) && stillOnLoggedStep(_uiStateFlow.value)) {
                             _effectsFlow.tryEmit(KioskEffect.ShowMessage(SET_LOGGED_WEIGHT_ON))
                         }
