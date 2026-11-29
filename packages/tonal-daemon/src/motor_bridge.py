@@ -208,6 +208,11 @@ class TelemetryFrame(BaseModel):
     link_lost: bool = False  # True while the motor board link is down (values are not live)
 
 
+# expected_accessory after a daemon restart when the kept declaration can't be read: matches no
+# attachment, so button engages stay held until an app declares (or clears) one again.
+UNKNOWN_ACCESSORY = "UNKNOWN"
+
+
 class ButtonEngageRefused(RuntimeError):
     """A Smart Handle / Bar button press asked to engage while the app still owes an attachment.
 
@@ -273,8 +278,17 @@ class MotorBridge:
         self.rep_count = 0
         self.active_accessory = "HANDLES"
         # Opt-in (set_expected_accessory): the attachment of the step an app shows. While it is
-        # set and differs from active_accessory, a handle / bar button press can't engage.
-        self.expected_accessory: Optional[str] = None
+        # set and differs from active_accessory, a handle / bar button press can't engage. Kept on
+        # disk (see _load_expected_accessory) so a daemon restart, which resets active_accessory
+        # to a HANDLES guess, still holds button engages until the app confirms the attachment.
+        daemon_cfg = config.get("daemon", {})
+        expected_path = daemon_cfg.get("expected_accessory_path")
+        if expected_path is None and not self.mock_mode:
+            expected_path = "/data/local/swonal-expected-accessory.json"
+        self._expected_accessory_path: Optional[Path] = (
+            Path(expected_path) if expected_path else None
+        )
+        self.expected_accessory: Optional[str] = self._load_expected_accessory()
         self.cable_zero_offsets = {"left": 0.0, "right": 0.0}
         self.last_calibrated_at: Optional[float] = None
 
@@ -989,8 +1003,51 @@ class MotorBridge:
                 self.active_accessory,
             )
         self.expected_accessory = normalized
+        self._save_expected_accessory()
         async with self._cmd_lock:
             return self.accessory_expectation_state()
+
+    def _load_expected_accessory(self) -> Optional[str]:
+        """The declaration kept from before a daemon restart, if any.
+
+        After a restart active_accessory is a HANDLES guess, not what the app last sent. A kept
+        declaration that differs keeps button engages held until the app's set_accessory confirms
+        it. A file that can't be read or names no known attachment holds them too (as BAR's
+        safety depends on it), until the app declares again.
+        """
+        path = self._expected_accessory_path
+        if path is None or not path.exists():
+            return None
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8")).get("expected_accessory")
+        except Exception as exc:
+            logger.warning("Unreadable expected attachment %s (%s): holding button engages", path, exc)
+            return UNKNOWN_ACCESSORY
+        if raw is None:
+            return None
+        normalized = str(raw).upper().strip()
+        if normalized not in VALID_ACCESSORIES:
+            logger.warning("Unknown expected attachment %r in %s: holding button engages", raw, path)
+            return UNKNOWN_ACCESSORY
+        logger.info("Kept expected attachment %s (active %s)", normalized, self.active_accessory)
+        return normalized
+
+    def _save_expected_accessory(self) -> None:
+        path = self._expected_accessory_path
+        if path is None:
+            return
+        try:
+            if self.expected_accessory is None:
+                if path.exists():
+                    path.unlink()
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(
+                    json.dumps({"expected_accessory": self.expected_accessory}), encoding="utf-8"
+                )
+        except Exception as exc:
+            # The in-memory declaration still holds; only a daemon restart would forget it.
+            logger.warning("Could not save expected attachment to %s: %s", path, exc)
 
     def accessory_expectation_state(self) -> dict:
         expected = self.expected_accessory

@@ -1586,3 +1586,201 @@ def test_websocket_expect_accessory_ack_error_and_health(monkeypatch):
             assert ack["expected_accessory"] is None
             assert ack["button_engage_held"] is False
         assert client.get("/health").json()["expected_accessory"] is None
+
+
+def _link_bridge_with_reconnect(monkeypatch, tmp_path, log: list):
+    """A live-hardware bridge on LinkFakeController whose reconnect waits for gate["ok"]."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
+    first = LinkFakeController("old", log)
+    second = LinkFakeController("new", log)
+    gate = {"ok": False}
+
+    def factory(port: str):
+        if not gate["ok"]:
+            raise OSError(2, "No such file or directory: device still re-enumerating")
+        return second
+
+    config = make_test_config(mock_mode=False, watchdog_timeout_sec=60.0)
+    config["daemon"]["expected_accessory_path"] = str(tmp_path / "expected-accessory.json")
+    config["daemon"]["arm_cache_path"] = str(tmp_path / "arms.json")
+    bridge = MotorBridge(config, controller=first, controller_factory=factory)
+    return bridge, first, gate
+
+
+def _bar_button_press(bridge: MotorBridge) -> list:
+    """A Smart Bar / handle button press as the motor board relays it (0x2003 frame)."""
+    relayed: list = []
+    bridge._ble_button_callbacks = [relayed.append]
+    bridge._last_mcb_button_ts = 0.0
+    bridge._on_swolectl_frame(
+        SimpleNamespace(
+            message_type=0x2003,
+            payload=bytes.fromhex("aabbcc002c01030001010000ffffffff65010000"),
+            source=2,
+        )
+    )
+    assert [ev["action"] for ev in relayed] == ["toggle_weight"]
+    return relayed
+
+
+def _capture_broadcasts(monkeypatch, bridge: MotorBridge) -> list:
+    broadcasts: list = []
+
+    async def fake_broadcast(payload: str) -> None:
+        broadcasts.append(json.loads(payload))
+
+    monkeypatch.setattr(daemon_main, "motor", bridge)
+    monkeypatch.setattr(daemon_main, "_broadcast_payload", fake_broadcast)
+    return broadcasts
+
+
+HANDLE_TOGGLE = {"type": "handle_event", "action": "toggle_weight", "source": "ble"}
+
+
+@pytest.mark.asyncio
+async def test_long_outage_bar_step_press_before_resend_cannot_engage_old_attachment(
+    monkeypatch, tmp_path
+):
+    """Issue #79: a long outage, an offline change to a BAR step, reconnect, then a press before
+    the kiosk resends the attachment. The press must not engage on HANDLES. Once BAR is
+    confirmed it engages with the bar-tilt cutout armed, and weight-off always works."""
+    log: list = []
+    bridge, first, gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
+    events: list = []
+    bridge.register_telemetry_callback(events.append)
+    broadcasts = _capture_broadcasts(monkeypatch, bridge)
+    await bridge.initialize()
+    try:
+        assert bridge.active_accessory == "HANDLES"
+        await bridge.enable_resistance()  # lifting on HANDLES when the board link drops
+        first.break_link()
+        assert await _wait_for(lambda: any(e.get("reason") == "MOTOR_LINK_LOST" for e in events))
+
+        # During the outage the kiosk moves to a BAR step and declares it. Its set_accessory
+        # can't land yet: the kiosk resends it on a weight-off frame after the reconnect.
+        ack = await asyncio.wait_for(bridge.set_expected_accessory("BAR"), timeout=3.0)
+        assert ack["expected_accessory"] == "BAR"
+        assert ack["active_accessory"] == "HANDLES"
+        assert ack["button_engage_held"] is True
+
+        gate["ok"] = True
+        assert await _wait_for(
+            lambda: any(e.get("type") == "motor_link" and e.get("status") == "restored" for e in events)
+        )
+        assert bridge.weight_enabled is False  # the reconnect disengaged first
+        writes_after_reconnect = len(log)
+
+        # Handle press (BLE) before the resend: refused, nothing written to the board.
+        await daemon_main.handle_ble_event(dict(HANDLE_TOGGLE))
+        # Bar button relayed by the motor board: refused too.
+        for relayed in _bar_button_press(bridge):
+            await daemon_main.handle_ble_event(relayed)
+        assert bridge.weight_enabled is False
+        assert "enable_resistance" not in [what for _, what in log[writes_after_reconnect:]]
+        refusals = [b for b in broadcasts if b.get("reason") == "ACCESSORY_PENDING"]
+        assert len(refusals) == 2
+        assert all(r["expected_accessory"] == "BAR" for r in refusals)
+        assert all(r["active_accessory"] == "HANDLES" for r in refusals)
+
+        # The kiosk's resend lands: now the Bar button engages, on BAR.
+        await bridge.set_accessory("BAR")
+        for relayed in _bar_button_press(bridge):
+            await daemon_main.handle_ble_event(relayed)
+        assert bridge.weight_enabled is True
+        assert ("new", "enable_resistance") in log[writes_after_reconnect:]
+        assert bridge.active_accessory == "BAR"
+        bridge._bar_tilt_start_time = time.monotonic() - 1.0
+        assert await bridge._check_bar_tilt_safety(0.0, 80.0) is True  # cutout armed
+        assert bridge.weight_enabled is False
+
+        # Weight-off by handle is never held.
+        await daemon_main.handle_ble_event(dict(HANDLE_TOGGLE))
+        assert bridge.weight_enabled is True
+        await daemon_main.handle_ble_event(dict(HANDLE_TOGGLE))
+        assert bridge.weight_enabled is False
+    finally:
+        bridge._loop_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await bridge._loop_task
+
+
+@pytest.mark.asyncio
+async def test_weight_reported_on_when_declared_can_always_be_turned_off(monkeypatch, tmp_path):
+    """The weight is already on (on the old attachment) when the declaration lands: the reply
+    says so, the handle and emergency stop still turn it off, and only the next engage is held."""
+    log: list = []
+    bridge, first, gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
+    broadcasts = _capture_broadcasts(monkeypatch, bridge)
+    await bridge.initialize()
+    try:
+        await bridge.enable_resistance()  # e.g. a press won the race, on HANDLES
+        ack = await bridge.set_expected_accessory("BAR")
+        assert ack["weight_enabled"] is True
+        assert ack["button_engage_held"] is True
+
+        await daemon_main.handle_ble_event(dict(HANDLE_TOGGLE))
+        assert bridge.weight_enabled is False  # weight-off by handle: allowed
+
+        await bridge.enable_resistance()  # an app's own engage is not held
+        await daemon_main.handle_ble_event(
+            {"type": "handle_event", "action": "emergency_stop", "source": "ble"}
+        )
+        assert bridge.weight_enabled is False  # emergency stop: allowed
+
+        for relayed in _bar_button_press(bridge):
+            await daemon_main.handle_ble_event(relayed)
+        assert bridge.weight_enabled is False  # the next button engage is held
+        assert broadcasts[-2]["reason"] == "ACCESSORY_PENDING"
+    finally:
+        bridge._loop_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await bridge._loop_task
+
+
+@pytest.mark.asyncio
+async def test_expected_attachment_survives_daemon_restart(tmp_path):
+    """After a restart active_accessory is a HANDLES guess. A kept BAR declaration holds button
+    engages until the kiosk's set_accessory confirms BAR. Clearing removes the kept file."""
+    path = tmp_path / "expected-accessory.json"
+    config = make_test_config(mock_mode=True)
+    config["daemon"]["expected_accessory_path"] = str(path)
+
+    before = MotorBridge(config)
+    await before.set_expected_accessory("BAR")
+    assert path.exists()
+
+    after = MotorBridge(config)  # the daemon restarted
+    assert after.active_accessory == "HANDLES"
+    assert after.expected_accessory == "BAR"
+    with pytest.raises(ButtonEngageRefused):
+        await after.toggle_resistance(from_button=True)
+    await after.set_accessory("BAR")
+    assert await after.toggle_resistance(from_button=True) is True
+    await after.disable_resistance()
+
+    await after.set_expected_accessory(None)
+    assert not path.exists()
+    assert MotorBridge(config).expected_accessory is None
+
+
+@pytest.mark.asyncio
+async def test_unreadable_kept_declaration_holds_button_engages(tmp_path):
+    path = tmp_path / "expected-accessory.json"
+    config = make_test_config(mock_mode=True)
+    config["daemon"]["expected_accessory_path"] = str(path)
+    for content in ("{not json", '{"expected_accessory": "SKATEBOARD"}'):
+        path.write_text(content, encoding="utf-8")
+        bridge = MotorBridge(config)
+        assert bridge.expected_accessory == motor_bridge_mod.UNKNOWN_ACCESSORY
+        with pytest.raises(ButtonEngageRefused):
+            await bridge.toggle_resistance(from_button=True)
+        await bridge.set_expected_accessory(None)  # the app declares again (here: clears)
+        assert await bridge.toggle_resistance(from_button=True) is True
+        await bridge.disable_resistance()
+
+
+def test_mock_mode_keeps_no_declaration_on_disk_unless_configured():
+    assert MotorBridge(make_test_config(mock_mode=True))._expected_accessory_path is None
+    live = MotorBridge(make_test_config(mock_mode=False))
+    assert live._expected_accessory_path is not None
+    assert live._expected_accessory_path.name == "swonal-expected-accessory.json"
