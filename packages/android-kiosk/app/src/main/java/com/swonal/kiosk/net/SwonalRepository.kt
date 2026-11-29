@@ -481,9 +481,10 @@ class SwonalRepository(
     /**
      * A routine step whose set was logged but that could not advance: the weight didn't read off,
      * or a step, exercise or workout change asked for meanwhile is still waiting for it. While that
-     * step is shown, no log path (the button, the Auto-Complete timer, the release auto-log) logs
-     * it again. Any step, exercise or workout change, a later advance, Finish and a lifter switch
-     * clear it. Guarded by [telemetryLock], like the step changes.
+     * step is shown with the lifter who logged it active, no log path (the button, the Auto-Complete
+     * timer, the release auto-log) logs it again; another lifter's set on it is theirs to log. Any
+     * step, exercise or workout change, a later advance and Finish clear it. Guarded by
+     * [telemetryLock], like the step changes.
      */
     private var loggedAwaitingAdvance: LoggedStep? = null
     /**
@@ -1364,10 +1365,15 @@ class SwonalRepository(
         }
     }
 
-    /** A routine step: the run (the step list, by identity), the step index and its exercise. */
-    private class LoggedStep(val steps: List<RoutineStep>, val idx: Int, val exerciseId: String?) {
+    /**
+     * A routine step's set: the run (the step list, by identity), the step index, its exercise and
+     * the lifter it was logged for.
+     */
+    private class LoggedStep(val steps: List<RoutineStep>, val idx: Int, val exerciseId: String?, val userId: String) {
+        /** Shown with that lifter active, so a log now would log the same set again. */
         fun isShownIn(ui: KioskUiState): Boolean =
-            ui.routineSteps === steps && ui.currentStepIdx == idx && ui.activeExerciseId == exerciseId
+            ui.routineSteps === steps && ui.currentStepIdx == idx && ui.activeExerciseId == exerciseId &&
+                ui.activeUser?.id == userId
     }
 
     /** What an Auto-Complete countdown belonged to when it ran out. */
@@ -1779,10 +1785,6 @@ class SwonalRepository(
 
     fun switchUser(userId: String) {
         if (_uiStateFlow.value.authRequired) return
-        // Another lifter's set on a step that is waiting to advance is theirs to log.
-        synchronized(telemetryLock) {
-            if (userId != localEngine.getSessionState().activeUserId) loggedAwaitingAdvance = null
-        }
         scope.launch {
             val nextState = localEngine.setActiveUser(userId)
             _uiStateFlow.update { it.copy(sessionState = nextState) }
@@ -2380,7 +2382,7 @@ class SwonalRepository(
             val holdLoggedStep = {
                 synchronized(telemetryLock) {
                     if (showsLoggedStep(_uiStateFlow.value)) {
-                        loggedAwaitingAdvance = LoggedStep(loggedSteps, loggedIdx, loggedExerciseId)
+                        loggedAwaitingAdvance = LoggedStep(loggedSteps, loggedIdx, loggedExerciseId, user.id)
                     }
                 }
             }
