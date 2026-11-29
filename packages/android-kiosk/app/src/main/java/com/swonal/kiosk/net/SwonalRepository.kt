@@ -2134,6 +2134,14 @@ class SwonalRepository(
             val rotation = resp.partnerRotation
             val rotationWeightOwed = rotation != null &&
                 _telemetryFlow.value.targetWeightLb != rotation.targetWeightLb
+            // The owed weight is only for the lifter it was rotated to; someone may have picked
+            // another lifter since. Read the engine's session state, not the UI copy: logSet's
+            // rotation and the lifter picker (switchUser) both update it synchronously, while the
+            // UI copy follows through a collector and can still show the previous lifter right
+            // after the rotation, which would skip the owed weight for no reason.
+            val onRotatedLifter = {
+                rotation == null || localEngine.getSessionState().activeUserId == rotation.rotatedToUserId
+            }
 
             // Advance routine step if active
             val sessionLogged = sessionId
@@ -2149,14 +2157,15 @@ class SwonalRepository(
             if (loggedSteps.isEmpty()) {
                 // Free Lift: same exercise, so only the partner's weight can still be owed.
                 // Only while the kiosk is still on the set that was just logged: same exercise and
-                // session, still Free Lift, and the load it was logged at. The user may have picked
-                // another exercise, a routine, a weight or a mode at any point since (while the set
-                // was saving, or during the disengage wait); never put this exercise's partner
-                // weight on their new choice.
+                // session, still Free Lift, the lifter it was rotated to, and the load it was logged
+                // at. The user may have picked another exercise, a routine, a lifter, a weight or a
+                // mode at any point since (while the set was saving, or during the disengage wait);
+                // never put this exercise's partner weight on their new choice.
                 val stillOnLoggedSet = {
                     val nowUi = _uiStateFlow.value
                     val nowFrame = _telemetryFlow.value
-                    nowUi.routineSteps.isEmpty() &&
+                    onRotatedLifter() &&
+                        nowUi.routineSteps.isEmpty() &&
                         nowUi.activeExercise?.id == exercise.id &&
                         nowUi.sessionState.activeSessionId == sessionLogged &&
                         nowFrame.targetWeightLb == telemetry.targetWeightLb &&
@@ -2219,7 +2228,7 @@ class SwonalRepository(
                         if (nextEx != null && (rotation == null || changesExercise)) setAccessory(nextEx.accessory)
                         if (rotation == null) {
                             setWeight(nextStep.targetWeightLb, nextStep.mode, nextStep.modifierPct, allowWhileEngaged = false)
-                        } else if (rotationWeightOwed) {
+                        } else if (rotationWeightOwed && onRotatedLifter()) {
                             setWeight(rotation.targetWeightLb, telemetry.profileMode, telemetry.modifierPct, allowWhileEngaged = false)
                         }
                     } else if (changesExercise || changesLoad) {
