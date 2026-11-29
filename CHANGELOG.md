@@ -2,6 +2,19 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.6.0](https://github.com/brombomb/swonal-ui/compare/v2.5.0...v2.6.0) (2026-11-29)
+
+
+### New Features
+
+* **android-kiosk:** add Sleep, Restart and Shut Down to Quick Preferences ([b21b1bd](https://github.com/brombomb/swonal-ui/commit/b21b1bd9bf39cb25aaede530961f1046abce6d5c))
+* **daemon:** hold button engages while the app owes an attachment ([#80](https://github.com/brombomb/swonal-ui/issues/80)) ([d8bbabc](https://github.com/brombomb/swonal-ui/commit/d8bbabcb6800f205eeaf1eb91917de43e565d3de))
+
+
+### Bug Fixes
+
+* **kiosk,server-app:** log the counted reps after weight off, ask when none were counted ([#56](https://github.com/brombomb/swonal-ui/issues/56)) ([b47ce7c](https://github.com/brombomb/swonal-ui/commit/b47ce7c4a1c5f1d32a2399b18eae5fe2a02da121))
+
 ## [2.5.0](https://github.com/brombomb/swonal-ui/compare/v2.4.2...v2.5.0) (2026-11-29)
 
 
