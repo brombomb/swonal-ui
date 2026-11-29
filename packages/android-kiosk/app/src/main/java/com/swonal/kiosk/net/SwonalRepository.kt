@@ -472,8 +472,11 @@ class SwonalRepository(
     private var prevRepCount = 0
     private var activeTelemetrySource = TelemetrySource.NONE
     private var lastAutoLoggedStepKey: String? = null
-    /** Set while a workout is finishing, so turning the weight off can't release-auto-log leftover reps. */
-    private var releaseAutoLogHeld = false
+    /**
+     * Number of workout finishes in progress (they can overlap). While above 0, turning the weight
+     * off can't release-auto-log leftover reps and the Auto-Complete timer can't start or log.
+     */
+    private var finishHolds = 0
     private val autoCompleteTimer = AutoCompleteSetTimer()
     private var autoCompleteTickSec = 0
     /** What the countdown belonged to when it ran out; checked again before the deferred log. */
@@ -1237,7 +1240,7 @@ class SwonalRepository(
                     val step = ui.currentStep
                     val stepKey = "${ui.sessionState.activeSessionId}:${ui.currentStepIdx}:${step?.exerciseId}"
                     // With the Auto-Complete Set timer on, a release starts its (cancelable) countdown instead.
-                    if (ui.autoCompleteTimerSec == 0 && !releaseAutoLogHeld && step != null && frame.repCount >= step.targetReps && stepKey != lastAutoLoggedStepKey) {
+                    if (ui.autoCompleteTimerSec == 0 && finishHolds == 0 && step != null && frame.repCount >= step.targetReps && stepKey != lastAutoLoggedStepKey) {
                         lastAutoLoggedStepKey = stepKey
                         shouldAutoLogReps = frame.repCount
                     }
@@ -1283,6 +1286,8 @@ class SwonalRepository(
     ): Boolean = synchronized(telemetryLock) {
         if (autoCompleteFired != fired) return@synchronized false // cancelled, or already handled
         autoCompleteFired = null
+        // A workout is finishing: its reps are not a next set (they are discarded once it's done).
+        if (finishHolds > 0) return@synchronized false
         // Locked (or still checking the lock) or a safety cutout since it ran out: drop it, and
         // re-arm so that once unlocked / cleared the set gets a fresh countdown instead of none.
         if (ui.authRequired || ui.authChecking || ui.safetyEvent != null) {
@@ -1328,8 +1333,10 @@ class SwonalRepository(
     private fun updateAutoCompleteTimer(frame: TelemetryFrame): AutoCompleteFire? {
         val ui = _uiStateFlow.value
         // Off while locked, while the lock state is still being checked at startup, during a
-        // safety cutout, or with no exercise selected.
-        val seconds = if (ui.authRequired || ui.authChecking || ui.safetyEvent != null || ui.activeExercise == null) {
+        // safety cutout, while a workout is finishing, or with no exercise selected.
+        val seconds = if (ui.authRequired || ui.authChecking || ui.safetyEvent != null ||
+            finishHolds > 0 || ui.activeExercise == null
+        ) {
             0
         } else {
             ui.autoCompleteTimerSec
@@ -2245,10 +2252,10 @@ class SwonalRepository(
         val prHits = _uiStateFlow.value.sessionPrHits
         // Turning the weight off below would otherwise start a countdown (or, with the timer Off,
         // the release auto-log) for reps left on the counter and log them into a new session.
-        // The countdown stays off until the rep counter changes; the release auto-log is held off
-        // until the routine has been cleared below.
+        // Both are held off until the routine has been cleared below; then the reps left on the
+        // counter are handed to the finished workout, so only a new rep arms the countdown.
+        synchronized(telemetryLock) { finishHolds++ }
         cancelAutoComplete()
-        synchronized(telemetryLock) { releaseAutoLogHeld = true }
         val completed = try {
             disableWeight()
             skipRestTimer()
@@ -2270,7 +2277,13 @@ class SwonalRepository(
             done
         } finally {
             // The routine is cleared now, so a later weight-off frame has no step to auto-log.
-            synchronized(telemetryLock) { releaseAutoLogHeld = false }
+            synchronized(telemetryLock) {
+                autoCompleteTimer.discardReps()
+                autoCompleteFired = null
+                autoCompleteTickSec = 0
+                finishHolds--
+            }
+            _uiStateFlow.update { it.copy(autoCompleteCountdown = null) }
         }
         if (completed != null) {
             _uiStateFlow.value.activeUser?.id?.let { uid ->

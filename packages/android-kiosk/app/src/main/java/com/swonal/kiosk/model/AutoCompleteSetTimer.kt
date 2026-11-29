@@ -61,9 +61,10 @@ data class AutoCompleteCountdown(
  * - with the weight on: a used cable leaving its rest zone or being pulled out more than
  *   [MOVE_RESET_CM] past where the countdown started (letting it retract is fine).
  *
- * [cancel] (the ✕ button, or the caller finishing the workout) stops the current countdown and
- * keeps it off until the rep counter changes (a new rep, or the reset after a set is logged).
- * Settings changes do not re-arm it.
+ * [cancel] (the ✕ button) stops the current countdown and keeps it off until the rep counter
+ * changes (a new rep, or the reset after a set is logged). Settings changes do not re-arm it.
+ * [discardReps] (the caller finishing the workout) also hands the reps already on the counter
+ * to the finished workout, so only a rep beyond them (or a fresh count after a reset) arms it.
  *
  * [generation] changes whenever the set the countdown belongs to may have changed, so a caller
  * that acts on [onFrame] returning `true` later (asynchronously) can check it is still current.
@@ -191,7 +192,8 @@ class AutoCompleteSetTimer {
     private var suppressed: Boolean = false
 
     /**
-     * Bumped on every new rep, rep reset, lifter/exercise/settings change, weight on/off and [cancel].
+     * Bumped on every new rep, rep reset, lifter/exercise/settings change, weight on/off, [cancel]
+     * and [discardReps].
      * Capture it when [onFrame] returns `true` and compare before acting on it later.
      */
     var generation: Long = 0L
@@ -204,6 +206,18 @@ class AutoCompleteSetTimer {
     /** The ✕ button: stop this countdown. It re-arms when the rep counter next changes. */
     fun cancel() {
         stopCountdown()
+        suppressed = true
+        generation++
+    }
+
+    /**
+     * The workout was finished: the reps on the counter belong to it, not to a next set. Stops the
+     * countdown and keeps it off until a rep beyond them is counted or the counter is reset (which
+     * starts a fresh set that only arms on its own first rep).
+     */
+    fun discardReps() {
+        stopCountdown()
+        repBaseline = lastRepCount
         suppressed = true
         generation++
     }

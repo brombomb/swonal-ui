@@ -372,6 +372,53 @@ class AutoCompleteSetTimerTest {
     }
 
     @Test
+    fun `discardReps keeps reps from a finished workout from arming the countdown`() {
+        val sim = Sim(durationSec = 5)
+        sim.reps = 4
+        sim.rep()
+        sim.timer.cancel()
+        // A rep counted while the finish is turning the weight off clears the ✕ suppression...
+        sim.rep()
+        val before = sim.timer.generation
+        // ...but the finished workout takes the reps on the counter with it.
+        sim.timer.discardReps()
+        assertNotEquals(before, sim.timer.generation)
+        sim.weightOn = false
+        sim.hold(20_000)
+        assertNull(sim.timer.countdown)
+        assertEquals(0, sim.fired)
+    }
+
+    @Test
+    fun `after discardReps a genuine new rep still arms and fires once`() {
+        val sim = Sim(durationSec = 5)
+        sim.rep()
+        sim.rep()
+        sim.timer.discardReps()
+        sim.hold(3_000)
+        assertNull(sim.timer.countdown)
+        sim.rep()
+        sim.weightOn = false
+        sim.frame()
+        assertNotNull(sim.timer.countdown)
+        sim.hold(6_000)
+        assertEquals(1, sim.fired)
+    }
+
+    @Test
+    fun `after discardReps a rep counter reset does not arm the countdown`() {
+        val sim = Sim(durationSec = 5)
+        sim.rep()
+        sim.rep()
+        sim.timer.discardReps()
+        sim.reps = 0
+        sim.weightOn = false
+        sim.hold(20_000)
+        assertNull(sim.timer.countdown)
+        assertEquals(0, sim.fired)
+    }
+
+    @Test
     fun `generation changes with the set and stays put while idle`() {
         val sim = Sim(durationSec = 5)
         sim.rep()
