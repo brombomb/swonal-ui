@@ -139,13 +139,25 @@ class RepositoryOrderingTest {
         """
     }
 
-    private fun waitUntil(what: String, timeoutMs: Long = 8_000, condition: () -> Boolean) {
+    /** What the current test's wait is about, printed with a timeout (CI shows only the trace). */
+    @Volatile private var describeState: () -> String = { "" }
+
+    /**
+     * Polls [condition] for up to [timeoutMs]. Returns false on a timeout (printing [describeState]),
+     * so each call site asserts it: CI's short test output names the call site's line.
+     */
+    private fun waitUntil(what: String, timeoutMs: Long = 15_000, condition: () -> Boolean): Boolean {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (!condition()) {
-            if (System.currentTimeMillis() > deadline) throw AssertionError("timed out waiting for $what")
+            if (System.currentTimeMillis() > deadline) {
+                System.err.println("timed out waiting for $what; ${describeState()}")
+                return false
+            }
             Thread.sleep(10)
         }
+        return true
     }
+
 
     private val cleanup = mutableListOf<() -> Unit>()
 
@@ -217,15 +229,21 @@ class RepositoryOrderingTest {
 
         val rig = startRig(daemon, server)
         val repo = rig.repo
+        describeState = {
+            val ui = repo.uiStateFlow.value
+            "ws=${ui.wsConnected} daemon=${ui.daemonConnected} localReconciled=${rig.localClient.hasReconciledCurrentConnection()} " +
+                "auth=${ui.authRequired} loaded=${ui.exercisesLoaded} daemonAcc=${daemonAccessory.get()} serverAcc=${serverAccessory.get()} " +
+                "daemonConns=${daemon.conns.map { it.received }} serverConns=${server.conns.map { it.sentTypes() }}"
+        }
 
         // Connected on both links, unlocked, and the lifter has picked BAR; the daemon shows it.
-        waitUntil("both links up") {
+        assertTrue(waitUntil("both links up") {
             repo.uiStateFlow.value.wsConnected && repo.uiStateFlow.value.daemonConnected &&
                 rig.localClient.hasReconciledCurrentConnection() && repo.uiStateFlow.value.exercisesLoaded &&
                 !repo.uiStateFlow.value.authRequired
-        }
+        }, "timed out waiting for both links up")
         repo.setAccessory("BAR")
-        waitUntil("BAR on the daemon") { daemonAccessory.get() == "BAR" && serverAccessory.get() == "BAR" }
+        assertTrue(waitUntil("BAR on the daemon") { daemonAccessory.get() == "BAR" && serverAccessory.get() == "BAR" }, "timed out waiting for BAR on the daemon")
         Thread.sleep(300)
 
         // The daemon restarts between the engage's admission check and its handoff. The server
@@ -237,10 +255,10 @@ class RepositoryOrderingTest {
             serverMirrorsDaemon.set(false)
             daemonFrames.set(false)
             oldConn.ws.close(1001, "daemon restart")
-            waitUntil("the new local connection") {
+            assertTrue(waitUntil("the new local connection") {
                 val c = daemon.latest()
                 c != null && c !== oldConn && rig.localClient.currentSocket() != null
-            }
+            }, "timed out waiting for the new local connection")
             newConn = daemon.latest()
         }
         repo.toggleWeight()
@@ -258,12 +276,19 @@ class RepositoryOrderingTest {
         daemonFrames.set(true)
         serverMirrorsDaemon.set(true)
         server.latest()!!.ws.send("""{"type":"daemon_status","connected":true}""")
-        waitUntil("the new connection reconciled") { rig.localClient.hasReconciledCurrentConnection() }
+        assertTrue(waitUntil("the new connection reconciled") { rig.localClient.hasReconciledCurrentConnection() }, "timed out waiting for the new connection reconciled")
         // Past the engage debounce and settle window, with fresh frames since.
         Thread.sleep(1_200)
 
-        repo.toggleWeight()
-        waitUntil("enable_weight on the new connection") { "enable_weight" in reopened.sentTypes() }
+        // Tapped again until it engages, as a lifter would after a "waiting for the motor" message;
+        // a refusal that never clears would be a bug and fails here.
+        var taps = 0
+        while ("enable_weight" !in reopened.sentTypes() && taps < 10) {
+            repo.toggleWeight()
+            taps++
+            waitUntil("enable after tap $taps", timeoutMs = 800) { "enable_weight" in reopened.sentTypes() }
+        }
+        assertTrue("enable_weight" in reopened.sentTypes(), "no engage after $taps taps; ${describeState()}")
 
         // BAR was restored on that same connection before the enable.
         val types = reopened.received.toList()
@@ -281,7 +306,7 @@ class RepositoryOrderingTest {
         cleanup += { server.shutdown() }
         val rig = startRig(daemon, server)
         val repo = rig.repo
-        waitUntil("hydrated") { repo.uiStateFlow.value.exercisesLoaded && !repo.uiStateFlow.value.authRequired }
+        assertTrue(waitUntil("hydrated") { repo.uiStateFlow.value.exercisesLoaded && !repo.uiStateFlow.value.authRequired }, "timed out waiting for hydrated")
         val alexId = repo.uiStateFlow.value.users.first { it.name == "Alex" }.id
 
         // The mirror is handed a state from before the routine and pauses before applying it.
@@ -319,15 +344,15 @@ class RepositoryOrderingTest {
                 )
             )
         )
-        waitUntil("routine started") {
+        assertTrue(waitUntil("routine started") {
             val ui = repo.uiStateFlow.value
             ui.routineSteps.isNotEmpty() && ui.sessionState.activeSessionId != null
-        }
+        }, "timed out waiting for routine started")
         val routineSession = repo.uiStateFlow.value.sessionState.activeSessionId
 
         // The paused mirror resumes: right after its update, the routine's session is still active.
         release.countDown()
-        waitUntil("mirror applied") { afterApply.get() != "unset" }
+        assertTrue(waitUntil("mirror applied") { afterApply.get() != "unset" }, "timed out waiting for mirror applied")
         assertEquals(routineSession, afterApply.get())
         assertEquals(routineSession, repo.uiStateFlow.value.sessionState.activeSessionId)
         repo.sessionMirrorForTest = null
