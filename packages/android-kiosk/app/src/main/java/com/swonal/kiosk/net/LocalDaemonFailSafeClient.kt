@@ -9,6 +9,7 @@ import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.WsInboundMessage
 import com.swonal.kiosk.model.WsMessageParser
+import com.swonal.kiosk.util.TelemetryFrameCounter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,7 +38,6 @@ import okhttp3.WebSocket
 import okhttp3.WebSocketListener
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Phase 3 — Local Fail-Safe Fast Path (`tonal-daemon` Direct Control on http://127.0.0.1:8765).
@@ -75,24 +75,14 @@ class LocalDaemonFailSafeClient(
     private val _lastLocalTelemetry = MutableStateFlow<TelemetryFrame?>(null)
     val lastLocalTelemetry: StateFlow<TelemetryFrame?> = _lastLocalTelemetry.asStateFlow()
 
-    private val telemetryFrames = AtomicLong(0L)
+    private val frameCounter = TelemetryFrameCounter()
 
     /**
-     * Telemetry frames received so far. [lastLocalTelemetry] keeps its last frame after the socket
-     * closes, so callers that need a fresh reading compare this count before and after a request.
+     * Frames received so far and the current run of frames reporting weight off, read together.
+     * [lastLocalTelemetry] keeps its last frame after the socket closes, so callers that need a
+     * fresh reading compare snapshots taken before and after a request.
      */
-    val telemetryFrameCount: Long
-        get() = telemetryFrames.get()
-
-    private val consecutiveOffFrames = AtomicLong(0L)
-
-    /**
-     * Length of the current run of telemetry frames reporting weight off (0 right after a frame
-     * reporting engaged). Updated before [telemetryFrameCount], so a caller that reads the frame
-     * count first and this second sees a run that covers every frame it counted.
-     */
-    val consecutiveOffFrameCount: Long
-        get() = consecutiveOffFrames.get()
+    fun telemetrySnapshot(): TelemetryFrameCounter.Snapshot = frameCounter.snapshot()
 
     private val _localTelemetry = MutableSharedFlow<TelemetryFrame>(extraBufferCapacity = 32)
     val localTelemetry: SharedFlow<TelemetryFrame> = _localTelemetry.asSharedFlow()
@@ -177,8 +167,7 @@ class LocalDaemonFailSafeClient(
                 when (val msg = WsMessageParser.parse(text)) {
                     is WsInboundMessage.Telemetry -> {
                         _lastLocalTelemetry.value = msg.frame
-                        if (msg.frame.weightEnabled) consecutiveOffFrames.set(0L) else consecutiveOffFrames.incrementAndGet()
-                        telemetryFrames.incrementAndGet()
+                        frameCounter.record(msg.frame.weightEnabled)
                         _localTelemetry.tryEmit(msg.frame)
                     }
                     is WsInboundMessage.Safety -> _localSafety.tryEmit(msg.event)

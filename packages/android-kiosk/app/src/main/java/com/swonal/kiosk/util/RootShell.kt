@@ -21,12 +21,18 @@ object RootShell {
      * Like [run], but gives up after [timeoutMs]: the su process is destroyed (which also unblocks
      * the reads) and null is returned. API 23 has no `Process.waitFor(timeout)`, hence the coroutine.
      */
+    /** Exit code when su couldn't even be started: nothing ran. */
+    const val EXEC_FAILED = -1
+
+    /** Exit code when su started but its outcome couldn't be read: the command may still be running. */
+    const val OUTCOME_UNKNOWN = -2
+
     suspend fun runWithTimeout(command: String, timeoutMs: Long): CommandResult? {
         val process = try {
             withContext(Dispatchers.IO) { Runtime.getRuntime().exec(arrayOf("su", "-c", command)) }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to run root command: $command", e)
-            return CommandResult(-1, "", e.message ?: "Unknown error")
+            return CommandResult(EXEC_FAILED, "", e.message ?: "Unknown error")
         }
         // Not a child of the caller, so a timeout doesn't wait for the blocking reads to finish.
         val result = CoroutineScope(Dispatchers.IO).async {
@@ -36,7 +42,7 @@ object RootShell {
                 val code = process.waitFor()
                 CommandResult(code, stdout.trim(), stderr.trim())
             } catch (e: Exception) {
-                CommandResult(-1, "", e.message ?: "Unknown error")
+                CommandResult(OUTCOME_UNKNOWN, "", e.message ?: "Unknown error")
             }
         }
         return withTimeoutOrNull(timeoutMs) { result.await() } ?: run {

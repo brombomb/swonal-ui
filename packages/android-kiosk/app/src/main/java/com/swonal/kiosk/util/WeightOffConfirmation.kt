@@ -31,7 +31,7 @@ object WeightOffConfirmation {
      *
      * @param newLocalFrames local daemon telemetry frames received since just before the request
      * @param consecutiveLocalOffFrames length of the current run of local frames reporting off,
-     *   read after [newLocalFrames]
+     *   from the same snapshot as [newLocalFrames]
      * @param engagedNow whether any source (local or server) currently reports weight engaged
      * @param timedOut whether the wait is over
      * @return the result, or null to keep waiting

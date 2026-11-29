@@ -2088,7 +2088,10 @@ class MainActivity : AppCompatActivity() {
                 power.markLockedUntilReboot(ctx)
                 val startedMs = android.os.SystemClock.elapsedRealtime()
                 val res = power.perform(action)
+                // Only a real non-zero exit (or su not starting at all) proves nothing is pending; if
+                // the outcome couldn't be read, the command may still be running.
                 val quickFailure = res != null && !res.isSuccess &&
+                    res.exitCode != com.swonal.kiosk.util.RootShell.OUTCOME_UNKNOWN &&
                     android.os.SystemClock.elapsedRealtime() - startedMs < power.QUICK_FAILURE_MS
                 if (quickFailure && !retryWhileLocked) {
                     // su refused or the command was rejected outright: nothing is pending.

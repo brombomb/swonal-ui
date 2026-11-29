@@ -1407,7 +1407,7 @@ class SwonalRepository(
         sendWs(buildJsonObject { put("type", "disable_weight") })
         val localSent = localDaemon.disableWeightAcknowledged()
         // Baseline once the daemon has acknowledged applying the disable: only frames after it count.
-        val localBefore = localDaemon.telemetryFrameCount
+        val localBefore = localDaemon.telemetrySnapshot().frames
         if (!localSent) {
             return if (isWeightCurrentlyEngaged()) {
                 WeightOffConfirmation.Result.STILL_ENGAGED
@@ -1417,10 +1417,10 @@ class SwonalRepository(
         }
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         while (true) {
+            val now = localDaemon.telemetrySnapshot()
             val result = WeightOffConfirmation.evaluate(
-                // Read the frame count before the off run (see consecutiveOffFrameCount).
-                newLocalFrames = localDaemon.telemetryFrameCount - localBefore,
-                consecutiveLocalOffFrames = localDaemon.consecutiveOffFrameCount,
+                newLocalFrames = now.frames - localBefore,
+                consecutiveLocalOffFrames = now.offRun,
                 engagedNow = isWeightCurrentlyEngaged(),
                 timedOut = SystemClock.elapsedRealtime() >= deadline
             )
