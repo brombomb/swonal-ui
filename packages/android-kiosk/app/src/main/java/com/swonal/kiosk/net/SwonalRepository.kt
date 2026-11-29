@@ -2523,7 +2523,10 @@ class SwonalRepository(
                         stillEngaged = isWeightCurrentlyEngaged()
                         if (!(needsWeightOff && stillEngaged) && stillOnLoggedStep(_uiStateFlow.value)) {
                             // Engaged but nothing to change (same exercise and load): nothing to send.
-                            refused = !stillEngaged && !sendNextStep()
+                            // Nor anything to hold for if the weight comes on during the send: the
+                            // step shown keeps its attachment and load either way.
+                            val sent = !stillEngaged && sendNextStep()
+                            refused = needsWeightOff && !sent
                             if (!refused) {
                                 _uiStateFlow.update {
                                     advanced = stillOnLoggedStep(it)

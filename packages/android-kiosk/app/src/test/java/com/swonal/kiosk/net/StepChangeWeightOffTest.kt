@@ -451,6 +451,43 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a set of the same exercise and load still advances if the weight comes on during the send`() = withRepo {
+        val bench = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "",
+                userId = userId("Alex"),
+                name = "Bench",
+                blocks = listOf(
+                    WorkoutBlock(
+                        blockType = "STRAIGHT_SET",
+                        restSeconds = 60,
+                        items = listOf(WorkoutBlockItem(exerciseId = bench.id, sets = 2, targetReps = 10, targetWeightLb = 30.0))
+                    )
+                )
+            )
+        )
+        withTimeout(5_000) {
+            while (repo.uiStateFlow.value.activeTemplateName != "Bench" || commands("set_weight").isEmpty()) delay(20)
+        }
+        // The daemon has the step's load: the next set changes nothing.
+        repo.handleLocalTelemetryFrameForTest(TelemetryFrame(weightEnabled = false, targetWeightLb = 30.0))
+        val flipped = AtomicBoolean(false)
+        repo.beforeSetAccessoryForTest = {
+            if (flipped.compareAndSet(false, true)) {
+                repo.handleLocalTelemetryFrameForTest(TelemetryFrame(weightEnabled = true, targetWeightLb = 30.0))
+            }
+        }
+        messages.clear()
+        repo.logCompletedSet(10)
+        withTimeout(5_000) { while (repo.committedSetCountForTest() != 1L) delay(20) }
+        assertTrue(flipped.get())
+        assertEquals(1, repo.uiStateFlow.value.currentStepIdx)
+        assertTrue(messages.none { it == SET_LOGGED_WEIGHT_ON }, "nothing to tell: $messages")
+        assertEquals(0, disableRequests())
+    }
+
+    @Test
     fun `the next step's attachment is sent before the step is shown`() = withRepo {
         startRoutine()
         // The step shown as each attachment is sent.
