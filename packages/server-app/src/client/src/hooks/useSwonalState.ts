@@ -905,6 +905,8 @@ export function useSwonalState() {
       });
       if (resp.ok) {
         const session = (await resp.json()) as WorkoutSession;
+        // Overtaken by a newer start: leave its session and attachment alone.
+        if (startSeq !== workoutStartSeqRef.current) return;
         setSessionState((prev) => ({ ...prev, activeSessionId: session.id }));
       }
 

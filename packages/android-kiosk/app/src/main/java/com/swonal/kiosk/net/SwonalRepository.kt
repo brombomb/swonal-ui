@@ -395,7 +395,10 @@ class SwonalRepository(
                 )
             }
         },
-        onDataPulled = { refreshAppState() },
+        onDataPulled = {
+            refreshAppState()
+            syncMotorAccessoryAfterHydration()
+        },
         onWorkoutQueued = { payload -> deliverSyncedQueuedWorkout(payload) }
     )
 
@@ -514,16 +517,15 @@ class SwonalRepository(
 
     /**
      * Whether telemetry shows resistance is off right now (see [MotorAccessoryGate.confirmsWeightOff]).
-     * Each source publishes its frame before its timestamp, so a fresh timestamp always comes with
-     * that frame's weight state.
+     * Each source publishes its frame before its timestamp, and this reads the timestamps first, so
+     * a fresh timestamp read here always comes with a weight state at least that new.
      */
-    private fun weightOffConfirmed(nowMs: Long): Boolean =
-        MotorAccessoryGate.confirmsWeightOff(
-            engaged = isWeightCurrentlyEngaged(),
-            nowMs = nowMs,
-            lastFrameAtMs = maxOf(lastLocalTelemetryAtMs, lastServerTelemetryAtMs),
-            lastEngageRequestAtMs = lastEnableTapMs.get()
-        )
+    private fun weightOffConfirmed(nowMs: Long): Boolean {
+        val lastFrameAtMs = maxOf(lastLocalTelemetryAtMs, lastServerTelemetryAtMs)
+        val lastEngageRequestAtMs = lastEnableTapMs.get()
+        val engaged = isWeightCurrentlyEngaged()
+        return MotorAccessoryGate.confirmsWeightOff(engaged, nowMs, lastFrameAtMs, lastEngageRequestAtMs)
+    }
 
     /** Orders [setPreferredAccessory] calls: a save that reaches the lock after a newer one is dropped. */
     private val preferredAccessorySeq = AtomicLong(0L)
@@ -588,6 +590,7 @@ class SwonalRepository(
         // connection, its first frame decides whether to send the attachment again.
         localDaemon.onTelemetryAccessory = { frame, firstOfConnection, previous ->
             if (firstOfConnection) motorAccessoryGate.restoreAfterReconnect(frame.accessory, previous)
+            motorAccessoryGate.noteReported(frame.accessory, previous)
         }
         localDaemon.start()
 
@@ -1287,7 +1290,11 @@ class SwonalRepository(
             WsInboundMessage.UsersUpdated,
             WsInboundMessage.TemplatesUpdated,
             WsInboundMessage.ExercisesUpdated -> {
-                scope.launch { refreshAppState() }
+                scope.launch {
+                    refreshAppState()
+                    // Retries the first attachment send if nothing resolved before this data arrived.
+                    syncMotorAccessoryAfterHydration()
+                }
             }
             is WsInboundMessage.UserUpdated -> {
                 _uiStateFlow.update { state ->
@@ -1420,6 +1427,16 @@ class SwonalRepository(
             disableWeight()
             return
         }
+        // Engage only when telemetry shows the weight is off: an earlier enable that may still be
+        // landing, or missing or stale telemetry, means the motor's state is unknown. Then this tap
+        // turns weight off (always safe, so ahead of the lock and debounce checks) instead, and no
+        // attachment change goes out with it.
+        val now = monotonicNowMs()
+        if (!weightOffConfirmed(now)) {
+            disableWeight()
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage("Waiting for the motor's status, so weight stays off. Try again in a moment."))
+            return
+        }
 
         val ui = _uiStateFlow.value
         if (ui.authRequired) {
@@ -1433,17 +1450,8 @@ class SwonalRepository(
 
         // Monotonic, like the telemetry timestamps the accessory gate compares this with: a wall-clock
         // step back can't make the debounce or the gate's "frame after the engage" check stick.
-        val now = monotonicNowMs()
         val prevTap = lastEnableTapMs.get()
         if (prevTap > 0L && now - prevTap < 350L) return
-        // Engage only when telemetry shows the weight is off: an earlier enable that may still be
-        // landing, or missing or stale telemetry, means the motor's state is unknown. Then this tap
-        // turns weight off (always safe) instead, and no attachment change goes out with it.
-        if (!weightOffConfirmed(now)) {
-            disableWeight()
-            _effectsFlow.tryEmit(KioskEffect.ShowMessage("Waiting for the motor's status, so weight stays off. Try again in a moment."))
-            return
-        }
         lastEnableTapMs.set(now)
 
         // The intended attachment (a held change, or the last one sent) goes out first, on the same
@@ -1598,10 +1606,18 @@ class SwonalRepository(
 
     /**
      * The lifter picked an attachment: it replaces any change still waiting, and goes out at once
-     * if resistance is off, otherwise once it is (or just before the next engage).
+     * if resistance is off. A different attachment picked while resistance may be on turns the
+     * weight off first (as the daemon itself would), and goes out once telemetry shows it off.
      */
     fun setAccessory(accessory: String) {
         if (_uiStateFlow.value.authRequired) return
+        // A hand pick does the first-hydration send's job, so that send can't override it later.
+        motorAccessoryHydrated.set(true)
+        val current = motorAccessoryGate.target ?: _telemetryFlow.value.accessory
+        if (!weightOffConfirmed(monotonicNowMs()) && !accessory.equals(current, ignoreCase = true)) {
+            disableWeight()
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage("Weight off to change attachments. ${accessory.lowercase(Locale.US).replace('_', ' ')} is set once it's released."))
+        }
         motorAccessoryGate.sendNow(accessory)
     }
 
@@ -1637,9 +1653,11 @@ class SwonalRepository(
 
     /**
      * Server-link twin of [LocalDaemonFailSafeClient.onTelemetryAccessory]: on the first server
-     * frame after the server reported its daemon connected, if the daemon shows its HANDLES boot
-     * default, the gate sends the newest intent again once resistance is off (see
-     * [MotorAccessoryGate.restoreAfterReconnect]). Re-sending rather than re-resolving keeps an
+     * frame after the server reported its daemon connected, if the daemon reports something other
+     * than this Kiosk's unconfirmed intent, or its HANDLES boot default, the gate sends that intent
+     * again once resistance is off (see [MotorAccessoryGate.restoreAfterReconnect]). Every frame
+     * also lets the gate confirm its target or adopt another client's change
+     * ([MotorAccessoryGate.noteReported]). Re-sending rather than re-resolving keeps an
      * attachment picked by hand. Before this Kiosk has told the motor anything,
      * [syncMotorAccessoryAfterHydration] does the first send.
      */
@@ -1648,15 +1666,18 @@ class SwonalRepository(
             checkServerDaemonAccessory = false
             motorAccessoryGate.restoreAfterReconnect(frame.accessory, serverLastSeenAccessory)
         }
+        motorAccessoryGate.noteReported(frame.accessory, serverLastSeenAccessory)
         serverLastSeenAccessory = frame.accessory
     }
 
     /**
      * Once the lifters' defaults are loaded, the first time: send the resolved attachment, since the
      * daemon may already have been told one from the cached (default-less) state. Later calls (an
-     * unlock, a settings change) send nothing, so they never override a hand-picked attachment; a
-     * daemon restart is handled by [MotorAccessoryGate.restoreAfterReconnect]. Not called from [refreshAppState]: that
-     * runs on every catalog/user sync message.
+     * unlock, a settings change, a sync) send nothing, so they never override a hand-picked
+     * attachment (a hand pick also counts as the first send); a daemon restart is handled by
+     * [MotorAccessoryGate.restoreAfterReconnect]. Until an attachment first resolves (e.g. the
+     * exercise list is still empty), it is retried after each data sync. Not called from inside
+     * [refreshAppState], which also runs before the passcode check.
      */
     private fun syncMotorAccessoryAfterHydration() {
         if (_uiStateFlow.value.authRequired) return

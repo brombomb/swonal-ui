@@ -167,12 +167,69 @@ class MotorAccessoryGateTest {
         gate.sendNow("BAR")
         gate.restoreAfterReconnect(reported = "ROPE", lastSeen = "ROPE")
         assertEquals(listOf("BAR", "BAR"), sent)
-        // Already on the target: nothing more.
+        // Already on the target: nothing more, and now it's confirmed.
         gate.restoreAfterReconnect(reported = "bar", lastSeen = "ROPE")
         assertEquals(listOf("BAR", "BAR"), sent)
-        // Under load it waits like any automatic change.
+        assertTrue(gate.targetConfirmed)
+    }
+
+    @Test
+    fun `an unconfirmed target re-sent after a reconnect waits for resistance to be off`() {
+        gate.sendNow("BAR")
         engaged = true
-        gate.restoreAfterReconnect(reported = "ROPE", lastSeen = "BAR")
+        gate.restoreAfterReconnect(reported = "ROPE", lastSeen = "ROPE")
+        assertEquals("BAR", gate.pending)
+    }
+
+    @Test
+    fun `a confirmed target another client replaced while the link was down is adopted, not re-sent`() {
+        gate.sendNow("HANDLES")
+        gate.noteReported("HANDLES", previous = "ROPE")
+        assertTrue(gate.targetConfirmed)
+        // The web app picked BAR meanwhile.
+        gate.restoreAfterReconnect(reported = "BAR", lastSeen = "HANDLES")
+        assertEquals(listOf("HANDLES"), sent)
+        assertEquals("BAR", gate.target)
+        // A daemon restart on its boot default still gets the target back.
+        gate.noteReported("BAR", previous = "BAR")
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "BAR")
+        assertEquals(listOf("HANDLES", "BAR"), sent)
+    }
+
+    @Test
+    fun `another client's change seen in telemetry becomes the target, so the engage doesn't revert it`() {
+        gate.sendNow("HANDLES")
+        gate.noteReported("HANDLES", previous = "HANDLES")
+        gate.noteReported("BAR", previous = "HANDLES")
+        assertEquals("BAR", gate.target)
+        val link = mutableListOf<String>()
+        assertTrue(gate.engageAfterFlush(sendHeld = { link += it; true }) { link += "ENGAGE" })
+        assertEquals(listOf("ENGAGE"), link)
+    }
+
+    @Test
+    fun `frames from before this Kiosk's own change don't count as another client's change`() {
+        gate.sendNow("ROPE")
+        gate.noteReported("ROPE", previous = "BAR")
+        gate.sendNow("BAR")
+        // Not yet confirmed: an old ROPE frame, even one that looks like a change, is ignored.
+        gate.noteReported("ROPE", previous = "HANDLES")
+        assertEquals("BAR", gate.target)
+        assertFalse(gate.targetConfirmed)
+        // A lagging link that still shows ROPE after BAR is confirmed reports no change: ignored.
+        gate.noteReported("BAR", previous = "ROPE")
+        gate.noteReported("ROPE", previous = "ROPE")
+        assertEquals("BAR", gate.target)
+    }
+
+    @Test
+    fun `a held change isn't replaced by what telemetry reports`() {
+        gate.sendNow("ROPE")
+        gate.noteReported("ROPE", previous = "BAR")
+        engaged = true
+        gate.apply("BAR")
+        gate.noteReported("HANDLES", previous = "ROPE")
+        assertEquals("BAR", gate.target)
         assertEquals("BAR", gate.pending)
     }
 
@@ -239,9 +296,13 @@ class MotorAccessoryGateTest {
         assertTrue(gate.engageAfterFlush { sent += "ENGAGE" })
         assertEquals(listOf("BAR", "ENGAGE"), sent)
         assertNull(gate.pending)
-        // Nothing held: the target still goes out again ahead of the enable.
+        // Nothing held but not yet confirmed: the target goes out again ahead of the enable.
         assertTrue(gate.engageAfterFlush { sent += "ENGAGE" })
         assertEquals(listOf("BAR", "ENGAGE", "BAR", "ENGAGE"), sent)
+        // Once telemetry shows it, only the enable goes out.
+        gate.noteReported("BAR", previous = "HANDLES")
+        assertTrue(gate.engageAfterFlush { sent += "ENGAGE" })
+        assertEquals(listOf("BAR", "ENGAGE", "BAR", "ENGAGE", "ENGAGE"), sent)
     }
 
     @Test
