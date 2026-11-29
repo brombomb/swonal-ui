@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
+import android.text.TextPaint
+import android.text.TextUtils
 import android.util.AttributeSet
 import android.util.TypedValue
 import android.view.View
@@ -20,7 +22,8 @@ import kotlin.math.sin
 
 /**
  * Arm-setup diagram for the workout header: a front view of the tower's two rails (carriage dot at the
- * arm's height, the arm tilted at its angle) and a top-down rotation fan under each arm.
+ * arm's height, the arm tilted at its angle) in the middle, and on each arm's side a top-down rotation
+ * fan with that arm's live numbers under it. Laid out wide and short so the header card keeps its height.
  * Target = faint ghost, live arm = solid; each part is green inside the exercise's allowed set, amber
  * when not yet. All state and geometry come from [com.swonal.kiosk.model.ArmSetupDiagram]; this view
  * only draws it.
@@ -46,20 +49,27 @@ class ArmSetupDiagramView @JvmOverloads constructor(
     private var armLength = 0f
     private var wallY = 0f
     private var fanRadius = 0f
+    private var fanLeftX = 0f
+    private var fanRightX = 0f
+    private var panelLeftCx = 0f
+    private var panelRightCx = 0f
     private var headerY = 0f
+    private var headerMaxWidth = 0f
     private var sideLabelY = 0f
     private var numbersY = 0f
     private val towerRect = RectF()
     private val arcRect = RectF()
 
     private var headerText: String = ""
+    /** [headerText] shrunk (down to [HEADER_MIN_SP]) and then ellipsized to clear the info icon. */
+    private var headerShown: CharSequence = ""
 
-    private val headerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val headerPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = SwonalFonts.monoExtraBold(context)
         fontFeatureSettings = "tnum"
         letterSpacing = 0.04f
-        textSize = sp(11f)
+        textSize = sp(HEADER_SP)
     }
     private val sidePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = SwonalFonts.monoBold(context)
@@ -92,7 +102,19 @@ class ArmSetupDiagramView @JvmOverloads constructor(
             else -> "TARGET  ${t.text}"
         }
         contentDescription = describe(newState)
+        fitHeader()
         invalidate()
+    }
+
+    /** Long gapped targets ("H1,3,5,7 R2,4,6 A1,3,5") shrink first, then ellipsize, never under the icon. */
+    private fun fitHeader() {
+        if (headerMaxWidth <= 0f) return
+        headerPaint.textSize = sp(HEADER_SP)
+        val full = headerPaint.measureText(headerText)
+        if (full > headerMaxWidth) {
+            headerPaint.textSize = (sp(HEADER_SP) * headerMaxWidth / full).coerceAtLeast(sp(HEADER_MIN_SP))
+        }
+        headerShown = TextUtils.ellipsize(headerText, headerPaint, headerMaxWidth, TextUtils.TruncateAt.END)
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
@@ -100,19 +122,34 @@ class ArmSetupDiagramView @JvmOverloads constructor(
         if (w <= 0 || h <= 0) return
         val wf = w.toFloat()
         val hf = h.toFloat()
-        headerY = dp(11f)
-        armLength = dp(30f).coerceAtMost(wf * 0.14f)
-        fanRadius = dp(21f).coerceAtMost(wf * 0.10f)
-        railLeftX = wf * 0.37f
-        railRightX = wf * 0.63f
-        // Room above the top notch for an arm pointing up, below the bottom notch for one pointing down.
+        val cx = wf * 0.5f
+        headerY = dp(10f)
+        // Centred header must clear the info icon (22dp) at the top right on both sides.
+        headerMaxWidth = wf - dp(52f)
+        armLength = dp(21f).coerceAtMost(wf * 0.10f)
+
+        // Front view in the middle: two rails, room above the top notch for an arm pointing up and
+        // below the bottom notch for one pointing down.
+        val railHalfGap = dp(19f).coerceAtMost(wf * 0.09f)
+        railLeftX = cx - railHalfGap
+        railRightX = cx + railHalfGap
         railTopY = headerY + dp(6f) + armLength * 0.72f
-        val fanBlock = fanRadius + dp(4f)
-        wallY = (hf - fanBlock).coerceAtLeast(railTopY + dp(40f))
-        railBottomY = wallY - armLength * 0.81f - dp(5f)
-        towerRect.set(railLeftX + dp(6f), railTopY - dp(6f), railRightX - dp(6f), railBottomY + dp(6f))
-        sideLabelY = wallY + dp(7f)
-        numbersY = sideLabelY + dp(14f)
+        railBottomY = (hf - armLength * 0.81f - dp(6f)).coerceAtLeast(railTopY + dp(24f))
+        towerRect.set(railLeftX + dp(5f), railTopY - dp(5f), railRightX - dp(5f), railBottomY + dp(5f))
+
+        // A side panel per arm, outside the reach of an arm pointing straight out: fan, label, numbers.
+        val panelW = (railLeftX - armLength - dp(3f)).coerceAtLeast(dp(40f))
+        panelLeftCx = panelW * 0.5f
+        panelRightCx = wf - panelW * 0.5f
+        fanRadius = dp(17f).coerceAtMost(panelW * 0.26f)
+        // The fan reaches R+3dp inward and ~6dp outward (wall stub): centre that span in the panel.
+        val fanShift = (fanRadius + dp(3f) - dp(6f)) * 0.5f
+        fanLeftX = panelLeftCx - fanShift
+        fanRightX = panelRightCx + fanShift
+        wallY = headerY + dp(22f)
+        numbersY = hf - dp(10f)
+        sideLabelY = numbersY - dp(15f)
+        fitHeader()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -130,7 +167,7 @@ class ArmSetupDiagramView @JvmOverloads constructor(
             s.allMatched -> partColor(ArmPartStatus.IN_SET)
             else -> ColorMath.withAlpha(p.textPrimary, 0.82f)
         }
-        canvas.drawText(headerText, width * 0.5f, headerY, headerPaint)
+        canvas.drawText(headerShown, 0, headerShown.length, width * 0.5f, headerY, headerPaint)
 
         drawArm(canvas, s, s.left, railLeftX, isLeft = true)
         drawArm(canvas, s, s.right, railRightX, isLeft = false)
@@ -175,7 +212,7 @@ class ArmSetupDiagramView @JvmOverloads constructor(
                 canvas.drawArc(arcRect, start, maxA - minA, true, fillPaint)
             }
             strokePaint.color = ghost
-            strokePaint.strokeWidth = dp(10f)
+            strokePaint.strokeWidth = dp(8f)
             drawRay(canvas, railX, gy, frontAngle(t.recommendedAngleDeg, isLeft), armLength)
         }
 
@@ -187,19 +224,20 @@ class ArmSetupDiagramView @JvmOverloads constructor(
         drawRay(canvas, railX, cy, frontAngle(arm.angleDeg, isLeft), len)
         drawCarriage(canvas, railX, cy, arm.heightStatus, hollow = arm.heightBetween || arm.unlocked, dim = dim)
 
-        // Top-down rotation fan under the arm: wall line, latch dots, allowed latches, live swing.
+        val fx = if (isLeft) fanLeftX else fanRightX
+        // Top-down rotation fan on the arm's side: wall line, latch dots, allowed latches, live swing.
         strokePaint.color = ColorMath.withAlpha(p.textMuted, 0.55f * dim)
         strokePaint.strokeWidth = dp(2f)
         val inward = if (isLeft) 1f else -1f
-        canvas.drawLine(railX - inward * dp(6f), wallY, railX + inward * (fanRadius + dp(4f)), wallY, strokePaint)
+        canvas.drawLine(fx - inward * dp(6f), wallY, fx + inward * (fanRadius + dp(4f)), wallY, strokePaint)
         fillPaint.color = ghostFaint
-        arcRect.set(railX - fanRadius, wallY - fanRadius, railX + fanRadius, wallY + fanRadius)
+        arcRect.set(fx - fanRadius, wallY - fanRadius, fx + fanRadius, wallY + fanRadius)
         canvas.drawArc(arcRect, if (isLeft) 0f else 65f, 115f, true, fillPaint)
         fillPaint.color = ColorMath.withAlpha(p.textMuted, 0.7f * dim)
         for (r in 1..6) {
             val a = Math.toRadians(fanAngle(ArmSetupDiagram.rotationDegrees(r), isLeft).toDouble())
             canvas.drawCircle(
-                railX + (fanRadius * cos(a)).toFloat(),
+                fx + (fanRadius * cos(a)).toFloat(),
                 wallY + (fanRadius * sin(a)).toFloat(),
                 dp(1.6f),
                 fillPaint
@@ -208,34 +246,32 @@ class ArmSetupDiagramView @JvmOverloads constructor(
         if (t != null && arm.used) {
             strokePaint.color = ghost
             strokePaint.strokeWidth = dp(6f)
-            for (deg in t.rotationDegs) drawRay(canvas, railX, wallY, fanAngle(deg, isLeft), fanRadius)
+            for (deg in t.rotationDegs) drawRay(canvas, fx, wallY, fanAngle(deg, isLeft), fanRadius)
         }
         val swingAlpha = if (arm.rotationBetween) 0.5f else 1f
         strokePaint.color = ColorMath.withAlpha(partColor(arm.rotationStatus), dim * swingAlpha)
         strokePaint.strokeWidth = dp(4.5f)
-        drawRay(canvas, railX, wallY, fanAngle(arm.rotationDeg, isLeft), fanRadius)
+        drawRay(canvas, fx, wallY, fanAngle(arm.rotationDeg, isLeft), fanRadius)
         fillPaint.color = ColorMath.withAlpha(p.textPrimary, 0.8f * dim)
-        canvas.drawCircle(railX, wallY, dp(2.5f), fillPaint)
+        canvas.drawCircle(fx, wallY, dp(2.5f), fillPaint)
 
-        drawLabels(canvas, arm, railX, isLeft, dim)
+        drawLabels(canvas, arm, isLeft, dim)
     }
 
-    /** Side label + "H4 R4 A2" on the outer side of the fan, each number in its part's colour. */
-    private fun drawLabels(canvas: Canvas, arm: ArmDiagramArm, railX: Float, isLeft: Boolean, dim: Float) {
+    /** Side label + "H4 R4 A2" centred in the arm's side panel, each number in its part's colour. */
+    private fun drawLabels(canvas: Canvas, arm: ArmDiagramArm, isLeft: Boolean, dim: Float) {
         val p = palette
-        // Outside the fan: R6 swings a little past straight out, and the wall line sticks out 6dp.
-        val edge = if (isLeft) railX - dp(14f) else railX + dp(14f)
+        val cx = if (isLeft) panelLeftCx else panelRightCx
         val side = if (isLeft) "L" else "R"
         val (sideText, sideColor) = when {
             !arm.used -> "$side IDLE" to p.textMuted
             arm.unlocked -> "$side UNLOCKED" to partColor(ArmPartStatus.ADJUST)
-            arm.heightBetween || arm.rotationBetween -> "$side MOVING" to partColor(ArmPartStatus.ADJUST)
             arm.matched -> "$side SET" to partColor(ArmPartStatus.IN_SET)
             else -> side to p.textMuted
         }
         sidePaint.color = ColorMath.withAlpha(sideColor, if (arm.used) 1f else 0.7f)
-        sidePaint.textAlign = if (isLeft) Paint.Align.RIGHT else Paint.Align.LEFT
-        canvas.drawText(sideText, edge, sideLabelY, sidePaint)
+        sidePaint.textAlign = Paint.Align.CENTER
+        canvas.drawText(sideText, cx, sideLabelY, sidePaint)
 
         val h = "H${arm.height}"
         val r = "R${arm.rotation}"
@@ -243,7 +279,7 @@ class ArmSetupDiagramView @JvmOverloads constructor(
         val gap = numberPaint.measureText(" ")
         val total = numberPaint.measureText(h) + numberPaint.measureText(r) + numberPaint.measureText(a) + gap * 2
         numberPaint.textAlign = Paint.Align.LEFT
-        var x = if (isLeft) edge - total else edge
+        var x = cx - total * 0.5f
         for ((text, status) in arrayOf(h to arm.heightStatus, r to arm.rotationStatus, a to arm.angleStatus)) {
             numberPaint.color = ColorMath.withAlpha(numberColor(status), if (arm.used) 1f else 0.55f)
             canvas.drawText(text, x, numbersY, numberPaint)
@@ -282,6 +318,11 @@ class ArmSetupDiagramView @JvmOverloads constructor(
 
     private fun numberColor(status: ArmPartStatus): Int =
         if (status == ArmPartStatus.NEUTRAL) palette.textPrimary else partColor(status)
+
+    private companion object {
+        const val HEADER_SP = 10.5f
+        const val HEADER_MIN_SP = 8.5f
+    }
 
     private fun describe(s: ArmSetupDiagramState): String = buildString {
         append("Arm setup. ")

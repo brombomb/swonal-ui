@@ -1460,11 +1460,7 @@ class MainActivity : AppCompatActivity() {
             lastArmStatus = alignment.status
         }
 
-        val key = if (ex == null) {
-            NO_ARM_TARGET_KEY
-        } else {
-            "${ex.id}|${ArmPositionSets.targetCoords(ex)}:${ex.unilateral}|${alignment?.status}"
-        }
+        val key = if (ex == null) NO_ARM_TARGET_KEY else "${ArmSetupDiagram.targetKey(ex)}|${alignment?.status}"
         if (key == lastArmSyncKey && arms == lastArmDiagramArms) return
         lastArmSyncKey = key
 

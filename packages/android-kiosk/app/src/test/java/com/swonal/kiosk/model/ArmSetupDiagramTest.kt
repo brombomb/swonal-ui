@@ -191,7 +191,7 @@ class ArmSetupDiagramTest {
     }
 
     @Test
-    fun `between notches keeps drawing the last notch and is never in the set`() {
+    fun `between notches (defensive, the daemon holds the last notch) keeps the last notch and is never in the set`() {
         val set = ArmSetupDiagram.build(frame(5 to 5, 5 to 5, 2 to 2), row)
         val moving = ArmSetupDiagram.build(frame(0 to 5, 0 to 5, 2 to 2, leftUnlocked = true), row, previous = set)
         assertTrue(moving.left.heightBetween && moving.left.rotationBetween)
@@ -222,5 +222,21 @@ class ArmSetupDiagramTest {
         assertEquals(listOf(56f), t.angleDegs)
         assertEquals(56f, t.recommendedAngleDeg)
         assertEquals("H3–6 R4–5 A2", t.text)
+    }
+
+    @Test
+    fun `target key changes with the recommended values even when the allowed sets stay`() {
+        val base = ArmSetupDiagram.targetKey(row)
+        assertEquals(base, ArmSetupDiagram.targetKey(row.copy(notes = "new notes")))
+        // H3–6 still allowed, recommended moves from 4 to 5: the ghost arm moves, so must the key.
+        assertFalse(base == ArmSetupDiagram.targetKey(row.copy(recommendedHeight = 5)))
+        assertFalse(base == ArmSetupDiagram.targetKey(row.copy(recommendedRotation = 5)))
+        assertFalse(base == ArmSetupDiagram.targetKey(row.copy(allowedAngles = listOf(2, 3))))
+        assertFalse(base == ArmSetupDiagram.targetKey(row.copy(unilateral = true)))
+        assertEquals("H3–6 R4–5 A2", ArmSetupDiagram.build(frame(4 to 4, 4 to 4, 2 to 2), row).target?.text)
+        assertEquals(
+            ArmSetupDiagram.heightFraction(5),
+            ArmSetupDiagram.build(frame(4 to 4, 4 to 4, 2 to 2), row.copy(recommendedHeight = 5)).target?.recommendedHeightFraction
+        )
     }
 }

@@ -20,11 +20,14 @@ data class ArmDiagramArm(
     val angleStatus: ArmPartStatus,
     /** 0 = bottom notch, 1 = top of the rail ([ArmSetupDiagramState.railTop]). */
     val heightFraction: Float,
-    /** Height reads 0 (carriage between notches): drawn at the last known notch. */
+    /**
+     * Height reads 0 (carriage between notches): drawn at the last known notch. Defensive only: the
+     * daemon forwards heights 1–12 and keeps the last value otherwise, so a V1 shouldn't send 0.
+     */
     val heightBetween: Boolean,
     /** Top-down swing: 0 = stowed along the wall, 90 = straight out from the wall. */
     val rotationDeg: Float,
-    /** Rotation reads 0 (between latches): drawn at the last known latch. */
+    /** Rotation reads 0 (between latches): drawn at the last known latch. Defensive only, as above. */
     val rotationBetween: Boolean,
     /** Tilt from straight down: 0 = folded, 36 = A1 (down) … 135 = A5 (up). */
     val angleDeg: Float,
@@ -67,7 +70,7 @@ data class ArmSetupDiagramState(
 /**
  * Pure state and geometry for the arm-setup diagram (front view of the two rails + a top-down rotation
  * fan under each arm). Scales are the Tonal V1 ones in [ArmPositionSets]: height 1 (bottom) … 9 (top),
- * rotation 1 stowed / 2–6 latches / 0 between, angle 0 folded / 1 (down) … 5 (up).
+ * rotation 1 stowed / 2–6 latches, angle 0 folded / 1 (down) … 5 (up).
  */
 object ArmSetupDiagram {
     const val RAIL_TOP_V1 = 9
@@ -86,6 +89,14 @@ object ArmSetupDiagram {
     fun angleDegrees(angle: Int): Float = ANGLE_DEGREES[angle.coerceIn(0, ANGLE_DEGREES.size - 1)]
 
     fun rotationDegrees(rotation: Int): Float = ROTATION_DEGREES[rotation.coerceIn(1, ROTATION_DEGREES.size - 1)]
+
+    /**
+     * Everything about the exercise that changes the drawing: the allowed sets, the recommended values
+     * (the ghost arm) and one-arm. The kiosk redraws when this, the alignment status or the arms change.
+     */
+    fun targetKey(ex: Exercise): String =
+        "${ex.id}|${ArmPositionSets.targetCoords(ex)}|" +
+            "${ex.recommendedHeight},${ex.recommendedRotation},${ex.recommendedAngle}|${ex.unilateral}"
 
     fun build(
         frame: TelemetryFrame,

@@ -500,8 +500,8 @@
                     android:layout_height="wrap_content"
                     android:clickable="true"
                     android:focusable="true"
-                    android:paddingHorizontal="8dp"
-                    android:paddingVertical="6dp">
+                    android:paddingHorizontal="6dp"
+                    android:paddingVertical="4dp">
 
                     <com.swonal.kiosk.ui.views.ArmSetupDiagramView
                         android:id="@+id/armSetupDiagram"
@@ -524,8 +524,8 @@
                 <!-- Attachment 4-column selector: HANDLES | BAR | ROPE | STRAPS (ankle straps) -->
                 <LinearLayout
                     android:layout_width="match_parent"
-                    android:layout_height="32dp"
-                    android:layout_marginTop="7dp"
+                    android:layout_height="30dp"
+                    android:layout_marginTop="5dp"
                     android:orientation="horizontal">
 
                     <TextView
