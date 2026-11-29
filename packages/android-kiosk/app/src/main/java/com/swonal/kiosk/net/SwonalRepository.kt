@@ -543,6 +543,8 @@ class SwonalRepository(
     private val switchUserMutex = Mutex()
     private val switchAccessoryLock = Any()
     private var switchStartAccessory: String? = null
+    /** The routine step (exercise and index) when the chain began, to tell whether it moved on since. */
+    private var switchStartStep: String? = null
 
     /**
      * Server link only (the local link does the same inside [LocalDaemonFailSafeClient]): set when
@@ -1772,7 +1774,10 @@ class SwonalRepository(
         // switch's result (automatic changes don't count: the commit resolves from current state).
         val (seq, gateGeneration) = synchronized(switchAccessoryLock) {
             val s = switchUserSeq.incrementAndGet()
-            if (switchStartAccessory == null) switchStartAccessory = _uiStateFlow.value.activeAccessory ?: ""
+            if (switchStartAccessory == null) {
+                switchStartAccessory = _uiStateFlow.value.activeAccessory ?: ""
+                switchStartStep = currentStepKey()
+            }
             s to motorAccessoryGate.generation
         }
         scope.launch {
@@ -1798,9 +1803,16 @@ class SwonalRepository(
                     if (switchUserSeq.get() == seq) {
                         // The latest switch always ends the chain, even if it can't apply anything.
                         val accessoryBefore = switchStartAccessory.also { switchStartAccessory = null }
-                        val accessoryAfter = _uiStateFlow.value.activeAccessory
-                        if (_uiStateFlow.value.activeUser?.id == userId && accessoryAfter != null && accessoryAfter != accessoryBefore) {
-                            motorAccessoryGate.applyIfUnchangedSince(accessoryAfter, gateGeneration)
+                        val stepChanged = switchStartStep != currentStepKey()
+                        switchStartStep = null
+                        val change = MotorAccessoryGate.switchCommitChange(
+                            before = accessoryBefore,
+                            after = _uiStateFlow.value.activeAccessory,
+                            stepChanged = stepChanged,
+                            target = motorAccessoryGate.target
+                        )
+                        if (_uiStateFlow.value.activeUser?.id == userId && change != null) {
+                            motorAccessoryGate.applyIfUnchangedSince(change, gateGeneration)
                         }
                     }
                 }
@@ -1819,6 +1831,11 @@ class SwonalRepository(
                 }
             }
         }
+    }
+
+    private fun currentStepKey(): String {
+        val ui = _uiStateFlow.value
+        return "${ui.activeExerciseId}:${ui.currentStepIdx}"
     }
 
     fun togglePartnerMode() {

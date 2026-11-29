@@ -352,6 +352,20 @@ class MotorAccessoryGate(
                     (lastFrameAtMs > lastEngageRequestAtMs && (nowMs - lastEngageRequestAtMs) !in 0L..ENGAGE_SETTLE_MS))
 
         /**
+         * The attachment a lifter switch should apply when it commits, or null for none, given
+         * [after] (resolved for the new lifter now). If the routine step is unchanged since the
+         * switch began, compare with [before] (resolved when it began), so a hand pick made before
+         * the switch survives a new lifter whose default doesn't change the attachment. If the step
+         * moved on meanwhile ([stepChanged]), its advance already applied the old lifter's
+         * attachment, so compare with what the motor was last told ([target]).
+         */
+        fun switchCommitChange(before: String?, after: String?, stepChanged: Boolean, target: String?): String? {
+            if (after == null) return null
+            val against = if (stepChanged) target else before
+            return if (after.equals(against, ignoreCase = true)) null else after
+        }
+
+        /**
          * Whether a change may go out now: the Kiosk is unlocked and [confirmsWeightOff]. Otherwise
          * it waits for the next idle frame.
          */

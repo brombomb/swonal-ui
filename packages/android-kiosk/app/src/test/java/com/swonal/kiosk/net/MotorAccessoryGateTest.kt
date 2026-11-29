@@ -599,6 +599,19 @@ class MotorAccessoryGateTest {
     }
 
     @Test
+    fun `a lifter switch applies the new lifter's attachment, also when the step moved on during it`() {
+        // Same step: the new lifter's default changes the attachment, or doesn't.
+        assertEquals("BAR", MotorAccessoryGate.switchCommitChange("ROPE", "BAR", stepChanged = false, target = "ROPE"))
+        assertNull(MotorAccessoryGate.switchCommitChange("ROPE", "ROPE", stepChanged = false, target = "HANDLES"))
+        // CodeRabbit's case: A's step was BAR when the switch began; the routine advanced to a step
+        // that is ROPE for A (applied) and BAR for B. Comparing with the chain start would skip it.
+        assertEquals("BAR", MotorAccessoryGate.switchCommitChange("BAR", "BAR", stepChanged = true, target = "ROPE"))
+        // Step moved on and the motor already has B's attachment: nothing to do.
+        assertNull(MotorAccessoryGate.switchCommitChange("BAR", "ROPE", stepChanged = true, target = "rope"))
+        assertNull(MotorAccessoryGate.switchCommitChange("BAR", null, stepChanged = true, target = "ROPE"))
+    }
+
+    @Test
     fun `a first sync that read the generation before a hand pick loses to it`() {
         // Hydration reads the generation, then a hand pick lands before it applies.
         val hydrationRead = gate.generation
