@@ -819,10 +819,12 @@ class StepChangeWeightOffTest {
         assertEquals(listOf(WEIGHT_ON_NOT_CHANGED), messages.toList())
         assertOnStep(0, "Bench Press")
 
-        // Both wait for the weight to go off; only the later one applies.
-        confirmOff.set(true)
+        // Both wait for the weight to go off; only the later one applies. The weight goes off
+        // only once both are waiting, so the earlier pick can't finish before the later one is
+        // made (on a slow runner it otherwise could, and then sending both would be correct).
         repo.selectFreeExercise(squat)
         repo.selectFreeExercise(pushdown)
+        daemonReports(weightOn = false)
         withTimeout(5_000) { while (repo.uiStateFlow.value.activeExercise?.name != "Rope Pushdown") delay(20) }
         delay(400)
         assertEquals("Rope Pushdown", repo.uiStateFlow.value.activeExercise?.name)
