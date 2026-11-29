@@ -1405,39 +1405,58 @@ class SwonalRepository(
         if (_uiStateFlow.value.authRequired) return
         val uid = _uiStateFlow.value.activeUser?.id ?: return
         val normalized = AutoCompleteSetTimer.normalizeSeconds(seconds)
-        synchronized(autoCompleteSettingEdits) {
-            autoCompleteSettingEdits[uid] = (autoCompleteSettingEdits[uid] ?: 0L) + 1L
+        val thisEdit = synchronized(autoCompleteSettingEdits) {
+            val edit = (autoCompleteSettingEdits[uid] ?: 0L) + 1L
+            autoCompleteSettingEdits[uid] = edit
             autoCompletePendingSaves[uid] = (autoCompletePendingSaves[uid] ?: 0) + 1
             autoCompleteLatestChoice[uid] = normalized
+            edit
         }
-        _uiStateFlow.update {
-            it.copy(autoCompleteTimerSecByUser = it.autoCompleteTimerSecByUser + (uid to normalized))
-        }
-        // A countdown that ran out just before this change (e.g. switching to Off) must not log.
-        // Done after publishing the new value, so any frame that still read the old one has
-        // finished under the lock and its fire is dropped here; a re-armed countdown uses the new one.
-        synchronized(telemetryLock) {
-            if (autoCompleteFired != null) {
-                autoCompleteFired = null
-                autoCompleteTimer.rearm()
-            }
-        }
+        publishAutoCompleteTimerSec(uid, normalized)
         scope.launch {
             try {
                 autoCompleteSaveMutex.withLock {
                     // Two quick taps launch two saves that could finish out of order; each one
                     // writes the latest choice, so whichever runs last stores the right value.
                     val latest = synchronized(autoCompleteSettingEdits) { autoCompleteLatestChoice[uid] } ?: normalized
-                    runCatching { localEngine.setAutoCompleteTimerSec(uid, latest) }
-                        .onFailure { err ->
-                            _effectsFlow.tryEmit(KioskEffect.ShowMessage(err.message ?: "Failed to save timer setting"))
+                    val err = runCatching { localEngine.setAutoCompleteTimerSec(uid, latest) }.exceptionOrNull()
+                    if (err != null) {
+                        // Show (and run) what is actually stored, not the choice that failed to save;
+                        // unless a newer choice was made since, whose own save comes after this one.
+                        // Unreadable: Off, the safe value.
+                        val stored = runCatching { localEngine.getAutoCompleteTimerSec(uid) }.getOrNull() ?: 0
+                        synchronized(autoCompleteSettingEdits) {
+                            if (autoCompleteSettingEdits[uid] == thisEdit) {
+                                autoCompleteLatestChoice[uid] = stored
+                                publishAutoCompleteTimerSec(uid, stored)
+                            }
                         }
+                        _effectsFlow.tryEmit(KioskEffect.ShowMessage(err.message ?: "Failed to save timer setting"))
+                    }
                 }
             } finally {
                 synchronized(autoCompleteSettingEdits) {
                     val stillSaving = (autoCompletePendingSaves[uid] ?: 1) - 1
                     if (stillSaving > 0) autoCompletePendingSaves[uid] = stillSaving else autoCompletePendingSaves.remove(uid)
                 }
+            }
+        }
+    }
+
+    /**
+     * Publishes a lifter's timer setting and drops a countdown fire that hasn't been logged yet, in
+     * one [telemetryLock] block: a fire that ran out just before the change (e.g. to Off) must not
+     * log. [consumeAutoCompleteFire] takes the same lock, so it either ran before this (that log
+     * was already under way) or finds no fire; a re-armed countdown uses the new value.
+     */
+    private fun publishAutoCompleteTimerSec(uid: String, seconds: Int) {
+        synchronized(telemetryLock) {
+            _uiStateFlow.update {
+                it.copy(autoCompleteTimerSecByUser = it.autoCompleteTimerSecByUser + (uid to seconds))
+            }
+            if (autoCompleteFired != null) {
+                autoCompleteFired = null
+                autoCompleteTimer.rearm()
             }
         }
     }
