@@ -10,6 +10,7 @@ import {
   publishRoutine,
   importRoutine,
   publishReaction,
+  InvalidRelaysError,
 } from '../services/nostrFriendsService';
 import { UnknownExerciseError, unknownExerciseErrorBody } from '../services/exerciseValidation';
 
@@ -37,12 +38,20 @@ export function createFriendsRouter(): Router {
     try {
       const userId = paramStr(req.params.userId);
       const { shareWorkouts, relays } = req.body;
+      if (relays != null && !Array.isArray(relays)) {
+        res.status(400).json({ error: 'relays must be a list of ws:// or wss:// URLs' });
+        return;
+      }
       const updated = await updateUserFriendsSettings(userId, {
         shareWorkouts: typeof shareWorkouts === 'boolean' ? shareWorkouts : undefined,
         relays: Array.isArray(relays) ? relays : undefined,
       });
       res.json(updated);
     } catch (err) {
+      if (err instanceof InvalidRelaysError) {
+        res.status(400).json({ error: err.message, invalidRelays: err.invalidRelays });
+        return;
+      }
       next(err);
     }
   });

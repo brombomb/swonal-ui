@@ -29,6 +29,64 @@ export const DEFAULT_RELAYS: string[] = [
   'wss://relay.primal.net',
 ];
 
+/**
+ * Relays stored in `User.nostrRelays`. Not set, an empty list, or a value that isn't a JSON list of
+ * strings all mean "use DEFAULT_RELAYS" (the Android kiosk reads the column the same way).
+ */
+export function parseRelays(relaysJson: string | null | undefined): string[] {
+  if (!relaysJson) return DEFAULT_RELAYS;
+  try {
+    const parsed: unknown = JSON.parse(relaysJson);
+    return Array.isArray(parsed) && parsed.length > 0 && parsed.every((r) => typeof r === 'string')
+      ? parsed
+      : DEFAULT_RELAYS;
+  } catch {
+    return DEFAULT_RELAYS;
+  }
+}
+
+/** A relay list the user sent that we won't save. The friends route answers it with a 400. */
+export class InvalidRelaysError extends Error {
+  readonly invalidRelays: unknown[];
+
+  constructor(message: string, invalidRelays: unknown[] = []) {
+    super(message);
+    this.name = 'InvalidRelaysError';
+    this.invalidRelays = invalidRelays;
+  }
+}
+
+function isRelayUrl(relay: string): boolean {
+  if (!relay.startsWith('ws://') && !relay.startsWith('wss://')) return false;
+  try {
+    return new URL(relay).hostname.length > 0;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Checks a relay list sent by the user and returns it trimmed. Throws InvalidRelaysError instead of
+ * dropping bad entries or substituting DEFAULT_RELAYS: a typo must never move a user who set up
+ * private relays onto the public ones.
+ */
+export function validateRelays(relays: unknown[]): string[] {
+  if (relays.length === 0) {
+    throw new InvalidRelaysError(
+      'relays must list at least one relay URL starting with ws:// or wss://'
+    );
+  }
+  const invalid = relays.filter((r) => typeof r !== 'string' || !isRelayUrl(r.trim()));
+  if (invalid.length > 0) {
+    const shown = invalid.map((r) => JSON.stringify(r)).join(', ');
+    throw new InvalidRelaysError(
+      `Invalid relay URL(s): ${shown}. Each relay must be a ws:// or wss:// URL; nothing was saved.`,
+      invalid
+    );
+  }
+  return (relays as string[]).map((r) => r.trim());
+}
+
 export const NOSTR_KINDS = {
   WORKOUT: 30101,
   ROUTINE: 30102,
@@ -147,16 +205,6 @@ export async function getOrCreateUserIdentity(userId: string): Promise<NostrIden
     throw new Error(`User not found: ${userId}`);
   }
 
-  const parseRelays = (relaysJson: string | null | undefined): string[] => {
-    if (!relaysJson) return DEFAULT_RELAYS;
-    try {
-      const parsed = JSON.parse(relaysJson);
-      return Array.isArray(parsed) && parsed.length > 0 ? parsed : DEFAULT_RELAYS;
-    } catch {
-      return DEFAULT_RELAYS;
-    }
-  };
-
   if (user.nostrPrivKeyHex && user.nostrPubKeyHex && user.nostrNpub) {
     return {
       userId: user.id,
@@ -237,7 +285,7 @@ async function getUserSecretKey(userId: string): Promise<{
       sk: hexToSecretKey(refreshed!.nostrPrivKeyHex!),
       pubkeyHex: refreshed!.nostrPubKeyHex!,
       name: refreshed!.name,
-      relays: refreshed!.nostrRelays ? JSON.parse(refreshed!.nostrRelays) : DEFAULT_RELAYS,
+      relays: parseRelays(refreshed!.nostrRelays),
     };
   }
 
@@ -245,7 +293,7 @@ async function getUserSecretKey(userId: string): Promise<{
     sk: hexToSecretKey(user.nostrPrivKeyHex),
     pubkeyHex: user.nostrPubKeyHex,
     name: user.name,
-    relays: user.nostrRelays ? JSON.parse(user.nostrRelays) : DEFAULT_RELAYS,
+    relays: parseRelays(user.nostrRelays),
   };
 }
 
@@ -330,17 +378,15 @@ export async function removeFriend(userId: string, friendId: string) {
 
 export async function updateUserFriendsSettings(
   userId: string,
-  options: { shareWorkouts?: boolean; relays?: string[] }
+  options: { shareWorkouts?: boolean; relays?: unknown[] }
 ) {
   const updateData: { shareWorkouts?: boolean; nostrRelays?: string } = {};
   if (typeof options.shareWorkouts === 'boolean') {
     updateData.shareWorkouts = options.shareWorkouts;
   }
   if (Array.isArray(options.relays)) {
-    const validRelays = options.relays
-      .map((r) => r.trim())
-      .filter((r) => r.startsWith('ws://') || r.startsWith('wss://'));
-    updateData.nostrRelays = JSON.stringify(validRelays.length > 0 ? validRelays : DEFAULT_RELAYS);
+    // Validate before writing anything, so a rejected list leaves shareWorkouts untouched too.
+    updateData.nostrRelays = JSON.stringify(validateRelays(options.relays));
   }
 
   return prisma.user.update({
@@ -623,9 +669,7 @@ export async function syncFeed(userId: string): Promise<{ syncedCount: number }>
     select: { nostrPubKeyHex: true, nostrRelays: true, name: true },
   });
 
-  const relays: string[] = user?.nostrRelays
-    ? JSON.parse(user.nostrRelays)
-    : DEFAULT_RELAYS;
+  const relays = parseRelays(user?.nostrRelays);
 
   const friendMap = new Map(friends.map((f) => [f.pubkeyHex.toLowerCase(), f]));
   const friendPubkeys = friends.map((f) => f.pubkeyHex.toLowerCase());

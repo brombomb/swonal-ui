@@ -14,7 +14,9 @@ import {
   importRoutine,
   publishReaction,
   getFeed,
+  syncFeed,
   closePool,
+  parseRelays,
   DEFAULT_RELAYS,
 } from '../src/server/services/nostrFriendsService';
 
@@ -154,6 +156,114 @@ describe('Decentralized Peer-to-Peer Friends System (Nostr Protocol)', () => {
       expect(again.pubkeyHex).toBe(first.pubkeyHex);
       expect(again.npub).toBe(first.npub);
       expect(again.relays).toEqual(PRIVATE_RELAYS);
+    });
+  });
+
+  describe('Relay list validation and stored-relay parsing', () => {
+    const PRIVATE_RELAYS = ['wss://relay.private.example', 'ws://127.0.0.1:7777'];
+    const createdUserIds: string[] = [];
+
+    async function createPrivateRelayUser(name: string): Promise<string> {
+      const user = await prisma.user.create({
+        data: { name, nostrRelays: JSON.stringify(PRIVATE_RELAYS), shareWorkouts: true },
+      });
+      createdUserIds.push(user.id);
+      return user.id;
+    }
+
+    async function postSettings(userId: string, body: unknown) {
+      return fetch(`${baseUrl}/api/friends/identity/${userId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    }
+
+    async function storedSettings(userId: string) {
+      return prisma.user.findUnique({
+        where: { id: userId },
+        select: { nostrRelays: true, shareWorkouts: true },
+      });
+    }
+
+    afterAll(async () => {
+      await prisma.user.deleteMany({ where: { id: { in: createdUserIds } } }).catch(() => {});
+    });
+
+    it('rejects a mistyped relay instead of switching to the public defaults', async () => {
+      const userId = await createPrivateRelayUser('Relay Typo');
+
+      const res = await postSettings(userId, { relays: ['wss:/relay.private.example'], shareWorkouts: false });
+      expect(res.status).toBe(400);
+      const body = await res.json();
+      expect(body.error).toMatch(/wss:\/relay\.private\.example/);
+      expect(body.invalidRelays).toEqual(['wss:/relay.private.example']);
+
+      // Nothing from the rejected request was saved, including shareWorkouts sent with it.
+      const stored = await storedSettings(userId);
+      expect(JSON.parse(stored!.nostrRelays!)).toEqual(PRIVATE_RELAYS);
+      expect(stored!.shareWorkouts).toBe(true);
+    });
+
+    it('rejects the whole list when only some entries are invalid', async () => {
+      const userId = await createPrivateRelayUser('Relay Partial');
+
+      const res = await postSettings(userId, { relays: ['wss://relay.private.example', 'relay.backup.example', 'wss://'] });
+      expect(res.status).toBe(400);
+      expect((await res.json()).invalidRelays).toEqual(['relay.backup.example', 'wss://']);
+      expect(JSON.parse((await storedSettings(userId))!.nostrRelays!)).toEqual(PRIVATE_RELAYS);
+    });
+
+    it('rejects an empty list, a non-string entry, and a relays value that is not a list', async () => {
+      const userId = await createPrivateRelayUser('Relay Shapes');
+
+      for (const relays of [[], ['wss://relay.private.example', 42], 'wss://relay.private.example']) {
+        const res = await postSettings(userId, { relays });
+        expect(res.status, JSON.stringify(relays)).toBe(400);
+        expect((await res.json()).error).toMatch(/ws:\/\/ or wss:\/\//);
+      }
+      expect(JSON.parse((await storedSettings(userId))!.nostrRelays!)).toEqual(PRIVATE_RELAYS);
+    });
+
+    it('saves a valid list trimmed, and leaves relays alone when none are sent', async () => {
+      const userId = await createPrivateRelayUser('Relay Valid');
+
+      const res = await postSettings(userId, { relays: ['  wss://relay.other.example  ', 'ws://10.0.0.5:7777'] });
+      expect(res.status).toBe(200);
+      expect(JSON.parse((await res.json()).nostrRelays)).toEqual(['wss://relay.other.example', 'ws://10.0.0.5:7777']);
+
+      const toggle = await postSettings(userId, { shareWorkouts: false });
+      expect(toggle.status).toBe(200);
+      const stored = await storedSettings(userId);
+      expect(JSON.parse(stored!.nostrRelays!)).toEqual(['wss://relay.other.example', 'ws://10.0.0.5:7777']);
+      expect(stored!.shareWorkouts).toBe(false);
+    });
+
+    it('reads stored relays the same way everywhere: unset, empty or unreadable means the defaults', () => {
+      expect(parseRelays(null)).toEqual(DEFAULT_RELAYS);
+      expect(parseRelays(undefined)).toEqual(DEFAULT_RELAYS);
+      expect(parseRelays('')).toEqual(DEFAULT_RELAYS);
+      expect(parseRelays('[]')).toEqual(DEFAULT_RELAYS);
+      expect(parseRelays('{not json')).toEqual(DEFAULT_RELAYS);
+      expect(parseRelays('"wss://relay.private.example"')).toEqual(DEFAULT_RELAYS);
+      expect(parseRelays('[42]')).toEqual(DEFAULT_RELAYS);
+      expect(parseRelays(JSON.stringify(PRIVATE_RELAYS))).toEqual(PRIVATE_RELAYS);
+    });
+
+    it('still shares a workout and syncs the feed when the stored relays are unreadable', async () => {
+      const userId = await createPrivateRelayUser('Relay Corrupt');
+      await getOrCreateUserIdentity(userId);
+      await prisma.user.update({ where: { id: userId }, data: { nostrRelays: '{not json' } });
+
+      // Both used to call JSON.parse on the column directly and throw.
+      const event = await publishWorkout(userId, {
+        sessionId: 'corrupt-relays-session',
+        routineName: 'Relay Test Routine',
+        totalVolumeLb: 1000,
+        durationSec: 600,
+      });
+      expect(event).not.toBeNull();
+      await expect(syncFeed(userId)).resolves.toEqual({ syncedCount: 0 });
     });
   });
 
