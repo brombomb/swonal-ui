@@ -121,6 +121,8 @@ export interface TelemetryFrame {
     rotation: { left: number; right: number; left_unlocked?: boolean; right_unlocked?: boolean };
     angle: { left: number; right: number };
   };
+  /** Set by the server on a frame replayed from its cache rather than just sent by the daemon. */
+  snapshot?: boolean;
 }
 
 export interface SafetyEvent {

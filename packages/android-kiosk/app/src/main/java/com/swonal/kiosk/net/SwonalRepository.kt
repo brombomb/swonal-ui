@@ -143,6 +143,13 @@ data class KioskUiState(
         get() = routineSteps.getOrNull(currentStepIdx + 1)
 
     /**
+     * Whether this state is on the same routine run and step as [other]: the same step list (by
+     * identity, so restarting the same routine counts as a new run) and the same index.
+     */
+    fun isSameRoutineStepAs(other: KioskUiState): Boolean =
+        routineSteps === other.routineSteps && currentStepIdx == other.currentStepIdx
+
+    /**
      * Who lifts the next set: in Work-In, the partner the engine rotates to after this set
      * (same order as [com.swonal.kiosk.engine.LocalWorkoutEngine.logSet]); otherwise the active lifter.
      */
@@ -1246,20 +1253,32 @@ class SwonalRepository(
         when (msg) {
             WsInboundMessage.Pong -> Unit
             is WsInboundMessage.DaemonStatus -> {
-                _uiStateFlow.update { it.copy(daemonConnected = msg.connected) }
-                if (msg.connected) {
-                    // Sent when our socket connects and when the server's daemon comes back. Either way
-                    // the daemon may have restarted on HANDLES meanwhile (even if we never saw it go
-                    // down), so check the next frame from the server.
-                    checkServerDaemonAccessory = true
-                    scope.launch { refreshDaemonHealth() }
+                // Under the frame admission lock, so an engage either finished before this status or
+                // sees its effect: frames from before it no longer count as fresh, and on a connect
+                // nothing is admitted on server telemetry until a frame from after it is reconciled.
+                synchronized(frameAdmissionLock) {
+                    lastServerTelemetryAtMs = 0L
+                    _uiStateFlow.update { it.copy(daemonConnected = msg.connected) }
+                    if (msg.connected) {
+                        // Sent when our socket connects and when the server's daemon comes back. Either
+                        // way the daemon may have restarted on HANDLES meanwhile (even if we never saw
+                        // it go down), so check the next frame from the server.
+                        checkServerDaemonAccessory = true
+                    }
                 }
+                if (msg.connected) scope.launch { refreshDaemonHealth() }
             }
             is WsInboundMessage.Telemetry -> {
                 // Publishes the frame's weight state, reconciles its attachment (so a restore sees
                 // that state, and another client's change can cancel a held one), then stamps
                 // lastServerTelemetryAtMs (only then can an engage accept this frame) and flushes.
-                handleTelemetryFrame(msg.frame, TelemetrySource.SERVER) { noteServerDaemonAccessory(msg.frame) }
+                // A frame the server replays from its cache is only shown: it may predate a daemon
+                // restart, so it neither settles the reconnect check nor counts as fresh.
+                if (msg.frame.snapshot) {
+                    handleTelemetryFrame(msg.frame, TelemetrySource.SERVER, live = false)
+                } else {
+                    handleTelemetryFrame(msg.frame, TelemetrySource.SERVER) { noteServerDaemonAccessory(msg.frame) }
+                }
             }
             is WsInboundMessage.SessionStateUpdate -> {
                 val prevUser = _uiStateFlow.value.sessionState.activeUserId
@@ -1329,17 +1348,23 @@ class SwonalRepository(
         }
     }
 
+    /**
+     * [live] false: a server frame replayed from the server's cache. It is shown, but plays no cues,
+     * isn't reconciled and doesn't stamp lastServerTelemetryAtMs, so nothing is admitted on it.
+     */
     private fun handleTelemetryFrame(
         frame: TelemetryFrame,
         source: TelemetrySource,
+        live: Boolean = true,
         beforeFlush: (() -> Unit)? = null
     ) {
-        synchronized(frameAdmissionLock) { handleTelemetryFrameLocked(frame, source, beforeFlush) }
+        synchronized(frameAdmissionLock) { handleTelemetryFrameLocked(frame, source, live, beforeFlush) }
     }
 
     private fun handleTelemetryFrameLocked(
         frame: TelemetryFrame,
         source: TelemetrySource,
+        live: Boolean,
         beforeFlush: (() -> Unit)?
     ) {
         var shouldAutoLogReps: Int? = null
@@ -1352,13 +1377,13 @@ class SwonalRepository(
             val oldReps = prevRepCount
 
             // Set before the frame's weight state is visible, cleared once its timestamp is stamped.
-            if (source == TelemetrySource.SERVER) reconcilingServerFrame = true
+            if (source == TelemetrySource.SERVER && live) reconcilingServerFrame = true
             _telemetryFlow.value = frame
             _vbtFlow.value = vbtTracker.update(frame)
 
             // Suppress edge-triggered cues & auto-log when transitioning between server WS & local fail-safe
             // so a stale cached frame on reconnect can never jump resistance mid-lift.
-            if (!sourceSwitched) {
+            if (!sourceSwitched && live) {
                 if (!wasEnabled && frame.weightEnabled) {
                     _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.WEIGHT_ENGAGE))
                 } else if (wasEnabled && !frame.weightEnabled) {
@@ -1376,9 +1401,12 @@ class SwonalRepository(
                 }
             }
 
-            prevWeightEnabled = frame.weightEnabled
-            prevRepCount = frame.repCount
+            if (live) {
+                prevWeightEnabled = frame.weightEnabled
+                prevRepCount = frame.repCount
+            }
         }
+        if (!live) return
 
         // The frame's attachment report is reconciled before its timestamp is stamped, so an engage
         // (which needs a fresh timestamp) can't accept this frame's "off" before then; the weight
@@ -2337,12 +2365,15 @@ class SwonalRepository(
                 }
             }
 
-            // Advance routine step if active
+            // Advance routine step if active. The advance is from the step this set was logged against
+            // (captured above, before the reads that suspend): if the lifter stepped by hand, started
+            // another routine or finished meanwhile, that stands and this advance does nothing.
             val updatedUi = _uiStateFlow.value
-            if (updatedUi.routineSteps.isNotEmpty()) {
-                val nextIdx = updatedUi.currentStepIdx + 1
-                if (nextIdx < updatedUi.routineSteps.size) {
-                    val nextStep = updatedUi.routineSteps[nextIdx]
+            if (ui.routineSteps.isNotEmpty()) {
+                if (!updatedUi.isSameRoutineStepAs(ui)) return
+                val nextIdx = ui.currentStepIdx + 1
+                if (nextIdx < ui.routineSteps.size) {
+                    val nextStep = ui.routineSteps[nextIdx]
                     val nextEx = updatedUi.exercises.firstOrNull { it.id == nextStep.exerciseId }
                     // Resolve for whoever lifts next (the rotated partner, in Work-In). The partner's
                     // weight was already set by the engine, so only a solo advance sets it here.
@@ -2356,7 +2387,7 @@ class SwonalRepository(
                     // advance does nothing.
                     val advanced = synchronized(switchAccessoryLock) {
                         val cur = _uiStateFlow.value
-                        if (cur.routineSteps !== updatedUi.routineSteps || cur.currentStepIdx != updatedUi.currentStepIdx) {
+                        if (!cur.isSameRoutineStepAs(ui)) {
                             false
                         } else {
                             _uiStateFlow.update {
@@ -2375,9 +2406,9 @@ class SwonalRepository(
                     }
                     refreshOverload(effectiveUid, nextStep.exerciseId)
                 } else {
-                    finishWorkoutInternal()
+                    finishWorkoutInternal(expectedStep = ui)
                 }
-            } else if (resp.partnerRotation != null) {
+            } else if (resp.partnerRotation != null && updatedUi.routineSteps.isEmpty()) {
                 // Free-lift Work-In: same exercise, next partner. Only their default can change the
                 // attachment, so a hand-picked one is kept, and skip it if the lifter has moved on to
                 // another exercise meanwhile (selecting it already applied that one's attachment).
@@ -2400,7 +2431,12 @@ class SwonalRepository(
         scope.launch { finishWorkoutInternal() }
     }
 
-    private suspend fun finishWorkoutInternal() {
+    /**
+     * [expectedStep]: the routine step a set-log finish was decided from; if the lifter has stepped
+     * by hand or left the routine since, the finish is dropped.
+     */
+    private suspend fun finishWorkoutInternal(expectedStep: KioskUiState? = null) {
+        if (expectedStep != null && !_uiStateFlow.value.isSameRoutineStepAs(expectedStep)) return
         val sessionId = _uiStateFlow.value.sessionState.activeSessionId
         val prHits = _uiStateFlow.value.sessionPrHits
         val wasInRoutine = _uiStateFlow.value.routineSteps.isNotEmpty()

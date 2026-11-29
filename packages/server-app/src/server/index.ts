@@ -427,7 +427,9 @@ export async function createSwonalServer(
     client.send(
       JSON.stringify({ type: 'session_state', state: sessionCoordinator.getState() })
     );
-    client.send(JSON.stringify(latestTelemetry));
+    // Replayed from the cache, not a frame the daemon just sent: clients show it but must not take
+    // it as the motor's current state (it can be the startup default or predate a daemon restart).
+    client.send(JSON.stringify({ ...latestTelemetry, snapshot: true }));
 
     client.on('message', (raw) => {
       try {
@@ -490,13 +492,13 @@ export async function createSwonalServer(
               profile_mode: String(msg.profile ?? latestTelemetry.profile_mode),
               modifier_pct: Number(msg.modifier_pct ?? 0),
             };
-            broadcastToClients(latestTelemetry);
+            broadcastToClients({ ...latestTelemetry, snapshot: true });
           } else if (!sent && type === 'set_accessory') {
             latestTelemetry = {
               ...latestTelemetry,
               accessory: String(msg.accessory ?? latestTelemetry.accessory),
             };
-            broadcastToClients(latestTelemetry);
+            broadcastToClients({ ...latestTelemetry, snapshot: true });
           } else if (!sent && (type === 'toggle_weight' || type === 'enable_weight' || type === 'disable_weight')) {
             const nextEnabled =
               type === 'enable_weight'
@@ -509,7 +511,7 @@ export async function createSwonalServer(
               weight_enabled: nextEnabled,
               applied_resistance_lb: nextEnabled ? Number(latestTelemetry.target_weight_lb ?? 45) : 0,
             };
-            broadcastToClients(latestTelemetry);
+            broadcastToClients({ ...latestTelemetry, snapshot: true });
           }
           return;
         }

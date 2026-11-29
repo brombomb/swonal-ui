@@ -536,6 +536,8 @@ class EmbeddedSwonalServer(
                             put("left_cable", SwonalJson.encodeToJsonElement(com.swonal.kiosk.model.CableData.serializer(), frame.leftCable))
                             put("right_cable", SwonalJson.encodeToJsonElement(com.swonal.kiosk.model.CableData.serializer(), frame.rightCable))
                             put("arm_positions", SwonalJson.encodeToJsonElement(com.swonal.kiosk.model.ArmPositions.serializer(), frame.armPositions))
+                            // Replayed on connect, not just sent by the daemon (see TelemetryFrame.snapshot).
+                            put("snapshot", true)
                         }
                     )
                 )

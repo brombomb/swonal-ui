@@ -613,8 +613,12 @@ export function useSwonalState() {
           const msg = JSON.parse(event.data);
           if (msg.type === 'telemetry') {
             const frame = msg as TelemetryFrame;
-            liveFrameAtRef.current = Date.now();
-            liveWeightOnRef.current = frame.weight_enabled;
+            // A frame the server replays from its cache (on connect, or with the daemon away) is
+            // shown but never counts as live: it can be the startup default or long out of date.
+            if (!frame.snapshot) {
+              liveFrameAtRef.current = Date.now();
+              liveWeightOnRef.current = frame.weight_enabled;
+            }
             if (frame.weight_enabled && !prevWeightEnabledRef.current) {
               soundEngine.playWeightEngage();
             } else if (!frame.weight_enabled && prevWeightEnabledRef.current) {
@@ -1024,8 +1028,9 @@ export function useSwonalState() {
           // with the web-runtime gate follow-up. The weight is left alone on rotation: the server
           // already set it.
           const ex = exercises.find((e) => e.id === nextStep.exerciseId);
-          // "Weight off" only counts from a frame received on this connection in the last second;
-          // before any frame, after a reconnect, or when frames stop, it's unknown.
+          // "Weight off" only counts from a daemon frame (not the server's cached replay) received on
+          // this connection in the last second; before any, after a reconnect, or when frames stop,
+          // it's unknown.
           const liveWeightOff =
             liveFrameAtRef.current > 0 && Date.now() - liveFrameAtRef.current <= 1000 && !liveWeightOnRef.current;
           if (ex && (!result.partnerRotation || liveWeightOff)) {

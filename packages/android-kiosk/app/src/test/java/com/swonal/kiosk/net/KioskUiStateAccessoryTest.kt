@@ -7,6 +7,8 @@ import com.swonal.kiosk.model.User
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Test
 
@@ -99,5 +101,16 @@ class KioskUiStateAccessoryTest {
             sessionState = SharedSessionState(activeUserId = "ana", partnerModeEnabled = true, partnerUserIds = listOf("ana"))
         )
         assertEquals("ana", oneListed.nextLifterId)
+    }
+
+    @Test
+    fun `a set-log advance only proceeds from the step the set was logged against`() {
+        // Same run, same step (e.g. only the PR list changed while the set was logged): advance.
+        assertTrue(state.copy(lastPrBanner = "Bench Press").isSameRoutineStepAs(state))
+        // The lifter stepped by hand meanwhile: that step stands.
+        assertFalse(state.copy(currentStepIdx = 1).isSameRoutineStepAs(state))
+        // Finished, or restarted the same routine (an equal but new step list): a different run.
+        assertFalse(state.copy(routineSteps = emptyList(), currentStepIdx = 0).isSameRoutineStepAs(state))
+        assertFalse(state.copy(routineSteps = steps.toList()).isSameRoutineStepAs(state))
     }
 }
