@@ -751,6 +751,31 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a link that comes back mid-set keeps the attachment the lifter picked`() = withRepo {
+        startRepo()
+        startRoutine()
+        // Bench defaults to HANDLES; the lifter picks the rope.
+        repo.setAccessory("ROPE")
+        dropLink()
+        restoreLink()
+        clearCommands()
+        withTimeout(5_000) { while (repo.pendingAttachmentResendForTest() != "ROPE") delay(20) }
+
+        streamFrames(weightOn = true, forMs = 500)
+        assertEquals(emptyList<JsonObject>(), motorChanges())
+        streamFrames(weightOn = false, forMs = 5_000) { accessoriesSent().isNotEmpty() }
+        streamFrames(weightOn = false, forMs = 500)
+        assertEquals(listOf("ROPE"), accessoriesSent())
+
+        // A step change with its own attachment replaces the pick.
+        repo.stepRoutine(1)
+        assertOnStep(1, "Front Squat")
+        dropLink()
+        restoreLink()
+        withTimeout(5_000) { while (repo.pendingAttachmentResendForTest() != "BAR") delay(20) }
+    }
+
+    @Test
     fun `with no motor at all a routine still steps through`() = withRepo {
         // No daemon link has carried anything or been seen by the repository this run.
         repo.localDaemon.stop()

@@ -1844,14 +1844,20 @@ class SwonalRepository(
      * @param allowWhileEngaged false for a step, exercise or workout change: skipped if the weight
      *   reads on by now (never switch the attachment under load), like [setWeight].
      *   Left true (the default) only by a lifter's own pick (an attachment pill, or a set_accessory
-     *   command from the embedded server), which replaces
-     *   any attachment still owed for the exercise shown ([pendingAttachmentResend]).
+     *   command from the embedded server), which replaces any attachment still owed for the
+     *   exercise shown ([pendingAttachmentResend]) and is the one a later reconnect owes for it
+     *   ([lifterAttachmentPick]).
      * @return whether it was sent, refused or reached no link, like [setWeight].
      */
     fun setAccessory(accessory: String, allowWhileEngaged: Boolean = true): MotorSend {
         beforeSetAccessoryForTest?.invoke()
         if (_uiStateFlow.value.authRequired) return MotorSend.REFUSED
-        if (allowWhileEngaged) synchronized(telemetryLock) { pendingAttachmentResend = null }
+        if (allowWhileEngaged) {
+            synchronized(telemetryLock) {
+                pendingAttachmentResend = null
+                lifterAttachmentPick = _uiStateFlow.value.activeExercise?.let { PendingAttachment(it.id, accessory) }
+            }
+        }
         if (!allowWhileEngaged && isWeightCurrentlyEngaged()) return MotorSend.REFUSED
         val sentLocal = if (localDaemon.connected.value) localDaemon.setAccessoryDirect(accessory) else false
         val sentServer = if (!sentLocal && canSendMotorViaServer()) {
@@ -1911,8 +1917,23 @@ class SwonalRepository(
         return weight
     }
 
-    /** An attachment still owed to the motor for the exercise shown ([pendingAttachmentResend]). */
+    /**
+     * An attachment for an exercise: one still owed to the motor ([pendingAttachmentResend]), or
+     * the lifter's own pick ([lifterAttachmentPick]).
+     */
     private class PendingAttachment(val exerciseId: String, val accessory: String)
+
+    /**
+     * The attachment the lifter last picked ([setAccessory] with `allowWhileEngaged`), and for which
+     * exercise: owed by a reconnect instead of that exercise's own while it is the one shown
+     * ([attachmentOwedFor]). Cleared by a change shown with its own attachment
+     * ([noteChangeAttachment]) and by Finish. Guarded by [telemetryLock].
+     */
+    private var lifterAttachmentPick: PendingAttachment? = null
+
+    /** Under [telemetryLock]: the attachment [ex] should have on the motor, the lifter's pick if any. */
+    private fun attachmentOwedFor(ex: Exercise): String =
+        lifterAttachmentPick?.takeIf { it.exerciseId == ex.id }?.accessory ?: ex.accessory
 
     /**
      * The attachment of the exercise shown, still to be sent once a link is up and a frame reads
@@ -1936,14 +1957,16 @@ class SwonalRepository(
     /** Under [telemetryLock]: the attachment of the exercise now shown is owed to the motor. */
     private fun markAttachmentResendPending() {
         val ex = _uiStateFlow.value.activeExercise
-        pendingAttachmentResend = if (ex != null) PendingAttachment(ex.id, ex.accessory) else null
+        pendingAttachmentResend = if (ex != null) PendingAttachment(ex.id, attachmentOwedFor(ex)) else null
     }
 
     /**
      * Under [telemetryLock], as a step, exercise or workout change is shown: if a link carried its
-     * attachment, nothing is owed any more; if none did, the attachment now shown is owed.
+     * attachment, nothing is owed any more; if none did, the attachment now shown is owed. Either
+     * way it replaces the lifter's earlier pick ([lifterAttachmentPick]).
      */
     private fun noteChangeAttachment() {
+        if (changeAttachmentSend != null) lifterAttachmentPick = null
         when (changeAttachmentSend) {
             MotorSend.SENT -> pendingAttachmentResend = null
             MotorSend.NO_LINK -> markAttachmentResendPending()
@@ -1955,9 +1978,9 @@ class SwonalRepository(
     /**
      * A motor link is back after a drop ([start]): a step, exercise or workout change shown while
      * it was down (once no motor was expected any more, see [motorLinkExpected]) never reached the
-     * motor. The attachment of the exercise shown is resent once a telemetry frame from that link
-     * reads the weight off ([resendPendingAttachment]); not the weight, which the lifter may have
-     * set since.
+     * motor. The attachment of the exercise shown (the lifter's pick for it, if any) is resent once
+     * a telemetry frame from that link reads the weight off ([resendPendingAttachment]); not the
+     * weight, which the lifter may have set since.
      */
     private fun resendAttachmentAfterReconnect() {
         synchronized(telemetryLock) { markAttachmentResendPending() }
@@ -1976,7 +1999,7 @@ class SwonalRepository(
         val ui = _uiStateFlow.value
         if (!ui.hardwareConnected) return
         val ex = ui.activeExercise
-        if (ex == null || ex.id != pending.exerciseId || ex.accessory != pending.accessory) {
+        if (ex == null || ex.id != pending.exerciseId || attachmentOwedFor(ex) != pending.accessory) {
             pendingAttachmentResend = null
             return
         }
@@ -2831,6 +2854,7 @@ class SwonalRepository(
             synchronized(telemetryLock) {
                 loggedAwaitingAdvance = null
                 pendingAttachmentResend = null
+                lifterAttachmentPick = null
             }
             _uiStateFlow.update {
                 it.copy(
