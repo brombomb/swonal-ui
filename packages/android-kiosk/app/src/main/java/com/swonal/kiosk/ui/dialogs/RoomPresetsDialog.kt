@@ -9,18 +9,29 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.lifecycle.lifecycleScope
 import com.swonal.kiosk.integrations.RoomPresets
+import com.swonal.kiosk.integrations.RoomPresetConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 
 /** Native, opt-in room controls, independent of the music and motor paths. */
 class RoomPresetsDialog : BaseSwonalDialog() {
+    private lateinit var body: LinearLayout
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         val root = createCardRoot()
         root.addView(createDialogHeader("Room styles"))
-        val body = LinearLayout(requireContext()).apply { orientation = LinearLayout.VERTICAL }
+        body = LinearLayout(requireContext()).apply { orientation = LinearLayout.VERTICAL }
         root.addView(MaxHeightScrollView(requireContext(), dp(720)).apply { addView(body) })
+        return root
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        viewLifecycleOwner.lifecycleScope.launch { render(repo.localHaClient.loadRoomPresets()) }
+    }
+
+    private fun render(saved: RoomPresetConfig) {
         val client = repo.localHaClient
-        var config = client.loadRoomPresets()
+        var config = saved
         val status = TextView(requireContext()).apply {
             val last = config.presets.firstOrNull { it.entityId == config.selectedEntityId }?.label
             text = if (last == null) "Choose a style to run its Home Assistant action. Spotify stays on its current device."
@@ -77,6 +88,7 @@ class RoomPresetsDialog : BaseSwonalDialog() {
         body.addView(stop)
         body.addView(makeAccentButton("Save styles") {
             if (!busy) {
+                viewLifecycleOwner.lifecycleScope.launch {
                 runCatching {
                     RoomPresets.parse(presets.text.toString(), stop.text.toString(), config.selectedEntityId).also { client.saveRoomPresets(it) }
                 }.onSuccess {
@@ -84,8 +96,8 @@ class RoomPresetsDialog : BaseSwonalDialog() {
                     renderActions()
                     status.text = "Styles saved. Select one above to start or switch. Clear the list to hide the music-dock button."
                 }.onFailure { status.text = it.message ?: "Invalid room styles." }
+                }
             }
         })
-        return root
     }
 }

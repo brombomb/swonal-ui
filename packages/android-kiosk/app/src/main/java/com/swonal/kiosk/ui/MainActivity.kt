@@ -283,9 +283,11 @@ class MainActivity : AppCompatActivity() {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) applyImmersiveFullscreen()
         if (hasFocus && ::binding.isInitialized && ::app.isInitialized) {
-            binding.btnRoomPresets.visibility = if (app.repository.localHaClient.loadRoomPresets().presets.isEmpty()) View.GONE else View.VISIBLE
-            binding.btnRoomPresets.setTextColor(currentPalette.textPrimary)
-            binding.btnRoomPresets.background = currentPalette.elevatedPillDrawable(resources.displayMetrics.density, 12f, currentPalette.borderTopHighlight, interactive = true)
+            lifecycleScope.launch {
+                binding.btnRoomPresets.visibility = if (app.repository.localHaClient.loadRoomPresets().presets.isEmpty()) View.GONE else View.VISIBLE
+                binding.btnRoomPresets.setTextColor(currentPalette.textPrimary)
+                binding.btnRoomPresets.background = currentPalette.elevatedPillDrawable(resources.displayMetrics.density, 12f, currentPalette.borderTopHighlight, interactive = true)
+            }
         }
     }
 

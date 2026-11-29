@@ -59,7 +59,7 @@ class LocalHomeAssistantClient(
         return runCatching { SwonalJson.decodeFromString<StoredHaConfig>(raw) }.getOrDefault(StoredHaConfig())
     }
 
-    fun loadRoomPresets(): RoomPresetConfig {
+    suspend fun loadRoomPresets(): RoomPresetConfig {
         val raw = db.getSetting("ha_room_presets_json") ?: return RoomPresetConfig()
         return runCatching {
             val saved = SwonalJson.decodeFromString<RoomPresetConfig>(raw)
@@ -67,7 +67,7 @@ class LocalHomeAssistantClient(
         }.getOrDefault(RoomPresetConfig())
     }
 
-    fun saveRoomPresets(config: RoomPresetConfig) {
+    suspend fun saveRoomPresets(config: RoomPresetConfig) {
         val checked = RoomPresets.parse(config.presets.joinToString("\n") { "${it.label} = ${it.entityId}" }, config.stopEntityId, config.selectedEntityId)
         db.setSetting("ha_room_presets_json", SwonalJson.encodeToString(checked))
     }
