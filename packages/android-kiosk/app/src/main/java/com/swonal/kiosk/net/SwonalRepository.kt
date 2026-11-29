@@ -2193,11 +2193,13 @@ class SwonalRepository(
             val sessionLogged = sessionId
             // The lifter may have stepped (Next/Prev), finished or switched while this set was
             // saving or during the disengage wait. The set stays logged; just don't advance.
+            // Same routine run by identity: only starting a routine replaces the list, so this also
+            // catches a restart of the same routine. Not the UI's session id: a server
+            // session_state broadcast can overwrite it with the server's own value at any time.
             val stillOnLoggedStep = { now: KioskUiState ->
-                now.routineSteps == loggedSteps &&
+                now.routineSteps === loggedSteps &&
                     now.currentStepIdx == loggedIdx &&
-                    now.activeExerciseId == loggedExerciseId &&
-                    now.sessionState.activeSessionId == sessionLogged
+                    now.activeExerciseId == loggedExerciseId
             }
             val updatedUi = _uiStateFlow.value
             if (loggedSteps.isEmpty()) {
