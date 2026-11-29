@@ -1,0 +1,365 @@
+package com.swonal.kiosk.net
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.TelemetryFrame
+import com.swonal.kiosk.model.WorkoutBlock
+import com.swonal.kiosk.model.WorkoutBlockItem
+import com.swonal.kiosk.model.WorkoutTemplate
+import com.swonal.kiosk.util.PlaintextTestCipher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertSame
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.Collections
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * The step or exercise shown never changes until the weight is confirmed off: a logged set's
+ * advance, Next/Prev, an exercise pick and a workout start turn the weight off first, and when it
+ * still reads on they change nothing on screen and send nothing to the motor.
+ */
+class StepChangeWeightOffTest {
+
+    private class MemoryPrefs : SharedPreferences {
+        private val data = mutableMapOf<String, Any?>()
+        override fun getAll(): MutableMap<String, *> = HashMap(data)
+        override fun getString(key: String?, defValue: String?): String? = data[key] as? String ?: defValue
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues
+        override fun getInt(key: String?, defValue: Int): Int = data[key] as? Int ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = data[key] as? Long ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = data[key] as? Float ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = data[key] as? Boolean ?: defValue
+        override fun contains(key: String?): Boolean = data.containsKey(key)
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+            private val pending = mutableMapOf<String, Any?>()
+            override fun putString(key: String?, value: String?) = apply { if (key != null) pending[key] = value }
+            override fun putStringSet(key: String?, values: MutableSet<String>?) = apply { }
+            override fun putInt(key: String?, value: Int) = apply { if (key != null) pending[key] = value }
+            override fun putLong(key: String?, value: Long) = apply { if (key != null) pending[key] = value }
+            override fun putFloat(key: String?, value: Float) = apply { if (key != null) pending[key] = value }
+            override fun putBoolean(key: String?, value: Boolean) = apply { if (key != null) pending[key] = value }
+            override fun remove(key: String?) = apply { if (key != null) pending[key] = null }
+            override fun clear() = apply { data.clear() }
+            override fun commit(): Boolean { apply(); return true }
+            override fun apply() {
+                pending.forEach { (k, v) -> if (v == null) data.remove(k) else data[k] = v }
+            }
+        }
+    }
+
+    private val seedJson = """
+        {
+          "users": [ { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" } ],
+          "exercises": [
+            { "id": "ex-bench", "name": "Bench Press", "muscleGroup": "Chest", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
+            { "id": "ex-squat", "name": "Front Squat", "muscleGroup": "Legs", "accessory": "BAR", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
+            { "id": "ex-pushdown", "name": "Rope Pushdown", "muscleGroup": "Arms", "accessory": "ROPE", "defaultWeight": 30, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
+          ]
+        }
+    """.trimIndent()
+
+    private class Harness(
+        val repo: SwonalRepository,
+        val messages: MutableList<String>,
+        /** Every command the (fake) daemon received over its WebSocket, in order. */
+        private val wsCommands: MutableList<JsonObject>,
+        private val daemonPaths: List<String>,
+        /** While set, the daemon reports the weight off as soon as it is asked to disengage. */
+        val confirmOff: AtomicBoolean
+    ) {
+        fun commands(type: String): List<JsonObject> = synchronized(wsCommands) {
+            wsCommands.filter { it["type"]?.jsonPrimitive?.content == type }
+        }
+
+        fun commandTypes(): List<String> = synchronized(wsCommands) {
+            wsCommands.mapNotNull { it["type"]?.jsonPrimitive?.content }.filter { it != "ping" }
+        }
+
+        fun clearCommands() = synchronized(wsCommands) { wsCommands.clear() }
+
+        /** The attachment and weight commands the daemon received: what must not go out under load. */
+        fun motorChanges(): List<JsonObject> = commands("set_accessory") + commands("set_weight")
+
+        fun accessoriesSent(): List<String> = commands("set_accessory").map { it["accessory"]!!.jsonPrimitive.content }
+
+        /** How many emergency disengages reached the daemon's HTTP fallback so far. */
+        fun disableRequests(): Int = synchronized(daemonPaths) { daemonPaths.count { it == "/api/motor/disable" } }
+    }
+
+    private fun withRepo(body: suspend Harness.() -> Unit) {
+        val tempDir = Files.createTempDirectory("swonal-step-weight-off-test-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefsStore = MemoryPrefs()
+        val context = object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): File = tempDir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefsStore
+            override fun getApplicationContext(): Context = this
+        }
+        val daemon = MockWebServer()
+        val paths = mutableListOf<String>()
+        val wsCommands = mutableListOf<JsonObject>()
+        val confirmOff = AtomicBoolean(false)
+        val repoRef = AtomicReference<SwonalRepository?>(null)
+        val openSockets = AtomicInteger(0)
+        val socketListener = object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                openSockets.incrementAndGet()
+            }
+
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(1000, null)
+            }
+
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                openSockets.decrementAndGet()
+            }
+
+            override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                openSockets.decrementAndGet()
+            }
+
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val obj = SwonalJson.parseToJsonElement(text).jsonObject
+                synchronized(wsCommands) { wsCommands += obj }
+                // Answer the kiosk's keepalive so it doesn't drop the socket as stalled.
+                if (obj["type"]?.jsonPrimitive?.content == "ping") webSocket.send("""{"type":"pong"}""")
+            }
+        }
+        daemon.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                if (path == "/ws") return MockResponse().withWebSocketUpgrade(socketListener)
+                synchronized(paths) { paths += path }
+                if (path == "/api/motor/disable" && confirmOff.get()) {
+                    repoRef.get()?.handleLocalTelemetryFrameForTest(TelemetryFrame(weightEnabled = false))
+                }
+                return MockResponse().setResponseCode(200).setBody("{}")
+            }
+        }
+        daemon.start()
+        val repo = SwonalRepository(
+            prefs = SwonalPreferences(context),
+            scope = scope,
+            localDaemonOverride = LocalDaemonFailSafeClient(
+                daemonBaseUrlProvider = { "http://127.0.0.1:${daemon.port}" },
+                scope = scope,
+                uiAliveCheck = { true }
+            ),
+            localDbPath = ":memory:",
+            seedCatalogJson = seedJson,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        repoRef.set(repo)
+        val messages = Collections.synchronizedList(mutableListOf<String>())
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            repo.effectsFlow.collect { if (it is KioskEffect.ShowMessage) messages += it.message }
+        }
+        try {
+            runBlocking {
+                repo.localEngine.initialize(seedJson, includeDemoUsersAndRoutines = false)
+                repo.refreshAppState()
+                // Motor commands go to the daemon over its WebSocket.
+                repo.localDaemon.start()
+                withTimeout(5_000) { while (!repo.localDaemon.connected.value) delay(20) }
+                Harness(repo, messages, wsCommands, paths, confirmOff).body()
+            }
+        } finally {
+            // Close the daemon socket first, or the mock server can't shut down.
+            repo.localDaemon.stop()
+            runBlocking { withTimeout(5_000) { while (openSockets.get() > 0) delay(20) } }
+            scope.cancel()
+            daemon.shutdown()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    /** Starts Bench (handles) -> Front Squat (bar) -> Rope Pushdown (rope), one set each, weight off. */
+    private suspend fun Harness.startRoutine() {
+        val ui = repo.uiStateFlow.value
+        val alexId = ui.users.first { it.name == "Alex" }.id
+        val items = listOf("Bench Press", "Front Squat", "Rope Pushdown").map { name ->
+            WorkoutBlockItem(exerciseId = ui.exercises.first { it.name == name }.id, sets = 1, targetReps = 10, targetWeightLb = 30.0)
+        }
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "",
+                userId = alexId,
+                name = "Mixed",
+                blocks = items.map { WorkoutBlock(blockType = "STRAIGHT_SET", restSeconds = 60, items = listOf(it)) }
+            )
+        )
+        withTimeout(5_000) {
+            while (repo.uiStateFlow.value.sessionState.activeSessionId == null ||
+                repo.uiStateFlow.value.routineSteps.size != 3 ||
+                accessoriesSent() != listOf("HANDLES") ||
+                commands("set_weight").isEmpty()
+            ) delay(20)
+        }
+        clearCommands()
+    }
+
+    private fun Harness.daemonReports(weightOn: Boolean, accessory: String = "HANDLES") =
+        repo.handleLocalTelemetryFrameForTest(TelemetryFrame(weightEnabled = weightOn, accessory = accessory))
+
+    private suspend fun Harness.setsLogged(): Int {
+        val ui = repo.uiStateFlow.value
+        val sessionId = ui.sessionState.activeSessionId
+        return repo.localEngine.listSessions(ui.users.first { it.name == "Alex" }.id)
+            .firstOrNull { it.id == sessionId }?.setLogs?.size ?: 0
+    }
+
+    /** Runs [action] and returns the kiosk messages it shows (they arrive on another thread). */
+    private suspend fun Harness.messagesFrom(expected: Int, action: () -> Unit): List<String> {
+        messages.clear()
+        action()
+        withTimeout(5_000) { while (messages.size < expected) delay(10) }
+        delay(150) // room for a further (unexpected) message or motor command to show up
+        return messages.toList()
+    }
+
+    private fun Harness.assertOnStep(idx: Int, exerciseName: String) {
+        val ui = repo.uiStateFlow.value
+        assertEquals(idx, ui.currentStepIdx)
+        assertEquals(exerciseName, ui.activeExercise?.name)
+    }
+
+    @Test
+    fun `a set logged under load stays on its step until the weight is off`() = withRepo {
+        startRoutine()
+        daemonReports(weightOn = true)
+        assertEquals(listOf(SET_LOGGED_WEIGHT_ON), messagesFrom(1) { repo.logCompletedSet(10) })
+        assertOnStep(0, "Bench Press")
+        assertEquals(1, setsLogged())
+        assertTrue(disableRequests() > 0, "the weight must be turned off first")
+        assertEquals(emptyList<JsonObject>(), motorChanges())
+
+        // Once the weight is off, Next shows the squat step and sends its attachment.
+        daemonReports(weightOn = false)
+        repo.stepRoutine(1)
+        assertOnStep(1, "Front Squat")
+        withTimeout(5_000) { while (accessoriesSent() != listOf("BAR")) delay(20) }
+
+        // And its set logs as usual.
+        repo.logCompletedSet(10)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 2) delay(20) }
+        assertEquals(2, setsLogged())
+    }
+
+    @Test
+    fun `a confirmed disengage advances and then sends the next step's attachment`() = withRepo {
+        startRoutine()
+        confirmOff.set(true)
+        daemonReports(weightOn = true)
+        messages.clear()
+        repo.logCompletedSet(10)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1 || accessoriesSent() != listOf("BAR")) delay(20) }
+        assertOnStep(1, "Front Squat")
+        val types = commandTypes()
+        assertTrue(types.indexOf("disable_weight") in 0 until types.indexOf("set_accessory"), "disable before the attachment: $types")
+        assertTrue(messages.none { it == SET_LOGGED_WEIGHT_ON }, "nothing to tell: $messages")
+    }
+
+    @Test
+    fun `Next under load that can't confirm the weight off changes nothing`() = withRepo {
+        startRoutine()
+        daemonReports(weightOn = true)
+        assertEquals(listOf(WEIGHT_ON_NOT_CHANGED), messagesFrom(1) { repo.stepRoutine(1) })
+        assertOnStep(0, "Bench Press")
+        assertTrue(disableRequests() > 0, "the weight must be turned off first")
+        assertEquals(emptyList<JsonObject>(), motorChanges())
+    }
+
+    @Test
+    fun `an exercise pick or a workout start under load changes nothing`() = withRepo {
+        startRoutine()
+        val steps = repo.uiStateFlow.value.routineSteps
+        daemonReports(weightOn = true)
+        val squat = repo.uiStateFlow.value.exercises.first { it.name == "Front Squat" }
+        assertEquals(listOf(WEIGHT_ON_NOT_CHANGED), messagesFrom(1) { repo.selectFreeExercise(squat) })
+        assertOnStep(0, "Bench Press")
+        assertSame(steps, repo.uiStateFlow.value.routineSteps)
+
+        val pushdown = repo.uiStateFlow.value.exercises.first { it.name == "Rope Pushdown" }
+        val template = WorkoutTemplate(
+            id = "",
+            userId = repo.uiStateFlow.value.users.first().id,
+            name = "Arms",
+            blocks = listOf(
+                WorkoutBlock(
+                    blockType = "STRAIGHT_SET",
+                    restSeconds = 60,
+                    items = listOf(WorkoutBlockItem(exerciseId = pushdown.id, sets = 1, targetReps = 10, targetWeightLb = 30.0))
+                )
+            )
+        )
+        assertEquals(listOf(WEIGHT_ON_NOT_CHANGED), messagesFrom(1) { repo.startWorkoutTemplate(template) })
+        assertOnStep(0, "Bench Press")
+        assertSame(steps, repo.uiStateFlow.value.routineSteps)
+        assertEquals("Mixed", repo.uiStateFlow.value.activeTemplateName)
+        assertEquals(emptyList<JsonObject>(), motorChanges())
+    }
+
+    @Test
+    fun `with the weight off Next applies at once`() = withRepo {
+        startRoutine()
+        repo.stepRoutine(1)
+        // Synchronously, as before: nothing to wait for.
+        assertOnStep(1, "Front Squat")
+        withTimeout(5_000) { while (accessoriesSent() != listOf("BAR")) delay(20) }
+        assertEquals(0, disableRequests())
+        assertTrue("disable_weight" !in commandTypes())
+    }
+
+    @Test
+    fun `a later pick supersedes one still waiting for the weight`() = withRepo {
+        startRoutine()
+        val squat = repo.uiStateFlow.value.exercises.first { it.name == "Front Squat" }
+        val pushdown = repo.uiStateFlow.value.exercises.first { it.name == "Rope Pushdown" }
+
+        // Neither can confirm the weight off: only the later one says so.
+        daemonReports(weightOn = true)
+        messagesFrom(1) {
+            repo.selectFreeExercise(squat)
+            repo.selectFreeExercise(pushdown)
+        }
+        delay(400) // the earlier pick's wait has ended too
+        assertEquals(listOf(WEIGHT_ON_NOT_CHANGED), messages.toList())
+        assertOnStep(0, "Bench Press")
+
+        // Both wait for the weight to go off; only the later one applies.
+        confirmOff.set(true)
+        repo.selectFreeExercise(squat)
+        repo.selectFreeExercise(pushdown)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeExercise?.name != "Rope Pushdown") delay(20) }
+        delay(400)
+        assertEquals("Rope Pushdown", repo.uiStateFlow.value.activeExercise?.name)
+        assertEquals(listOf("ROPE"), accessoriesSent())
+    }
+}

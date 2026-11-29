@@ -183,6 +183,10 @@ const val MISSING_EXERCISE_TITLE = "Exercise not found"
 const val MISSING_EXERCISE_HINT = "This movement was deleted or isn't on this Tonal. Skip this step or edit the routine."
 const val MISSING_EXERCISE_NOT_LOGGED = "Set not logged: this movement was deleted or isn't on this Tonal."
 const val NO_EXERCISE_NOT_LOGGED = "Set not logged: select a movement first."
+/** A step, exercise or workout change couldn't confirm the weight off, so nothing changed. */
+const val WEIGHT_ON_NOT_CHANGED = "Turn the weight off first, then try again."
+/** A routine set was logged, but the weight couldn't be confirmed off to show the next step. */
+const val SET_LOGGED_WEIGHT_ON = "Set logged. Turn the weight off, then tap Next."
 
 sealed interface KioskEffect {
     data class PlayCue(val cue: SwonalSoundEngine.Cue) : KioskEffect
@@ -508,6 +512,13 @@ class SwonalRepository(
      * so it is skipped instead of logging the next step as another set.
      */
     private val committedSetSeq = AtomicLong(0L)
+    /**
+     * Bumped by every step, exercise or workout change request ([stepRoutine], [selectFreeExercise],
+     * [startWorkoutFromBlocks]). One that has to wait for the weight to go off applies only while it
+     * is still the latest, so rapid taps never land out of order, and a logged set's advance gives
+     * way to one asked for while that set was saving or waiting.
+     */
+    private val exerciseChangeSeq = AtomicLong(0L)
     private val lastEnableTapMs = AtomicLong(0L)
     private val autoSelectedLibrespot = AtomicBoolean(false)
 
@@ -2017,38 +2028,42 @@ class SwonalRepository(
             return
         }
         val uid = preferredUserId ?: _uiStateFlow.value.activeUser?.id ?: return
+        val request = exerciseChangeSeq.incrementAndGet()
         scope.launch {
+            // Never change the exercise under load: turn the weight off first, and start only once
+            // it reads off. Not if another start, step or pick has been asked for since.
             if (isWeightCurrentlyEngaged()) {
                 disableWeightAndAwait()
+                if (exerciseChangeSeq.get() != request) return@launch
+                if (isWeightCurrentlyEngaged()) {
+                    _effectsFlow.tryEmit(KioskEffect.ShowMessage(WEIGHT_ON_NOT_CHANGED))
+                    return@launch
+                }
             }
             val session = runCatching { localEngine.createSession(uid, templateId) }.getOrNull()
             val step0 = steps[0]
             val ex0 = _uiStateFlow.value.exercises.firstOrNull { it.id == step0.exerciseId }
-            lastAutoLoggedStepKey = null
-            // With the Auto-Complete guard's lock: a countdown that ran out before this is not logged
-            // against the new workout.
-            synchronized(telemetryLock) {
-                _uiStateFlow.update {
-                    it.copy(
-                        activeTemplateName = templateName,
-                        routineSteps = steps,
-                        currentStepIdx = 0,
-                        activeExerciseId = step0.exerciseId,
-                        sessionPrHits = emptyList(),
-                        sessionState = if (session != null) {
-                            it.sessionState.copy(activeUserId = uid, activeSessionId = session.id)
-                        } else it.sessionState.copy(activeUserId = uid)
-                    )
+            val applied = applyExerciseChange(request) {
+                it.copy(
+                    activeTemplateName = templateName,
+                    routineSteps = steps,
+                    currentStepIdx = 0,
+                    activeExerciseId = step0.exerciseId,
+                    sessionPrHits = emptyList(),
+                    sessionState = if (session != null) {
+                        it.sessionState.copy(activeUserId = uid, activeSessionId = session.id)
+                    } else it.sessionState.copy(activeUserId = uid)
+                )
+            }
+            if (!applied) {
+                // Superseded while the session was being created (that request applies itself), or
+                // the weight came back on meanwhile.
+                if (exerciseChangeSeq.get() == request) {
+                    _effectsFlow.tryEmit(KioskEffect.ShowMessage(WEIGHT_ON_NOT_CHANGED))
                 }
-                dropPendingAutoCompleteFire()
+                return@launch
             }
-            // Never switch the attachment under load (the wait above may not have confirmed it off).
-            if (isWeightCurrentlyEngaged()) {
-                warnStepNotApplied(requireSkippedAttachment(ex0?.accessory))
-            } else {
-                clearRequiredAttachment()
-                if (ex0 != null) setAccessory(ex0.accessory)
-            }
+            if (ex0 != null) setAccessory(ex0.accessory)
             setWeight(step0.targetWeightLb, step0.mode, step0.modifierPct, allowWhileEngaged = false)
             resetReps()
             refreshOverload(uid, step0.exerciseId)
@@ -2057,50 +2072,33 @@ class SwonalRepository(
     }
 
     fun selectFreeExercise(exercise: Exercise) {
-        if (_uiStateFlow.value.authRequired) return
-        lastAutoLoggedStepKey = null
-        val wasEngaged = isWeightCurrentlyEngaged()
-        // With the Auto-Complete guard's lock: a countdown that ran out for the previous exercise
-        // is not logged against this one.
-        synchronized(telemetryLock) {
-            _uiStateFlow.update {
+        val ui = _uiStateFlow.value
+        if (ui.authRequired) return
+        val pr = ui.prs.firstOrNull { it.exerciseId == exercise.id }
+        val suggested = if (pr != null && pr.maxWeightLb > 0) {
+            (round((pr.maxWeightLb * 0.85) / 5.0) * 5.0)
+                .coerceIn(Units.MIN_WEIGHT_LB, Units.MAX_WEIGHT_LB)
+        } else null
+        changeExerciseWhenWeightOff(
+            change = {
                 it.copy(
                     activeTemplateName = null,
                     routineSteps = emptyList(),
                     currentStepIdx = 0,
                     activeExerciseId = exercise.id
                 )
-            }
-            dropPendingAutoCompleteFire()
-        }
-        resetReps()
-        val ui = _uiStateFlow.value
-        val pr = ui.prs.firstOrNull { it.exerciseId == exercise.id }
-        val suggested = if (pr != null && pr.maxWeightLb > 0) {
-            (round((pr.maxWeightLb * 0.85) / 5.0) * 5.0)
-                .coerceIn(Units.MIN_WEIGHT_LB, Units.MAX_WEIGHT_LB)
-        } else null
-        scope.launch {
-            if (wasEngaged) {
-                disableWeightAndAwait()
-            }
-            // Turn the weight off before switching the attachment, and never switch it under load.
-            // Skip it if another pick has replaced this one since (its own launch sends that one).
-            if (_uiStateFlow.value.activeExerciseId == exercise.id) {
-                if (isWeightCurrentlyEngaged()) {
-                    warnStepNotApplied(requireSkippedAttachment(exercise.accessory))
-                } else {
-                    clearRequiredAttachment()
-                    setAccessory(exercise.accessory)
+            },
+            send = {
+                resetReps()
+                setAccessory(exercise.accessory)
+                if (suggested != null) {
+                    setWeight(suggested, allowWhileEngaged = false)
+                }
+                ui.activeUser?.id?.let { uid ->
+                    scope.launch { refreshOverload(uid, exercise.id) }
                 }
             }
-            if (suggested != null) {
-                setWeight(suggested, allowWhileEngaged = false)
-            }
-            ui.activeUser?.id?.let { uid ->
-                refreshOverload(uid, exercise.id)
-            }
-        }
+        )
     }
 
     fun stepRoutine(delta: Int) {
@@ -2109,37 +2107,25 @@ class SwonalRepository(
         if (ui.routineSteps.isNotEmpty()) {
             val nextIdx = (ui.currentStepIdx + delta).coerceIn(0, ui.routineSteps.lastIndex)
             if (nextIdx == ui.currentStepIdx) return
-            val wasEngaged = isWeightCurrentlyEngaged()
             val step = ui.routineSteps[nextIdx]
             val ex = ui.exercises.firstOrNull { it.id == step.exerciseId }
-            // With the Auto-Complete guard's lock: a countdown that ran out for the previous step is
-            // not logged against this one.
-            synchronized(telemetryLock) {
-                _uiStateFlow.update {
-                    it.copy(currentStepIdx = nextIdx, activeExerciseId = step.exerciseId)
-                }
-                dropPendingAutoCompleteFire()
-            }
-            resetReps()
-            scope.launch {
-                if (wasEngaged) {
-                    disableWeightAndAwait()
-                }
-                // Turn the weight off before switching the attachment, and never switch it under load.
-                // Skip it if the lifter has stepped again since (that step's launch sends its own).
-                if (_uiStateFlow.value.activeExerciseId == step.exerciseId) {
-                    if (isWeightCurrentlyEngaged()) {
-                        warnStepNotApplied(requireSkippedAttachment(ex?.accessory))
-                    } else {
-                        clearRequiredAttachment()
-                        if (ex != null) setAccessory(ex.accessory)
+            changeExerciseWhenWeightOff(
+                // Still on the step the tap was made on: same routine run (by identity), step and exercise.
+                stillCurrent = { now ->
+                    now.routineSteps === ui.routineSteps &&
+                        now.currentStepIdx == ui.currentStepIdx &&
+                        now.activeExerciseId == ui.activeExerciseId
+                },
+                change = { it.copy(currentStepIdx = nextIdx, activeExerciseId = step.exerciseId) },
+                send = {
+                    resetReps()
+                    if (ex != null) setAccessory(ex.accessory)
+                    setWeight(step.targetWeightLb, step.mode, step.modifierPct, allowWhileEngaged = false)
+                    ui.activeUser?.id?.let { uid ->
+                        scope.launch { refreshOverload(uid, step.exerciseId) }
                     }
                 }
-                setWeight(step.targetWeightLb, step.mode, step.modifierPct, allowWhileEngaged = false)
-                ui.activeUser?.id?.let { uid ->
-                    refreshOverload(uid, step.exerciseId)
-                }
-            }
+            )
         } else if (ui.exercises.isNotEmpty()) {
             val curIdx = ui.exercises.indexOfFirst { it.id == ui.activeExercise?.id }.coerceAtLeast(0)
             val nextIdx = (curIdx + delta + ui.exercises.size) % ui.exercises.size
@@ -2148,19 +2134,56 @@ class SwonalRepository(
     }
 
     /**
-     * Starting, stepping or picking couldn't confirm the weight is off, so the new attachment and
-     * weight were not sent (never under load) and nothing re-sends them later: say what to do.
-     * Names the attachment only when [owed] (the one the caller recorded as required, so turning
-     * the weight back on waits until it is selected).
+     * Shows another step or exercise ([change]), then [send]s its attachment and weight; never under
+     * load. With the weight off both happen right away. With it on, the weight is turned off first,
+     * and the screen changes only once it reads off, while this is still the latest change request
+     * and [stillCurrent] holds (so rapid taps never land out of order). If it still reads on, nothing
+     * changes, nothing is sent, and the lifter is told.
      */
-    private fun warnStepNotApplied(owed: String?) {
-        val msg = if (owed != null) {
-            val attachment = AttachmentInterlock.attachmentName(owed)
-            "Weight is still on. Turn it off, then select the $attachment attachment and check the weight."
-        } else {
-            "Weight is still on. Turn it off and check the weight."
+    private fun changeExerciseWhenWeightOff(
+        stillCurrent: (KioskUiState) -> Boolean = { true },
+        change: (KioskUiState) -> KioskUiState,
+        send: () -> Unit
+    ) {
+        val request = exerciseChangeSeq.incrementAndGet()
+        if (applyExerciseChange(request, stillCurrent, change)) {
+            send()
+            return
         }
-        _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
+        scope.launch {
+            disableWeightAndAwait()
+            if (applyExerciseChange(request, stillCurrent, change)) {
+                send()
+            } else if (exerciseChangeSeq.get() == request && stillCurrent(_uiStateFlow.value)) {
+                // Not superseded, so the weight still reads on.
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage(WEIGHT_ON_NOT_CHANGED))
+            }
+        }
+    }
+
+    /**
+     * Applies [change] to the screen if the weight reads off, [request] is still the latest change
+     * request and [stillCurrent] holds; returns whether it did. Checked and applied in one block under
+     * the Auto-Complete guard's lock: a countdown that ran out for the previous step or exercise is
+     * not logged against the new one, and no telemetry frame lands between the check and the change.
+     */
+    private fun applyExerciseChange(
+        request: Long,
+        stillCurrent: (KioskUiState) -> Boolean = { true },
+        change: (KioskUiState) -> KioskUiState
+    ): Boolean = synchronized(telemetryLock) {
+        if (exerciseChangeSeq.get() != request || isWeightCurrentlyEngaged()) return@synchronized false
+        // update() may run the lambda more than once; `applied` holds the run that was committed.
+        var applied = false
+        _uiStateFlow.update {
+            applied = stillCurrent(it)
+            if (applied) change(it) else it
+        }
+        if (applied) {
+            lastAutoLoggedStepKey = null
+            dropPendingAutoCompleteFire()
+        }
+        applied
     }
 
     /** Unit tests only: how many sets [logCompletedSetInternal] has counted as committed. */
@@ -2197,10 +2220,15 @@ class SwonalRepository(
             // One snapshot for both the guard and the log, taken in the same telemetryLock block the
             // guard runs in (the Auto-Complete guard takes it again; it is reentrant): frames, the
             // timer, step and exercise changes and safety events all change under that lock, so
-            // nothing lands between what is checked and what is logged.
+            // nothing lands between what is checked and what is logged. The change requests made so
+            // far are counted with it: a step, exercise or workout change asked for after this (it
+            // may still be waiting for the weight to go off) is what the lifter wants instead of
+            // this set's advance.
+            var changeSeqAtLog = 0L
             val snapshot = synchronized(telemetryLock) {
                 val ui = _uiStateFlow.value
                 val telemetry = _telemetryFlow.value
+                changeSeqAtLog = exerciseChangeSeq.get()
                 if (guard == null || guard(ui, telemetry)) ui to telemetry else null
             }
             val (ui, telemetry) = snapshot ?: return
@@ -2319,10 +2347,15 @@ class SwonalRepository(
             // Same routine run by identity: only starting a routine replaces the list, so this also
             // catches a restart of the same routine. Not the UI's session id: a server
             // session_state broadcast can overwrite it with the server's own value at any time.
-            val stillOnLoggedStep = { now: KioskUiState ->
+            val showsLoggedStep = { now: KioskUiState ->
                 now.routineSteps === loggedSteps &&
                     now.currentStepIdx == loggedIdx &&
                     now.activeExerciseId == loggedExerciseId
+            }
+            // Nor if they asked for another step, exercise or workout that is still waiting for the
+            // weight to go off (the screen only changes once it is).
+            val stillOnLoggedStep = { now: KioskUiState ->
+                showsLoggedStep(now) && exerciseChangeSeq.get() == changeSeqAtLog
             }
             val updatedUi = _uiStateFlow.value
             if (loggedSteps.isEmpty()) {
@@ -2376,54 +2409,46 @@ class SwonalRepository(
                             nextStep.mode != current.profileMode ||
                             nextMod != current.modifierPct
                     }
-                    // Safety invariant: never switch exercise, attachment or weight under load. The
-                    // set may have been logged with the weight still on (button or Auto-Complete
-                    // timer), so turn it off first and send the next step's attachment and weight
-                    // only once it is confirmed off (stepRoutine does the same).
-                    if ((changesExercise || changesLoad) && isWeightCurrentlyEngaged()) {
+                    // Safety invariant: never switch exercise, attachment or weight under load, and
+                    // never show the next step without them. The set may have been logged with the
+                    // weight still on (button or Auto-Complete timer), so turn it off first, and
+                    // advance only once it reads off (stepRoutine does the same).
+                    val needsWeightOff = changesExercise || changesLoad
+                    if (needsWeightOff && isWeightCurrentlyEngaged()) {
                         disableWeightAndAwait()
-                        // The user may have moved on while we waited (Finish, Next, a free exercise).
-                        if (!stillOnLoggedStep(_uiStateFlow.value)) return
                     }
-                    val stillEngaged = isWeightCurrentlyEngaged()
-                    // Only advance if still on the logged step. update() may run the lambda more than
-                    // once; `advanced` holds the result of the run that was committed.
+                    // Only advance if still on the logged step (the user may have moved on, or asked
+                    // to, while we waited: Finish, Next, a free exercise). Checked and advanced in one
+                    // block, under the lock telemetry frames take, so the weight reading can't change
+                    // in between. update() may run the lambda more than once; `advanced` holds the
+                    // result of the run that was committed.
+                    var stillEngaged = false
                     var advanced = false
-                    _uiStateFlow.update {
-                        advanced = stillOnLoggedStep(it)
-                        if (advanced) it.copy(currentStepIdx = nextIdx, activeExerciseId = nextStep.exerciseId) else it
-                    }
-                    if (!advanced) return
-                    if (!stillEngaged) {
-                        // The next step's attachment applies after a partner rotation too. Sending it
-                        // supersedes an attachment an earlier change still had owed.
-                        if (rotation == null || changesExercise) {
-                            clearRequiredAttachment()
-                            if (nextEx != null) setAccessory(nextEx.accessory)
+                    synchronized(telemetryLock) {
+                        stillEngaged = isWeightCurrentlyEngaged()
+                        if (!(needsWeightOff && stillEngaged)) {
+                            _uiStateFlow.update {
+                                advanced = stillOnLoggedStep(it)
+                                if (advanced) it.copy(currentStepIdx = nextIdx, activeExerciseId = nextStep.exerciseId) else it
+                            }
                         }
+                    }
+                    if (!advanced) {
+                        // Couldn't confirm the weight is off: the logged step stays on screen and
+                        // nothing is sent to the motor; Next applies the next step once it is off.
+                        if (needsWeightOff && stillEngaged && stillOnLoggedStep(_uiStateFlow.value)) {
+                            _effectsFlow.tryEmit(KioskEffect.ShowMessage(SET_LOGGED_WEIGHT_ON))
+                        }
+                        return
+                    }
+                    if (!stillEngaged) {
+                        // The next step's attachment applies after a partner rotation too.
+                        if (nextEx != null && (rotation == null || changesExercise)) setAccessory(nextEx.accessory)
                         if (rotation == null) {
                             setWeight(nextStep.targetWeightLb, nextStep.mode, nextStep.modifierPct, allowWhileEngaged = false)
                         } else if (rotationWeightOwed && onRotatedLifter()) {
                             setWeight(rotation.targetWeightLb, telemetry.profileMode, telemetry.modifierPct, allowWhileEngaged = false)
                         }
-                    } else if (changesExercise || changesLoad) {
-                        // Couldn't confirm the weight is off: send nothing to the motor, and say which
-                        // attachment the next step needs, since it wasn't switched either. Turning
-                        // the weight back on waits until the daemon reports it. Only when the
-                        // weight-off path above would have sent it: a rotation on the same exercise
-                        // keeps whichever attachment is selected.
-                        val owed = if (rotation == null || changesExercise) {
-                            requireSkippedAttachment(nextEx?.accessory)
-                        } else {
-                            null
-                        }
-                        val msg = if (owed != null) {
-                            val attachment = AttachmentInterlock.attachmentName(owed)
-                            "Set logged, but the weight is still on. Turn it off, then select the $attachment attachment and check the next step's weight."
-                        } else {
-                            "Set logged, but the weight is still on. Turn it off and check the next step's weight."
-                        }
-                        _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
                     }
                     refreshOverload(effectiveUid, nextStep.exerciseId)
                 } else {
