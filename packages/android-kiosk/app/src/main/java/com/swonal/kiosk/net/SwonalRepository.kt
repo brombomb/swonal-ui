@@ -1972,7 +1972,11 @@ class SwonalRepository(
                 )
             }
             // Never switch the attachment under load (the wait above may not have confirmed it off).
-            if (ex0 != null && !isWeightCurrentlyEngaged()) setAccessory(ex0.accessory)
+            if (isWeightCurrentlyEngaged()) {
+                warnStepNotApplied(ex0?.accessory)
+            } else if (ex0 != null) {
+                setAccessory(ex0.accessory)
+            }
             setWeight(step0.targetWeightLb, step0.mode, step0.modifierPct, allowWhileEngaged = false)
             resetReps()
             refreshOverload(uid, step0.exerciseId)
@@ -2005,8 +2009,8 @@ class SwonalRepository(
             }
             // Turn the weight off before switching the attachment, and never switch it under load.
             // Skip it if another pick has replaced this one since (its own launch sends that one).
-            if (!isWeightCurrentlyEngaged() && _uiStateFlow.value.activeExerciseId == exercise.id) {
-                setAccessory(exercise.accessory)
+            if (_uiStateFlow.value.activeExerciseId == exercise.id) {
+                if (isWeightCurrentlyEngaged()) warnStepNotApplied(exercise.accessory) else setAccessory(exercise.accessory)
             }
             if (suggested != null) {
                 setWeight(suggested, allowWhileEngaged = false)
@@ -2036,8 +2040,12 @@ class SwonalRepository(
                 }
                 // Turn the weight off before switching the attachment, and never switch it under load.
                 // Skip it if the lifter has stepped again since (that step's launch sends its own).
-                if (ex != null && !isWeightCurrentlyEngaged() && _uiStateFlow.value.activeExerciseId == ex.id) {
-                    setAccessory(ex.accessory)
+                if (_uiStateFlow.value.activeExerciseId == step.exerciseId) {
+                    if (isWeightCurrentlyEngaged()) {
+                        warnStepNotApplied(ex?.accessory)
+                    } else if (ex != null) {
+                        setAccessory(ex.accessory)
+                    }
                 }
                 setWeight(step.targetWeightLb, step.mode, step.modifierPct, allowWhileEngaged = false)
                 ui.activeUser?.id?.let { uid ->
@@ -2049,6 +2057,21 @@ class SwonalRepository(
             val nextIdx = (curIdx + delta + ui.exercises.size) % ui.exercises.size
             selectFreeExercise(ui.exercises[nextIdx])
         }
+    }
+
+    /**
+     * Starting, stepping or picking couldn't confirm the weight is off, so the new attachment and
+     * weight were not sent (never under load) and nothing re-sends them later: say what to do.
+     * Names the attachment only when it differs from the one the daemon reports.
+     */
+    private fun warnStepNotApplied(accessory: String?) {
+        val msg = if (accessory != null && !accessory.equals(_telemetryFlow.value.accessory, ignoreCase = true)) {
+            val attachment = accessory.lowercase(Locale.US).replace('_', ' ')
+            "Weight is still on. Turn it off, then select the $attachment attachment and check the weight."
+        } else {
+            "Weight is still on. Turn it off and check the weight."
+        }
+        _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
     }
 
     /** The "Complete & Log Set" button. */
