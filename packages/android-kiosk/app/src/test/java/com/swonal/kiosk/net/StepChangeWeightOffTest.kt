@@ -400,6 +400,82 @@ class StepChangeWeightOffTest {
         assertTrue(messages.none { it == SET_LOGGED_WEIGHT_ON }, "nothing to tell: $messages")
     }
 
+    /**
+     * The weight reads on once, right as the next step's attachment is about to be sent (after the
+     * advance found it off): what a Smart Handle press landing in between looks like.
+     */
+    private fun Harness.weightOnAtNextAttachmentSend(): AtomicBoolean {
+        val flipped = AtomicBoolean(false)
+        repo.beforeSetAccessoryForTest = {
+            if (flipped.compareAndSet(false, true)) daemonReports(weightOn = true)
+        }
+        return flipped
+    }
+
+    @Test
+    fun `a weight that reads on as the next attachment is sent holds the logged step`() = withRepo {
+        startRoutine()
+        val flipped = weightOnAtNextAttachmentSend()
+        assertEquals(listOf(SET_LOGGED_WEIGHT_ON), messagesFrom(1) { repo.logCompletedSet(10) })
+        assertTrue(flipped.get())
+        assertOnStep(0, "Bench Press")
+        assertEquals(1, setsLogged())
+        assertEquals(emptyList<JsonObject>(), motorChanges())
+
+        // Held: another tap logs nothing.
+        assertEquals(listOf(SET_LOGGED_WEIGHT_ON), messagesFrom(1) { repo.logCompletedSet(10) })
+        assertEquals(1, setsLogged())
+
+        // Once the weight is off, Next shows the squat step and sends its attachment.
+        repo.beforeSetAccessoryForTest = null
+        daemonReports(weightOn = false)
+        repo.stepRoutine(1)
+        assertOnStep(1, "Front Squat")
+        withTimeout(5_000) { while (accessoriesSent() != listOf("BAR")) delay(20) }
+    }
+
+    @Test
+    fun `Next whose attachment send finds the weight on changes nothing`() = withRepo {
+        startRoutine()
+        val flipped = weightOnAtNextAttachmentSend()
+        assertEquals(listOf(WEIGHT_ON_NOT_CHANGED), messagesFrom(1) { repo.stepRoutine(1) })
+        assertTrue(flipped.get())
+        assertOnStep(0, "Bench Press")
+        assertEquals(emptyList<JsonObject>(), motorChanges())
+
+        repo.beforeSetAccessoryForTest = null
+        daemonReports(weightOn = false)
+        repo.stepRoutine(1)
+        assertOnStep(1, "Front Squat")
+        withTimeout(5_000) { while (accessoriesSent() != listOf("BAR")) delay(20) }
+    }
+
+    @Test
+    fun `the next step's attachment is sent before the step is shown`() = withRepo {
+        startRoutine()
+        // The step shown as each attachment is sent.
+        val shownAtSend = Collections.synchronizedList(mutableListOf<Int>())
+        repo.beforeSetAccessoryForTest = { shownAtSend += repo.uiStateFlow.value.currentStepIdx }
+
+        // A logged set's advance.
+        repo.logCompletedSet(10)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1 || accessoriesSent() != listOf("BAR")) delay(20) }
+        assertEquals(listOf(0), shownAtSend.toList())
+
+        // Next.
+        repo.stepRoutine(1)
+        assertOnStep(2, "Rope Pushdown")
+        assertEquals(listOf(0, 1), shownAtSend.toList())
+        withTimeout(5_000) { while (accessoriesSent() != listOf("BAR", "ROPE")) delay(20) }
+
+        // A workout start.
+        val templates = Collections.synchronizedList(mutableListOf<String?>())
+        repo.beforeSetAccessoryForTest = { templates += repo.uiStateFlow.value.activeTemplateName }
+        repo.startWorkoutTemplate(WorkoutTemplate(id = "", userId = userId("Alex"), name = "Arms", blocks = armsBlocks()))
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeTemplateName != "Arms") delay(20) }
+        assertEquals(listOf<String?>("Mixed"), templates.toList())
+    }
+
     @Test
     fun `Next under load that can't confirm the weight off changes nothing`() = withRepo {
         startRoutine()

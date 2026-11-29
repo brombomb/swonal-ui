@@ -1683,14 +1683,18 @@ class SwonalRepository(
         return localOk || !isWeightCurrentlyEngaged()
     }
 
+    /**
+     * @return false if refused (locked, or the weight reads on with `allowWhileEngaged = false`);
+     *   true otherwise, also when no link is up to carry it.
+     */
     fun setWeight(
         weightLb: Double,
         profileMode: String? = null,
         modifierPct: Int? = null,
         allowWhileEngaged: Boolean = true
-    ) {
-        if (_uiStateFlow.value.authRequired) return
-        if (!allowWhileEngaged && isWeightCurrentlyEngaged()) return
+    ): Boolean {
+        if (_uiStateFlow.value.authRequired) return false
+        if (!allowWhileEngaged && isWeightCurrentlyEngaged()) return false
 
         val current = _telemetryFlow.value
         val mode = profileMode ?: current.profileMode
@@ -1717,6 +1721,7 @@ class SwonalRepository(
             }
             sendWs(payload)
         }
+        return true
     }
 
     fun stepWeight(deltaDisplay: Double) {
@@ -1763,10 +1768,12 @@ class SwonalRepository(
     /**
      * @param allowWhileEngaged false for a step, exercise or workout change: skipped if the weight
      *   reads on by now (never switch the attachment under load), like [setWeight].
+     * @return false if refused, like [setWeight]; true otherwise, also when no link is up to carry it.
      */
-    fun setAccessory(accessory: String, allowWhileEngaged: Boolean = true) {
-        if (_uiStateFlow.value.authRequired) return
-        if (!allowWhileEngaged && isWeightCurrentlyEngaged()) return
+    fun setAccessory(accessory: String, allowWhileEngaged: Boolean = true): Boolean {
+        beforeSetAccessoryForTest?.invoke()
+        if (_uiStateFlow.value.authRequired) return false
+        if (!allowWhileEngaged && isWeightCurrentlyEngaged()) return false
         val sentLocal = if (localDaemon.connected.value) localDaemon.setAccessoryDirect(accessory) else false
         if (!sentLocal && canSendMotorViaServer()) {
             sendWs(
@@ -1776,7 +1783,12 @@ class SwonalRepository(
                 }
             )
         }
+        return true
     }
+
+    /** Unit tests only: runs as [setAccessory] is called, before it checks the weight. */
+    @Volatile
+    internal var beforeSetAccessoryForTest: (() -> Unit)? = null
 
     fun resetReps() {
         if (_uiStateFlow.value.authRequired) return
@@ -2013,7 +2025,7 @@ class SwonalRepository(
         }
     }
 
-    /** @param onStarted called once the workout is shown, before its attachment and weight are sent. */
+    /** @param onStarted called once the workout is shown (its attachment and weight are sent first). */
     private fun startWorkoutFromBlocks(
         templateId: String?,
         templateName: String,
@@ -2044,7 +2056,13 @@ class SwonalRepository(
             val session = runCatching { localEngine.createSession(uid, templateId) }.getOrNull()
             val step0 = steps[0]
             val ex0 = _uiStateFlow.value.exercises.firstOrNull { it.id == step0.exerciseId }
-            val applied = applyExerciseChange(request) {
+            val applied = applyExerciseChange(
+                request,
+                send = {
+                    (ex0 == null || setAccessory(ex0.accessory, allowWhileEngaged = false)) &&
+                        setWeight(step0.targetWeightLb, step0.mode, step0.modifierPct, allowWhileEngaged = false)
+                }
+            ) {
                 it.copy(
                     activeTemplateName = templateName,
                     routineSteps = steps,
@@ -2058,9 +2076,9 @@ class SwonalRepository(
             }
             if (!applied) {
                 // Superseded while the session was being created (that request applies itself), or
-                // the weight came back on meanwhile. createSession made the new, empty session and
-                // its lifter the active ones: put back what was active, so the sets of the workout
-                // still shown aren't logged into it.
+                // the weight came back on meanwhile (up to its attachment or weight send). createSession
+                // made the new, empty session and its lifter the active ones: put back what was
+                // active, so the sets of the workout still shown aren't logged into it.
                 if (session != null) restoreActiveSession(before, session.id)
                 if (exerciseChangeSeq.get() == request) {
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage(WEIGHT_ON_NOT_CHANGED))
@@ -2068,8 +2086,6 @@ class SwonalRepository(
                 return@launch
             }
             onStarted?.invoke()
-            if (ex0 != null) setAccessory(ex0.accessory, allowWhileEngaged = false)
-            setWeight(step0.targetWeightLb, step0.mode, step0.modifierPct, allowWhileEngaged = false)
             resetReps()
             refreshOverload(uid, step0.exerciseId)
             notifyDirtySync()
@@ -2107,11 +2123,11 @@ class SwonalRepository(
                 )
             },
             send = {
+                setAccessory(exercise.accessory, allowWhileEngaged = false) &&
+                    (suggested == null || setWeight(suggested, allowWhileEngaged = false))
+            },
+            afterChange = {
                 resetReps()
-                setAccessory(exercise.accessory, allowWhileEngaged = false)
-                if (suggested != null) {
-                    setWeight(suggested, allowWhileEngaged = false)
-                }
                 ui.activeUser?.id?.let { uid ->
                     scope.launch { refreshOverload(uid, exercise.id) }
                 }
@@ -2136,9 +2152,11 @@ class SwonalRepository(
                 },
                 change = { it.copy(currentStepIdx = nextIdx, activeExerciseId = step.exerciseId) },
                 send = {
+                    (ex == null || setAccessory(ex.accessory, allowWhileEngaged = false)) &&
+                        setWeight(step.targetWeightLb, step.mode, step.modifierPct, allowWhileEngaged = false)
+                },
+                afterChange = {
                     resetReps()
-                    if (ex != null) setAccessory(ex.accessory, allowWhileEngaged = false)
-                    setWeight(step.targetWeightLb, step.mode, step.modifierPct, allowWhileEngaged = false)
                     ui.activeUser?.id?.let { uid ->
                         scope.launch { refreshOverload(uid, step.exerciseId) }
                     }
@@ -2152,48 +2170,54 @@ class SwonalRepository(
     }
 
     /**
-     * Shows another step or exercise ([change]), then [send]s its attachment and weight; never under
-     * load. With the weight off both happen right away. With it on, the weight is turned off first,
-     * and the screen changes only once it reads off, while this is still the latest change request
-     * and [stillCurrent] holds (so rapid taps never land out of order). If it still reads on, nothing
-     * changes, nothing is sent, and the lifter is told.
+     * [send]s another step's or exercise's attachment and weight, then shows it ([change]) and runs
+     * [afterChange]; never under load. With the weight off this happens right away. With it on, the
+     * weight is turned off first, and this happens only once it reads off, while this is still the
+     * latest change request and [stillCurrent] holds (so rapid taps never land out of order). If it
+     * still reads on (or [send] is refused), the screen doesn't change and the lifter is told.
      */
     private fun changeExerciseWhenWeightOff(
         stillCurrent: (KioskUiState) -> Boolean = { true },
         change: (KioskUiState) -> KioskUiState,
-        send: () -> Unit
+        send: () -> Boolean,
+        afterChange: () -> Unit
     ) {
         val request = exerciseChangeSeq.incrementAndGet()
-        if (applyExerciseChange(request, stillCurrent, change)) {
-            send()
+        if (applyExerciseChange(request, stillCurrent, send, change)) {
+            afterChange()
             return
         }
         scope.launch {
             disableWeightAndAwait()
-            if (applyExerciseChange(request, stillCurrent, change)) {
-                send()
+            if (applyExerciseChange(request, stillCurrent, send, change)) {
+                afterChange()
             } else if (exerciseChangeSeq.get() == request && stillCurrent(_uiStateFlow.value)) {
-                // Not superseded, so the weight still reads on.
+                // Not superseded, so the weight still reads on (or the send was refused).
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(WEIGHT_ON_NOT_CHANGED))
             }
         }
     }
 
     /**
-     * Applies [change] to the screen if the weight reads off, [request] is still the latest change
-     * request and [stillCurrent] holds; returns whether it did. Checked and applied in one block under
-     * the Auto-Complete guard's lock: a countdown that ran out for the previous step or exercise is
-     * not logged against the new one, and no frame the kiosk handles lands between the check and the
-     * change. The local daemon's own copy of its last frame isn't under that lock, and the daemon can
-     * engage on its own (a Smart Handle press), so the attachment and weight sent after this check
-     * the weight again (`allowWhileEngaged = false`).
+     * If the weight reads off, [request] is still the latest change request and [stillCurrent]
+     * holds, [send]s the attachment and weight of the step or exercise and then, unless the send
+     * was refused, applies [change] to the screen; returns whether it did. Checked, sent and applied
+     * in one block under the Auto-Complete guard's lock: a countdown that ran out for the previous
+     * step or exercise is not logged against the new one, and no frame the kiosk handles lands in
+     * between. The local daemon's own copy of its last frame isn't under that lock, and the daemon
+     * can engage on its own (a Smart Handle press), so [send] checks the weight again
+     * (`allowWhileEngaged = false`) and returns false if it refused: the screen then keeps what it
+     * shows rather than show a step whose attachment wasn't sent. (An attachment sent just before
+     * the weight was refused stays sent; it went out with the weight off.)
      */
     private fun applyExerciseChange(
         request: Long,
         stillCurrent: (KioskUiState) -> Boolean = { true },
+        send: () -> Boolean,
         change: (KioskUiState) -> KioskUiState
     ): Boolean = synchronized(telemetryLock) {
         if (exerciseChangeSeq.get() != request || isWeightCurrentlyEngaged()) return@synchronized false
+        if (!stillCurrent(_uiStateFlow.value) || !send()) return@synchronized false
         // update() may run the lambda more than once; `applied` holds the run that was committed.
         var applied = false
         _uiStateFlow.update {
@@ -2472,42 +2496,53 @@ class SwonalRepository(
                     if (needsWeightOff && isWeightCurrentlyEngaged()) {
                         disableWeightAndAwait()
                     }
+                    // The next step's attachment and weight, sent before it is shown. False if refused:
+                    // the weight reads on again (see applyExerciseChange for how), or the kiosk locked.
+                    // The next step's attachment applies after a partner rotation too.
+                    val sendNextStep = {
+                        (nextEx == null || !(rotation == null || changesExercise) ||
+                            setAccessory(nextEx.accessory, allowWhileEngaged = false)) &&
+                            when {
+                                rotation == null ->
+                                    setWeight(nextStep.targetWeightLb, nextStep.mode, nextStep.modifierPct, allowWhileEngaged = false)
+                                rotationWeightOwed && onRotatedLifter() ->
+                                    setWeight(rotation.targetWeightLb, telemetry.profileMode, telemetry.modifierPct, allowWhileEngaged = false)
+                                else -> true
+                            }
+                    }
                     // Only advance if still on the logged step (the user may have moved on, or asked
-                    // to, while we waited: Finish, Next, a free exercise). Checked and advanced in one
-                    // block, under the lock the kiosk's telemetry frames take (see applyExerciseChange
-                    // for what that doesn't cover). update() may run the lambda more than once;
+                    // to, while we waited: Finish, Next, a free exercise). Checked, sent and advanced
+                    // in one block, under the lock the kiosk's telemetry frames take (see
+                    // applyExerciseChange for what that doesn't cover), and never shown unless its
+                    // attachment and weight were sent. update() may run the lambda more than once;
                     // `advanced` holds the result of the run that was committed.
                     var stillEngaged = false
+                    var refused = false
                     var advanced = false
                     synchronized(telemetryLock) {
                         stillEngaged = isWeightCurrentlyEngaged()
-                        if (!(needsWeightOff && stillEngaged)) {
-                            _uiStateFlow.update {
-                                advanced = stillOnLoggedStep(it)
-                                if (advanced) it.copy(currentStepIdx = nextIdx, activeExerciseId = nextStep.exerciseId) else it
+                        if (!(needsWeightOff && stillEngaged) && stillOnLoggedStep(_uiStateFlow.value)) {
+                            // Engaged but nothing to change (same exercise and load): nothing to send.
+                            refused = !stillEngaged && !sendNextStep()
+                            if (!refused) {
+                                _uiStateFlow.update {
+                                    advanced = stillOnLoggedStep(it)
+                                    if (advanced) it.copy(currentStepIdx = nextIdx, activeExerciseId = nextStep.exerciseId) else it
+                                }
+                                if (advanced) loggedAwaitingAdvance = null
                             }
-                            if (advanced) loggedAwaitingAdvance = null
                         }
                     }
                     if (!advanced) {
                         holdLoggedStep()
                         // Couldn't confirm the weight is off: the logged step stays on screen and
-                        // nothing is sent to the motor; Next applies the next step once it is off.
-                        if (needsWeightOff && stillEngaged && stillOnLoggedStep(_uiStateFlow.value)) {
+                        // nothing more is sent to the motor (if only the weight was refused, the
+                        // attachment went out just before, with the weight off); Next applies the next
+                        // step once it is off.
+                        if ((refused || (needsWeightOff && stillEngaged)) && stillOnLoggedStep(_uiStateFlow.value)) {
                             _effectsFlow.tryEmit(KioskEffect.ShowMessage(SET_LOGGED_WEIGHT_ON))
                         }
                         return
-                    }
-                    if (!stillEngaged) {
-                        // The next step's attachment applies after a partner rotation too.
-                        if (nextEx != null && (rotation == null || changesExercise)) {
-                            setAccessory(nextEx.accessory, allowWhileEngaged = false)
-                        }
-                        if (rotation == null) {
-                            setWeight(nextStep.targetWeightLb, nextStep.mode, nextStep.modifierPct, allowWhileEngaged = false)
-                        } else if (rotationWeightOwed && onRotatedLifter()) {
-                            setWeight(rotation.targetWeightLb, telemetry.profileMode, telemetry.modifierPct, allowWhileEngaged = false)
-                        }
                     }
                     refreshOverload(effectiveUid, nextStep.exerciseId)
                 } else {
