@@ -1395,7 +1395,7 @@ class SwonalRepository(
     /**
      * A routine step's set: the run (the step list, by identity), the step index, its exercise and
      * the lifter it was logged for. [message] is what a log tapped while it is held is told: why
-     * it is held.
+     * it is held (unless that was the motor and a link is up again, see [logCompletedSetInternal]).
      */
     private class LoggedStep(
         val steps: List<RoutineStep>,
@@ -2455,8 +2455,12 @@ class SwonalRepository(
             // However this set is being logged (button, timer, release, voice), its countdown is done.
             cancelAutoComplete()
             // This step's set is already logged; it is waiting for the weight to go off (or the
-            // motor to be reachable) and Next.
-            val heldMessage = awaitingAdvanceMessage
+            // motor to be reachable) and Next. Held for the motor but a link is up again: only Next
+            // (with the weight off) is left to do.
+            val heldMessage = awaitingAdvanceMessage?.let {
+                val linkUp = localDaemon.connected.value || canSendMotorViaServer()
+                if (it == SET_LOGGED_MOTOR_UNREACHABLE && linkUp) SET_LOGGED_WEIGHT_ON else it
+            }
             if (heldMessage != null) {
                 if (tellIfAwaitingAdvance) _effectsFlow.tryEmit(KioskEffect.ShowMessage(heldMessage))
                 return

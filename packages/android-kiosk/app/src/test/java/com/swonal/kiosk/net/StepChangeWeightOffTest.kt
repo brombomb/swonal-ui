@@ -645,8 +645,11 @@ class StepChangeWeightOffTest {
         assertOnStep(0, "Bench Press")
         assertEquals(emptyList<JsonObject>(), motorChanges())
 
-        // The link is back and the weight reads off: Next shows the squat step and sends its attachment.
+        // The link is back: a tap no longer says the motor can't be reached.
         restoreLink()
+        assertEquals(listOf(SET_LOGGED_WEIGHT_ON), messagesFrom(1) { repo.logCompletedSet(10) })
+        assertEquals(1, setsLogged())
+        // The weight reads off: Next shows the squat step and sends its attachment.
         daemonReports(weightOn = false)
         repo.stepRoutine(1)
         assertOnStep(1, "Front Squat")
