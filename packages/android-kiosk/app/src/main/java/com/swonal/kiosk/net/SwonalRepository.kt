@@ -1856,7 +1856,13 @@ class SwonalRepository(
     /** Identifies the routine step (or free lift) now: a routine ending or starting changes it too. */
     private fun currentStepKey(): String {
         val ui = _uiStateFlow.value
-        val routine = if (ui.routineSteps.isEmpty()) "free" else "${ui.sessionState.activeSessionId}/${ui.routineSteps.size}"
+        // The routine run, not the session id: in server sync that flips between the server's and
+        // the local engine's value during a switch, which would look like a step change.
+        val routine = if (ui.routineSteps.isEmpty()) {
+            "free"
+        } else {
+            "${ui.activeTemplateName}/${System.identityHashCode(ui.routineSteps)}/${ui.routineSteps.size}"
+        }
         return "$routine:${ui.activeExerciseId}:${ui.currentStepIdx}"
     }
 
@@ -2189,11 +2195,11 @@ class SwonalRepository(
             _uiStateFlow.update {
                 it.copy(currentStepIdx = nextIdx, activeExerciseId = step.exerciseId)
             }
-            // Under switchAccessoryLock, like a lifter switch's commit, and resolved for whoever the
-            // engine says lifts now, so a switch committing meanwhile can't be undone by a stale lifter.
+            // Under switchAccessoryLock, like a lifter switch's commit, and resolved from the current
+            // UI state (not the snapshot above): a switch writes its lifter there before it commits,
+            // and in server sync a switch made elsewhere arrives there too.
             if (ex != null) synchronized(switchAccessoryLock) {
-                val liftUid = localEngine.getSessionState().activeUserId.ifBlank { null }
-                applyMotorAccessory(_uiStateFlow.value.accessoryFor(ex, step, liftUid))
+                applyMotorAccessory(_uiStateFlow.value.accessoryFor(ex, step))
             }
             resetReps()
             scope.launch {
