@@ -249,6 +249,52 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
     expect(after.updatedAt.getTime()).toBe(9_001);
   });
 
+  it('keeps an edit that equals an old seed’s values once the catalog has written the row', async () => {
+    await run();
+    const benchId = entry('bench-press').id;
+    const old = preArmScales('bench-press');
+    // The owner sets Bench Press back to the pre-#25 positions (rotation 2, no allowed sets).
+    await db.exercise.update({
+      where: { id: benchId },
+      data: {
+        recommendedHeight: old.recommendedHeight,
+        recommendedRotation: old.recommendedRotation,
+        recommendedAngle: old.recommendedAngle,
+        allowedHeights: serializePositionSet(old.allowedHeights),
+        allowedRotations: serializePositionSet(old.allowedRotations),
+        allowedAngles: serializePositionSet(old.allowedAngles),
+        updatedAt: new Date(5_000),
+      },
+    });
+    const before = await snapshot();
+    expect(await run(CATALOG_EXERCISES, new Date(NOW.getTime() + 60_000))).toMatchObject({ updated: 0, linked: 0 });
+    expect(await snapshot()).toBe(before);
+    expect(await db.exercise.findUniqueOrThrow({ where: { id: benchId } })).toMatchObject({
+      recommendedRotation: 2,
+      allowedRotations: '',
+      catalogHash: targetHash('bench-press'),
+    });
+  });
+
+  it('links a built-in its owner renamed and then deleted, keeps it deleted and does not add it back', async () => {
+    const deletedAt = new Date('2026-03-01T00:00:00.000Z');
+    const row = await insertLegacyRow({ ...preArmScales('bench-press'), name: 'My Flat Press' }, { deletedAt });
+    expect((await run()).inserted).toBe(49);
+    const after = await db.exercise.findUniqueOrThrow({ where: { id: row.id } });
+    expect(after).toMatchObject({ name: 'My Flat Press', catalogKey: 'bench-press', recommendedRotation: 2 });
+    expect(after.deletedAt?.getTime()).toBe(deletedAt.getTime());
+    expect(after.updatedAt.getTime()).toBe(row.updatedAt.getTime());
+    expect(await db.exercise.findUnique({ where: { id: entry('bench-press').id } })).toBeNull();
+    expect(await db.exercise.count({ where: { name: 'Bench Press' } })).toBe(0);
+    // A live renamed copy wins over the deleted one.
+    await db.exercise.deleteMany();
+    const dead = await insertLegacyRow({ ...preArmScales('bench-press'), name: 'Old Press' }, { deletedAt });
+    const alive = await insertLegacyRow({ ...preArmScales('bench-press'), name: 'My Press' });
+    await run();
+    expect((await db.exercise.findUniqueOrThrow({ where: { id: alive.id } })).catalogKey).toBe('bench-press');
+    expect((await db.exercise.findUniqueOrThrow({ where: { id: dead.id } })).catalogKey).toBeNull();
+  });
+
   it('never touches the user’s own exercises', async () => {
     const mine = await db.exercise.create({ data: { name: 'My Garage Sled Push', muscleGroup: 'Legs', updatedAt: new Date(9_000) } });
     await run();

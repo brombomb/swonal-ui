@@ -272,6 +272,42 @@ class ExerciseCatalogReconcileTest {
     }
 
     @Test
+    fun `an edit equal to an old seed's values is kept once the catalog has written the row`() {
+        run()
+        val benchId = entry("bench-press").id
+        val old = preArmScales("bench-press")
+        exec(
+            "UPDATE exercises SET recommended_height = ${old.recommendedHeight}, recommended_rotation = ${old.recommendedRotation}, " +
+                "recommended_angle = ${old.recommendedAngle}, allowed_rotations = '', updated_at_ms = 5000 WHERE id = '$benchId'"
+        )
+        val before = rows()
+        val report = run(dirty = true)
+        assertEquals(0, report.updated)
+        assertEquals(before, rows())
+        assertEquals(2, row(benchId)!!.recommendedRotation)
+    }
+
+    @Test
+    fun `a renamed then deleted built-in is linked, stays deleted and is not added back`() {
+        val gone = insertLegacyRow(preArmScales("bench-press"), name = "My Flat Press", deletedAtMs = 5_000L)
+        assertEquals(49, run().inserted)
+        row(gone)!!.let {
+            assertEquals("bench-press", it.catalogKey)
+            assertEquals(5_000L, it.deletedAtMs)
+            assertEquals("My Flat Press", it.name)
+        }
+        assertNull(row(entry("bench-press").id))
+
+        // A live renamed copy wins over the deleted one.
+        exec("DELETE FROM exercises")
+        val dead = insertLegacyRow(preArmScales("bench-press"), name = "Old Press", deletedAtMs = 5_000L)
+        val alive = insertLegacyRow(preArmScales("bench-press"), name = "My Press")
+        run()
+        assertEquals("bench-press", row(alive)!!.catalogKey)
+        assertNull(row(dead)!!.catalogKey)
+    }
+
+    @Test
     fun `a user exercise named like a newer move is left alone and the move skipped`() {
         val newMove = entry("bench-press").copy(
             id = "0f8e6a52-4c1d-5b7e-9a3f-2d5c8b1e7a90", key = "zz-sled-push", name = "Sled Push (test)"

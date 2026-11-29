@@ -358,16 +358,18 @@ export async function reconcileExerciseCatalog(
           const prints: LegacyValues[] = [...legacyValues, { ...target, mediaUrl: entry.mediaUrl }];
           const matches = rows.filter(
             (r) =>
-              r.deletedAt === null &&
               r.catalogKey === null &&
               (ownerOfId.get(r.id) ?? entry.key) === entry.key && // not another entry's row
               prints.some((p) => fingerprintMatches(r, p))
           );
-          if (matches.length > 1) {
-            skip(`${entry.key}: ${matches.length} renamed rows match its values (${matches.map((m) => m.id).join(', ')})`);
+          // A live copy first; a deleted one (renamed, then deleted) is linked and stays deleted.
+          const live = matches.filter((r) => r.deletedAt === null);
+          const candidates = live.length > 0 ? live : matches;
+          if (candidates.length > 1) {
+            skip(`${entry.key}: ${candidates.length} renamed rows match its values (${candidates.map((m) => m.id).join(', ')})`);
             continue;
           }
-          row = matches[0];
+          row = candidates[0];
           renamed = row !== undefined;
         }
         if (row && row.catalogKey !== null && row.catalogKey !== entry.key) {
@@ -433,8 +435,10 @@ export async function reconcileExerciseCatalog(
             await write(row, { ...bookkeeping, updatedAt: row.updatedAt });
             result.linked += 1;
           }
-        } else if (rowHash === row.catalogHash || rowMatchesLegacy(row, legacyValues)) {
-          // 6. Untouched (what the catalog or an old seed wrote) -> the catalog's current values.
+        } else if (rowHash === row.catalogHash || (row.catalogHash === null && rowMatchesLegacy(row, legacyValues))) {
+          // 6. Untouched -> the catalog's current values. Untouched = what the catalog last wrote, or,
+          //    for a row the catalog never wrote, an old seed's values. Once the catalog has written a
+          //    row, a user edit that happens to equal an old seed's values is still an edit.
           const holder = byName.get(target.name);
           if (holder && holder.id !== row.id) {
             skip(`${entry.key}: renaming ${row.id} to "${target.name}" collides with ${holder.id}`);

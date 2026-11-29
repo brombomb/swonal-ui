@@ -138,16 +138,17 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
         if (row == null) {
             val prints = legacyValues + entry.asLegacyValues()
             val matches = rows.filter { r ->
-                r.deletedAtMs == null &&
-                    r.catalogKey == null &&
+                r.catalogKey == null &&
                     (catalog.keyOfId[r.id] ?: entry.key) == entry.key && // not another entry's row
                     prints.any { ManagedExercise.of(r.exercise).matchesFingerprint(it, r.exercise.mediaUrl) }
             }
-            if (matches.size > 1) {
-                skip("${matches.size} renamed rows match its values (${matches.joinToString(", ") { it.id }})")
+            // A live copy first; a deleted one (renamed, then deleted) is linked and stays deleted.
+            val candidates = matches.filter { it.deletedAtMs == null }.ifEmpty { matches }
+            if (candidates.size > 1) {
+                skip("${candidates.size} renamed rows match its values (${candidates.joinToString(", ") { it.id }})")
                 continue
             }
-            row = matches.firstOrNull()
+            row = candidates.firstOrNull()
             renamed = row != null
         }
         if (row != null && row.catalogKey != null && row.catalogKey != entry.key) {
@@ -234,8 +235,12 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
             }
             row.exercise = row.exercise.copy(catalogKey = entry.key, catalogRev = entry.rev, mediaUrl = if (fillMedia) entry.mediaUrl else row.exercise.mediaUrl)
             row.catalogHash = targetHash
-        } else if (rowHash == row.catalogHash || legacyValues.any { ManagedExercise.of(row.exercise).matchesLegacy(it) }) {
-            // 6. Untouched (what the catalog or an old seed wrote) -> the catalog's current values.
+        } else if (rowHash == row.catalogHash ||
+            (row.catalogHash == null && legacyValues.any { ManagedExercise.of(row.exercise).matchesLegacy(it) })
+        ) {
+            // 6. Untouched -> the catalog's current values. Untouched = what the catalog last wrote, or,
+            //    for a row the catalog never wrote, an old seed's values. Once the catalog has written a
+            //    row, a user edit that happens to equal an old seed's values is still an edit.
             val holder = byName[entry.name]
             if (holder != null && holder.id != row.id) {
                 skip("renaming ${row.id} to \"${entry.name}\" collides with ${holder.id}")
