@@ -168,6 +168,11 @@ class MainActivity : AppCompatActivity() {
             runOnUiThread { if (!isFinishing && !isDestroyed) renderBootMotorNotice() }
         }
 
+        // A Restart / Shut Down that didn't take the device down keeps the motor locked until reboot,
+        // even across a kiosk process restart.
+        if (com.swonal.kiosk.util.DevicePower.restoreLockedUntilReboot(applicationContext)) {
+            app.repository.holdEngageBlockForPowerAction()
+        }
         // Release any stale daemon maintenance lock left over from a completed update on fresh launch
         startupLockReleaseJob = lifecycleScope.launch {
             // A pending Restart / Shut Down (even from before this activity was recreated) owns the lock.
@@ -2024,6 +2029,8 @@ class MainActivity : AppCompatActivity() {
         com.swonal.kiosk.util.DevicePower.scope.launch {
             var lockAttempted = false
             var lockAcquired = false
+            // Set once the command may still take the device down: then nothing is released.
+            var lockedUntilReboot = false
             try {
                 // A late startup release must not clear the lock taken below.
                 startupLockReleaseJob?.join()
@@ -2049,35 +2056,35 @@ class MainActivity : AppCompatActivity() {
                 // A successful command never returns; bound the block in case it hangs without
                 // taking the device down.
                 repo.blockEngageForPowerAction(com.swonal.kiosk.net.SwonalRepository.POWER_COMMAND_ENGAGE_BLOCK_MS)
+                val startedMs = android.os.SystemClock.elapsedRealtime()
                 val res = com.swonal.kiosk.util.DevicePower.perform(action)
-                if (res == null) {
-                    // Still up after the command's whole time budget: it didn't take the device down.
-                    Toast.makeText(
-                        ctx,
-                        "Tonal didn't ${action.failureVerb}. Weight can be engaged again.",
-                        Toast.LENGTH_LONG
-                    ).show()
-                } else if (!res.isSuccess) {
-                    val reason = res.stderr.ifBlank { "root access denied" }
+                val quickFailure = res != null && !res.isSuccess &&
+                    android.os.SystemClock.elapsedRealtime() - startedMs < com.swonal.kiosk.util.DevicePower.QUICK_FAILURE_MS
+                if (quickFailure) {
+                    // su refused or the command was rejected outright: nothing is pending.
+                    val reason = res!!.stderr.ifBlank { "root access denied" }
                     Toast.makeText(
                         ctx,
                         "Couldn't ${action.failureVerb}: $reason",
                         Toast.LENGTH_LONG
                     ).show()
                 } else {
-                    // Reported success but we're still running. Keep the lock, the engage block and
-                    // actionInProgress while the device goes down; if it's still up after the
-                    // timeout, it didn't go down, so treat it as a failure and release everything.
-                    kotlinx.coroutines.delay(com.swonal.kiosk.util.DevicePower.STILL_UP_TIMEOUT_MS)
+                    // Timed out, failed late, or returned while the device is still up. The command
+                    // (or the framework shutdown it started) may still take the device down, and a
+                    // timed-out su client doesn't stop it, so keep the motor locked until a reboot.
+                    lockedUntilReboot = true
+                    com.swonal.kiosk.util.DevicePower.markLockedUntilReboot(ctx)
+                    repo.holdEngageBlockForPowerAction()
                     Toast.makeText(
                         ctx,
-                        "Tonal didn't ${action.failureVerb}. Weight can be engaged again.",
+                        "Tonal didn't ${action.failureVerb}. Weight stays locked for safety until Tonal restarts; " +
+                            "hold the power button to restart it.",
                         Toast.LENGTH_LONG
                     ).show()
                 }
             } finally {
-                // Only reached if the attempt was aborted, the command failed, or the device stayed
-                // up (a working command takes the device down first), so engaging is allowed again.
+                if (lockedUntilReboot) return@launch
+                // Aborted before the command, or the command failed quickly: engaging is allowed again.
                 if (lockAttempted) {
                     val released = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                         releaseDaemonLockAfterPowerAction(daemonUrl)

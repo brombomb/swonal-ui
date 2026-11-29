@@ -2476,10 +2476,9 @@ class SwonalRepository(
         const val POWER_ACTION_ENGAGE_BLOCK_MS = 60_000L
 
         /**
-         * Engage block while the root restart / shut down command runs. A successful command never
-         * returns (the device goes down), so this bounds a command that hangs without doing so. Must
-         * outlast DevicePower.COMMAND_TIMEOUT_MS (90 s) and its still-up wait (60 s), after which the
-         * power action releases it itself; the daemon maintenance lock is held throughout anyway.
+         * Engage block while the root restart / shut down command runs. Outlasts
+         * DevicePower.COMMAND_TIMEOUT_MS (90 s); after that the power action either releases it (quick
+         * failure) or holds it until reboot. The daemon maintenance lock is held throughout anyway.
          */
         const val POWER_COMMAND_ENGAGE_BLOCK_MS = 180_000L
 

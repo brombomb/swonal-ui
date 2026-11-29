@@ -1,5 +1,7 @@
 package com.swonal.kiosk.util
 
+import android.content.Context
+import android.os.SystemClock
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -15,10 +17,10 @@ object DevicePower {
 
     /**
      * Process-wide, so a recreated activity can't start a second action, and neither it nor an app
-     * update can release the motor lock, while one is pending. Set until the action is aborted,
-     * its command fails or times out ([COMMAND_TIMEOUT_MS]), or the device is still up
-     * [STILL_UP_TIMEOUT_MS] after the command reported success; a working command never returns
-     * (the device goes down).
+     * update can release the motor lock, while one is pending. Cleared only if the attempt is
+     * aborted before the command, or the command fails quickly ([QUICK_FAILURE_MS]). Once the
+     * command is really running, a timed-out su client doesn't stop it (Magisk runs it in a shell
+     * of its own), so the lock is kept until the device reboots ([markLockedUntilReboot]).
      */
     val actionInProgress = AtomicBoolean(false)
 
@@ -51,15 +53,43 @@ object DevicePower {
         )
     }
 
-    /** How long the device may stay up after a command reports success before it counts as failed. */
-    const val STILL_UP_TIMEOUT_MS = 60_000L
-
     /**
      * A working command never exits (the device goes down first), and one that fails quietly can
      * block forever (`svc power reboot` waits on the framework; `reboot` loops on pause()). Covers a
      * slow Android 6 framework shutdown (~50 s) plus Restart's 10 s fallback, with room to spare.
      */
     const val COMMAND_TIMEOUT_MS = 90_000L
+
+    /**
+     * A non-zero exit this fast means su refused or the command was rejected outright, so nothing is
+     * still pending. Restart can't fail any later and still be quick: it sleeps 10 s before its fallback.
+     */
+    const val QUICK_FAILURE_MS = 5_000L
+
+    private const val PREFS = "swonal_power_action"
+    private const val KEY_LOCKED_BOOT = "locked_until_reboot_boot_ms"
+
+    /** Wall-clock time of this boot; the same for the whole boot, different after a reboot. */
+    private fun bootTimeMs(): Long = System.currentTimeMillis() - SystemClock.elapsedRealtime()
+
+    /** Remembers (across kiosk process restarts) that the motor lock must stay held until the next reboot. */
+    fun markLockedUntilReboot(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putLong(KEY_LOCKED_BOOT, bootTimeMs()).apply()
+    }
+
+    /**
+     * Call at startup, before anything may release the maintenance lock. If an earlier kiosk process
+     * left the lock held for this boot, mark an action as in progress again so nothing releases it.
+     * Returns true in that case.
+     */
+    fun restoreLockedUntilReboot(context: Context): Boolean {
+        val stored = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getLong(KEY_LOCKED_BOOT, 0L)
+        // Same boot if the boot time matches (allowing for clock adjustments); otherwise it's stale.
+        val sameBoot = stored > 0L && kotlin.math.abs(bootTimeMs() - stored) < 120_000L
+        if (sameBoot) actionInProgress.set(true)
+        return sameBoot
+    }
 
     /** Runs the root command; null if the device is still up after [COMMAND_TIMEOUT_MS]. */
     suspend fun perform(action: Action): RootShell.CommandResult? =
