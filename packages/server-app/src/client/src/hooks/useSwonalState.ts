@@ -424,12 +424,7 @@ export function useSwonalState() {
     root.style.setProperty('--accent-muted', hexToRgba(activeUser.accentColor, 0.15));
   }, [activeUser]);
 
-  // A partner rotation's next attachment held while weight is on; sent on the next weight-off frame.
-  const heldRotationAccessoryRef = useRef<AccessoryType | null>(null);
-
   const sendWs = useCallback((payload: Record<string, unknown>) => {
-    // Any attachment sent after a held one is newer, so the held one is dropped.
-    if (payload.type === 'set_accessory') heldRotationAccessoryRef.current = null;
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify(payload));
     }
@@ -618,11 +613,6 @@ export function useSwonalState() {
               soundEngine.playWeightEngage();
             } else if (!frame.weight_enabled && prevWeightEnabledRef.current) {
               soundEngine.playWeightDisengage();
-              const held = heldRotationAccessoryRef.current;
-              if (held && wsRef.current?.readyState === WebSocket.OPEN) {
-                heldRotationAccessoryRef.current = null;
-                wsRef.current.send(JSON.stringify({ type: 'set_accessory', accessory: held }));
-              }
               if (frame.rep_count > 0) {
                 autoLogCallbackRef.current(frame.rep_count);
               }
@@ -1019,17 +1009,14 @@ export function useSwonalState() {
           setCurrentStepIdx(nextIdx);
           const nextStep = routineSteps[nextIdx];
           setSelectedExerciseId(nextStep.exerciseId);
-          // The next item's attachment applies in a partner rotation too. If the latest telemetry
-          // shows weight on (main sent nothing on rotation), it's held and sent on the next
-          // weight-off frame instead. The weight is left alone on rotation: the server set it.
+          // On a partner rotation, the next item's attachment goes out only if the latest
+          // telemetry shows weight off; otherwise nothing is sent, as on main. Holding it for the
+          // next weight-off frame would need coordination with other clients' picks, which comes
+          // with the web-runtime gate follow-up. The weight is left alone on rotation: the server
+          // already set it.
           const ex = exercises.find((e) => e.id === nextStep.exerciseId);
-          if (ex) {
-            const nextAccessory = resolveAccessory(ex.accessory, nextStep.accessory);
-            if (result.partnerRotation && telemetryRef.current.weight_enabled) {
-              heldRotationAccessoryRef.current = nextAccessory;
-            } else {
-              sendWs({ type: 'set_accessory', accessory: nextAccessory });
-            }
+          if (ex && (!result.partnerRotation || !telemetryRef.current.weight_enabled)) {
+            sendWs({ type: 'set_accessory', accessory: resolveAccessory(ex.accessory, nextStep.accessory) });
           }
           if (!result.partnerRotation) {
             setWeight(nextStep.targetWeightLb, nextStep.mode, nextStep.modifierPct);
