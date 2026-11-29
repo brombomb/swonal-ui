@@ -2199,3 +2199,228 @@ def test_websocket_expect_accessory_flags_unsaved_declaration(monkeypatch):
             assert msg["persisted"] is False
             assert msg["code"] == "NOT_PERSISTED"
         daemon_main.motor.expected_accessory = None
+
+
+# --- Re-init (POST /api/mode/custom while already in custom mode) on a live link (tonal-dsx.55) ---
+
+
+def _motor_writes(log: list, name: str, since: int = 0) -> list:
+    return [what for n, what in log[since:] if n == name and what != "bring_up"]
+
+
+async def _stop_loop(bridge: MotorBridge) -> None:
+    if bridge._loop_task is not None:
+        bridge._loop_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await bridge._loop_task
+
+
+async def _bridge_with_weight_possibly_on(monkeypatch, cause: str):
+    """A live, not link-lost bridge whose weight may be on: FAULT after a failed disengage or a
+    failed enable write (both leave weight_enabled True), or plain ACTIVE_WEIGHT_ON."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    await bridge.initialize()
+    real_enable, real_disable = ctrl.enable_resistance, ctrl.disable_resistance
+    if cause == "disengage_failed":
+        await bridge.enable_resistance()
+
+        def disable_eio_once():
+            ctrl.disable_resistance = real_disable
+            ctrl._write("disable_resistance")
+            raise OSError(5, "write failed: [Errno 5] I/O error")  # one-off; the link stays up
+
+        ctrl.disable_resistance = disable_eio_once
+        with pytest.raises(OSError):
+            await bridge.disable_resistance()
+    elif cause == "enable_write_failed":
+        def enable_eio_once():
+            ctrl.enable_resistance = real_enable
+            real_enable()  # reached the board: its latch reads on
+            raise OSError(5, "write failed: [Errno 5] I/O error")
+
+        ctrl.enable_resistance = enable_eio_once
+        with pytest.raises(OSError):
+            await bridge.enable_resistance()
+    else:
+        assert cause == "weight_on"
+        await bridge.enable_resistance()
+    assert bridge.weight_enabled is True
+    assert bridge.state == ("ACTIVE_WEIGHT_ON" if cause == "weight_on" else "FAULT")
+    assert ctrl.telemetry.device_enabled is True
+    assert bridge._link_lost is False
+    return bridge, ctrl, log
+
+
+@pytest.mark.parametrize("cause", ["disengage_failed", "enable_write_failed", "weight_on"])
+async def test_reinit_with_weight_possibly_on_disengages_and_confirms_first(monkeypatch, cause):
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, cause)
+    try:
+        mark = len(log)
+        await bridge.initialize()  # what switch_to_custom() runs
+        assert _motor_writes(log, "ctrl", mark)[:1] == ["disable_resistance"]
+        assert ctrl.telemetry.device_enabled is False
+        assert bridge.weight_enabled is False
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert bridge._controller is ctrl and ctrl.closed is False  # same live link, not reopened
+
+        # FAULT cleared the safe way: enables work again
+        await bridge.enable_resistance()
+        assert bridge.state == "ACTIVE_WEIGHT_ON"
+    finally:
+        await _stop_loop(bridge)
+
+
+@pytest.mark.parametrize("board", ["latch_stays_on", "disengage_write_fails", "no_new_sample"])
+async def test_reinit_from_fault_stays_in_fault_unless_board_reports_off(monkeypatch, board):
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "disengage_failed")
+    try:
+        if board == "latch_stays_on":
+            ctrl.disable_takes_effect = False
+        elif board == "disengage_write_fails":
+            def disable_eio():
+                ctrl._write("disable_resistance")
+                raise OSError(5, "write failed: [Errno 5] I/O error")
+
+            ctrl.disable_resistance = disable_eio
+        else:
+            ctrl.disable_takes_effect = False
+            ctrl.sends_samples = False  # nothing new arrives after the disengage
+        mark = len(log)
+        with pytest.raises((OSError, RuntimeError)):
+            await bridge.initialize()
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"]
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True  # still counted as possibly on
+        with pytest.raises(RuntimeError, match="FAULT"):
+            await bridge.enable_resistance()
+        assert "enable_resistance" not in _motor_writes(log, "ctrl", mark)
+
+        # Once the board does report off, a re-init clears FAULT.
+        ctrl.disable_resistance = LinkFakeController.disable_resistance.__get__(ctrl)
+        ctrl.disable_takes_effect = True
+        ctrl.sends_samples = True
+        await bridge.initialize()
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert bridge.weight_enabled is False
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_switch_to_custom_from_fault_reports_the_failed_disengage(monkeypatch):
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "disengage_failed")
+    ctrl.disable_takes_effect = False
+    ble = BLEHandleManager(make_test_config(mock_mode=False), lambda _: None, mock_mode=True)
+    switcher = ModeSwitcher(bridge, ble, "http://192.168.1.50:3000")
+    proc = MagicMock()
+    proc.returncode = 0
+    proc.communicate = AsyncMock(return_value=(b"", b""))
+    try:
+        with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=proc)), patch(
+            "asyncio.create_subprocess_exec", AsyncMock(return_value=proc)
+        ) as launch:
+            res = await switcher.switch_to_custom()
+        assert res["status"] == "error"  # route_mode_custom answers 500 with this message
+        assert "resistance off" in res["message"]
+        assert launch.call_count == 0  # kiosk not relaunched
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_reinit_with_weight_off_sends_no_motor_command(monkeypatch):
+    """Normal re-init (IDLE, weight off) behaves as before: no disengage, no other motor write."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    await bridge.initialize()
+    try:
+        mark = len(log)
+        await bridge.initialize()
+        assert log[mark:] == [("ctrl", "bring_up")]
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_reinit_waits_for_the_command_lock(monkeypatch):
+    """Re-init must not interleave with an enable/disable that holds _cmd_lock."""
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "disengage_failed")
+    try:
+        await bridge._cmd_lock.acquire()
+        mark = len(log)
+        init = asyncio.ensure_future(bridge.initialize())
+        await asyncio.sleep(0.1)
+        assert not init.done()
+        assert log[mark:] == []  # nothing sent while another command holds the lock
+        bridge._cmd_lock.release()
+        await init
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+    finally:
+        if bridge._cmd_lock.locked():
+            bridge._cmd_lock.release()
+        await _stop_loop(bridge)
+
+
+async def test_reinit_that_finds_the_link_lost_after_the_lock_reconnects(monkeypatch):
+    """Link loss declared while re-init waited for _cmd_lock: reconnect (new link, disengage
+    first) instead of bringing up the dead handle."""
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "disengage_failed")
+    fresh = LinkFakeController("fresh", log)
+    bridge._controller_factory = lambda port: fresh
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    try:
+        await bridge._cmd_lock.acquire()
+        init = asyncio.ensure_future(bridge.initialize())
+        await asyncio.sleep(0.05)
+        ctrl.break_link()
+        assert await _wait_for(lambda: any(e.get("reason") == "MOTOR_LINK_LOST" for e in events))
+        bridge._cmd_lock.release()
+        await init
+        assert ctrl.closed is True
+        assert bridge._controller is fresh
+        assert [what for name, what in log if name == "fresh"][:2] == ["bring_up", "disable_resistance"]
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert bridge.weight_enabled is False
+    finally:
+        if bridge._cmd_lock.locked():
+            bridge._cmd_lock.release()
+        await _stop_loop(bridge)
+
+
+async def test_read_only_reinit_from_fault_does_not_claim_a_disengage(monkeypatch, caplog):
+    """A read-only daemon can't send a disengage (swolectl refuses it) nor enable. As on the
+    reconnect path, re-init proceeds without one and says so; enables stay refused by swolectl."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+
+    def refused():
+        raise RuntimeError("motor commands are disabled by SafetyPolicy")
+
+    ctrl.disable_resistance = refused
+    cfg = make_test_config(mock_mode=False, watchdog_timeout_sec=60.0)
+    cfg["safety"]["allow_motor_commands"] = False
+    bridge = MotorBridge(cfg, controller=ctrl)
+    await bridge.initialize()
+    try:
+        # e.g. the board latched on by itself and the guard's disengage was refused
+        with pytest.raises(RuntimeError):
+            await bridge.disable_resistance()
+        assert bridge.state == "FAULT"
+        mark = len(log)
+        caplog.clear()
+        with caplog.at_level("WARNING", logger="tonal-daemon"):
+            await bridge.initialize()
+        assert log[mark:] == [("ctrl", "bring_up")]
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert any("read-only: no disengage sent" in r.getMessage() for r in caplog.records)
+        assert not any("resistance off" in r.getMessage() for r in caplog.records)
+    finally:
+        await _stop_loop(bridge)

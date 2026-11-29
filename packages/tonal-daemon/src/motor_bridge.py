@@ -664,33 +664,61 @@ class MotorBridge:
                 self._loop_task = asyncio.create_task(self._mock_telemetry_loop())
             return
 
-        if self._link_lost:
-            # release_port() clears this, so it is only still set if initialize() runs during an
-            # outage (e.g. /api/mode/custom while reconnecting) or the old handle failed to close.
-            # Don't just clear it: that would reuse the dead handle, or open a new link without a
-            # disengage while weight_enabled may still be True. Reconnect the way the telemetry
-            # loop does (close, reopen, disengage first), which clears the flag on success.
-            if await self._try_reconnect():
-                # _try_reconnect() also returns True when the flag was cleared while it waited for
-                # _cmd_lock. release_port() (Stock handoff) clears it too, but leaves no controller
-                # and no telemetry loop: that is not a reconnect, so don't report success.
-                if self._controller is None:
-                    raise RuntimeError(
-                        "Motor board link lost: port was released during reconnect; no controller open"
-                    )
-                return
-            raise RuntimeError("Motor board link lost: reconnect failed (see log)")
+        if not self._link_lost:
+            async with self._cmd_lock:
+                if not self._link_lost:
+                    await self._bring_up_link_unlocked()
+                    return
+            # The telemetry loop declared link loss while we waited for _cmd_lock: reconnect.
 
+        # release_port() clears _link_lost, so it is only still set if initialize() runs during an
+        # outage (e.g. /api/mode/custom while reconnecting) or the old handle failed to close.
+        # Don't just clear it: that would reuse the dead handle, or open a new link without a
+        # disengage while weight_enabled may still be True. Reconnect the way the telemetry
+        # loop does (close, reopen, disengage first), which clears the flag on success.
+        if await self._try_reconnect():
+            # _try_reconnect() also returns True when the flag was cleared while it waited for
+            # _cmd_lock. release_port() (Stock handoff) clears it too, but leaves no controller
+            # and no telemetry loop: that is not a reconnect, so don't report success.
+            if self._controller is None:
+                raise RuntimeError(
+                    "Motor board link lost: port was released during reconnect; no controller open"
+                )
+            return
+        raise RuntimeError("Motor board link lost: reconnect failed (see log)")
+
+    async def _bring_up_link_unlocked(self) -> None:
+        """Open the controller if needed and bring it up (caller holds _cmd_lock, link not lost).
+
+        Also the re-init path: /api/mode/custom while already in custom mode runs this on the live
+        link. If the weight may be on (FAULT, e.g. after a failed disengage or enable write, or
+        weight_enabled still True), FAULT must not be cleared on the daemon's word alone: send a
+        disengage first and wait for the board to report resistance off, as the reconnect does.
+        If that fails, stay in FAULT and raise, so the caller gets the error.
+        """
+        was_state = self.state
+        possibly_on = was_state == "FAULT" or self.weight_enabled
         self.port = self._detect_port()
         logger.info("Connecting to physical Tonal motor on %s", self.port)
         try:
             if self._controller is None:
                 self._controller = self._make_controller(self.port)
-            await self.bring_up()
+            await self.bring_up(disable_first=possibly_on)
+            if self._link_lost:
+                # Declared by the telemetry loop (it doesn't take _cmd_lock) during bring_up().
+                raise RuntimeError(
+                    "Motor board link lost during bring-up (reconnecting; the reconnect disengages first)"
+                )
         except Exception as exc:
             logger.error("Failed to bind motor controller hardware: %s", exc)
             self.state = "FAULT"
             raise
+        if possibly_on:
+            self._mark_disengaged()
+            if self._motor_commands_allowed():
+                logger.warning("Motor re-init from %s: board reports resistance off.", was_state)
+            else:
+                logger.warning("Motor re-init from %s (read-only: no disengage sent).", was_state)
 
     def _detect_port(self) -> str:
         """Configured serial port, else the first /dev/ttyACM* (the board re-enumerates on reset)."""
@@ -746,8 +774,8 @@ class MotorBridge:
 
         await _invoke_controller(self._controller.bring_up)
         if disable_first:
-            # Reconnect after a link loss: the board should have dropped resistance when it reset
-            # its link, but never assume it. The first motor command on a new link is a disengage.
+            # Reconnect after a link loss, or re-init while the weight may be on: the board should
+            # have dropped resistance, but never assume it. The first motor command is a disengage.
             await self._send_disengage_after_reconnect()
         if hasattr(self._controller, "add_frame_callback") and callable(
             self._controller.add_frame_callback
@@ -1432,10 +1460,10 @@ class MotorBridge:
             elif hasattr(ctrl, "disable_power") and callable(ctrl.disable_power):
                 await _invoke_controller(ctrl.disable_power)
         except Exception as exc:
-            if bool(self.config.get("safety", {}).get("allow_motor_commands", True)):
+            if self._motor_commands_allowed():
                 raise
             # Read-only daemon: swolectl's SafetyPolicy refuses disable too; nothing to send.
-            logger.warning("Read-only: no disengage sent after reconnect (%s)", exc)
+            logger.warning("Read-only: no disengage sent (%s)", exc)
             return
         # A completed write is not proof the board applied it. Wait for its own feedback, from
         # samples received after the write returned: one that arrived while it was pending
@@ -1448,6 +1476,17 @@ class MotorBridge:
         finally:
             if tap is not None:
                 tap.stop()
+
+    def _motor_commands_allowed(self) -> bool:
+        return bool(self.config.get("safety", {}).get("allow_motor_commands", True))
+
+    def _mark_disengaged(self) -> None:
+        """After bring_up(disable_first=True) succeeded: weight off, safety timers restarted."""
+        self.weight_enabled = False
+        self._bar_tilt_start_time = None
+        self._last_cable_activity_ts = time.monotonic()
+        self._last_activity_cable_pos = None
+        self._prev_cable_pos = None
 
     async def _wait_for_board_resistance_off(
         self, ctrl: Any, before: Any, tap: Optional[_LatchSampleTap] = None
@@ -1535,16 +1574,12 @@ class MotorBridge:
                         pass
                 self.state = "FAULT"
                 return False
-            self.weight_enabled = False
             self._link_lost = False
             self._link_io_errors = 0
-            self._bar_tilt_start_time = None
-            self._last_cable_activity_ts = time.monotonic()
-            self._last_activity_cable_pos = None
-            self._prev_cable_pos = None
+            self._mark_disengaged()
         # With motor commands allowed, bring_up(disable_first=True) only returns once the board
         # reported resistance off. A read-only daemon cannot send a disengage, so don't claim one.
-        disengaged = bool(self.config.get("safety", {}).get("allow_motor_commands", True))
+        disengaged = self._motor_commands_allowed()
         if disengaged:
             logger.warning("Motor board link restored on %s; board reports resistance off.", port)
         else:
