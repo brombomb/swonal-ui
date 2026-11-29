@@ -2113,7 +2113,7 @@ class SwonalRepository(
                     val nowUi = _uiStateFlow.value
                     val nowFrame = _telemetryFlow.value
                     nowUi.routineSteps.isEmpty() &&
-                        nowUi.activeExerciseId == exercise.id &&
+                        nowUi.activeExercise?.id == exercise.id &&
                         nowUi.sessionState.activeSessionId == sessionLogged &&
                         nowFrame.targetWeightLb == telemetry.targetWeightLb &&
                         nowFrame.profileMode == telemetry.profileMode &&
