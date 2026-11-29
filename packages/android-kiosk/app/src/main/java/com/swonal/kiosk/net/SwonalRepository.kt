@@ -2410,8 +2410,14 @@ class SwonalRepository(
                     } else if (changesExercise || changesLoad) {
                         // Couldn't confirm the weight is off: send nothing to the motor, and say which
                         // attachment the next step needs, since it wasn't switched either. Turning
-                        // the weight back on waits until the daemon reports it.
-                        val owed = requireSkippedAttachment(nextEx?.accessory)
+                        // the weight back on waits until the daemon reports it. Only when the
+                        // weight-off path above would have sent it: a rotation on the same exercise
+                        // keeps whichever attachment is selected.
+                        val owed = if (rotation == null || changesExercise) {
+                            requireSkippedAttachment(nextEx?.accessory)
+                        } else {
+                            null
+                        }
                         val msg = if (owed != null) {
                             val attachment = AttachmentInterlock.attachmentName(owed)
                             "Set logged, but the weight is still on. Turn it off, then select the $attachment attachment and check the next step's weight."
