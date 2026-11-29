@@ -653,6 +653,20 @@ class StepChangeWeightOffTest {
         withTimeout(5_000) { while (accessoriesSent().lastOrNull() != "BAR") delay(20) }
     }
 
+    @Test
+    fun `a held step keeps its own target weight when its weight reached no link`() = withRepo {
+        startRepo()
+        startRoutine()
+        repo.stepWeight(5.0)
+        assertEquals(35.0, repo.telemetryFlow.value.targetWeightLb)
+        // The next step's attachment goes out, then the link drops before its weight.
+        val dropped = AtomicBoolean(false)
+        repo.beforeSetWeightForTest = { if (dropped.compareAndSet(false, true)) repo.localDaemon.stop() }
+        assertEquals(listOf(SET_LOGGED_MOTOR_UNREACHABLE), messagesFrom(1) { repo.logCompletedSet(10) })
+        assertOnStep(0, "Bench Press")
+        assertEquals(35.0, repo.telemetryFlow.value.targetWeightLb)
+    }
+
     /** Telemetry from the daemon, as it streams it, until [done] or the time runs out. */
     private suspend fun Harness.streamFrames(weightOn: Boolean, forMs: Long, done: () -> Boolean = { false }) {
         val until = System.currentTimeMillis() + forMs

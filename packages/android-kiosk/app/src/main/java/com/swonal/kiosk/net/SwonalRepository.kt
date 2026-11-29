@@ -1870,7 +1870,9 @@ class SwonalRepository(
      * as sent only when there is no motor to keep in step ([motorLinkExpected]). If the attachment
      * went out but the weight didn't (it came on in between, or the link dropped), the screen is
      * still on the old step: with [disengageIfRefused] the weight is turned off, so that attachment
-     * is never left under load. Makes no suspend call.
+     * is never left under load. A weight no link carried is also taken back off the screen (the
+     * target, mode and modifier [setWeight] shows before it sends), as the step stays the old one.
+     * Makes no suspend call.
      */
     private fun sendAttachmentAndWeight(
         accessory: String?,
@@ -1881,7 +1883,13 @@ class SwonalRepository(
             val attachment = sentUnlessMotorExpected(setAccessory(accessory, allowWhileEngaged = false))
             if (attachment != MotorSend.SENT) return attachment
         }
+        val before = _telemetryFlow.value
         val weight = sentUnlessMotorExpected(sendWeight())
+        if (weight == MotorSend.NO_LINK) {
+            _telemetryFlow.update {
+                it.copy(targetWeightLb = before.targetWeightLb, profileMode = before.profileMode, modifierPct = before.modifierPct)
+            }
+        }
         if (weight == MotorSend.SENT) return MotorSend.SENT
         if (accessory != null && disengageIfRefused) disableWeight()
         return weight
