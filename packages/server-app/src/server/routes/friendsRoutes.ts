@@ -39,7 +39,10 @@ export function createFriendsRouter(): Router {
       const userId = paramStr(req.params.userId);
       const { shareWorkouts, relays } = req.body;
       if (relays != null && !Array.isArray(relays)) {
-        res.status(400).json({ error: 'relays must be a list of ws:// or wss:// URLs' });
+        res.status(400).json({
+          error: 'relays must be a list of ws:// or wss:// URLs',
+          invalidRelays: [relays],
+        });
         return;
       }
       const updated = await updateUserFriendsSettings(userId, {

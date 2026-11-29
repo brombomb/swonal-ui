@@ -30,19 +30,27 @@ export const DEFAULT_RELAYS: string[] = [
 ];
 
 /**
- * Relays stored in `User.nostrRelays`. Not set, an empty list, or a value that isn't a JSON list of
- * strings all mean "use DEFAULT_RELAYS" (the Android kiosk reads the column the same way).
+ * Reads `User.nostrRelays`.
+ * - Not set, or an empty list: DEFAULT_RELAYS (the Android kiosk does the same).
+ * - A list: its ws:// / wss:// URLs, trimmed; other entries are skipped.
+ * - Set but unusable (not JSON, not a list, or no relay URL in it): `null`. Callers then use no
+ *   relays at all, never the public defaults, so a damaged private-relay setting fails closed.
  */
-export function parseRelays(relaysJson: string | null | undefined): string[] {
+export function parseRelays(relaysJson: string | null | undefined): string[] | null {
   if (!relaysJson) return DEFAULT_RELAYS;
+  let parsed: unknown;
   try {
-    const parsed: unknown = JSON.parse(relaysJson);
-    return Array.isArray(parsed) && parsed.length > 0 && parsed.every((r) => typeof r === 'string')
-      ? parsed
-      : DEFAULT_RELAYS;
+    parsed = JSON.parse(relaysJson);
   } catch {
-    return DEFAULT_RELAYS;
+    return null;
   }
+  if (!Array.isArray(parsed)) return null;
+  if (parsed.length === 0) return DEFAULT_RELAYS;
+  const relays = parsed
+    .filter((r): r is string => typeof r === 'string')
+    .map((r) => r.trim())
+    .filter(isRelayUrl);
+  return relays.length > 0 ? relays : null;
 }
 
 /** A relay list the user sent that we won't save. The friends route answers it with a 400. */
@@ -57,7 +65,7 @@ export class InvalidRelaysError extends Error {
 }
 
 function isRelayUrl(relay: string): boolean {
-  if (!relay.startsWith('ws://') && !relay.startsWith('wss://')) return false;
+  if (!/^wss?:\/\//i.test(relay)) return false;
   try {
     return new URL(relay).hostname.length > 0;
   } catch {
@@ -212,7 +220,7 @@ export async function getOrCreateUserIdentity(userId: string): Promise<NostrIden
       npub: user.nostrNpub,
       pubkeyHex: user.nostrPubKeyHex,
       shareWorkouts: user.shareWorkouts,
-      relays: parseRelays(user.nostrRelays),
+      relays: parseRelays(user.nostrRelays) ?? [],
     };
   }
 
@@ -222,8 +230,9 @@ export async function getOrCreateUserIdentity(userId: string): Promise<NostrIden
   const pubHex = getPublicKey(sk);
   const npub = nip19.npubEncode(pubHex);
   // Keep relays the user saved before the identity existed; default only when none are saved.
-  const relays = parseRelays(user.nostrRelays);
-  const relaysJson = JSON.stringify(relays);
+  // An unusable saved value is left as it is (and no relays are used), not replaced by the defaults.
+  const parsedRelays = parseRelays(user.nostrRelays);
+  const relays = parsedRelays ?? [];
 
   const updated = await prisma.user.update({
     where: { id: userId },
@@ -231,7 +240,7 @@ export async function getOrCreateUserIdentity(userId: string): Promise<NostrIden
       nostrPrivKeyHex: privHex,
       nostrPubKeyHex: pubHex,
       nostrNpub: npub,
-      nostrRelays: relaysJson,
+      ...(parsedRelays ? { nostrRelays: JSON.stringify(parsedRelays) } : {}),
     },
     select: {
       id: true,
@@ -285,7 +294,7 @@ async function getUserSecretKey(userId: string): Promise<{
       sk: hexToSecretKey(refreshed!.nostrPrivKeyHex!),
       pubkeyHex: refreshed!.nostrPubKeyHex!,
       name: refreshed!.name,
-      relays: parseRelays(refreshed!.nostrRelays),
+      relays: parseRelays(refreshed!.nostrRelays) ?? [],
     };
   }
 
@@ -293,18 +302,23 @@ async function getUserSecretKey(userId: string): Promise<{
     sk: hexToSecretKey(user.nostrPrivKeyHex),
     pubkeyHex: user.nostrPubKeyHex,
     name: user.name,
-    relays: parseRelays(user.nostrRelays),
+    relays: parseRelays(user.nostrRelays) ?? [],
   };
 }
 
 export async function publishToRelays(relays: string[], event: NostrEvent): Promise<void> {
+  // An empty list means the saved relay setting is unusable (see parseRelays). Publish nowhere
+  // rather than to the public defaults.
+  if (relays.length === 0) {
+    console.warn(`[Nostr] No usable relays saved; not publishing event ${event.id}`);
+    return;
+  }
   if (process.env.VITEST === 'true' || process.env.NODE_ENV === 'test') {
     return;
   }
   const pool = getSimplePool();
-  const targetRelays = relays && relays.length > 0 ? relays : DEFAULT_RELAYS;
   try {
-    const promises = pool.publish(targetRelays, event);
+    const promises = pool.publish(relays, event);
     await Promise.allSettled(promises);
   } catch (err) {
     console.warn('[Nostr] Broadcast error:', err);
@@ -670,6 +684,10 @@ export async function syncFeed(userId: string): Promise<{ syncedCount: number }>
   });
 
   const relays = parseRelays(user?.nostrRelays);
+  if (!relays) {
+    console.warn(`[Nostr] No usable relays saved for user ${userId}; not syncing the feed`);
+    return { syncedCount: 0 };
+  }
 
   const friendMap = new Map(friends.map((f) => [f.pubkeyHex.toLowerCase(), f]));
   const friendPubkeys = friends.map((f) => f.pubkeyHex.toLowerCase());
