@@ -208,6 +208,27 @@ class TelemetryFrame(BaseModel):
     link_lost: bool = False  # True while the motor board link is down (values are not live)
 
 
+class ButtonEngageRefused(RuntimeError):
+    """A Smart Handle / Bar button press asked to engage while the app still owes an attachment.
+
+    Raised by ``toggle_resistance(from_button=True)`` when an app has declared, with
+    ``set_expected_accessory``, the attachment of the step it shows and the daemon's
+    ``active_accessory`` is still another one (the app's ``set_accessory`` hasn't landed yet).
+    Turning the weight off is never refused. A RuntimeError, so callers that already catch
+    RuntimeError from toggle_resistance keep working.
+    """
+
+    code = "ACCESSORY_PENDING"
+
+    def __init__(self, expected_accessory: str, active_accessory: str) -> None:
+        super().__init__(
+            "Refused: the attachment for this step (%s) has not reached the daemon yet "
+            "(active: %s)" % (expected_accessory, active_accessory)
+        )
+        self.expected_accessory = expected_accessory
+        self.active_accessory = active_accessory
+
+
 class MotorBridge:
     """Manages communication with Tonal V1 Luminary Micro controller or offline mock."""
 
@@ -251,6 +272,9 @@ class MotorBridge:
         self.modifier_pct = 0
         self.rep_count = 0
         self.active_accessory = "HANDLES"
+        # Opt-in (set_expected_accessory): the attachment of the step an app shows. While it is
+        # set and differs from active_accessory, a handle / bar button press can't engage.
+        self.expected_accessory: Optional[str] = None
         self.cable_zero_offsets = {"left": 0.0, "right": 0.0}
         self.last_calibrated_at: Optional[float] = None
 
@@ -891,14 +915,25 @@ class MotorBridge:
                 "state": self.state,
             }
 
-    async def toggle_resistance(self) -> bool:
-        """Toggle weight ON/OFF and return resulting enabled state."""
+    async def toggle_resistance(self, from_button: bool = False) -> bool:
+        """Toggle weight ON/OFF and return resulting enabled state.
+
+        ``from_button`` marks a Smart Handle / Bar button press. Such a press is refused
+        (ButtonEngageRefused) if it would engage while an app's declared expected attachment
+        differs from the active one; checked again under the command lock, so a declaration that
+        lands while the press waits for the lock still holds it. Turning the weight off is never
+        refused. Without a declaration (or without ``from_button``) it behaves as before.
+        """
         if self._link_lost and not self.mock_mode:  # refuse now, don't queue behind a reconnect
             raise RuntimeError("Cannot toggle resistance: motor board link lost (reconnecting)")
+        if from_button and not self.weight_enabled:
+            self._check_button_engage_allowed()
         async with self._cmd_lock:
             if self.weight_enabled:
                 await self._disable_resistance_unlocked()
             else:
+                if from_button:
+                    self._check_button_engage_allowed()
                 await self._enable_resistance_unlocked()
             return self.weight_enabled
 
@@ -923,6 +958,48 @@ class MotorBridge:
             self.active_accessory = normalized
             if normalized != "BAR":
                 self._bar_tilt_start_time = None
+
+    def _check_button_engage_allowed(self) -> None:
+        """Raise ButtonEngageRefused while a declared expected attachment isn't the active one."""
+        expected = self.expected_accessory
+        if expected is not None and expected != self.active_accessory:
+            raise ButtonEngageRefused(expected, self.active_accessory)
+
+    async def set_expected_accessory(self, accessory: Optional[str]) -> dict:
+        """Declare the attachment of the step an app shows (None clears the declaration).
+
+        Opt-in: until an app declares one, button presses engage as before. Applied at once,
+        before waiting for the command lock, so a button press that queued behind an in-flight
+        command is held by it too. Changes no weight, mode or attachment, so it is never refused
+        for an engaged weight. Returns, under the command lock (after any command that was
+        already running, such as a button engage), the state the app needs to know whether its
+        declaration came in time: if ``weight_enabled`` is True the weight went on before it.
+        """
+        if accessory is None:
+            normalized: Optional[str] = None
+        else:
+            normalized = str(accessory).upper().strip()
+            if normalized not in VALID_ACCESSORIES:
+                raise ValueError(f"Unsupported accessory: {accessory}")
+        if normalized != self.expected_accessory:
+            logger.info(
+                "Expected attachment %s -> %s (active %s)",
+                self.expected_accessory,
+                normalized,
+                self.active_accessory,
+            )
+        self.expected_accessory = normalized
+        async with self._cmd_lock:
+            return self.accessory_expectation_state()
+
+    def accessory_expectation_state(self) -> dict:
+        expected = self.expected_accessory
+        return {
+            "expected_accessory": expected,
+            "active_accessory": self.active_accessory,
+            "button_engage_held": expected is not None and expected != self.active_accessory,
+            "weight_enabled": self.weight_enabled,
+        }
 
     def set_arm_positions(
         self,
