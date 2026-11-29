@@ -492,12 +492,6 @@ class SwonalRepository(
      */
     private var finishHolds = 0
     private val autoCompleteTimer = AutoCompleteSetTimer()
-    /**
-     * The attachment a step, exercise or workout change skipped because the weight could not be
-     * confirmed off; turning the weight on waits for it. Guarded by [telemetryLock], like the
-     * telemetry frame it is checked against.
-     */
-    private val attachmentInterlock = AttachmentInterlock()
     private var autoCompleteTickSec = 0
     /** What the countdown belonged to when it ran out; checked again before the deferred log. */
     private var autoCompleteFired: AutoCompleteFire? = null
@@ -1271,7 +1265,6 @@ class SwonalRepository(
 
             _telemetryFlow.value = frame
             _vbtFlow.value = vbtTracker.update(frame)
-            attachmentInterlock.onTelemetry(frame.accessory)
 
             // Suppress edge-triggered cues & auto-log when transitioning between server WS & local fail-safe
             // so a stale cached frame on reconnect can never jump resistance mid-lift.
@@ -1620,10 +1613,6 @@ class SwonalRepository(
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Acknowledge safety cutout banner before re-engaging"))
             return
         }
-        weightOnRefusal()?.let { msg ->
-            _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
-            return
-        }
 
         val now = System.currentTimeMillis()
         val prevTap = lastEnableTapMs.get()
@@ -1641,36 +1630,6 @@ class SwonalRepository(
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage("Unable to reach local daemon or server"))
             }
         }
-    }
-
-    /**
-     * Non-null (the message to show) while turning the weight on must be refused because a step,
-     * exercise or workout change skipped its attachment and the daemon still reports another one
-     * (see [AttachmentInterlock]). Every kiosk path that turns the weight on checks it: [toggleWeight]
-     * (and through it [setWeightEnabled], used by the companion WebSocket), [triggerMockBle] and
-     * [triggerMockBarTilt], and the embedded API's mock BLE and bar-tilt routes. Turning the weight
-     * off never does.
-     *
-     * Limit: this only covers what goes through the kiosk. The daemon engages on its own when a
-     * Smart Handle / Bar button press arrives over BLE (it toggles resistance itself, then tells the
-     * kiosk), and the server app relays `enable_weight` / `toggle_weight` from its own web clients
-     * straight to the daemon. Neither checks this requirement.
-     */
-    fun weightOnRefusal(): String? = synchronized(telemetryLock) {
-        attachmentInterlock.weightOnRefusal(_telemetryFlow.value.accessory)
-    }
-
-    /**
-     * A change skipped its attachment [accessory] (null: unknown exercise): replaces any earlier
-     * requirement. Returns the attachment now required (null when there is none to wait for).
-     */
-    private fun requireSkippedAttachment(accessory: String?): String? = synchronized(telemetryLock) {
-        attachmentInterlock.onAttachmentSkipped(accessory, _telemetryFlow.value.accessory)
-    }
-
-    /** Superseded: a later change sent its own attachment. */
-    private fun clearRequiredAttachment() = synchronized(telemetryLock) {
-        attachmentInterlock.clear()
     }
 
     /** Always allowed (even while locked or backgrounded): disengages via local fail-safe + server WS in parallel. */
@@ -2538,7 +2497,6 @@ class SwonalRepository(
             }
             lastAutoLoggedStepKey = null
             synchronized(telemetryLock) { loggedAwaitingAdvance = null }
-            // An attachment a step still had owed stays required: its exercise is still the one shown.
             _uiStateFlow.update {
                 it.copy(
                     activeTemplateName = null,
@@ -2917,13 +2875,6 @@ class SwonalRepository(
     fun triggerMockBle(action: String) {
         val ui = _uiStateFlow.value
         if (ui.authRequired || !ui.isMockMode) return
-        // A simulated handle press toggles the weight in the daemon: turning it on waits for the attachment.
-        if (action == "toggle_weight" && !isWeightCurrentlyEngaged()) {
-            weightOnRefusal()?.let { msg ->
-                _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
-                return
-            }
-        }
         scope.launch {
             val ok = localDaemon.triggerMockBleDirect(action)
             if (!ok) {
@@ -2936,13 +2887,6 @@ class SwonalRepository(
     fun triggerMockBarTilt() {
         val ui = _uiStateFlow.value
         if (ui.authRequired || !ui.isMockMode) return
-        // With auto-enable the simulator turns the weight on if it is off: that waits for the attachment too.
-        if (!isWeightCurrentlyEngaged()) {
-            weightOnRefusal()?.let { msg ->
-                _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
-                return
-            }
-        }
         scope.launch {
             val ok = localDaemon.triggerMockBarTiltDirect(autoEnable = true)
             if (!ok) {
