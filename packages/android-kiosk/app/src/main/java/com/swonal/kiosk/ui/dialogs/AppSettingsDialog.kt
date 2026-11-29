@@ -149,13 +149,21 @@ open class AppSettingsDialog : BaseSwonalDialog() {
 
     private var accessoryRow: AccessoryRow? = null
 
+    /** The Add Household Lifter inputs on screen, so a redraw can keep what was typed. */
+    private var addNameInput: android.widget.EditText? = null
+    private var addColorInput: android.widget.EditText? = null
+
     /** Shows the saved default for the row's profile, unless the row's own save is still running. */
     private fun syncAccessoryRow(st: com.swonal.kiosk.net.KioskUiState) {
         val row = accessoryRow ?: return
         // A lifter switch landed after this card was drawn: redraw it for the new lifter (the
         // repository refuses saves from the stale card meanwhile).
         if (row.userId != st.activeUser?.id) {
+            val nameDraft = addNameInput?.text?.toString()
+            val colorDraft = addColorInput?.text?.toString()
             renderBody()
+            nameDraft?.let { addNameInput?.setText(it) }
+            colorDraft?.let { addColorInput?.setText(it) }
             return
         }
         if (row.saving > 0) return
@@ -243,6 +251,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
 
     private fun renderBody() {
         accessoryRow = null
+        addNameInput = null
+        addColorInput = null
         liveDiagStatusTv = null
         liveSyncStatusTv = null
         latestVersionTv = null
@@ -488,11 +498,13 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             }
         }
         addCard.addView(nameInput)
+        addNameInput = nameInput
 
         val colorInput = makeInput("#00F0FF", "#00F0FF").apply {
             textSize = 15f
             layoutParams = LinearLayout.LayoutParams(0, dp(50), 1f).apply { marginEnd = dp(10) }
         }
+        addColorInput = colorInput
         val addRow = LinearLayout(requireContext()).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL

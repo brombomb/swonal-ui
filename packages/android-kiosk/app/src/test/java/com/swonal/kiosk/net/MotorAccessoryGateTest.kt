@@ -385,11 +385,15 @@ class MotorAccessoryGateTest {
         gate.sendNow("BAR")
         gate.noteReported("BAR", previous = "HANDLES")
         assertNull(gate.route)
-        // An ordinary local reconnect later on.
-        open -= "L"
-        open += "L"
+        // Control: the route was already free.
         assertNull(gate.stranded)
+        // An ordinary local reconnect later on: the old connection closes and a new one ("L2")
+        // replaces it, and the next thing the lifter does is engage.
+        open -= "L"
+        open += "L2"
+        preferred = "L2"
         assertTrue(engage())
+        assertEquals("ENGAGE@L2", wire.last())
     }
 
     @Test
@@ -471,6 +475,34 @@ class MotorAccessoryGateTest {
         assertFalse(engage())
         // ROPE came after BAR on that connection: seeing ROPE means both arrived.
         gate.noteReported("ROPE", previous = "HANDLES")
+        assertNull(gate.stranded)
+        assertTrue(engage())
+    }
+
+    @Test
+    fun `a different change showing up on a new connection doesn't settle a stranded one`() {
+        gate.noteReported("HANDLES", previous = "HANDLES")
+        preferred = "S"
+        gate.sendNow("BAR")
+        open -= "S"
+        preferred = "L"
+        // An automatic change goes out locally and shows up; BAR may still land.
+        assertNull(gate.route)
+        gate.apply("ROPE")
+        gate.noteReported("ROPE", previous = "HANDLES")
+        assertEquals("BAR", gate.stranded)
+        assertFalse(engage())
+    }
+
+    @Test
+    fun `a pick settles a stranded change whether or not the closure was noticed first`() {
+        gate.noteReported("HANDLES", previous = "HANDLES")
+        preferred = "S"
+        gate.sendNow("BAR")
+        // The socket closes, and the very next gate call is the lifter's pick.
+        open -= "S"
+        preferred = "L"
+        gate.sendNow("HANDLES")
         assertNull(gate.stranded)
         assertTrue(engage())
     }

@@ -133,7 +133,11 @@ class MotorAccessoryGate(
         synchronized(lock) {
             target = accessory
             generation++
-            // A new pick settles a stranded change: whatever it was, the lifter has chosen again.
+            // Notice a closed route first, so the pick below settles a change stranded by it
+            // whether or not anything noticed the closure before.
+            currentRoute()
+            // A new pick settles a stranded change: the lifter has chosen again with the attachment
+            // in hand. (Proving the old command can't still land needs a daemon acknowledgment.)
             stranded = null
             deliverOrHold(accessory)
         }
@@ -220,10 +224,9 @@ class MotorAccessoryGate(
             if (strandedAlone && reported.equals(stranded, ignoreCase = true)) stranded = null
             if (lastSentAtMs > 0L && reported.equals(lastSent, ignoreCase = true)) {
                 shown = true
-                if (showingProvesArrival) {
-                    freeRoute()
-                    stranded = null
-                }
+                // Frees this route only: a stranded change from an earlier connection is settled
+                // by its own arrival (above) or a new pick, not by a different change showing up.
+                if (showingProvesArrival) freeRoute()
             }
             if (settling(now)) return
             val held = pending

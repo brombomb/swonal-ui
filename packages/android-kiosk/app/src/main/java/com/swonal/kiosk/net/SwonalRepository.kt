@@ -1243,9 +1243,9 @@ class SwonalRepository(
                 }
             }
             is WsInboundMessage.Telemetry -> {
-                // Publishes the frame and stamps lastServerTelemetryAtMs, then reconciles its
-                // attachment (so a restore sees this frame's weight state, and another client's
-                // change can cancel a held one), then flushes.
+                // Publishes the frame's weight state, reconciles its attachment (so a restore sees
+                // that state, and another client's change can cancel a held one), then stamps
+                // lastServerTelemetryAtMs (only then can an engage accept this frame) and flushes.
                 handleTelemetryFrame(msg.frame, TelemetrySource.SERVER) { noteServerDaemonAccessory(msg.frame) }
             }
             is WsInboundMessage.SessionStateUpdate -> {
@@ -1331,9 +1331,6 @@ class SwonalRepository(
             val oldReps = prevRepCount
 
             _telemetryFlow.value = frame
-            // After the frame, so the accessory gate never pairs this fresh timestamp with the
-            // previous frame's weight state (it reads both without this lock).
-            if (source == TelemetrySource.SERVER) lastServerTelemetryAtMs = monotonicNowMs()
             _vbtFlow.value = vbtTracker.update(frame)
 
             // Suppress edge-triggered cues & auto-log when transitioning between server WS & local fail-safe
@@ -1360,7 +1357,11 @@ class SwonalRepository(
             prevRepCount = frame.repCount
         }
 
+        // The frame's attachment report is reconciled before its timestamp is stamped, so an engage
+        // (which needs a fresh timestamp) can't accept this frame's "off" before then; the weight
+        // state was published above, so a restore here already sees it.
         beforeFlush?.invoke()
+        if (source == TelemetrySource.SERVER) lastServerTelemetryAtMs = monotonicNowMs()
         if (!frame.weightEnabled) flushPendingMotorAccessory()
 
         val repsToLog = shouldAutoLogReps
@@ -1423,8 +1424,13 @@ class SwonalRepository(
     // --- Safety-Critical Motor Commands (with Phase 3 Local Fail-Safe Fast Path) ---
 
     fun isWeightCurrentlyEngaged(): Boolean {
+        // The local client keeps its last frame after the socket drops. A weight-on frame from a
+        // link that has gone quiet isn't current state, so it only counts while it is fresh. With
+        // no fresh frame from either link, weightOffConfirmed still can't confirm "off", so
+        // attachment changes and engaging stay held.
+        val localFresh = (monotonicNowMs() - lastLocalTelemetryAtMs) in 0L..MotorAccessoryGate.TELEMETRY_FRESH_MS
         return _telemetryFlow.value.weightEnabled ||
-            (localDaemon.lastLocalTelemetry.value?.weightEnabled == true)
+            (localFresh && localDaemon.lastLocalTelemetry.value?.weightEnabled == true)
     }
 
     /**
