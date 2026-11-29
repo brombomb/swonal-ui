@@ -612,10 +612,12 @@ class EmbeddedSwonalServer(
 
         /**
          * The repository refuses it (and says why on the kiosk) while the attachment a step change
-         * skipped is not selected yet; tell this companion why too.
+         * skipped is not selected yet; tell this companion why too. Only while the weight is off:
+         * with it already on, enable_weight does nothing, so nothing is being refused.
          */
         private fun enableWeightFromCompanion() {
-            repo.weightOnRefusal()?.let { msg ->
+            val refusal = if (repo.isWeightCurrentlyEngaged()) null else repo.weightOnRefusal()
+            refusal?.let { msg ->
                 runCatching {
                     send(SwonalJson.encodeToString(buildJsonObject {
                         put("type", "error")
