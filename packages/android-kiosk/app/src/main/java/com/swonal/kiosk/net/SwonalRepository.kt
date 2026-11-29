@@ -1911,7 +1911,8 @@ class SwonalRepository(
                     } else it.sessionState.copy(activeUserId = uid)
                 )
             }
-            if (ex0 != null) setAccessory(ex0.accessory)
+            // Never switch the attachment under load (the wait above may not have confirmed it off).
+            if (ex0 != null && !isWeightCurrentlyEngaged()) setAccessory(ex0.accessory)
             setWeight(step0.targetWeightLb, step0.mode, step0.modifierPct, allowWhileEngaged = false)
             resetReps()
             refreshOverload(uid, step0.exerciseId)
@@ -1931,7 +1932,6 @@ class SwonalRepository(
                 activeExerciseId = exercise.id
             )
         }
-        setAccessory(exercise.accessory)
         resetReps()
         val ui = _uiStateFlow.value
         val pr = ui.prs.firstOrNull { it.exerciseId == exercise.id }
@@ -1942,6 +1942,11 @@ class SwonalRepository(
         scope.launch {
             if (wasEngaged) {
                 disableWeightAndAwait()
+            }
+            // Turn the weight off before switching the attachment, and never switch it under load.
+            // Skip it if another pick has replaced this one since (its own launch sends that one).
+            if (!isWeightCurrentlyEngaged() && _uiStateFlow.value.activeExerciseId == exercise.id) {
+                setAccessory(exercise.accessory)
             }
             if (suggested != null) {
                 setWeight(suggested, allowWhileEngaged = false)
@@ -1964,11 +1969,15 @@ class SwonalRepository(
             _uiStateFlow.update {
                 it.copy(currentStepIdx = nextIdx, activeExerciseId = step.exerciseId)
             }
-            if (ex != null) setAccessory(ex.accessory)
             resetReps()
             scope.launch {
                 if (wasEngaged) {
                     disableWeightAndAwait()
+                }
+                // Turn the weight off before switching the attachment, and never switch it under load.
+                // Skip it if the lifter has stepped again since (that step's launch sends its own).
+                if (ex != null && !isWeightCurrentlyEngaged() && _uiStateFlow.value.activeExerciseId == ex.id) {
+                    setAccessory(ex.accessory)
                 }
                 setWeight(step.targetWeightLb, step.mode, step.modifierPct, allowWhileEngaged = false)
                 ui.activeUser?.id?.let { uid ->
@@ -2153,7 +2162,8 @@ class SwonalRepository(
                     }
                     // Safety invariant: never switch exercise, attachment or weight under load. The
                     // set may have been logged with the weight still on (button or Auto-Complete
-                    // timer), so turn it off first, as stepping through the routine does.
+                    // timer), so turn it off first and send the next step's attachment and weight
+                    // only once it is confirmed off (stepRoutine does the same).
                     if ((changesExercise || changesLoad) && isWeightCurrentlyEngaged()) {
                         disableWeightAndAwait()
                         // The user may have moved on while we waited (Finish, Next, a free exercise).
@@ -2176,10 +2186,15 @@ class SwonalRepository(
                             setWeight(rotation.targetWeightLb, telemetry.profileMode, telemetry.modifierPct, allowWhileEngaged = false)
                         }
                     } else if (changesExercise || changesLoad) {
-                        // Couldn't confirm the weight is off: send nothing to the motor.
-                        _effectsFlow.tryEmit(
-                            KioskEffect.ShowMessage("Set logged, but the weight is still on. Turn it off and check the next step's weight.")
-                        )
+                        // Couldn't confirm the weight is off: send nothing to the motor, and say which
+                        // attachment the next step needs, since it wasn't switched either.
+                        val msg = if (nextEx != null && nextEx.accessory != exercise.accessory) {
+                            val attachment = nextEx.accessory.lowercase(Locale.US).replace('_', ' ')
+                            "Set logged, but the weight is still on. Turn it off, then select the $attachment attachment and check the next step's weight."
+                        } else {
+                            "Set logged, but the weight is still on. Turn it off and check the next step's weight."
+                        }
+                        _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
                     }
                     refreshOverload(effectiveUid, nextStep.exerciseId)
                 } else {
