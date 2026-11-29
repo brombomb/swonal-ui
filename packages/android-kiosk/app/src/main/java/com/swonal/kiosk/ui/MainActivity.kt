@@ -172,11 +172,9 @@ class MainActivity : AppCompatActivity() {
         // even across a kiosk process restart.
         if (com.swonal.kiosk.util.DevicePower.restoreLockedUntilReboot(applicationContext)) {
             app.repository.holdEngageBlockForPowerAction()
-            // The daemon may have restarted (and dropped its in-memory lock) since: take it again.
-            val url = app.prefs.localDaemonUrl
-            com.swonal.kiosk.util.DevicePower.scope.launch {
-                com.swonal.kiosk.net.AppUpdateManager.setDaemonMaintenanceLock(url, locked = true)
-            }
+            // The daemon may have restarted (and dropped its in-memory lock), or not be reachable
+            // yet: keep re-taking the lock until reboot.
+            com.swonal.kiosk.util.DevicePower.keepLockedUntilReboot(app.prefs.localDaemonUrl)
         }
         // Release any stale daemon maintenance lock left over from a completed update on fresh launch
         startupLockReleaseJob = lifecycleScope.launch {
@@ -2086,6 +2084,7 @@ class MainActivity : AppCompatActivity() {
                 // that first, synchronously, so even a crash mid-command keeps the motor locked.
                 lockedUntilReboot = true
                 power.markLockedUntilReboot(ctx)
+                power.keepLockedUntilReboot(daemonUrl)
                 val startedMs = android.os.SystemClock.elapsedRealtime()
                 val res = power.perform(action)
                 // Only a real non-zero exit (or su not starting at all) proves nothing is pending; if
@@ -2094,8 +2093,10 @@ class MainActivity : AppCompatActivity() {
                     res.exitCode != com.swonal.kiosk.util.RootShell.OUTCOME_UNKNOWN &&
                     android.os.SystemClock.elapsedRealtime() - startedMs < power.QUICK_FAILURE_MS
                 if (quickFailure && !retryWhileLocked) {
-                    // su refused or the command was rejected outright: nothing is pending.
+                    // su refused or the command was rejected outright: nothing is pending. Stop the
+                    // lock keeper (and wait for its in-flight request) before releasing below.
                     power.clearLockedUntilReboot(ctx)
+                    power.stopLockKeeper()
                     lockedUntilReboot = false
                     val reason = res!!.stderr.ifBlank { "root access denied" }
                     Toast.makeText(ctx, "Couldn't ${action.failureVerb}: $reason", Toast.LENGTH_LONG).show()

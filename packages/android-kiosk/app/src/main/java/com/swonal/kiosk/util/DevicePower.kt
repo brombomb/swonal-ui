@@ -5,7 +5,11 @@ import android.os.SystemClock
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 /**
  * Restart / Shut Down for the Tonal V1 (Quick Preferences → Power), run as root via [RootShell].
@@ -101,6 +105,31 @@ object DevicePower {
             .putString(KEY_BOOT_ID, bootId() ?: "")
             .putLong(KEY_ELAPSED, SystemClock.elapsedRealtime())
             .commit()
+    }
+
+    private var lockKeeper: Job? = null
+
+    /**
+     * While locked until reboot, keeps re-asserting the daemon maintenance lock (idempotent): the
+     * daemon holds it in memory only, so it is lost if the daemon restarts, or not yet taken if the
+     * daemon wasn't reachable when the kiosk restored this state. Retries every second until the
+     * daemon acknowledges, then every 5 s. Stops by itself once [lockedUntilReboot] is cleared.
+     * Main thread only.
+     */
+    fun keepLockedUntilReboot(daemonUrl: String) {
+        if (lockKeeper?.isActive == true) return
+        lockKeeper = scope.launch {
+            while (lockedUntilReboot.get()) {
+                val ok = com.swonal.kiosk.net.AppUpdateManager.setDaemonMaintenanceLock(daemonUrl, locked = true)
+                delay(if (ok) 5_000L else 1_000L)
+            }
+        }
+    }
+
+    /** Stops [keepLockedUntilReboot] and waits for any lock request it has in flight. Main thread only. */
+    suspend fun stopLockKeeper() {
+        lockKeeper?.cancelAndJoin()
+        lockKeeper = null
     }
 
     /** Forgets the marker: the command failed quickly, so nothing is pending. */
