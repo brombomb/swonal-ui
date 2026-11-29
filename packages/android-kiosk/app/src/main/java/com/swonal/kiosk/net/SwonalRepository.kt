@@ -1303,6 +1303,8 @@ class SwonalRepository(
      * If something else changed it, re-arm the timer so the new context gets its own countdown.
      *
      * [ui] and [frame] are the snapshot the log will use, so what is checked is what is logged.
+     * [logCompletedSetInternal] takes it inside the same [telemetryLock] block this runs in, so no
+     * frame, step or exercise change or safety event can land between the snapshot and the check.
      */
     private fun consumeAutoCompleteFire(
         fired: AutoCompleteFire,
@@ -1313,9 +1315,10 @@ class SwonalRepository(
         autoCompleteFired = null
         // A workout is finishing: its reps are not a next set (they are discarded once it's done).
         if (finishHolds > 0) return@synchronized false
-        // Locked (or still checking the lock) or a safety cutout since it ran out: drop it, and
-        // re-arm so that once unlocked / cleared the set gets a fresh countdown instead of none.
-        if (ui.authRequired || ui.authChecking || ui.safetyEvent != null) {
+        // Locked (or still checking the lock), a safety cutout, or the hardware disconnected since
+        // it ran out (the disconnect can land before its collector interrupts the timer): drop it,
+        // and re-arm so that once unlocked / cleared / reconnected the set gets a fresh countdown.
+        if (ui.authRequired || ui.authChecking || ui.safetyEvent != null || !ui.hardwareConnected) {
             autoCompleteTimer.rearm()
             return@synchronized false
         }
@@ -1331,6 +1334,19 @@ class SwonalRepository(
     /** Another log was already running: don't leave this fire stranded (suppressed until the next rep). */
     private fun rearmAutoCompleteIfPending(fired: AutoCompleteFire) = synchronized(telemetryLock) {
         if (autoCompleteFired == fired) {
+            autoCompleteFired = null
+            autoCompleteTimer.rearm()
+        }
+    }
+
+    /**
+     * Call under [telemetryLock], in the same block as the change that makes it stale (another
+     * exercise or step, a safety event, a timer setting): drops a countdown fire that hasn't been
+     * logged yet and re-arms the timer, so the new context gets its own countdown. The guard
+     * ([consumeAutoCompleteFire]) takes the same lock, so it ran before the change or finds no fire.
+     */
+    private fun dropPendingAutoCompleteFire() {
+        if (autoCompleteFired != null) {
             autoCompleteFired = null
             autoCompleteTimer.rearm()
         }
@@ -1469,10 +1485,7 @@ class SwonalRepository(
             _uiStateFlow.update {
                 it.copy(autoCompleteTimerSecByUser = it.autoCompleteTimerSecByUser + (uid to seconds))
             }
-            if (autoCompleteFired != null) {
-                autoCompleteFired = null
-                autoCompleteTimer.rearm()
-            }
+            dropPendingAutoCompleteFire()
         }
     }
 
@@ -1501,7 +1514,11 @@ class SwonalRepository(
     }
 
     private fun handleSafetyEvent(event: SafetyEvent) {
-        _uiStateFlow.update { it.copy(safetyEvent = event) }
+        // A countdown that ran out just before the cutout is never logged (re-armed for after it).
+        synchronized(telemetryLock) {
+            _uiStateFlow.update { it.copy(safetyEvent = event) }
+            dropPendingAutoCompleteFire()
+        }
         _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.SAFETY_CUTOUT))
         duckMusicForCue(1800)
     }
@@ -2006,17 +2023,22 @@ class SwonalRepository(
             val step0 = steps[0]
             val ex0 = _uiStateFlow.value.exercises.firstOrNull { it.id == step0.exerciseId }
             lastAutoLoggedStepKey = null
-            _uiStateFlow.update {
-                it.copy(
-                    activeTemplateName = templateName,
-                    routineSteps = steps,
-                    currentStepIdx = 0,
-                    activeExerciseId = step0.exerciseId,
-                    sessionPrHits = emptyList(),
-                    sessionState = if (session != null) {
-                        it.sessionState.copy(activeUserId = uid, activeSessionId = session.id)
-                    } else it.sessionState.copy(activeUserId = uid)
-                )
+            // With the Auto-Complete guard's lock: a countdown that ran out before this is not logged
+            // against the new workout.
+            synchronized(telemetryLock) {
+                _uiStateFlow.update {
+                    it.copy(
+                        activeTemplateName = templateName,
+                        routineSteps = steps,
+                        currentStepIdx = 0,
+                        activeExerciseId = step0.exerciseId,
+                        sessionPrHits = emptyList(),
+                        sessionState = if (session != null) {
+                            it.sessionState.copy(activeUserId = uid, activeSessionId = session.id)
+                        } else it.sessionState.copy(activeUserId = uid)
+                    )
+                }
+                dropPendingAutoCompleteFire()
             }
             // Never switch the attachment under load (the wait above may not have confirmed it off).
             if (isWeightCurrentlyEngaged()) {
@@ -2037,13 +2059,18 @@ class SwonalRepository(
         if (_uiStateFlow.value.authRequired) return
         lastAutoLoggedStepKey = null
         val wasEngaged = isWeightCurrentlyEngaged()
-        _uiStateFlow.update {
-            it.copy(
-                activeTemplateName = null,
-                routineSteps = emptyList(),
-                currentStepIdx = 0,
-                activeExerciseId = exercise.id
-            )
+        // With the Auto-Complete guard's lock: a countdown that ran out for the previous exercise
+        // is not logged against this one.
+        synchronized(telemetryLock) {
+            _uiStateFlow.update {
+                it.copy(
+                    activeTemplateName = null,
+                    routineSteps = emptyList(),
+                    currentStepIdx = 0,
+                    activeExerciseId = exercise.id
+                )
+            }
+            dropPendingAutoCompleteFire()
         }
         resetReps()
         val ui = _uiStateFlow.value
@@ -2085,8 +2112,13 @@ class SwonalRepository(
             val wasEngaged = isWeightCurrentlyEngaged()
             val step = ui.routineSteps[nextIdx]
             val ex = ui.exercises.firstOrNull { it.id == step.exerciseId }
-            _uiStateFlow.update {
-                it.copy(currentStepIdx = nextIdx, activeExerciseId = step.exerciseId)
+            // With the Auto-Complete guard's lock: a countdown that ran out for the previous step is
+            // not logged against this one.
+            synchronized(telemetryLock) {
+                _uiStateFlow.update {
+                    it.copy(currentStepIdx = nextIdx, activeExerciseId = step.exerciseId)
+                }
+                dropPendingAutoCompleteFire()
             }
             resetReps()
             scope.launch {
@@ -2149,7 +2181,7 @@ class SwonalRepository(
     /**
      * @param guard checked right after this call owns the in-flight flag (so no other log can run
      *   between the check and the log), with the UI state and telemetry the set will be logged
-     *   from; `false` skips the log.
+     *   from, both read in the same [telemetryLock] block it runs in; `false` skips the log.
      * @param onBusy called instead when another log is already running.
      */
     private suspend fun logCompletedSetInternal(
@@ -2163,10 +2195,16 @@ class SwonalRepository(
         }
         var committed = false
         try {
-            // One snapshot for both the guard and the log.
-            val ui = _uiStateFlow.value
-            val telemetry = _telemetryFlow.value
-            if (guard != null && !guard(ui, telemetry)) return
+            // One snapshot for both the guard and the log, taken in the same telemetryLock block the
+            // guard runs in (the Auto-Complete guard takes it again; it is reentrant): frames, the
+            // timer, step and exercise changes and safety events all change under that lock, so
+            // nothing lands between what is checked and what is logged.
+            val snapshot = synchronized(telemetryLock) {
+                val ui = _uiStateFlow.value
+                val telemetry = _telemetryFlow.value
+                if (guard == null || guard(ui, telemetry)) ui to telemetry else null
+            }
+            val (ui, telemetry) = snapshot ?: return
             // However this set is being logged (button, timer, release, voice), its countdown is done.
             cancelAutoComplete()
             val user = ui.activeUser ?: return
