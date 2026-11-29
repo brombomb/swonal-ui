@@ -105,13 +105,15 @@ class MotorAccessoryGate(
      * set starts on the held attachment rather than on what the motor had. Weight is off at this
      * point (the caller is turning it on), so the flush cannot switch attachments under load.
      * Returns false, without calling [engage], if a held change couldn't be delivered: engaging then
-     * could let it land just after the load comes on. [engage] must not block or take other locks.
+     * could let it land just after the load comes on. [sendHeld] sends the held change (defaults to
+     * the gate's own [send]); pass one bound to the link [engage] will use, so both messages go out
+     * on the same ordered connection. Neither may block or take other locks.
      */
-    fun engageAfterFlush(engage: () -> Unit): Boolean {
+    fun engageAfterFlush(sendHeld: (String) -> Boolean = send, engage: () -> Unit): Boolean {
         synchronized(lock) {
             val accessory = pending
             if (accessory != null) {
-                if (!send(accessory)) return false
+                if (!sendHeld(accessory)) return false
                 pending = null
             }
             engage()

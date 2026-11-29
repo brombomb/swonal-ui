@@ -1431,17 +1431,31 @@ class SwonalRepository(
         // If it couldn't be delivered, don't engage: it would land just after the load comes on.
         // The enable goes out inside the gate's lock, right after the flush, so no automatic change
         // can slip in between. Both sends only queue on a socket, so nothing blocks under the lock.
-        val engaged = motorAccessoryGate.engageAfterFlush {
-            val localOk = if (localDaemon.connected.value) localDaemon.enableWeightDirect() else false
-            if (!localOk) {
-                val sent = if (canSendMotorViaServer()) {
-                    sendWs(buildJsonObject { put("type", "enable_weight") })
-                } else {
-                    false
+        // Pick the link once, so a held change and the enable can't take different routes (e.g. the
+        // change via the server, then a local reconnect sending the enable first).
+        val viaLocal = localDaemon.connected.value
+        val viaServer = !viaLocal && canSendMotorViaServer()
+        val engaged = motorAccessoryGate.engageAfterFlush(
+            sendHeld = { accessory ->
+                when {
+                    viaLocal -> localDaemon.setAccessoryDirect(accessory)
+                    viaServer -> sendWs(
+                        buildJsonObject {
+                            put("type", "set_accessory")
+                            put("accessory", accessory)
+                        }
+                    )
+                    else -> false
                 }
-                if (!sent) {
-                    _effectsFlow.tryEmit(KioskEffect.ShowMessage("Unable to reach local daemon or server"))
-                }
+            }
+        ) {
+            val sent = when {
+                viaLocal -> localDaemon.enableWeightDirect()
+                viaServer -> sendWs(buildJsonObject { put("type", "enable_weight") })
+                else -> false
+            }
+            if (!sent) {
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage("Unable to reach local daemon or server"))
             }
         }
         if (!engaged) {

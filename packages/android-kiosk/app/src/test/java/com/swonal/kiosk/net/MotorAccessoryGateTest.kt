@@ -219,6 +219,21 @@ class MotorAccessoryGateTest {
     }
 
     @Test
+    fun `the held change goes out on the engage's link, and a failure there refuses the engage`() {
+        engaged = true
+        gate.apply("BAR")
+        val sameLink = mutableListOf<String>()
+        assertTrue(gate.engageAfterFlush(sendHeld = { sameLink += it; true }) { sameLink += "ENGAGE" })
+        assertEquals(listOf("BAR", "ENGAGE"), sameLink)
+        assertEquals(emptyList<String>(), sent)
+
+        gate.apply("ROPE")
+        assertFalse(gate.engageAfterFlush(sendHeld = { false }) { sameLink += "ENGAGE" })
+        assertEquals("ROPE", gate.pending)
+        assertEquals(listOf("BAR", "ENGAGE"), sameLink)
+    }
+
+    @Test
     fun `nothing can be sent between the pre-engage flush and the engage`() {
         engaged = true
         gate.apply("BAR")
