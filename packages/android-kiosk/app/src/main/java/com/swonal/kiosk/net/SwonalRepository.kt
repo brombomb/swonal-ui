@@ -2100,11 +2100,12 @@ class SwonalRepository(
             }
             if (!applied) {
                 // Superseded while the session was being created (that request applies itself), or
-                // the weight came back on meanwhile (up to its attachment or weight send). createSession
-                // made the new, empty session and its lifter the active ones: put back what was
-                // active, so the sets of the workout still shown aren't logged into it.
+                // the weight came back on meanwhile (up to its attachment or weight send), or the
+                // kiosk locked (no message then). createSession made the new, empty session and its
+                // lifter the active ones: put back what was active, so the sets of the workout still
+                // shown aren't logged into it.
                 if (session != null) restoreActiveSession(before, session.id)
-                if (exerciseChangeSeq.get() == request) {
+                if (exerciseChangeSeq.get() == request && !_uiStateFlow.value.authRequired) {
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage(WEIGHT_ON_NOT_CHANGED))
                 }
                 return@launch
@@ -2217,8 +2218,11 @@ class SwonalRepository(
             disableWeightAndAwait()
             if (applyExerciseChange(request, stillCurrent, send, change)) {
                 afterChange()
-            } else if (exerciseChangeSeq.get() == request && stillCurrent(_uiStateFlow.value)) {
-                // Not superseded, so the weight still reads on (or the send was refused).
+            } else if (exerciseChangeSeq.get() == request && stillCurrent(_uiStateFlow.value) &&
+                !_uiStateFlow.value.authRequired
+            ) {
+                // Not superseded, so the weight still reads on (or the send was refused). Not shown
+                // if the kiosk locked: that refuses the send too.
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(WEIGHT_ON_NOT_CHANGED))
             }
         }
@@ -2582,8 +2586,11 @@ class SwonalRepository(
                         // Couldn't confirm the weight is off: the logged step stays on screen and
                         // nothing more is sent to the motor (if only the weight was refused, the
                         // attachment went out just before, and the weight was turned off again);
-                        // Next applies the next step once it is off.
-                        if ((refused || (needsWeightOff && stillEngaged)) && stillOnLoggedStep(_uiStateFlow.value)) {
+                        // Next applies the next step once it is off. Not told if the kiosk locked
+                        // (that refuses the send too).
+                        if ((refused || (needsWeightOff && stillEngaged)) && stillOnLoggedStep(_uiStateFlow.value) &&
+                            !_uiStateFlow.value.authRequired
+                        ) {
                             _effectsFlow.tryEmit(KioskEffect.ShowMessage(SET_LOGGED_WEIGHT_ON))
                         }
                         return
