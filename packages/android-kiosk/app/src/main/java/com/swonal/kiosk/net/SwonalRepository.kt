@@ -2011,15 +2011,17 @@ class SwonalRepository(
         val request = exerciseChangeSeq.incrementAndGet()
         scope.launch {
             // Never change the exercise under load: turn the weight off first, and start only once
-            // it reads off. Not if another start, step or pick has been asked for since.
+            // it reads off. Not if another start, step or pick has been asked for since. Checked
+            // before the session is created, so a start that can't apply doesn't create one.
             if (isWeightCurrentlyEngaged()) {
                 disableWeightAndAwait()
-                if (exerciseChangeSeq.get() != request) return@launch
-                if (isWeightCurrentlyEngaged()) {
-                    _effectsFlow.tryEmit(KioskEffect.ShowMessage(WEIGHT_ON_NOT_CHANGED))
-                    return@launch
-                }
             }
+            if (exerciseChangeSeq.get() != request) return@launch
+            if (isWeightCurrentlyEngaged()) {
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage(WEIGHT_ON_NOT_CHANGED))
+                return@launch
+            }
+            val before = localEngine.getSessionState()
             val session = runCatching { localEngine.createSession(uid, templateId) }.getOrNull()
             val step0 = steps[0]
             val ex0 = _uiStateFlow.value.exercises.firstOrNull { it.id == step0.exerciseId }
@@ -2037,7 +2039,10 @@ class SwonalRepository(
             }
             if (!applied) {
                 // Superseded while the session was being created (that request applies itself), or
-                // the weight came back on meanwhile.
+                // the weight came back on meanwhile. createSession made the new, empty session and
+                // its lifter the active ones: put back what was active, so the sets of the workout
+                // still shown aren't logged into it.
+                if (session != null) restoreActiveSession(before, session.id)
                 if (exerciseChangeSeq.get() == request) {
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage(WEIGHT_ON_NOT_CHANGED))
                 }
@@ -2049,6 +2054,19 @@ class SwonalRepository(
             resetReps()
             refreshOverload(uid, step0.exerciseId)
             notifyDirtySync()
+        }
+    }
+
+    /**
+     * A workout start that didn't apply had already made session [createdId] (and its lifter) the
+     * engine's active ones: restores the session and lifter of [before], unless something else has
+     * made another session active since.
+     */
+    private suspend fun restoreActiveSession(before: SharedSessionState, createdId: String) {
+        if (localEngine.getSessionState().activeSessionId != createdId) return
+        localEngine.setActiveSession(before.activeSessionId)
+        if (before.activeUserId.isNotBlank() && before.activeUserId != localEngine.getSessionState().activeUserId) {
+            runCatching { localEngine.setActiveUser(before.activeUserId) }
         }
     }
 
