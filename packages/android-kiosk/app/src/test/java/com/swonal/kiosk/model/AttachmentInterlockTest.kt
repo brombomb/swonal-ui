@@ -52,7 +52,7 @@ class AttachmentInterlockTest {
         assertNull(lock.onAttachmentSkipped("BODYWEIGHT", reported = "HANDLES"))
         assertNull(lock.weightOnRefusal("HANDLES"))
         assertNull(lock.onAttachmentSkipped("ANKLE_STRAP", reported = "HANDLES"))
-        assertEquals("ROPE", lock.onAttachmentSkipped("rope", reported = "HANDLES"))
+        assertEquals("rope", lock.onAttachmentSkipped("rope", reported = "HANDLES"))
     }
 
     @Test

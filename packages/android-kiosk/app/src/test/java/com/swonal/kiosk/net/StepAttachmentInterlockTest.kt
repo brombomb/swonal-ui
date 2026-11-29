@@ -207,6 +207,25 @@ class StepAttachmentInterlockTest {
     }
 
     @Test
+    fun `a set logged under load requires the next step's attachment`() = withRepo {
+        startRoutine()
+        daemonReports(weightOn = true, accessory = "HANDLES")
+        assertEquals(
+            listOf("Set logged, but the weight is still on. Turn it off, then select the bar attachment and check the next step's weight."),
+            messagesFrom(1) { repo.logCompletedSet(10) }
+        )
+        assertEquals(1, repo.uiStateFlow.value.currentStepIdx)
+        assertEquals("Select the bar attachment before turning the weight on.", repo.weightOnRefusal())
+
+        // With the weight off, the next set's advance sends the rope step's attachment: nothing is owed.
+        daemonReports(weightOn = false, accessory = "HANDLES")
+        repo.logCompletedSet(10)
+        withTimeout(5_000) {
+            while (repo.uiStateFlow.value.currentStepIdx != 2 || repo.weightOnRefusal() != null) delay(20)
+        }
+    }
+
+    @Test
     fun `a lifter change or finishing the workout keeps the requirement`() = withRepo {
         startRoutine()
         stepUnderLoad(1, "Select the bar attachment before turning the weight on.")
