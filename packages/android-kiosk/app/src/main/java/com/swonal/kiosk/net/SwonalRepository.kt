@@ -180,6 +180,8 @@ sealed interface KioskEffect {
     data class ShowMessage(val message: String) : KioskEffect
     /** "Complete & Log Set" with nothing counted: ask how many reps to log (issue #16). */
     data class ConfirmReps(val suggestedReps: Int) : KioskEffect
+    /** The set an open "No reps counted" prompt asks about has ended (logged elsewhere, workout ended): close it. */
+    object DismissRepPrompt : KioskEffect
 }
 
 class SwonalRepository(
@@ -238,15 +240,21 @@ class SwonalRepository(
     val localEngine: LocalWorkoutEngine = LocalWorkoutEngine(
         db = localDb,
         daemonSetWeight = { w, p, m -> setWeight(w, p, m, allowWhileEngaged = false) },
-        daemonResetReps = { resetReps() },
+        daemonResetReps = {
+            // A set logged through the engine ends the held set even while the kiosk is locked
+            // (e.g. the companion logs it); only the board reset itself needs the unlocked kiosk.
+            resetSetReps()
+            resetBoardReps()
+        },
         onSessionEvent = { evType, payload ->
             handleLocalSessionEvent(evType, payload)
             sessionEventListener?.invoke(evType, payload)
         },
         onSessionCompletedHook = { completed ->
-            // Every completion of a kiosk workout (the kiosk's own finish, the companion through the
-            // embedded API) ends its set: drop the held count and any open rep prompt now.
-            resetSetReps()
+            // Completing the active workout (the kiosk's own finish, the companion through the
+            // embedded API) ends its set: drop the held count and close any open rep prompt now.
+            // Completing some other session leaves the current set alone.
+            if (completed.id == _uiStateFlow.value.sessionState.activeSessionId) resetSetReps()
             handleLocalSessionCompleted(completed)
             sessionCompletedListener?.invoke(completed)
             notifyDirtySync()
@@ -1312,13 +1320,20 @@ class SwonalRepository(
 
     /** Start the next set's rep count at 0 (set logged, reps reset, workout ended). */
     private fun resetSetReps() {
-        synchronized(telemetryLock) {
+        val openPrompt = synchronized(telemetryLock) {
             setRepTracker.reset()
             _setRepCountFlow.value = setRepTracker.setReps
+            // The set an open "No reps counted" prompt asks about is used up too (e.g. logged from the companion).
+            repConfirmTarget.also { repConfirmTarget = null }
         }
-        // The set an open "No reps counted" prompt asks about is used up too (e.g. logged from the companion).
-        repConfirmTarget = null
+        // Close it on screen too: it is modal and covers WEIGHT OFF.
+        if (openPrompt != null) _effectsFlow.tryEmit(KioskEffect.DismissRepPrompt)
     }
+
+    /** Whether [claim] still names the current set: same generation, and the same workout. */
+    private fun isClaimCurrent(claim: SetClaim, activeSessionId: String?): Boolean =
+        synchronized(telemetryLock) { setRepTracker.generation == claim.generation } &&
+            SetRepTracker.isSameWorkout(claim.sessionId, activeSessionId)
 
     private fun handleSafetyEvent(event: SafetyEvent) {
         _uiStateFlow.update { it.copy(safetyEvent = event) }
@@ -1630,6 +1645,12 @@ class SwonalRepository(
     fun resetReps() {
         if (_uiStateFlow.value.authRequired) return
         resetSetReps()
+        resetBoardReps()
+    }
+
+    /** Send `reset_reps` to the board (local daemon first, else via the server). Needs the unlocked kiosk. */
+    private fun resetBoardReps() {
+        if (_uiStateFlow.value.authRequired) return
         val sentLocal = if (localDaemon.connected.value) localDaemon.resetRepsDirect() else false
         if (!sentLocal && canSendMotorViaServer()) {
             sendWs(buildJsonObject { put("type", "reset_reps") })
@@ -1983,7 +2004,8 @@ class SwonalRepository(
      */
     fun confirmRepCount(reps: Int) {
         if (_uiStateFlow.value.authRequired) return
-        val target = repConfirmTarget
+        // Used up by this confirmation: a second tap, or the reset after this log, has nothing to close.
+        val target = synchronized(telemetryLock) { repConfirmTarget.also { repConfirmTarget = null } }
         if (target == null) {
             _effectsFlow.tryEmit(KioskEffect.ShowMessage(PROMPT_SET_CHANGED))
             return
@@ -2031,14 +2053,18 @@ class SwonalRepository(
                     // (no rep counted yet, or a set already logged with the weight on), so release it
                     // first and wait for that. If the release fails, keep WEIGHT OFF reachable: no prompt.
                     // A disable request the daemon accepted is not enough: live telemetry must show the weight off.
-                    if (!disableWeightAndAwait() || !isWeightConfirmedOff()) {
-                        _effectsFlow.tryEmit(
-                            KioskEffect.ShowMessage("Could not release the weight. Tap WEIGHT OFF, then log the set again.")
-                        )
+                    if (!disableWeightAndAwait() || isWeightCurrentlyEngaged()) {
+                        _effectsFlow.tryEmit(KioskEffect.ShowMessage(RELEASE_FAILED))
+                        return
+                    }
+                    if (!isWeightConfirmedOff()) {
+                        // Reads off, but no live telemetry says so. WEIGHT OFF is a toggle and would
+                        // try to engage here, so don't point at it.
+                        _effectsFlow.tryEmit(KioskEffect.ShowMessage(NO_TELEMETRY))
                         return
                     }
                     // Claimed before the release: if the set ends meanwhile, the entered count is not logged.
-                    repConfirmTarget = current.claim
+                    synchronized(telemetryLock) { repConfirmTarget = current.claim }
                     _effectsFlow.tryEmit(KioskEffect.ConfirmReps(decision.suggestedReps))
                     return
                 }
@@ -2056,6 +2082,13 @@ class SwonalRepository(
             val restSec = step?.restSeconds ?: 60
             val setNumber = step?.setNumber ?: 1
 
+            // Once more right before the write (after any Free Lift session creation): narrows the
+            // window in which the set can end elsewhere. Closing it fully needs the server to
+            // reject a duplicate set.
+            if (claim != null && !isClaimCurrent(claim, sessionId)) {
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage(setChangedMessage))
+                return
+            }
             val resp = runCatching {
                 localEngine.logSet(
                     sessionId = sessionId,
@@ -2637,6 +2670,9 @@ class SwonalRepository(
     companion object {
         const val MAX_COACH_DELTA_LB = 20.0
         private const val PROMPT_SET_CHANGED = "The set changed while the rep prompt was open. Nothing was logged."
+        private const val RELEASE_FAILED = "Could not release the weight. Tap WEIGHT OFF, then log the set again."
+        private const val NO_TELEMETRY =
+            "Can't confirm the weight is off: no motor telemetry. Check the daemon, then log the set again."
         /** Server telemetry older than this does not confirm the weight state (local socket uses the same 2.5 s). */
         private const val TELEMETRY_LIVE_MS = 2_500L
 

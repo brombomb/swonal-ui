@@ -931,6 +931,18 @@ class MainActivity : AppCompatActivity() {
                             is KioskEffect.ConfirmReps -> {
                                 showDialogOnce("rep_count") { RepCountDialog.newInstance(effect.suggestedReps) }
                             }
+                            is KioskEffect.DismissRepPrompt -> {
+                                val open = supportFragmentManager.findFragmentByTag("rep_count")
+                                    as? androidx.fragment.app.DialogFragment
+                                if (open != null) {
+                                    open.dismissAllowingStateLoss()
+                                    Toast.makeText(
+                                        this@MainActivity,
+                                        "The set was logged or the workout ended elsewhere. Nothing more to log.",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
+                            }
                         }
                     }
                 }

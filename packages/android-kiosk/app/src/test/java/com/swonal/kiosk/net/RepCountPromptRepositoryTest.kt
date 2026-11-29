@@ -184,9 +184,11 @@ class RepCountPromptRepositoryTest {
         // The daemon answers the disable request, but no telemetry has arrived from it or the server:
         // the repository's initial frame reads "weight off" only because it is the default.
         repo.logCompletedSet()
-        awaitTrue("message about the unconfirmed release") {
-            effects.any { it is KioskEffect.ShowMessage && it.message.contains("Could not release the weight") }
+        awaitTrue("message about the missing telemetry") {
+            effects.any { it is KioskEffect.ShowMessage && it.message.contains("no motor telemetry") }
         }
+        // Not "Tap WEIGHT OFF": with the weight reading off, that toggle would try to engage it.
+        assertTrue(effects.none { it is KioskEffect.ShowMessage && it.message.contains("Tap WEIGHT OFF") })
         assertTrue(disableCalls.get() >= 1, "release attempted")
         assertTrue(effects.none { it is KioskEffect.ConfirmReps }, "prompt opened without weight-off telemetry")
         assertTrue(loggedReps.isEmpty())
@@ -251,6 +253,8 @@ class RepCountPromptRepositoryTest {
         repo.confirmRepCount(8)
         awaitTrue("set logged") { loggedReps.isNotEmpty() }
         assertEquals(listOf(8), loggedReps)
+        // The kiosk's own log closes nothing: the prompt already closed itself on Log Set.
+        assertTrue(effects.none { it is KioskEffect.DismissRepPrompt })
     }
 
     @Test
@@ -284,6 +288,8 @@ class RepCountPromptRepositoryTest {
             repo.localEngine.completeSession(sessionId!!)
             repo.refreshAppState()
         }
+        // The modal prompt is told to close (it covers WEIGHT OFF).
+        awaitTrue("prompt dismissed") { effects.any { it is KioskEffect.DismissRepPrompt } }
         repo.confirmRepCount(8)
         awaitTrue("message saying nothing was logged") {
             effects.any { it is KioskEffect.ShowMessage && it.message.contains("Nothing was logged") }
@@ -307,6 +313,7 @@ class RepCountPromptRepositoryTest {
             )
             repo.refreshAppState()
         }
+        awaitTrue("prompt dismissed") { effects.any { it is KioskEffect.DismissRepPrompt } }
         repo.confirmRepCount(8)
         awaitTrue("message saying nothing was logged") {
             effects.any { it is KioskEffect.ShowMessage && it.message.contains("Nothing was logged") }
@@ -386,6 +393,47 @@ class RepCountPromptRepositoryTest {
         awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
         Thread.sleep(200)
         assertEquals(listOf(5), loggedReps, "the finished workout's reps were logged into a new one")
+    }
+
+    @Test
+    fun `a set logged through the engine while the kiosk is locked ends the held set`() {
+        repo.logCompletedSet(5) // first set: creates the session
+        awaitTrue("first set logged") { loggedReps == listOf(5) }
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        listOf(0 to true, 2 to true, 4 to true, 0 to false).forEach { (reps, on) ->
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = on, repCount = reps))
+        }
+        assertEquals(4, repo.setRepCountFlow.value)
+        // Passcode on, localhost not trusted: the kiosk locks.
+        runBlocking {
+            repo.localEngine.configureAuth(enabled = true, passcode = "2468", trustLocalhost = false)
+            repo.bootstrapAndConnect()
+        }
+        assertTrue(repo.uiStateFlow.value.authRequired)
+
+        // The companion logs this set through the kiosk's engine.
+        runBlocking {
+            repo.localEngine.logSet(
+                sessionId = sessionId, userId = "u-alex", exerciseId = repo.uiStateFlow.value.activeExercise!!.id,
+                setNumber = 2, weightLb = 25.0, repsCompleted = 4
+            )
+        }
+        assertEquals(0, repo.setRepCountFlow.value, "the companion's set is still held, so it could be logged again")
+    }
+
+    @Test
+    fun `completing a session that is not the active one keeps the held count`() {
+        repo.logCompletedSet(5) // first set: creates the active session
+        awaitTrue("first set logged") { loggedReps == listOf(5) }
+        listOf(0 to true, 2 to true, 4 to true, 0 to false).forEach { (reps, on) ->
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = on, repCount = reps))
+        }
+        // An older, still-open session (e.g. Sam's) is completed from the companion.
+        runBlocking {
+            val other = repo.localDb.createSession("u-sam", null)
+            repo.localEngine.completeSession(other.id)
+        }
+        assertEquals(4, repo.setRepCountFlow.value, "another session's completion dropped the current set")
     }
 
     @Test
