@@ -111,8 +111,16 @@ class MotorAccessoryGate(
             // One change the daemon now reports anyway: a late copy of it changes nothing. Anything
             // else could still land and change the attachment, so it is stranded.
             val harmless = routeValues.size == 1 && lastReported?.equals(lastSent, ignoreCase = true) == true
-            strandedAlone = showingProvesArrival
-            stranded = if (harmless) null else lastSent
+            if (!harmless) {
+                if (stranded == null) {
+                    stranded = lastSent
+                    strandedAlone = showingProvesArrival
+                } else {
+                    // A second cut-off change while an earlier one is still unresolved: keep the
+                    // earlier one, and since either could land last, only a new pick settles them.
+                    strandedAlone = false
+                }
+            }
             freeRoute()
             return null
         }

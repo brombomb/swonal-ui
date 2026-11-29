@@ -508,6 +508,30 @@ class MotorAccessoryGateTest {
     }
 
     @Test
+    fun `a second cut-off change doesn't overwrite an earlier stranded one`() {
+        gate.noteReported("HANDLES", previous = "HANDLES")
+        preferred = "S"
+        gate.sendNow("BAR")
+        open -= "S"
+        preferred = "L"
+        assertNull(gate.route)
+        assertEquals("BAR", gate.stranded)
+        // An automatic ROPE goes out locally, and that connection drops too before it shows up.
+        gate.apply("ROPE")
+        open -= "L"
+        assertNull(gate.route)
+        assertEquals("BAR", gate.stranded)
+        // Seeing BAR arrive doesn't settle it now: ROPE could still land after it.
+        open += "L2"
+        preferred = "L2"
+        gate.noteReported("BAR", previous = "HANDLES")
+        assertEquals("BAR", gate.stranded)
+        assertFalse(engage())
+        gate.sendNow("BAR")
+        assertNull(gate.stranded)
+    }
+
+    @Test
     fun `an A, B, A burst cut off stays stranded until the lifter picks again`() {
         gate.noteReported("HANDLES", previous = "HANDLES")
         preferred = "S"
