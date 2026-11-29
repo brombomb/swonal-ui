@@ -9,6 +9,13 @@ package com.swonal.kiosk.net
  * An explicit pick by the lifter ([sendNow]) replaces anything held back and is held the same way:
  * an attachment never changes while resistance may be on.
  *
+ * The gate never re-sends an intent blindly: it can't tell a send that was lost from one another
+ * client (e.g. the web app) replaced afterwards, and re-sending in the second case would silently
+ * put the motor back on an attachment the lifter no longer holds. Instead, once this Kiosk's last
+ * send has had [SEND_RESOLVE_MS] to show up in telemetry, [target] follows what the daemon reports
+ * (see [noteReported]); the Kiosk shows that attachment, so a change that didn't take is visible.
+ * Only a daemon restart on its boot default gets the attachment back ([restoreAfterReconnect]).
+ *
  * Every read-and-send of the held-back value runs under one lock, so a flush on the telemetry
  * thread can never send a stale value after a lifter's tap on the main thread.
  * [send] returns whether a link to the daemon accepted the message; one that reached nothing (link
@@ -17,7 +24,9 @@ package com.swonal.kiosk.net
  */
 class MotorAccessoryGate(
     private val canSendNow: () -> Boolean,
-    private val send: (String) -> Boolean
+    private val send: (String) -> Boolean,
+    /** Monotonic milliseconds. */
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L }
 ) {
     private val lock = Any()
 
@@ -26,27 +35,37 @@ class MotorAccessoryGate(
     var pending: String? = null
         private set
 
-    /** The attachment this Kiosk last asked the motor to end up on: the last one sent or held back. */
+    /**
+     * The attachment the motor should end up on: this Kiosk's last change (sent or held back), or,
+     * once that has settled, what the daemon reports.
+     */
     @Volatile
     var target: String? = null
         private set
 
     /**
-     * Whether telemetry has shown the daemon on [target] since this Kiosk last set or sent it. While
-     * false, a send of it may still be in flight (or lost with a dropped socket); once true, a later
-     * change in what the daemon reports came from another client (see [noteReported]).
-     */
-    @Volatile
-    var targetConfirmed: Boolean = false
-        private set
-
-    /**
-     * Bumped by every [sendNow] and [apply] (not by [restoreAfterReconnect], which only re-sends an
-     * earlier intent), so a slow caller can tell whether anything changed since it began.
+     * Bumped by every [sendNow] and [apply] (not by [restoreAfterReconnect] or [noteReported]), so a
+     * slow caller can tell whether this Kiosk changed anything since it began.
      */
     @Volatile
     var generation: Long = 0L
         private set
+
+    /** What this Kiosk last sent, and when (0 = never). */
+    private var lastSent: String? = null
+    private var lastSentAtMs: Long = 0L
+
+    /** True from a send until telemetry shows it, or until [SEND_RESOLVE_MS] passes. */
+    private var awaitingSend = false
+
+    /**
+     * Whether this Kiosk's last send may still be on its way: sent less than [SEND_RESOLVE_MS] ago
+     * and not yet shown by telemetry. An engage waits for it (see [engageAfterFlush]).
+     */
+    val sendInFlight: Boolean
+        get() = synchronized(lock) { inFlight(clockMs()) }
+
+    private fun inFlight(now: Long): Boolean = awaitingSend && (now - lastSentAtMs) in 0L..SEND_RESOLVE_MS
 
     /**
      * The lifter picked [accessory]: it becomes the newest intent and replaces any change still
@@ -87,99 +106,97 @@ class MotorAccessoryGate(
             pending = accessory
             return
         }
-        targetConfirmed = false
-        pending = if (send(accessory)) null else accessory
+        trySend(accessory, send)
+    }
+
+    /** Sends [accessory] with [via]; held instead if no link accepted it. */
+    private fun trySend(accessory: String, via: (String) -> Boolean): Boolean {
+        if (!via(accessory)) {
+            pending = accessory
+            return false
+        }
+        pending = null
+        lastSent = accessory
+        lastSentAtMs = clockMs()
+        awaitingSend = true
+        return true
     }
 
     /**
      * Every telemetry frame, from either link: the daemon reports [reported], and that same link last
-     * reported [previous]. Showing [target] confirms it. Once it is confirmed, a change in what this
-     * link reports, with nothing held here, was made by another client (e.g. the web app picked BAR),
-     * so it becomes the target: this Kiosk never re-sends an attachment someone else replaced. A
-     * frame that merely lags behind (e.g. the server's copy of the daemon state) reports no change,
-     * so it is ignored. Doesn't bump [generation].
+     * reported [previous].
+     * - Showing this Kiosk's last send settles it.
+     * - While a send may be in flight, other values are ignored (they can be older frames, or the
+     *   slower link lagging behind).
+     * - After that, [target] follows the daemon: a value that differs was set by another client, or
+     *   this Kiosk's send never arrived. Either way the motor is on it, and re-sending could undo
+     *   another lifter's pick.
+     * - A held change gives way to a change another client makes after it was held (a change in
+     *   what this link reports, to something this Kiosk didn't just send): that later pick wins.
+     * Doesn't bump [generation].
      */
     fun noteReported(reported: String, previous: String?) {
-        val t = target ?: return
-        if (targetConfirmed && reported.equals(t, ignoreCase = true)) return
         synchronized(lock) {
-            val own = target ?: return
-            if (reported.equals(own, ignoreCase = true)) {
-                if (pending == null) targetConfirmed = true
+            val now = clockMs()
+            if (awaitingSend && reported.equals(lastSent, ignoreCase = true)) awaitingSend = false
+            if (inFlight(now)) return
+            awaitingSend = false
+            val changedHere = previous != null && !previous.equals(reported, ignoreCase = true)
+            val held = pending
+            if (held != null) {
+                val ownSend = reported.equals(lastSent, ignoreCase = true) &&
+                    (now - lastSentAtMs) in 0L..SEND_RESOLVE_MS
+                if (changedHere && !ownSend && !reported.equals(held, ignoreCase = true)) {
+                    pending = null
+                    target = reported
+                }
                 return
             }
-            if (!targetConfirmed || pending != null) return
-            if (previous == null || previous.equals(reported, ignoreCase = true)) return
-            target = reported
+            // Just after this Kiosk's own change, a transition on the slower link is that link
+            // catching up, not another client.
+            if ((now - lastSentAtMs) in 0L..SEND_RESOLVE_MS && lastSentAtMs > 0L) return
+            if (target == null || !reported.equals(target, ignoreCase = true)) target = reported
         }
     }
 
     /**
      * The first frame on a link to the daemon that just (re)connected reports [reported]; before the
-     * link went away the daemon last reported [lastSeen]. A socket accepting a message only means it
-     * was queued, so a change sent just before the link dropped may never have arrived, and a
-     * daemon that restarted is back on its boot default. So if the daemon reports something other
-     * than this Kiosk's [target], send the target again (held like [apply]) when it was never
-     * confirmed or the daemon shows its HANDLES boot default. A confirmed target the daemon now
-     * reports differently was changed by another client, so that becomes the target instead. If this Kiosk
-     * never set one and the daemon shows its boot default, restore what the daemon had before.
-     * Nothing is sent if the report already matches, and a change this Kiosk is holding wins (it
-     * goes out on the next idle frame). One step under the lock, so a concurrent [sendNow] is never
-     * overwritten; it doesn't bump [generation].
+     * link went away the daemon last reported [lastSeen]. If it shows its HANDLES boot default, it
+     * may have restarted and lost its attachment, so send this Kiosk's [target] again (held like
+     * [apply]), or, with no target, what the daemon had. Any other report is just the daemon's
+     * current attachment, which [noteReported] follows. Nothing is sent if that already matches,
+     * and a change this Kiosk is holding wins (it goes out on the next idle frame). One step under
+     * the lock, so a concurrent [sendNow] is never overwritten; it doesn't bump [generation].
      */
     fun restoreAfterReconnect(reported: String, lastSeen: String?) {
         synchronized(lock) {
             if (pending != null) return
-            val own = target
-            if (own == null) {
-                if (!reported.equals(DAEMON_BOOT_ACCESSORY, ignoreCase = true)) return
-                val restoreTo = lastSeen ?: return
-                if (restoreTo.equals(reported, ignoreCase = true)) return
-                target = restoreTo
-                deliverOrHold(restoreTo)
-                return
-            }
-            if (own.equals(reported, ignoreCase = true)) {
-                targetConfirmed = true
-                return
-            }
-            if (!targetConfirmed || reported.equals(DAEMON_BOOT_ACCESSORY, ignoreCase = true)) {
-                // Never confirmed (a send may have been lost with the old socket), or the daemon
-                // restarted on its boot default: send this Kiosk's intent again.
-                deliverOrHold(own)
-            } else {
-                // The daemon had it, and another client changed it while this link was down.
-                target = reported
-            }
+            if (!reported.equals(DAEMON_BOOT_ACCESSORY, ignoreCase = true)) return
+            val restoreTo = target ?: lastSeen ?: return
+            if (restoreTo.equals(reported, ignoreCase = true)) return
+            target = restoreTo
+            deliverOrHold(restoreTo)
         }
     }
 
     /**
-     * Resistance is about to be engaged: send this Kiosk's [target] (a held change, or one sent but
-     * not yet confirmed by telemetry) first, then run [engage] (which sends the enable) while still holding the lock, so no
-     * automatic change can slip in between and the set starts on the intended attachment rather
-     * than on what the motor had. The caller must have confirmed resistance is off (see
-     * [confirmsWeightOff]), so this send cannot switch attachments under load.
+     * Resistance is about to be engaged: send a held change first, then run [engage] (which sends
+     * the enable) while still holding the lock, so no automatic change can slip in between and the
+     * set starts on the held attachment rather than on what the motor had. The caller must have
+     * confirmed resistance is off (see [confirmsWeightOff]), so this cannot switch attachments
+     * under load. [sendHeld] sends it (defaults to the gate's own [send]); pass one bound to the
+     * link [engage] will use, so both go out on the same ordered connection.
      *
-     * An unconfirmed target goes out again even when nothing is held: the earlier send may have gone
-     * out on the other link (the server) and still be in flight, and only a copy on [engage]'s own
-     * ordered connection is sure to reach the daemon before the enable (the daemon ignores a set to
-     * the attachment it already has). A confirmed one isn't re-sent, so a pick made by another
-     * client since then (see [noteReported]) is never overridden. [sendHeld] sends it (defaults to the gate's own [send]); pass one
-     * bound to the link [engage] will use. Returns false, without calling [engage], if it couldn't be
-     * sent: the change stays held. Neither may block or take other locks.
+     * Returns false, without calling [engage], if a held change couldn't be delivered (it stays
+     * held), or if this Kiosk's previous send may still be on its way ([sendInFlight]): it may have
+     * gone out on the other link, and the enable could reach the daemon first. Telemetry normally
+     * settles that within one frame. Neither callback may block or take other locks.
      */
     fun engageAfterFlush(sendHeld: (String) -> Boolean = send, engage: () -> Unit): Boolean {
         synchronized(lock) {
-            val accessory = pending ?: target?.takeIf { !targetConfirmed }
-            if (accessory != null) {
-                if (!sendHeld(accessory)) {
-                    pending = accessory
-                    return false
-                }
-                targetConfirmed = false
-                pending = null
-            }
+            if (inFlight(clockMs())) return false
+            val accessory = pending
+            if (accessory != null && !trySend(accessory, sendHeld)) return false
             engage()
             return true
         }
@@ -192,14 +209,12 @@ class MotorAccessoryGate(
         synchronized(lock) {
             val accessory = pending ?: return
             if (!canSendNow()) return
-            targetConfirmed = false
-            pending = if (send(accessory)) null else accessory
+            trySend(accessory, send)
         }
     }
 
     private fun setTarget(accessory: String) {
         target = accessory
-        targetConfirmed = false
         generation++
     }
 
@@ -212,6 +227,12 @@ class MotorAccessoryGate(
 
         /** How long after an engage request automatic changes wait for telemetry to catch up. */
         const val ENGAGE_SETTLE_MS = 750L
+
+        /**
+         * How long a send gets to show up in telemetry before the gate stops waiting for it and
+         * follows what the daemon reports (frames come at 30 Hz, so this is many frames).
+         */
+        const val SEND_RESOLVE_MS = 1_500L
 
         /**
          * Whether telemetry shows resistance is off: a recent frame that arrived after the last

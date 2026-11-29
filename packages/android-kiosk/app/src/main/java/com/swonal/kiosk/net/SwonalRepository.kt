@@ -512,7 +512,8 @@ class SwonalRepository(
      */
     private val motorAccessoryGate = MotorAccessoryGate(
         canSendNow = { !_uiStateFlow.value.authRequired && weightOffConfirmed(monotonicNowMs()) },
-        send = ::sendAccessoryToMotor
+        send = ::sendAccessoryToMotor,
+        clockMs = { monotonicNowMs() }
     )
 
     /**
@@ -590,7 +591,8 @@ class SwonalRepository(
         // connection, its first frame decides whether to send the attachment again.
         localDaemon.onTelemetryAccessory = { frame, firstOfConnection, previous ->
             if (firstOfConnection) motorAccessoryGate.restoreAfterReconnect(frame.accessory, previous)
-            motorAccessoryGate.noteReported(frame.accessory, previous)
+            // Across a reconnect the change isn't another client's (e.g. a restart to HANDLES).
+            motorAccessoryGate.noteReported(frame.accessory, if (firstOfConnection) null else previous)
         }
         localDaemon.start()
 
@@ -1427,11 +1429,14 @@ class SwonalRepository(
             disableWeight()
             return
         }
+        // A second touch within 350 ms of an engage is a bounce of the same tap, not a new one.
+        val now = monotonicNowMs()
+        val prevTap = lastEnableTapMs.get()
+        if (prevTap > 0L && now - prevTap < 350L) return
         // Engage only when telemetry shows the weight is off: an earlier enable that may still be
         // landing, or missing or stale telemetry, means the motor's state is unknown. Then this tap
-        // turns weight off (always safe, so ahead of the lock and debounce checks) instead, and no
-        // attachment change goes out with it.
-        val now = monotonicNowMs()
+        // turns weight off (always safe, so ahead of the lock and safety-banner checks) instead,
+        // and no attachment change goes out with it.
         if (!weightOffConfirmed(now)) {
             disableWeight()
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Waiting for the motor's status, so weight stays off. Try again in a moment."))
@@ -1450,13 +1455,12 @@ class SwonalRepository(
 
         // Monotonic, like the telemetry timestamps the accessory gate compares this with: a wall-clock
         // step back can't make the debounce or the gate's "frame after the engage" check stick.
-        val prevTap = lastEnableTapMs.get()
-        if (prevTap > 0L && now - prevTap < 350L) return
         lastEnableTapMs.set(now)
 
-        // The intended attachment (a held change, or the last one sent) goes out first, on the same
-        // path as the engage, so the set never starts on the attachment the motor had before. If it
-        // couldn't be delivered, don't engage: it would land just after the load comes on.
+        // A held attachment change goes out first, on the same path as the engage, so the set never
+        // starts on the attachment the motor had before. If it couldn't be delivered, or this
+        // Kiosk's last change hasn't shown up in telemetry yet (it may be on the other link), don't
+        // engage: it could land just after the load comes on.
         // The enable goes out inside the gate's lock, right after the flush, so no automatic change
         // can slip in between. Both sends only queue on a socket, so nothing blocks under the lock.
         // Pick the link once, so a held change and the enable can't take different routes (e.g. the
@@ -1613,7 +1617,8 @@ class SwonalRepository(
         if (_uiStateFlow.value.authRequired) return
         // A hand pick does the first-hydration send's job, so that send can't override it later.
         motorAccessoryHydrated.set(true)
-        val current = motorAccessoryGate.target ?: _telemetryFlow.value.accessory
+        // Compared with what the motor reports: a pick of the attachment it already has changes nothing.
+        val current = localDaemon.lastLocalTelemetry.value?.accessory ?: _telemetryFlow.value.accessory
         if (!weightOffConfirmed(monotonicNowMs()) && !accessory.equals(current, ignoreCase = true)) {
             disableWeight()
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Weight off to change attachments. ${accessory.lowercase(Locale.US).replace('_', ' ')} is set once it's released."))
@@ -1653,20 +1658,20 @@ class SwonalRepository(
 
     /**
      * Server-link twin of [LocalDaemonFailSafeClient.onTelemetryAccessory]: on the first server
-     * frame after the server reported its daemon connected, if the daemon reports something other
-     * than this Kiosk's unconfirmed intent, or its HANDLES boot default, the gate sends that intent
-     * again once resistance is off (see [MotorAccessoryGate.restoreAfterReconnect]). Every frame
-     * also lets the gate confirm its target or adopt another client's change
-     * ([MotorAccessoryGate.noteReported]). Re-sending rather than re-resolving keeps an
+     * frame after the server reported its daemon connected, if the daemon shows its HANDLES boot
+     * default, the gate sends the newest intent again once resistance is off (see
+     * [MotorAccessoryGate.restoreAfterReconnect]). Every frame also lets the gate settle its last
+     * send or follow another client's change ([MotorAccessoryGate.noteReported]). Re-sending rather than re-resolving keeps an
      * attachment picked by hand. Before this Kiosk has told the motor anything,
      * [syncMotorAccessoryAfterHydration] does the first send.
      */
     private fun noteServerDaemonAccessory(frame: TelemetryFrame) {
-        if (checkServerDaemonAccessory) {
+        val first = checkServerDaemonAccessory
+        if (first) {
             checkServerDaemonAccessory = false
             motorAccessoryGate.restoreAfterReconnect(frame.accessory, serverLastSeenAccessory)
         }
-        motorAccessoryGate.noteReported(frame.accessory, serverLastSeenAccessory)
+        motorAccessoryGate.noteReported(frame.accessory, if (first) null else serverLastSeenAccessory)
         serverLastSeenAccessory = frame.accessory
     }
 
