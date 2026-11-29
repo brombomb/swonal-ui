@@ -163,6 +163,14 @@ class BootPlannerTest {
         }
         val offWithDaemon = BootPlanner.notice(MotorBootOutcome.RETURNED_TO_STOCK, DaemonPresence.INSTALLED)!!
         assertTrue("boot scripts" in offWithDaemon.body)
+        assertTrue("98-swonal-daemon.sh" in offWithDaemon.body && "SECURITY.md" in offWithDaemon.body)
+        // Recovery steps name the boot scripts to remove before 'pm enable' + reboot.
+        val notConfirmed = BootPlanner.notice(MotorBootOutcome.RETURN_TO_STOCK_NOT_CONFIRMED, DaemonPresence.INSTALLED)!!
+        val body = notConfirmed.body
+        assertTrue("98-swonal-daemon.sh" in body && "SECURITY.md" in body, body)
+        // Both boot-script names are listed as things to remove, not as alternatives.
+        assertTrue("99-swonal.sh" in body && " or 99-swonal.sh" !in body, body)
+        assertTrue(body.indexOf("98-swonal-daemon.sh") < body.indexOf("pm enable com.riptlabs.mcb.service"), body)
         val notFound = BootPlanner.notice(MotorBootOutcome.SKIPPED_DAEMON_NOT_FOUND, DaemonPresence.NOT_FOUND)!!
         assertTrue("pm enable com.riptlabs.mcb.service" in notFound.body)
     }

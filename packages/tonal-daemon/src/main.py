@@ -354,7 +354,7 @@ async def websocket_endpoint(websocket: WebSocket):
                     )
             elif msg_type == "set_accessory":
                 try:
-                    motor.set_accessory(str(data["accessory"]))
+                    await motor.set_accessory(str(data["accessory"]))
                 except (ValueError, KeyError) as exc:
                     await websocket.send_text(
                         json.dumps({"type": "error", "message": str(exc)})
@@ -478,7 +478,7 @@ async def route_mock_ble_event(req: MockBleEventRequest):
 async def route_mock_bar_tilt(req: MockBarTiltRequest):
     _require_mock_mode()
     if req.auto_enable:
-        motor.set_accessory("BAR")
+        await motor.set_accessory("BAR")
         if not motor.weight_enabled:
             await motor.enable_resistance()
     motor.trigger_bar_tilt(delta=req.delta, duration_sec=req.duration_sec)
@@ -496,7 +496,7 @@ async def route_mock_arm_positions(req: MockArmPositionsRequest):
     _require_mock_mode()
     if req.accessory:
         try:
-            motor.set_accessory(req.accessory)
+            await motor.set_accessory(req.accessory)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
     motor.set_arm_positions(

@@ -1,7 +1,7 @@
 import { WeightUnit } from './utils/units';
 
 export type DynamicMode = 'standard' | 'eccentric' | 'chains' | 'spotter' | 'burnout' | 'smart_flex';
-export type AccessoryType = 'HANDLES' | 'BAR' | 'ROPE' | 'BODYWEIGHT';
+export type AccessoryType = 'HANDLES' | 'BAR' | 'ROPE' | 'ANKLE_STRAPS' | 'BODYWEIGHT';
 export type BlockType = 'WARMUP' | 'STRAIGHT_SET' | 'SUPERSET' | 'CIRCUIT';
 
 export interface UserProfile {

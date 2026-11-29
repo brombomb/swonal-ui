@@ -2,6 +2,18 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.5.0](https://github.com/brombomb/swonal-ui/compare/v2.4.2...v2.5.0) (2026-11-29)
+
+
+### New Features
+
+* support ankle straps as an accessory (ANKLE_STRAPS) ([#65](https://github.com/brombomb/swonal-ui/issues/65)) ([7128983](https://github.com/brombomb/swonal-ui/commit/7128983fcf3c8d13fb893ef5f69bbf01214d76e2))
+
+
+### Bug Fixes
+
+* **kiosk:** name the daemon's boot scripts in the back-to-stock notices ([#66](https://github.com/brombomb/swonal-ui/issues/66)) ([31a802b](https://github.com/brombomb/swonal-ui/commit/31a802bad80aaf22a3e534c74dfe7986b31607ef))
+
 ## [2.4.2](https://github.com/brombomb/swonal-ui/compare/v2.4.1...v2.4.2) (2026-11-29)
 
 

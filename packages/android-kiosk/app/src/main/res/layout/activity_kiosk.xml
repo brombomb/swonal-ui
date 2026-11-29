@@ -535,7 +535,7 @@
                         android:src="@drawable/ic_info" />
                 </LinearLayout>
 
-                <!-- Attachment 3-column selector: HANDLES | BAR | ROPE -->
+                <!-- Attachment 4-column selector: HANDLES | BAR | ROPE | STRAPS (ankle straps) -->
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="32dp"
@@ -574,12 +574,27 @@
                         android:id="@+id/btnAccRope"
                         android:layout_width="0dp"
                         android:layout_height="match_parent"
+                        android:layout_marginEnd="5dp"
                         android:layout_weight="1"
                         android:clickable="true"
                         android:focusable="true"
                         android:fontFamily="monospace"
                         android:gravity="center"
                         android:text="ROPE"
+                        android:textSize="10sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btnAccStraps"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="1"
+                        android:clickable="true"
+                        android:contentDescription="@string/accessory_ankle_straps"
+                        android:focusable="true"
+                        android:fontFamily="monospace"
+                        android:gravity="center"
+                        android:text="STRAPS"
                         android:textSize="10sp"
                         android:textStyle="bold" />
                 </LinearLayout>

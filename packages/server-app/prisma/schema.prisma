@@ -78,7 +78,7 @@ model Exercise {
   id                  String           @id @default(uuid())
   name                String           @unique
   muscleGroup         String
-  accessory           String           @default("HANDLES") // HANDLES, BAR, ROPE, BODYWEIGHT
+  accessory           String           @default("HANDLES") // HANDLES, BAR, ROPE, ANKLE_STRAPS, BODYWEIGHT
   recommendedHeight   Int              @default(4)
   recommendedRotation Int              @default(2)
   recommendedAngle    Int              @default(1)

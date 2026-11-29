@@ -23,7 +23,9 @@ from src.mock_motor import MockMotorSimulator
 
 logger = logging.getLogger("tonal-daemon.motor")
 
-VALID_ACCESSORIES = {"HANDLES", "BAR", "ROPE", "BODYWEIGHT"}
+# What the kiosk/companion says is attached; the Tonal does not detect attachments. It only
+# changes behaviour in one place: the bar-tilt cutout runs with BAR and nothing else.
+VALID_ACCESSORIES = {"HANDLES", "BAR", "ROPE", "ANKLE_STRAPS", "BODYWEIGHT"}
 VALID_PROFILES = {"standard", "eccentric", "chains", "spotter", "burnout", "smart_flex"}
 
 MSG_CART_POSITION = 0x1020
@@ -900,14 +902,27 @@ class MotorBridge:
                 await self._enable_resistance_unlocked()
             return self.weight_enabled
 
-    def set_accessory(self, accessory: str) -> None:
-        """Set active attached accessory (HANDLES, BAR, ROPE, BODYWEIGHT)."""
+    async def set_accessory(self, accessory: str) -> None:
+        """Set the selected accessory (HANDLES, BAR, ROPE, ANKLE_STRAPS, BODYWEIGHT).
+
+        Changing the attachment while resistance is on turns resistance off first, so a switch
+        away from BAR can't drop the bar-tilt cutout mid-set. Re-selecting the current
+        attachment changes nothing.
+        """
         normalized = accessory.upper().strip()
         if normalized not in VALID_ACCESSORIES:
             raise ValueError(f"Unsupported accessory: {accessory}")
-        self.active_accessory = normalized
-        if normalized != "BAR":
-            self._bar_tilt_start_time = None
+        async with self._cmd_lock:
+            if normalized != self.active_accessory and self.weight_enabled:
+                logger.info(
+                    "Accessory change %s -> %s: disengaging resistance first",
+                    self.active_accessory,
+                    normalized,
+                )
+                await self._disable_resistance_unlocked()
+            self.active_accessory = normalized
+            if normalized != "BAR":
+                self._bar_tilt_start_time = None
 
     def set_arm_positions(
         self,
