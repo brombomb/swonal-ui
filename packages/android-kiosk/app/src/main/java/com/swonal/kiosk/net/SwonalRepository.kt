@@ -1976,12 +1976,13 @@ class SwonalRepository(
     fun startQueuedWorkout() {
         if (_uiStateFlow.value.authRequired) return
         val queued = _uiStateFlow.value.sessionState.queuedWorkout ?: return
-        clearQueuedWorkout()
+        // Cleared only once it has started: a start refused under load leaves it queued to try again.
         startWorkoutFromBlocks(
             templateId = queued.templateId.takeIf { it.isNotBlank() },
             templateName = queued.templateName,
             blocks = queued.blocks,
-            preferredUserId = queued.userId.takeIf { it.isNotBlank() }
+            preferredUserId = queued.userId.takeIf { it.isNotBlank() },
+            onStarted = { clearQueuedWorkout() }
         )
     }
 
@@ -1993,11 +1994,13 @@ class SwonalRepository(
         }
     }
 
+    /** @param onStarted called once the workout is shown, before its attachment and weight are sent. */
     private fun startWorkoutFromBlocks(
         templateId: String?,
         templateName: String,
         blocks: List<WorkoutBlock>,
-        preferredUserId: String?
+        preferredUserId: String?,
+        onStarted: (() -> Unit)? = null
     ) {
         val steps = Units.flattenTemplateBlocks(blocks)
         if (steps.isEmpty()) {
@@ -2040,6 +2043,7 @@ class SwonalRepository(
                 }
                 return@launch
             }
+            onStarted?.invoke()
             if (ex0 != null) setAccessory(ex0.accessory)
             setWeight(step0.targetWeightLb, step0.mode, step0.modifierPct, allowWhileEngaged = false)
             resetReps()
