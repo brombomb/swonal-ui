@@ -25,8 +25,10 @@ package com.swonal.kiosk.net
  *
  * Ordering: a socket accepting a message only means it was queued. Until telemetry shows a change
  * this Kiosk sent, everything this Kiosk sends next (another change, or the enable) goes out on that
- * same connection ([route]), so it reaches the daemon after the change, never before. Once that
- * connection closes ([isRouteOpen] false), nothing more can arrive from it, and the route is free.
+ * same connection ([route]), so it reaches the daemon after the change, never before. If that
+ * connection closes first, the change may still arrive later (e.g. the server already forwarded it on
+ * its own connection to the daemon), so it is [stranded]: engaging is refused until telemetry shows
+ * it arrived or the lifter picks an attachment again ([sendNow]). Nothing is re-sent on its behalf.
  */
 class MotorAccessoryGate(
     private val canSendNow: () -> Boolean,
@@ -53,8 +55,10 @@ class MotorAccessoryGate(
         private set
 
     /**
-     * Bumped by every [sendNow] and [apply] (not by [restoreAfterReconnect] or [noteReported]), so a
-     * slow caller can tell whether this Kiosk changed anything since it began.
+     * Bumped by every explicit pick ([sendNow]) only, so a slow caller (a lifter switch, a default
+     * saved in settings) can tell whether the lifter picked an attachment since it began. Automatic
+     * changes don't bump it: each slow caller resolves its attachment from the current state when
+     * it commits, so a routine step advanced meanwhile is already taken into account.
      */
     @Volatile
     var generation: Long = 0L
@@ -70,6 +74,17 @@ class MotorAccessoryGate(
 
     /** The connection a change not yet shown by telemetry went out on, or null. */
     private var openRoute: Any? = null
+
+    /**
+     * A change whose connection closed before telemetry showed it arriving, or null. It may still
+     * reach the daemon, so no engage goes out until it shows up or the lifter picks again.
+     */
+    @Volatile
+    var stranded: String? = null
+        private set
+
+    /** Whether [stranded] was the only change on its connection, so telemetry showing it settles it. */
+    private var strandedAlone = false
 
     /** How many changes have gone out on [openRoute] since it was last free. */
     private var sendsOnRoute = 0
@@ -92,6 +107,11 @@ class MotorAccessoryGate(
     private fun currentRoute(): Any? {
         val r = openRoute ?: return null
         if (!isRouteOpen(r)) {
+            // One change the daemon now reports anyway: a late copy of it changes nothing. Anything
+            // else could still land and change the attachment, so it is stranded.
+            val harmless = sendsOnRoute == 1 && lastReported?.equals(lastSent, ignoreCase = true) == true
+            strandedAlone = sendsOnRoute == 1
+            stranded = if (harmless) null else lastSent
             openRoute = null
             sendsOnRoute = 0
             return null
@@ -111,7 +131,10 @@ class MotorAccessoryGate(
      */
     fun sendNow(accessory: String) {
         synchronized(lock) {
-            setTarget(accessory)
+            target = accessory
+            generation++
+            // A new pick settles a stranded change: whatever it was, the lifter has chosen again.
+            stranded = null
             deliverOrHold(accessory)
         }
     }
@@ -174,11 +197,14 @@ class MotorAccessoryGate(
         synchronized(lock) {
             val now = clockMs()
             lastReported = reported
+            // A lone stranded change now in telemetry: it arrived, or a late copy would change nothing.
+            if (strandedAlone && reported.equals(stranded, ignoreCase = true)) stranded = null
             if (lastSentAtMs > 0L && reported.equals(lastSent, ignoreCase = true)) {
                 shown = true
                 if (showingProvesArrival) {
                     openRoute = null
                     sendsOnRoute = 0
+                    stranded = null
                 }
             }
             if (settling(now)) return
@@ -237,13 +263,16 @@ class MotorAccessoryGate(
      *
      * Using the route keeps the enable behind any change of this Kiosk's still on its way, whatever
      * time has passed. If the change went out but the enable didn't, the change counts as sent (and
-     * its connection becomes the route); if it didn't go out, it stays held. Returns whether the
-     * enable went out. [handoff] must not block or take other locks.
+     * its connection becomes the route); if it didn't go out, it stays held. Refused without calling
+     * [handoff] while a change is [stranded]. Returns whether the enable went out. [handoff] must
+     * not block or take other locks.
      */
     fun engageAfterFlush(handoff: (held: String?, route: Any?) -> Handoff): Boolean {
         synchronized(lock) {
+            val route = currentRoute()
+            if (stranded != null) return false
             val held = pending
-            val result = handoff(held, currentRoute())
+            val result = handoff(held, route)
             if (held != null) {
                 val via = result.via
                 if (!result.attachmentSent || via == null) return false
@@ -267,7 +296,6 @@ class MotorAccessoryGate(
 
     private fun setTarget(accessory: String) {
         target = accessory
-        generation++
     }
 
     companion object {

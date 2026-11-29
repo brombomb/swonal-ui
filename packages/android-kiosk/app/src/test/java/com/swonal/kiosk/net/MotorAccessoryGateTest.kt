@@ -392,14 +392,72 @@ class MotorAccessoryGateTest {
     }
 
     @Test
-    fun `once the connection a change went out on closes, nothing more can come from it`() {
+    fun `a change whose connection closed before it showed up blocks the engage until it does`() {
+        gate.noteReported("ROPE", previous = "ROPE")
+        preferred = "S"
+        gate.sendNow("BAR")
+        // The Kiosk's server socket drops, but the server may already have forwarded BAR.
+        open -= "S"
+        preferred = "L"
+        assertNull(gate.route)
+        assertEquals("BAR", gate.stranded)
+        assertFalse(engage())
+        assertEquals(listOf("BAR@S"), wire)
+        // Telemetry shows BAR: it arrived, so the engage can go.
+        gate.noteReported("BAR", previous = "ROPE")
+        assertNull(gate.stranded)
+        assertTrue(engage())
+        assertEquals(listOf("BAR@S", "ENGAGE@L"), wire)
+    }
+
+    @Test
+    fun `a stranded change that never shows up needs a new pick, which isn't re-sent for it`() {
+        gate.noteReported("ROPE", previous = "ROPE")
         preferred = "S"
         gate.sendNow("BAR")
         open -= "S"
         preferred = "L"
-        assertNull(gate.route)
+        gate.noteReported("ROPE", previous = "ROPE")
+        settle()
+        gate.noteReported("ROPE", previous = "ROPE")
+        assertFalse(engage())
+        assertEquals("BAR", gate.stranded)
+        // The lifter picks again (the Kiosk now shows ROPE): that settles it.
+        gate.sendNow("BAR")
+        assertNull(gate.stranded)
+        gate.noteReported("BAR", previous = "ROPE")
         assertTrue(engage())
-        assertEquals(listOf("BAR@S", "ENGAGE@L"), wire)
+        assertEquals(listOf("BAR@S", "BAR@L", "ENGAGE@L"), wire)
+    }
+
+    @Test
+    fun `a lone change the daemon already reports isn't stranded when its connection closes`() {
+        gate.noteReported("HANDLES", previous = "HANDLES")
+        preferred = "S"
+        gate.sendNow("HANDLES")
+        open -= "S"
+        preferred = "L"
+        assertNull(gate.route)
+        assertNull(gate.stranded)
+        assertTrue(engage())
+    }
+
+    @Test
+    fun `several changes cut off together stay stranded until the lifter picks again`() {
+        gate.noteReported("HANDLES", previous = "HANDLES")
+        preferred = "S"
+        gate.sendNow("BAR")
+        gate.sendNow("ROPE")
+        open -= "S"
+        preferred = "L"
+        assertNull(gate.route)
+        assertEquals("ROPE", gate.stranded)
+        // Even ROPE showing up doesn't prove BAR won't land after it.
+        gate.noteReported("ROPE", previous = "HANDLES")
+        assertEquals("ROPE", gate.stranded)
+        assertFalse(engage())
+        gate.sendNow("ROPE")
+        assertNull(gate.stranded)
     }
 
     @Test
@@ -418,6 +476,12 @@ class MotorAccessoryGateTest {
         assertEquals(listOf("BAR@L"), wire)
         assertNull(gate.pending)
         assertEquals("BAR", gate.target)
+        // A retry can't enable on another connection while BAR may still land.
+        open += "S"
+        preferred = "S"
+        assertFalse(engage())
+        assertEquals("BAR", gate.stranded)
+        assertEquals(listOf("BAR@L"), wire)
     }
 
     @Test
@@ -485,6 +549,19 @@ class MotorAccessoryGateTest {
         val again = gate.generation
         assertTrue(gate.applyIfUnchangedSince("ROPE", again))
         assertEquals(listOf("BAR", "ROPE"), sent)
+    }
+
+    @Test
+    fun `an automatic change made while a slow caller ran doesn't invalidate it, a pick does`() {
+        // A lifter switch reads the generation, then the routine advances (an automatic change).
+        val switchRead = gate.generation
+        gate.apply("BAR")
+        assertTrue(gate.applyIfUnchangedSince("ROPE", switchRead))
+        assertEquals(listOf("BAR", "ROPE"), sent)
+        // A hand pick does.
+        val again = gate.generation
+        gate.sendNow("HANDLES")
+        assertFalse(gate.applyIfUnchangedSince("BAR", again))
     }
 
     @Test

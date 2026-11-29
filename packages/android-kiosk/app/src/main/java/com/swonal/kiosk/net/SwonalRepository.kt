@@ -1468,7 +1468,15 @@ class SwonalRepository(
         // can't overtake it. Both sends only queue on a socket, so nothing blocks under the lock.
         val engaged = motorAccessoryGate.engageAfterFlush { held, route -> engageHandoff(held, route) }
         if (!engaged) {
-            _effectsFlow.tryEmit(KioskEffect.ShowMessage("Unable to reach the motor to engage. Try again."))
+            val stranded = motorAccessoryGate.stranded
+            val msg = if (stranded != null) {
+                // Its connection closed before telemetry showed it; it may still land, so don't
+                // start a set until it shows up or the lifter picks again.
+                "The ${stranded.lowercase(Locale.US).replace('_', ' ')} change may not have reached the motor. Pick the attachment again, then engage."
+            } else {
+                "Unable to reach the motor to engage. Try again."
+            }
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
         }
     }
 
@@ -1736,8 +1744,8 @@ class SwonalRepository(
         // switch overtaken by a newer one applies nothing. Registering (sequence, chain start, gate
         // generation) and committing below share switchAccessoryLock, so an older switch either
         // commits before this one reads the generation or sees it was overtaken and does nothing;
-        // it can never invalidate this one's generation. A tap or another automatic change after
-        // this point still wins over this switch's result.
+        // it can never invalidate this one's generation. A tap after this point still wins over this
+        // switch's result (automatic changes don't count: the commit resolves from current state).
         val (seq, gateGeneration) = synchronized(switchAccessoryLock) {
             val s = switchUserSeq.incrementAndGet()
             if (switchStartAccessory == null) switchStartAccessory = _uiStateFlow.value.activeAccessory ?: ""
