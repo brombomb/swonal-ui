@@ -83,17 +83,18 @@ class MotorAccessoryGate(
     var stranded: String? = null
         private set
 
-    /** Whether [stranded] was the only change on its connection, so telemetry showing it settles it. */
+    /** Whether telemetry showing [stranded] settles it (see [showingProvesArrival]). */
     private var strandedAlone = false
 
-    /** How many changes have gone out on [openRoute] since it was last free. */
-    private var sendsOnRoute = 0
+    /** The changes sent on [openRoute] since it was last free, and what the daemon reported then. */
+    private val routeValues = mutableListOf<String>()
+    private var routeBaseline: String? = null
 
     /**
-     * Whether telemetry showing [lastSent] proves it arrived: only when it was the one change on
-     * [openRoute] and the daemon reported something else when it was sent. Otherwise the frame
-     * could predate it, or come from an earlier send of the same value with others still queued
-     * behind it (A, B, A), so the route stays until it closes or a later lone change is shown.
+     * Whether telemetry showing [lastSent] proves it arrived: only when the daemon wasn't on it when
+     * [openRoute] was taken and no earlier change on that route had the same value. Otherwise the
+     * frame could predate it, or come from that earlier change with others still queued behind it
+     * (A, B, A), so the route stays until it closes or a later such change is shown.
      */
     private var showingProvesArrival = false
 
@@ -109,11 +110,10 @@ class MotorAccessoryGate(
         if (!isRouteOpen(r)) {
             // One change the daemon now reports anyway: a late copy of it changes nothing. Anything
             // else could still land and change the attachment, so it is stranded.
-            val harmless = sendsOnRoute == 1 && lastReported?.equals(lastSent, ignoreCase = true) == true
-            strandedAlone = sendsOnRoute == 1
+            val harmless = routeValues.size == 1 && lastReported?.equals(lastSent, ignoreCase = true) == true
+            strandedAlone = showingProvesArrival
             stranded = if (harmless) null else lastSent
-            openRoute = null
-            sendsOnRoute = 0
+            freeRoute()
             return null
         }
         return r
@@ -171,12 +171,31 @@ class MotorAccessoryGate(
 
     private fun noteSent(accessory: String, via: Any) {
         pending = null
-        sendsOnRoute = if (openRoute != null && via === openRoute) sendsOnRoute + 1 else 1
-        showingProvesArrival = sendsOnRoute == 1 && lastReported?.equals(accessory, ignoreCase = true) != true
         lastSent = accessory
         lastSentAtMs = clockMs()
         shown = false
-        openRoute = via
+        if (openRoute == null || via !== openRoute) {
+            // Nothing queued ahead of it, and the daemon already has this attachment: it changes
+            // nothing whenever it lands, so it needn't hold the connection (e.g. the first sync, or
+            // a tap on the attachment already shown).
+            if (lastReported?.equals(accessory, ignoreCase = true) == true) {
+                freeRoute()
+                showingProvesArrival = false
+                return
+            }
+            freeRoute()
+            openRoute = via
+            routeBaseline = lastReported
+        }
+        showingProvesArrival = routeValues.none { it.equals(accessory, ignoreCase = true) } &&
+            routeBaseline?.equals(accessory, ignoreCase = true) != true
+        routeValues += accessory
+    }
+
+    private fun freeRoute() {
+        openRoute = null
+        routeValues.clear()
+        routeBaseline = null
     }
 
     /**
@@ -202,8 +221,7 @@ class MotorAccessoryGate(
             if (lastSentAtMs > 0L && reported.equals(lastSent, ignoreCase = true)) {
                 shown = true
                 if (showingProvesArrival) {
-                    openRoute = null
-                    sendsOnRoute = 0
+                    freeRoute()
                     stranded = null
                 }
             }

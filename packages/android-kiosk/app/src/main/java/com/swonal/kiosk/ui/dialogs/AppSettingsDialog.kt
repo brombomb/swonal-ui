@@ -152,6 +152,12 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     /** Shows the saved default for the row's profile, unless the row's own save is still running. */
     private fun syncAccessoryRow(st: com.swonal.kiosk.net.KioskUiState) {
         val row = accessoryRow ?: return
+        // A lifter switch landed after this card was drawn: redraw it for the new lifter (the
+        // repository refuses saves from the stale card meanwhile).
+        if (row.userId != st.activeUser?.id) {
+            renderBody()
+            return
+        }
         if (row.saving > 0) return
         val saved = row.userId?.let { st.preferredAccessories[it] }
         if (saved != row.value) {

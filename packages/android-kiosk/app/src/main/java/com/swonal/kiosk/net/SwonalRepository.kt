@@ -522,9 +522,8 @@ class SwonalRepository(
      * Each source publishes its frame before its timestamp, and this reads the timestamps first, so
      * a fresh timestamp read here always comes with a weight state at least that new.
      */
-    private fun weightOffConfirmed(nowMs: Long): Boolean {
+    private fun weightOffConfirmed(nowMs: Long, lastEngageRequestAtMs: Long = lastEnableTapMs.get()): Boolean {
         val lastFrameAtMs = maxOf(lastLocalTelemetryAtMs, lastServerTelemetryAtMs)
-        val lastEngageRequestAtMs = lastEnableTapMs.get()
         val engaged = isWeightCurrentlyEngaged()
         return MotorAccessoryGate.confirmsWeightOff(engaged, nowMs, lastFrameAtMs, lastEngageRequestAtMs)
     }
@@ -1242,12 +1241,10 @@ class SwonalRepository(
                 }
             }
             is WsInboundMessage.Telemetry -> {
-                // The reported attachment first, so a change another client made can cancel a held
-                // one before handleTelemetryFrame flushes it; that then publishes the frame, stamps
-                // lastServerTelemetryAtMs, and flushes. (The local link does the same: its client
-                // reports the attachment before it emits the frame.)
-                noteServerDaemonAccessory(msg.frame)
-                handleTelemetryFrame(msg.frame, TelemetrySource.SERVER)
+                // Publishes the frame and stamps lastServerTelemetryAtMs, then reconciles its
+                // attachment (so a restore sees this frame's weight state, and another client's
+                // change can cancel a held one), then flushes.
+                handleTelemetryFrame(msg.frame, TelemetrySource.SERVER) { noteServerDaemonAccessory(msg.frame) }
             }
             is WsInboundMessage.SessionStateUpdate -> {
                 val prevUser = _uiStateFlow.value.sessionState.activeUserId
@@ -1317,7 +1314,11 @@ class SwonalRepository(
         }
     }
 
-    private fun handleTelemetryFrame(frame: TelemetryFrame, source: TelemetrySource) {
+    private fun handleTelemetryFrame(
+        frame: TelemetryFrame,
+        source: TelemetrySource,
+        beforeFlush: (() -> Unit)? = null
+    ) {
         var shouldAutoLogReps: Int? = null
 
         synchronized(telemetryLock) {
@@ -1357,6 +1358,7 @@ class SwonalRepository(
             prevRepCount = frame.repCount
         }
 
+        beforeFlush?.invoke()
         if (!frame.weightEnabled) flushPendingMotorAccessory()
 
         val repsToLog = shouldAutoLogReps
@@ -1466,7 +1468,23 @@ class SwonalRepository(
         // starts on the attachment the motor had before. If this Kiosk's last change hasn't been
         // shown arriving yet, that connection is the one to use (the gate passes it), so the enable
         // can't overtake it. Both sends only queue on a socket, so nothing blocks under the lock.
-        val engaged = motorAccessoryGate.engageAfterFlush { held, route -> engageHandoff(held, route) }
+        // Weight-off is checked again here, under the gate's lock, right before the sends: a frame
+        // showing weight on may have arrived since the check above.
+        var weightNowUnknown = false
+        val engaged = motorAccessoryGate.engageAfterFlush { held, route ->
+            // Against the engage before this one: this tap was just recorded as an engage request.
+            if (!weightOffConfirmed(monotonicNowMs(), prevTap)) {
+                weightNowUnknown = true
+                MotorAccessoryGate.Handoff.NOT_SENT
+            } else {
+                engageHandoff(held, route)
+            }
+        }
+        if (weightNowUnknown) {
+            disableWeight()
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage("Waiting for the motor's status, so weight stays off. Try again in a moment."))
+            return
+        }
         if (!engaged) {
             val stranded = motorAccessoryGate.stranded
             val msg = if (stranded != null) {
@@ -1660,7 +1678,13 @@ class SwonalRepository(
      */
     private fun sendAccessoryToMotor(accessory: String, route: Any?): Any? {
         val ws = pickMotorSocket(route) ?: return null
-        return ws.takeIf { sendAccessoryOn(it, it === localDaemon.currentSocket(), accessory) }
+        val local = localDaemon.currentSocket()
+        if (sendAccessoryOn(ws, ws === local, accessory)) return ws
+        // Free to choose (no change of ours pins a connection) and the local socket refused it
+        // (e.g. it is closing): the server, if it can reach the daemon.
+        if (route != null || ws !== local) return null
+        val server = serverWs?.takeIf { canSendMotorViaServer() } ?: return null
+        return server.takeIf { sendAccessoryOn(it, false, accessory) }
     }
 
     /**

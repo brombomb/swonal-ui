@@ -930,6 +930,9 @@ export function useSwonalState() {
   const logCompletedSet = useCallback(
     async (repsOverride?: number, rpe?: number | null) => {
       if (!activeUser || !activeExercise) return;
+      // The routine this set belongs to: if another starts (or this one moves on) while the set is
+      // logged, its result mustn't advance or set the attachment and weight over the newer one.
+      const routineSeq = workoutStartSeqRef.current;
       let sessionId = sessionState.activeSessionId;
 
       if (!sessionId) {
@@ -999,7 +1002,7 @@ export function useSwonalState() {
       }
 
       // Advance routine step if running a structured workout
-      if (routineSteps.length > 0) {
+      if (routineSteps.length > 0 && routineSeq === workoutStartSeqRef.current) {
         workoutStartSeqRef.current += 1;
         const nextIdx = currentStepIdx + 1;
         if (nextIdx < routineSteps.length) {
@@ -1244,10 +1247,11 @@ export function useSwonalState() {
 
   const stepRoutine = useCallback(
     (delta: number) => {
-      workoutStartSeqRef.current += 1;
       if (routineSteps.length > 0) {
         const nextIdx = Math.max(0, Math.min(routineSteps.length - 1, currentStepIdx + delta));
+        // A press at either end changes nothing, so it leaves a pending start alone.
         if (nextIdx === currentStepIdx) return;
+        workoutStartSeqRef.current += 1;
         setCurrentStepIdx(nextIdx);
         const step = routineSteps[nextIdx];
         setSelectedExerciseId(step.exerciseId);
@@ -1259,6 +1263,7 @@ export function useSwonalState() {
       // Also works when the selected exercise is gone: it then picks one from the library.
       const nextEx = nextFreeLiftExercise(exercises, activeExercise?.id ?? null, delta);
       if (nextEx) {
+        workoutStartSeqRef.current += 1;
         setSelectedExerciseId(nextEx.id);
         sendWs({ type: 'set_accessory', accessory: nextEx.accessory });
       }

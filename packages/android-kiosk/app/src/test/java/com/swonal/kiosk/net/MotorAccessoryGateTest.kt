@@ -368,12 +368,28 @@ class MotorAccessoryGateTest {
     }
 
     @Test
-    fun `a frame showing an attachment the daemon already had doesn't prove the change arrived`() {
+    fun `a change to the attachment the daemon already has doesn't hold a connection`() {
         gate.noteReported("BAR", previous = "BAR")
         preferred = "S"
         gate.sendNow("BAR")
-        gate.noteReported("BAR", previous = "BAR")
-        assertEquals("S", gate.route)
+        assertNull(gate.route)
+        open -= "S"
+        assertNull(gate.stranded)
+    }
+
+    @Test
+    fun `a same-value send then a real change don't lock out the engage after a reconnect`() {
+        // The first sync sends what the motor has, then the lifter picks BAR, which shows up.
+        gate.noteReported("HANDLES", previous = "HANDLES")
+        gate.apply("HANDLES")
+        gate.sendNow("BAR")
+        gate.noteReported("BAR", previous = "HANDLES")
+        assertNull(gate.route)
+        // An ordinary local reconnect later on.
+        open -= "L"
+        open += "L"
+        assertNull(gate.stranded)
+        assertTrue(engage())
     }
 
     @Test
@@ -443,7 +459,7 @@ class MotorAccessoryGateTest {
     }
 
     @Test
-    fun `several changes cut off together stay stranded until the lifter picks again`() {
+    fun `changes cut off together settle once the last one shows up, being on one ordered connection`() {
         gate.noteReported("HANDLES", previous = "HANDLES")
         preferred = "S"
         gate.sendNow("BAR")
@@ -452,11 +468,29 @@ class MotorAccessoryGateTest {
         preferred = "L"
         assertNull(gate.route)
         assertEquals("ROPE", gate.stranded)
-        // Even ROPE showing up doesn't prove BAR won't land after it.
-        gate.noteReported("ROPE", previous = "HANDLES")
-        assertEquals("ROPE", gate.stranded)
         assertFalse(engage())
-        gate.sendNow("ROPE")
+        // ROPE came after BAR on that connection: seeing ROPE means both arrived.
+        gate.noteReported("ROPE", previous = "HANDLES")
+        assertNull(gate.stranded)
+        assertTrue(engage())
+    }
+
+    @Test
+    fun `an A, B, A burst cut off stays stranded until the lifter picks again`() {
+        gate.noteReported("HANDLES", previous = "HANDLES")
+        preferred = "S"
+        gate.sendNow("BAR")
+        gate.sendNow("HANDLES")
+        gate.sendNow("BAR")
+        open -= "S"
+        preferred = "L"
+        assertNull(gate.route)
+        assertEquals("BAR", gate.stranded)
+        // BAR showing could be the first BAR, with HANDLES and BAR still to land.
+        gate.noteReported("BAR", previous = "HANDLES")
+        assertEquals("BAR", gate.stranded)
+        assertFalse(engage())
+        gate.sendNow("BAR")
         assertNull(gate.stranded)
     }
 
