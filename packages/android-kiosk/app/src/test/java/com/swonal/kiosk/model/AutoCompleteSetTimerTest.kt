@@ -419,6 +419,20 @@ class AutoCompleteSetTimerTest {
     }
 
     @Test
+    fun `after discardReps a rearm still does not arm on the finished workout's reps`() {
+        val sim = Sim(durationSec = 5)
+        sim.rep()
+        sim.rep()
+        sim.timer.discardReps()
+        // A dropped fire re-arms the timer: the reps on the counter still belong to the finished workout.
+        sim.timer.rearm()
+        sim.weightOn = false
+        sim.hold(20_000)
+        assertNull(sim.timer.countdown)
+        assertEquals(0, sim.fired)
+    }
+
+    @Test
     fun `generation changes with the set and stays put while idle`() {
         val sim = Sim(durationSec = 5)
         sim.rep()
