@@ -23,6 +23,8 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -539,6 +541,14 @@ class SwonalRepository(
                             _uiStateFlow.update { it.copy(isMockMode = health.mockMode) }
                         }
                     }
+                }
+            }
+
+            managedJobs += scope.launch {
+                // The kiosk hides the Auto-Complete countdown (and its ✕) while the hardware is
+                // disconnected, so stop it here too: no countdown runs, starts or fires unseen.
+                _uiStateFlow.map { it.hardwareConnected }.distinctUntilChanged().collect { connected ->
+                    if (!connected) interruptAutoComplete()
                 }
             }
 
@@ -1294,7 +1304,10 @@ class SwonalRepository(
             autoCompleteTimer.rearm()
             return@synchronized false
         }
+        // Also check the weight state: the frame that turned it back on may have been a source
+        // switch, which the timer skips, so the generation alone wouldn't catch it.
         val current = autoCompleteTimer.generation == fired.generation &&
+            frame.weightEnabled == fired.weightOn &&
             autoCompleteKeys(ui, frame) == fired.keys
         if (!current) autoCompleteTimer.rearm()
         current
@@ -1309,7 +1322,7 @@ class SwonalRepository(
     }
 
     /** What an Auto-Complete countdown belonged to when it ran out. */
-    private data class AutoCompleteFire(val generation: Long, val keys: Pair<String, String>)
+    private data class AutoCompleteFire(val generation: Long, val keys: Pair<String, String>, val weightOn: Boolean)
 
     /**
      * (setKey, contextKey) for [AutoCompleteSetTimer.onFrame]: who is lifting what, and with
@@ -1333,9 +1346,10 @@ class SwonalRepository(
     private fun updateAutoCompleteTimer(frame: TelemetryFrame): AutoCompleteFire? {
         val ui = _uiStateFlow.value
         // Off while locked, while the lock state is still being checked at startup, during a
-        // safety cutout, while a workout is finishing, or with no exercise selected.
+        // safety cutout, while a workout is finishing, while the hardware shows as disconnected
+        // (the countdown is hidden then), or with no exercise selected.
         val seconds = if (ui.authRequired || ui.authChecking || ui.safetyEvent != null ||
-            finishHolds > 0 || ui.activeExercise == null
+            finishHolds > 0 || !ui.hardwareConnected || ui.activeExercise == null
         ) {
             0
         } else {
@@ -1361,7 +1375,20 @@ class SwonalRepository(
             _uiStateFlow.update { it.copy(autoCompleteCountdown = countdown) }
         }
         if (!fire) return null
-        return AutoCompleteFire(autoCompleteTimer.generation, keys).also { autoCompleteFired = it }
+        return AutoCompleteFire(autoCompleteTimer.generation, keys, frame.weightEnabled).also { autoCompleteFired = it }
+    }
+
+    /**
+     * The hardware disconnected: stop the countdown (a pending fire is dropped by the generation
+     * check) and hide it. Published under the lock so a frame can't interleave and leave the UI
+     * and the timer disagreeing. Once reconnected, a fresh, full countdown starts as usual.
+     */
+    private fun interruptAutoComplete() {
+        synchronized(telemetryLock) {
+            autoCompleteTimer.interrupt()
+            autoCompleteTickSec = 0
+            _uiStateFlow.update { it.copy(autoCompleteCountdown = null) }
+        }
     }
 
     /** The countdown's ✕ button: stop it for this set (the next rep re-arms it). */

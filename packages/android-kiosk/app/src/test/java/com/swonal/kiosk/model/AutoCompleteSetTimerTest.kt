@@ -698,6 +698,75 @@ class AutoCompleteSetTimerTest {
     }
 
     @Test
+    fun `a telemetry gap longer than a second restarts the countdown instead of firing`() {
+        val sim = Sim(durationSec = 5)
+        sim.rep()
+        sim.weightOn = false
+        sim.frame()
+        val first = sim.timer.countdown
+        assertNotNull(first)
+        sim.hold(2_000)
+        val before = sim.timer.generation
+        // No frames for 4 s: the countdown's deadline passes during the gap.
+        sim.now += 4_000
+        val backAt = sim.now
+        assertFalse(sim.frame(), "a deadline that passed during the gap must not fire")
+        assertNotEquals(before, sim.timer.generation)
+        val restarted = sim.timer.countdown
+        assertNotNull(restarted)
+        assertEquals(backAt, restarted!!.startedAtMs)
+        sim.hold(4_800)
+        assertEquals(0, sim.fired)
+        sim.hold(400)
+        assertEquals(1, sim.fired)
+    }
+
+    @Test
+    fun `a telemetry gap under a second still fires at the deadline`() {
+        val sim = Sim(durationSec = 5)
+        sim.rep()
+        sim.weightOn = false
+        sim.frame()
+        val cd = sim.timer.countdown
+        assertNotNull(cd)
+        sim.hold(4_500)
+        assertEquals(0, sim.fired)
+        sim.now += 900 // ~933 ms since the previous frame, and past the deadline
+        assertTrue(sim.now >= cd!!.endsAtMs)
+        assertTrue(sim.frame())
+        assertEquals(1, sim.fired)
+    }
+
+    @Test
+    fun `a telemetry gap does not undo a cancel`() {
+        val sim = Sim(durationSec = 5)
+        sim.rep()
+        sim.weightOn = false
+        sim.frame()
+        sim.timer.cancel()
+        sim.now += 3_000
+        sim.hold(10_000)
+        assertNull(sim.timer.countdown)
+        assertEquals(0, sim.fired)
+    }
+
+    @Test
+    fun `a telemetry gap restarts the settle window with the weight on`() {
+        val sim = Sim(durationSec = 10)
+        sim.rep()
+        sim.rep()
+        sim.hold(AutoCompleteSetTimer.SETTLE_MS - 200)
+        assertNull(sim.timer.countdown)
+        sim.now += 2_000
+        sim.frame()
+        assertNull(sim.timer.countdown, "rest seen before the gap doesn't count")
+        sim.hold(AutoCompleteSetTimer.SETTLE_MS - 200)
+        assertNull(sim.timer.countdown)
+        sim.hold(400)
+        assertNotNull(sim.timer.countdown)
+    }
+
+    @Test
     fun `countdown helpers`() {
         val cd = AutoCompleteCountdown(startedAtMs = 1_000L, endsAtMs = 11_000L)
         assertEquals(10, cd.secondsRemaining(1_000L))

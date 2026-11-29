@@ -66,6 +66,12 @@ data class AutoCompleteCountdown(
  * [discardReps] (the caller finishing the workout) also hands the reps already on the counter
  * to the finished workout, so only a rep beyond them (or a fresh count after a reset) arms it.
  *
+ * A gap of more than [MAX_FRAME_GAP_MS] between frames (a telemetry outage, a switch between
+ * telemetry sources, a reconnect) restarts the countdown and the settle window, since what the
+ * cables did in between is unknown; a countdown that ran out during the gap never fires on the
+ * first frame back. [interrupt] does the same for a caller that knows telemetry stopped.
+ * Neither changes whether a ✕ is still holding it off.
+ *
  * [generation] changes whenever the set the countdown belongs to may have changed, so a caller
  * that acts on [onFrame] returning `true` later (asynchronously) can check it is still current.
  *
@@ -81,6 +87,9 @@ class AutoCompleteSetTimer {
 
         /** Quick choices shown in the Settings picker (Off, 5, 10, 20). */
         val QUICK_CHOICES_SECONDS: List<Int> = listOf(0, 5, 10, 20)
+
+        /** Frames come at ~30 Hz; a longer gap than this restarts the countdown (see [onFrame]). */
+        const val MAX_FRAME_GAP_MS: Long = 1_000L
 
         /** Cable speed (cm/s) below which a cable counts as still. */
         const val STILL_VELOCITY: Double = 2.0
@@ -187,13 +196,15 @@ class AutoCompleteSetTimer {
     private var repBaseline: Int = 0
     private var prevWeightEnabled: Boolean = false
     private var settleSinceMs: Long? = null
+    /** When the previous frame arrived ([Long.MIN_VALUE] before the first one). */
+    private var lastFrameAtMs: Long = Long.MIN_VALUE
 
     /** Set after the countdown fired or was cancelled; cleared only when the rep counter changes. */
     private var suppressed: Boolean = false
 
     /**
-     * Bumped on every new rep, rep reset, lifter/exercise/settings change, weight on/off, [cancel]
-     * and [discardReps].
+     * Bumped on every new rep, rep reset, lifter/exercise/settings change, weight on/off, telemetry
+     * gap, [cancel], [interrupt] and [discardReps].
      * Capture it when [onFrame] returns `true` and compare before acting on it later.
      */
     var generation: Long = 0L
@@ -219,6 +230,15 @@ class AutoCompleteSetTimer {
         stopCountdown()
         repBaseline = lastRepCount
         suppressed = true
+        generation++
+    }
+
+    /**
+     * Telemetry stopped (e.g. the hardware disconnected): stop the countdown and the settle window,
+     * so it restarts in full once frames are back. A ✕ still holds it off.
+     */
+    fun interrupt() {
+        stopCountdown()
         generation++
     }
 
@@ -249,6 +269,12 @@ class AutoCompleteSetTimer {
     ): Boolean {
         val reps = frame.repCount
         val duration = normalizeSeconds(durationSec)
+
+        // 0. Frames stopped for a while (outage, source switch, reconnect): restart the countdown
+        // and the settle window instead of acting on a deadline or a rest seen before the gap.
+        val gap = lastFrameAtMs != Long.MIN_VALUE && nowMs - lastFrameAtMs > MAX_FRAME_GAP_MS
+        lastFrameAtMs = nowMs
+        if (gap) interrupt()
 
         // 1. The rep counter was reset (a set was logged, or a new exercise): a fresh set.
         if (reps < lastRepCount) {
