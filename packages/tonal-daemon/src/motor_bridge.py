@@ -162,6 +162,24 @@ async def _invoke_controller(fn: Callable[..., Any], *args: Any, **kwargs: Any) 
     return result
 
 
+class MotorLoadRefused(ValueError):
+    """A ``require_disengaged`` load (weight / mode / attachment) was refused.
+
+    Apps set ``require_disengaged`` on loads they start themselves (next routine step, a Work-In
+    partner's settings, a remembered exercise), which must never land on an engaged motor: the
+    lifter would get a different weight in hand, and on the BAR the attachment drives the bar-tilt
+    cutout. The lifter's own +/- and mode buttons don't set it and still adjust the lift in hand.
+
+    ``code`` is ``"ENGAGED"`` (the weight is on) or ``"LINK_LOST"`` (the motor board link is down,
+    so the weight state isn't known). A ValueError, so callers that only catch ValueError still
+    report it instead of dropping the client.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 class CableState(BaseModel):
     position: float = 0.0
     velocity: float = 0.0
@@ -781,13 +799,34 @@ class MotorBridge:
                     modifier_pct=self.modifier_pct,
                 )
 
+    def _check_disengaged_for_load(self) -> None:
+        """Raise MotorLoadRefused unless a ``require_disengaged`` load may go to the motor now."""
+        if self._link_lost:
+            raise MotorLoadRefused("LINK_LOST", "Refused: motor board link lost (reconnecting)")
+        if self.weight_enabled:
+            raise MotorLoadRefused("ENGAGED", "Refused: weight is engaged")
+
     async def set_target_weight(
-        self, weight_lb: float, profile: str = "standard", modifier_pct: int = 0
+        self,
+        weight_lb: float,
+        profile: str = "standard",
+        modifier_pct: int = 0,
+        require_disengaged: bool = False,
     ) -> None:
-        """Validate safety bounds and configure target resistance profile."""
+        """Validate safety bounds and configure target resistance profile.
+
+        With ``require_disengaged`` the change is refused (MotorLoadRefused) if the weight is
+        engaged or the motor board link is lost when it runs under the command lock, so an app
+        load queued behind an enable can never change the lift in hand. Without it (the lifter's
+        own adjustments) it behaves as before.
+        """
+        if require_disengaged:  # refuse now, don't queue behind a reconnect
+            self._check_disengaged_for_load()
         if self._link_lost and not self.mock_mode:  # refuse now, don't queue behind a reconnect
             raise ValueError("Cannot change resistance: motor board link lost (reconnecting)")
         async with self._cmd_lock:
+            if require_disengaged:
+                self._check_disengaged_for_load()
             await self._set_target_weight_unlocked(weight_lb, profile, modifier_pct)
 
     async def _enable_resistance_unlocked(self) -> None:
@@ -902,17 +941,25 @@ class MotorBridge:
                 await self._enable_resistance_unlocked()
             return self.weight_enabled
 
-    async def set_accessory(self, accessory: str) -> None:
+    async def set_accessory(self, accessory: str, require_disengaged: bool = False) -> None:
         """Set the selected accessory (HANDLES, BAR, ROPE, ANKLE_STRAPS, BODYWEIGHT).
 
         Changing the attachment while resistance is on turns resistance off first, so a switch
         away from BAR can't drop the bar-tilt cutout mid-set. Re-selecting the current
         attachment changes nothing.
+
+        With ``require_disengaged`` it is instead refused (MotorLoadRefused) while the weight is
+        engaged or the motor board link is lost, checked under the command lock: an app load
+        neither changes the attachment nor ends the lifter's set.
         """
         normalized = accessory.upper().strip()
         if normalized not in VALID_ACCESSORIES:
             raise ValueError(f"Unsupported accessory: {accessory}")
+        if require_disengaged:  # refuse now, don't queue behind a reconnect
+            self._check_disengaged_for_load()
         async with self._cmd_lock:
+            if require_disengaged:
+                self._check_disengaged_for_load()
             if normalized != self.active_accessory and self.weight_enabled:
                 logger.info(
                     "Accessory change %s -> %s: disengaging resistance first",
