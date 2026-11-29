@@ -615,6 +615,14 @@ class SwonalRepository(
 
     private val managedJobs = mutableListOf<Job>()
 
+    /** Tests only: runs in [toggleWeight] after the first admission check, before the handoff. */
+    @Volatile
+    internal var afterEngageAdmissionCheckForTest: (() -> Unit)? = null
+
+    /** Tests only: wraps the session-state mirror's update; call the argument to apply it. */
+    @Volatile
+    internal var sessionMirrorForTest: ((apply: () -> Unit) -> Unit)? = null
+
     fun start() {
         if (!started.compareAndSet(false, true)) return
 
@@ -710,7 +718,8 @@ class SwonalRepository(
                     // The engine's state now, not the value this collector was handed: that one can
                     // be older than a direct update made since (e.g. a routine start publishing its
                     // session), and applying it late would put a stale session back.
-                    _uiStateFlow.update { it.copy(sessionState = localEngine.getSessionState()) }
+                    val apply = { _uiStateFlow.update { it.copy(sessionState = localEngine.getSessionState()) } }
+                    sessionMirrorForTest?.invoke(apply) ?: apply()
                     emitRawLocalBroadcast(
                         SwonalJson.encodeToString(
                             buildJsonObject {
@@ -1548,6 +1557,7 @@ class SwonalRepository(
         // Weight-off is checked again here, under the gate's lock, right before the sends: a frame
         // showing weight on may have arrived since the check above.
         var weightNowUnknown = false
+        afterEngageAdmissionCheckForTest?.invoke()
         val engaged = synchronized(frameAdmissionLock) { motorAccessoryGate.engageAfterFlush { held, route ->
             // The socket is picked first and the checks apply to it: a local connection that opened
             // after the check above (onOpen doesn't take frameAdmissionLock) must have reconciled its
