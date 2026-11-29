@@ -10,6 +10,12 @@ import {
 import { SimplePool, useWebSocketImplementation as usePoolWebSocket } from 'nostr-tools/pool';
 import { useWebSocketImplementation as useRelayWebSocket } from 'nostr-tools/relay';
 import { prisma } from '../db';
+import { isBlocksShape } from './exerciseValidation';
+import {
+  parseSharedExerciseRefs,
+  resolveSharedRoutineExercises,
+  sharedExerciseRefs,
+} from './sharedRoutineExercises';
 
 // Use the `ws` package instead of Node 22's built-in undici WebSocket, which can trigger
 // infinite `onerror -> close -> onerror` recursion inside nostr-tools when a relay rejects a connection.
@@ -167,7 +173,9 @@ export async function getOrCreateUserIdentity(userId: string): Promise<NostrIden
   const privHex = secretKeyToHex(sk);
   const pubHex = getPublicKey(sk);
   const npub = nip19.npubEncode(pubHex);
-  const relaysJson = JSON.stringify(DEFAULT_RELAYS);
+  // Keep relays the user saved before the identity existed; default only when none are saved.
+  const relays = parseRelays(user.nostrRelays);
+  const relaysJson = JSON.stringify(relays);
 
   const updated = await prisma.user.update({
     where: { id: userId },
@@ -193,7 +201,7 @@ export async function getOrCreateUserIdentity(userId: string): Promise<NostrIden
     npub: updated.nostrNpub!,
     pubkeyHex: updated.nostrPubKeyHex!,
     shareWorkouts: updated.shareWorkouts,
-    relays: DEFAULT_RELAYS,
+    relays,
   };
 }
 
@@ -448,6 +456,8 @@ export async function publishRoutine(
     description: template.description ?? '',
     authorName: name,
     blocks,
+    // Exercise ids are per install: names let another install match them (see sharedRoutineExercises).
+    exercises: await sharedExerciseRefs(blocks),
     sharedAt: new Date().toISOString(),
   };
 
@@ -510,10 +520,36 @@ export async function importRoutine(
     : `Shared Routine (from ${friendAuthor})`;
   const description =
     parsed.description || `Shared peer-to-peer via Nostr by ${friendAuthor}`;
-  const blocksJson =
+  let blocksJson =
     typeof parsed.blocks === 'string'
       ? parsed.blocks
       : JSON.stringify(parsed.blocks ?? []);
+
+  // A shared routine usually comes from another install, whose exercise ids don't exist here.
+  // Match them by the names the payload carries; refuse the import if any can't be matched,
+  // rather than store steps that would later run (and log sets) against the wrong movement.
+  let blocks: unknown;
+  try {
+    blocks = JSON.parse(blocksJson);
+  } catch {
+    blocks = null;
+  }
+  // Same rule as the Android kiosk, which can't decode anything else: fail closed.
+  if (!isBlocksShape(blocks)) throw new Error('Corrupt routine payload in activity record');
+  // A block without `items` (or with null) is stored with an empty list, as the Android kiosk does
+  // when it decodes one: the web kiosk reads `block.items` as a list.
+  let normalized = false;
+  const shaped = blocks.map((block) => {
+    if ((block as { items?: unknown }).items != null) return block;
+    normalized = true;
+    return { ...(block as Record<string, unknown>), items: [] };
+  });
+  const resolved = await resolveSharedRoutineExercises(
+    shaped,
+    parseSharedExerciseRefs(parsed.exercises),
+    "Can't import this routine: it uses exercises that aren't in your library"
+  );
+  if (resolved.remapped || normalized) blocksJson = JSON.stringify(resolved.blocks);
 
   const newTemplate = await prisma.workoutTemplate.create({
     data: {

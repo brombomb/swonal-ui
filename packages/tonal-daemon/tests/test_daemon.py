@@ -621,6 +621,576 @@ async def test_maintenance_lock_disengages_and_blocks_enable():
     assert bridge.weight_enabled is True
 
 
+# --- Motor serial link loss (Tonal V1 fw 5.2.18.0: the board resets its USB link after ~3 s of
+# host silence and re-enumerates; the old serial handle then fails every write with EIO) --------
+
+import threading
+
+import src.motor_bridge as motor_bridge_mod
+
+
+_LINK_FAKES: list = []
+
+
+@pytest.fixture(autouse=True)
+def _stop_link_fake_readers():
+    """Stop every fake reader thread a test created, including replacements the bridge never got."""
+    yield
+    while _LINK_FAKES:
+        fake = _LINK_FAKES.pop()
+        fake._stop.set()
+        fake._thread.join(timeout=1.0)
+
+
+class LinkFakeController:
+    """swolectl-like sync controller whose serial link can be 'reset'."""
+
+    def __init__(self, name: str, log: list):
+        self.name = name
+        self.log = log
+        self.broken = False
+        self.closed = False
+        self.disable_takes_effect = True  # False: the board keeps reporting its latch on
+        self.sends_samples = True  # False: no telemetry arrives after open (stale last sample)
+        self.configured_profile = object()
+        self.last_announcement = SimpleNamespace(firmware_version="5.2.18.0")
+        self.telemetry = SimpleNamespace(
+            left_cable_position=10.0,
+            right_cable_position=10.0,
+            left_cable_speed=0.0,
+            right_cable_speed=0.0,
+            applied_resistance_lb=0.0,
+            rep_count=0,
+            device_enabled=False,
+        )
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._stop.wait, daemon=True)
+        self._thread.start()
+        _LINK_FAKES.append(self)
+
+    @property
+    def is_open(self) -> bool:
+        return not self.closed
+
+    def _write(self, what: str) -> None:
+        self.log.append((self.name, what))
+        if self.broken:
+            raise OSError(5, "write failed: [Errno 5] I/O error")
+
+    def break_link(self) -> None:
+        """Board reset its USB link: the reader thread exits, writes fail with EIO."""
+        self.broken = True
+        self._stop.set()
+        self._thread.join(timeout=1.0)
+
+    def bring_up(self):
+        self.log.append((self.name, "bring_up"))
+
+    def _new_sample(self, **changes) -> None:
+        """A new telemetry sample (swolectl decodes a new MotorTelemetry object per frame)."""
+        if self.sends_samples:
+            self.telemetry = SimpleNamespace(**dict(vars(self.telemetry), **changes))
+
+    def enable_resistance(self):
+        self._write("enable_resistance")
+        self._new_sample(device_enabled=True, applied_resistance_lb=20.0)
+
+    def disable_resistance(self):
+        self._write("disable_resistance")
+        if self.disable_takes_effect:
+            self._new_sample(device_enabled=False, applied_resistance_lb=0.0)
+        else:
+            self._new_sample()
+
+    def close(self):
+        self.log.append((self.name, "close"))
+        self.closed = True
+        self._stop.set()
+
+
+async def _wait_for(pred, timeout: float = 3.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if pred():
+            return True
+        await asyncio.sleep(0.02)
+    return pred()
+
+
+async def test_motor_link_loss_reports_refuses_then_reconnects_disengaging_first(monkeypatch):
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
+    log: list = []
+    first = LinkFakeController("old", log)
+    second = LinkFakeController("new", log)
+    reconnect_allowed = {"ok": False}
+    factory_ports = []
+
+    def factory(port: str):
+        factory_ports.append(port)
+        if not reconnect_allowed["ok"]:
+            raise OSError(2, "No such file or directory: device still re-enumerating")
+        return second
+
+    cfg = make_test_config(mock_mode=False, watchdog_timeout_sec=60.0)
+    bridge = MotorBridge(cfg, controller=first, controller_factory=factory)
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    await bridge.initialize()
+    try:
+        await bridge.enable_resistance()
+        assert await _wait_for(
+            lambda: any(e.get("type") == "telemetry" and e.get("weight_enabled") for e in events)
+        )
+
+        first.break_link()
+        assert await _wait_for(
+            lambda: any(e.get("reason") == "MOTOR_LINK_LOST" for e in events)
+        ), "link loss was not detected"
+        lost_at = next(i for i, e in enumerate(events) if e.get("reason") == "MOTOR_LINK_LOST")
+        assert bridge.state == "FAULT"
+
+        # While down: commands are refused with a clear error, nothing is queued
+        with pytest.raises(RuntimeError, match="link lost"):
+            await bridge.enable_resistance()
+        with pytest.raises(RuntimeError, match="link lost"):
+            await bridge.toggle_resistance()
+        with pytest.raises(ValueError, match="link lost"):
+            await bridge.set_target_weight(10.0)
+        with pytest.raises(RuntimeError, match="link lost"):
+            await bridge.disable_resistance()
+
+        # Reconnect keeps retrying until the device is back; outage telemetry is never stale
+        assert await _wait_for(lambda: len(factory_ports) >= 2)
+        after = [e for e in events[lost_at:] if e.get("type") == "telemetry"]
+        assert after, "no telemetry during the outage"
+        assert all(e["weight_enabled"] is False and e["applied_resistance_lb"] == 0.0 for e in after)
+        assert all(e.get("link_lost") is True for e in after)
+
+        reconnect_allowed["ok"] = True
+        assert await _wait_for(
+            lambda: any(e.get("type") == "motor_link" and e.get("status") == "restored" for e in events)
+        ), "link was not restored"
+
+        assert first.closed is True
+        new_calls = [what for name, what in log if name == "new"]
+        assert new_calls[:2] == ["bring_up", "disable_resistance"]
+        assert "enable_resistance" not in new_calls
+        assert bridge.weight_enabled is False
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert sum(1 for e in events if e.get("reason") == "MOTOR_LINK_LOST") == 1
+
+        # Normal operation resumes on the new link
+        await bridge.enable_resistance()
+        assert ("new", "enable_resistance") in log
+    finally:
+        bridge._loop_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await bridge._loop_task
+
+
+async def test_single_io_error_is_not_link_loss_but_repeated_ones_are():
+    reads = {"fail": 1}
+
+    async def read_telemetry_frame():
+        if reads["fail"] != 0:
+            if reads["fail"] > 0:
+                reads["fail"] -= 1
+            raise OSError(5, "read failed: [Errno 5] I/O error")
+        return {}
+
+    ctrl = MagicMock()
+    ctrl.get_board_info = None
+    ctrl.bring_up = AsyncMock()
+    ctrl.close = AsyncMock()
+    ctrl.read_telemetry_frame = read_telemetry_frame
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    await bridge.initialize()
+    try:
+        await asyncio.sleep(0.4)  # one transient error, then normal frames
+        assert not any(e.get("reason") == "MOTOR_LINK_LOST" for e in events)
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+
+        reads["fail"] = -1  # fail forever
+        assert await _wait_for(lambda: any(e.get("reason") == "MOTOR_LINK_LOST" for e in events))
+        assert bridge.state == "FAULT"
+    finally:
+        bridge._loop_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await bridge._loop_task
+
+
+# --- Link loss vs. the WebSocket-cleanup and BLE-button paths (review on PR #21) ------------------
+
+import json
+
+
+def test_ws_cleanup_survives_disengage_refused_during_link_loss(monkeypatch, caplog):
+    """While the motor link is down, disable_resistance() raises. The WebSocket disconnect and
+    error cleanups must log that, not crash the handler, and must not mark the weight as off."""
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    daemon_main._cli_mock_override = True
+
+    with TestClient(daemon_main.app) as client:
+        bridge = daemon_main.motor
+        try:
+            for trigger in ("disconnect", "bad_message"):
+                caplog.clear()
+                with client.websocket_connect("/ws") as ws:
+                    ws.send_json({"type": "ping"})
+                    for _ in range(20):
+                        if ws.receive_json().get("type") == "pong":
+                            break
+                    # Live-hardware rules, link down, weight engaged
+                    bridge.mock_mode = False
+                    bridge._link_lost = True
+                    bridge.weight_enabled = True
+                    if trigger == "bad_message":
+                        ws.send_text("not json")  # -> the generic `except Exception` cleanup
+                # Leaving the block closes the client; the TestClient re-raises here any
+                # exception that escaped the server-side handler.
+                assert bridge.weight_enabled is True, trigger  # never claimed off while down
+                assert any(
+                    "Safety disengage after WebSocket client" in r.getMessage()
+                    for r in caplog.records
+                ), trigger
+        finally:
+            bridge._link_lost = False
+            bridge.weight_enabled = False
+            bridge.mock_mode = True
+
+
+async def test_ble_buttons_during_link_loss_are_broadcast_and_reconnect_disengages(monkeypatch):
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
+    log: list = []
+    first = LinkFakeController("old", log)
+    second = LinkFakeController("new", log)
+    reconnect_allowed = {"ok": False}
+
+    def factory(port: str):
+        if not reconnect_allowed["ok"]:
+            raise OSError(2, "No such file or directory: device still re-enumerating")
+        return second
+
+    bridge = MotorBridge(
+        make_test_config(mock_mode=False, watchdog_timeout_sec=60.0),
+        controller=first,
+        controller_factory=factory,
+    )
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    broadcasts: list = []
+
+    async def fake_broadcast(payload: str) -> None:
+        broadcasts.append(json.loads(payload))
+
+    monkeypatch.setattr(daemon_main, "motor", bridge)
+    monkeypatch.setattr(daemon_main, "_broadcast_payload", fake_broadcast)
+    await bridge.initialize()
+    try:
+        await bridge.enable_resistance()
+        first.break_link()
+        assert await _wait_for(lambda: any(e.get("reason") == "MOTOR_LINK_LOST" for e in events))
+        writes_before = len(log)
+
+        for action in ("emergency_stop", "toggle_weight"):
+            await daemon_main.handle_ble_event(
+                {"type": "handle_event", "action": action, "source": "ble"}
+            )
+        assert [b["action"] for b in broadcasts] == ["emergency_stop", "toggle_weight"]
+        assert bridge.weight_enabled is True  # refused, so not claimed off while the link is down
+        assert log[writes_before:] == []  # nothing was written to the dead link
+
+        reconnect_allowed["ok"] = True
+        assert await _wait_for(
+            lambda: any(e.get("type") == "motor_link" and e.get("status") == "restored" for e in events)
+        )
+        new_calls = [what for name, what in log if name == "new"]
+        assert new_calls[:2] == ["bring_up", "disable_resistance"]
+        assert "enable_resistance" not in new_calls  # the refused toggle is not replayed
+        assert bridge.weight_enabled is False
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+    finally:
+        bridge._loop_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await bridge._loop_task
+
+
+async def test_release_port_and_initialize_do_not_inherit_stale_link_lost(monkeypatch):
+    # The telemetry loop never reconnects by itself here, so only release_port()/initialize() act.
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    made: list = []
+
+    def factory(port: str):
+        ctrl = LinkFakeController("c%d" % len(made), log)
+        made.append(ctrl)
+        return ctrl
+
+    first = LinkFakeController("first", log)
+    bridge = MotorBridge(
+        make_test_config(mock_mode=False, watchdog_timeout_sec=60.0),
+        controller=first,
+        controller_factory=factory,
+    )
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+
+    def lost_count() -> int:
+        return sum(1 for e in events if e.get("reason") == "MOTOR_LINK_LOST")
+
+    await bridge.initialize()
+    try:
+        # 1. switch_to_stock() -> switch_to_custom() during an outage: release_port, initialize
+        first.break_link()
+        assert await _wait_for(lambda: lost_count() == 1)
+        await bridge.release_port()
+        assert bridge._link_lost is False
+        assert bridge._link_io_errors == 0
+        assert bridge.state == "STOCK_MODE"
+
+        mark = len(events)
+        await bridge.initialize()
+        assert await _wait_for(
+            lambda: sum(1 for e in events[mark:] if e.get("type") == "telemetry") >= 3
+        )
+        assert not any(e.get("link_lost") for e in events[mark:])
+        assert lost_count() == 1
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert bridge._controller is made[0] and made[0].closed is False
+
+        # 2. initialize() while still link-lost (no release_port, e.g. /api/mode/custom):
+        #    goes through the reconnect path, so the new link's first command is a disengage.
+        made[0].break_link()
+        assert await _wait_for(lambda: lost_count() == 2)
+        await bridge.initialize()
+        assert bridge._link_lost is False
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert made[0].closed is True
+        assert [what for name, what in log if name == "c1"][:2] == ["bring_up", "disable_resistance"]
+        mark = len(events)
+        assert await _wait_for(
+            lambda: sum(1 for e in events[mark:] if e.get("type") == "telemetry") >= 3
+        )
+        assert not any(e.get("link_lost") for e in events[mark:])
+        assert lost_count() == 2
+    finally:
+        bridge._loop_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await bridge._loop_task
+
+
+async def test_initialize_waiting_on_reconnect_fails_if_release_port_runs_first(monkeypatch):
+    # The telemetry loop never reconnects by itself here, so only release_port()/initialize() act.
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    first = LinkFakeController("first", log)
+    bridge = MotorBridge(
+        make_test_config(mock_mode=False, watchdog_timeout_sec=60.0),
+        controller=first,
+        controller_factory=lambda port: LinkFakeController("unexpected", log),
+    )
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    await bridge.initialize()
+    first.break_link()
+    assert await _wait_for(lambda: any(e.get("reason") == "MOTOR_LINK_LOST" for e in events))
+
+    # Stock handoff (release_port) and a custom switch (initialize) race during the outage.
+    # asyncio.Lock is FIFO: release_port queues on _cmd_lock first, then initialize() sees
+    # _link_lost still set and queues behind it inside _try_reconnect().
+    await bridge._cmd_lock.acquire()
+    release = asyncio.ensure_future(bridge.release_port())
+    await asyncio.sleep(0.05)
+    init = asyncio.ensure_future(bridge.initialize())
+    await asyncio.sleep(0.05)
+    assert not release.done() and not init.done()
+    bridge._cmd_lock.release()
+
+    await release
+    with pytest.raises(RuntimeError, match="port was released"):
+        await init
+    # Still in Stock mode with the port released: no controller, no telemetry loop, no new link.
+    assert bridge.state == "STOCK_MODE"
+    assert bridge._controller is None
+    assert bridge._loop_task is None
+    assert not any(name == "unexpected" for name, _ in log)
+
+
+@pytest.mark.parametrize("lost_during", ["profile", "enable"])
+async def test_link_lost_during_enable_keeps_fault_and_skips_later_writes(monkeypatch, lost_during):
+    """The telemetry loop declares link loss without _cmd_lock, so it can happen while
+    enable_resistance() waits on the profile write or the enable write (worker threads)."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    ctrl.configured_profile = None  # enable_resistance() has to send the profile first
+
+    def lose_reader_and_wait():
+        # The reader thread exits but the transport still accepts writes; the bridge's
+        # telemetry loop notices the dead reader while this write is still "in flight".
+        ctrl._stop.set()
+        ctrl._thread.join(timeout=1.0)
+        time.sleep(0.3)
+
+    def configure_resistance(profile):
+        ctrl._write("configure_resistance")
+        if lost_during == "profile":
+            lose_reader_and_wait()
+        ctrl.configured_profile = profile
+
+    real_enable = ctrl.enable_resistance
+
+    def enable_resistance():
+        real_enable()
+        if lost_during == "enable":
+            lose_reader_and_wait()
+
+    ctrl.configure_resistance = configure_resistance
+    ctrl.enable_resistance = enable_resistance
+
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    await bridge.initialize()
+    try:
+        with pytest.raises(RuntimeError, match="link lost"):
+            await bridge.enable_resistance()
+        assert any(e.get("reason") == "MOTOR_LINK_LOST" for e in events)
+        assert bridge.state == "FAULT"  # not overwritten with ACTIVE_WEIGHT_ON
+        if lost_during == "profile":
+            assert ("ctrl", "enable_resistance") not in log  # nothing sent after the loss
+            assert bridge.weight_enabled is False
+        else:
+            # The enable write went out, so the weight counts as possibly engaged (as for a loss
+            # with weight on) until the reconnect's disengage-first clears it.
+            assert bridge.weight_enabled is True
+    finally:
+        bridge._loop_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await bridge._loop_task
+
+
+@pytest.mark.parametrize("board", ["latch_still_on", "no_new_sample"])
+async def test_reconnect_waits_for_board_to_report_resistance_off(monkeypatch, board):
+    """The outage only ends once a telemetry sample received after the reconnect disengage
+    shows the board's own enable latch off; otherwise that link is closed and retried."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.2)
+    log: list = []
+    first = LinkFakeController("old", log)
+    bad = LinkFakeController("bad", log)
+    if board == "latch_still_on":
+        bad.telemetry.device_enabled = True
+        bad.disable_takes_effect = False
+    else:
+        bad.sends_samples = False  # the last sample says off, but nothing new after the disengage
+    good = LinkFakeController("good", log)
+    replacements = [bad, good]
+    bridge = MotorBridge(
+        make_test_config(mock_mode=False, watchdog_timeout_sec=60.0),
+        controller=first,
+        controller_factory=lambda port: replacements.pop(0),
+    )
+    events: list = []
+    restored_on: list = []
+
+    def on_event(ev):
+        events.append(ev)
+        if ev.get("type") == "motor_link" and ev.get("status") == "restored":
+            restored_on.append((bridge._controller.name, ev.get("disengaged")))
+
+    bridge.register_telemetry_callback(on_event)
+    await bridge.initialize()
+    try:
+        first.break_link()
+        assert await _wait_for(lambda: restored_on), "link was not restored"
+        assert restored_on == [("good", True)]  # never restored on the unconfirmed link
+        assert bad.closed is True
+        assert [what for name, what in log if name == "bad"][:2] == ["bring_up", "disable_resistance"]
+        assert [what for name, what in log if name == "good"][:2] == ["bring_up", "disable_resistance"]
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert bridge.weight_enabled is False
+    finally:
+        bridge._loop_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await bridge._loop_task
+
+
+async def test_reconnect_fails_if_new_reader_stops_during_bring_up(monkeypatch):
+    """poll_arm_sensors() swallows write errors, so a replacement link whose reader thread dies
+    during bring-up must be caught before the outage is declared over."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
+    log: list = []
+    first = LinkFakeController("old", log)
+    dying = LinkFakeController("dying", log)
+    good = LinkFakeController("good", log)
+
+    def send_raw(*_args, **_kwargs):  # the arm-sensor queries at the end of bring_up()
+        dying._write("send_raw")
+        dying._stop.set()
+        dying._thread.join(timeout=1.0)
+
+    dying.send_raw = send_raw
+    replacements = [dying, good]
+    bridge = MotorBridge(
+        make_test_config(mock_mode=False, watchdog_timeout_sec=60.0),
+        controller=first,
+        controller_factory=lambda port: replacements.pop(0),
+    )
+    events: list = []
+    restored_on: list = []
+
+    def on_event(ev):
+        events.append(ev)
+        if ev.get("type") == "motor_link" and ev.get("status") == "restored":
+            restored_on.append(bridge._controller.name)
+
+    bridge.register_telemetry_callback(on_event)
+    await bridge.initialize()
+    try:
+        first.break_link()
+        assert await _wait_for(lambda: restored_on), "link was not restored"
+        assert restored_on == ["good"]
+        assert dying.closed is True
+        assert sum(1 for e in events if e.get("reason") == "MOTOR_LINK_LOST") == 1
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+    finally:
+        bridge._loop_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await bridge._loop_task
+
+
+async def test_read_only_reconnect_does_not_claim_a_disengage(monkeypatch, caplog):
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
+    log: list = []
+    first = LinkFakeController("old", log)
+    second = LinkFakeController("new", log)
+
+    def refused():  # swolectl's SafetyPolicy refuses every motor command, disable included
+        raise RuntimeError("motor commands are disabled by SafetyPolicy")
+
+    second.disable_resistance = refused
+    second.sends_samples = False
+    cfg = make_test_config(mock_mode=False, watchdog_timeout_sec=60.0)
+    cfg["safety"]["allow_motor_commands"] = False
+    bridge = MotorBridge(cfg, controller=first, controller_factory=lambda port: second)
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    await bridge.initialize()
+    try:
+        first.break_link()
+        assert await _wait_for(lambda: any(e.get("type") == "motor_link" for e in events))
+        restored = [e for e in events if e.get("type") == "motor_link"]
+        assert [(e["status"], e["disengaged"]) for e in restored] == [("restored", False)]
+        assert not any("resistance off" in r.getMessage() for r in caplog.records)
+    finally:
+        bridge._loop_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await bridge._loop_task
+
+
 @pytest.mark.asyncio
 async def test_uncommanded_hardware_engage_is_disengaged():
     """The motor board latching resistance on without a daemon command must be turned off."""

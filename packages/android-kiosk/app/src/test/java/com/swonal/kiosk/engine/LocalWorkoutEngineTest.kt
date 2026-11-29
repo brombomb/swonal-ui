@@ -1,6 +1,8 @@
 package com.swonal.kiosk.engine
 
 import com.swonal.kiosk.db.SwonalDatabase
+import com.swonal.kiosk.db.useStmt
+import com.swonal.kiosk.model.UnknownExerciseException
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.util.Base64Compat
@@ -11,6 +13,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -122,6 +125,159 @@ class LocalWorkoutEngineTest {
         assertNotNull(completed?.completedAt)
         assertNull(engine.getSessionState().activeSessionId)
         assertEquals(1580.0, completed!!.totalVolume, 0.01)
+    }
+
+    @Test
+    fun `refuses to delete an exercise a live routine uses, naming the routine`() = runBlocking<Unit> {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        val alex = engine.listUsers()[0]
+        val ex = engine.createExercise(name = "Guard Test Curl", muscleGroup = "Arms", accessory = "HANDLES")
+        val tpl = engine.createTemplate(
+            userId = alex.id,
+            name = "Guard Test Arms Day",
+            description = "",
+            unit = "LB",
+            blocks = listOf(
+                WorkoutBlock(
+                    blockType = "STRAIGHT_SET",
+                    restSeconds = 60,
+                    items = listOf(WorkoutBlockItem(exerciseId = ex.id, sets = 3, targetReps = 10, targetWeightLb = 30.0))
+                )
+            )
+        )
+
+        val refused = engine.deleteExercise(ex.id)
+        assertTrue(refused.isFailure)
+        assertTrue(refused.exceptionOrNull()!!.message!!.contains("Guard Test Arms Day"))
+        assertTrue(engine.listExercises().any { it.id == ex.id }, "exercise must still exist")
+
+        // Once the routine is deleted, the exercise can go
+        assertTrue(engine.deleteTemplate(tpl.id))
+        assertTrue(engine.deleteExercise(ex.id).isSuccess)
+        assertTrue(engine.listExercises().none { it.id == ex.id })
+    }
+
+    @Test
+    fun `refuses to delete an exercise whose routine blocks mention it but cannot be read`() = runBlocking<Unit> {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        val alex = engine.listUsers()[0]
+        val ex = engine.createExercise(name = "Guard Test Corrupt", muscleGroup = "Arms", accessory = "HANDLES")
+        val tpl = engine.createTemplate(
+            userId = alex.id,
+            name = "Guard Test Corrupt Routine",
+            description = "",
+            unit = "LB",
+            blocks = listOf(
+                WorkoutBlock(
+                    blockType = "STRAIGHT_SET",
+                    restSeconds = 60,
+                    items = listOf(WorkoutBlockItem(exerciseId = ex.id, sets = 3, targetReps = 10, targetWeightLb = 30.0))
+                )
+            )
+        )
+        db.withDb { c ->
+            c.prepare("UPDATE workout_templates SET blocks_json = ? WHERE id = ?").useStmt { s ->
+                s.bindText(1, """[{"items":[{"exerciseId":"${ex.id}"""")
+                s.bindText(2, tpl.id)
+                s.step()
+            }
+        }
+
+        val refused = engine.deleteExercise(ex.id)
+        assertTrue(refused.isFailure)
+        assertTrue(refused.exceptionOrNull()!!.message!!.contains("Guard Test Corrupt Routine"))
+        assertTrue(engine.listExercises().any { it.id == ex.id }, "exercise must still exist")
+    }
+
+    @Test
+    fun `refuses to delete an exercise when a routine mentioning it has blocks of the wrong shape`() = runBlocking<Unit> {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        val alex = engine.listUsers()[0]
+        val ex = engine.createExercise(name = "Guard Test Shape", muscleGroup = "Arms", accessory = "HANDLES")
+        val tpl = engine.createTemplate(
+            userId = alex.id,
+            name = "Guard Test Shape Routine",
+            description = "",
+            unit = "LB",
+            blocks = listOf(WorkoutBlock(blockType = "STRAIGHT_SET", restSeconds = 60, items = emptyList()))
+        )
+        fun setBlocksJson(json: String) = runBlocking {
+            db.withDb { c ->
+                c.prepare("UPDATE workout_templates SET blocks_json = ? WHERE id = ?").useStmt { s ->
+                    s.bindText(1, json)
+                    s.bindText(2, tpl.id)
+                    s.step()
+                }
+            }
+        }
+        val id = ex.id
+        // Each of these decodes into WorkoutBlock without error (unknown keys ignored,
+        // items defaulting to []), so a check on the decoded blocks would let them through.
+        val wrongShapes = listOf(
+            """[{"exerciseId":"$id"}]""",
+            """[{"items":null,"note":"$id"}]""",
+            """[{"items":[{"exerciseId":["$id"]}]}]""",
+            """[{"items":[{"note":"$id"}]}]""",
+            """[{"items":[["$id"]]}]""",
+            """{"items":[{"exerciseId":"$id"}]}""",
+        )
+        for (json in wrongShapes) {
+            setBlocksJson(json)
+            val refused = engine.deleteExercise(ex.id)
+            assertTrue(refused.isFailure, "delete must be refused for $json")
+            assertTrue(refused.exceptionOrNull()!!.message!!.contains("Guard Test Shape Routine"), json)
+        }
+        assertTrue(engine.listExercises().any { it.id == ex.id }, "exercise must still exist")
+
+        // JSON may escape any character (\u0061 = "a"): the decoded id still counts, in a
+        // well-formed item and in a wrong-shaped routine alike.
+        val escapedId = "\\u%04x".format(id[0].code) + id.substring(1)
+        for (json in listOf(
+            """[{"items":[{"exerciseId":"$escapedId"}]}]""",
+            """[{"items":null,"note":"$escapedId"}]""",
+        )) {
+            setBlocksJson(json)
+            assertTrue(engine.deleteExercise(ex.id).isFailure, "delete must be refused for $json")
+        }
+
+        // Well-formed blocks that only mention the id outside an exerciseId don't block it
+        setBlocksJson("""[{"blockType":"STRAIGHT_SET","items":[],"note":"$id"},""" +
+            """{"blockType":"STRAIGHT_SET","items":[{"exerciseId":"some-other-id","note":"$id"}]}]""")
+        assertTrue(engine.deleteExercise(ex.id).isSuccess)
+    }
+
+    @Test
+    fun `refuses to delete an exercise the queued workout uses until it is dismissed`() = runBlocking<Unit> {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        val alex = engine.listUsers()[0]
+        val ex = engine.createExercise(name = "Guard Test Queued Curl", muscleGroup = "Arms", accessory = "HANDLES")
+        val tpl = engine.createTemplate(
+            userId = alex.id,
+            name = "Guard Test Queued Day",
+            description = "",
+            unit = "LB",
+            blocks = listOf(
+                WorkoutBlock(
+                    blockType = "STRAIGHT_SET",
+                    restSeconds = 60,
+                    items = listOf(WorkoutBlockItem(exerciseId = ex.id, sets = 3, targetReps = 10, targetWeightLb = 30.0))
+                )
+            )
+        )
+        assertNotNull(engine.queueTemplate(tpl.id))
+        // The queued copy keeps the exercise even once the routine itself is gone
+        assertTrue(engine.deleteTemplate(tpl.id))
+
+        val refused = engine.deleteExercise(ex.id)
+        assertTrue(refused.isFailure)
+        assertEquals(
+            "Cannot delete exercise: used by the queued workout \"Guard Test Queued Day\". Start or dismiss it first.",
+            refused.exceptionOrNull()!!.message
+        )
+        assertTrue(engine.listExercises().any { it.id == ex.id }, "exercise must still exist")
+
+        engine.clearQueuedWorkout()
+        assertTrue(engine.deleteExercise(ex.id).isSuccess)
     }
 
     @Test
@@ -253,5 +409,88 @@ class LocalWorkoutEngineTest {
         assertEquals(60, engine.getAutoCompleteTimerSec(taylor.id))
         assertEquals(0, engine.setAutoCompleteTimerSec(alex.id, 0))
         assertEquals(0, engine.getAutoCompleteTimerSec(alex.id))
+    }
+
+    private fun singleItemBlock(exerciseId: String) = listOf(
+        WorkoutBlock(
+            blockType = "STRAIGHT_SET",
+            restSeconds = 60,
+            items = listOf(WorkoutBlockItem(exerciseId = exerciseId, sets = 2, targetReps = 10, targetWeightLb = 30.0))
+        )
+    )
+
+    @Test
+    fun `rejects routines that reference unknown or deleted exercises`() = runBlocking<Unit> {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        val alex = engine.listUsers()[0]
+        val valid = engine.getAppState(daemonConnected = true).exercises.first()
+        val bogus = "00000000-0000-4000-8000-000000000000"
+
+        val createErr = assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { engine.createTemplate(alex.id, "Typo", null, singleItemBlock(valid.id) + singleItemBlock(bogus)) }
+        }
+        assertTrue(createErr.message!!.contains(bogus))
+
+        val tpl = engine.createTemplate(alex.id, "Valid", null, singleItemBlock(valid.id))
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { engine.updateTemplate(tpl.id, blocks = singleItemBlock(bogus)) }
+        }
+        val unchanged = engine.listTemplates(alex.id).first { it.id == tpl.id }
+        assertEquals(valid.id, unchanged.blocks[0].items[0].exerciseId)
+
+        val doomed = engine.createExercise(name = "Soon deleted", muscleGroup = "Test", accessory = "HANDLES")
+        assertTrue(engine.deleteExercise(doomed.id).isSuccess)
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { engine.createTemplate(alex.id, "Uses deleted", null, singleItemBlock(doomed.id)) }
+        }
+    }
+
+    @Test
+    fun `queueTemplate refuses a routine whose exercise was deleted, and queues nothing`() = runBlocking<Unit> {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        val alex = engine.listUsers()[0]
+        val valid = engine.getAppState(daemonConnected = true).exercises.first()
+        val doomed = engine.createExercise(name = "Queued then deleted", muscleGroup = "Test", accessory = "HANDLES")
+        assertTrue(engine.deleteExercise(doomed.id).isSuccess)
+        // Saved without validation (as sync/restore and older versions did), so it still points at
+        // the deleted exercise.
+        val tpl = db.createTemplate(alex.id, "Stale routine", null, singleItemBlock(valid.id) + singleItemBlock(doomed.id))
+        engine.clearQueuedWorkout()
+
+        val err = assertThrows(UnknownExerciseException::class.java) {
+            runBlocking { engine.queueTemplate(tpl.id, alex.id) }
+        }
+        assertEquals(listOf(doomed.id), err.exerciseIds)
+        assertEquals("${UnknownExerciseException.QUEUE_PREFIX}: ${doomed.id}", err.message)
+        assertNull(engine.getSessionState().queuedWorkout)
+
+        // A routine whose exercises all exist still queues.
+        val ok = engine.createTemplate(alex.id, "Fine routine", null, singleItemBlock(valid.id))
+        assertEquals(ok.id, engine.queueTemplate(ok.id, alex.id)?.templateId)
+        assertEquals(ok.id, engine.getSessionState().queuedWorkout?.templateId)
+    }
+
+    @Test
+    fun `database checks routine exercises in one query inside the write transaction`() = runBlocking<Unit> {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        val alex = engine.listUsers()[0]
+        val valid = engine.getAppState(daemonConnected = true).exercises.take(2)
+        val bogus = "00000000-0000-4000-8000-00000000beef"
+        val before = db.listTemplates(alex.id).size
+
+        // Several ids (valid, repeated, unknown) -> only the unknown one is reported, nothing is written.
+        val blocks = singleItemBlock(valid[0].id) + singleItemBlock(valid[1].id) +
+            singleItemBlock(valid[0].id) + singleItemBlock(bogus)
+        val err = assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { db.createTemplate(alex.id, "Mixed", null, blocks, requireKnownExercises = true) }
+        }
+        assertEquals("Unknown exercise id(s): $bogus", err.message)
+        assertEquals(before, db.listTemplates(alex.id).size)
+
+        // Sync/restore callers keep the old lenient behaviour (flag off by default).
+        val lenient = db.createTemplate(alex.id, "Lenient", null, singleItemBlock(bogus))
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { db.updateTemplate(lenient.id, blocks = singleItemBlock(bogus), requireKnownExercises = true) }
+        }
     }
 }
