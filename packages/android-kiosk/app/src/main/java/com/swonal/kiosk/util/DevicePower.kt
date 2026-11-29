@@ -27,6 +27,12 @@ object DevicePower {
     /** Guards a retry from the locked-until-reboot state against double taps. */
     val retryInFlight = AtomicBoolean(false)
 
+    /**
+     * Set for the whole of a first (non-retry) attempt. A retry is refused while it is set, so a
+     * quick failure of the first attempt can't release the lock underneath a retry.
+     */
+    val primaryInFlight = AtomicBoolean(false)
+
     /** Runs power actions outside any activity's lifecycle, so recreating the activity can't cancel one. */
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 

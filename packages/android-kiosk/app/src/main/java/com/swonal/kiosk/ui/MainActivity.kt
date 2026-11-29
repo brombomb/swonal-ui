@@ -172,6 +172,11 @@ class MainActivity : AppCompatActivity() {
         // even across a kiosk process restart.
         if (com.swonal.kiosk.util.DevicePower.restoreLockedUntilReboot(applicationContext)) {
             app.repository.holdEngageBlockForPowerAction()
+            // The daemon may have restarted (and dropped its in-memory lock) since: take it again.
+            val url = app.prefs.localDaemonUrl
+            com.swonal.kiosk.util.DevicePower.scope.launch {
+                com.swonal.kiosk.net.AppUpdateManager.setDaemonMaintenanceLock(url, locked = true)
+            }
         }
         // Release any stale daemon maintenance lock left over from a completed update on fresh launch
         startupLockReleaseJob = lifecycleScope.launch {
@@ -2015,13 +2020,21 @@ class MainActivity : AppCompatActivity() {
         // Locked until reboot after an earlier attempt: the lock stays held, so retrying is safe.
         val retryWhileLocked = power.lockedUntilReboot.get()
         if (retryWhileLocked) {
+            // Not while the first attempt is still running: it may yet fail quickly and release.
+            if (power.primaryInFlight.get()) return
             if (!power.retryInFlight.compareAndSet(false, true)) return
+            if (power.primaryInFlight.get()) {
+                power.retryInFlight.set(false)
+                return
+            }
         } else {
             if (!power.actionInProgress.compareAndSet(false, true)) return
+            power.primaryInFlight.set(true)
             // The update owns the maintenance lock while it installs; releasing it here would drop
             // that lock. Checked after claiming actionInProgress (the update checks it the other
             // way round), so an update and a power action can never both own the lock.
             if (com.swonal.kiosk.net.AppUpdateManager.isUpdateInProgress.get()) {
+                power.primaryInFlight.set(false)
                 power.actionInProgress.set(false)
                 Toast.makeText(this, "Can't ${action.failureVerb} while an update is installing", Toast.LENGTH_LONG).show()
                 return
@@ -2038,7 +2051,14 @@ class MainActivity : AppCompatActivity() {
             // Once the command may still take the device down, nothing is released.
             var lockedUntilReboot = retryWhileLocked
             try {
-                if (!retryWhileLocked) {
+                if (retryWhileLocked) {
+                    // The daemon holds its lock in memory only, so a daemon restart drops it. Take it
+                    // again (it's idempotent) before issuing another command; stay locked if that fails.
+                    if (!com.swonal.kiosk.net.AppUpdateManager.setDaemonMaintenanceLock(daemonUrl, locked = true)) {
+                        showPowerActionNotConfirmedOff(ctx, action, com.swonal.kiosk.util.WeightOffConfirmation.Result.NO_RESPONSE)
+                        return@launch
+                    }
+                } else {
                     // A late startup release must not clear the lock taken below.
                     startupLockReleaseJob?.join()
                     // Daemon-enforced: disengages and refuses every engage path until released or
@@ -2086,7 +2106,7 @@ class MainActivity : AppCompatActivity() {
                     ).show()
                 }
             } finally {
-                if (retryWhileLocked) power.retryInFlight.set(false)
+                if (retryWhileLocked) power.retryInFlight.set(false) else power.primaryInFlight.set(false)
                 if (lockedUntilReboot) {
                     // Keep the daemon lock, the engage block and actionInProgress until reboot.
                     repo.holdEngageBlockForPowerAction()
