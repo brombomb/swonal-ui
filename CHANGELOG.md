@@ -2,6 +2,14 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.4.2](https://github.com/brombomb/swonal-ui/compare/v2.4.1...v2.4.2) (2026-11-29)
+
+
+### Bug Fixes
+
+* **daemon:** reconnect to the motor board after its USB link resets ([#21](https://github.com/brombomb/swonal-ui/issues/21)) ([2f9e32b](https://github.com/brombomb/swonal-ui/commit/2f9e32bc70eab0c71a19f91f1c478219b6c3c4e0))
+* **kiosk,server-app:** follow-ups to [#17](https://github.com/brombomb/swonal-ui/issues/17) from its last review ([#68](https://github.com/brombomb/swonal-ui/issues/68)) ([932f06c](https://github.com/brombomb/swonal-ui/commit/932f06c2fdacb3fad7aa434ccb18e8f533adc142))
+
 ## [2.4.1](https://github.com/brombomb/swonal-ui/compare/v2.4.0...v2.4.1) (2026-11-28)
 
 
