@@ -988,6 +988,8 @@ class MotorBridge:
         for an engaged weight. Returns, under the command lock (after any command that was
         already running, such as a button engage), the state the app needs to know whether its
         declaration came in time: if ``weight_enabled`` is True the weight went on before it.
+        ``persisted`` says whether it was kept for after a daemon restart: True, False (the save
+        failed; it still holds until the daemon restarts), or None when no file is configured.
         """
         if accessory is None:
             normalized: Optional[str] = None
@@ -1003,9 +1005,11 @@ class MotorBridge:
                 self.active_accessory,
             )
         self.expected_accessory = normalized
-        self._save_expected_accessory()
+        persisted = self._save_expected_accessory()
         async with self._cmd_lock:
-            return self.accessory_expectation_state()
+            state = self.accessory_expectation_state()
+        state["persisted"] = persisted
+        return state
 
     def _load_expected_accessory(self) -> Optional[str]:
         """The declaration kept from before a daemon restart, if any.
@@ -1016,10 +1020,14 @@ class MotorBridge:
         safety depends on it), until the app declares again.
         """
         path = self._expected_accessory_path
-        if path is None or not path.exists():
+        if path is None:
             return None
         try:
+            # No exists() check first: on Python 3.8 it raises (PermissionError) for a parent
+            # directory the daemon can't enter, which would abort construction.
             raw = json.loads(path.read_text(encoding="utf-8")).get("expected_accessory")
+        except FileNotFoundError:
+            return None
         except Exception as exc:
             logger.warning("Unreadable expected attachment %s (%s): holding button engages", path, exc)
             return UNKNOWN_ACCESSORY
@@ -1032,22 +1040,29 @@ class MotorBridge:
         logger.info("Kept expected attachment %s (active %s)", normalized, self.active_accessory)
         return normalized
 
-    def _save_expected_accessory(self) -> None:
+    def _save_expected_accessory(self) -> Optional[bool]:
+        """Keep the declaration for after a restart: True if kept (or the file removed on a
+        clear), False if that failed, None when no file is configured (``--mock``)."""
         path = self._expected_accessory_path
         if path is None:
-            return
+            return None
         try:
             if self.expected_accessory is None:
-                if path.exists():
+                try:
                     path.unlink()
+                except FileNotFoundError:
+                    pass
             else:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(
                     json.dumps({"expected_accessory": self.expected_accessory}), encoding="utf-8"
                 )
         except Exception as exc:
-            # The in-memory declaration still holds; only a daemon restart would forget it.
+            # The in-memory declaration still holds; only a daemon restart would lose it (or, for
+            # a failed clear, keep holding the old one). The reply reports it (persisted: false).
             logger.warning("Could not save expected attachment to %s: %s", path, exc)
+            return False
+        return True
 
     def accessory_expectation_state(self) -> dict:
         expected = self.expected_accessory

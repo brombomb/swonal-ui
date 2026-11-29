@@ -390,9 +390,15 @@ async def websocket_endpoint(websocket: WebSocket):
                         json.dumps({"type": "error", "command": msg_type, "message": str(exc)})
                     )
                 else:
-                    await websocket.send_text(
-                        json.dumps(dict(state, type="accessory_expectation"))
-                    )
+                    reply = dict(state, type="accessory_expectation")
+                    if state.get("persisted") is False:
+                        # Holds now, but a daemon restart would not keep it: flag it, so the
+                        # kiosk doesn't count on it surviving one (it re-declares on reconnect).
+                        reply["code"] = "NOT_PERSISTED"
+                        reply["message"] = (
+                            "Declared, but not saved: a daemon restart will not keep it"
+                        )
+                    await websocket.send_text(json.dumps(reply))
             elif msg_type == "set_arm_positions":
                 if not motor.mock_mode:
                     await websocket.send_text(

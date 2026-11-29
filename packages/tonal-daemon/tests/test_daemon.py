@@ -1455,6 +1455,7 @@ async def test_button_engage_refused_while_expected_attachment_differs(monkeypat
         "active_accessory": "HANDLES",
         "button_engage_held": True,
         "weight_enabled": False,
+        "persisted": None,  # --mock with no file configured
     }
 
     with pytest.raises(ButtonEngageRefused) as refused:
@@ -1573,6 +1574,7 @@ def test_websocket_expect_accessory_ack_error_and_health(monkeypatch):
             assert ack["active_accessory"] == "HANDLES"
             assert ack["button_engage_held"] is True
             assert ack["weight_enabled"] is False
+            assert "code" not in ack  # a normal acknowledgement
             assert client.get("/health").json()["expected_accessory"] == "BAR"
 
             ws.send_json({"type": "expect_accessory", "accessory": "NOPE"})
@@ -1784,3 +1786,63 @@ def test_mock_mode_keeps_no_declaration_on_disk_unless_configured():
     live = MotorBridge(make_test_config(mock_mode=False))
     assert live._expected_accessory_path is not None
     assert live._expected_accessory_path.name == "swonal-expected-accessory.json"
+
+
+def test_kept_declaration_load_survives_unreachable_directory(tmp_path, monkeypatch):
+    """A path whose directory the daemon can't enter (PermissionError) must not abort startup;
+    it loads as UNKNOWN (held). A missing file is no declaration."""
+    config = make_test_config(mock_mode=True)
+    config["daemon"]["expected_accessory_path"] = str(tmp_path / "missing" / "expected.json")
+    assert MotorBridge(config).expected_accessory is None
+
+    config["daemon"]["expected_accessory_path"] = str(tmp_path / "locked" / "expected.json")
+
+    def denied(self, *args, **kwargs):
+        raise PermissionError(13, "Permission denied", str(self))
+
+    monkeypatch.setattr(motor_bridge_mod.Path, "exists", denied)
+    monkeypatch.setattr(motor_bridge_mod.Path, "read_text", denied)
+    assert MotorBridge(config).expected_accessory == motor_bridge_mod.UNKNOWN_ACCESSORY
+
+
+@pytest.mark.asyncio
+async def test_failed_save_still_holds_and_is_reported(tmp_path, monkeypatch):
+    config = make_test_config(mock_mode=True)
+    config["daemon"]["expected_accessory_path"] = str(tmp_path / "expected.json")
+    bridge = MotorBridge(config)
+    assert (await bridge.set_expected_accessory("BAR"))["persisted"] is True
+
+    def read_only(self, *args, **kwargs):
+        raise OSError(30, "Read-only file system", str(self))
+
+    monkeypatch.setattr(motor_bridge_mod.Path, "write_text", read_only)
+    monkeypatch.setattr(motor_bridge_mod.Path, "unlink", read_only)
+    state = await bridge.set_expected_accessory("ROPE")
+    assert state["persisted"] is False
+    assert bridge.expected_accessory == "ROPE"  # still holds in memory
+    with pytest.raises(ButtonEngageRefused):
+        await bridge.toggle_resistance(from_button=True)
+    assert (await bridge.set_expected_accessory(None))["persisted"] is False
+
+    assert (await MotorBridge(make_test_config(mock_mode=True)).set_expected_accessory("BAR"))[
+        "persisted"
+    ] is None  # no file configured
+
+
+def test_websocket_expect_accessory_flags_unsaved_declaration(monkeypatch):
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    daemon_main._cli_mock_override = True
+
+    with TestClient(daemon_main.app) as client:
+        monkeypatch.setattr(daemon_main.motor, "_save_expected_accessory", lambda: False)
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "expect_accessory", "accessory": "BAR"})
+            for _ in range(30):
+                msg = ws.receive_json()
+                if msg.get("type") == "accessory_expectation":
+                    break
+            assert msg["type"] == "accessory_expectation"
+            assert msg["expected_accessory"] == "BAR"
+            assert msg["persisted"] is False
+            assert msg["code"] == "NOT_PERSISTED"
+        daemon_main.motor.expected_accessory = None
