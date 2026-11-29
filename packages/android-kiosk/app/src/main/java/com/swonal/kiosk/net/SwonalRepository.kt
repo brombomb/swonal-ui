@@ -512,7 +512,7 @@ class SwonalRepository(
             MotorAccessoryGate.allowsAutomaticSend(
                 authRequired = _uiStateFlow.value.authRequired,
                 engaged = isWeightCurrentlyEngaged(),
-                nowMs = System.currentTimeMillis(),
+                nowMs = monotonicNowMs(),
                 lastFrameAtMs = maxOf(lastLocalTelemetryAtMs, lastServerTelemetryAtMs),
                 lastEngageRequestAtMs = lastEnableTapMs.get()
             )
@@ -554,7 +554,7 @@ class SwonalRepository(
     private var lastServerFrameAtMs: Long = 0L
     @Volatile
     private var lastServerTelemetryAtMs: Long = 0L
-    /** When the last frame arrived from the local daemon, so the accessory gate knows it is current. */
+    /** When the last frame arrived from the local daemon (monotonic, see monotonicNowMs), so the accessory gate knows it is current. */
     @Volatile
     private var lastLocalTelemetryAtMs: Long = 0L
     @Volatile
@@ -579,7 +579,6 @@ class SwonalRepository(
         // connection, its first frame decides whether to send the attachment again.
         localDaemon.onTelemetryAccessory = { frame, firstOfConnection, previous ->
             if (firstOfConnection) motorAccessoryGate.restoreAfterReconnect(frame.accessory, previous)
-            motorAccessoryGate.noteReported(frame.accessory)
         }
         localDaemon.start()
 
@@ -603,7 +602,7 @@ class SwonalRepository(
 
             managedJobs += scope.launch {
                 localDaemon.localTelemetry.collect { frame ->
-                    lastLocalTelemetryAtMs = System.currentTimeMillis()
+                    lastLocalTelemetryAtMs = monotonicNowMs()
                     emitRawLocalBroadcast(
                         SwonalJson.encodeToString(
                             buildJsonObject {
@@ -623,7 +622,7 @@ class SwonalRepository(
                         )
                     )
                     val ui = _uiStateFlow.value
-                    val serverStalled = (System.currentTimeMillis() - lastServerTelemetryAtMs) > 500L
+                    val serverStalled = (monotonicNowMs() - lastServerTelemetryAtMs) > 500L
                     if (ui.syncMode == SyncMode.STANDALONE || !ui.wsConnected || !ui.daemonConnected || serverStalled) {
                         handleTelemetryFrame(frame, TelemetrySource.LOCAL)
                     }
@@ -1228,7 +1227,7 @@ class SwonalRepository(
                 }
             }
             is WsInboundMessage.Telemetry -> {
-                lastServerTelemetryAtMs = System.currentTimeMillis()
+                lastServerTelemetryAtMs = monotonicNowMs()
                 handleTelemetryFrame(msg.frame, TelemetrySource.SERVER)
                 noteServerDaemonAccessory(msg.frame)
             }
@@ -1420,9 +1419,11 @@ class SwonalRepository(
             return
         }
 
-        val now = System.currentTimeMillis()
+        // Monotonic, like the telemetry timestamps the accessory gate compares this with: a wall-clock
+        // step back can't make the debounce or the gate's "frame after the engage" check stick.
+        val now = monotonicNowMs()
         val prevTap = lastEnableTapMs.get()
-        if (now - prevTap < 350L) return
+        if (prevTap > 0L && now - prevTap < 350L) return
         lastEnableTapMs.set(now)
 
         // A held attachment change (e.g. before the first telemetry frame) goes out first, on the
@@ -1610,7 +1611,6 @@ class SwonalRepository(
             checkServerDaemonAccessory = false
             motorAccessoryGate.restoreAfterReconnect(frame.accessory, serverLastSeenAccessory)
         }
-        motorAccessoryGate.noteReported(frame.accessory)
         serverLastSeenAccessory = frame.accessory
     }
 
@@ -1691,7 +1691,8 @@ class SwonalRepository(
                 }
                 true
             }
-            if (!current) return@launch
+            // Overtaken while it ran: the newer switch does the refresh and the weight suggestion.
+            if (!current || switchUserSeq.get() != seq) return@launch
             refreshUserScopedData(userId)
             if (!isWeightCurrentlyEngaged()) {
                 val exId = _uiStateFlow.value.activeExercise?.id
@@ -2045,8 +2046,8 @@ class SwonalRepository(
 
     private suspend fun logCompletedSetInternal(repsOverride: Int? = null) {
         if (!logSetInFlight.compareAndSet(false, true)) return
-        // A tap on an attachment while the set is logged (the reads below suspend) wins over the
-        // next step's or partner's attachment.
+        // A tap on an attachment while the set is logged (the reads below suspend) wins over a
+        // free-lift partner rotation's attachment (same exercise); a routine's next step still applies.
         val gateGeneration = motorAccessoryGate.generation
         try {
             val ui = _uiStateFlow.value
@@ -2149,9 +2150,9 @@ class SwonalRepository(
                     }
                     // Resolve for whoever lifts next (the rotated partner, in Work-In). The partner's
                     // weight was already set by the engine, so only a solo advance sets it here.
-                    if (nextEx != null) {
-                        motorAccessoryGate.applyIfUnchangedSince(updatedUi.accessoryFor(nextEx, nextStep, effectiveUid), gateGeneration)
-                    }
+                    // A new exercise: apply its attachment even if the lifter tapped one while the set
+                    // was being logged (that tap was for the set just finished).
+                    if (nextEx != null) applyMotorAccessory(updatedUi.accessoryFor(nextEx, nextStep, effectiveUid))
                     if (resp.partnerRotation == null) {
                         setWeight(nextStep.targetWeightLb, nextStep.mode, nextStep.modifierPct, allowWhileEngaged = false)
                     }
@@ -2705,5 +2706,16 @@ class SwonalRepository(
 }
 
 /** Copy of this map with [key] set to [value], or removed when [value] is null. */
+/**
+ * Milliseconds on a clock that never steps, for the accessory gate's timing (telemetry freshness,
+ * engage settle). Not android.os.SystemClock, which is a throwing stub in JVM unit tests.
+ */
+private fun monotonicNowMs(): Long = (System.nanoTime() - MONOTONIC_BASE_NS) / 1_000_000L + MONOTONIC_OFFSET_MS
+
+// System.nanoTime's origin is arbitrary (it can be negative): count from class load instead, plus an
+// hour, so every reading is positive and a 0 ("never") always compares as long ago.
+private val MONOTONIC_BASE_NS = System.nanoTime()
+private const val MONOTONIC_OFFSET_MS = 3_600_000L
+
 private fun Map<String, String>.withEntry(key: String, value: String?): Map<String, String> =
     if (value == null) this - key else this + (key to value)

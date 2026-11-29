@@ -108,42 +108,47 @@ class MotorAccessoryGateTest {
     }
 
     @Test
-    fun `a daemon that came back on its HANDLES boot default gets back what it had`() {
-        // Nothing of ours unconfirmed: restore what the daemon reported (another client's BAR, say).
+    fun `a daemon that came back on its HANDLES boot default gets this Kiosk's attachment back`() {
+        gate.sendNow("BAR")
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "BAR")
+        assertEquals(listOf("BAR", "BAR"), sent)
+
+        // Under load the restore waits for resistance to be off, like any automatic change.
+        engaged = true
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "BAR")
+        assertEquals("BAR", gate.pending)
+        engaged = false
+        gate.flush()
+        assertEquals(listOf("BAR", "BAR", "BAR"), sent)
+    }
+
+    @Test
+    fun `with no attachment of its own the Kiosk restores what the daemon had`() {
         gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "BAR")
         assertEquals(listOf("BAR"), sent)
         assertEquals("BAR", gate.target)
-
-        // Under load the restore waits for resistance to be off, like any automatic change.
-        gate.noteReported("BAR")
-        engaged = true
-        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "ROPE")
-        assertEquals("ROPE", gate.pending)
-        engaged = false
-        gate.flush()
-        assertEquals(listOf("BAR", "ROPE"), sent)
     }
 
     @Test
-    fun `a pick no frame has confirmed wins over what the daemon reported before`() {
+    fun `stale frames can't make a restore bring back an attachment the lifter replaced`() {
+        // BAR, then an automatic ROPE, then the lifter taps BAR straight back. Frames from before
+        // either change still say BAR, then ROPE; the daemon restarts before it takes the last BAR.
         gate.sendNow("BAR")
-        // A frame the daemon built before it took BAR still says ROPE; then the link drops and the
-        // daemon restarts on HANDLES. BAR was never reported back, so BAR goes again, not ROPE.
-        gate.noteReported("ROPE")
-        assertFalse(gate.targetAcknowledged)
+        gate.apply("ROPE")
+        gate.sendNow("BAR")
         gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "ROPE")
-        assertEquals(listOf("BAR", "BAR"), sent)
+        assertEquals(listOf("BAR", "ROPE", "BAR", "BAR"), sent)
         assertEquals("BAR", gate.target)
     }
 
     @Test
-    fun `a confirmed pick of this Kiosk loses to what the daemon reported after it`() {
+    fun `a restore doesn't count as a change for slow callers`() {
         gate.sendNow("ROPE")
-        gate.noteReported("ROPE")
-        assertTrue(gate.targetAcknowledged)
-        // Another client then switched the daemon to BAR, and it restarted on HANDLES.
-        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "BAR")
-        assertEquals(listOf("ROPE", "BAR"), sent)
+        val since = gate.generation
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "ROPE")
+        assertEquals(since, gate.generation)
+        assertTrue(gate.applyIfUnchangedSince("BAR", since))
+        assertEquals(listOf("ROPE", "ROPE", "BAR"), sent)
     }
 
     @Test

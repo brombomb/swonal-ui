@@ -31,16 +31,9 @@ class MotorAccessoryGate(
         private set
 
     /**
-     * Whether a telemetry frame has reported [target] since it was last set. Until then the daemon
-     * may not have it yet (in flight, or lost with a dropped link), so a restore after a restart
-     * sends [target] rather than whatever the daemon reported before. Telemetry arrival order can't
-     * say whether a report came before or after a set, but a report of the value itself can.
+     * Bumped by every [sendNow] and [apply] (not by [restoreAfterReconnect], which only re-sends an
+     * earlier intent), so a slow caller can tell whether anything changed since it began.
      */
-    @Volatile
-    var targetAcknowledged: Boolean = true
-        private set
-
-    /** Bumped by every [sendNow] and [apply], so a slow caller can tell whether anything changed since it began. */
     @Volatile
     var generation: Long = 0L
         private set
@@ -73,38 +66,36 @@ class MotorAccessoryGate(
     fun apply(accessory: String) {
         synchronized(lock) {
             setTarget(accessory)
-            if (!canSendNow()) {
-                pending = accessory
-                return
-            }
-            pending = if (send(accessory)) null else accessory
+            deliverOrHold(accessory)
         }
     }
 
-    /** A telemetry frame reported [accessory]: if that is [target], the daemon has it. */
-    fun noteReported(accessory: String) {
-        synchronized(lock) {
-            if (target?.equals(accessory, ignoreCase = true) == true) targetAcknowledged = true
+    private fun deliverOrHold(accessory: String) {
+        if (!canSendNow()) {
+            pending = accessory
+            return
         }
+        pending = if (send(accessory)) null else accessory
     }
 
     /**
      * The first frame on a link to the daemon that just (re)connected reports [reported]; before the
      * link went away the daemon last reported [lastSeen]. If it now shows its boot default, it may
-     * have restarted and lost its attachment, so send the newest intent again (held like [apply]):
-     * this Kiosk's [target] if no frame has reported it yet (e.g. a tap while the link was down), else
-     * what the daemon had, whoever picked it. Nothing is sent if that already matches, and a change
-     * this Kiosk is holding wins (it goes out on the next idle frame). One step under the lock, so a
-     * concurrent [sendNow] is never overwritten.
+     * have restarted and lost its attachment, so send this Kiosk's [target] again (held like
+     * [apply]), or, if this Kiosk never set one, what the daemon had. Telemetry can't prove whether
+     * the daemon applied a set before it went down (a frame built earlier can still carry the old
+     * value), so the Kiosk's own last intent wins. Nothing is sent if that already matches, and a
+     * change this Kiosk is holding wins (it goes out on the next idle frame). One step under the
+     * lock, so a concurrent [sendNow] is never overwritten; it doesn't bump [generation].
      */
     fun restoreAfterReconnect(reported: String, lastSeen: String?) {
         synchronized(lock) {
             if (pending != null) return
             if (!reported.equals(DAEMON_BOOT_ACCESSORY, ignoreCase = true)) return
-            val mine = target
-            val restoreTo = if (mine != null && !targetAcknowledged) mine else (lastSeen ?: mine)
-            if (restoreTo == null || restoreTo.equals(reported, ignoreCase = true)) return
-            apply(restoreTo)
+            val restoreTo = target ?: lastSeen ?: return
+            if (restoreTo.equals(reported, ignoreCase = true)) return
+            target = restoreTo
+            deliverOrHold(restoreTo)
         }
     }
 
@@ -141,7 +132,6 @@ class MotorAccessoryGate(
 
     private fun setTarget(accessory: String) {
         target = accessory
-        targetAcknowledged = false
         generation++
     }
 
