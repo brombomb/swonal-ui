@@ -121,6 +121,15 @@ class LocalDaemonFailSafeClient(
      * yet: the daemon may just have restarted on HANDLES, and nothing else (not even a fresh frame
      * relayed by the server, which may predate the restart) shows that yet.
      */
+    /**
+     * Whether [ws] is a connection whose first frame has been through [onTelemetryAccessory]. Checked
+     * on the socket an engage actually picked, so a connection that opened after the admission check
+     * can't carry the enable before its restore. The flag is set only after the callback returns,
+     * and the restore it queues needs the gate's lock, so while an engage holds that lock a socket
+     * can't become reconciled without its restore already being in the handoff.
+     */
+    fun isReconciled(ws: WebSocket): Boolean = ws === reconciledSocket
+
     fun isConnectionAwaitingFirstFrame(): Boolean {
         val ws = currentSocket() ?: return false
         return ws !== reconciledSocket

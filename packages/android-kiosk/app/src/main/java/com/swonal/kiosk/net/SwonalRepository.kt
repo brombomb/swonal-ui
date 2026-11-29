@@ -707,7 +707,10 @@ class SwonalRepository(
 
             managedJobs += scope.launch {
                 localEngine.sessionStateFlow.collect { sState ->
-                    _uiStateFlow.update { it.copy(sessionState = sState) }
+                    // The engine's state now, not the value this collector was handed: that one can
+                    // be older than a direct update made since (e.g. a routine start publishing its
+                    // session), and applying it late would put a stale session back.
+                    _uiStateFlow.update { it.copy(sessionState = localEngine.getSessionState()) }
                     emitRawLocalBroadcast(
                         SwonalJson.encodeToString(
                             buildJsonObject {
@@ -1546,12 +1549,17 @@ class SwonalRepository(
         // showing weight on may have arrived since the check above.
         var weightNowUnknown = false
         val engaged = synchronized(frameAdmissionLock) { motorAccessoryGate.engageAfterFlush { held, route ->
+            // The socket is picked first and the checks apply to it: a local connection that opened
+            // after the check above (onOpen doesn't take frameAdmissionLock) must have reconciled its
+            // first frame, so the daemon's HANDLES restore is in [held] ahead of the enable.
+            val ws = pickMotorSocket(route)
+            val unreconciledLocal = ws != null && ws === localDaemon.currentSocket() && !localDaemon.isReconciled(ws)
             // Against the engage before this one: this tap was just recorded as an engage request.
-            if (!weightOffConfirmed(monotonicNowMs(), prevTap)) {
+            if (unreconciledLocal || !weightOffConfirmed(monotonicNowMs(), prevTap)) {
                 weightNowUnknown = true
                 MotorAccessoryGate.Handoff.NOT_SENT
             } else {
-                engageHandoff(held, route)
+                engageHandoff(held, ws)
             }
         } }
         if (weightNowUnknown) {
@@ -1573,11 +1581,12 @@ class SwonalRepository(
     }
 
     /**
-     * Sends [held] (if any) and then `enable_weight` on one socket: [route] if the gate gave one,
-     * else the local link, else the server. Reports what went out (see [MotorAccessoryGate.Handoff]).
+     * Sends [held] (if any) and then `enable_weight` on [ws], the one socket [pickMotorSocket] chose
+     * (the gate's route if it gave one, else the local link, else the server). Reports what went out
+     * (see [MotorAccessoryGate.Handoff]).
      */
-    private fun engageHandoff(held: String?, route: Any?): MotorAccessoryGate.Handoff {
-        val ws = pickMotorSocket(route) ?: return MotorAccessoryGate.Handoff.NOT_SENT
+    private fun engageHandoff(held: String?, ws: WebSocket?): MotorAccessoryGate.Handoff {
+        if (ws == null) return MotorAccessoryGate.Handoff.NOT_SENT
         val viaLocal = ws === localDaemon.currentSocket()
         if (held != null && !sendAccessoryOn(ws, viaLocal, held)) return MotorAccessoryGate.Handoff.NOT_SENT
         val enabled = if (viaLocal) {

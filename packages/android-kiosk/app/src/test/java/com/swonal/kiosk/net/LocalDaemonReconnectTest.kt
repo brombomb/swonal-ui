@@ -95,6 +95,8 @@ class LocalDaemonReconnectTest {
         daemon1.send(frame("BAR"))
         waitUntil("first frame reconciled") { client.hasReconciledCurrentConnection() }
         assertFalse(client.isConnectionAwaitingFirstFrame())
+        val daemon1Client = client.currentSocket()!!
+        assertTrue(client.isReconciled(daemon1Client))
         assertEquals("BAR", firstFrames.poll(1, TimeUnit.SECONDS))
 
         // The daemon restarts: the old connection drops, so its frames stop counting at once.
@@ -109,14 +111,19 @@ class LocalDaemonReconnectTest {
         val daemon2 = daemonSockets.poll(10, TimeUnit.SECONDS)!!
         waitUntil("second connection") { client.currentSocket() != null }
         assertFalse(client.hasReconciledCurrentConnection())
-        // Open before its first frame: admission is held, even if the server's frames look fresh.
+        // Open before its first frame: admission is held, even if the server's frames look fresh,
+        // and the new socket isn't reconciled even though the old one was (an engage that picks it
+        // after the admission check is refused).
         assertTrue(client.isConnectionAwaitingFirstFrame())
+        assertTrue(client.isReconciled(daemon1Client))
+        assertFalse(client.isReconciled(client.currentSocket()!!))
 
         // Its first frame (the HANDLES boot default) is being reconciled: still not until it's done.
         daemon2.send(frame("HANDLES"))
         assertTrue(inCallback.await(5, TimeUnit.SECONDS))
         assertFalse(client.hasReconciledCurrentConnection())
         assertTrue(client.isConnectionAwaitingFirstFrame())
+        assertFalse(client.isReconciled(client.currentSocket()!!))
         releaseCallback.countDown()
         waitUntil("second frame reconciled") { client.hasReconciledCurrentConnection() }
         assertFalse(client.isConnectionAwaitingFirstFrame())
