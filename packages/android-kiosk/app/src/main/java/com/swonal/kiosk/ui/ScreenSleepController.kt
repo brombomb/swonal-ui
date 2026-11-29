@@ -28,6 +28,7 @@ import com.swonal.kiosk.theme.SwonalPalette
 import com.swonal.kiosk.theme.SwonalThemeTokens
 import com.swonal.kiosk.util.IdleActivityTracker
 import com.swonal.kiosk.util.ScreenSleepPolicy
+import com.swonal.kiosk.util.WeightOffConfirmation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -44,7 +45,14 @@ import kotlinx.coroutines.launch
  * it (a real screen-off on Android 6 disables the touchscreen and needs the power button).
  * Because the kiosk never leaves the foreground, the UI heartbeat stays alive. Any activity
  * while blanked (Companion command, voice, cable or arm movement) or a blocking condition
- * (e.g. weight engaged from a phone) wakes the screen within one tick.
+ * wakes the screen within one tick.
+ *
+ * Weight is always off while asleep, so the screen always wakes with weight off: kiosk engage
+ * requests are refused while blanked, and if anything still reports weight engaged (e.g. the
+ * separate server app talking to the daemon directly) it is turned off and the screen wakes.
+ *
+ * [sleepNow] (Quick Preferences → Power → Sleep) turns weight off and blanks the screen the
+ * same way on demand, whatever the timeout setting is, and wakes on the same rules.
  */
 class ScreenSleepController(private val activity: AppCompatActivity) {
 
@@ -62,6 +70,58 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
     private var lastTickMs: Long? = null
     private var screenWasOn = true
 
+    /** [IdleActivityTracker.clock] time when [sleepNow] blanked the screen, or null when not manually asleep. */
+    private var manualSleepStartedMs: Long? = null
+
+    /** Bumped each time the kiosk stops, so a [sleepNow] that was waiting through a stop gives up. */
+    private var stopGeneration = 0
+
+    /**
+     * Turns weight off (waiting for fresh telemetry to confirm it), then blanks the screen (touch
+     * anywhere to wake). Returns null on success, or a message saying why it didn't sleep:
+     * a rest timer is running, an update is installing, or weight couldn't be confirmed off.
+     */
+    suspend fun sleepNow(): String? {
+        if (activity.isFinishing || activity.isDestroyed) return "Can't sleep right now"
+        val repo = app.repository
+        if (repo.uiStateFlow.value.restSecondsRemaining > 0) return "Can't sleep while a rest timer is running"
+        if (AppUpdateManager.isUpdateInProgress.get()) return "Can't sleep while an update is installing"
+
+        // Refuse new engage requests first, then turn weight off and wait for confirmation.
+        val generation = stopGeneration
+        repo.setEngageBlockedWhileAsleep(true)
+        val confirmation = repo.disableWeightAndConfirmOff()
+        // The confirm can take seconds. If the kiosk was stopped meanwhile (even if it has started
+        // again since), its tick loop has already run wake() and released the engage block, so this
+        // request is stale: give up instead of blanking or touching the block again.
+        if (generation != stopGeneration) return "Can't sleep right now"
+        if (confirmation != WeightOffConfirmation.Result.CONFIRMED_OFF) {
+            if (blankOverlay == null) repo.setEngageBlockedWhileAsleep(false)
+            return if (confirmation == WeightOffConfirmation.Result.STILL_ENGAGED) {
+                "Tonal still reports weight engaged, so it won't sleep. Press WEIGHT OFF and try again."
+            } else {
+                "Couldn't confirm weight is off (the motor isn't reporting), so Tonal won't sleep. " +
+                    "Press WEIGHT OFF, check the motor connection, and try again."
+            }
+        }
+        if (activity.isFinishing || activity.isDestroyed ||
+            !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+        ) {
+            repo.setEngageBlockedWhileAsleep(false)
+            return "Can't sleep right now"
+        }
+        dismissWarning()
+        if (blankOverlay == null) blankScreen()
+        if (blankOverlay == null) {
+            repo.setEngageBlockedWhileAsleep(false)
+            return "Couldn't turn the screen off"
+        }
+        // The tap on "Sleep" was the last activity; anything noted after this point wakes up.
+        IdleActivityTracker.noteActivity()
+        manualSleepStartedMs = IdleActivityTracker.clock()
+        return null
+    }
+
     fun attach() {
         activity.lifecycleScope.launch {
             activity.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -73,6 +133,7 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
                         delay(TICK_MS)
                     }
                 } finally {
+                    stopGeneration++
                     dismissWarning()
                     wake()
                 }
@@ -110,12 +171,34 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
             lastTickMs = now
         }
 
-        val repo = app.repository
         trackCableMovement()
 
-        val blocked = repo.isWeightCurrentlyEngaged() ||
-            repo.uiStateFlow.value.restSecondsRemaining > 0 ||
-            AppUpdateManager.isUpdateInProgress.get()
+        // Weight is never left on while asleep (e.g. engaged by the server app straight at the
+        // daemon): turn it off; the blocking check below then wakes the screen.
+        if (blankOverlay != null && app.repository.isWeightCurrentlyEngaged()) {
+            app.repository.disableWeight()
+        }
+
+        val blocked = isBlocked()
+
+        val manualStart = manualSleepStartedMs
+        if (manualStart != null) {
+            if (blankOverlay == null) {
+                manualSleepStartedMs = null
+            } else if (
+                ScreenSleepPolicy.shouldWakeFromManualSleep(
+                    sleepStartedMs = manualStart,
+                    nowMs = IdleActivityTracker.clock(),
+                    idleMs = IdleActivityTracker.idleMs(),
+                    blocked = blocked
+                )
+            ) {
+                wake()
+            } else {
+                // Manually asleep: the timeout setting (maybe Off) must not wake the screen.
+                return
+            }
+        }
 
         val decision = ScreenSleepPolicy.decide(
             timeoutMinutes = app.prefs.screenSleepTimeoutMinutes,
@@ -174,6 +257,13 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
         lastArmPositions = arms
     }
 
+    private fun isBlocked(): Boolean {
+        val repo = app.repository
+        return repo.isWeightCurrentlyEngaged() ||
+            repo.uiStateFlow.value.restSecondsRemaining > 0 ||
+            AppUpdateManager.isUpdateInProgress.get()
+    }
+
     private fun showWarning(secondsLeft: Int) {
         if (activity.isFinishing || activity.isDestroyed) return
         val existing = warningDialog
@@ -209,11 +299,15 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
         if (runCatching { overlay.show() }.isFailure) {
             blankOverlay = null
             IdleActivityTracker.noteActivity()
+            return
         }
+        app.repository.setEngageBlockedWhileAsleep(true)
     }
 
     /** Removes the blank overlay (restoring brightness) and restarts the idle countdown. */
     private fun wake() {
+        manualSleepStartedMs = null
+        app.repository.setEngageBlockedWhileAsleep(false)
         val overlay = blankOverlay ?: return
         blankOverlay = null
         runCatching { if (overlay.isShowing) overlay.dismiss() }
