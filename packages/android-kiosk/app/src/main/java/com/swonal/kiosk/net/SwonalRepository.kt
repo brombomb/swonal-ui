@@ -533,7 +533,11 @@ class SwonalRepository(
         // A server frame between publishing its weight state and reconciling its attachment: the
         // timestamp still belongs to the previous frame, so "off" isn't confirmed for this one yet.
         if (reconcilingServerFrame) return false
-        val lastFrameAtMs = maxOf(lastLocalTelemetryAtMs, lastServerTelemetryAtMs)
+        // A local frame counts only while its connection is still open and that connection's first
+        // frame has been reconciled: a frame from a socket that dropped (or one reopened before its
+        // first frame, e.g. after a daemon restart on HANDLES) says nothing about the motor now.
+        val localAtMs = if (localDaemon.hasReconciledCurrentConnection()) lastLocalTelemetryAtMs else 0L
+        val lastFrameAtMs = maxOf(localAtMs, lastServerTelemetryAtMs)
         val engaged = isWeightCurrentlyEngaged()
         return MotorAccessoryGate.confirmsWeightOff(engaged, nowMs, lastFrameAtMs, lastEngageRequestAtMs)
     }
@@ -2171,20 +2175,25 @@ class SwonalRepository(
             loadPreferredAccessories(listOf(uid))
             val step0 = steps[0]
             val ex0 = _uiStateFlow.value.exercises.firstOrNull { it.id == step0.exerciseId }
-            lastAutoLoggedStepKey = null
-            _uiStateFlow.update {
-                it.copy(
-                    activeTemplateName = templateName,
-                    routineSteps = steps,
-                    currentStepIdx = 0,
-                    activeExerciseId = step0.exerciseId,
-                    sessionPrHits = emptyList(),
-                    sessionState = if (session != null) {
-                        it.sessionState.copy(activeUserId = uid, activeSessionId = session.id)
-                    } else it.sessionState.copy(activeUserId = uid)
-                )
+            // Publishing the routine and applying its attachment are one unit under
+            // switchAccessoryLock, shared with step changes and a finish, so a set-log finish of the
+            // previous routine either lands first or sees this one and stands down.
+            synchronized(switchAccessoryLock) {
+                lastAutoLoggedStepKey = null
+                _uiStateFlow.update {
+                    it.copy(
+                        activeTemplateName = templateName,
+                        routineSteps = steps,
+                        currentStepIdx = 0,
+                        activeExerciseId = step0.exerciseId,
+                        sessionPrHits = emptyList(),
+                        sessionState = if (session != null) {
+                            it.sessionState.copy(activeUserId = uid, activeSessionId = session.id)
+                        } else it.sessionState.copy(activeUserId = uid)
+                    )
+                }
+                if (ex0 != null) applyMotorAccessory(_uiStateFlow.value.accessoryFor(ex0, step0, uid))
             }
-            if (ex0 != null) applyMotorAccessory(_uiStateFlow.value.accessoryFor(ex0, step0, uid))
             setWeight(step0.targetWeightLb, step0.mode, step0.modifierPct, allowWhileEngaged = false)
             resetReps()
             refreshOverload(uid, step0.exerciseId)
@@ -2406,7 +2415,7 @@ class SwonalRepository(
                     }
                     refreshOverload(effectiveUid, nextStep.exerciseId)
                 } else {
-                    finishWorkoutInternal(expectedStep = ui)
+                    finishWorkoutInternal(expectedStep = ui, expectedSessionId = sessionId)
                 }
             } else if (resp.partnerRotation != null && updatedUi.routineSteps.isEmpty()) {
                 // Free-lift Work-In: same exercise, next partner. Only their default can change the
@@ -2432,26 +2441,32 @@ class SwonalRepository(
     }
 
     /**
-     * [expectedStep]: the routine step a set-log finish was decided from; if the lifter has stepped
-     * by hand or left the routine since, the finish is dropped.
+     * [expectedStep], [expectedSessionId]: the routine step and session a set-log finish was decided
+     * from. If the lifter has stepped by hand or left the routine since, or a newer session has
+     * started (a routine start creates its session before publishing the routine), the finish is
+     * dropped.
      */
-    private suspend fun finishWorkoutInternal(expectedStep: KioskUiState? = null) {
-        if (expectedStep != null && !_uiStateFlow.value.isSameRoutineStepAs(expectedStep)) return
-        val sessionId = _uiStateFlow.value.sessionState.activeSessionId
-        val prHits = _uiStateFlow.value.sessionPrHits
-        val wasInRoutine = _uiStateFlow.value.routineSteps.isNotEmpty()
-        disableWeight()
-        skipRestTimer()
-        val completed = if (sessionId != null) {
-            runCatching { localEngine.completeSession(sessionId) }.getOrNull()
-        } else {
-            null
-        }
-        lastAutoLoggedStepKey = null
-        // Leaving the routine and applying the free-lift attachment are one unit under
-        // switchAccessoryLock, shared with a lifter switch's commit, so the attachment resolves for
-        // the lifter active at that moment.
+    private suspend fun finishWorkoutInternal(expectedStep: KioskUiState? = null, expectedSessionId: String? = null) {
+        // Leave the routine first, then complete its session. Checking the expected step, reading
+        // the session and leaving the routine are one unit under switchAccessoryLock (shared with
+        // stepRoutine, the set-log advance and a lifter switch's commit), so a step or routine start
+        // either lands before (and a set-log finish is dropped) or after (and stands): completing
+        // the old session below can no longer clear it. The free-lift attachment resolves for the
+        // lifter active at that moment.
+        val sessionId: String?
+        val prHits: List<PrHit>
         synchronized(switchAccessoryLock) {
+            val cur = _uiStateFlow.value
+            if (expectedStep != null) {
+                if (!cur.isSameRoutineStepAs(expectedStep)) return
+                if (localEngine.getSessionState().activeSessionId != expectedSessionId) return
+            }
+            sessionId = expectedSessionId ?: cur.sessionState.activeSessionId
+            prHits = cur.sessionPrHits
+            val wasInRoutine = cur.routineSteps.isNotEmpty()
+            lastAutoLoggedStepKey = null
+            // The engine's state too (the UI mirrors it), so nothing puts this session back as active.
+            sessionId?.let { localEngine.clearActiveSessionIf(it) }
             _uiStateFlow.update {
                 it.copy(
                     activeTemplateName = null,
@@ -2462,10 +2477,18 @@ class SwonalRepository(
                 )
             }
             // Back to a free lift: drop the last routine item's pick (e.g. BAR) for the exercise's own.
-            // Finishing a free-lift session keeps whatever attachment the lifter chose.
+            // Finishing a free-lift session keeps whatever attachment the lifter chose. The gate holds
+            // it until resistance (disabled just below) is confirmed off.
             if (wasInRoutine) {
                 _uiStateFlow.value.let { ui -> ui.activeExercise?.let { applyMotorAccessory(ui.accessoryFor(it)) } }
             }
+        }
+        disableWeight()
+        skipRestTimer()
+        val completed = if (sessionId != null) {
+            runCatching { localEngine.completeSession(sessionId) }.getOrNull()
+        } else {
+            null
         }
         if (completed != null) {
             _uiStateFlow.value.activeUser?.id?.let { uid ->

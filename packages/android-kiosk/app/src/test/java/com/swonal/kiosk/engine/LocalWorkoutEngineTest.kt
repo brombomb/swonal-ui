@@ -475,4 +475,23 @@ class LocalWorkoutEngineTest {
             runBlocking { db.updateTemplate(lenient.id, blocks = singleItemBlock(bogus), requireKnownExercises = true) }
         }
     }
+
+    @Test
+    fun `completing an old session never clears a newer active session`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        val alex = engine.listUsers()[0]
+        val old = engine.createSession(alex.id, templateId = null)
+        // A routine start creates its session while the old one is still being completed.
+        val newer = engine.createSession(alex.id, templateId = null)
+        assertNotNull(engine.completeSession(old.id)?.completedAt)
+        assertEquals(newer.id, engine.getSessionState().activeSessionId)
+
+        // Leaving a session clears it only while it is the active one.
+        engine.clearActiveSessionIf(old.id)
+        assertEquals(newer.id, engine.getSessionState().activeSessionId)
+        engine.clearActiveSessionIf(newer.id)
+        assertNull(engine.getSessionState().activeSessionId)
+        // Completing it afterwards still records it.
+        assertNotNull(engine.completeSession(newer.id)?.completedAt)
+    }
 }

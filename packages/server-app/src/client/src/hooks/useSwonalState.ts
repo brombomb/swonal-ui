@@ -277,10 +277,6 @@ export function useSwonalState() {
   const prevCountdownTickRef = useRef<number>(0);
   const autoLogCallbackRef = useRef<(reps: number) => void>(() => {});
   const telemetryRef = useRef<TelemetryFrame>(DEFAULT_TELEMETRY);
-  // When the last telemetry frame arrived on the current connection, and its weight state (0 =
-  // none yet on this connection). Unlike telemetryRef, every frame updates it.
-  const liveFrameAtRef = useRef<number>(0);
-  const liveWeightOnRef = useRef<boolean>(true);
   const lastTelemetryCommitMsRef = useRef<number>(0);
 
   const activeUser = useMemo(
@@ -613,12 +609,6 @@ export function useSwonalState() {
           const msg = JSON.parse(event.data);
           if (msg.type === 'telemetry') {
             const frame = msg as TelemetryFrame;
-            // A frame the server replays from its cache (on connect, or with the daemon away) is
-            // shown but never counts as live: it can be the startup default or long out of date.
-            if (!frame.snapshot) {
-              liveFrameAtRef.current = Date.now();
-              liveWeightOnRef.current = frame.weight_enabled;
-            }
             if (frame.weight_enabled && !prevWeightEnabledRef.current) {
               soundEngine.playWeightEngage();
             } else if (!frame.weight_enabled && prevWeightEnabledRef.current) {
@@ -728,9 +718,6 @@ export function useSwonalState() {
       };
 
       ws.onclose = () => {
-        // A frame from this connection says nothing about the motor once it's gone.
-        liveFrameAtRef.current = 0;
-        liveWeightOnRef.current = true;
         setWsConnected(false);
         if (pingTimer) clearInterval(pingTimer);
         if (!closed) {
@@ -1022,21 +1009,12 @@ export function useSwonalState() {
           setCurrentStepIdx(nextIdx);
           const nextStep = routineSteps[nextIdx];
           setSelectedExerciseId(nextStep.exerciseId);
-          // On a partner rotation, the next item's attachment goes out only if fresh telemetry on
-          // this connection shows weight off; otherwise nothing is sent, as on main. Holding it for the
-          // next weight-off frame would need coordination with other clients' picks, which comes
-          // with the web-runtime gate follow-up. The weight is left alone on rotation: the server
-          // already set it.
-          const ex = exercises.find((e) => e.id === nextStep.exerciseId);
-          // "Weight off" only counts from a daemon frame (not the server's cached replay) received on
-          // this connection in the last second; before any, after a reconnect, or when frames stop,
-          // it's unknown.
-          const liveWeightOff =
-            liveFrameAtRef.current > 0 && Date.now() - liveFrameAtRef.current <= 1000 && !liveWeightOnRef.current;
-          if (ex && (!result.partnerRotation || liveWeightOff)) {
-            sendWs({ type: 'set_accessory', accessory: resolveAccessory(ex.accessory, nextStep.accessory) });
-          }
+          // On a partner rotation nothing is sent, as on main: resistance may already be back on for
+          // the next lifter, and telemetry can't show that in time. Changing the attachment safely
+          // there needs the web-runtime gate (follow-up). The server already set the weight.
           if (!result.partnerRotation) {
+            const ex = exercises.find((e) => e.id === nextStep.exerciseId);
+            if (ex) sendWs({ type: 'set_accessory', accessory: resolveAccessory(ex.accessory, nextStep.accessory) });
             setWeight(nextStep.targetWeightLb, nextStep.mode, nextStep.modifierPct);
           }
         } else {

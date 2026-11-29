@@ -102,6 +102,19 @@ class LocalDaemonFailSafeClient(
 
     private val frameLock = Any()
     private var lastSeenAccessory: String? = null
+    /** The socket whose first frame has been through [onTelemetryAccessory] (see [hasReconciledCurrentConnection]). */
+    @Volatile
+    private var reconciledSocket: WebSocket? = null
+
+    /**
+     * True once the current connection's first frame has been through [onTelemetryAccessory] (so a
+     * daemon restart on HANDLES has been seen and its restore queued). Until then, nothing this link
+     * reported before, including a frame from a previous connection, shows the motor's state now.
+     */
+    fun hasReconciledCurrentConnection(): Boolean {
+        val ws = currentSocket() ?: return false
+        return ws === reconciledSocket
+    }
     @Volatile
     private var reconnectJob: Job? = null
     @Volatile
@@ -171,7 +184,7 @@ class LocalDaemonFailSafeClient(
                 when (val msg = WsMessageParser.parse(text)) {
                     is WsInboundMessage.Telemetry -> {
                         _lastLocalTelemetry.value = msg.frame
-                        noteAccessory(msg.frame)
+                        noteAccessory(ws, msg.frame)
                         _localTelemetry.tryEmit(msg.frame)
                     }
                     is WsInboundMessage.Safety -> _localSafety.tryEmit(msg.event)
@@ -182,12 +195,14 @@ class LocalDaemonFailSafeClient(
                 }
             }
 
-            private fun noteAccessory(frame: TelemetryFrame) {
+            private fun noteAccessory(ws: WebSocket, frame: TelemetryFrame) {
                 synchronized(frameLock) {
                     val first = awaitingFirstFrame
                     awaitingFirstFrame = false
                     runCatching { onTelemetryAccessory?.invoke(frame, first, lastSeenAccessory) }
                     lastSeenAccessory = frame.accessory
+                    // Only after the callback: an engage that checks before then still sees false.
+                    if (first) reconciledSocket = ws
                 }
             }
 

@@ -462,9 +462,18 @@ class LocalWorkoutEngine(
         )
     }
 
+    /**
+     * Stops [sessionId] being the active session, if it still is; a newer session started since
+     * stays active. Synchronous, so a caller can leave a session in the same step as its own state.
+     */
+    fun clearActiveSessionIf(sessionId: String): SharedSessionState = updateSessionState {
+        if (activeSessionId == sessionId) copy(activeSessionId = null, activeExerciseId = null, restTimerEndsAt = null) else this
+    }
+
     suspend fun completeSession(sessionId: String): WorkoutSession? {
         val completed = db.markSessionCompleted(sessionId) ?: return null
-        updateSessionState { copy(activeSessionId = null, activeExerciseId = null, restTimerEndsAt = null) }
+        // Only if it is still the active one: completing an old session never clears a newer one.
+        clearActiveSessionIf(sessionId)
         onSessionEvent(
             "workout_completed",
             buildJsonObject {
