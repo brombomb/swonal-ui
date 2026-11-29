@@ -459,7 +459,7 @@ export async function createSwonalServer(
             }
             if (msg.profile !== undefined) {
               const p = String(msg.profile).trim().toUpperCase();
-              if (!['STANDARD', 'ECCENTRIC', 'CHAINS', 'SPOTTER', 'BURNOUT'].includes(p)) {
+              if (!['STANDARD', 'ECCENTRIC', 'CHAINS', 'SPOTTER', 'BURNOUT', 'SMART_FLEX'].includes(p)) {
                 client.send(JSON.stringify({ type: 'error', message: `Invalid weight profile: ${msg.profile}` }));
                 return;
               }

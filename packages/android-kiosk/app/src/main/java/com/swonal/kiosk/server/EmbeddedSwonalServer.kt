@@ -570,7 +570,9 @@ class EmbeddedSwonalServer(
                         return
                     }
                     val rawProfile = obj["profile"]?.jsonPrimitive?.contentOrNull?.trim()
+                    // Validate in upper case, then send lower case: the daemon only accepts lower-case profiles.
                     val profile = rawProfile?.uppercase(Locale.US)?.takeIf { it in VALID_WEIGHT_PROFILES }
+                        ?.lowercase(Locale.US)
                     if (rawProfile != null && profile == null) {
                         runCatching { send("""{"type":"error","message":"Invalid weight profile"}""") }
                         return
@@ -623,7 +625,7 @@ class EmbeddedSwonalServer(
         const val SESSION_TTL_MS = 30L * 24 * 60 * 60 * 1000L
         const val COOKIE_NAME = "swonal_session"
 
-        private val VALID_WEIGHT_PROFILES = setOf("STANDARD", "ECCENTRIC", "CHAINS", "SPOTTER", "BURNOUT")
+        private val VALID_WEIGHT_PROFILES = setOf("STANDARD", "ECCENTRIC", "CHAINS", "SPOTTER", "BURNOUT", "SMART_FLEX")
 
         private val SAFE_SINGLE_FILE = Regex("^[A-Za-z0-9._-]+$")
         private val LAN_V4_10 = Regex("^10\\.\\d+\\.\\d+\\.\\d+$")
