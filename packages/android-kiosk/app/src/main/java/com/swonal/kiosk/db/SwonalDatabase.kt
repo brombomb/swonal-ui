@@ -321,7 +321,7 @@ class SwonalDatabase(
             val seedMs = 1L
             val seedIso = IsoTime.formatUtc(seedMs)
 
-            val report = catalog?.let { reconcileExerciseCatalogUnlocked(c, it, insertsDirty = catalogInsertsDirty) }
+            val report = catalog?.let { reconcileInSavepointUnlocked(c, it, catalogInsertsDirty) }
             if (catalog == null) {
                 val exCount = queryLongUnlocked(c, "SELECT COUNT(*) FROM exercises WHERE deleted_at_ms IS NULL")
                 if (exCount == 0L) {
@@ -417,6 +417,28 @@ class SwonalDatabase(
     }
 
     /** The library row a demo-seed exercise reference stands for: same id, else the catalog name; live rows first. */
+    /**
+     * The catalog reconcile in its own savepoint: if it throws, only its writes are rolled back and
+     * the error is reported (the repository logs it), so the rest of startup still runs on the
+     * exercises the install already has, as the server does.
+     */
+    private fun reconcileInSavepointUnlocked(
+        c: SQLiteConnection,
+        catalog: BuiltInExerciseCatalog,
+        insertsDirty: Boolean
+    ): CatalogReconcileReport {
+        c.execSQL("SAVEPOINT catalog_reconcile;")
+        return try {
+            reconcileExerciseCatalogUnlocked(c, catalog, insertsDirty).also { c.execSQL("RELEASE catalog_reconcile;") }
+        } catch (e: Exception) {
+            runCatching {
+                c.execSQL("ROLLBACK TO catalog_reconcile;")
+                c.execSQL("RELEASE catalog_reconcile;")
+            }
+            CatalogReconcileReport(errors = listOf("reconcile failed: ${e.message ?: e::class.simpleName}"))
+        }
+    }
+
     private fun resolveSeedExerciseIdUnlocked(
         c: SQLiteConnection,
         seedId: String,

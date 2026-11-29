@@ -343,6 +343,27 @@ class ExerciseCatalogReconcileTest {
     }
 
     @Test
+    fun `a reconcile that throws rolls back only its own writes, startup and demo seeding go on`() = runBlocking {
+        // Injected failure: inserting the 8th entry (Push-Up) aborts.
+        exec(
+            "CREATE TRIGGER fail_catalog BEFORE INSERT ON exercises WHEN NEW.catalog_key = 'push-up' " +
+                "BEGIN SELECT RAISE(ABORT, 'injected failure'); END;"
+        )
+        val report = db.seedIfEmpty(
+            java.io.File("src/main/assets/seed/seed_catalog.json").readText(),
+            includeDemoUsersAndRoutines = true,
+            catalog = catalog
+        )!!
+        // (The JVM test stub of android.database.SQLException drops the message; the device keeps it.)
+        assertTrue(report.errors.single().startsWith("reconcile failed"), report.errors.toString())
+        assertEquals(0, rows().size, "the 7 rows inserted before the failure were rolled back")
+        assertEquals(2, db.listUsers().size, "demo profiles still seeded")
+
+        exec("DROP TRIGGER fail_catalog")
+        assertEquals(50, run().inserted)
+    }
+
+    @Test
     fun `an invalid catalog writes nothing`() {
         val report = run(withEntry("bench-press") { it.copy(allowedRotations = listOf(5, 6)) })
         assertTrue(report.errors.isNotEmpty())
