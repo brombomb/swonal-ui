@@ -1292,7 +1292,7 @@ class SwonalRepository(
             val oldReps = prevRepCount
 
             _telemetryFlow.value = frame
-            resendPendingAttachment(frame)
+            resendPendingAttachment(frame, sourceSwitched)
             _vbtFlow.value = vbtTracker.update(frame)
 
             // Suppress edge-triggered cues & auto-log when transitioning between server WS & local fail-safe
@@ -1991,11 +1991,13 @@ class SwonalRepository(
      * current one: with an attachment owed, the hardware connected and the weight reading off,
      * sends it (refused if the weight reads on by then), but only while the exercise it is for is
      * still the one shown. Sent once: cleared when sent, or when the exercise shown is another;
-     * otherwise tried again on the next frame that reads off. Nothing to do on most frames.
+     * otherwise tried again on the next frame that reads off. Not on a frame that moved telemetry
+     * to the other source ([sourceSwitched]), which may be a stale cached one: it waits for the
+     * next from that source. Nothing to do on most frames.
      */
-    private fun resendPendingAttachment(frame: TelemetryFrame) {
+    private fun resendPendingAttachment(frame: TelemetryFrame, sourceSwitched: Boolean) {
         val pending = pendingAttachmentResend ?: return
-        if (frame.weightEnabled) return
+        if (sourceSwitched || frame.weightEnabled) return
         val ui = _uiStateFlow.value
         if (!ui.hardwareConnected) return
         val ex = ui.activeExercise
