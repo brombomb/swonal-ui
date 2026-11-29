@@ -58,12 +58,15 @@ def make_test_config(mock_mode: bool = True, watchdog_timeout_sec: float = 5.0) 
 class _SampleStream:
     """Stands in for the board's ~50 Hz telemetry on a simple fake controller: replaces
     ctrl.telemetry with a fresh copy every 20 ms (swolectl decodes a new object per frame), so the
-    bring-up's disengage-then-confirm sees new samples. Stop it before mutating ctrl.telemetry."""
+    bring-up's disengage-then-confirm sees new samples. Pass `lock` when the fake also changes
+    ctrl.telemetry in place (e.g. its disable), so a copy can't bring back a stale value. Stop it
+    before the test itself mutates ctrl.telemetry."""
 
-    def __init__(self, ctrl, **initial):
+    def __init__(self, ctrl, lock=None, **initial):
         import threading
 
         self._ctrl = ctrl
+        self._lock = lock if lock is not None else threading.Lock()
         if initial:
             ctrl.telemetry = SimpleNamespace(**initial)
         self._stop = threading.Event()
@@ -72,7 +75,8 @@ class _SampleStream:
 
     def _run(self) -> None:
         while not self._stop.wait(0.02):
-            self._ctrl.telemetry = SimpleNamespace(**vars(self._ctrl.telemetry))
+            with self._lock:
+                self._ctrl.telemetry = SimpleNamespace(**vars(self._ctrl.telemetry))
 
     def stop(self) -> None:
         self._stop.set()
@@ -521,6 +525,9 @@ async def test_swolectl_arm_sensor_packets_and_sync_controller_telemetry():
     # 2. Verify MotorBridge reads live swolectl.Controller attributes (sync API, no read_telemetry_frame)
     class FakeSwolectlController:
         def __init__(self):
+            import threading
+
+            self.sample_lock = threading.Lock()  # shared with _SampleStream
             self.brought_up = False
             self.closed = False
             self.last_announcement = SimpleNamespace(firmware_version="5.2.18.0")
@@ -559,17 +566,19 @@ async def test_swolectl_arm_sensor_packets_and_sync_controller_telemetry():
             self.brought_up = True
 
         def enable_resistance(self):
-            self.telemetry.device_enabled = True
+            with self.sample_lock:
+                self.telemetry.device_enabled = True
 
         def disable_resistance(self):
-            self.telemetry.device_enabled = False
+            with self.sample_lock:
+                self.telemetry.device_enabled = False
 
         def close(self):
             self.closed = True
 
     ctrl = FakeSwolectlController()
     bridge = MotorBridge(make_test_config(mock_mode=False), controller=ctrl)
-    stream = _SampleStream(ctrl)
+    stream = _SampleStream(ctrl, lock=ctrl.sample_lock)
     try:
         await bridge.initialize()
     finally:
@@ -2667,5 +2676,60 @@ async def test_reinit_from_fault_with_weight_off_still_disengages_first(monkeypa
         assert _motor_writes(log, "ctrl", mark)[:1] == ["disable_resistance"]
         assert ctrl.telemetry.device_enabled is False
         assert bridge.state == "IDLE_WEIGHT_OFF"
+    finally:
+        await _stop_loop(bridge)
+
+
+def _frame_callbacks_by_kind(ctrl, bridge) -> dict:
+    """Frame callbacks on a controller: the bridge's own handler, and the reconnect's latch tap."""
+    kinds: dict = {}
+    for cb in ctrl.callbacks:
+        if cb == bridge._on_swolectl_frame:
+            kind = "bridge"
+        elif isinstance(getattr(cb, "__self__", None), motor_bridge_mod._LatchSampleTap):
+            kind = "latch tap"
+        else:
+            kind = repr(cb)
+        kinds[kind] = kinds.get(kind, 0) + 1
+    return kinds
+
+
+async def test_reinit_registers_the_frame_callback_once_per_controller(monkeypatch):
+    """Re-init on the same live controller must not add _on_swolectl_frame (or the disengage's
+    latch tap) again: each copy would run once more per frame. A new controller after a
+    reconnect gets its own."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
+
+    class CallbackFake(LinkFakeController):
+        def __init__(self, name, log):
+            super().__init__(name, log)
+            self.callbacks = []
+
+        def add_frame_callback(self, cb):
+            self.callbacks.append(cb)
+
+    log: list = []
+    first = CallbackFake("first", log)
+    second = CallbackFake("second", log)
+    bridge = MotorBridge(
+        make_test_config(mock_mode=False, watchdog_timeout_sec=60.0),
+        controller=first,
+        controller_factory=lambda port: second,
+    )
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    await bridge.initialize()
+    try:
+        await bridge.initialize()
+        await bridge.initialize()
+        assert _frame_callbacks_by_kind(first, bridge) == {"bridge": 1, "latch tap": 1}
+
+        first.break_link()
+        assert await _wait_for(
+            lambda: any(e.get("type") == "motor_link" and e.get("status") == "restored" for e in events)
+        )
+        assert bridge._controller is second
+        await bridge.initialize()
+        assert _frame_callbacks_by_kind(second, bridge) == {"bridge": 1, "latch tap": 1}
     finally:
         await _stop_loop(bridge)

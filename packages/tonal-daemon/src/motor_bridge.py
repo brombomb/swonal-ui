@@ -358,6 +358,7 @@ class MotorBridge:
         self._telemetry_callbacks: list[Callable[[dict], Any]] = []
         self._loop_task: Optional[asyncio.Task] = None
         self._controller = controller
+        self._frame_callback_ctrl: Any = None  # the controller _on_swolectl_frame is registered on
         self._arm_cache_path = Path(
             config.get("daemon", {}).get(
                 "arm_cache_path", "/data/local/swonal-arm-positions.json"
@@ -720,6 +721,8 @@ class MotorBridge:
                 try:
                     await self._send_disengage_after_reconnect()
                 except Exception as exc:
+                    # Logged here too: if the rest of the bring-up then fails, only that is raised.
+                    logger.critical("Motor bring-up from %s: disengage NOT confirmed: %s", was_state, exc)
                     disengage_error = exc
                     self.weight_enabled = True  # not confirmed off: counts as possibly on
                     self.state = "FAULT"
@@ -737,11 +740,8 @@ class MotorBridge:
             # _bring_up_finish() just set IDLE_WEIGHT_OFF (no await since): put FAULT back.
             self.state = "FAULT"
             logger.critical(
-                "Motor bring-up from %s: disengage NOT confirmed (%s). Staying in FAULT with the "
-                "weight counted as possibly on; enables are refused. WEIGHT OFF retries the "
-                "disengage; Switch to Custom Mode checks again.",
-                was_state,
-                disengage_error,
+                "Staying in FAULT with the weight counted as possibly on; enables are refused. "
+                "WEIGHT OFF retries the disengage; Switch to Custom Mode checks again."
             )
             raise DisengageNotConfirmedError(
                 "Motor board did not confirm resistance off: %s" % disengage_error
@@ -818,10 +818,14 @@ class MotorBridge:
     async def _bring_up_finish(self) -> None:
         """Frame callback, arm-sensor queries, announced-firmware check, telemetry loop."""
         expected_fw = self.config.get("serial", {}).get("expected_firmware", "5.2.18.0")
-        if hasattr(self._controller, "add_frame_callback") and callable(
-            self._controller.add_frame_callback
+        if (
+            self._frame_callback_ctrl is not self._controller
+            and hasattr(self._controller, "add_frame_callback")
+            and callable(self._controller.add_frame_callback)
         ):
+            # Once per controller: re-init on the same live controller must not add it again.
             self._controller.add_frame_callback(self._on_swolectl_frame)
+            self._frame_callback_ctrl = self._controller
         await self.poll_arm_sensors()
 
         announcement = getattr(self._controller, "last_announcement", None)
