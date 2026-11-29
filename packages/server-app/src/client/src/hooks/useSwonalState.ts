@@ -985,7 +985,12 @@ export function useSwonalState() {
   );
 
   const logCompletedSet = useCallback(
-    async (repsOverride?: number, rpe?: number | null): Promise<LogSetResult> => {
+    async (
+      repsOverride?: number,
+      rpe?: number | null,
+      /** From the "No reps counted" prompt: only log while this set generation is current. */
+      expectedGeneration?: number
+    ): Promise<LogSetResult> => {
       if (!activeUser || !activeExercise) return 'not_logged';
 
       // The held set count, not telemetry.rep_count: the V1 board zeroes that when the weight turns off.
@@ -1023,6 +1028,11 @@ export function useSwonalState() {
         }
       }
       if (!sessionId) return 'not_logged';
+      // Once more right before the write (after any Free Lift session request): narrows the window in
+      // which the set can be logged elsewhere. Closing it fully needs the server to reject a duplicate.
+      if (expectedGeneration !== undefined && setRepTrackerRef.current.generation !== expectedGeneration) {
+        return 'set_changed';
+      }
 
       const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/sets`, {
         method: 'POST',
@@ -1090,12 +1100,15 @@ export function useSwonalState() {
           // Workout finished — complete session and show Post-Workout Summary
           sendWs({ type: 'disable_weight' });
           sendWs({ type: 'skip_rest_timer' });
+          // The set is stored: a failure from here on must not report it as not logged.
           const completeResp = await fetch(
             `/api/sessions/${encodeURIComponent(sessionId)}/complete`,
             { method: 'POST' }
-          );
-          if (completeResp.ok) {
-            const completed = (await completeResp.json()) as WorkoutSession;
+          ).catch(() => null);
+          const completed = completeResp?.ok
+            ? ((await completeResp.json().catch(() => null)) as WorkoutSession | null)
+            : null;
+          if (completed) {
             setLastCompletedWorkoutSummary(
               buildWorkoutSummary(completed, [...sessionPrsRef.current])
             );
@@ -1107,7 +1120,7 @@ export function useSwonalState() {
         }
       }
 
-      await refreshUserHistory(activeUser.id);
+      await refreshUserHistory(activeUser.id).catch(() => undefined);
       return 'logged';
     },
     [
@@ -1145,7 +1158,7 @@ export function useSwonalState() {
       if (!isRepConfirmForSet(request, setKey, sessionState.activeSessionId, generation)) {
         return 'set_changed';
       }
-      return logCompletedSet(reps, request.rpe);
+      return logCompletedSet(reps, request.rpe, request.generation);
     },
     [repConfirm, setKey, sessionState.activeSessionId, logCompletedSet]
   );
