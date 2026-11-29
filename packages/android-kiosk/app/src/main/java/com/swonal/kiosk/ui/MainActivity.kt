@@ -68,6 +68,9 @@ import com.swonal.kiosk.ui.dialogs.SwocialDialog
 import com.swonal.kiosk.ui.dialogs.WeightKeypadDialog
 import com.swonal.kiosk.ui.dialogs.WorkoutLibraryDialog
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -906,6 +909,21 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
+
+                // 5. Auto-Complete countdown label and drain. With the cables still, telemetry frames
+                // repeat and the StateFlow drops them, so nothing else redraws it: tick it while a
+                // countdown is showing. Display only; the repository decides when it runs out.
+                launch {
+                    repo.uiStateFlow
+                        .map { it.autoCompleteCountdown != null && it.hardwareConnected }
+                        .distinctUntilChanged()
+                        .collectLatest { showing ->
+                            while (showing) {
+                                renderAutoCompleteCountdown(repo.uiStateFlow.value)
+                                delay(AUTO_COMPLETE_REFRESH_MS)
+                            }
+                        }
+                }
             }
         }
     }
@@ -976,8 +994,9 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Auto-Complete Set countdown: the Complete & Log Set button drains (a dark overlay grows from
-     * the right) and reads "Logging set in Ns"; the ✕ next to it cancels. Driven from both the 30Hz
-     * hot path (progress) and discrete state (start/stop), with diffed text/background writes.
+     * the right) and reads "Logging set in Ns"; the ✕ next to it cancels. Driven from the 30Hz hot
+     * path and a short tick while it shows (progress) and discrete state (start/stop), with diffed
+     * text/background writes.
      */
     private fun renderAutoCompleteCountdown(ui: KioskUiState) {
         val cd = ui.autoCompleteCountdown?.takeIf { ui.hardwareConnected }
@@ -2050,5 +2069,7 @@ class MainActivity : AppCompatActivity() {
 
     private companion object {
         const val COMPLETE_SET_LABEL = "Complete & Log Set"
+        /** How often the Auto-Complete countdown label/drain is redrawn while it shows. */
+        const val AUTO_COMPLETE_REFRESH_MS = 100L
     }
 }
