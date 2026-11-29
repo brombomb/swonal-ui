@@ -6,7 +6,6 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import androidx.lifecycle.lifecycleScope
 import com.swonal.kiosk.integrations.RoomPresets
@@ -19,11 +18,13 @@ class RoomPresetsDialog : BaseSwonalDialog() {
         val root = createCardRoot()
         root.addView(createDialogHeader("Room styles"))
         val body = LinearLayout(requireContext()).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(ScrollView(requireContext()).apply { addView(body) })
+        root.addView(MaxHeightScrollView(requireContext(), dp(720)).apply { addView(body) })
         val client = repo.localHaClient
         var config = client.loadRoomPresets()
         val status = TextView(requireContext()).apply {
-            text = "Choose a style to run its Home Assistant action. Spotify stays on its current device."
+            val last = config.presets.firstOrNull { it.entityId == config.selectedEntityId }?.label
+            text = if (last == null) "Choose a style to run its Home Assistant action. Spotify stays on its current device."
+                else "Last requested: $last. Choose another style, or stop and restore lights."
             setTextColor(palette.textMuted)
             textSize = 13f
             setPadding(0, dp(8), 0, dp(12))
