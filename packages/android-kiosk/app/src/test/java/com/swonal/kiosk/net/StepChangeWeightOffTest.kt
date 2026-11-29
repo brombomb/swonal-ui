@@ -346,7 +346,7 @@ class StepChangeWeightOffTest {
     }
 
     @Test
-    fun `a confirmed disengage starts the workout and then sends its attachment`() = withRepo {
+    fun `a confirmed disengage sends the workout's attachment and starts it`() = withRepo {
         startRoutine()
         confirmOff.set(true)
         daemonReports(weightOn = true)
@@ -387,7 +387,7 @@ class StepChangeWeightOffTest {
     }
 
     @Test
-    fun `a confirmed disengage advances and then sends the next step's attachment`() = withRepo {
+    fun `a confirmed disengage sends the next step's attachment and advances`() = withRepo {
         startRoutine()
         confirmOff.set(true)
         daemonReports(weightOn = true)
