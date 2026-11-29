@@ -129,6 +129,9 @@ class MainActivity : AppCompatActivity() {
     private lateinit var screenSleepController: ScreenSleepController
     private var powerActionInFlight = false
 
+    /** Startup release of a stale daemon maintenance lock; a power action waits for it before locking. */
+    private var startupLockReleaseJob: kotlinx.coroutines.Job? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         volumeControlStream = AudioManager.STREAM_MUSIC
@@ -167,7 +170,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Release any stale daemon maintenance lock left over from a completed update on fresh launch
-        lifecycleScope.launch {
+        startupLockReleaseJob = lifecycleScope.launch {
             if (!com.swonal.kiosk.net.AppUpdateManager.isUpdateInProgress.get()) {
                 com.swonal.kiosk.net.AppUpdateManager.setDaemonMaintenanceLock(
                     app.prefs.localDaemonUrl,
@@ -2013,11 +2016,16 @@ class MainActivity : AppCompatActivity() {
         // No expiry while confirming weight is off (that has its own timeout).
         repo.holdEngageBlockForPowerAction()
         lifecycleScope.launch {
+            var lockAttempted = false
             var lockAcquired = false
             var commandIssued = false
             var commandFailed = false
             try {
+                // A late startup release must not clear the lock taken below.
+                startupLockReleaseJob?.join()
                 // Daemon-enforced: disengages and refuses every engage path until released or reboot.
+                // Attempted counts too: the daemon may have applied it even if the response was lost.
+                lockAttempted = true
                 lockAcquired = com.swonal.kiosk.net.AppUpdateManager.setDaemonMaintenanceLock(daemonUrl, locked = true)
                 if (!lockAcquired) {
                     showPowerActionNotConfirmedOff(action, com.swonal.kiosk.util.WeightOffConfirmation.Result.NO_RESPONSE)
@@ -2051,9 +2059,18 @@ class MainActivity : AppCompatActivity() {
             } finally {
                 if (!commandIssued || commandFailed) {
                     // Aborted before the command, or the command failed: engaging is allowed again.
-                    if (lockAcquired) {
-                        kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                            com.swonal.kiosk.net.AppUpdateManager.setDaemonMaintenanceLock(daemonUrl, locked = false)
+                    if (lockAttempted) {
+                        val released = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+                            releaseDaemonLockAfterPowerAction(daemonUrl)
+                        }
+                        // If acquisition was never confirmed and the daemon is unreachable, there's
+                        // nothing known to be stuck, so only warn when the lock was really taken.
+                        if (!released && lockAcquired) {
+                            Toast.makeText(
+                                this@MainActivity,
+                                "Couldn't release the motor lock, so weight may not engage until Tonal restarts.",
+                                Toast.LENGTH_LONG
+                            ).show()
                         }
                     }
                     repo.clearPowerActionEngageBlock()
@@ -2066,6 +2083,15 @@ class MainActivity : AppCompatActivity() {
                 powerActionInFlight = false
             }
         }
+    }
+
+    /** Releases the daemon maintenance lock, retrying briefly; true once the daemon confirms. */
+    private suspend fun releaseDaemonLockAfterPowerAction(daemonUrl: String): Boolean {
+        repeat(3) { attempt ->
+            if (com.swonal.kiosk.net.AppUpdateManager.setDaemonMaintenanceLock(daemonUrl, locked = false)) return true
+            if (attempt < 2) kotlinx.coroutines.delay(250L)
+        }
+        return false
     }
 
     private fun showPowerActionNotConfirmedOff(

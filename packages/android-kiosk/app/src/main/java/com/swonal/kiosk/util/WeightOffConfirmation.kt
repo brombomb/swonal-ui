@@ -26,13 +26,19 @@ object WeightOffConfirmation {
     const val MIN_FRESH_FRAMES = 3L
 
     /**
+     * Confirmed only when the last [MIN_FRESH_FRAMES] local frames all report off *and* all
+     * arrived after the request: e.g. engaged, engaged, off is not enough.
+     *
      * @param newLocalFrames local daemon telemetry frames received since just before the request
+     * @param consecutiveLocalOffFrames length of the current run of local frames reporting off,
+     *   read after [newLocalFrames]
      * @param engagedNow whether any source (local or server) currently reports weight engaged
      * @param timedOut whether the wait is over
      * @return the result, or null to keep waiting
      */
-    fun evaluate(newLocalFrames: Long, engagedNow: Boolean, timedOut: Boolean): Result? {
-        if (newLocalFrames >= MIN_FRESH_FRAMES && !engagedNow) return Result.CONFIRMED_OFF
+    fun evaluate(newLocalFrames: Long, consecutiveLocalOffFrames: Long, engagedNow: Boolean, timedOut: Boolean): Result? {
+        val freshOffFrames = minOf(newLocalFrames, consecutiveLocalOffFrames)
+        if (freshOffFrames >= MIN_FRESH_FRAMES && !engagedNow) return Result.CONFIRMED_OFF
         if (!timedOut) return null
         return if (engagedNow) Result.STILL_ENGAGED else Result.NO_RESPONSE
     }

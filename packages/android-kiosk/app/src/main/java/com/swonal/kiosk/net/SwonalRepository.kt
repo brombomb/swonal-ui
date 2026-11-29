@@ -1412,7 +1412,9 @@ class SwonalRepository(
         val deadline = SystemClock.elapsedRealtime() + timeoutMs
         while (true) {
             val result = WeightOffConfirmation.evaluate(
+                // Read the frame count before the off run (see consecutiveOffFrameCount).
                 newLocalFrames = localDaemon.telemetryFrameCount - localBefore,
+                consecutiveLocalOffFrames = localDaemon.consecutiveOffFrameCount,
                 engagedNow = isWeightCurrentlyEngaged(),
                 timedOut = SystemClock.elapsedRealtime() >= deadline
             )
