@@ -30,7 +30,7 @@ The Android board is mounted on the back of the screen, and the whole front pane
 * **Then turn off the Tonal power switch and unplug the AC power cable from the wall** (Safety Warning 1).
 * Remove the 4 screws with the T15 security Torx bit. Go slowly and keep the bit fully seated. Keep the screws together; you will put them back before switching on for BROM.
 * Swing the front panel open from right to left, like a cabinet door. It needs almost no force. Support it as it opens: the screen and board ride on it.
-* The **MediaTek (Android) board** is on the inside of the door, upper left. Its **micro-USB port** is at the board's bottom-left corner (silkscreen `USB`); on the unit checked it was empty; if something is already plugged in there, label it before unplugging it, and plug it back in once you no longer need the laptop cable (end of step 5). **Touch only this board and its port.** The lower compartment holds the motor drive and power electronics: **high voltage, hands off.**
+* The **MediaTek (Android) board** is on the inside of the door, upper left. Its **micro-USB port** is at the board's bottom-left corner (silkscreen `USB`); on the V1 this was written on it was empty. If yours already has a cable in it, don't unplug it: open an issue first so the runbook can cover your board. **Touch only this board and its port.** The lower compartment holds the motor drive and power electronics: **high voltage, hands off.**
 * Plug the micro-USB cable into the board and route it out of the cabinet so the door closes without pinching it (tonal-freedom routes it through the holes in the top-left corner; Kapton tape keeps it in place). If your board needs the Tonal switched on for BROM (Safety Warning 3), close the door and **put all 4 screws back** before plugging the AC cord back in, and leave the power switch off for now.
 
 ## **2\. Install `mtkclient` on Your Laptop**
@@ -76,8 +76,8 @@ python3 mtk.py w boot ~/magisk_patched.img
 
 ## **5\. Boot Up, Unlock Kiosk Mode & Enable Persistent ADB**
 
-* If you used the AC-on flow (Safety Warning 3), **flip the power switch off and unplug the AC cord before opening the service door.** Unplug your laptop's micro-USB cable from the Tonal board. Close the service door and put all 4 screws back, then plug the Tonal AC cord back in and flip the power switch on. With no `mtkclient` command waiting, the Tonal boots normally.  
-* Once booted, reconnect your laptop via USB and run the `tonal-freedom` post-root unlock script (or via `adb shell`) to install the **Magisk v27.0 APK**, strip Tonal's device-owner kiosk lock, and enable **ADB over Wi-Fi** on port `5555` (commands below).  
+* **Leave the micro-USB cable plugged into the board**, routed out of the closed panel: the steps below use USB again. If you used the AC-on flow (Safety Warning 3), the panel is already closed with all 4 screws in. If the panel is still open, close it with all 4 screws and the cable routed out before plugging the AC cord back in. Then flip the power switch on: with no `mtkclient` command waiting, the Tonal boots normally.  
+* Once booted, connect the routed-out cable to your laptop and run the `tonal-freedom` post-root unlock script (or via `adb shell`) to install the **Magisk v27.0 APK**, strip Tonal's device-owner kiosk lock, and enable **ADB over Wi-Fi** on port `5555` (commands below).  
 * **If the Tonal still boots into the normal Tonal app:** on at least one Tonal V1 (Android 6.0 user build) the patch's `bypass_kiosk` service never starts (`dmesg` shows `cannot setexeccon('u:r:su:s0')`), so there is no kiosk bypass and no automatic ADB key. Magisk itself is installed; finish by hand:
   1. Switch the Tonal off and on once more. On the second boot Android shows **"Allow USB debugging?"** for your computer: tick **Always allow from this computer** and tap OK.
   2. `adb install Magisk-v27.0.apk`, open Magisk on the Tonal and accept its "additional setup" (it reboots).
@@ -91,8 +91,7 @@ adb push wifi-adb.sh /data/local/tmp/wifi-adb.sh
 adb shell "su -c 'nohup sh /data/local/tmp/wifi-adb.sh >/dev/null 2>&1 &'"
 ```
 
-* **Verification:** Disconnect the USB cable and run `adb connect <TONAL_LAN_IP>:5555` followed by `adb shell "su -c id"`. Confirm it returns `uid=0(root)`.
-* **If you unplugged a cable from the board's micro-USB port in step 1**, put it back now that Wi-Fi ADB works: switch the Tonal off and unplug the AC cord, open the front panel, remove the laptop's micro-USB cable, plug the labelled cable back into that port, then close the panel with all 4 screws before powering on.  
+* **Verification:** Unplug the USB cable from your laptop (it can stay in the board, routed out, for later USB access) and run `adb connect <TONAL_LAN_IP>:5555` followed by `adb shell "su -c id"`. Confirm it returns `uid=0(root)`.
 * **Why Wi-Fi ADB doesn't survive a reboot by itself:** the V1's `/data` is encrypted (`ro.crypto.state=encrypted`), and `adbd` starts before it is unlocked. Early in each boot `adbd` therefore sees neither your saved keys (you may see the "Allow USB debugging?" prompt again) nor `persist.*` properties, so `setprop persist.adb.tcp.port 5555` has no effect. Restarting `adbd` once boot has completed fixes both; the Phase 3 installer's boot script does exactly that.
 
 # **Phase 2: Freeze Tonal OTA Updates & Verify Motor Firmware**
