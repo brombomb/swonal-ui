@@ -1760,8 +1760,13 @@ class SwonalRepository(
         setWeight(current.targetWeightLb, norm, bounded, allowWhileEngaged = true)
     }
 
-    fun setAccessory(accessory: String) {
+    /**
+     * @param allowWhileEngaged false for a step, exercise or workout change: skipped if the weight
+     *   reads on by now (never switch the attachment under load), like [setWeight].
+     */
+    fun setAccessory(accessory: String, allowWhileEngaged: Boolean = true) {
         if (_uiStateFlow.value.authRequired) return
+        if (!allowWhileEngaged && isWeightCurrentlyEngaged()) return
         val sentLocal = if (localDaemon.connected.value) localDaemon.setAccessoryDirect(accessory) else false
         if (!sentLocal && canSendMotorViaServer()) {
             sendWs(
@@ -2063,7 +2068,7 @@ class SwonalRepository(
                 return@launch
             }
             onStarted?.invoke()
-            if (ex0 != null) setAccessory(ex0.accessory)
+            if (ex0 != null) setAccessory(ex0.accessory, allowWhileEngaged = false)
             setWeight(step0.targetWeightLb, step0.mode, step0.modifierPct, allowWhileEngaged = false)
             resetReps()
             refreshOverload(uid, step0.exerciseId)
@@ -2103,7 +2108,7 @@ class SwonalRepository(
             },
             send = {
                 resetReps()
-                setAccessory(exercise.accessory)
+                setAccessory(exercise.accessory, allowWhileEngaged = false)
                 if (suggested != null) {
                     setWeight(suggested, allowWhileEngaged = false)
                 }
@@ -2132,7 +2137,7 @@ class SwonalRepository(
                 change = { it.copy(currentStepIdx = nextIdx, activeExerciseId = step.exerciseId) },
                 send = {
                     resetReps()
-                    if (ex != null) setAccessory(ex.accessory)
+                    if (ex != null) setAccessory(ex.accessory, allowWhileEngaged = false)
                     setWeight(step.targetWeightLb, step.mode, step.modifierPct, allowWhileEngaged = false)
                     ui.activeUser?.id?.let { uid ->
                         scope.launch { refreshOverload(uid, step.exerciseId) }
@@ -2178,7 +2183,10 @@ class SwonalRepository(
      * Applies [change] to the screen if the weight reads off, [request] is still the latest change
      * request and [stillCurrent] holds; returns whether it did. Checked and applied in one block under
      * the Auto-Complete guard's lock: a countdown that ran out for the previous step or exercise is
-     * not logged against the new one, and no telemetry frame lands between the check and the change.
+     * not logged against the new one, and no frame the kiosk handles lands between the check and the
+     * change. The local daemon's own copy of its last frame isn't under that lock, and the daemon can
+     * engage on its own (a Smart Handle press), so the attachment and weight sent after this check
+     * the weight again (`allowWhileEngaged = false`).
      */
     private fun applyExerciseChange(
         request: Long,
@@ -2466,9 +2474,9 @@ class SwonalRepository(
                     }
                     // Only advance if still on the logged step (the user may have moved on, or asked
                     // to, while we waited: Finish, Next, a free exercise). Checked and advanced in one
-                    // block, under the lock telemetry frames take, so the weight reading can't change
-                    // in between. update() may run the lambda more than once; `advanced` holds the
-                    // result of the run that was committed.
+                    // block, under the lock the kiosk's telemetry frames take (see applyExerciseChange
+                    // for what that doesn't cover). update() may run the lambda more than once;
+                    // `advanced` holds the result of the run that was committed.
                     var stillEngaged = false
                     var advanced = false
                     synchronized(telemetryLock) {
@@ -2492,7 +2500,9 @@ class SwonalRepository(
                     }
                     if (!stillEngaged) {
                         // The next step's attachment applies after a partner rotation too.
-                        if (nextEx != null && (rotation == null || changesExercise)) setAccessory(nextEx.accessory)
+                        if (nextEx != null && (rotation == null || changesExercise)) {
+                            setAccessory(nextEx.accessory, allowWhileEngaged = false)
+                        }
                         if (rotation == null) {
                             setWeight(nextStep.targetWeightLb, nextStep.mode, nextStep.modifierPct, allowWhileEngaged = false)
                         } else if (rotationWeightOwed && onRotatedLifter()) {
