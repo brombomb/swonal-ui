@@ -1404,9 +1404,11 @@ class SwonalRepository(
         val ui = _uiStateFlow.value
         // Off while locked, while the lock state is still being checked at startup, during a
         // safety cutout, while a workout is finishing, while the hardware shows as disconnected
-        // (the countdown is hidden then), or with no exercise selected.
+        // (the countdown is hidden then), with no exercise selected, or on a step whose set is
+        // already logged and waiting to advance (it would log nothing).
         val seconds = if (ui.authRequired || ui.authChecking || ui.safetyEvent != null ||
-            finishHolds > 0 || !ui.hardwareConnected || ui.activeExercise == null
+            finishHolds > 0 || !ui.hardwareConnected || ui.activeExercise == null ||
+            loggedAwaitingAdvance?.isShownIn(ui) == true
         ) {
             0
         } else {
