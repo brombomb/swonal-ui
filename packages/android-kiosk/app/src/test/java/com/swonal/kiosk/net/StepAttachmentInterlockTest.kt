@@ -69,7 +69,8 @@ class StepAttachmentInterlockTest {
           "exercises": [
             { "id": "ex-bench", "name": "Bench Press", "muscleGroup": "Chest", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
             { "id": "ex-squat", "name": "Front Squat", "muscleGroup": "Legs", "accessory": "BAR", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
-            { "id": "ex-pushdown", "name": "Rope Pushdown", "muscleGroup": "Arms", "accessory": "ROPE", "defaultWeight": 30, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
+            { "id": "ex-pushdown", "name": "Rope Pushdown", "muscleGroup": "Arms", "accessory": "ROPE", "defaultWeight": 30, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
+            { "id": "ex-pushup", "name": "Push-Up", "muscleGroup": "Chest", "accessory": "BODYWEIGHT", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
           ]
         }
     """.trimIndent()
@@ -207,6 +208,20 @@ class StepAttachmentInterlockTest {
         stepUnderLoad(1, "Select the rope attachment before turning the weight on.")
         repo.finishWorkout()
         withTimeout(5_000) { while (repo.weightOnRefusal() != null) delay(20) }
+    }
+
+    @Test
+    fun `a skipped bodyweight attachment is not waited for`() = withRepo {
+        startRoutine()
+        stepUnderLoad(1, "Select the bar attachment before turning the weight on.")
+        // The kiosk has no bodyweight pill: picking such an exercise under load replaces the bar
+        // requirement with none, and the message doesn't ask for an attachment it can't select.
+        val pushUp = repo.uiStateFlow.value.exercises.first { it.name == "Push-Up" }
+        assertEquals(
+            listOf("Weight is still on. Turn it off and check the weight."),
+            messagesFrom(1) { repo.selectFreeExercise(pushUp) }
+        )
+        assertNull(repo.weightOnRefusal())
     }
 
     @Test

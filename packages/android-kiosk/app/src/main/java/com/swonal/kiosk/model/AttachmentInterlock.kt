@@ -21,10 +21,17 @@ class AttachmentInterlock {
 
     /**
      * A change could not send [needed] (null: the change's exercise is unknown). It replaces any
-     * earlier requirement, and is only recorded if the daemon reports ([reported]) a different one.
+     * earlier requirement, and is only recorded if the daemon reports ([reported]) a different one
+     * the lifter can select on the kiosk ([SELECTABLE]: there is no pill for e.g. BODYWEIGHT, so
+     * waiting for it would refuse with a message nothing on screen can satisfy).
+     *
+     * @return the attachment now required (what [required] holds), or null.
      */
-    fun onAttachmentSkipped(needed: String?, reported: String) {
-        required = needed?.takeUnless { it.equals(reported, ignoreCase = true) }
+    fun onAttachmentSkipped(needed: String?, reported: String): String? {
+        required = needed?.takeUnless {
+            it.equals(reported, ignoreCase = true) || it.uppercase(Locale.US) !in SELECTABLE
+        }
+        return required
     }
 
     /** A later change sent its own attachment, or the workout or lifter changed: nothing is owed. */
@@ -45,6 +52,9 @@ class AttachmentInterlock {
     }
 
     companion object {
+        /** The attachments the kiosk has a pill for (MainActivity's attachment buttons). */
+        val SELECTABLE: Set<String> = setOf("HANDLES", "BAR", "ROPE")
+
         /** How an attachment is named in messages, e.g. "BAR" -> "bar". */
         fun attachmentName(accessory: String): String = accessory.lowercase(Locale.US).replace('_', ' ')
     }

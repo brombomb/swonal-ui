@@ -45,9 +45,21 @@ class AttachmentInterlockTest {
     }
 
     @Test
-    fun `the message names the attachment readably`() {
+    fun `an attachment the kiosk has no pill for is not waited for`() {
         val lock = AttachmentInterlock()
-        lock.onAttachmentSkipped("ANKLE_STRAP", reported = "HANDLES")
-        assertEquals("Select the ankle strap attachment before turning the weight on.", lock.weightOnRefusal("HANDLES"))
+        lock.onAttachmentSkipped("BAR", reported = "HANDLES")
+        // Nothing on the kiosk selects BODYWEIGHT, so a refusal could never be satisfied there.
+        assertNull(lock.onAttachmentSkipped("BODYWEIGHT", reported = "HANDLES"))
+        assertNull(lock.weightOnRefusal("HANDLES"))
+        assertNull(lock.onAttachmentSkipped("ANKLE_STRAP", reported = "HANDLES"))
+        assertEquals("ROPE", lock.onAttachmentSkipped("rope", reported = "HANDLES"))
+    }
+
+    @Test
+    fun `the message names the attachment readably`() {
+        assertEquals("ankle strap", AttachmentInterlock.attachmentName("ANKLE_STRAP"))
+        val lock = AttachmentInterlock()
+        lock.onAttachmentSkipped("BAR", reported = "HANDLES")
+        assertEquals("Select the bar attachment before turning the weight on.", lock.weightOnRefusal("HANDLES"))
     }
 }

@@ -1635,8 +1635,11 @@ class SwonalRepository(
         attachmentInterlock.weightOnRefusal(_telemetryFlow.value.accessory)
     }
 
-    /** A change skipped its attachment [accessory] (null: unknown exercise): replaces any earlier requirement. */
-    private fun requireSkippedAttachment(accessory: String?) = synchronized(telemetryLock) {
+    /**
+     * A change skipped its attachment [accessory] (null: unknown exercise): replaces any earlier
+     * requirement. Returns the attachment now required (null when there is none to wait for).
+     */
+    private fun requireSkippedAttachment(accessory: String?): String? = synchronized(telemetryLock) {
         attachmentInterlock.onAttachmentSkipped(accessory, _telemetryFlow.value.accessory)
     }
 
@@ -2042,8 +2045,7 @@ class SwonalRepository(
             }
             // Never switch the attachment under load (the wait above may not have confirmed it off).
             if (isWeightCurrentlyEngaged()) {
-                requireSkippedAttachment(ex0?.accessory)
-                warnStepNotApplied(ex0?.accessory)
+                warnStepNotApplied(requireSkippedAttachment(ex0?.accessory))
             } else {
                 clearRequiredAttachment()
                 if (ex0 != null) setAccessory(ex0.accessory)
@@ -2087,8 +2089,7 @@ class SwonalRepository(
             // Skip it if another pick has replaced this one since (its own launch sends that one).
             if (_uiStateFlow.value.activeExerciseId == exercise.id) {
                 if (isWeightCurrentlyEngaged()) {
-                    requireSkippedAttachment(exercise.accessory)
-                    warnStepNotApplied(exercise.accessory)
+                    warnStepNotApplied(requireSkippedAttachment(exercise.accessory))
                 } else {
                     clearRequiredAttachment()
                     setAccessory(exercise.accessory)
@@ -2129,8 +2130,7 @@ class SwonalRepository(
                 // Skip it if the lifter has stepped again since (that step's launch sends its own).
                 if (_uiStateFlow.value.activeExerciseId == step.exerciseId) {
                     if (isWeightCurrentlyEngaged()) {
-                        requireSkippedAttachment(ex?.accessory)
-                        warnStepNotApplied(ex?.accessory)
+                        warnStepNotApplied(requireSkippedAttachment(ex?.accessory))
                     } else {
                         clearRequiredAttachment()
                         if (ex != null) setAccessory(ex.accessory)
@@ -2151,12 +2151,12 @@ class SwonalRepository(
     /**
      * Starting, stepping or picking couldn't confirm the weight is off, so the new attachment and
      * weight were not sent (never under load) and nothing re-sends them later: say what to do.
-     * Names the attachment only when it differs from the one the daemon reports (the caller has
-     * then recorded it, so turning the weight back on waits until it is selected).
+     * Names the attachment only when [owed] (the one the caller recorded as required, so turning
+     * the weight back on waits until it is selected).
      */
-    private fun warnStepNotApplied(accessory: String?) {
-        val msg = if (accessory != null && !accessory.equals(_telemetryFlow.value.accessory, ignoreCase = true)) {
-            val attachment = accessory.lowercase(Locale.US).replace('_', ' ')
+    private fun warnStepNotApplied(owed: String?) {
+        val msg = if (owed != null) {
+            val attachment = AttachmentInterlock.attachmentName(owed)
             "Weight is still on. Turn it off, then select the $attachment attachment and check the weight."
         } else {
             "Weight is still on. Turn it off and check the weight."
@@ -2411,9 +2411,9 @@ class SwonalRepository(
                         // Couldn't confirm the weight is off: send nothing to the motor, and say which
                         // attachment the next step needs, since it wasn't switched either. Turning
                         // the weight back on waits until the daemon reports it.
-                        requireSkippedAttachment(nextEx?.accessory)
-                        val msg = if (nextEx != null && nextEx.accessory != exercise.accessory) {
-                            val attachment = nextEx.accessory.lowercase(Locale.US).replace('_', ' ')
+                        val owed = requireSkippedAttachment(nextEx?.accessory)
+                        val msg = if (owed != null) {
+                            val attachment = AttachmentInterlock.attachmentName(owed)
                             "Set logged, but the weight is still on. Turn it off, then select the $attachment attachment and check the next step's weight."
                         } else {
                             "Set logged, but the weight is still on. Turn it off and check the next step's weight."
