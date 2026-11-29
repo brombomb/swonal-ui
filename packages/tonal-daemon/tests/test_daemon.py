@@ -2615,3 +2615,57 @@ async def test_read_only_startup_starts_normally(monkeypatch, caplog):
     finally:
         await _stop_loop(bridge)
 
+
+async def test_link_lost_during_bring_up_keeps_fault(monkeypatch):
+    """The telemetry loop declares link loss without _cmd_lock, so it can happen while
+    initialize() is in the bring-up (here: during the arm-sensor queries)."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    await bridge.initialize()
+    try:
+        def send_raw(*_args, **_kwargs):
+            if not ctrl._stop.is_set():
+                ctrl._stop.set()  # the reader exits; the loop notices while this call is in flight
+                ctrl._thread.join(timeout=1.0)
+                time.sleep(0.3)
+
+        ctrl.send_raw = send_raw
+        with pytest.raises(RuntimeError, match="link lost during bring-up"):
+            await bridge.initialize()
+        assert any(e.get("reason") == "MOTOR_LINK_LOST" for e in events)
+        assert bridge.state == "FAULT"
+    finally:
+        await _stop_loop(bridge)
+
+
+@pytest.mark.parametrize("cause", ["disengage_retried_ok", "firmware_mismatch"])
+async def test_reinit_from_fault_with_weight_off_still_disengages_first(monkeypatch, cause):
+    """FAULT with weight_enabled False (the watchdog's retried disengage went through, or a
+    firmware mismatch at bring-up) still gets a confirmed disengage before FAULT is cleared."""
+    if cause == "disengage_retried_ok":
+        bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "disengage_failed")
+        await bridge.disable_resistance()  # e.g. the watchdog's retry
+    else:
+        monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+        log = []
+        ctrl = LinkFakeController("ctrl", log)
+        ctrl.last_announcement = SimpleNamespace(firmware_version="9.9.9.9")
+        bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+        with pytest.raises(RuntimeError, match="Firmware mismatch"):
+            await bridge.initialize()
+        ctrl.last_announcement = SimpleNamespace(firmware_version="5.2.18.0")
+    assert bridge.state == "FAULT"
+    assert bridge.weight_enabled is False
+    try:
+        ctrl._new_sample(device_enabled=True)  # don't take the daemon's word for it
+        mark = len(log)
+        await bridge.initialize()
+        assert _motor_writes(log, "ctrl", mark)[:1] == ["disable_resistance"]
+        assert ctrl.telemetry.device_enabled is False
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+    finally:
+        await _stop_loop(bridge)
