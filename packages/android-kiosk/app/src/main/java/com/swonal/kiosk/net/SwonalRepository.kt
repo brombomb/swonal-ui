@@ -1643,7 +1643,7 @@ class SwonalRepository(
         attachmentInterlock.onAttachmentSkipped(accessory, _telemetryFlow.value.accessory)
     }
 
-    /** Superseded (a later change sent its own attachment), or the workout or lifter changed. */
+    /** Superseded: a later change sent its own attachment. */
     private fun clearRequiredAttachment() = synchronized(telemetryLock) {
         attachmentInterlock.clear()
     }
@@ -1795,7 +1795,6 @@ class SwonalRepository(
 
     fun switchUser(userId: String) {
         if (_uiStateFlow.value.authRequired) return
-        clearRequiredAttachment()
         scope.launch {
             val nextState = localEngine.setActiveUser(userId)
             _uiStateFlow.update { it.copy(sessionState = nextState) }
@@ -2462,8 +2461,7 @@ class SwonalRepository(
                 null
             }
             lastAutoLoggedStepKey = null
-            // The workout is over: an attachment one of its steps still had owed is no longer needed.
-            clearRequiredAttachment()
+            // An attachment a step still had owed stays required: its exercise is still the one shown.
             _uiStateFlow.update {
                 it.copy(
                     activeTemplateName = null,

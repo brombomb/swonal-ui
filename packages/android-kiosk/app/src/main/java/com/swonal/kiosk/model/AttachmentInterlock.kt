@@ -10,7 +10,8 @@ import java.util.Locale
  * attachment, so e.g. after a handles-to-bar change the bar-tilt cutout is not armed. Until the
  * daemon reports the attachment that was skipped, turning the weight on is refused. Nothing is
  * queued for later: the lifter turns the weight off and selects the attachment themselves.
- * Turning the weight off never checks this.
+ * Turning the weight off never checks this. The requirement belongs to the exercise shown, so a
+ * lifter change, or finishing the workout (which keeps showing that exercise), leaves it.
  *
  * Not thread-safe: the caller guards it (the repository uses its telemetry lock).
  */
@@ -34,7 +35,7 @@ class AttachmentInterlock {
         return required
     }
 
-    /** A later change sent its own attachment, or the workout or lifter changed: nothing is owed. */
+    /** A later change sent its own attachment: nothing is owed. */
     fun clear() {
         required = null
     }

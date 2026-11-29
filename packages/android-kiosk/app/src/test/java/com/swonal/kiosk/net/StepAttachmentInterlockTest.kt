@@ -204,10 +204,28 @@ class StepAttachmentInterlockTest {
         daemonReports(weightOn = false, accessory = "HANDLES")
         repo.stepRoutine(-1)
         withTimeout(5_000) { while (repo.weightOnRefusal() != null) delay(20) }
-        // Finishing also clears one.
-        stepUnderLoad(1, "Select the rope attachment before turning the weight on.")
+    }
+
+    @Test
+    fun `a lifter change or finishing the workout keeps the requirement`() = withRepo {
+        startRoutine()
+        stepUnderLoad(1, "Select the bar attachment before turning the weight on.")
+        val refusal = "Select the bar attachment before turning the weight on."
+        val alexId = repo.uiStateFlow.value.users.first { it.name == "Alex" }.id
+
+        // Neither sends the attachment, and the squat is still the exercise shown.
+        repo.switchUser(alexId)
+        delay(300)
+        assertEquals(refusal, repo.weightOnRefusal())
         repo.finishWorkout()
-        withTimeout(5_000) { while (repo.weightOnRefusal() != null) delay(20) }
+        withTimeout(5_000) { while (repo.uiStateFlow.value.routineSteps.isNotEmpty()) delay(20) }
+        delay(150)
+        assertEquals("Front Squat", repo.uiStateFlow.value.activeExercise?.name)
+        assertEquals(refusal, repo.weightOnRefusal())
+
+        // Selecting the bar meets it.
+        daemonReports(weightOn = false, accessory = "BAR")
+        assertNull(repo.weightOnRefusal())
     }
 
     @Test
