@@ -523,6 +523,9 @@ class SwonalRepository(
      * a fresh timestamp read here always comes with a weight state at least that new.
      */
     private fun weightOffConfirmed(nowMs: Long, lastEngageRequestAtMs: Long = lastEnableTapMs.get()): Boolean {
+        // A server frame between publishing its weight state and reconciling its attachment: the
+        // timestamp still belongs to the previous frame, so "off" isn't confirmed for this one yet.
+        if (reconcilingServerFrame) return false
         val lastFrameAtMs = maxOf(lastLocalTelemetryAtMs, lastServerTelemetryAtMs)
         val engaged = isWeightCurrentlyEngaged()
         return MotorAccessoryGate.confirmsWeightOff(engaged, nowMs, lastFrameAtMs, lastEngageRequestAtMs)
@@ -568,6 +571,9 @@ class SwonalRepository(
     private var lastServerFrameAtMs: Long = 0L
     @Volatile
     private var lastServerTelemetryAtMs: Long = 0L
+    /** True while a server frame is published but its attachment report not yet reconciled. */
+    @Volatile
+    private var reconcilingServerFrame = false
     /** When the last frame arrived from the local daemon (monotonic, see monotonicNowMs), so the accessory gate knows it is current. */
     @Volatile
     private var lastLocalTelemetryAtMs: Long = 0L
@@ -1330,6 +1336,8 @@ class SwonalRepository(
             val wasEnabled = prevWeightEnabled
             val oldReps = prevRepCount
 
+            // Set before the frame's weight state is visible, cleared once its timestamp is stamped.
+            if (source == TelemetrySource.SERVER) reconcilingServerFrame = true
             _telemetryFlow.value = frame
             _vbtFlow.value = vbtTracker.update(frame)
 
@@ -1360,8 +1368,14 @@ class SwonalRepository(
         // The frame's attachment report is reconciled before its timestamp is stamped, so an engage
         // (which needs a fresh timestamp) can't accept this frame's "off" before then; the weight
         // state was published above, so a restore here already sees it.
-        beforeFlush?.invoke()
-        if (source == TelemetrySource.SERVER) lastServerTelemetryAtMs = monotonicNowMs()
+        try {
+            beforeFlush?.invoke()
+        } finally {
+            if (source == TelemetrySource.SERVER) {
+                lastServerTelemetryAtMs = monotonicNowMs()
+                reconcilingServerFrame = false
+            }
+        }
         if (!frame.weightEnabled) flushPendingMotorAccessory()
 
         val repsToLog = shouldAutoLogReps
@@ -1839,9 +1853,11 @@ class SwonalRepository(
         }
     }
 
+    /** Identifies the routine step (or free lift) now: a routine ending or starting changes it too. */
     private fun currentStepKey(): String {
         val ui = _uiStateFlow.value
-        return "${ui.activeExerciseId}:${ui.currentStepIdx}"
+        val routine = if (ui.routineSteps.isEmpty()) "free" else "${ui.sessionState.activeSessionId}/${ui.routineSteps.size}"
+        return "$routine:${ui.activeExerciseId}:${ui.currentStepIdx}"
     }
 
     fun togglePartnerMode() {
@@ -2173,7 +2189,12 @@ class SwonalRepository(
             _uiStateFlow.update {
                 it.copy(currentStepIdx = nextIdx, activeExerciseId = step.exerciseId)
             }
-            if (ex != null) applyMotorAccessory(ui.accessoryFor(ex, step))
+            // Under switchAccessoryLock, like a lifter switch's commit, and resolved for whoever the
+            // engine says lifts now, so a switch committing meanwhile can't be undone by a stale lifter.
+            if (ex != null) synchronized(switchAccessoryLock) {
+                val liftUid = localEngine.getSessionState().activeUserId.ifBlank { null }
+                applyMotorAccessory(_uiStateFlow.value.accessoryFor(ex, step, liftUid))
+            }
             resetReps()
             scope.launch {
                 if (wasEngaged) {

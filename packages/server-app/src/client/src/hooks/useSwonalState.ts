@@ -1009,10 +1009,11 @@ export function useSwonalState() {
           setCurrentStepIdx(nextIdx);
           const nextStep = routineSteps[nextIdx];
           setSelectedExerciseId(nextStep.exerciseId);
-          // The next item's attachment applies in a partner rotation too; only the weight is
-          // left alone then, because the server already set the rotated lifter's weight.
+          // The next item's attachment applies in a partner rotation too, but only if the latest
+          // telemetry shows weight off (main sent nothing on rotation; the web gate follow-up holds
+          // it until then). The weight is left alone on rotation: the server already set it.
           const ex = exercises.find((e) => e.id === nextStep.exerciseId);
-          if (ex) {
+          if (ex && (!result.partnerRotation || !telemetryRef.current.weight_enabled)) {
             sendWs({ type: 'set_accessory', accessory: resolveAccessory(ex.accessory, nextStep.accessory) });
           }
           if (!result.partnerRotation) {
