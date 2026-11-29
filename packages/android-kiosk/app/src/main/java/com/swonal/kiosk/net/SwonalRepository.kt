@@ -501,7 +501,12 @@ class SwonalRepository(
 
     private val started = AtomicBoolean(false)
     private val logSetInFlight = AtomicBoolean(false)
-    /** Bumped each time a set is committed, so a queued button tap can tell another log beat it. */
+    /**
+     * Bumped each time a set is committed, so a queued button tap can tell another log beat it.
+     * Bumped only once that log has also advanced the routine (or finished it), just before it
+     * releases [logSetInFlight]: a tap made while the logged step still shows sees the old count,
+     * so it is skipped instead of logging the next step as another set.
+     */
     private val committedSetSeq = AtomicLong(0L)
     private val lastEnableTapMs = AtomicLong(0L)
     private val autoSelectedLibrespot = AtomicBoolean(false)
@@ -2127,6 +2132,9 @@ class SwonalRepository(
         _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
     }
 
+    /** Unit tests only: how many sets [logCompletedSetInternal] has counted as committed. */
+    internal fun committedSetCountForTest(): Long = committedSetSeq.get()
+
     /** The "Complete & Log Set" button. */
     fun logCompletedSet(repsOverride: Int? = null) {
         if (_uiStateFlow.value.authRequired) return
@@ -2153,6 +2161,7 @@ class SwonalRepository(
             onBusy?.invoke()
             return
         }
+        var committed = false
         try {
             // One snapshot for both the guard and the log.
             val ui = _uiStateFlow.value
@@ -2202,7 +2211,8 @@ class SwonalRepository(
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(err.message ?: "Failed to log set"))
                 return
             }
-            committedSetSeq.incrementAndGet()
+            // Counted in the finally below, once the routine has advanced from the logged step.
+            committed = true
 
             emitLocalBroadcast("set_logged") {
                 put("setLog", SwonalJson.encodeToJsonElement(SetLog.serializer(), resp.setLog))
@@ -2378,6 +2388,10 @@ class SwonalRepository(
                 }
             }
         } finally {
+            // Only now, with the advance (or finish, or partner weight) handled, also on the early
+            // returns after the commit: a tap queued before this sees the old count and is skipped,
+            // and one made after it already saw the next step.
+            if (committed) committedSetSeq.incrementAndGet()
             logSetInFlight.set(false)
         }
     }

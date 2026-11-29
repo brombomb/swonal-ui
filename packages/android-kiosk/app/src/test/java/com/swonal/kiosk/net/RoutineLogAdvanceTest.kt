@@ -11,12 +11,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 import java.io.File
 import java.nio.file.Files
+import java.util.Collections
 
 /** Logging a routine set records it once and advances from the step that was logged. */
 class RoutineLogAdvanceTest {
@@ -143,5 +145,29 @@ class RoutineLogAdvanceTest {
         assertEquals(1, repo.uiStateFlow.value.currentStepIdx)
         val session = repo.localEngine.listSessions(alexId).first { it.id == sessionId }
         assertEquals(1, session.setLogs.size)
+    }
+
+    @Test
+    fun `a set counts as committed only after the routine has advanced`() = withRepo { repo ->
+        startRoutine(repo, sets = 3)
+        // Unconfined collectors run inline on the logging thread, so each records the count at
+        // exactly the moment the log broadcasts the saved set and publishes the advance. A button
+        // tap captures the count at that point; it must still be the old one, or the tap's own log
+        // would pass its guard and log the next step as a second set.
+        val atSaved = Collections.synchronizedList(mutableListOf<Long>())
+        val atAdvance = Collections.synchronizedList(mutableListOf<Long>())
+        val watchers = CoroutineScope(Dispatchers.Unconfined).launch {
+            launch { repo.wsBroadcastFlow.collect { if (it.contains("\"set_logged\"")) atSaved += repo.committedSetCountForTest() } }
+            launch { repo.uiStateFlow.collect { if (it.currentStepIdx == 1 && atAdvance.isEmpty()) atAdvance += repo.committedSetCountForTest() } }
+        }
+        try {
+            repo.logCompletedSet(10)
+            withTimeout(5_000) { while (repo.committedSetCountForTest() != 1L) delay(20) }
+            assertEquals(listOf(0L), atSaved.toList())
+            assertEquals(listOf(0L), atAdvance.toList())
+            assertEquals(1, repo.uiStateFlow.value.currentStepIdx)
+        } finally {
+            watchers.cancel()
+        }
     }
 }
