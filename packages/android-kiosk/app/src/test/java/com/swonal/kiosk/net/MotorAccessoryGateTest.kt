@@ -11,14 +11,40 @@ import java.util.concurrent.TimeUnit
 class MotorAccessoryGateTest {
 
     private var engaged = false
-    private var linkUp = true
-    private val sent = mutableListOf<String>()
     private var now = 10_000L
+
+    /** Connections to the daemon: "L" (local) and "S" (server). [preferred] is used when free to choose. */
+    private val open = mutableSetOf("L", "S")
+    private var preferred = "L"
+
+    /** Everything sent, in order, as "ACCESSORY@route" or "ENGAGE@route". */
+    private val wire = mutableListOf<String>()
+
+    /** Just the attachments sent, in order. */
+    private val sent: List<String>
+        get() = wire.filterNot { it.startsWith("ENGAGE") }.map { it.substringBefore('@') }
+
     private val gate = MotorAccessoryGate(
         canSendNow = { !engaged },
-        send = { if (linkUp) { sent += it; true } else false },
+        send = { accessory, route -> sendOn(route ?: preferred, accessory) },
+        isRouteOpen = { it in open },
         clockMs = { now }
     )
+
+    private fun sendOn(route: Any, message: String): Any? {
+        if (route !in open) return null
+        wire += "$message@$route"
+        return route
+    }
+
+    /** Engages the way SwonalRepository does: the held change, then the enable, on one connection. */
+    private fun engage(enableFails: Boolean = false): Boolean = gate.engageAfterFlush { held, route ->
+        val r = route ?: preferred
+        if (r !in open) return@engageAfterFlush MotorAccessoryGate.Handoff.NOT_SENT
+        if (held != null) sendOn(r, held)
+        val enabled = !enableFails && sendOn(r, "ENGAGE") != null
+        MotorAccessoryGate.Handoff(r, attachmentSent = held != null, enableSent = enabled)
+    }
 
     /** Lets this Kiosk's last send settle without telemetry showing it. */
     private fun settle() { now += MotorAccessoryGate.SEND_RESOLVE_MS + 1 }
@@ -106,7 +132,8 @@ class MotorAccessoryGateTest {
         val sends = mutableListOf<String>()
         val g = MotorAccessoryGate(
             canSendNow = { MotorAccessoryGate.allowsAutomaticSend(false, frameEngaged, 5_000L, lastFrameAt) },
-            send = { sends += it; true }
+            send = { accessory, _ -> sends += accessory; "L" },
+            isRouteOpen = { true }
         )
         g.apply("HANDLES")
         assertEquals(emptyList<String>(), sends)
@@ -167,17 +194,6 @@ class MotorAccessoryGateTest {
     }
 
     @Test
-    fun `a send telemetry shows is settled at once`() {
-        gate.sendNow("BAR")
-        assertTrue(gate.sendInFlight)
-        gate.noteReported("ROPE", previous = "ROPE")
-        assertTrue(gate.sendInFlight)
-        gate.noteReported("BAR", previous = "ROPE")
-        assertFalse(gate.sendInFlight)
-        assertEquals("BAR", gate.target)
-    }
-
-    @Test
     fun `another client's pick seen in telemetry becomes the target, so nothing reverts it`() {
         gate.sendNow("HANDLES")
         gate.noteReported("HANDLES", previous = "ROPE")
@@ -185,14 +201,12 @@ class MotorAccessoryGateTest {
         // The web app picks BAR.
         gate.noteReported("BAR", previous = "HANDLES")
         assertEquals("BAR", gate.target)
-        val link = mutableListOf<String>()
-        assertTrue(gate.engageAfterFlush(sendHeld = { link += it; true }) { link += "ENGAGE" })
-        assertEquals(listOf("ENGAGE"), link)
-        assertEquals(listOf("HANDLES"), sent)
+        assertTrue(engage())
+        assertEquals(listOf("HANDLES@L", "ENGAGE@L"), wire)
     }
 
     @Test
-    fun `another client's pick that lands before this Kiosk's is never shown is followed, not re-sent`() {
+    fun `another client's pick that lands before this Kiosk's is ever shown is followed, not re-sent`() {
         // The Kiosk sends ROPE, the web sends BAR right after; no frame ever shows ROPE.
         gate.sendNow("ROPE")
         gate.noteReported("BAR", previous = "HANDLES")
@@ -200,10 +214,6 @@ class MotorAccessoryGateTest {
         settle()
         gate.noteReported("BAR", previous = "BAR")
         assertEquals("BAR", gate.target)
-        assertFalse(gate.sendInFlight)
-        val link = mutableListOf<String>()
-        assertTrue(gate.engageAfterFlush(sendHeld = { link += it; true }) { link += "ENGAGE" })
-        assertEquals(listOf("ENGAGE"), link)
         // A reconnect that doesn't show a restart sends nothing either.
         gate.restoreAfterReconnect(reported = "BAR", lastSeen = "BAR")
         assertEquals(listOf("ROPE"), sent)
@@ -283,14 +293,14 @@ class MotorAccessoryGateTest {
 
     @Test
     fun `a pick made while no link is up is kept and goes out on the next idle frame`() {
-        linkUp = false
+        open.clear()
         gate.sendNow("BAR")
         assertEquals(emptyList<String>(), sent)
         assertEquals("BAR", gate.pending)
 
         // The link comes back without a daemon restart: its first frame reports the old ROPE, so
         // the restore does nothing, but the held pick goes out on the next idle frame.
-        linkUp = true
+        open += "L"
         gate.restoreAfterReconnect(reported = "ROPE", lastSeen = "ROPE")
         assertEquals(emptyList<String>(), sent)
         gate.flush()
@@ -300,79 +310,122 @@ class MotorAccessoryGateTest {
 
     @Test
     fun `an automatic change that reached no link stays held and blocks the engage`() {
-        linkUp = false
+        open.clear()
         gate.apply("BAR")
         assertEquals("BAR", gate.pending)
         gate.flush()
-        var engageSent = false
-        assertFalse(gate.engageAfterFlush { engageSent = true })
-        assertFalse(engageSent)
+        assertFalse(engage())
+        assertEquals(emptyList<String>(), wire)
         assertEquals("BAR", gate.pending)
-        linkUp = true
+        open += "L"
         gate.flush()
         assertEquals(listOf("BAR"), sent)
         assertNull(gate.pending)
     }
 
     @Test
-    fun `engaging sends a held change first, then the engage, even before fresh telemetry`() {
+    fun `engaging sends a held change first, then the engage, on one connection`() {
         engaged = true
         gate.apply("BAR")
         assertEquals(emptyList<String>(), sent)
-        assertTrue(gate.engageAfterFlush { sent += "ENGAGE" })
-        assertEquals(listOf("BAR", "ENGAGE"), sent)
+        assertTrue(engage())
+        assertEquals(listOf("BAR@L", "ENGAGE@L"), wire)
         assertNull(gate.pending)
-        // Nothing held and BAR shown: only the enable goes out.
-        gate.noteReported("BAR", previous = "ROPE")
-        assertTrue(gate.engageAfterFlush { sent += "ENGAGE" })
-        assertEquals(listOf("BAR", "ENGAGE", "ENGAGE"), sent)
     }
 
     @Test
     fun `with no attachment set the engage goes out alone`() {
-        assertTrue(gate.engageAfterFlush { sent += "ENGAGE" })
-        assertEquals(listOf("ENGAGE"), sent)
+        assertTrue(engage())
+        assertEquals(listOf("ENGAGE@L"), wire)
     }
 
     @Test
-    fun `an engage waits while this Kiosk's last change may still be on the other link`() {
-        // BAR went out via the server and isn't in telemetry yet; the enable would go out locally.
+    fun `an enable follows a change still on its way on the same connection, however long it takes`() {
+        // BAR went out via the server (the local link was down) and telemetry hasn't shown it.
+        preferred = "S"
         gate.sendNow("BAR")
-        val local = mutableListOf<String>()
-        var engageSent = false
-        assertFalse(gate.engageAfterFlush(sendHeld = { local += it; true }) { engageSent = true })
-        assertFalse(engageSent)
-        assertEquals(emptyList<String>(), local)
-        // Once telemetry shows BAR, the engage goes ahead with nothing re-sent.
-        gate.noteReported("BAR", previous = "ROPE")
-        assertTrue(gate.engageAfterFlush(sendHeld = { local += it; true }) { local += "ENGAGE" })
-        assertEquals(listOf("ENGAGE"), local)
-    }
-
-    @Test
-    fun `an engage stops waiting once the last change had time to show up`() {
-        gate.sendNow("BAR")
+        // The local link is back, and 1.5 s and more have passed.
+        preferred = "L"
         settle()
-        var engageSent = false
-        assertTrue(gate.engageAfterFlush { engageSent = true })
-        assertTrue(engageSent)
-        assertEquals(listOf("BAR"), sent)
+        settle()
+        assertEquals("S", gate.route)
+        assertTrue(engage())
+        assertEquals(listOf("BAR@S", "ENGAGE@S"), wire)
+        // Once telemetry shows BAR arriving, the route is free again.
+        gate.noteReported("BAR", previous = "ROPE")
+        assertNull(gate.route)
+        assertTrue(engage())
+        assertEquals("ENGAGE@L", wire.last())
     }
 
     @Test
-    fun `the held change goes out on the engage's link, and a failure there refuses the engage`() {
+    fun `later changes stay behind an earlier one on its connection too`() {
+        preferred = "S"
+        gate.sendNow("ROPE")
+        preferred = "L"
+        gate.sendNow("BAR")
+        assertEquals(listOf("ROPE@S", "BAR@S"), wire)
+    }
+
+    @Test
+    fun `a frame showing an attachment the daemon already had doesn't prove the change arrived`() {
+        gate.noteReported("BAR", previous = "BAR")
+        preferred = "S"
+        gate.sendNow("BAR")
+        gate.noteReported("BAR", previous = "BAR")
+        assertEquals("S", gate.route)
+    }
+
+    @Test
+    fun `once the connection a change went out on closes, nothing more can come from it`() {
+        preferred = "S"
+        gate.sendNow("BAR")
+        open -= "S"
+        preferred = "L"
+        assertNull(gate.route)
+        assertTrue(engage())
+        assertEquals(listOf("BAR@S", "ENGAGE@L"), wire)
+    }
+
+    @Test
+    fun `a change can't be split from its enable by a reconnect between the two sends`() {
         engaged = true
         gate.apply("BAR")
-        val sameLink = mutableListOf<String>()
-        assertTrue(gate.engageAfterFlush(sendHeld = { sameLink += it; true }) { sameLink += "ENGAGE" })
-        assertEquals(listOf("BAR", "ENGAGE"), sameLink)
-        assertEquals(emptyList<String>(), sent)
+        // The handoff picks a connection once; if it closes before the enable, the enable isn't
+        // sent anywhere else, and the change counts as sent on that connection.
+        val engagedOk = gate.engageAfterFlush { held, route ->
+            val r = route ?: "L"
+            sendOn(r, held!!)
+            open.remove(r)
+            MotorAccessoryGate.Handoff(r, attachmentSent = true, enableSent = sendOn(r, "ENGAGE") != null)
+        }
+        assertFalse(engagedOk)
+        assertEquals(listOf("BAR@L"), wire)
+        assertNull(gate.pending)
+        assertEquals("BAR", gate.target)
+    }
 
-        settle()
+    @Test
+    fun `a failed enable keeps the change's connection as the route for the retry`() {
+        engaged = true
+        gate.apply("BAR")
+        preferred = "S"
+        assertFalse(engage(enableFails = true))
+        assertEquals(listOf("BAR@S"), wire)
+        assertNull(gate.pending)
+        preferred = "L"
+        assertTrue(engage())
+        assertEquals(listOf("BAR@S", "ENGAGE@S"), wire)
+    }
+
+    @Test
+    fun `a change the engage couldn't send stays held`() {
+        engaged = true
         gate.apply("ROPE")
-        assertFalse(gate.engageAfterFlush(sendHeld = { false }) { sameLink += "ENGAGE" })
+        val ok = gate.engageAfterFlush { _, _ -> MotorAccessoryGate.Handoff.NOT_SENT }
+        assertFalse(ok)
         assertEquals("ROPE", gate.pending)
-        assertEquals(listOf("BAR", "ENGAGE"), sameLink)
+        assertEquals(emptyList<String>(), wire)
     }
 
     @Test
@@ -389,18 +442,20 @@ class MotorAccessoryGateTest {
             applied.countDown()
         }
         var enteredDuringEngage = false
-        assertTrue(gate.engageAfterFlush {
+        assertTrue(gate.engageAfterFlush { held, route ->
+            val r = route ?: "L"
+            sendOn(r, held!!)
             other.start()
             assertTrue(started.await(2, TimeUnit.SECONDS))
             // If apply could run while the lock is held, it would finish here.
             enteredDuringEngage = applied.await(200, TimeUnit.MILLISECONDS)
-            sent += "ENGAGE"
+            MotorAccessoryGate.Handoff(r, attachmentSent = true, enableSent = sendOn(r, "ENGAGE") != null)
         })
         assertTrue(applied.await(2, TimeUnit.SECONDS))
         other.join(2_000)
         assertFalse(other.isAlive)
         assertFalse(enteredDuringEngage)
-        assertEquals(listOf("BAR", "ENGAGE"), sent)
+        assertEquals(listOf("BAR@L", "ENGAGE@L"), wire)
         assertEquals("ROPE", gate.pending)
     }
 
@@ -415,6 +470,15 @@ class MotorAccessoryGateTest {
         val again = gate.generation
         assertTrue(gate.applyIfUnchangedSince("ROPE", again))
         assertEquals(listOf("BAR", "ROPE"), sent)
+    }
+
+    @Test
+    fun `a first sync that read the generation before a hand pick loses to it`() {
+        // Hydration reads the generation, then a hand pick lands before it applies.
+        val hydrationRead = gate.generation
+        gate.sendNow("BAR")
+        assertFalse(gate.applyIfUnchangedSince("HANDLES", hydrationRead))
+        assertEquals(listOf("BAR"), sent)
     }
 
     @Test
@@ -452,7 +516,11 @@ class MotorAccessoryGateTest {
         repeat(500) {
             val sends = java.util.Collections.synchronizedList(mutableListOf<String>())
             var on = true
-            val g = MotorAccessoryGate(canSendNow = { !on }, send = { sends += it; true })
+            val g = MotorAccessoryGate(
+                canSendNow = { !on },
+                send = { accessory, _ -> sends += accessory; "L" },
+                isRouteOpen = { true }
+            )
             g.apply("ROPE")
             on = false
             val flusher = Thread { g.flush() }

@@ -513,6 +513,7 @@ class SwonalRepository(
     private val motorAccessoryGate = MotorAccessoryGate(
         canSendNow = { !_uiStateFlow.value.authRequired && weightOffConfirmed(monotonicNowMs()) },
         send = ::sendAccessoryToMotor,
+        isRouteOpen = ::isMotorRouteOpen,
         clockMs = { monotonicNowMs() }
     )
 
@@ -1241,9 +1242,12 @@ class SwonalRepository(
                 }
             }
             is WsInboundMessage.Telemetry -> {
-                // Stamps lastServerTelemetryAtMs once the frame is published (see handleTelemetryFrame).
-                handleTelemetryFrame(msg.frame, TelemetrySource.SERVER)
+                // The reported attachment first, so a change another client made can cancel a held
+                // one before handleTelemetryFrame flushes it; that then publishes the frame, stamps
+                // lastServerTelemetryAtMs, and flushes. (The local link does the same: its client
+                // reports the attachment before it emits the frame.)
                 noteServerDaemonAccessory(msg.frame)
+                handleTelemetryFrame(msg.frame, TelemetrySource.SERVER)
             }
             is WsInboundMessage.SessionStateUpdate -> {
                 val prevUser = _uiStateFlow.value.sessionState.activeUserId
@@ -1457,43 +1461,57 @@ class SwonalRepository(
         // step back can't make the debounce or the gate's "frame after the engage" check stick.
         lastEnableTapMs.set(now)
 
-        // A held attachment change goes out first, on the same path as the engage, so the set never
-        // starts on the attachment the motor had before. If it couldn't be delivered, or this
-        // Kiosk's last change hasn't shown up in telemetry yet (it may be on the other link), don't
-        // engage: it could land just after the load comes on.
-        // The enable goes out inside the gate's lock, right after the flush, so no automatic change
-        // can slip in between. Both sends only queue on a socket, so nothing blocks under the lock.
-        // Pick the link once, so a held change and the enable can't take different routes (e.g. the
-        // change via the server, then a local reconnect sending the enable first).
-        val viaLocal = localDaemon.connected.value
-        val viaServer = !viaLocal && canSendMotorViaServer()
-        val engaged = motorAccessoryGate.engageAfterFlush(
-            sendHeld = { accessory ->
-                when {
-                    viaLocal -> localDaemon.setAccessoryDirect(accessory)
-                    viaServer -> sendWs(
-                        buildJsonObject {
-                            put("type", "set_accessory")
-                            put("accessory", accessory)
-                        }
-                    )
-                    else -> false
-                }
-            }
-        ) {
-            val sent = when {
-                viaLocal -> localDaemon.enableWeightDirect()
-                viaServer -> sendWs(buildJsonObject { put("type", "enable_weight") })
-                else -> false
-            }
-            if (!sent) {
-                _effectsFlow.tryEmit(KioskEffect.ShowMessage("Unable to reach local daemon or server"))
-            }
-        }
+        // A held attachment change goes out first, then the enable, both on ONE connection and
+        // inside the gate's lock, so no automatic change can slip in between and the set never
+        // starts on the attachment the motor had before. If this Kiosk's last change hasn't been
+        // shown arriving yet, that connection is the one to use (the gate passes it), so the enable
+        // can't overtake it. Both sends only queue on a socket, so nothing blocks under the lock.
+        val engaged = motorAccessoryGate.engageAfterFlush { held, route -> engageHandoff(held, route) }
         if (!engaged) {
-            _effectsFlow.tryEmit(KioskEffect.ShowMessage("Waiting for the motor to take the attachment change. Try again."))
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage("Unable to reach the motor to engage. Try again."))
         }
     }
+
+    /**
+     * Sends [held] (if any) and then `enable_weight` on one socket: [route] if the gate gave one,
+     * else the local link, else the server. Reports what went out (see [MotorAccessoryGate.Handoff]).
+     */
+    private fun engageHandoff(held: String?, route: Any?): MotorAccessoryGate.Handoff {
+        val ws = pickMotorSocket(route) ?: return MotorAccessoryGate.Handoff.NOT_SENT
+        val viaLocal = ws === localDaemon.openSocket()
+        if (held != null && !sendAccessoryOn(ws, viaLocal, held)) return MotorAccessoryGate.Handoff.NOT_SENT
+        val enabled = if (viaLocal) {
+            localDaemon.enableWeightOn(ws)
+        } else {
+            ws.send(SwonalJson.encodeToString(buildJsonObject { put("type", "enable_weight") }))
+        }
+        return MotorAccessoryGate.Handoff(ws, attachmentSent = held != null, enableSent = enabled)
+    }
+
+    /** [route] if it's still an open connection to the daemon (else null), or any: local first. */
+    private fun pickMotorSocket(route: Any?): WebSocket? {
+        val local = localDaemon.openSocket()
+        val server = serverWs?.takeIf { canSendMotorViaServer() }
+        if (route != null) return (route as? WebSocket)?.takeIf { it === local || it === server }
+        return local ?: server
+    }
+
+    private fun isMotorRouteOpen(route: Any): Boolean =
+        route === localDaemon.openSocket() || (route === serverWs && canSendMotorViaServer())
+
+    private fun sendAccessoryOn(ws: WebSocket, viaLocal: Boolean, accessory: String): Boolean =
+        if (viaLocal) {
+            localDaemon.setAccessoryOn(ws, accessory)
+        } else {
+            ws.send(
+                SwonalJson.encodeToString(
+                    buildJsonObject {
+                        put("type", "set_accessory")
+                        put("accessory", accessory)
+                    }
+                )
+            )
+        }
 
     /** Always allowed (even while locked or backgrounded): disengages via local fail-safe + server WS in parallel. */
     fun disableWeight() {
@@ -1627,19 +1645,14 @@ class SwonalRepository(
     }
 
     /**
-     * Runs under [motorAccessoryGate]'s lock, so it must stay non-blocking (both sends only queue).
-     * Returns whether a link accepted it; if none did, the gate keeps the change for the next idle frame.
+     * Runs under [motorAccessoryGate]'s lock, so it must stay non-blocking (sends only queue). Uses
+     * [route] when the gate gives one (the connection of a change not yet shown arriving), else the
+     * local link, else the server. Returns the socket that accepted it, or null; then the gate keeps
+     * the change for the next idle frame.
      */
-    private fun sendAccessoryToMotor(accessory: String): Boolean {
-        val sentLocal = if (localDaemon.connected.value) localDaemon.setAccessoryDirect(accessory) else false
-        if (sentLocal) return true
-        if (!canSendMotorViaServer()) return false
-        return sendWs(
-            buildJsonObject {
-                put("type", "set_accessory")
-                put("accessory", accessory)
-            }
-        )
+    private fun sendAccessoryToMotor(accessory: String, route: Any?): Any? {
+        val ws = pickMotorSocket(route) ?: return null
+        return ws.takeIf { sendAccessoryOn(it, it === localDaemon.openSocket(), accessory) }
     }
 
     /**
@@ -1687,8 +1700,12 @@ class SwonalRepository(
     private fun syncMotorAccessoryAfterHydration() {
         if (_uiStateFlow.value.authRequired) return
         // Until an attachment resolves (e.g. the exercise list is still empty), stay retryable.
+        // Read before the flag: a hand pick that lands while this runs bumps it, and wins.
+        val gateGeneration = motorAccessoryGate.generation
         val accessory = _uiStateFlow.value.activeAccessory ?: return
-        if (motorAccessoryHydrated.compareAndSet(false, true)) applyMotorAccessory(accessory)
+        if (motorAccessoryHydrated.compareAndSet(false, true)) {
+            motorAccessoryGate.applyIfUnchangedSince(accessory, gateGeneration)
+        }
     }
 
     fun resetReps() {
@@ -2235,8 +2252,12 @@ class SwonalRepository(
                     // was being logged (that tap was for the set just finished).
                     // Whoever the engine says lifts now, not effectiveUid: a switch back while the
                     // history loaded makes that stale (an ordinary rotation still resolves for B).
-                    val liftUid = localEngine.getSessionState().activeUserId.ifBlank { effectiveUid }
-                    if (nextEx != null) applyMotorAccessory(_uiStateFlow.value.accessoryFor(nextEx, nextStep, liftUid))
+                    // Under switchAccessoryLock, like a lifter switch's commit, so a switch can't commit
+                    // its lifter's attachment between this read and this apply.
+                    if (nextEx != null) synchronized(switchAccessoryLock) {
+                        val liftUid = localEngine.getSessionState().activeUserId.ifBlank { effectiveUid }
+                        applyMotorAccessory(_uiStateFlow.value.accessoryFor(nextEx, nextStep, liftUid))
+                    }
                     if (resp.partnerRotation == null) {
                         setWeight(nextStep.targetWeightLb, nextStep.mode, nextStep.modifierPct, allowWhileEngaged = false)
                     }

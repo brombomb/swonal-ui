@@ -240,6 +240,24 @@ class LocalDaemonFailSafeClient(
         return ws.send(SwonalJson.encodeToString(payload))
     }
 
+    /** The socket to the daemon while it is open, or null. Identifies one connection. */
+    fun openSocket(): WebSocket? = if (_connected.value) webSocket else null
+
+    /**
+     * Queues [payload] on [ws] only if it is still the open connection, so messages meant to follow
+     * each other never end up on two different connections.
+     */
+    private fun sendOn(ws: WebSocket, payload: JsonObject): Boolean =
+        _connected.value && webSocket === ws && ws.send(SwonalJson.encodeToString(payload))
+
+    fun setAccessoryOn(ws: WebSocket, accessory: String): Boolean =
+        sendOn(ws, buildJsonObject {
+            put("type", "set_accessory")
+            put("accessory", accessory)
+        })
+
+    fun enableWeightOn(ws: WebSocket): Boolean = sendOn(ws, buildJsonObject { put("type", "enable_weight") })
+
     /**
      * Safety-first emergency disengage:
      * Fires verified-open WS `disable_weight` AND fast loopback HTTP fallback in parallel,

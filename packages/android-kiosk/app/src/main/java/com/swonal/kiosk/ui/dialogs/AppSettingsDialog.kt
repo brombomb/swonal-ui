@@ -141,6 +141,25 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         renderBody()
     }
 
+    /** The Default Accessory row on screen: its profile, label, shown value and saves in flight. */
+    private class AccessoryRow(val userId: String?, val label: TextView, var value: String?) {
+        var latestRequest = 0
+        var saving = 0
+    }
+
+    private var accessoryRow: AccessoryRow? = null
+
+    /** Shows the saved default for the row's profile, unless the row's own save is still running. */
+    private fun syncAccessoryRow(st: com.swonal.kiosk.net.KioskUiState) {
+        val row = accessoryRow ?: return
+        if (row.saving > 0) return
+        val saved = row.userId?.let { st.preferredAccessories[it] }
+        if (saved != row.value) {
+            row.value = saved
+            row.label.text = com.swonal.kiosk.model.Accessories.defaultLabel(saved)
+        }
+    }
+
     private fun observeLiveAdminTelemetry() {
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -148,6 +167,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                     repo.uiStateFlow.collect { st ->
                         updateLiveSyncCard(st)
                         updateLiveDiagCard(st)
+                        syncAccessoryRow(st)
                     }
                 }
             }
@@ -216,6 +236,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     }
 
     private fun renderBody() {
+        accessoryRow = null
         liveDiagStatusTv = null
         liveSyncStatusTv = null
         latestVersionTv = null
@@ -251,9 +272,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         var localUnit = ui.activeUnit
         var localDemoPip = ui.showDemoPip
         var localTelemetry = ui.telemetryDisplayMode
-        var localAccessory = ui.preferredAccessory
+        val localAccessory = ui.preferredAccessory
         val cardUserId = ui.activeUser?.id
-        var accessorySaveSeq = 0
 
         val (themeRow, themeValTv) = makeLargeToggleRow("Theme", if (localDark) "Dark" else "Light")
         themeRow.setOnClickListener {
@@ -284,18 +304,25 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         // Used by routine items left on "Default" and by free lifts; bodyweight moves are unaffected.
         val accessories = com.swonal.kiosk.model.Accessories
         val (accRow, accValTv) = makeLargeToggleRow("Default Accessory", accessories.defaultLabel(localAccessory))
+        accessoryRow = AccessoryRow(cardUserId, accValTv, localAccessory)
         accRow.setOnClickListener {
-            localAccessory = accessories.cycle(localAccessory)
-            accValTv.text = accessories.defaultLabel(localAccessory)
+            val row = accessoryRow ?: return@setOnClickListener
+            row.value = accessories.cycle(row.value)
+            accValTv.text = accessories.defaultLabel(row.value)
             // Saved for the profile this card shows (refused if another lifter is active now). Once
             // the latest tap's save is done, show what is actually saved, whatever the order the
-            // saves finished in, so the next tap cycles on from the saved value.
-            val request = ++accessorySaveSeq
-            repo.setPreferredAccessory(cardUserId, localAccessory) { _ ->
+            // saves finished in, so the next tap cycles on from the saved value. While a save runs
+            // the row keeps its optimistic label; otherwise it follows the saved value (see
+            // [syncAccessoryRow]), so a row drawn while an earlier save ran still catches up.
+            val request = ++row.latestRequest
+            row.saving++
+            repo.setPreferredAccessory(cardUserId, row.value) { _ ->
                 accValTv.post {
-                    if (request != accessorySaveSeq) return@post
-                    localAccessory = cardUserId?.let { repo.uiStateFlow.value.preferredAccessories[it] }
-                    accValTv.text = accessories.defaultLabel(localAccessory)
+                    row.saving--
+                    if (request == row.latestRequest) {
+                        row.value = cardUserId?.let { repo.uiStateFlow.value.preferredAccessories[it] }
+                        accValTv.text = accessories.defaultLabel(row.value)
+                    }
                 }
             }
         }

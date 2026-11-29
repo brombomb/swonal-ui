@@ -231,8 +231,9 @@ export function useSwonalState() {
   const [lastCompletedWorkoutSummary, setLastCompletedWorkoutSummary] =
     useState<WorkoutSummaryData | null>(null);
   const sessionPrsRef = useRef<SessionPrHit[]>([]);
-  // Bumped by each startWorkoutTemplate, so one overtaken while its session request ran doesn't
-  // send its first step's attachment over the newer routine's.
+  // Bumped by each startWorkoutTemplate, and whenever the routine moves on (a step change, a free
+  // lift, the end), so a start whose session request is still running doesn't apply its first
+  // step's attachment and weight over what the lifter has moved on to.
   const workoutStartSeqRef = useRef(0);
 
   // Music state
@@ -872,6 +873,7 @@ export function useSwonalState() {
   // Workout Routine & Logging
   const selectFreeExercise = useCallback(
     (exercise: Exercise) => {
+      workoutStartSeqRef.current += 1;
       setActiveTemplateName(null);
       setRoutineSteps([]);
       setCurrentStepIdx(0);
@@ -998,6 +1000,7 @@ export function useSwonalState() {
 
       // Advance routine step if running a structured workout
       if (routineSteps.length > 0) {
+        workoutStartSeqRef.current += 1;
         const nextIdx = currentStepIdx + 1;
         if (nextIdx < routineSteps.length) {
           setCurrentStepIdx(nextIdx);
@@ -1061,6 +1064,7 @@ export function useSwonalState() {
   );
 
   const finishActiveWorkout = useCallback(async () => {
+    workoutStartSeqRef.current += 1;
     const sessionId = sessionState.activeSessionId;
     const wasInRoutine = routineSteps.length > 0;
     sendWs({ type: 'disable_weight' });
@@ -1240,6 +1244,7 @@ export function useSwonalState() {
 
   const stepRoutine = useCallback(
     (delta: number) => {
+      workoutStartSeqRef.current += 1;
       if (routineSteps.length > 0) {
         const nextIdx = Math.max(0, Math.min(routineSteps.length - 1, currentStepIdx + delta));
         if (nextIdx === currentStepIdx) return;

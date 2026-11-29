@@ -18,13 +18,22 @@ package com.swonal.kiosk.net
  *
  * Every read-and-send of the held-back value runs under one lock, so a flush on the telemetry
  * thread can never send a stale value after a lifter's tap on the main thread.
- * [send] returns whether a link to the daemon accepted the message; one that reached nothing (link
- * down) stays held and goes out on the next idle frame, so a change made during an outage isn't
- * lost. [send] must not block or take other locks: it runs while the lock is held.
+ * [send] returns the connection that accepted the message (any object that identifies one socket
+ * to the daemon, e.g. the WebSocket), or null if none did (link down): then the change stays held
+ * and goes out on the next idle frame, so a change made during an outage isn't lost. [send] must not
+ * block or take other locks: it runs while the lock is held.
+ *
+ * Ordering: a socket accepting a message only means it was queued. Until telemetry shows a change
+ * this Kiosk sent, everything this Kiosk sends next (another change, or the enable) goes out on that
+ * same connection ([route]), so it reaches the daemon after the change, never before. Once that
+ * connection closes ([isRouteOpen] false), nothing more can arrive from it, and the route is free.
  */
 class MotorAccessoryGate(
     private val canSendNow: () -> Boolean,
-    private val send: (String) -> Boolean,
+    /** Sends a change; must use [route] when one is given. Returns the connection used, or null. */
+    private val send: (accessory: String, route: Any?) -> Any?,
+    /** Whether [route] (a connection [send] returned) is still open. */
+    private val isRouteOpen: (route: Any) -> Boolean,
     /** Monotonic milliseconds. */
     private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L }
 ) {
@@ -51,21 +60,43 @@ class MotorAccessoryGate(
     var generation: Long = 0L
         private set
 
-    /** What this Kiosk last sent, and when (0 = never). */
+    /** What this Kiosk last sent, and when (0 = never), and whether telemetry has shown it since. */
     private var lastSent: String? = null
     private var lastSentAtMs: Long = 0L
+    private var shown = false
 
-    /** True from a send until telemetry shows it, or until [SEND_RESOLVE_MS] passes. */
-    private var awaitingSend = false
+    /** What the daemon last reported, on either link. */
+    private var lastReported: String? = null
+
+    /** The connection a change not yet shown by telemetry went out on, or null. */
+    private var openRoute: Any? = null
 
     /**
-     * Whether this Kiosk's last send may still be on its way: sent less than [SEND_RESOLVE_MS] ago
-     * and not yet shown by telemetry. An engage waits for it (see [engageAfterFlush]).
+     * Whether telemetry showing [lastSent] proves it arrived: not when the daemon already reported
+     * that attachment when it was sent (the frame could predate it, and an earlier change could
+     * still be queued ahead of it).
      */
-    val sendInFlight: Boolean
-        get() = synchronized(lock) { inFlight(clockMs()) }
+    private var showingProvesArrival = false
 
-    private fun inFlight(now: Long): Boolean = awaitingSend && (now - lastSentAtMs) in 0L..SEND_RESOLVE_MS
+    /**
+     * The connection this Kiosk's next message to the daemon must use, or null for any: the one a
+     * change telemetry hasn't shown arriving went out on, while it is still open.
+     */
+    val route: Any?
+        get() = synchronized(lock) { currentRoute() }
+
+    private fun currentRoute(): Any? {
+        val r = openRoute ?: return null
+        if (!isRouteOpen(r)) {
+            openRoute = null
+            return null
+        }
+        return r
+    }
+
+    /** Within [SEND_RESOLVE_MS] of a send telemetry hasn't shown yet: other reports are ignored. */
+    private fun settling(now: Long): Boolean =
+        lastSentAtMs > 0L && !shown && (now - lastSentAtMs) in 0L..SEND_RESOLVE_MS
 
     /**
      * The lifter picked [accessory]: it becomes the newest intent and replaces any change still
@@ -106,28 +137,26 @@ class MotorAccessoryGate(
             pending = accessory
             return
         }
-        trySend(accessory, send)
+        val used = send(accessory, currentRoute())
+        if (used == null) pending = accessory else noteSent(accessory, used)
     }
 
-    /** Sends [accessory] with [via]; held instead if no link accepted it. */
-    private fun trySend(accessory: String, via: (String) -> Boolean): Boolean {
-        if (!via(accessory)) {
-            pending = accessory
-            return false
-        }
+    private fun noteSent(accessory: String, via: Any) {
         pending = null
+        showingProvesArrival = lastReported?.equals(accessory, ignoreCase = true) != true
         lastSent = accessory
         lastSentAtMs = clockMs()
-        awaitingSend = true
-        return true
+        shown = false
+        openRoute = via
     }
 
     /**
      * Every telemetry frame, from either link: the daemon reports [reported], and that same link last
-     * reported [previous].
-     * - Showing this Kiosk's last send settles it.
-     * - While a send may be in flight, other values are ignored (they can be older frames, or the
-     *   slower link lagging behind).
+     * reported [previous] (null on a connection's first frame).
+     * - Showing this Kiosk's last send settles it, and frees the [route] when that proves it
+     *   arrived.
+     * - Within [SEND_RESOLVE_MS] of a send not shown yet, other values are ignored (they can be
+     *   older frames, or the slower link lagging behind).
      * - After that, [target] follows the daemon: a value that differs was set by another client, or
      *   this Kiosk's send never arrived. Either way the motor is on it, and re-sending could undo
      *   another lifter's pick.
@@ -138,12 +167,15 @@ class MotorAccessoryGate(
     fun noteReported(reported: String, previous: String?) {
         synchronized(lock) {
             val now = clockMs()
-            if (awaitingSend && reported.equals(lastSent, ignoreCase = true)) awaitingSend = false
-            if (inFlight(now)) return
-            awaitingSend = false
-            val changedHere = previous != null && !previous.equals(reported, ignoreCase = true)
+            lastReported = reported
+            if (lastSentAtMs > 0L && reported.equals(lastSent, ignoreCase = true)) {
+                shown = true
+                if (showingProvesArrival) openRoute = null
+            }
+            if (settling(now)) return
             val held = pending
             if (held != null) {
+                val changedHere = previous != null && !previous.equals(reported, ignoreCase = true)
                 val ownSend = reported.equals(lastSent, ignoreCase = true) &&
                     (now - lastSentAtMs) in 0L..SEND_RESOLVE_MS
                 if (changedHere && !ownSend && !reported.equals(held, ignoreCase = true)) {
@@ -154,7 +186,7 @@ class MotorAccessoryGate(
             }
             // Just after this Kiosk's own change, a transition on the slower link is that link
             // catching up, not another client.
-            if ((now - lastSentAtMs) in 0L..SEND_RESOLVE_MS && lastSentAtMs > 0L) return
+            if (lastSentAtMs > 0L && (now - lastSentAtMs) in 0L..SEND_RESOLVE_MS) return
             if (target == null || !reported.equals(target, ignoreCase = true)) target = reported
         }
     }
@@ -179,26 +211,36 @@ class MotorAccessoryGate(
         }
     }
 
+    /** What an engage's [handoff] did: the connection it used, and which of its two sends it made. */
+    data class Handoff(val via: Any?, val attachmentSent: Boolean, val enableSent: Boolean) {
+        companion object {
+            val NOT_SENT = Handoff(null, attachmentSent = false, enableSent = false)
+        }
+    }
+
     /**
-     * Resistance is about to be engaged: send a held change first, then run [engage] (which sends
-     * the enable) while still holding the lock, so no automatic change can slip in between and the
-     * set starts on the held attachment rather than on what the motor had. The caller must have
-     * confirmed resistance is off (see [confirmsWeightOff]), so this cannot switch attachments
-     * under load. [sendHeld] sends it (defaults to the gate's own [send]); pass one bound to the
-     * link [engage] will use, so both go out on the same ordered connection.
+     * Resistance is about to be engaged. [handoff] gets the held change (or null) and the [route]
+     * that must carry it (or null for any), and sends both the change and the enable on ONE
+     * connection, the change first and the enable only if the change was accepted. That runs while
+     * the gate's lock is held, so no automatic change can slip in between, and the set starts on the
+     * held attachment rather than on what the motor had. The caller must have confirmed resistance
+     * is off (see [confirmsWeightOff]), so the change cannot switch attachments under load.
      *
-     * Returns false, without calling [engage], if a held change couldn't be delivered (it stays
-     * held), or if this Kiosk's previous send may still be on its way ([sendInFlight]): it may have
-     * gone out on the other link, and the enable could reach the daemon first. Telemetry normally
-     * settles that within one frame. Neither callback may block or take other locks.
+     * Using the route keeps the enable behind any change of this Kiosk's still on its way, whatever
+     * time has passed. If the change went out but the enable didn't, the change counts as sent (and
+     * its connection becomes the route); if it didn't go out, it stays held. Returns whether the
+     * enable went out. [handoff] must not block or take other locks.
      */
-    fun engageAfterFlush(sendHeld: (String) -> Boolean = send, engage: () -> Unit): Boolean {
+    fun engageAfterFlush(handoff: (held: String?, route: Any?) -> Handoff): Boolean {
         synchronized(lock) {
-            if (inFlight(clockMs())) return false
-            val accessory = pending
-            if (accessory != null && !trySend(accessory, sendHeld)) return false
-            engage()
-            return true
+            val held = pending
+            val result = handoff(held, currentRoute())
+            if (held != null) {
+                val via = result.via
+                if (!result.attachmentSent || via == null) return false
+                noteSent(held, via)
+            }
+            return result.enableSent
         }
     }
 
@@ -209,7 +251,8 @@ class MotorAccessoryGate(
         synchronized(lock) {
             val accessory = pending ?: return
             if (!canSendNow()) return
-            trySend(accessory, send)
+            val used = send(accessory, currentRoute())
+            if (used != null) noteSent(accessory, used)
         }
     }
 
@@ -229,8 +272,9 @@ class MotorAccessoryGate(
         const val ENGAGE_SETTLE_MS = 750L
 
         /**
-         * How long a send gets to show up in telemetry before the gate stops waiting for it and
-         * follows what the daemon reports (frames come at 30 Hz, so this is many frames).
+         * How long a send gets to show up in telemetry before [MotorAccessoryGate.target] stops
+         * waiting for it and follows what the daemon reports (frames come at 30 Hz, so this is many
+         * frames). Ordering doesn't depend on it: see [MotorAccessoryGate.route].
          */
         const val SEND_RESOLVE_MS = 1_500L
 
