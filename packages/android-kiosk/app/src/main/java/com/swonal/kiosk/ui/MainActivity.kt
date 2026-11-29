@@ -2050,7 +2050,14 @@ class MainActivity : AppCompatActivity() {
                 // taking the device down.
                 repo.blockEngageForPowerAction(com.swonal.kiosk.net.SwonalRepository.POWER_COMMAND_ENGAGE_BLOCK_MS)
                 val res = com.swonal.kiosk.util.DevicePower.perform(action)
-                if (!res.isSuccess) {
+                if (res == null) {
+                    // Still up after the command's whole time budget: it didn't take the device down.
+                    Toast.makeText(
+                        ctx,
+                        "Tonal didn't ${action.failureVerb}. Weight can be engaged again.",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else if (!res.isSuccess) {
                     val reason = res.stderr.ifBlank { "root access denied" }
                     Toast.makeText(
                         ctx,

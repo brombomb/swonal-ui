@@ -16,8 +16,9 @@ object DevicePower {
     /**
      * Process-wide, so a recreated activity can't start a second action, and neither it nor an app
      * update can release the motor lock, while one is pending. Set until the action is aborted,
-     * its command fails, or the device is still up [STILL_UP_TIMEOUT_MS] after the command
-     * reported success; a working command never returns (the device goes down).
+     * its command fails or times out ([COMMAND_TIMEOUT_MS]), or the device is still up
+     * [STILL_UP_TIMEOUT_MS] after the command reported success; a working command never returns
+     * (the device goes down).
      */
     val actionInProgress = AtomicBoolean(false)
 
@@ -53,5 +54,14 @@ object DevicePower {
     /** How long the device may stay up after a command reports success before it counts as failed. */
     const val STILL_UP_TIMEOUT_MS = 60_000L
 
-    suspend fun perform(action: Action): RootShell.CommandResult = RootShell.run(action.command)
+    /**
+     * A working command never exits (the device goes down first), and one that fails quietly can
+     * block forever (`svc power reboot` waits on the framework; `reboot` loops on pause()). Covers a
+     * slow Android 6 framework shutdown (~50 s) plus Restart's 10 s fallback, with room to spare.
+     */
+    const val COMMAND_TIMEOUT_MS = 90_000L
+
+    /** Runs the root command; null if the device is still up after [COMMAND_TIMEOUT_MS]. */
+    suspend fun perform(action: Action): RootShell.CommandResult? =
+        RootShell.runWithTimeout(action.command, COMMAND_TIMEOUT_MS)
 }

@@ -2477,10 +2477,11 @@ class SwonalRepository(
 
         /**
          * Engage block while the root restart / shut down command runs. A successful command never
-         * returns (the device goes down), so this bounds a command that hangs without doing so;
-         * well beyond Magisk's ~10 s grant prompt and a slow framework shutdown.
+         * returns (the device goes down), so this bounds a command that hangs without doing so. Must
+         * outlast DevicePower.COMMAND_TIMEOUT_MS (90 s) and its still-up wait (60 s), after which the
+         * power action releases it itself; the daemon maintenance lock is held throughout anyway.
          */
-        const val POWER_COMMAND_ENGAGE_BLOCK_MS = 120_000L
+        const val POWER_COMMAND_ENGAGE_BLOCK_MS = 180_000L
 
         fun findLibrespotDevice(devices: List<MusicDevice>): MusicDevice? {
             return devices.firstOrNull {
