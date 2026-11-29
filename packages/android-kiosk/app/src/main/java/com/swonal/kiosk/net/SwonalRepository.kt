@@ -28,6 +28,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
@@ -588,12 +589,17 @@ class SwonalRepository(
             managedJobs += scope.launch {
                 // The kiosk hides the Auto-Complete countdown (and its ✕) while the hardware is
                 // disconnected, so stop it here too: no countdown runs, starts or fires unseen.
+                // Back after a drop, the motor may not have the attachment of the step shown.
                 var wasConnected = false
                 _uiStateFlow.map { it.hardwareConnected }.distinctUntilChanged().collect { connected ->
                     // Up now, or up until now: see motorLinkExpected.
                     if (connected || wasConnected) motorLinkSeenAtMs = System.currentTimeMillis()
+                    if (!connected) {
+                        interruptAutoComplete()
+                    } else if (wasConnected) {
+                        resendAttachmentAfterReconnect()
+                    }
                     if (connected) wasConnected = true
-                    if (!connected) interruptAutoComplete()
                 }
             }
 
@@ -1285,6 +1291,7 @@ class SwonalRepository(
             val oldReps = prevRepCount
 
             _telemetryFlow.value = frame
+            telemetryFrameSeq.incrementAndGet()
             _vbtFlow.value = vbtTracker.update(frame)
 
             // Suppress edge-triggered cues & auto-log when transitioning between server WS & local fail-safe
@@ -1727,7 +1734,8 @@ class SwonalRepository(
      * within the last [MOTOR_LINK_GRACE_MS]. That covers a link that dropped mid-change, before
      * (or just after) [KioskUiState.hardwareConnected] caught up. With no motor at all (no daemon,
      * or none seen for longer than that) the step changes as it always has, so routines still run
-     * without a Tonal and a long outage doesn't leave the kiosk stuck on a step.
+     * without a Tonal and a long outage doesn't leave the kiosk stuck on a step; the attachment of
+     * the step shown is resent once a link is back ([resendAttachmentAfterReconnect]).
      */
     private fun motorLinkExpected(): Boolean {
         if (_uiStateFlow.value.hardwareConnected || localDaemon.connected.value) return true
@@ -1877,6 +1885,37 @@ class SwonalRepository(
         if (weight == MotorSend.SENT) return MotorSend.SENT
         if (accessory != null && disengageIfRefused) disableWeight()
         return weight
+    }
+
+    /** Telemetry frames handled so far ([handleTelemetryFrame]). */
+    private val telemetryFrameSeq = AtomicLong(0L)
+
+    @Volatile
+    private var attachmentResendJob: Job? = null
+
+    /**
+     * A motor link is back after a drop ([start]): a step, exercise or workout change shown while
+     * it was down (once no motor was expected any more, see [motorLinkExpected]) never reached the
+     * motor. Resends the attachment of the exercise shown, once, and only if the weight reads off;
+     * not the weight, which the lifter may have set since. Decided on the first telemetry frame
+     * handled after the link came back, not the last one from before the drop (nothing is sent if
+     * none comes within [RECONNECT_FRAME_WAIT_MS]). Read and sent under [telemetryLock], so it
+     * can't land between a step change's send and the step it shows. A later reconnect replaces
+     * one still waiting.
+     */
+    private fun resendAttachmentAfterReconnect() {
+        val framesAtReconnect = telemetryFrameSeq.get()
+        attachmentResendJob?.cancel()
+        attachmentResendJob = scope.launch {
+            val fresh = withTimeoutOrNull(RECONNECT_FRAME_WAIT_MS) {
+                while (telemetryFrameSeq.get() == framesAtReconnect) delay(50L)
+            }
+            if (fresh == null) return@launch
+            synchronized(telemetryLock) {
+                val accessory = _uiStateFlow.value.activeExercise?.accessory ?: return@synchronized
+                setAccessory(accessory, allowWhileEngaged = false)
+            }
+        }
     }
 
     fun resetReps() {
@@ -3209,6 +3248,9 @@ class SwonalRepository(
          * the step rather than show it without its setup.
          */
         private const val MOTOR_LINK_GRACE_MS = 15_000L
+
+        /** How long [resendAttachmentAfterReconnect] waits for a frame from the link that came back. */
+        private const val RECONNECT_FRAME_WAIT_MS = 2_000L
 
         fun findLibrespotDevice(devices: List<MusicDevice>): MusicDevice? {
             return devices.firstOrNull {

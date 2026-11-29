@@ -653,6 +653,43 @@ class StepChangeWeightOffTest {
         withTimeout(5_000) { while (accessoriesSent().lastOrNull() != "BAR") delay(20) }
     }
 
+    /** Telemetry from the daemon, as it streams it, until [done] or the time runs out. */
+    private suspend fun Harness.streamFrames(weightOn: Boolean, forMs: Long, done: () -> Boolean = { false }) {
+        val until = System.currentTimeMillis() + forMs
+        while (!done() && System.currentTimeMillis() < until) {
+            daemonReports(weightOn)
+            delay(50)
+        }
+    }
+
+    @Test
+    fun `a link that comes back with the weight off gets the attachment shown once`() = withRepo {
+        startRepo()
+        startRoutine()
+        repo.stepRoutine(1)
+        assertOnStep(1, "Front Squat")
+        withTimeout(5_000) { while (accessoriesSent() != listOf("BAR")) delay(20) }
+
+        dropLink()
+        restoreLink()
+        clearCommands()
+        streamFrames(weightOn = false, forMs = 5_000) { accessoriesSent().isNotEmpty() }
+        streamFrames(weightOn = false, forMs = 500)
+        assertEquals(listOf("BAR"), accessoriesSent())
+        assertEquals(emptyList<JsonObject>(), commands("set_weight"))
+    }
+
+    @Test
+    fun `a link that comes back with the weight on gets no attachment`() = withRepo {
+        startRepo()
+        startRoutine()
+        dropLink()
+        restoreLink()
+        clearCommands()
+        streamFrames(weightOn = true, forMs = 1_000)
+        assertEquals(emptyList<JsonObject>(), motorChanges())
+    }
+
     @Test
     fun `with no motor at all a routine still steps through`() = withRepo {
         // No daemon link has carried anything or been seen by the repository this run.
