@@ -204,8 +204,12 @@ class StepChangeWeightOffTest {
         }
     }
 
-    /** Starts Bench (handles) -> Front Squat (bar) -> Rope Pushdown (rope), one set each, weight off. */
-    private suspend fun Harness.startRoutine() {
+    /**
+     * Starts Bench (handles) -> Front Squat (bar) -> Rope Pushdown (rope), one set each, weight off.
+     * [viaMotor]: wait for the daemon to receive the first step's attachment and weight (false when
+     * no daemon link is up).
+     */
+    private suspend fun Harness.startRoutine(viaMotor: Boolean = true) {
         val ui = repo.uiStateFlow.value
         val alexId = ui.users.first { it.name == "Alex" }.id
         val items = listOf("Bench Press", "Front Squat", "Rope Pushdown").map { name ->
@@ -222,8 +226,7 @@ class StepChangeWeightOffTest {
         withTimeout(5_000) {
             while (repo.uiStateFlow.value.sessionState.activeSessionId == null ||
                 repo.uiStateFlow.value.routineSteps.size != 3 ||
-                accessoriesSent() != listOf("HANDLES") ||
-                commands("set_weight").isEmpty()
+                (viaMotor && (accessoriesSent() != listOf("HANDLES") || commands("set_weight").isEmpty()))
             ) delay(20)
         }
         clearCommands()
@@ -598,6 +601,73 @@ class StepChangeWeightOffTest {
         assertSame(steps, repo.uiStateFlow.value.routineSteps)
         assertEquals("Mixed", repo.uiStateFlow.value.activeTemplateName)
         assertEquals(emptyList<JsonObject>(), motorChanges())
+    }
+
+    /**
+     * Runs the repository's own connection watchers too (the harness only starts the daemon link),
+     * so it sees the hardware connected, as the app does.
+     */
+    private suspend fun Harness.startRepo() {
+        repo.start()
+        withTimeout(5_000) { while (!repo.uiStateFlow.value.hardwareConnected) delay(20) }
+        delay(300) // the start's own state refresh is done
+    }
+
+    /** The daemon link drops: no link is left to carry a motor command. */
+    private suspend fun Harness.dropLink() {
+        repo.localDaemon.stop()
+        withTimeout(5_000) {
+            while (repo.localDaemon.connected.value || repo.uiStateFlow.value.hardwareConnected) delay(20)
+        }
+    }
+
+    private suspend fun Harness.restoreLink() {
+        repo.localDaemon.start()
+        withTimeout(5_000) {
+            while (!repo.localDaemon.connected.value || !repo.uiStateFlow.value.hardwareConnected) delay(20)
+        }
+    }
+
+    @Test
+    fun `a step change no link carried while the hardware was connected is held`() = withRepo {
+        startRepo()
+        startRoutine()
+        dropLink()
+        assertEquals(listOf(SET_LOGGED_MOTOR_UNREACHABLE), messagesFrom(1) { repo.logCompletedSet(10) })
+        assertOnStep(0, "Bench Press")
+        assertEquals(1, setsLogged())
+
+        // Held: another tap logs nothing and says why.
+        assertEquals(listOf(SET_LOGGED_MOTOR_UNREACHABLE), messagesFrom(1) { repo.logCompletedSet(10) })
+        assertEquals(1, setsLogged())
+        // Next can't reach the motor either.
+        assertEquals(listOf(MOTOR_UNREACHABLE_NOT_CHANGED), messagesFrom(1) { repo.stepRoutine(1) })
+        assertOnStep(0, "Bench Press")
+        assertEquals(emptyList<JsonObject>(), motorChanges())
+
+        // The link is back and the weight reads off: Next shows the squat step and sends its attachment.
+        restoreLink()
+        daemonReports(weightOn = false)
+        repo.stepRoutine(1)
+        assertOnStep(1, "Front Squat")
+        withTimeout(5_000) { while (accessoriesSent().lastOrNull() != "BAR") delay(20) }
+    }
+
+    @Test
+    fun `with no motor at all a routine still steps through`() = withRepo {
+        // No daemon link has carried anything or been seen by the repository this run.
+        repo.localDaemon.stop()
+        withTimeout(5_000) { while (repo.localDaemon.connected.value) delay(20) }
+        startRoutine(viaMotor = false)
+        messages.clear()
+        repo.stepRoutine(1)
+        assertOnStep(1, "Front Squat")
+        repo.logCompletedSet(10)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 2) delay(20) }
+        assertOnStep(2, "Rope Pushdown")
+        assertEquals(1, setsLogged())
+        delay(150)
+        assertEquals(emptyList<String>(), messages.toList())
     }
 
     @Test
