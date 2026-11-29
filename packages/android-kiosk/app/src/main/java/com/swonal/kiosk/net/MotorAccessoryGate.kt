@@ -71,10 +71,14 @@ class MotorAccessoryGate(
     /** The connection a change not yet shown by telemetry went out on, or null. */
     private var openRoute: Any? = null
 
+    /** How many changes have gone out on [openRoute] since it was last free. */
+    private var sendsOnRoute = 0
+
     /**
-     * Whether telemetry showing [lastSent] proves it arrived: not when the daemon already reported
-     * that attachment when it was sent (the frame could predate it, and an earlier change could
-     * still be queued ahead of it).
+     * Whether telemetry showing [lastSent] proves it arrived: only when it was the one change on
+     * [openRoute] and the daemon reported something else when it was sent. Otherwise the frame
+     * could predate it, or come from an earlier send of the same value with others still queued
+     * behind it (A, B, A), so the route stays until it closes or a later lone change is shown.
      */
     private var showingProvesArrival = false
 
@@ -89,6 +93,7 @@ class MotorAccessoryGate(
         val r = openRoute ?: return null
         if (!isRouteOpen(r)) {
             openRoute = null
+            sendsOnRoute = 0
             return null
         }
         return r
@@ -143,7 +148,8 @@ class MotorAccessoryGate(
 
     private fun noteSent(accessory: String, via: Any) {
         pending = null
-        showingProvesArrival = lastReported?.equals(accessory, ignoreCase = true) != true
+        sendsOnRoute = if (openRoute != null && via === openRoute) sendsOnRoute + 1 else 1
+        showingProvesArrival = sendsOnRoute == 1 && lastReported?.equals(accessory, ignoreCase = true) != true
         lastSent = accessory
         lastSentAtMs = clockMs()
         shown = false
@@ -170,7 +176,10 @@ class MotorAccessoryGate(
             lastReported = reported
             if (lastSentAtMs > 0L && reported.equals(lastSent, ignoreCase = true)) {
                 shown = true
-                if (showingProvesArrival) openRoute = null
+                if (showingProvesArrival) {
+                    openRoute = null
+                    sendsOnRoute = 0
+                }
             }
             if (settling(now)) return
             val held = pending

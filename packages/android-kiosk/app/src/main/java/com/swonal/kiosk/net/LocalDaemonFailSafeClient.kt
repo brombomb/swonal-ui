@@ -241,7 +241,7 @@ class LocalDaemonFailSafeClient(
     }
 
     /** The socket to the daemon while it is open, or null. Identifies one connection. */
-    fun openSocket(): WebSocket? = if (_connected.value) webSocket else null
+    fun currentSocket(): WebSocket? = if (_connected.value) webSocket else null
 
     /**
      * Queues [payload] on [ws] only if it is still the open connection, so messages meant to follow

@@ -1478,7 +1478,7 @@ class SwonalRepository(
      */
     private fun engageHandoff(held: String?, route: Any?): MotorAccessoryGate.Handoff {
         val ws = pickMotorSocket(route) ?: return MotorAccessoryGate.Handoff.NOT_SENT
-        val viaLocal = ws === localDaemon.openSocket()
+        val viaLocal = ws === localDaemon.currentSocket()
         if (held != null && !sendAccessoryOn(ws, viaLocal, held)) return MotorAccessoryGate.Handoff.NOT_SENT
         val enabled = if (viaLocal) {
             localDaemon.enableWeightOn(ws)
@@ -1490,14 +1490,14 @@ class SwonalRepository(
 
     /** [route] if it's still an open connection to the daemon (else null), or any: local first. */
     private fun pickMotorSocket(route: Any?): WebSocket? {
-        val local = localDaemon.openSocket()
+        val local = localDaemon.currentSocket()
         val server = serverWs?.takeIf { canSendMotorViaServer() }
         if (route != null) return (route as? WebSocket)?.takeIf { it === local || it === server }
         return local ?: server
     }
 
     private fun isMotorRouteOpen(route: Any): Boolean =
-        route === localDaemon.openSocket() || (route === serverWs && canSendMotorViaServer())
+        route === localDaemon.currentSocket() || (route === serverWs && canSendMotorViaServer())
 
     private fun sendAccessoryOn(ws: WebSocket, viaLocal: Boolean, accessory: String): Boolean =
         if (viaLocal) {
@@ -1652,7 +1652,7 @@ class SwonalRepository(
      */
     private fun sendAccessoryToMotor(accessory: String, route: Any?): Any? {
         val ws = pickMotorSocket(route) ?: return null
-        return ws.takeIf { sendAccessoryOn(it, it === localDaemon.openSocket(), accessory) }
+        return ws.takeIf { sendAccessoryOn(it, it === localDaemon.currentSocket(), accessory) }
     }
 
     /**

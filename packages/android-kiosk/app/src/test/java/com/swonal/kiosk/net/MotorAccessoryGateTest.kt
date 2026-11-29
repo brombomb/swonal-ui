@@ -377,6 +377,21 @@ class MotorAccessoryGateTest {
     }
 
     @Test
+    fun `an earlier send of the same value showing up doesn't free the route while others are queued`() {
+        gate.noteReported("HANDLES", previous = "HANDLES")
+        preferred = "S"
+        gate.sendNow("BAR")
+        gate.sendNow("HANDLES")
+        gate.sendNow("BAR")
+        // The frame from the first BAR: HANDLES and the second BAR are still on their way.
+        gate.noteReported("BAR", previous = "HANDLES")
+        assertEquals("S", gate.route)
+        preferred = "L"
+        assertTrue(engage())
+        assertEquals("ENGAGE@S", wire.last())
+    }
+
+    @Test
     fun `once the connection a change went out on closes, nothing more can come from it`() {
         preferred = "S"
         gate.sendNow("BAR")
