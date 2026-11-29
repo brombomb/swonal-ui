@@ -241,6 +241,13 @@ class ButtonEngageRefused(RuntimeError):
         self.active_accessory = active_accessory
 
 
+class DisengageNotConfirmedError(RuntimeError):
+    """The link came up, but the board did not confirm resistance off after the disengage.
+
+    The bridge is left in FAULT with weight_enabled True; telemetry, the watchdog and
+    disable_resistance() keep working, and a later initialize() tries again.
+    """
+
 
 class _LatchSampleTap:
     """Collects the board's enable latch from every motor telemetry frame while capturing.
@@ -285,6 +292,7 @@ class _LatchSampleTap:
         with self._lock:
             samples, self._samples = self._samples, []
         return samples
+
 
 class MotorBridge:
     """Manages communication with Tonal V1 Luminary Micro controller or offline mock."""
@@ -690,22 +698,34 @@ class MotorBridge:
     async def _bring_up_link_unlocked(self) -> None:
         """Open the controller if needed and bring it up (caller holds _cmd_lock, link not lost).
 
-        Also the re-init path: /api/mode/custom while already in custom mode runs this on the live
-        link. If the weight may be on (FAULT, e.g. after a failed disengage or enable write, or
-        weight_enabled still True), FAULT must not be cleared on the daemon's word alone: send a
-        disengage first and wait for the board to report resistance off, as the reconnect does.
-        If that fails, stay in FAULT and raise, so the caller gets the error.
+        Runs at daemon startup, on Stock -> Custom, and on re-init (/api/mode/custom while already
+        in custom mode, on the live link). Unless the daemon already knows the weight is off (an
+        idle link with weight_enabled False), the weight may be on: at startup or after the Stock
+        app drove the motor nobody knows, and FAULT means a disengage or enable write failed. So
+        send a disengage first and wait for the board to report resistance off, as the reconnect
+        does, before saying IDLE_WEIGHT_OFF. If that fails, the link is still brought up (so
+        telemetry, the watchdog and WEIGHT OFF keep working) but the bridge ends in FAULT with
+        weight_enabled True and raises DisengageNotConfirmedError. A later initialize() retries.
         """
         was_state = self.state
-        possibly_on = was_state == "FAULT" or self.weight_enabled
+        possibly_on = self.weight_enabled or was_state != "IDLE_WEIGHT_OFF"
         self.port = self._detect_port()
         logger.info("Connecting to physical Tonal motor on %s", self.port)
+        disengage_error: Optional[BaseException] = None
         try:
             if self._controller is None:
                 self._controller = self._make_controller(self.port)
-            await self.bring_up(disable_first=possibly_on)
+            await self._bring_up_handshake()
+            if possibly_on:
+                try:
+                    await self._send_disengage_after_reconnect()
+                except Exception as exc:
+                    disengage_error = exc
+                    self.weight_enabled = True  # not confirmed off: counts as possibly on
+                    self.state = "FAULT"
+            await self._bring_up_finish()
             if self._link_lost:
-                # Declared by the telemetry loop (it doesn't take _cmd_lock) during bring_up().
+                # Declared by the telemetry loop (it doesn't take _cmd_lock) during the bring-up.
                 raise RuntimeError(
                     "Motor board link lost during bring-up (reconnecting; the reconnect disengages first)"
                 )
@@ -713,12 +733,25 @@ class MotorBridge:
             logger.error("Failed to bind motor controller hardware: %s", exc)
             self.state = "FAULT"
             raise
+        if disengage_error is not None:
+            # _bring_up_finish() just set IDLE_WEIGHT_OFF (no await since): put FAULT back.
+            self.state = "FAULT"
+            logger.critical(
+                "Motor bring-up from %s: disengage NOT confirmed (%s). Staying in FAULT with the "
+                "weight counted as possibly on; enables are refused. WEIGHT OFF retries the "
+                "disengage; Switch to Custom Mode checks again.",
+                was_state,
+                disengage_error,
+            )
+            raise DisengageNotConfirmedError(
+                "Motor board did not confirm resistance off: %s" % disengage_error
+            ) from disengage_error
         if possibly_on:
             self._mark_disengaged()
             if self._motor_commands_allowed():
-                logger.warning("Motor re-init from %s: board reports resistance off.", was_state)
+                logger.warning("Motor bring-up from %s: board reports resistance off.", was_state)
             else:
-                logger.warning("Motor re-init from %s (read-only: no disengage sent).", was_state)
+                logger.warning("Motor bring-up from %s (read-only: no disengage sent).", was_state)
 
     def _detect_port(self) -> str:
         """Configured serial port, else the first /dev/ttyACM* (the board re-enumerates on reset)."""
@@ -758,7 +791,15 @@ class MotorBridge:
         if self.mock_mode:
             self.state = "IDLE_WEIGHT_OFF"
             return
+        await self._bring_up_handshake()
+        if disable_first:
+            # Reconnect after a link loss: the board should have dropped resistance when it reset
+            # its link, but never assume it. The first motor command on a new link is a disengage.
+            await self._send_disengage_after_reconnect()
+        await self._bring_up_finish()
 
+    async def _bring_up_handshake(self) -> None:
+        """Board/firmware check and swolectl's bring-up (no motor command)."""
         expected_board = self.config.get("serial", {}).get(
             "expected_board", "501-0100_rev004"
         )
@@ -773,10 +814,10 @@ class MotorBridge:
                 )
 
         await _invoke_controller(self._controller.bring_up)
-        if disable_first:
-            # Reconnect after a link loss, or re-init while the weight may be on: the board should
-            # have dropped resistance, but never assume it. The first motor command is a disengage.
-            await self._send_disengage_after_reconnect()
+
+    async def _bring_up_finish(self) -> None:
+        """Frame callback, arm-sensor queries, announced-firmware check, telemetry loop."""
+        expected_fw = self.config.get("serial", {}).get("expected_firmware", "5.2.18.0")
         if hasattr(self._controller, "add_frame_callback") and callable(
             self._controller.add_frame_callback
         ):

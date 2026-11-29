@@ -25,7 +25,7 @@ except ImportError:
 from src.ble_handles import BLEHandleManager
 from src.librespot_bridge import LibrespotBridge
 from src.mode_switcher import ModeSwitcher
-from src.motor_bridge import ButtonEngageRefused, MotorBridge
+from src.motor_bridge import ButtonEngageRefused, DisengageNotConfirmedError, MotorBridge
 
 logging.basicConfig(
     level=logging.INFO,
@@ -229,7 +229,13 @@ async def lifespan(_: FastAPI):
 
     motor.register_telemetry_callback(broadcast_telemetry)
     motor.register_ble_button_callback(on_mcb_ble_button)
-    await motor.initialize()
+    try:
+        await motor.initialize()
+    except DisengageNotConfirmedError as exc:
+        # Link is up but the board didn't confirm resistance off: keep the daemon running in FAULT
+        # (enables refused; /health, telemetry, the watchdog and WEIGHT OFF work) so it can be
+        # cleared the safe way with Switch to Custom Mode, instead of exiting with the weight unknown.
+        logger.critical("Daemon starting with the motor in FAULT: %s", exc)
     await ble.start()
     librespot = LibrespotBridge(mock_mode=motor.mock_mode)
     await librespot.start()

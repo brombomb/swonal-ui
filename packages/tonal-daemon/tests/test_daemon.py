@@ -55,6 +55,30 @@ def make_test_config(mock_mode: bool = True, watchdog_timeout_sec: float = 5.0) 
     }
 
 
+class _SampleStream:
+    """Stands in for the board's ~50 Hz telemetry on a simple fake controller: replaces
+    ctrl.telemetry with a fresh copy every 20 ms (swolectl decodes a new object per frame), so the
+    bring-up's disengage-then-confirm sees new samples. Stop it before mutating ctrl.telemetry."""
+
+    def __init__(self, ctrl, **initial):
+        import threading
+
+        self._ctrl = ctrl
+        if initial:
+            ctrl.telemetry = SimpleNamespace(**initial)
+        self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._thread.start()
+
+    def _run(self) -> None:
+        while not self._stop.wait(0.02):
+            self._ctrl.telemetry = SimpleNamespace(**vars(self._ctrl.telemetry))
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join(timeout=1.0)
+
+
 @pytest.mark.asyncio
 async def test_safety_bounds_enforced():
     bridge = MotorBridge(make_test_config(mock_mode=True))
@@ -347,7 +371,11 @@ async def test_mode_switcher_mock_and_hardware_transitions():
     fake_ctrl.read_telemetry_frame = AsyncMock(return_value={})
 
     hw_bridge = MotorBridge(make_test_config(mock_mode=False), controller=fake_ctrl)
-    await hw_bridge.initialize()
+    stream = _SampleStream(fake_ctrl, device_enabled=False)
+    try:
+        await hw_bridge.initialize()
+    finally:
+        stream.stop()
     hw_ble = BLEHandleManager(make_test_config(mock_mode=False), lambda _: None, mock_mode=True)
     hw_switcher = ModeSwitcher(hw_bridge, hw_ble, "http://192.168.1.50:3000")
 
@@ -541,9 +569,15 @@ async def test_swolectl_arm_sensor_packets_and_sync_controller_telemetry():
 
     ctrl = FakeSwolectlController()
     bridge = MotorBridge(make_test_config(mock_mode=False), controller=ctrl)
-    await bridge.initialize()
+    stream = _SampleStream(ctrl)
+    try:
+        await bridge.initialize()
+    finally:
+        stream.stop()
     assert ctrl.brought_up is True
     assert bridge.state == "IDLE_WEIGHT_OFF"
+    assert ctrl.telemetry.device_enabled is False  # the bring-up disengaged first
+    ctrl.telemetry.device_enabled = True  # weight on again for the frame checks below
 
     # Simulate live Tonal V1 0x1021 raw wire format (from libmcb-service.so @ 0x4d328):
     # [left_unlk, left_R, right_unlk, right_R]
@@ -933,7 +967,11 @@ async def test_single_io_error_is_not_link_loss_but_repeated_ones_are():
     bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
     events: list = []
     bridge.register_telemetry_callback(lambda ev: events.append(ev))
-    await bridge.initialize()
+    stream = _SampleStream(ctrl, device_enabled=False)
+    try:
+        await bridge.initialize()
+    finally:
+        stream.stop()
     try:
         await asyncio.sleep(0.4)  # one transient error, then normal frames
         assert not any(e.get("reason") == "MOTOR_LINK_LOST" for e in events)
@@ -2325,7 +2363,7 @@ async def test_switch_to_custom_from_fault_reports_the_failed_disengage(monkeypa
             res = await switcher.switch_to_custom()
         assert res["status"] == "error"  # route_mode_custom answers 500 with this message
         assert "resistance off" in res["message"]
-        assert launch.call_count == 0  # kiosk not relaunched
+        assert launch.call_count == 1  # the kiosk is still put back on screen
         assert bridge.state == "FAULT"
         assert bridge.weight_enabled is True
     finally:
@@ -2424,3 +2462,156 @@ async def test_read_only_reinit_from_fault_does_not_claim_a_disengage(monkeypatc
         assert not any("resistance off" in r.getMessage() for r in caplog.records)
     finally:
         await _stop_loop(bridge)
+
+
+# --- Every fresh open disengages first: startup and Stock -> Custom (tonal-dsx.55 follow-up) --------
+
+
+async def test_startup_with_the_latch_on_disengages_and_confirms_first(monkeypatch):
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    ctrl.telemetry.device_enabled = True  # e.g. left on by a daemon that crashed
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    assert bridge.state == "DISCONNECTED"
+    await bridge.initialize()
+    try:
+        assert _motor_writes(log, "ctrl")[:1] == ["disable_resistance"]
+        assert ctrl.telemetry.device_enabled is False
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert bridge.weight_enabled is False
+    finally:
+        await _stop_loop(bridge)
+
+
+@pytest.mark.parametrize("board", ["confirms_off", "latch_stays_on"])
+async def test_stock_to_custom_disengages_first_on_the_new_link(monkeypatch, board):
+    """release_port() hands the board to the Stock app, which may leave resistance on (and
+    release_port() marks the weight off even if its own disengage failed). The next open must
+    disengage and confirm before reporting IDLE_WEIGHT_OFF."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
+    log: list = []
+    first = LinkFakeController("first", log)
+    after_stock = LinkFakeController("after_stock", log)
+    after_stock.telemetry.device_enabled = True  # the Stock app left the weight on
+    if board == "latch_stays_on":
+        after_stock.disable_takes_effect = False
+    bridge = MotorBridge(
+        make_test_config(mock_mode=False, watchdog_timeout_sec=60.0),
+        controller=first,
+        controller_factory=lambda port: after_stock,
+    )
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    await bridge.initialize()
+    try:
+        await bridge.release_port()
+        assert bridge.state == "STOCK_MODE" and bridge.weight_enabled is False
+        ble = BLEHandleManager(make_test_config(mock_mode=False), lambda _: None, mock_mode=True)
+        switcher = ModeSwitcher(bridge, ble, "http://192.168.1.50:3000")
+        proc = MagicMock()
+        proc.returncode = 0
+        proc.communicate = AsyncMock(return_value=(b"", b""))
+        with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=proc)), patch(
+            "asyncio.create_subprocess_exec", AsyncMock(return_value=proc)
+        ) as launch:
+            res = await switcher.switch_to_custom()
+        assert _motor_writes(log, "after_stock")[:1] == ["disable_resistance"]
+        assert launch.call_count == 1  # the kiosk is put back on screen either way
+        if board == "confirms_off":
+            assert res["status"] == "success"
+            assert bridge.state == "IDLE_WEIGHT_OFF"
+            assert bridge.weight_enabled is False
+            return
+        assert res["status"] == "error" and "resistance off" in res["message"]
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
+        with pytest.raises(RuntimeError, match="FAULT"):
+            await bridge.enable_resistance()
+        assert "enable_resistance" not in _motor_writes(log, "after_stock")
+        # The link is up: telemetry flows and WEIGHT OFF still works
+        mark = len(events)
+        assert await _wait_for(lambda: any(e.get("type") == "telemetry" for e in events[mark:]))
+        await bridge.disable_resistance()
+        assert bridge.state == "FAULT"  # a plain disable doesn't clear FAULT; re-init does
+        # Once the board does report off, re-init clears FAULT the safe way.
+        after_stock.disable_takes_effect = True
+        await bridge.initialize()
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert bridge.weight_enabled is False
+    finally:
+        await _stop_loop(bridge)
+
+
+def test_startup_confirm_failure_keeps_the_daemon_up_in_fault(monkeypatch):
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
+    monkeypatch.delenv("MOCK_TONAL", raising=False)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    ctrl.telemetry.device_enabled = True
+    ctrl.disable_takes_effect = False  # the board never reports off
+    made: list = []
+
+    def make_bridge(config):
+        cfg = make_test_config(mock_mode=False, watchdog_timeout_sec=60.0)
+        bridge = MotorBridge(cfg, controller=ctrl)
+        made.append(bridge)
+        return bridge
+
+    monkeypatch.setattr(daemon_main, "MotorBridge", make_bridge)
+    monkeypatch.setattr(
+        daemon_main, "BLEHandleManager", lambda cfg, cb, mock_mode=False: BLEHandleManager(cfg, cb, mock_mode=True)
+    )
+    monkeypatch.setattr(daemon_main, "LibrespotBridge", lambda mock_mode=False: MagicMock(start=AsyncMock(), stop=AsyncMock()))
+    proc = MagicMock()
+    proc.returncode = 0
+    proc.communicate = AsyncMock(return_value=(b"", b""))
+
+    with TestClient(daemon_main.app) as client:  # startup must not raise
+        bridge = made[0]
+        health = client.get("/health").json()
+        assert health["state"] == "FAULT"
+        assert health["weight_enabled"] is True
+        assert bridge._loop_task is not None and not bridge._loop_task.done()
+        assert _motor_writes(log, "ctrl") == ["disable_resistance"]
+
+        # WEIGHT OFF still works (and doesn't clear FAULT)
+        assert client.post("/api/motor/disable").status_code == 200
+        assert client.get("/health").json()["state"] == "FAULT"
+
+        # Diagnostics -> Switch to Custom Mode: still not confirmed -> 500, still FAULT
+        with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=proc)), patch(
+            "asyncio.create_subprocess_exec", AsyncMock(return_value=proc)
+        ):
+            assert client.post("/api/mode/custom").status_code == 500
+            assert client.get("/health").json()["state"] == "FAULT"
+            ctrl.disable_takes_effect = True  # now the board reports off
+            assert client.post("/api/mode/custom").status_code == 200
+        health = client.get("/health").json()
+        assert health["state"] == "IDLE_WEIGHT_OFF"
+        assert health["weight_enabled"] is False
+
+
+async def test_read_only_startup_starts_normally(monkeypatch, caplog):
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+
+    def refused():
+        raise RuntimeError("motor commands are disabled by SafetyPolicy")
+
+    ctrl.disable_resistance = refused
+    cfg = make_test_config(mock_mode=False, watchdog_timeout_sec=60.0)
+    cfg["safety"]["allow_motor_commands"] = False
+    bridge = MotorBridge(cfg, controller=ctrl)
+    with caplog.at_level("WARNING", logger="tonal-daemon"):
+        await bridge.initialize()
+    try:
+        assert log == [("ctrl", "bring_up")]
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert any("read-only: no disengage sent" in r.getMessage() for r in caplog.records)
+    finally:
+        await _stop_loop(bridge)
+

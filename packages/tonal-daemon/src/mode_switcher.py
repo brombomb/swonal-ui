@@ -6,7 +6,9 @@ import logging
 import shlex
 import subprocess
 from urllib.parse import urlparse
-from typing import Any, Dict
+from typing import Any, Dict, Optional
+
+from src.motor_bridge import DisengageNotConfirmedError
 
 logger = logging.getLogger("tonal-daemon.switcher")
 
@@ -117,8 +119,14 @@ class ModeSwitcher:
             # 2. Wait for system USB lock release
             await asyncio.sleep(1.0)
 
-            # 3. Acquire serial controller
-            await self.motor_bridge.initialize()
+            # 3. Acquire serial controller. If the board didn't confirm resistance off, the link is
+            #    still up and the motor held in FAULT: finish the handoff so the kiosk is back on
+            #    screen (it can retry), then report the error.
+            not_confirmed: Optional[DisengageNotConfirmedError] = None
+            try:
+                await self.motor_bridge.initialize()
+            except DisengageNotConfirmedError as exc:
+                not_confirmed = exc
 
             # 4. Re-establish BLE background listeners
             await self.ble_manager.start()
@@ -135,6 +143,9 @@ class ModeSwitcher:
             )
             await proc_launch.communicate()
 
+            if not_confirmed is not None:
+                logger.error("Custom mode is up, but the motor is held in FAULT: %s", not_confirmed)
+                return {"status": "error", "message": str(not_confirmed)}
             return {"status": "success", "mode": "CUSTOM"}
         except Exception as exc:
             logger.error("Failure during transition to custom mode: %s", exc)
