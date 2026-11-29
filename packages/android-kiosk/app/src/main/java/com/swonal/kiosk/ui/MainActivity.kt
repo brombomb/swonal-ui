@@ -127,7 +127,6 @@ class MainActivity : AppCompatActivity() {
     private var lastPartnerKey: String = ""
     private var bootMotorOutcomeListener: android.content.SharedPreferences.OnSharedPreferenceChangeListener? = null
     private lateinit var screenSleepController: ScreenSleepController
-    private var powerActionInFlight = false
 
     /** Startup release of a stale daemon maintenance lock; a power action waits for it before locking. */
     private var startupLockReleaseJob: kotlinx.coroutines.Job? = null
@@ -171,7 +170,10 @@ class MainActivity : AppCompatActivity() {
 
         // Release any stale daemon maintenance lock left over from a completed update on fresh launch
         startupLockReleaseJob = lifecycleScope.launch {
-            if (!com.swonal.kiosk.net.AppUpdateManager.isUpdateInProgress.get()) {
+            // A pending Restart / Shut Down (even from before this activity was recreated) owns the lock.
+            if (!com.swonal.kiosk.net.AppUpdateManager.isUpdateInProgress.get() &&
+                !com.swonal.kiosk.util.DevicePower.actionInProgress.get()
+            ) {
                 com.swonal.kiosk.net.AppUpdateManager.setDaemonMaintenanceLock(
                     app.prefs.localDaemonUrl,
                     locked = false
@@ -2004,18 +2006,22 @@ class MainActivity : AppCompatActivity() {
      * once fresh telemetry confirms weight is off. The daemon starts unlocked after boot.
      */
     private fun runPowerAction(action: com.swonal.kiosk.util.DevicePower.Action) {
-        if (powerActionInFlight) return
-        // The update owns the maintenance lock while it installs; releasing it here would drop that lock.
+        if (!com.swonal.kiosk.util.DevicePower.actionInProgress.compareAndSet(false, true)) return
+        // The update owns the maintenance lock while it installs; releasing it here would drop that
+        // lock. Checked after claiming actionInProgress (the update checks it the other way round),
+        // so an update and a power action can never both own the lock.
         if (com.swonal.kiosk.net.AppUpdateManager.isUpdateInProgress.get()) {
+            com.swonal.kiosk.util.DevicePower.actionInProgress.set(false)
             Toast.makeText(this, "Can't ${action.failureVerb} while an update is installing", Toast.LENGTH_LONG).show()
             return
         }
-        powerActionInFlight = true
+        val ctx = applicationContext
         val repo = app.repository
         val daemonUrl = app.prefs.localDaemonUrl
         // No expiry while confirming weight is off (that has its own timeout).
         repo.holdEngageBlockForPowerAction()
-        lifecycleScope.launch {
+        // Not lifecycleScope: recreating the activity must not cancel the attempt mid-way.
+        com.swonal.kiosk.util.DevicePower.scope.launch {
             var lockAttempted = false
             var lockAcquired = false
             var commandIssued = false
@@ -2028,18 +2034,18 @@ class MainActivity : AppCompatActivity() {
                 lockAttempted = true
                 lockAcquired = com.swonal.kiosk.net.AppUpdateManager.setDaemonMaintenanceLock(daemonUrl, locked = true)
                 if (!lockAcquired) {
-                    showPowerActionNotConfirmedOff(action, com.swonal.kiosk.util.WeightOffConfirmation.Result.NO_RESPONSE)
+                    showPowerActionNotConfirmedOff(ctx, action, com.swonal.kiosk.util.WeightOffConfirmation.Result.NO_RESPONSE)
                     return@launch
                 }
                 val confirmation = repo.disableWeightAndConfirmOff()
                 if (confirmation != com.swonal.kiosk.util.WeightOffConfirmation.Result.CONFIRMED_OFF) {
-                    showPowerActionNotConfirmedOff(action, confirmation)
+                    showPowerActionNotConfirmedOff(ctx, action, confirmation)
                     return@launch
                 }
-                Toast.makeText(this@MainActivity, action.progressMessage, Toast.LENGTH_LONG).show()
+                Toast.makeText(ctx, action.progressMessage, Toast.LENGTH_LONG).show()
                 // Last check right before going down: the separate server app can reach the daemon directly.
                 if (repo.isWeightCurrentlyEngaged()) {
-                    showPowerActionNotConfirmedOff(action, com.swonal.kiosk.util.WeightOffConfirmation.Result.STILL_ENGAGED)
+                    showPowerActionNotConfirmedOff(ctx, action, com.swonal.kiosk.util.WeightOffConfirmation.Result.STILL_ENGAGED)
                     return@launch
                 }
                 commandIssued = true
@@ -2051,7 +2057,7 @@ class MainActivity : AppCompatActivity() {
                     commandFailed = true
                     val reason = res.stderr.ifBlank { "root access denied" }
                     Toast.makeText(
-                        this@MainActivity,
+                        ctx,
                         "Couldn't ${action.failureVerb}: $reason",
                         Toast.LENGTH_LONG
                     ).show()
@@ -2063,24 +2069,23 @@ class MainActivity : AppCompatActivity() {
                         val released = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
                             releaseDaemonLockAfterPowerAction(daemonUrl)
                         }
-                        // If acquisition was never confirmed and the daemon is unreachable, there's
-                        // nothing known to be stuck, so only warn when the lock was really taken.
-                        if (!released && lockAcquired) {
+                        // Warn after any attempt: the daemon may have applied the lock even if its
+                        // response was lost.
+                        if (!released) {
                             Toast.makeText(
-                                this@MainActivity,
-                                "Couldn't release the motor lock, so weight may not engage until Tonal restarts.",
+                                ctx,
+                                "Couldn't confirm the motor lock was released, so weight may not engage until Tonal restarts.",
                                 Toast.LENGTH_LONG
                             ).show()
                         }
                     }
                     repo.clearPowerActionEngageBlock()
                 } else {
-                    // Succeeded (or interrupted mid-command): the device may take a few seconds to go
-                    // down. Keep the daemon lock; it is gone after the reboot, and a fresh kiosk launch
-                    // releases a stale one.
+                    // Succeeded: the device may take a few seconds to go down. Keep the daemon lock;
+                    // it is gone after the reboot.
                     repo.blockEngageForPowerAction()
                 }
-                powerActionInFlight = false
+                com.swonal.kiosk.util.DevicePower.actionInProgress.set(false)
             }
         }
     }
@@ -2095,6 +2100,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showPowerActionNotConfirmedOff(
+        ctx: Context,
         action: com.swonal.kiosk.util.DevicePower.Action,
         result: com.swonal.kiosk.util.WeightOffConfirmation.Result
     ) {
@@ -2104,7 +2110,7 @@ class MainActivity : AppCompatActivity() {
             "Couldn't confirm weight is off (the motor isn't reporting), so Tonal won't ${action.failureVerb}. " +
                 "Press WEIGHT OFF, check the motor connection, and try again."
         }
-        Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        Toast.makeText(ctx, message, Toast.LENGTH_LONG).show()
     }
 
     private fun showDialogOnce(tag: String, factory: () -> androidx.fragment.app.DialogFragment) {

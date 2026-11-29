@@ -201,6 +201,12 @@ object AppUpdateManager {
         if (!isUpdateInProgress.compareAndSet(false, true)) {
             return@withContext UpdateInstallResult.Failed("An update is already in progress")
         }
+        // A Restart / Shut Down owns the motor maintenance lock while it runs. Each side sets its own
+        // flag before checking the other's, so they can never both hold the lock.
+        if (com.swonal.kiosk.util.DevicePower.actionInProgress.get()) {
+            isUpdateInProgress.set(false)
+            return@withContext UpdateInstallResult.Failed("Tonal is restarting or shutting down")
+        }
 
         val tmpFile = File(context.cacheDir, "swonal-update.apk.tmp")
         val finalFile = File(context.cacheDir, "swonal-update.apk")

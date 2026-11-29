@@ -1,5 +1,10 @@
 package com.swonal.kiosk.util
 
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+
 /**
  * Restart / Shut Down for the Tonal V1 (Quick Preferences → Power), run as root via [RootShell].
  *
@@ -7,6 +12,16 @@ package com.swonal.kiosk.util
  * `SwonalRepository.holdEngageBlockForPowerAction` and `disableWeightAndConfirmOff`).
  */
 object DevicePower {
+
+    /**
+     * Process-wide, so a recreated activity can't start a second action or release the motor
+     * lock at startup while one is pending. Set until the action is aborted or its command fails;
+     * a successful command never returns (the device goes down).
+     */
+    val actionInProgress = AtomicBoolean(false)
+
+    /** Runs power actions outside any activity's lifecycle, so recreating the activity can't cancel one. */
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     enum class Action(
         /** Root shell command. Neither returns on success: the device goes down. */

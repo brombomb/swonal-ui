@@ -1398,10 +1398,12 @@ class SwonalRepository(
      * [WeightOffConfirmation.Result.NO_RESPONSE] if the local daemon didn't take the request.
      */
     suspend fun disableWeightAndConfirmOff(timeoutMs: Long = 3_000L): WeightOffConfirmation.Result {
-        val localBefore = localDaemon.telemetryFrameCount
         // Best effort only: the server may not be connected to this Tonal's daemon.
         sendWs(buildJsonObject { put("type", "disable_weight") })
         val localSent = localDaemon.emergencyDisableWeight()
+        // Baseline once the local daemon has taken the request: only frames after it count. Those
+        // frames are the daemon's acknowledgement (a WS send alone only proves it was queued).
+        val localBefore = localDaemon.telemetryFrameCount
         if (!localSent) {
             return if (isWeightCurrentlyEngaged()) {
                 WeightOffConfirmation.Result.STILL_ENGAGED
