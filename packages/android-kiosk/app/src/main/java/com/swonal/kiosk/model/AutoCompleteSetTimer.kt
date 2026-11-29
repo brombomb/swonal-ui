@@ -66,11 +66,14 @@ data class AutoCompleteCountdown(
  * [discardReps] (the caller finishing the workout) also hands the reps already on the counter
  * to the finished workout, so only a rep beyond them (or a fresh count after a reset) arms it.
  *
- * A gap of more than [MAX_FRAME_GAP_MS] between frames (a telemetry outage, a switch between
- * telemetry sources, a reconnect) restarts the countdown and the settle window, since what the
- * cables did in between is unknown; a countdown that ran out during the gap never fires on the
- * first frame back. [interrupt] does the same for a caller that knows telemetry stopped.
- * Neither changes whether a ✕ is still holding it off.
+ * A gap of more than [MAX_FRAME_GAP_MS] between frames (a telemetry outage or a reconnect,
+ * including one that ends in a switch between telemetry sources) restarts the countdown and the
+ * settle window, since what the cables did in between is unknown; a countdown that ran out during
+ * such a gap never fires on the first frame back. A shorter gap (for example the repository's
+ * switch to local frames after a ~0.5 s server stall) does not restart it: a countdown that ran
+ * out meanwhile fires on the next frame, which still has to pass the usual checks (with the
+ * weight on, the cables still at rest). [interrupt] does the same as a long gap for a caller that
+ * knows telemetry stopped. Neither changes whether a ✕ is still holding it off.
  *
  * [generation] changes whenever the set the countdown belongs to may have changed, so a caller
  * that acts on [onFrame] returning `true` later (asynchronously) can check it is still current.
@@ -270,8 +273,9 @@ class AutoCompleteSetTimer {
         val reps = frame.repCount
         val duration = normalizeSeconds(durationSec)
 
-        // 0. Frames stopped for a while (outage, source switch, reconnect): restart the countdown
-        // and the settle window instead of acting on a deadline or a rest seen before the gap.
+        // 0. Frames stopped for over a second (an outage or reconnect, possibly ending in a source
+        // switch): restart the countdown and the settle window instead of acting on a deadline or
+        // a rest seen before the gap.
         val gap = lastFrameAtMs != Long.MIN_VALUE && nowMs - lastFrameAtMs > MAX_FRAME_GAP_MS
         lastFrameAtMs = nowMs
         if (gap) interrupt()
