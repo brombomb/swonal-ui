@@ -2,6 +2,7 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.model.QueuedWorkoutPayload
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.WorkoutBlock
@@ -76,7 +77,10 @@ class StepChangeWeightOffTest {
 
     private val seedJson = """
         {
-          "users": [ { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" } ],
+          "users": [
+            { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" },
+            { "id": "u-bea", "name": "Bea", "avatarColor": "#10B981", "weightUnit": "LB" }
+          ],
           "exercises": [
             { "id": "ex-bench", "name": "Bench Press", "muscleGroup": "Chest", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
             { "id": "ex-squat", "name": "Front Squat", "muscleGroup": "Legs", "accessory": "BAR", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
@@ -244,6 +248,26 @@ class StepChangeWeightOffTest {
         return messages.toList()
     }
 
+    private fun Harness.userId(name: String): String = repo.uiStateFlow.value.users.first { it.name == name }.id
+
+    private suspend fun Harness.switchTo(name: String) {
+        val id = userId(name)
+        repo.switchUser(id)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != id) delay(20) }
+    }
+
+    /** A one-step Rope Pushdown (rope) workout. */
+    private fun Harness.armsBlocks(): List<WorkoutBlock> {
+        val pushdown = repo.uiStateFlow.value.exercises.first { it.name == "Rope Pushdown" }
+        return listOf(
+            WorkoutBlock(
+                blockType = "STRAIGHT_SET",
+                restSeconds = 60,
+                items = listOf(WorkoutBlockItem(exerciseId = pushdown.id, sets = 1, targetReps = 10, targetWeightLb = 30.0))
+            )
+        )
+    }
+
     private fun Harness.assertOnStep(idx: Int, exerciseName: String) {
         val ui = repo.uiStateFlow.value
         assertEquals(idx, ui.currentStepIdx)
@@ -301,6 +325,65 @@ class StepChangeWeightOffTest {
         repo.logCompletedSet(10)
         withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
         assertEquals(1, setsLogged())
+    }
+
+    @Test
+    fun `switching lifters away and back keeps the step held for the lifter who logged it`() = withRepo {
+        startRoutine()
+        daemonReports(weightOn = true)
+        assertEquals(listOf(SET_LOGGED_WEIGHT_ON), messagesFrom(1) { repo.logCompletedSet(10) })
+
+        switchTo("Bea")
+        switchTo("Alex")
+        assertEquals(listOf(SET_LOGGED_WEIGHT_ON), messagesFrom(1) { repo.logCompletedSet(10) })
+        assertEquals(1, setsLogged())
+
+        // Another lifter's set on that step is theirs to log.
+        switchTo("Bea")
+        repo.logCompletedSet(10)
+        withTimeout(5_000) { while (repo.committedSetCountForTest() != 2L) delay(20) }
+        assertOnStep(0, "Bench Press")
+    }
+
+    @Test
+    fun `a confirmed disengage starts the workout and then sends its attachment`() = withRepo {
+        startRoutine()
+        confirmOff.set(true)
+        daemonReports(weightOn = true)
+        repo.startWorkoutTemplate(WorkoutTemplate(id = "", userId = userId("Alex"), name = "Arms", blocks = armsBlocks()))
+        withTimeout(5_000) {
+            while (repo.uiStateFlow.value.activeTemplateName != "Arms" || accessoriesSent() != listOf("ROPE")) delay(20)
+        }
+        assertOnStep(0, "Rope Pushdown")
+        val types = commandTypes()
+        assertTrue(types.indexOf("disable_weight") in 0 until types.indexOf("set_accessory"), "disable before the attachment: $types")
+    }
+
+    @Test
+    fun `a queued workout started under load stays queued and keeps the current session`() = withRepo {
+        startRoutine()
+        val sessionBefore = repo.localEngine.getSessionState().activeSessionId
+        repo.localEngine.queueWorkout(
+            QueuedWorkoutPayload(userId = userId("Alex"), templateName = "Arms", blocks = armsBlocks())
+        )
+        repo.refreshAppState() // the kiosk shows the engine's queued workout
+        assertEquals("Arms", repo.uiStateFlow.value.sessionState.queuedWorkout?.templateName)
+
+        daemonReports(weightOn = true)
+        assertEquals(listOf(WEIGHT_ON_NOT_CHANGED), messagesFrom(1) { repo.startQueuedWorkout() })
+        assertEquals("Mixed", repo.uiStateFlow.value.activeTemplateName)
+        assertEquals("Arms", repo.uiStateFlow.value.sessionState.queuedWorkout?.templateName)
+        assertEquals("Arms", repo.localEngine.getSessionState().queuedWorkout?.templateName)
+        assertEquals(sessionBefore, repo.localEngine.getSessionState().activeSessionId)
+        assertEquals(emptyList<JsonObject>(), motorChanges())
+
+        // Once the weight is off it starts, and only then leaves the queue.
+        daemonReports(weightOn = false)
+        repo.startQueuedWorkout()
+        withTimeout(5_000) {
+            while (repo.uiStateFlow.value.activeTemplateName != "Arms" || accessoriesSent() != listOf("ROPE")) delay(20)
+        }
+        assertEquals(null, repo.localEngine.getSessionState().queuedWorkout)
     }
 
     @Test
