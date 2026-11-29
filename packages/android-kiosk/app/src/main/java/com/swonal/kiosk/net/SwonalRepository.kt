@@ -1598,9 +1598,17 @@ class SwonalRepository(
 
     // --- Safety-Critical Motor Commands (with Phase 3 Local Fail-Safe Fast Path) ---
 
+    /**
+     * Engaged if the telemetry shown or the local daemon's last frame says so. That last frame is
+     * kept when the local link drops; it is skipped only while the link is down and the server's
+     * telemetry is live (the server's frames are then the current ones), so a stale frame can't
+     * keep every step change refused.
+     */
     fun isWeightCurrentlyEngaged(): Boolean {
-        return _telemetryFlow.value.weightEnabled ||
-            (localDaemon.lastLocalTelemetry.value?.weightEnabled == true)
+        if (_telemetryFlow.value.weightEnabled) return true
+        if (localDaemon.lastLocalTelemetry.value?.weightEnabled != true) return false
+        val serverTelemetryLive = System.currentTimeMillis() - lastServerTelemetryAtMs <= 500L
+        return localDaemon.connected.value || !serverTelemetryLive
     }
 
     /**
