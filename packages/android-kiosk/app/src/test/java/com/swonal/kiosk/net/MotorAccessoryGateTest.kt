@@ -10,12 +10,10 @@ class MotorAccessoryGateTest {
 
     private var engaged = false
     private var linkUp = true
-    private var now = 1_000L
     private val sent = mutableListOf<String>()
     private val gate = MotorAccessoryGate(
         canSendNow = { !engaged },
-        send = { if (linkUp) { sent += it; true } else false },
-        clock = { now }
+        send = { if (linkUp) { sent += it; true } else false }
     )
 
     @Test
@@ -111,15 +109,15 @@ class MotorAccessoryGateTest {
 
     @Test
     fun `a daemon that came back on its HANDLES boot default gets back what it had`() {
-        // The daemon reported BAR (another client's pick, or ours long ago), then restarted.
-        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "BAR", lastSeenAtMs = 900L)
+        // Nothing of ours unconfirmed: restore what the daemon reported (another client's BAR, say).
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "BAR")
         assertEquals(listOf("BAR"), sent)
         assertEquals("BAR", gate.target)
 
         // Under load the restore waits for resistance to be off, like any automatic change.
-        now = 5_000L
+        gate.noteReported("BAR")
         engaged = true
-        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "ROPE", lastSeenAtMs = 6_000L)
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "ROPE")
         assertEquals("ROPE", gate.pending)
         engaged = false
         gate.flush()
@@ -127,33 +125,35 @@ class MotorAccessoryGateTest {
     }
 
     @Test
-    fun `a pick made while the link was down wins over what the daemon had before`() {
-        // Last frame before the drop said ROPE at t=1000. The lifter taps BAR at t=3000 while the
-        // link is down, so it can't be delivered. The restarted daemon then shows HANDLES.
-        now = 3_000L
+    fun `a pick no frame has confirmed wins over what the daemon reported before`() {
         gate.sendNow("BAR")
-        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "ROPE", lastSeenAtMs = 1_000L)
+        // A frame the daemon built before it took BAR still says ROPE; then the link drops and the
+        // daemon restarts on HANDLES. BAR was never reported back, so BAR goes again, not ROPE.
+        gate.noteReported("ROPE")
+        assertFalse(gate.targetAcknowledged)
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "ROPE")
         assertEquals(listOf("BAR", "BAR"), sent)
         assertEquals("BAR", gate.target)
     }
 
     @Test
-    fun `an older pick of this Kiosk loses to what the daemon reported after it`() {
-        now = 1_000L
+    fun `a confirmed pick of this Kiosk loses to what the daemon reported after it`() {
         gate.sendNow("ROPE")
-        // Another client switched the daemon to BAR at t=2000; then it restarted on HANDLES.
-        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "BAR", lastSeenAtMs = 2_000L)
+        gate.noteReported("ROPE")
+        assertTrue(gate.targetAcknowledged)
+        // Another client then switched the daemon to BAR, and it restarted on HANDLES.
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "BAR")
         assertEquals(listOf("ROPE", "BAR"), sent)
     }
 
     @Test
     fun `a reconnect sends nothing when the daemon still has the newest intent`() {
         // First connection ever, nothing picked: hydration does the first send.
-        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = null, lastSeenAtMs = 0L)
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = null)
         // It had HANDLES anyway, or it shows something other than the boot default.
-        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "handles", lastSeenAtMs = 900L)
-        gate.restoreAfterReconnect(reported = "BAR", lastSeen = "BAR", lastSeenAtMs = 900L)
-        gate.restoreAfterReconnect(reported = "ROPE", lastSeen = "BAR", lastSeenAtMs = 900L)
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "handles")
+        gate.restoreAfterReconnect(reported = "BAR", lastSeen = "BAR")
+        gate.restoreAfterReconnect(reported = "ROPE", lastSeen = "BAR")
         assertEquals(emptyList<String>(), sent)
     }
 
@@ -161,7 +161,7 @@ class MotorAccessoryGateTest {
     fun `a change this Kiosk is already holding wins over the restore`() {
         engaged = true
         gate.apply("ROPE")
-        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "BAR", lastSeenAtMs = 5_000L)
+        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "BAR")
         assertEquals("ROPE", gate.pending)
         engaged = false
         gate.flush()
@@ -178,7 +178,7 @@ class MotorAccessoryGateTest {
         // The link comes back without a daemon restart: its first frame reports the old ROPE, so
         // the restore does nothing, but the held pick goes out on the next idle frame.
         linkUp = true
-        gate.restoreAfterReconnect(reported = "ROPE", lastSeen = "ROPE", lastSeenAtMs = 500L)
+        gate.restoreAfterReconnect(reported = "ROPE", lastSeen = "ROPE")
         assertEquals(emptyList<String>(), sent)
         gate.flush()
         assertEquals(listOf("BAR"), sent)
@@ -186,13 +186,14 @@ class MotorAccessoryGateTest {
     }
 
     @Test
-    fun `an automatic change that reached no link stays held, and a failed flush keeps it`() {
+    fun `an automatic change that reached no link stays held and blocks the engage`() {
         linkUp = false
         gate.apply("BAR")
         assertEquals("BAR", gate.pending)
         gate.flush()
-        // Engaging must wait: the change couldn't be delivered.
-        assertFalse(gate.flushBeforeEngage())
+        var engageSent = false
+        assertFalse(gate.engageAfterFlush { engageSent = true })
+        assertFalse(engageSent)
         assertEquals("BAR", gate.pending)
         linkUp = true
         gate.flush()
@@ -201,12 +202,32 @@ class MotorAccessoryGateTest {
     }
 
     @Test
-    fun `engaging is allowed once nothing is held or the held change was delivered`() {
-        assertTrue(gate.flushBeforeEngage())
+    fun `engaging sends a held change first, then the engage, even before fresh telemetry`() {
         engaged = true
-        gate.apply("ROPE")
-        assertTrue(gate.flushBeforeEngage())
-        assertEquals(listOf("ROPE"), sent)
+        gate.apply("BAR")
+        assertEquals(emptyList<String>(), sent)
+        assertTrue(gate.engageAfterFlush { sent += "ENGAGE" })
+        assertEquals(listOf("BAR", "ENGAGE"), sent)
+        assertNull(gate.pending)
+        assertTrue(gate.engageAfterFlush { sent += "ENGAGE" })
+        assertEquals(listOf("BAR", "ENGAGE", "ENGAGE"), sent)
+    }
+
+    @Test
+    fun `nothing can be sent between the pre-engage flush and the engage`() {
+        engaged = true
+        gate.apply("BAR")
+        // Another thread's automatic change made while the engage runs has to wait for the lock,
+        // so it can only land after the engage (and then it is held, since the weight is going on).
+        val other = Thread { gate.apply("ROPE") }
+        assertTrue(gate.engageAfterFlush {
+            other.start()
+            Thread.sleep(50)
+            sent += "ENGAGE"
+        })
+        other.join()
+        assertEquals(listOf("BAR", "ENGAGE"), sent)
+        assertEquals("ROPE", gate.pending)
     }
 
     @Test
@@ -223,50 +244,17 @@ class MotorAccessoryGateTest {
     }
 
     @Test
-    fun `automatic sends wait out the settle window after an engage request`() {
-        val now = 50_000L
-        val frame = now - 20
+    fun `automatic sends after an engage request need a newer frame and the settle window`() {
+        val engageAt = 50_000L
         val settle = MotorAccessoryGate.ENGAGE_SETTLE_MS
-        assertFalse(MotorAccessoryGate.allowsAutomaticSend(false, false, now, frame, lastEngageRequestAtMs = now - 10))
-        assertFalse(MotorAccessoryGate.allowsAutomaticSend(false, false, now, frame, lastEngageRequestAtMs = now - settle))
-        assertTrue(MotorAccessoryGate.allowsAutomaticSend(false, false, now, frame, lastEngageRequestAtMs = now - settle - 1))
-        assertTrue(MotorAccessoryGate.allowsAutomaticSend(false, false, now, frame, lastEngageRequestAtMs = 0L))
-    }
-
-    @Test
-    fun `a held change counts as new when it is finally sent, so a restart restores it`() {
-        // Held at t=1000 during a set; the daemon keeps reporting HANDLES until t=4000.
-        engaged = true
-        gate.apply("BAR")
-        now = 5_000L
-        engaged = false
-        gate.flush()
-        assertEquals(listOf("BAR"), sent)
-        // The send was lost with the socket and the daemon restarted on HANDLES; its last change
-        // before that was at t=4000, older than the delivery at t=5000, so BAR goes again.
-        gate.restoreAfterReconnect(reported = "HANDLES", lastSeen = "HANDLES", lastSeenAtMs = 4_000L)
-        assertEquals(listOf("BAR", "BAR"), sent)
-    }
-
-    @Test
-    fun `the monotonic clock never goes backwards`() {
-        val a = MotorAccessoryGate.monotonicNowMs()
-        val b = MotorAccessoryGate.monotonicNowMs()
-        assertTrue(b >= a)
-    }
-
-    @Test
-    fun `engaging sends a held change first, even before fresh telemetry`() {
-        engaged = true
-        gate.apply("BAR")
-        assertEquals(emptyList<String>(), sent)
-        // The lifter engages once the earlier set is off; canSendNow may still be false (no fresh frame).
-        gate.flushBeforeEngage()
-        assertEquals(listOf("BAR"), sent)
-        assertNull(gate.pending)
-        gate.flush()
-        gate.flushBeforeEngage()
-        assertEquals(listOf("BAR"), sent)
+        // Within the settle window: wait, even with a fresh frame.
+        assertFalse(MotorAccessoryGate.allowsAutomaticSend(false, false, engageAt + 100, engageAt + 50, engageAt))
+        // Past the window but the last frame predates the engage (frames stopped): wait.
+        assertFalse(MotorAccessoryGate.allowsAutomaticSend(false, false, engageAt + settle + 1, engageAt - 1, engageAt))
+        // Past the window with a frame from after the engage that says off: go.
+        assertTrue(MotorAccessoryGate.allowsAutomaticSend(false, false, engageAt + settle + 1, engageAt + settle, engageAt))
+        // No engage requested at all: only freshness counts.
+        assertTrue(MotorAccessoryGate.allowsAutomaticSend(false, false, engageAt, engageAt - 20, 0L))
     }
 
     @Test

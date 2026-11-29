@@ -92,17 +92,16 @@ class LocalDaemonFailSafeClient(
     private var lastFrameAtMs: Long = 0L
 
     /**
-     * Called with the first telemetry frame of each new connection, plus the attachment the daemon
-     * reported in the last frame before it (null if none yet) and when that frame arrived. Runs on
-     * the socket's reader thread in frame order, so it can't race the frames around it. Used to put
-     * the attachment back after a daemon restart; keep it non-blocking.
+     * Called with every telemetry frame, on the socket's reader thread in frame order, so it can't
+     * race the frames around it. firstOfConnection marks the first frame of each new connection, and
+     * previousAccessory is the attachment the daemon reported in the last frame before it (null if
+     * none yet). Used to put the attachment back after a daemon restart; keep it non-blocking.
      */
     @Volatile
-    var onFirstFrameAfterConnect: ((frame: TelemetryFrame, previousAccessory: String?, previousAtMs: Long) -> Unit)? = null
+    var onTelemetryAccessory: ((frame: TelemetryFrame, firstOfConnection: Boolean, previousAccessory: String?) -> Unit)? = null
 
     private val frameLock = Any()
     private var lastSeenAccessory: String? = null
-    private var lastSeenAccessoryAtMs: Long = 0L
     @Volatile
     private var reconnectJob: Job? = null
     @Volatile
@@ -185,16 +184,10 @@ class LocalDaemonFailSafeClient(
 
             private fun noteAccessory(frame: TelemetryFrame) {
                 synchronized(frameLock) {
-                    if (awaitingFirstFrame) {
-                        awaitingFirstFrame = false
-                        runCatching { onFirstFrameAfterConnect?.invoke(frame, lastSeenAccessory, lastSeenAccessoryAtMs) }
-                    }
-                    // When the reported value last changed, not when a frame arrived: a frame the daemon
-                    // built before it applied our latest set must not look newer than that set.
-                    if (frame.accessory != lastSeenAccessory) {
-                        lastSeenAccessory = frame.accessory
-                        lastSeenAccessoryAtMs = MotorAccessoryGate.monotonicNowMs()
-                    }
+                    val first = awaitingFirstFrame
+                    awaitingFirstFrame = false
+                    runCatching { onTelemetryAccessory?.invoke(frame, first, lastSeenAccessory) }
+                    lastSeenAccessory = frame.accessory
                 }
             }
 

@@ -1013,20 +1013,22 @@ export function useSwonalState() {
           // Sent before the awaited /complete (as in finishActiveWorkout), so an exercise picked
           // while it runs sends its own attachment after this one rather than being overwritten.
           if (activeExercise) sendWs({ type: 'set_accessory', accessory: activeExercise.accessory });
+          // Leave the routine now too, so activeAccessory reports the exercise's own attachment
+          // (what was just sent) while /complete runs. The summary uses the PRs captured here; if
+          // the request fails the routine stays finished, as it did when /complete returned an error.
+          const sessionPrs = [...sessionPrsRef.current];
+          sessionPrsRef.current = [];
+          setActiveTemplateName(null);
+          setRoutineSteps([]);
+          setCurrentStepIdx(0);
           const completeResp = await fetch(
             `/api/sessions/${encodeURIComponent(sessionId)}/complete`,
             { method: 'POST' }
           );
           if (completeResp.ok) {
             const completed = (await completeResp.json()) as WorkoutSession;
-            setLastCompletedWorkoutSummary(
-              buildWorkoutSummary(completed, [...sessionPrsRef.current])
-            );
+            setLastCompletedWorkoutSummary(buildWorkoutSummary(completed, sessionPrs));
           }
-          sessionPrsRef.current = [];
-          setActiveTemplateName(null);
-          setRoutineSteps([]);
-          setCurrentStepIdx(0);
         }
       }
 
@@ -1065,21 +1067,23 @@ export function useSwonalState() {
     if (wasInRoutine && activeExercise) {
       sendWs({ type: 'set_accessory', accessory: activeExercise.accessory });
     }
+    // Leave the routine now too, so activeAccessory reports the exercise's own attachment while
+    // /complete runs. The summary uses the PRs captured here; if the request fails the workout
+    // stays finished, as it did when /complete returned an error.
+    const sessionPrs = [...sessionPrsRef.current];
+    sessionPrsRef.current = [];
+    setActiveTemplateName(null);
+    setRoutineSteps([]);
+    setCurrentStepIdx(0);
     if (sessionId) {
       const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/complete`, {
         method: 'POST',
       });
       if (resp.ok) {
         const completed = (await resp.json()) as WorkoutSession;
-        setLastCompletedWorkoutSummary(
-          buildWorkoutSummary(completed, [...sessionPrsRef.current])
-        );
+        setLastCompletedWorkoutSummary(buildWorkoutSummary(completed, sessionPrs));
       }
     }
-    sessionPrsRef.current = [];
-    setActiveTemplateName(null);
-    setRoutineSteps([]);
-    setCurrentStepIdx(0);
     if (activeUser) {
       await refreshUserHistory(activeUser.id);
     }

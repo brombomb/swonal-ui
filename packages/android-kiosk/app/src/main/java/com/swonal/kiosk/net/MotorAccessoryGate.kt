@@ -16,8 +16,7 @@ package com.swonal.kiosk.net
  */
 class MotorAccessoryGate(
     private val canSendNow: () -> Boolean,
-    private val send: (String) -> Boolean,
-    private val clock: () -> Long = ::monotonicNowMs
+    private val send: (String) -> Boolean
 ) {
     private val lock = Any()
 
@@ -32,11 +31,14 @@ class MotorAccessoryGate(
         private set
 
     /**
-     * When [target] last changed or a held change was finally sent, so a restore can tell whether
-     * it is newer than the daemon's report.
+     * Whether a telemetry frame has reported [target] since it was last set. Until then the daemon
+     * may not have it yet (in flight, or lost with a dropped link), so a restore after a restart
+     * sends [target] rather than whatever the daemon reported before. Telemetry arrival order can't
+     * say whether a report came before or after a set, but a report of the value itself can.
      */
     @Volatile
-    private var targetSetAtMs: Long = 0L
+    var targetAcknowledged: Boolean = true
+        private set
 
     /** Bumped by every [sendNow] and [apply], so a slow caller can tell whether anything changed since it began. */
     @Volatile
@@ -49,9 +51,7 @@ class MotorAccessoryGate(
      */
     fun sendNow(accessory: String) {
         synchronized(lock) {
-            target = accessory
-            targetSetAtMs = clock()
-            generation++
+            setTarget(accessory)
             pending = if (send(accessory)) null else accessory
         }
     }
@@ -72,9 +72,7 @@ class MotorAccessoryGate(
     /** Send [accessory] now if allowed, otherwise hold it until [flush] can. */
     fun apply(accessory: String) {
         synchronized(lock) {
-            target = accessory
-            targetSetAtMs = clock()
-            generation++
+            setTarget(accessory)
             if (!canSendNow()) {
                 pending = accessory
                 return
@@ -83,39 +81,50 @@ class MotorAccessoryGate(
         }
     }
 
+    /** A telemetry frame reported [accessory]: if that is [target], the daemon has it. */
+    fun noteReported(accessory: String) {
+        synchronized(lock) {
+            if (target?.equals(accessory, ignoreCase = true) == true) targetAcknowledged = true
+        }
+    }
+
     /**
-     * The first frame on a link to the daemon that just (re)connected reports [reported]. Before the
-     * link went away, the daemon last reported [lastSeen], at [lastSeenAtMs]. If it now shows its boot
-     * default, it may have restarted and lost its attachment, so send the newest intent again (held
-     * like [apply]): this Kiosk's [target] if it changed after that report (e.g. a tap while the link
-     * was down, which couldn't be delivered), else what the daemon had, whoever picked it. Nothing is
-     * sent if that already matches, and a change this Kiosk is holding wins (it goes out on the next
-     * idle frame). One step under the lock, so a concurrent [sendNow] is never overwritten.
+     * The first frame on a link to the daemon that just (re)connected reports [reported]; before the
+     * link went away the daemon last reported [lastSeen]. If it now shows its boot default, it may
+     * have restarted and lost its attachment, so send the newest intent again (held like [apply]):
+     * this Kiosk's [target] if no frame has reported it yet (e.g. a tap while the link was down), else
+     * what the daemon had, whoever picked it. Nothing is sent if that already matches, and a change
+     * this Kiosk is holding wins (it goes out on the next idle frame). One step under the lock, so a
+     * concurrent [sendNow] is never overwritten.
      */
-    fun restoreAfterReconnect(reported: String, lastSeen: String?, lastSeenAtMs: Long) {
+    fun restoreAfterReconnect(reported: String, lastSeen: String?) {
         synchronized(lock) {
             if (pending != null) return
             if (!reported.equals(DAEMON_BOOT_ACCESSORY, ignoreCase = true)) return
             val mine = target
-            val restoreTo = if (mine != null && (lastSeen == null || targetSetAtMs > lastSeenAtMs)) mine else lastSeen
+            val restoreTo = if (mine != null && !targetAcknowledged) mine else (lastSeen ?: mine)
             if (restoreTo == null || restoreTo.equals(reported, ignoreCase = true)) return
             apply(restoreTo)
         }
     }
 
     /**
-     * Resistance is about to be engaged: send a held change now, ahead of the engage on the same
-     * ordered connection, so the set starts on it rather than on what the motor had. Weight is off
-     * at this point (the caller is turning it on), so this cannot switch attachments under load.
-     * Returns false if a change is still held because no link accepted it: the caller must not
-     * engage then, or the change could reach the motor just after the load comes on.
+     * Resistance is about to be engaged: send a held change first, then run [engage] (which sends
+     * the enable) while still holding the lock, so no automatic change can slip in between and the
+     * set starts on the held attachment rather than on what the motor had. Weight is off at this
+     * point (the caller is turning it on), so the flush cannot switch attachments under load.
+     * Returns false, without calling [engage], if a held change couldn't be delivered: engaging then
+     * could let it land just after the load comes on. [engage] must not block or take other locks.
      */
-    fun flushBeforeEngage(): Boolean {
+    fun engageAfterFlush(engage: () -> Unit): Boolean {
         synchronized(lock) {
-            val accessory = pending ?: return true
-            pending = if (send(accessory)) null else accessory
-            if (pending == null) targetSetAtMs = clock()
-            return pending == null
+            val accessory = pending
+            if (accessory != null) {
+                if (!send(accessory)) return false
+                pending = null
+            }
+            engage()
+            return true
         }
     }
 
@@ -127,30 +136,32 @@ class MotorAccessoryGate(
             val accessory = pending ?: return
             if (!canSendNow()) return
             pending = if (send(accessory)) null else accessory
-            // Sent now, not when it was held: newer than any daemon report that came before it.
-            if (pending == null) targetSetAtMs = clock()
         }
     }
 
-    companion object {
-        /**
-         * Milliseconds on a clock that never steps (unlike wall time), for ordering this Kiosk's
-         * picks against the daemon's reports. Every timestamp passed to [restoreAfterReconnect]
-         * must come from here.
-         */
-        fun monotonicNowMs(): Long = System.nanoTime() / 1_000_000L
+    private fun setTarget(accessory: String) {
+        target = accessory
+        targetAcknowledged = false
+        generation++
+    }
 
+    companion object {
         /** How old the latest telemetry frame may be for its weight state to count. */
         const val TELEMETRY_FRESH_MS = 1_000L
 
         /** What tonal-daemon's motor bridge sets as `active_accessory` when it starts. */
         const val DAEMON_BOOT_ACCESSORY = "HANDLES"
 
+        /** How long after an engage request automatic changes wait for telemetry to catch up. */
+        const val ENGAGE_SETTLE_MS = 750L
+
         /**
-         * Whether an automatic change may go out now: the Kiosk is unlocked, no engage was requested in
-         * the last [ENGAGE_SETTLE_MS] (telemetry can still say "off" until the daemon acts on it), and a
-         * recent frame says resistance is off. Fails closed: before the first frame (or when frames
-         * stop, or the clock steps back) "off" is unknown, so the change waits for the next idle frame.
+         * Whether an automatic change may go out now: the Kiosk is unlocked, and a recent frame that
+         * arrived after the last engage request says resistance is off, with at least
+         * [ENGAGE_SETTLE_MS] since that request (telemetry can still say "off" until the daemon acts
+         * on it). Fails closed: before the first frame, when frames stop, after an engage with no
+         * newer frame, or when the clock steps back, "off" is unknown and the change waits for the
+         * next idle frame.
          */
         fun allowsAutomaticSend(
             authRequired: Boolean,
@@ -161,9 +172,7 @@ class MotorAccessoryGate(
         ): Boolean =
             !authRequired && !engaged &&
                 lastFrameAtMs > 0L && (nowMs - lastFrameAtMs) in 0L..TELEMETRY_FRESH_MS &&
-                (lastEngageRequestAtMs <= 0L || (nowMs - lastEngageRequestAtMs) !in 0L..ENGAGE_SETTLE_MS)
-
-        /** How long after an engage request automatic changes wait for telemetry to catch up. */
-        const val ENGAGE_SETTLE_MS = 750L
+                (lastEngageRequestAtMs <= 0L ||
+                    (lastFrameAtMs > lastEngageRequestAtMs && (nowMs - lastEngageRequestAtMs) !in 0L..ENGAGE_SETTLE_MS))
     }
 }

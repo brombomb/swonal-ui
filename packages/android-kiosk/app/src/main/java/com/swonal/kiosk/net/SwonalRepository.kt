@@ -528,6 +528,7 @@ class SwonalRepository(
 
     /** Orders [switchUser] calls, and holds the attachment from before the first of a quick chain. */
     private val switchUserSeq = AtomicLong(0L)
+    private val switchUserMutex = Mutex()
     private val switchAccessoryLock = Any()
     private var switchStartAccessory: String? = null
 
@@ -541,8 +542,6 @@ class SwonalRepository(
     private var checkServerDaemonAccessory = false
     @Volatile
     private var serverLastSeenAccessory: String? = null
-    @Volatile
-    private var serverLastSeenAccessoryAtMs: Long = 0L
 
     private val started = AtomicBoolean(false)
     private val logSetInFlight = AtomicBoolean(false)
@@ -578,8 +577,9 @@ class SwonalRepository(
 
         // The daemon boots on HANDLES, whatever it was told before a restart: on each new local
         // connection, its first frame decides whether to send the attachment again.
-        localDaemon.onFirstFrameAfterConnect = { frame, previous, previousAtMs ->
-            motorAccessoryGate.restoreAfterReconnect(frame.accessory, previous, previousAtMs)
+        localDaemon.onTelemetryAccessory = { frame, firstOfConnection, previous ->
+            if (firstOfConnection) motorAccessoryGate.restoreAfterReconnect(frame.accessory, previous)
+            motorAccessoryGate.noteReported(frame.accessory)
         }
         localDaemon.start()
 
@@ -1428,20 +1428,23 @@ class SwonalRepository(
         // A held attachment change (e.g. before the first telemetry frame) goes out first, on the
         // same path as the engage, so the set never starts on the attachment the motor had before.
         // If it couldn't be delivered, don't engage: it would land just after the load comes on.
-        if (!motorAccessoryGate.flushBeforeEngage()) {
-            _effectsFlow.tryEmit(KioskEffect.ShowMessage("Waiting for the motor to take the attachment change. Try again."))
-            return
+        // The enable goes out inside the gate's lock, right after the flush, so no automatic change
+        // can slip in between. Both sends only queue on a socket, so nothing blocks under the lock.
+        val engaged = motorAccessoryGate.engageAfterFlush {
+            val localOk = if (localDaemon.connected.value) localDaemon.enableWeightDirect() else false
+            if (!localOk) {
+                val sent = if (canSendMotorViaServer()) {
+                    sendWs(buildJsonObject { put("type", "enable_weight") })
+                } else {
+                    false
+                }
+                if (!sent) {
+                    _effectsFlow.tryEmit(KioskEffect.ShowMessage("Unable to reach local daemon or server"))
+                }
+            }
         }
-        val localOk = if (localDaemon.connected.value) localDaemon.enableWeightDirect() else false
-        if (!localOk) {
-            val sent = if (canSendMotorViaServer()) {
-                sendWs(buildJsonObject { put("type", "enable_weight") })
-            } else {
-                false
-            }
-            if (!sent) {
-                _effectsFlow.tryEmit(KioskEffect.ShowMessage("Unable to reach local daemon or server"))
-            }
+        if (!engaged) {
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage("Waiting for the motor to take the attachment change. Try again."))
         }
     }
 
@@ -1595,7 +1598,7 @@ class SwonalRepository(
     }
 
     /**
-     * Server-link twin of [LocalDaemonFailSafeClient.onFirstFrameAfterConnect]: on the first server
+     * Server-link twin of [LocalDaemonFailSafeClient.onTelemetryAccessory]: on the first server
      * frame after the server reported its daemon connected, if the daemon shows its HANDLES boot
      * default, the gate sends the newest intent again once resistance is off (see
      * [MotorAccessoryGate.restoreAfterReconnect]). Re-sending rather than re-resolving keeps an
@@ -1605,12 +1608,10 @@ class SwonalRepository(
     private fun noteServerDaemonAccessory(frame: TelemetryFrame) {
         if (checkServerDaemonAccessory) {
             checkServerDaemonAccessory = false
-            motorAccessoryGate.restoreAfterReconnect(frame.accessory, serverLastSeenAccessory, serverLastSeenAccessoryAtMs)
+            motorAccessoryGate.restoreAfterReconnect(frame.accessory, serverLastSeenAccessory)
         }
-        if (frame.accessory != serverLastSeenAccessory) {
-            serverLastSeenAccessory = frame.accessory
-            serverLastSeenAccessoryAtMs = MotorAccessoryGate.monotonicNowMs()
-        }
+        motorAccessoryGate.noteReported(frame.accessory)
+        serverLastSeenAccessory = frame.accessory
     }
 
     /**
@@ -1660,29 +1661,37 @@ class SwonalRepository(
         // A tap or another automatic change after this point wins over this switch's result.
         val gateGeneration = motorAccessoryGate.generation
         scope.launch {
-            val nextState = localEngine.setActiveUser(userId)
-            _uiStateFlow.update { it.copy(sessionState = nextState) }
-            if (canSendMotorViaServer()) {
-                sendWs(
-                    buildJsonObject {
-                        put("type", "set_active_user")
-                        put("userId", userId)
+            // One switch at a time, and one overtaken by a newer call does nothing at all (no engine
+            // selection, no publish, no attachment), so the engine's active user, the UI's, and the
+            // motor's attachment all end up matching the latest switch, whatever order the coroutines run in.
+            val current = switchUserMutex.withLock {
+                if (switchUserSeq.get() != seq) return@withLock false
+                val nextState = localEngine.setActiveUser(userId)
+                _uiStateFlow.update { it.copy(sessionState = nextState) }
+                if (canSendMotorViaServer()) {
+                    sendWs(
+                        buildJsonObject {
+                            put("type", "set_active_user")
+                            put("userId", userId)
+                        }
+                    )
+                }
+                // The new lifter's default can change the current exercise's attachment. Load it and
+                // apply it before the slower user-scoped refresh (music can take seconds).
+                loadPreferredAccessories(listOf(userId))
+                if (switchUserSeq.get() == seq) {
+                    // The latest switch always ends the chain, even if it can't apply anything.
+                    val accessoryBefore = synchronized(switchAccessoryLock) {
+                        switchStartAccessory.also { switchStartAccessory = null }
                     }
-                )
-            }
-            // The new lifter's default can change the current exercise's attachment. Load it and
-            // apply it before the slower user-scoped refresh (music can take seconds).
-            loadPreferredAccessories(listOf(userId))
-            if (switchUserSeq.get() == seq) {
-                // The latest switch always ends the chain, even if it can't apply anything.
-                val accessoryBefore = synchronized(switchAccessoryLock) {
-                    switchStartAccessory.also { switchStartAccessory = null }
+                    val accessoryAfter = _uiStateFlow.value.activeAccessory
+                    if (_uiStateFlow.value.activeUser?.id == userId && accessoryAfter != null && accessoryAfter != accessoryBefore) {
+                        motorAccessoryGate.applyIfUnchangedSince(accessoryAfter, gateGeneration)
+                    }
                 }
-                val accessoryAfter = _uiStateFlow.value.activeAccessory
-                if (_uiStateFlow.value.activeUser?.id == userId && accessoryAfter != null && accessoryAfter != accessoryBefore) {
-                    motorAccessoryGate.applyIfUnchangedSince(accessoryAfter, gateGeneration)
-                }
+                true
             }
+            if (!current) return@launch
             refreshUserScopedData(userId)
             if (!isWeightCurrentlyEngaged()) {
                 val exId = _uiStateFlow.value.activeExercise?.id
@@ -1793,6 +1802,8 @@ class SwonalRepository(
             // button each compare against the previous tap's result, never a stale one.
             preferredAccessoryLock.withLock {
                 val accessoryBefore = _uiStateFlow.value.activeAccessory
+                // A tap on an attachment while the save runs wins over this default's motor change.
+                val gateGeneration = motorAccessoryGate.generation
                 val saved = runCatching { localEngine.setPreferredAccessory(uid, clean) }
                     .onSuccess {
                         _uiStateFlow.update { s -> s.copy(preferredAccessories = s.preferredAccessories.withEntry(uid, clean)) }
@@ -1807,7 +1818,9 @@ class SwonalRepository(
                     // Only when it changes the current exercise's attachment, so a default that does
                     // not apply here never overrides an attachment the lifter picked by hand.
                     val accessoryAfter = ui.activeAccessory
-                    if (accessoryAfter != null && accessoryAfter != accessoryBefore) applyMotorAccessory(accessoryAfter)
+                    if (accessoryAfter != null && accessoryAfter != accessoryBefore) {
+                        motorAccessoryGate.applyIfUnchangedSince(accessoryAfter, gateGeneration)
+                    }
                 }
             }
         }
@@ -2032,6 +2045,9 @@ class SwonalRepository(
 
     private suspend fun logCompletedSetInternal(repsOverride: Int? = null) {
         if (!logSetInFlight.compareAndSet(false, true)) return
+        // A tap on an attachment while the set is logged (the reads below suspend) wins over the
+        // next step's or partner's attachment.
+        val gateGeneration = motorAccessoryGate.generation
         try {
             val ui = _uiStateFlow.value
             val user = ui.activeUser ?: return
@@ -2133,7 +2149,9 @@ class SwonalRepository(
                     }
                     // Resolve for whoever lifts next (the rotated partner, in Work-In). The partner's
                     // weight was already set by the engine, so only a solo advance sets it here.
-                    if (nextEx != null) applyMotorAccessory(updatedUi.accessoryFor(nextEx, nextStep, effectiveUid))
+                    if (nextEx != null) {
+                        motorAccessoryGate.applyIfUnchangedSince(updatedUi.accessoryFor(nextEx, nextStep, effectiveUid), gateGeneration)
+                    }
                     if (resp.partnerRotation == null) {
                         setWeight(nextStep.targetWeightLb, nextStep.mode, nextStep.modifierPct, allowWhileEngaged = false)
                     }
@@ -2150,7 +2168,9 @@ class SwonalRepository(
                 val ex = updatedUi.activeExercise
                 val stillTheirTurn = localEngine.getSessionState().activeUserId == effectiveUid
                 if (ex != null && ex.id == exercise.id && stillTheirTurn) {
-                    updatedUi.rotationAccessoryChange(ex, user.id, effectiveUid)?.let { applyMotorAccessory(it) }
+                    updatedUi.rotationAccessoryChange(ex, user.id, effectiveUid)?.let {
+                        motorAccessoryGate.applyIfUnchangedSince(it, gateGeneration)
+                    }
                 }
             }
         } finally {
