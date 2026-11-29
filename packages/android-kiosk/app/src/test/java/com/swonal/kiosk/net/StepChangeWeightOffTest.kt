@@ -260,6 +260,17 @@ class StepChangeWeightOffTest {
         assertTrue(disableRequests() > 0, "the weight must be turned off first")
         assertEquals(emptyList<JsonObject>(), motorChanges())
 
+        // This step's set is logged: another tap logs nothing and says what to do instead.
+        assertEquals(listOf(SET_LOGGED_WEIGHT_ON), messagesFrom(1) { repo.logCompletedSet(10) })
+        assertEquals(1, setsLogged())
+        // Nor does turning the weight off with the reps still on the counter (the release
+        // auto-log, with the Auto-Complete timer Off).
+        repo.handleLocalTelemetryFrameForTest(TelemetryFrame(weightEnabled = true, repCount = 10))
+        repo.handleLocalTelemetryFrameForTest(TelemetryFrame(weightEnabled = false, repCount = 10))
+        delay(300)
+        assertEquals(1, setsLogged())
+        assertOnStep(0, "Bench Press")
+
         // Once the weight is off, Next shows the squat step and sends its attachment.
         daemonReports(weightOn = false)
         repo.stepRoutine(1)
@@ -270,6 +281,26 @@ class StepChangeWeightOffTest {
         repo.logCompletedSet(10)
         withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 2) delay(20) }
         assertEquals(2, setsLogged())
+    }
+
+    @Test
+    fun `a step waiting to advance stays logged until the routine is started again`() = withRepo {
+        startRoutine()
+        daemonReports(weightOn = true)
+        assertEquals(listOf(SET_LOGGED_WEIGHT_ON), messagesFrom(1) { repo.logCompletedSet(10) })
+
+        // Re-picking the same lifter is no switch: still nothing to log.
+        val alexId = repo.uiStateFlow.value.users.first { it.name == "Alex" }.id
+        repo.switchUser(alexId)
+        assertEquals(listOf(SET_LOGGED_WEIGHT_ON), messagesFrom(1) { repo.logCompletedSet(10) })
+        assertEquals(1, setsLogged())
+
+        // A new run of the routine starts its first step afresh.
+        daemonReports(weightOn = false)
+        startRoutine()
+        repo.logCompletedSet(10)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+        assertEquals(1, setsLogged())
     }
 
     @Test

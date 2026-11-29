@@ -479,6 +479,14 @@ class SwonalRepository(
     private var activeTelemetrySource = TelemetrySource.NONE
     private var lastAutoLoggedStepKey: String? = null
     /**
+     * A routine step whose set was logged but that could not advance: the weight didn't read off,
+     * or a step, exercise or workout change asked for meanwhile is still waiting for it. While that
+     * step is shown, no log path (the button, the Auto-Complete timer, the release auto-log) logs
+     * it again. Any step, exercise or workout change, a later advance, Finish and a lifter switch
+     * clear it. Guarded by [telemetryLock], like the step changes.
+     */
+    private var loggedAwaitingAdvance: LoggedStep? = null
+    /**
      * Number of workout finishes in progress (they can overlap). While above 0, turning the weight
      * off can't release-auto-log leftover reps and the Auto-Complete timer can't start or log.
      */
@@ -1363,6 +1371,12 @@ class SwonalRepository(
         }
     }
 
+    /** A routine step: the run (the step list, by identity), the step index and its exercise. */
+    private class LoggedStep(val steps: List<RoutineStep>, val idx: Int, val exerciseId: String?) {
+        fun isShownIn(ui: KioskUiState): Boolean =
+            ui.routineSteps === steps && ui.currentStepIdx == idx && ui.activeExerciseId == exerciseId
+    }
+
     /** What an Auto-Complete countdown belonged to when it ran out. */
     private data class AutoCompleteFire(val generation: Long, val keys: Pair<String, String>, val weightOn: Boolean)
 
@@ -1806,6 +1820,10 @@ class SwonalRepository(
 
     fun switchUser(userId: String) {
         if (_uiStateFlow.value.authRequired) return
+        // Another lifter's set on a step that is waiting to advance is theirs to log.
+        synchronized(telemetryLock) {
+            if (userId != localEngine.getSessionState().activeUserId) loggedAwaitingAdvance = null
+        }
         scope.launch {
             val nextState = localEngine.setActiveUser(userId)
             _uiStateFlow.update { it.copy(sessionState = nextState) }
@@ -2181,6 +2199,7 @@ class SwonalRepository(
         }
         if (applied) {
             lastAutoLoggedStepKey = null
+            loggedAwaitingAdvance = null
             dropPendingAutoCompleteFire()
         }
         applied
@@ -2196,7 +2215,11 @@ class SwonalRepository(
         // log the next step as a second set: skip it if any set was committed since the tap.
         val committedAtTap = committedSetSeq.get()
         scope.launch {
-            logCompletedSetInternal(repsOverride, guard = { _, _ -> committedSetSeq.get() == committedAtTap })
+            logCompletedSetInternal(
+                repsOverride,
+                guard = { _, _ -> committedSetSeq.get() == committedAtTap },
+                tellIfAwaitingAdvance = true
+            )
         }
     }
 
@@ -2205,11 +2228,15 @@ class SwonalRepository(
      *   between the check and the log), with the UI state and telemetry the set will be logged
      *   from, both read in the same [telemetryLock] block it runs in; `false` skips the log.
      * @param onBusy called instead when another log is already running.
+     * @param tellIfAwaitingAdvance whether to say why nothing is logged when the step shown is
+     *   already logged and waiting to advance ([loggedAwaitingAdvance]): the button does,
+     *   automatic logs skip it quietly.
      */
     private suspend fun logCompletedSetInternal(
         repsOverride: Int? = null,
         guard: ((KioskUiState, TelemetryFrame) -> Boolean)? = null,
-        onBusy: (() -> Unit)? = null
+        onBusy: (() -> Unit)? = null,
+        tellIfAwaitingAdvance: Boolean = false
     ) {
         if (!logSetInFlight.compareAndSet(false, true)) {
             onBusy?.invoke()
@@ -2225,15 +2252,26 @@ class SwonalRepository(
             // may still be waiting for the weight to go off) is what the lifter wants instead of
             // this set's advance.
             var changeSeqAtLog = 0L
+            var awaitingAdvance = false
             val snapshot = synchronized(telemetryLock) {
                 val ui = _uiStateFlow.value
                 val telemetry = _telemetryFlow.value
                 changeSeqAtLog = exerciseChangeSeq.get()
-                if (guard == null || guard(ui, telemetry)) ui to telemetry else null
+                if (guard == null || guard(ui, telemetry)) {
+                    awaitingAdvance = loggedAwaitingAdvance?.isShownIn(ui) == true
+                    ui to telemetry
+                } else {
+                    null
+                }
             }
             val (ui, telemetry) = snapshot ?: return
             // However this set is being logged (button, timer, release, voice), its countdown is done.
             cancelAutoComplete()
+            // This step's set is already logged; it is waiting for the weight to go off and Next.
+            if (awaitingAdvance) {
+                if (tellIfAwaitingAdvance) _effectsFlow.tryEmit(KioskEffect.ShowMessage(SET_LOGGED_WEIGHT_ON))
+                return
+            }
             val user = ui.activeUser ?: return
             val exercise = ui.activeExercise ?: run {
                 // Say why instead of silently doing nothing (never log against a substitute exercise).
@@ -2357,6 +2395,14 @@ class SwonalRepository(
             val stillOnLoggedStep = { now: KioskUiState ->
                 showsLoggedStep(now) && exerciseChangeSeq.get() == changeSeqAtLog
             }
+            // Not advancing while the logged step is still shown: don't log it again meanwhile.
+            val holdLoggedStep = {
+                synchronized(telemetryLock) {
+                    if (showsLoggedStep(_uiStateFlow.value)) {
+                        loggedAwaitingAdvance = LoggedStep(loggedSteps, loggedIdx, loggedExerciseId)
+                    }
+                }
+            }
             val updatedUi = _uiStateFlow.value
             if (loggedSteps.isEmpty()) {
                 // Free Lift: same exercise, so only the partner's weight can still be owed.
@@ -2390,7 +2436,10 @@ class SwonalRepository(
                     }
                 }
             } else {
-                if (!stillOnLoggedStep(updatedUi)) return
+                if (!stillOnLoggedStep(updatedUi)) {
+                    holdLoggedStep()
+                    return
+                }
                 val nextIdx = loggedIdx + 1
                 if (nextIdx < loggedSteps.size) {
                     val nextStep = loggedSteps[nextIdx]
@@ -2431,9 +2480,11 @@ class SwonalRepository(
                                 advanced = stillOnLoggedStep(it)
                                 if (advanced) it.copy(currentStepIdx = nextIdx, activeExerciseId = nextStep.exerciseId) else it
                             }
+                            if (advanced) loggedAwaitingAdvance = null
                         }
                     }
                     if (!advanced) {
+                        holdLoggedStep()
                         // Couldn't confirm the weight is off: the logged step stays on screen and
                         // nothing is sent to the motor; Next applies the next step once it is off.
                         if (needsWeightOff && stillEngaged && stillOnLoggedStep(_uiStateFlow.value)) {
@@ -2486,6 +2537,7 @@ class SwonalRepository(
                 null
             }
             lastAutoLoggedStepKey = null
+            synchronized(telemetryLock) { loggedAwaitingAdvance = null }
             // An attachment a step still had owed stays required: its exercise is still the one shown.
             _uiStateFlow.update {
                 it.copy(
