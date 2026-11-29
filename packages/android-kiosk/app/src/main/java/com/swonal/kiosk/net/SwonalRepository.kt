@@ -571,6 +571,13 @@ class SwonalRepository(
     private var lastServerFrameAtMs: Long = 0L
     @Volatile
     private var lastServerTelemetryAtMs: Long = 0L
+    /**
+     * Held while a telemetry frame is published, its attachment reconciled and its timestamp
+     * stamped, and while an engage is admitted and sent, so an engage never sees a frame halfway
+     * through. Taken before the gate's lock (and telemetryLock), never while holding either.
+     */
+    private val frameAdmissionLock = Any()
+
     /** True while a server frame is published but its attachment report not yet reconciled. */
     @Volatile
     private var reconcilingServerFrame = false
@@ -1327,6 +1334,14 @@ class SwonalRepository(
         source: TelemetrySource,
         beforeFlush: (() -> Unit)? = null
     ) {
+        synchronized(frameAdmissionLock) { handleTelemetryFrameLocked(frame, source, beforeFlush) }
+    }
+
+    private fun handleTelemetryFrameLocked(
+        frame: TelemetryFrame,
+        source: TelemetrySource,
+        beforeFlush: (() -> Unit)?
+    ) {
         var shouldAutoLogReps: Int? = null
 
         synchronized(telemetryLock) {
@@ -1493,7 +1508,7 @@ class SwonalRepository(
         // Weight-off is checked again here, under the gate's lock, right before the sends: a frame
         // showing weight on may have arrived since the check above.
         var weightNowUnknown = false
-        val engaged = motorAccessoryGate.engageAfterFlush { held, route ->
+        val engaged = synchronized(frameAdmissionLock) { motorAccessoryGate.engageAfterFlush { held, route ->
             // Against the engage before this one: this tap was just recorded as an engage request.
             if (!weightOffConfirmed(monotonicNowMs(), prevTap)) {
                 weightNowUnknown = true
@@ -1501,7 +1516,7 @@ class SwonalRepository(
             } else {
                 engageHandoff(held, route)
             }
-        }
+        } }
         if (weightNowUnknown) {
             disableWeight()
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Waiting for the motor's status, so weight stays off. Try again in a moment."))
@@ -2187,19 +2202,23 @@ class SwonalRepository(
         val ui = _uiStateFlow.value
         if (ui.authRequired) return
         if (ui.routineSteps.isNotEmpty()) {
-            val nextIdx = (ui.currentStepIdx + delta).coerceIn(0, ui.routineSteps.lastIndex)
-            if (nextIdx == ui.currentStepIdx) return
             val wasEngaged = isWeightCurrentlyEngaged()
-            val step = ui.routineSteps[nextIdx]
-            val ex = ui.exercises.firstOrNull { it.id == step.exerciseId }
-            _uiStateFlow.update {
-                it.copy(currentStepIdx = nextIdx, activeExerciseId = step.exerciseId)
-            }
-            // Under switchAccessoryLock, like a lifter switch's commit, and resolved from the current
-            // UI state (not the snapshot above): a switch writes its lifter there before it commits,
-            // and in server sync a switch made elsewhere arrives there too.
-            if (ex != null) synchronized(switchAccessoryLock) {
-                applyMotorAccessory(_uiStateFlow.value.accessoryFor(ex, step))
+            // Publishing the step and applying its attachment are one unit under switchAccessoryLock,
+            // shared with the set-log advance and a lifter switch's commit, and both read the current
+            // state inside it: the attachment always belongs to the step that was published, for the
+            // lifter the UI shows (a switch writes its lifter there before it commits).
+            val step = synchronized(switchAccessoryLock) {
+                val cur = _uiStateFlow.value
+                if (cur.routineSteps.isEmpty()) return
+                val nextIdx = (cur.currentStepIdx + delta).coerceIn(0, cur.routineSteps.lastIndex)
+                if (nextIdx == cur.currentStepIdx) return
+                val next = cur.routineSteps[nextIdx]
+                _uiStateFlow.update {
+                    it.copy(currentStepIdx = nextIdx, activeExerciseId = next.exerciseId)
+                }
+                val ex = cur.exercises.firstOrNull { it.id == next.exerciseId }
+                if (ex != null) applyMotorAccessory(_uiStateFlow.value.accessoryFor(ex, next))
+                next
             }
             resetReps()
             scope.launch {
@@ -2325,21 +2344,32 @@ class SwonalRepository(
                 if (nextIdx < updatedUi.routineSteps.size) {
                     val nextStep = updatedUi.routineSteps[nextIdx]
                     val nextEx = updatedUi.exercises.firstOrNull { it.id == nextStep.exerciseId }
-                    _uiStateFlow.update {
-                        it.copy(currentStepIdx = nextIdx, activeExerciseId = nextStep.exerciseId)
-                    }
                     // Resolve for whoever lifts next (the rotated partner, in Work-In). The partner's
                     // weight was already set by the engine, so only a solo advance sets it here.
                     // A new exercise: apply its attachment even if the lifter tapped one while the set
                     // was being logged (that tap was for the set just finished).
                     // Whoever the engine says lifts now, not effectiveUid: a switch back while the
                     // history loaded makes that stale (an ordinary rotation still resolves for B).
-                    // Under switchAccessoryLock, like a lifter switch's commit, so a switch can't commit
-                    // its lifter's attachment between this read and this apply.
-                    if (nextEx != null) synchronized(switchAccessoryLock) {
-                        val liftUid = localEngine.getSessionState().activeUserId.ifBlank { effectiveUid }
-                        applyMotorAccessory(_uiStateFlow.value.accessoryFor(nextEx, nextStep, liftUid))
+                    // Publishing the step and applying its attachment are one unit under
+                    // switchAccessoryLock, shared with stepRoutine and a lifter switch's commit. If the
+                    // lifter stepped by hand while the set was logged, that step stands and this
+                    // advance does nothing.
+                    val advanced = synchronized(switchAccessoryLock) {
+                        val cur = _uiStateFlow.value
+                        if (cur.routineSteps !== updatedUi.routineSteps || cur.currentStepIdx != updatedUi.currentStepIdx) {
+                            false
+                        } else {
+                            _uiStateFlow.update {
+                                it.copy(currentStepIdx = nextIdx, activeExerciseId = nextStep.exerciseId)
+                            }
+                            if (nextEx != null) {
+                                val liftUid = localEngine.getSessionState().activeUserId.ifBlank { effectiveUid }
+                                applyMotorAccessory(_uiStateFlow.value.accessoryFor(nextEx, nextStep, liftUid))
+                            }
+                            true
+                        }
                     }
+                    if (!advanced) return
                     if (resp.partnerRotation == null) {
                         setWeight(nextStep.targetWeightLb, nextStep.mode, nextStep.modifierPct, allowWhileEngaged = false)
                     }
@@ -2382,19 +2412,24 @@ class SwonalRepository(
             null
         }
         lastAutoLoggedStepKey = null
-        _uiStateFlow.update {
-            it.copy(
-                activeTemplateName = null,
-                routineSteps = emptyList(),
-                currentStepIdx = 0,
-                sessionPrHits = emptyList(),
-                sessionState = it.sessionState.copy(activeSessionId = null, restTimerEndsAt = null)
-            )
-        }
-        // Back to a free lift: drop the last routine item's pick (e.g. BAR) for the exercise's own.
-        // Finishing a free-lift session keeps whatever attachment the lifter chose.
-        if (wasInRoutine) {
-            _uiStateFlow.value.let { ui -> ui.activeExercise?.let { applyMotorAccessory(ui.accessoryFor(it)) } }
+        // Leaving the routine and applying the free-lift attachment are one unit under
+        // switchAccessoryLock, shared with a lifter switch's commit, so the attachment resolves for
+        // the lifter active at that moment.
+        synchronized(switchAccessoryLock) {
+            _uiStateFlow.update {
+                it.copy(
+                    activeTemplateName = null,
+                    routineSteps = emptyList(),
+                    currentStepIdx = 0,
+                    sessionPrHits = emptyList(),
+                    sessionState = it.sessionState.copy(activeSessionId = null, restTimerEndsAt = null)
+                )
+            }
+            // Back to a free lift: drop the last routine item's pick (e.g. BAR) for the exercise's own.
+            // Finishing a free-lift session keeps whatever attachment the lifter chose.
+            if (wasInRoutine) {
+                _uiStateFlow.value.let { ui -> ui.activeExercise?.let { applyMotorAccessory(ui.accessoryFor(it)) } }
+            }
         }
         if (completed != null) {
             _uiStateFlow.value.activeUser?.id?.let { uid ->
