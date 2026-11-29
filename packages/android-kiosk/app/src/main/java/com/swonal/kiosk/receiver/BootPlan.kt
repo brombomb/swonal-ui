@@ -118,6 +118,10 @@ object BootPlanner {
         "/data/local/swonal-daemon/src/main.py"
     )
 
+    /** Magisk boot scripts that claim the motor (SECURITY.md lists them with full paths). */
+    private const val DAEMON_BOOT_SCRIPTS_HINT =
+        "every one that exists: /data/adb/service.d/98-swonal-daemon.sh, 99-swonal.sh and the 00-swonal-adbd.sh scripts"
+
     private const val CHECK_PREFIX = "swonal-motor-check:"
     private const val CHECK_STOCK = "${CHECK_PREFIX}stock="
     private const val CHECK_PORT = "${CHECK_PREFIX}port="
@@ -262,15 +266,17 @@ object BootPlanner {
             "STOCK MOTOR SERVICE NOT CONFIRMED",
             "'Take over motor on boot' is off, but after boot the stock motor service was not found enabled: " +
                 "'pm enable' failed or didn't answer within ${ROOT_COMMAND_TIMEOUT_MS / 1000} s, or the daemon's " +
-                "own boot scripts disabled it again. Run 'pm enable $MCB_SERVICE_PACKAGE' as root and reboot; " +
-                "while the daemon is installed its boot scripts still claim the motor. Details: adb logcat -s BootReceiver."
+                "own boot scripts disabled it again. To go back to stock, keep this setting off, remove the daemon's " +
+                "boot scripts ($DAEMON_BOOT_SCRIPTS_HINT; see SECURITY.md, \"Going back to stock Tonal by hand\"), " +
+                "then run 'pm enable $MCB_SERVICE_PACKAGE' as root and reboot. Details: adb logcat -s BootReceiver."
         )
         MotorBootOutcome.RETURNED_TO_STOCK -> BootNotice(
             "MOTOR LEFT WITH STOCK TONAL",
             "'Take over motor on boot' is off (Settings → Admin & System), so the stock motor service was re-enabled. " +
                 if (daemon == DaemonPresence.INSTALLED) {
-                    "The Swonal daemon's own boot scripts still claim the motor while it is installed: " +
-                        "remove the daemon to go fully back to stock, or turn the setting on and reboot."
+                    "The Swonal daemon's own boot scripts still claim the motor while they are installed: " +
+                        "to go fully back to stock, remove them ($DAEMON_BOOT_SCRIPTS_HINT; see SECURITY.md, " +
+                        "\"Going back to stock Tonal by hand\"), or turn the setting on and reboot."
                 } else {
                     "Turn it on and reboot to let the Swonal daemon drive the motor."
                 }

@@ -536,12 +536,20 @@ export async function importRoutine(
   }
   // Same rule as the Android kiosk, which can't decode anything else: fail closed.
   if (!isBlocksShape(blocks)) throw new Error('Corrupt routine payload in activity record');
+  // A block without `items` (or with null) is stored with an empty list, as the Android kiosk does
+  // when it decodes one: the web kiosk reads `block.items` as a list.
+  let normalized = false;
+  const shaped = blocks.map((block) => {
+    if ((block as { items?: unknown }).items != null) return block;
+    normalized = true;
+    return { ...(block as Record<string, unknown>), items: [] };
+  });
   const resolved = await resolveSharedRoutineExercises(
-    blocks,
+    shaped,
     parseSharedExerciseRefs(parsed.exercises),
     "Can't import this routine: it uses exercises that aren't in your library"
   );
-  if (resolved.remapped) blocksJson = JSON.stringify(resolved.blocks);
+  if (resolved.remapped || normalized) blocksJson = JSON.stringify(resolved.blocks);
 
   const newTemplate = await prisma.workoutTemplate.create({
     data: {

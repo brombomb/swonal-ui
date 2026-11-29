@@ -18,6 +18,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.swonal.kiosk.BuildConfig
+import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.net.AppUpdateManager
@@ -1365,7 +1366,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             textSize = 14.5f
             layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f).apply { marginEnd = dp(8) }
         }
-        val newAccIn = makeInput("Accessory (HANDLES, BAR, ROPE)", "ROPE").apply {
+        val newAccIn = makeInput("Accessory (HANDLES, BAR, ROPE, ANKLE_STRAPS)", "ROPE").apply {
             textSize = 14.5f
             layoutParams = LinearLayout.LayoutParams(0, dp(46), 1f)
         }
@@ -1555,9 +1556,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         addFormBox.addView(makeAccentButton("Create Exercise") {
             val name = newNameIn.text.toString().trim()
             val muscle = newMuscleIn.text.toString().trim().ifEmpty { "Full Body" }
-            val acc = newAccIn.text.toString().trim().uppercase().let {
-                if (it in listOf("HANDLES", "BAR", "ROPE")) it else "HANDLES"
-            }
+            val acc = AccessoryCatalog.normalizeOrNull(newAccIn.text.toString())
+                ?.takeIf { it in AccessoryCatalog.ATTACHMENT_BUTTONS } ?: "HANDLES"
             val media = newMediaIn.text.toString().trim().ifEmpty { null }
             if (name.isEmpty()) {
                 Toast.makeText(requireContext(), "Enter an exercise name", Toast.LENGTH_SHORT).show()

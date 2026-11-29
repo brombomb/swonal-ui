@@ -3,6 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { z } from 'zod';
+import { AccessorySchema } from '../accessories';
 import { prisma } from '../db';
 import {
   createCustomWorkoutTemplate,
@@ -386,7 +387,7 @@ const PUBLIC_USER_SELECT = {
       .optional()
       .transform((v) => (v === '' ? null : v)),
     muscleGroup: z.string().min(1).max(40),
-    accessory: z.enum(['HANDLES', 'BAR', 'ROPE', 'BODYWEIGHT']).default('HANDLES'),
+    accessory: AccessorySchema.default('HANDLES'),
     unilateral: z.boolean().optional(),
     isUnilateral: z.boolean().optional(),
     recommendedHeight: positionValueSchema('height').default(4),
