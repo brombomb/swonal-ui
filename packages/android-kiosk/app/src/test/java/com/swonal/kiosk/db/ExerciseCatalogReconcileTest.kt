@@ -320,6 +320,29 @@ class ExerciseCatalogReconcileTest {
     }
 
     @Test
+    fun `pull merge by key or name keeps a deleted local built-in deleted`() = runBlocking {
+        run()
+        val flyLocal = entry("cable-fly").id
+        val faceLocal = entry("face-pull").id
+        exec("UPDATE exercises SET deleted_at_ms = 6000, updated_at_ms = 6000 WHERE id IN ('$flyLocal', '$faceLocal')")
+        val bundle = db.exportRestoreBundle().exercises
+        // The server holds both under other ids with older stamps: Cable Fly under another name (key
+        // merge), Face Pull under its name (name merge). Neither is deleted there.
+        db.applyPulledSync(SyncPullResponse(exercises = listOf(
+            bundle.first { it.id == flyLocal }.copy(id = "server-fly", name = "Cable Crossover", deletedAtMs = null, updatedAtMs = 2_000),
+            bundle.first { it.id == faceLocal }.copy(id = "server-face", deletedAtMs = null, updatedAtMs = 2_000)
+        )))
+        for (id in listOf("server-fly", "server-face")) {
+            val r = row(id)!!
+            assertEquals(6_000L, r.deletedAtMs, "$id stays deleted")
+            assertNotNull(r.catalogKey)
+        }
+        assertNull(row(flyLocal))
+        assertNull(row(faceLocal))
+        assertTrue(db.listExercises().none { it.id == "server-fly" || it.id == "server-face" })
+    }
+
+    @Test
     fun `an invalid catalog writes nothing`() {
         val report = run(withEntry("bench-press") { it.copy(allowedRotations = listOf(5, 6)) })
         assertTrue(report.errors.isNotEmpty())

@@ -524,7 +524,7 @@ suspend fun SwonalDatabase.markPushedClean(
 }
 
 private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: String, newId: String) {
-    val existingOld = c.prepare("SELECT name, muscle_group, accessory, recommended_height, recommended_rotation, recommended_angle, unilateral, notes, media_url, updated_at_ms, allowed_heights, allowed_rotations, allowed_angles FROM exercises WHERE id = ?").useStmt { s ->
+    val existingOld = c.prepare("SELECT name, muscle_group, accessory, recommended_height, recommended_rotation, recommended_angle, unilateral, notes, media_url, updated_at_ms, allowed_heights, allowed_rotations, allowed_angles, deleted_at_ms FROM exercises WHERE id = ?").useStmt { s ->
         s.bindText(1, oldId)
         if (s.step()) {
             StoredExerciseSyncRecord(
@@ -534,7 +534,8 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
                 updatedAtMs = s.getLong(9),
                 allowedHeights = getAllowedList(s, 10, ArmPositionSets.HEIGHT_RANGE),
                 allowedRotations = getAllowedList(s, 11, ArmPositionSets.ROTATION_RANGE),
-                allowedAngles = getAllowedList(s, 12, ArmPositionSets.ANGLE_RANGE)
+                allowedAngles = getAllowedList(s, 12, ArmPositionSets.ANGLE_RANGE),
+                deletedAtMs = getNullableLong(s, 13)
             )
         } else null
     } ?: return
@@ -567,8 +568,8 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
         INSERT OR IGNORE INTO exercises(
             id, name, muscle_group, accessory, recommended_height, recommended_rotation, recommended_angle,
             unilateral, notes, media_url, updated_at_ms, dirty_sync,
-            allowed_heights, allowed_rotations, allowed_angles
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+            allowed_heights, allowed_rotations, allowed_angles, deleted_at_ms
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
         """.trimIndent()
     ).useStmt { s ->
         s.bindText(1, newId)
@@ -583,6 +584,8 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
         bindNullableText(s, 10, existingOld.mediaUrl)
         s.bindLong(11, existingOld.updatedAtMs)
         bindAllowedSets(s, 12, existingOld.toPublicExercise())
+        // A deleted local row stays deleted under the canonical id; the pull's LWW decides from there.
+        bindNullableLong(s, 15, existingOld.deletedAtMs)
         s.step()
     }
     // The canonical row keeps the local catalog bookkeeping (the pull then fills or keeps it).
