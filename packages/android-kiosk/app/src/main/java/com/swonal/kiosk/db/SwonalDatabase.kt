@@ -13,6 +13,7 @@ import com.swonal.kiosk.model.QueuedWorkoutPayload
 import com.swonal.kiosk.model.SessionTemplateSummary
 import com.swonal.kiosk.model.SetLog
 import com.swonal.kiosk.model.SetLogExerciseSummary
+import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SharedExerciseRef
 import com.swonal.kiosk.model.SharedRoutineExercises
 import com.swonal.kiosk.model.SwonalJson
@@ -177,10 +178,19 @@ class SwonalDatabase(
                 rpe REAL,
                 timestamp TEXT NOT NULL,
                 updated_at_ms INTEGER NOT NULL,
-                dirty_sync INTEGER NOT NULL DEFAULT 0
+                dirty_sync INTEGER NOT NULL DEFAULT 0,
+                target_reps INTEGER,
+                target_weight_lb REAL,
+                block_index INTEGER,
+                step_index INTEGER
             );
             """.trimIndent()
         )
+        // Existing installs: the routine's plan for each set (SetPlan); older rows stay NULL = unknown.
+        ensureColumnUnlocked(c, "set_logs", "target_reps", "INTEGER")
+        ensureColumnUnlocked(c, "set_logs", "target_weight_lb", "REAL")
+        ensureColumnUnlocked(c, "set_logs", "block_index", "INTEGER")
+        ensureColumnUnlocked(c, "set_logs", "step_index", "INTEGER")
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS personal_records (
@@ -1164,7 +1174,8 @@ class SwonalDatabase(
             """
             SELECT sl.id, sl.session_id, ws.user_id, sl.exercise_id, sl.set_number, sl.mode, sl.modifier_pct,
                    sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.rpe, sl.timestamp,
-                   ex.name, ex.muscle_group, ex.accessory
+                   ex.name, ex.muscle_group, ex.accessory,
+                   sl.target_reps, sl.target_weight_lb, sl.block_index, sl.step_index
             FROM set_logs sl
             JOIN workout_sessions ws ON ws.id = sl.session_id
             LEFT JOIN exercises ex ON ex.id = sl.exercise_id
@@ -1178,6 +1189,7 @@ class SwonalDatabase(
                 val exMuscle = getNullableText(s, 13)
                 val exAcc = getNullableText(s, 14)
                 val ts = s.getText(11)
+                val plan = readSetPlan(s, 15)
                 out += SetLog(
                     id = s.getText(0),
                     sessionId = s.getText(1),
@@ -1190,6 +1202,10 @@ class SwonalDatabase(
                     repsCompleted = s.getInt(8),
                     volumeLb = s.getDouble(9),
                     rpe = if (s.isNull(10)) null else s.getDouble(10),
+                    targetReps = plan.targetReps,
+                    targetWeightLb = plan.targetWeightLb,
+                    blockIndex = plan.blockIndex,
+                    stepIndex = plan.stepIndex,
                     timestamp = ts,
                     createdAt = ts,
                     exercise = exName?.let {
@@ -1218,7 +1234,8 @@ class SwonalDatabase(
         repsCompleted: Int,
         volumeLb: Double,
         rpe: Double?,
-        oneRepMaxEst: Double
+        oneRepMaxEst: Double,
+        plan: SetPlan = SetPlan.NONE
     ): DbLoggedSetOutcome? = withTx { c ->
         val sessionExists = c.prepare("SELECT user_id, total_volume FROM workout_sessions WHERE id = ?").useStmt { s ->
             s.bindText(1, sessionId)
@@ -1233,8 +1250,9 @@ class SwonalDatabase(
             """
             INSERT INTO set_logs(
                 id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb,
-                reps_completed, volume_lb, rpe, timestamp, updated_at_ms, dirty_sync
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                reps_completed, volume_lb, rpe, timestamp, updated_at_ms, dirty_sync,
+                target_reps, target_weight_lb, block_index, step_index
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, setId)
@@ -1249,6 +1267,7 @@ class SwonalDatabase(
             if (rpe != null) s.bindDouble(10, rpe) else s.bindNull(10)
             s.bindText(11, nowIso)
             s.bindLong(12, nowMs)
+            bindSetPlan(s, 13, plan)
             s.step()
         }
 
@@ -1312,6 +1331,10 @@ class SwonalDatabase(
             repsCompleted = repsCompleted,
             volumeLb = volumeLb,
             rpe = rpe,
+            targetReps = plan.targetReps,
+            targetWeightLb = plan.targetWeightLb,
+            blockIndex = plan.blockIndex,
+            stepIndex = plan.stepIndex,
             timestamp = nowIso,
             createdAt = nowIso
         )
@@ -1435,7 +1458,8 @@ class SwonalDatabase(
         c.prepare(
             """
             SELECT sl.id, sl.session_id, ws.user_id, sl.exercise_id, sl.set_number, sl.mode, sl.modifier_pct,
-                   sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.rpe, sl.timestamp
+                   sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.rpe, sl.timestamp,
+                   sl.target_reps, sl.target_weight_lb, sl.block_index, sl.step_index
             FROM set_logs sl
             JOIN workout_sessions ws ON ws.id = sl.session_id
             WHERE ws.user_id = ? AND sl.exercise_id = ?
@@ -1448,6 +1472,7 @@ class SwonalDatabase(
             s.bindInt(3, limit)
             while (s.step()) {
                 val ts = s.getText(11)
+                val plan = readSetPlan(s, 12)
                 out += SetLog(
                     id = s.getText(0),
                     sessionId = s.getText(1),
@@ -1460,6 +1485,10 @@ class SwonalDatabase(
                     repsCompleted = s.getInt(8),
                     volumeLb = s.getDouble(9),
                     rpe = if (s.isNull(10)) null else s.getDouble(10),
+                    targetReps = plan.targetReps,
+                    targetWeightLb = plan.targetWeightLb,
+                    blockIndex = plan.blockIndex,
+                    stepIndex = plan.stepIndex,
                     timestamp = ts,
                     createdAt = ts
                 )
@@ -1505,6 +1534,25 @@ class SwonalDatabase(
 
     internal fun getNullableLong(s: SQLiteStatement, idx: Int): Long? =
         if (s.isNull(idx)) null else s.getLong(idx)
+
+    internal fun getNullableInt(s: SQLiteStatement, idx: Int): Int? =
+        if (s.isNull(idx)) null else s.getInt(idx)
+
+    /** Binds a [SetPlan] to 4 consecutive parameters: target_reps, target_weight_lb, block_index, step_index. */
+    internal fun bindSetPlan(s: SQLiteStatement, firstIdx: Int, plan: SetPlan) {
+        if (plan.targetReps != null) s.bindInt(firstIdx, plan.targetReps) else s.bindNull(firstIdx)
+        if (plan.targetWeightLb != null) s.bindDouble(firstIdx + 1, plan.targetWeightLb) else s.bindNull(firstIdx + 1)
+        if (plan.blockIndex != null) s.bindInt(firstIdx + 2, plan.blockIndex) else s.bindNull(firstIdx + 2)
+        if (plan.stepIndex != null) s.bindInt(firstIdx + 3, plan.stepIndex) else s.bindNull(firstIdx + 3)
+    }
+
+    /** Reads a [SetPlan] from 4 consecutive columns in [bindSetPlan]'s order. */
+    internal fun readSetPlan(s: SQLiteStatement, firstIdx: Int): SetPlan = SetPlan(
+        targetReps = getNullableInt(s, firstIdx),
+        targetWeightLb = getNullableDouble(s, firstIdx + 1),
+        blockIndex = getNullableInt(s, firstIdx + 2),
+        stepIndex = getNullableInt(s, firstIdx + 3)
+    )
 
     /** Reads a stored comma list ("4,5"); '' / NULL = empty (recommended value only). */
     internal fun getAllowedList(s: SQLiteStatement, idx: Int, range: IntRange): List<Int> =

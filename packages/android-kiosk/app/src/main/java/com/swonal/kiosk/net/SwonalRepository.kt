@@ -2584,7 +2584,9 @@ class SwonalRepository(
                     modifierPct = telemetry.modifierPct,
                     weightLb = telemetry.targetWeightLb,
                     repsCompleted = reps,
-                    restSeconds = restSec
+                    restSeconds = restSec,
+                    // What the routine planned for this set (none in a free lift).
+                    plan = SetPlan.forStep(step, ui.currentStepIdx, exercise.id)
                 )
             }.getOrElse { err ->
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(err.message ?: "Failed to log set"))

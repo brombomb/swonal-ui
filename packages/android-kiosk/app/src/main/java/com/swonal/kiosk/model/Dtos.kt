@@ -227,6 +227,11 @@ data class SetLog(
     val repsCompleted: Int = 0,
     val volumeLb: Double? = null,
     val rpe: Double? = null,
+    /** The routine's plan for this set ([SetPlan]); null for a free lift or an older set. */
+    val targetReps: Int? = null,
+    val targetWeightLb: Double? = null,
+    val blockIndex: Int? = null,
+    val stepIndex: Int? = null,
     val timestamp: String = "",
     val createdAt: String = "",
     val exercise: SetLogExerciseSummary? = null
