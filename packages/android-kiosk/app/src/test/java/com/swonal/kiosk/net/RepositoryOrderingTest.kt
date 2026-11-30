@@ -256,6 +256,10 @@ class RepositoryOrderingTest {
                 rig.localClient.hasReconciledCurrentConnection() && repo.uiStateFlow.value.exercisesLoaded &&
                 !repo.uiStateFlow.value.authRequired
         }, "timed out waiting for both links up")
+        // Let startup finish first (its first attachment send is automatic, and a late one would race
+        // the pick below on a slow machine).
+        assertTrue(waitUntil("startup settled") { repo.uiStateFlow.value.activeAccessory != null }, "timed out waiting for startup settled")
+        Thread.sleep(500)
         repo.setAccessory("BAR")
         assertTrue(waitUntil("BAR on the daemon") { daemonAccessory.get() == "BAR" && serverAccessory.get() == "BAR" }, "timed out waiting for BAR on the daemon")
         // And the kiosk itself has handled frames showing BAR (so the change counts as arrived), not
@@ -267,6 +271,13 @@ class RepositoryOrderingTest {
         }, "timed out waiting for the kiosk seeing BAR")
         val framesAtBar = rig.localClient.telemetrySnapshot().frames
         assertTrue(waitUntil("BAR frames handled") { rig.localClient.telemetrySnapshot().frames >= framesAtBar + 5 }, "timed out waiting for BAR frames handled")
+        // BAR is the last attachment the daemon was told, and stays: no later change is in flight
+        // when the restart below closes this connection.
+        fun commandsSent() = daemon.latest()!!.received.count { typeOf(it) != "ping" }
+        val sentBeforeRestart = commandsSent()
+        Thread.sleep(500)
+        assertEquals(sentBeforeRestart, commandsSent(), "the kiosk was still sending: ${daemon.latest()!!.received}")
+        assertEquals("BAR", daemonAccessory.get(), "an attachment change after the BAR pick")
 
         // The daemon restarts between the engage's admission check and its handoff. The server
         // hasn't noticed yet, so its frames stay fresh and still say BAR.
