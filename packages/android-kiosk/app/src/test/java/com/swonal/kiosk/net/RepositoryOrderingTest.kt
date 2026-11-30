@@ -83,7 +83,11 @@ class RepositoryOrderingTest {
         fun accessoriesSet(): List<String> = received.filter { typeOf(it) == "set_accessory" }.map { accessoryOf(it) }
     }
 
-    /** A MockWebServer that upgrades every WebSocket request and answers anything else with 404. */
+    /**
+     * A MockWebServer that upgrades WebSocket requests to `/ws` (the server's and the daemon's live
+     * link) and answers anything else with 404. Other sockets, such as cloud sync's `/ws/sync`, are
+     * refused, so [latest] is always the kiosk's live link.
+     */
     private class FakeEndpoint(private val onOpen: (Conn) -> Unit = {}, private val onText: (Conn, String) -> Unit = { _, _ -> }) {
         val server = MockWebServer()
         val conns = CopyOnWriteArrayList<Conn>()
@@ -91,7 +95,9 @@ class RepositoryOrderingTest {
         init {
             server.dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
-                    if (!request.getHeader("Upgrade").equals("websocket", ignoreCase = true)) {
+                    if (!request.getHeader("Upgrade").equals("websocket", ignoreCase = true) ||
+                        request.path?.substringBefore('?') != "/ws"
+                    ) {
                         return MockResponse().setResponseCode(404)
                     }
                     return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
