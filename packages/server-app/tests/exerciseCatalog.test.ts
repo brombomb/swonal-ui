@@ -255,4 +255,33 @@ describe('Fresh-install seed reads the catalog', () => {
     expect((await prisma.exercise.findUniqueOrThrow({ where: { id: bench.id } })).name).toBe('My Flat Bench');
     expect(await prisma.exercise.findUnique({ where: { name: bench.name } })).toBeNull();
   });
+
+  it('points the demo data at a renamed built-in, also one kept under an older install’s id', async () => {
+    const bench = CATALOG_EXERCISES.find((e) => e.key === 'bench-press')!;
+    const lat = CATALOG_EXERCISES.find((e) => e.key === 'lat-pulldown')!;
+    // Bench Press renamed under its catalog id; Lat Pulldown held under an old id and renamed.
+    await prisma.setLog.deleteMany();
+    await prisma.user.deleteMany();
+    await prisma.exercise.deleteMany();
+    await seedDatabase(prisma);
+    await prisma.setLog.deleteMany();
+    await prisma.user.deleteMany();
+    await prisma.exercise.update({ where: { id: bench.id }, data: { name: 'My Flat Bench' } });
+    const latRow = await prisma.exercise.findUniqueOrThrow({ where: { id: lat.id } });
+    await prisma.exercise.delete({ where: { id: lat.id } });
+    const oldLat = await prisma.exercise.create({
+      data: { ...latRow, id: 'f0e1d2c3-b4a5-4968-8776-655443322110', name: 'My Pulldown' },
+    });
+    await seedDatabase(prisma);
+
+    expect(await prisma.exercise.count()).toBe(CATALOG_EXERCISES.length);
+    for (const exerciseId of [bench.id, oldLat.id]) {
+      expect(await prisma.personalRecord.count({ where: { exerciseId } }), exerciseId).toBeGreaterThan(0);
+      expect(await prisma.setLog.count({ where: { exerciseId } }), exerciseId).toBeGreaterThan(0);
+    }
+    const blocks = (await prisma.workoutTemplate.findMany()).map((t) => t.blocksJson).join('\n');
+    expect(blocks).toContain(bench.id);
+    expect(blocks).toContain(oldLat.id);
+    expect(await prisma.setLog.count()).toBe(8);
+  });
 });
