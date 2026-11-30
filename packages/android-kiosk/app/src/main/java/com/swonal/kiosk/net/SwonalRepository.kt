@@ -3854,8 +3854,18 @@ class SwonalRepository(
                         val liftUid = localEngine.getSessionState().activeUserId.ifBlank { effectiveUid }
                         _uiStateFlow.value.accessoryFor(it, nextStep, liftUid)
                     }
+                    // Nor what the motor is to end up on for the logged step now: a lifter switch or a
+                    // default saved while the set was saved can have applied (or the gate still hold)
+                    // another attachment, declared as the step's own. The next step's must replace it,
+                    // never be shown on top of it.
                     fun changesExercise(next: String?): Boolean = nextStep.exerciseId != exercise.id ||
-                        (next != null && !next.equals(loggedAttachment, ignoreCase = true))
+                        (next != null && synchronized(telemetryLock) {
+                            listOfNotNull(
+                                loggedAttachment,
+                                attachmentOwedFor(exercise, _uiStateFlow.value),
+                                motorAccessoryGate.pending
+                            ).any { !next.equals(it, ignoreCase = true) }
+                        })
                     // The load for the next set: after a rotation the rotation decides it (as before);
                     // otherwise the step's template. Compare what setWeight would actually send
                     // (within the daemon's weight range).
