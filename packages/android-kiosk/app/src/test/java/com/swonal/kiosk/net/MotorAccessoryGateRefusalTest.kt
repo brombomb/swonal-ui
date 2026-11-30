@@ -100,7 +100,7 @@ class MotorAccessoryGateRefusalTest {
         // Not on the connection it went out on: another client's command (the server relays every
         // reply to all of its clients), or an older one of this Kiosk's.
         assertNull(gate.noteRefused("S"))
-        assertEquals("BAR", gate.noteRefused("L"))
+        assertEquals("BAR", gate.noteRefused("L")?.accessory)
         // Once per send.
         assertNull(gate.noteRefused("L"))
 
@@ -123,7 +123,7 @@ class MotorAccessoryGateRefusalTest {
         assertEquals("S", gate.route)
         assertTrue(gate.isInFlight("BAR"))
 
-        assertEquals("BAR", gate.noteRefused("S"))
+        assertEquals(MotorAccessoryGate.Refusal("BAR", afterOther = false), gate.noteRefused("S"))
         assertNull(gate.route)
         assertFalse(gate.isInFlight("BAR"))
         // The caller owes it again: held while the weight may be on, then flagged again.
@@ -149,7 +149,7 @@ class MotorAccessoryGateRefusalTest {
 
         // The refusal came in on that connection before it closed: nothing of it can still land.
         open += "L"
-        assertEquals("ROPE", gate.noteRefused("L"))
+        assertEquals("ROPE", gate.noteRefused("L")?.accessory)
         assertNull(gate.stranded)
         assertTrue(engage())
     }
@@ -160,11 +160,42 @@ class MotorAccessoryGateRefusalTest {
         engaged = true
         gate.sendNow("ROPE") // held
         // The pick isn't sent yet, so the refusal is still the bar's.
-        assertEquals("BAR", gate.noteRefused("L"))
+        assertEquals("BAR", gate.noteRefused("L")?.accessory)
         assertEquals("ROPE", gate.pending)
         assertEquals("ROPE", gate.target)
         engaged = false
         gate.flush()
         assertEquals(listOf("BAR!@L", "ROPE@L"), wire)
+    }
+
+    @Test
+    fun `a refusal behind another change telemetry hasn't shown yet says the report may predate it`() {
+        gate.noteReported("BAR", null)
+        // Two changes within one frame: the daemon takes the handles, a handle press engages the
+        // weight, and it refuses the bar. Its last report (the bar) is from before the handles.
+        gate.sendWithChange("HANDLES")
+        gate.sendWithChange("BAR")
+        assertEquals(MotorAccessoryGate.Refusal("BAR", afterOther = true), gate.noteRefused("L"))
+        assertNull(gate.route)
+
+        // The caller owes the bar again; telemetry then shows the handles the daemon took. That is
+        // this Kiosk's own change arriving, not another client's: the bar stays held.
+        automaticAllowed = false
+        gate.apply("BAR")
+        gate.noteReported("HANDLES", "BAR")
+        gate.noteReported("HANDLES", "HANDLES")
+        assertEquals("BAR", gate.pending)
+        assertEquals("BAR", gate.target)
+        automaticAllowed = true
+        gate.flush()
+        assertEquals(listOf("HANDLES!@L", "BAR!@L", "BAR!@L"), wire)
+
+        // Behind a change telemetry already showed, or behind the same attachment, the report holds.
+        gate.noteReported("BAR", "HANDLES")
+        gate.sendWithChange("ROPE")
+        assertEquals(MotorAccessoryGate.Refusal("ROPE", afterOther = false), gate.noteRefused("L"))
+        gate.sendWithChange("HANDLES")
+        gate.sendWithChange("HANDLES")
+        assertEquals(MotorAccessoryGate.Refusal("HANDLES", afterOther = false), gate.noteRefused("L"))
     }
 }

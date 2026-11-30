@@ -80,7 +80,11 @@ class MotorAccessoryGate(
     var generation: Long = 0L
         private set
 
-    /** What this Kiosk last sent, and when (0 = never), and whether telemetry has shown it since. */
+    /**
+     * What this Kiosk last sent, and when (0 = never), and whether telemetry has shown it since.
+     * After a refusal of it behind other changes of this Kiosk's ([Refusal.afterOther]), the last
+     * of those instead: the change the daemon took last.
+     */
     private var lastSent: String? = null
     private var lastSentAtMs: Long = 0L
     private var shown = false
@@ -404,6 +408,15 @@ class MotorAccessoryGate(
     }
 
     /**
+     * A refusal [noteRefused] matched: the [accessory] this Kiosk's last change asked for, and
+     * whether a change of this Kiosk's to another attachment went out ahead of it on the same
+     * connection without telemetry showing it arrive ([afterOther]). The daemon applied that one
+     * before it refused this one, so its last report may predate it: the motor may no longer have
+     * the attachment that report shows.
+     */
+    data class Refusal(val accessory: String, val afterOther: Boolean)
+
+    /**
      * The daemon refused a set_accessory this Kiosk sent with `require_disengaged` on [via]: the
      * weight was engaged, or its motor board link was down, when it ran, so the motor kept its
      * attachment. The reply names no attachment and no request, so it counts only for this Kiosk's
@@ -411,23 +424,36 @@ class MotorAccessoryGate(
      * [REFUSAL_MATCH_MS] of the reply: after a later change (a pick, an engage's, an automatic one
      * on another connection) the reply is moot, since the later change's own outcome (or telemetry)
      * settles what the motor has, and a reply to another client's command on a shared connection
-     * isn't this Kiosk's. Each send counts once. Returns the attachment refused, or null.
+     * isn't this Kiosk's. Each send counts once. Returns the refusal, or null.
      *
      * The daemon answers a connection's commands in order, so all this Kiosk sent on [via] up to that
      * change has been processed and can no longer land: the [route] is free, a change [stranded] on
-     * it is settled, and nothing of this Kiosk's is on its way. [target] and [pending] stay as they
-     * are: the caller decides what is owed for what it shows, and applies it.
+     * it is settled, and nothing of this Kiosk's is on its way. Telemetry may still have to show the
+     * last of the changes ahead of it arriving, though ([Refusal.afterOther]): that one is then
+     * waited for as for a send ([settling], [noteReported]), so its arrival isn't taken for another
+     * client's change, which a change held for the step shown would give way to. [target] and
+     * [pending] stay as they are: the caller decides what is owed for what it shows, and applies it.
      */
-    fun noteRefused(via: Any): String? {
+    fun noteRefused(via: Any): Refusal? {
         synchronized(lock) {
             val refused = lastSent ?: return null
             if (!lastSentAutomatic || lastSentVia !== via) return null
             if (lastSentAtMs <= 0L || (clockMs() - lastSentAtMs) !in 0L..REFUSAL_MATCH_MS) return null
             lastSentAutomatic = false
-            lastSentAtMs = 0L // nothing in flight any more: not "settling" either
+            // This Kiosk's changes ahead of it on that connection that telemetry hasn't shown yet.
+            val ahead = if (openRoute === via) routeValues.dropLast(1) else emptyList()
+            val afterOther = ahead.any { !it.equals(refused, ignoreCase = true) }
+            if (afterOther) {
+                // The last of them is the one the daemon took last.
+                lastSent = ahead.last()
+                shown = false
+                showingProvesArrival = false
+            } else {
+                lastSentAtMs = 0L // nothing in flight any more: not "settling" either
+            }
             if (openRoute === via) freeRoute()
             if (strandedRoute === via) clearStranded()
-            return refused
+            return Refusal(refused, afterOther)
         }
     }
 

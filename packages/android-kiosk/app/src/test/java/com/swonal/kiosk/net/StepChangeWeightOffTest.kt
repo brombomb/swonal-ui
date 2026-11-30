@@ -1598,4 +1598,60 @@ class StepChangeWeightOffTest {
         delay(300) // room for the refusal to be handled
         assertEquals(50.0, repo.owedWeightForTest())
     }
+
+    @Test
+    fun `a refusal behind an earlier change the last frame predates owes what is shown`() = withRepo {
+        startRepo()
+        val ex = repo.uiStateFlow.value.exercises
+        val squat = ex.first { it.name == "Front Squat" }.id
+        val bench = ex.first { it.name == "Bench Press" }.id
+        // The bar at 30, the handles at 40, the bar at 30 again.
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "",
+                userId = userId("Alex"),
+                name = "Swap",
+                blocks = listOf(itemBlock(squat), itemBlock(bench, weightLb = 40.0), itemBlock(squat))
+            )
+        )
+        withTimeout(5_000) {
+            while (repo.uiStateFlow.value.activeTemplateName != "Swap" || commands("set_weight").isEmpty()) delay(20)
+        }
+        daemonSends("""{"type":"telemetry","weight_enabled":false,"accessory":"BAR","target_weight_lb":30.0,"profile_mode":"standard","modifier_pct":0}""")
+        withTimeout(5_000) { while (repo.localDaemon.lastLocalTelemetry.value?.accessory != "BAR") delay(20) }
+        delay(100)
+        clearCommands()
+        // Next twice within one frame: the daemon takes the handles step's attachment and load, a
+        // handle press engages the weight, and it refuses the second bar step's. Its last frame
+        // still shows the bar at 30, from before the handles went on.
+        repo.stepRoutine(1)
+        withTimeout(5_000) { while (motorLog().size < 2) delay(20) }
+        refuseLoads.set(LOAD_REFUSED_ENGAGED)
+        assertEquals(listOf(LOAD_REFUSED_WEIGHT_ON), messagesFrom(1) { repo.stepRoutine(1) })
+        assertOnStep(2, "Front Squat")
+        assertEquals(listOf("set_accessory:HANDLES!", "set_weight:40.0!", "set_accessory:BAR!", "set_weight:30.0!"), motorLog())
+        // The motor has the handles at 40, whatever that frame says: the bar and 30 are owed, and
+        // the bar stays declared, so a button press is held until it lands.
+        assertEquals("BAR", repo.pendingAttachmentResendForTest())
+        assertEquals(30.0, repo.owedWeightForTest())
+        assertEquals(true to "BAR", repo.localDaemon.accessoryDeclaration())
+
+        // The next frame shows the handles the daemon took, with the weight on: the kiosk's own
+        // change arriving, not another client's. The gate still holds the bar for the kiosk's engage.
+        daemonSends("""{"type":"telemetry","weight_enabled":true,"accessory":"HANDLES","target_weight_lb":40.0,"profile_mode":"standard","modifier_pct":0}""")
+        withTimeout(5_000) { while (repo.localDaemon.lastLocalTelemetry.value?.accessory != "HANDLES") delay(20) }
+        delay(100)
+        assertEquals("BAR", repo.heldAttachmentForTest())
+
+        // The weight is off: the bar and 30 go out again, flagged.
+        refuseLoads.set(null)
+        clearCommands()
+        whileDaemonStreams(weightOn = false, accessory = "HANDLES") {
+            withTimeout(5_000) { while (motorLog().size < 2) delay(20) }
+            delay(300)
+        }
+        assertEquals(listOf("set_accessory:BAR!", "set_weight:30.0!"), motorLog())
+        assertNull(repo.pendingAttachmentResendForTest())
+        assertNull(repo.owedWeightForTest())
+    }
 }

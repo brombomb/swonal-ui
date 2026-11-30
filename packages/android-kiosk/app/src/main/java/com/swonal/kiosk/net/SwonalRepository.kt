@@ -2390,6 +2390,9 @@ class SwonalRepository(
     /** Unit tests only: the attachment still owed to the motor ([pendingAttachmentResend]), if any. */
     internal fun pendingAttachmentResendForTest(): String? = synchronized(telemetryLock) { pendingAttachmentResend?.accessory }
 
+    /** Unit tests only: the change the accessory gate holds for the next idle frame or engage, if any. */
+    internal fun heldAttachmentForTest(): String? = motorAccessoryGate.pending
+
     /** [MotorSend.NO_LINK] counts as sent when there is no motor to keep in step ([motorLinkExpected]). */
     private fun sentUnlessMotorExpected(result: MotorSend): MotorSend =
         if (result == MotorSend.NO_LINK && !motorLinkExpected()) MotorSend.SENT else result
@@ -2427,7 +2430,15 @@ class SwonalRepository(
         if (motorLinkExpected()) MOTOR_UNREACHABLE_NOT_CHANGED else ATTACHMENT_CHANGE_NEEDS_MOTOR
 
     /** The `set_weight` [setWeight] sends: weight, profile and the profile's effective modifier. */
-    private class WeightCommand(val weightLb: Double, val mode: String, val modifierPct: Int)
+    private class WeightCommand(val weightLb: Double, val mode: String, val modifierPct: Int) {
+        fun isSameLoadAs(other: WeightCommand): Boolean = isLoad(other.weightLb, other.mode, other.modifierPct)
+
+        /** Whether [frame]'s target, profile and modifier are this load. */
+        fun isShownBy(frame: TelemetryFrame): Boolean = isLoad(frame.targetWeightLb, frame.profileMode, frame.modifierPct)
+
+        private fun isLoad(lb: Double, profile: String, pct: Int): Boolean =
+            lb == weightLb && profile.equals(mode, ignoreCase = true) && pct == modifierPct
+    }
 
     /**
      * Bumped by every weight asked for ([setWeight], the lifter's own included), by a change shown
@@ -2447,17 +2458,28 @@ class SwonalRepository(
      */
     private val weightSendLock = Any()
 
-    /** A `set_weight` that went out: its [weightIntentSeq], connection, time and whether it was flagged. */
+    /**
+     * A `set_weight` that went out: its [weightIntentSeq], connection, time, whether it was flagged,
+     * and [lastWeightLoad] as it went out ([loadBefore]).
+     */
     private class WeightSend(
         val seq: Long,
         val via: WebSocket,
         val atMs: Long,
         val requireDisengaged: Boolean,
-        val command: WeightCommand
+        val command: WeightCommand,
+        val loadBefore: WeightCommand?
     )
 
     /** The last `set_weight` that went out ([setWeight], [carryOwedWeight]). Guarded by [weightSendLock]. */
     private var lastWeightSend: WeightSend? = null
+
+    /**
+     * The load of the last `set_weight` that went out, unless the daemon refused it (then the one
+     * before it again), or null before the first: the load the motor should be on once that is in.
+     * Guarded by [weightSendLock].
+     */
+    private var lastWeightLoad: WeightCommand? = null
 
     /** A weight the daemon refused, owed while it is still the newest ([seq] = [weightIntentSeq]). */
     private class OwedWeight(val seq: Long, val command: WeightCommand)
@@ -2486,7 +2508,8 @@ class SwonalRepository(
      */
     private fun noteWeightSent(seq: Long, via: WebSocket, atMs: Long, command: WeightCommand, requireDisengaged: Boolean) {
         afterWeightSentForTest?.invoke()
-        lastWeightSend = WeightSend(seq, via, atMs, requireDisengaged, command)
+        lastWeightSend = WeightSend(seq, via, atMs, requireDisengaged, command, loadBefore = lastWeightLoad)
+        lastWeightLoad = command
     }
 
     /**
@@ -2981,7 +3004,8 @@ class SwonalRepository(
         val message = synchronized(telemetryLock) {
             noteLoadRefusal(now)
             val owed = when (command) {
-                "set_accessory" -> motorAccessoryGate.noteRefused(via) != null && oweShownAttachment(viaLocal)
+                "set_accessory" -> motorAccessoryGate.noteRefused(via)
+                    ?.let { oweShownAttachment(viaLocal, reportCurrent = !it.afterOther) } == true
                 "set_weight" -> oweRefusedWeight(via, viaLocal, now)
                 else -> false
             }
@@ -3020,14 +3044,18 @@ class SwonalRepository(
      * Under [telemetryLock], once the daemon refused this kiosk's last attachment change: owes the
      * attachment of what is shown now (the lifter's pick for it, else the one its step resolves to),
      * unless the link's telemetry shows the motor has it anyway (the change kept the attachment,
-     * or an earlier one already put it there). Returns whether one is owed.
+     * or an earlier one already put it there). That report counts only if [reportCurrent]: not when
+     * another change of the kiosk's went out ahead of the refused one on that link
+     * ([MotorAccessoryGate.Refusal.afterOther], say Next twice within one frame). The daemon applied
+     * that one first, and the last frame may predate it: the motor may have another attachment than
+     * it shows. Owing one the motor has costs only a resend. Returns whether one is owed.
      */
-    private fun oweShownAttachment(viaLocal: Boolean): Boolean {
+    private fun oweShownAttachment(viaLocal: Boolean, reportCurrent: Boolean): Boolean {
         val ui = _uiStateFlow.value
         val ex = ui.activeExercise ?: return false
         val owed = attachmentOwedFor(ex, ui)
         val reported = if (viaLocal) localDaemon.lastLocalTelemetry.value?.accessory else serverLastSeenAccessory
-        if (owed.equals(reported, ignoreCase = true)) return false
+        if (reportCurrent && owed.equals(reported, ignoreCase = true)) return false
         if (ui.authRequired) {
             // Locked: nothing is declared (a button press isn't held for a step not shown), but it
             // is still owed. The gate holds it until unlocked with the weight off, and the kiosk's
@@ -3044,7 +3072,10 @@ class SwonalRepository(
      * Under [telemetryLock], once the daemon refused a set_weight on [via]: owes this kiosk's last
      * one ([owedWeight]) if it went out flagged on [via] and is still the newest weight asked for (no
      * weight of the lifter's own, other load, step change or Finish since), unless the link's own
-     * telemetry shows the motor has that load anyway. Returns whether it is owed.
+     * telemetry shows the motor has that load anyway. That report counts only if the `set_weight`
+     * before it asked for the same load too ([WeightSend.loadBefore]): one for another load can have
+     * gone in after the last frame (say Next twice within one frame), and the motor be on that one.
+     * Returns whether it is owed.
      */
     private fun oweRefusedWeight(via: WebSocket, viaLocal: Boolean, now: Long): Boolean = synchronized(weightSendLock) {
         // Under the lock a send holds until it is recorded: a reply that beat its sender's record
@@ -3052,17 +3083,15 @@ class SwonalRepository(
         val sent = lastWeightSend ?: return false
         if (!sent.requireDisengaged || sent.via !== via) return false
         if ((now - sent.atMs) !in 0L..MotorAccessoryGate.REFUSAL_MATCH_MS) return false
-        // Each send counts once.
+        // Each send counts once. The motor kept the load it had.
         lastWeightSend = null
+        lastWeightLoad = sent.loadBefore
         if (sent.seq != weightIntentSeq.get()) return false
         // Not the optimistic copy shown (setWeight already put this load on it): the daemon's own.
         val reported = if (viaLocal) localDaemon.lastLocalTelemetry.value else lastServerLiveFrame
         val c = sent.command
-        if (reported != null && reported.targetWeightLb == c.weightLb &&
-            reported.profileMode.equals(c.mode, ignoreCase = true) && reported.modifierPct == c.modifierPct
-        ) {
-            return false
-        }
+        val reportCurrent = sent.loadBefore?.isSameLoadAs(c) != false
+        if (reportCurrent && reported != null && c.isShownBy(reported)) return false
         owedWeight = OwedWeight(sent.seq, c)
         true
     }
