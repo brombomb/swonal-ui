@@ -970,6 +970,21 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `the first connect declares the exercise shown, then sends its attachment once the weight is off`() = withRepo {
+        // Free Lift on the library's first exercise: a declaration the daemon kept from before a
+        // restart is replaced by what the kiosk shows.
+        val shown = repo.uiStateFlow.value.activeExercise!!.accessory
+        startRepo()
+        withTimeout(5_000) { while (declarations().isEmpty()) delay(20) }
+        assertEquals(listOf<String?>(shown), declarations())
+        assertEquals(shown, repo.pendingAttachmentResendForTest())
+        streamFrames(weightOn = false, forMs = 5_000) { accessoriesSent().isNotEmpty() }
+        streamFrames(weightOn = false, forMs = 300)
+        assertEquals(listOf("expect:$shown", "set:$shown"), attachmentCommands())
+        assertEquals(null, repo.pendingAttachmentResendForTest())
+    }
+
+    @Test
     fun `the lifter's attachment pick is declared`() = withRepo {
         startRoutine()
         repo.setAccessory("ROPE")

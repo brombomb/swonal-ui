@@ -618,7 +618,8 @@ class SwonalRepository(
             managedJobs += scope.launch {
                 // The kiosk hides the Auto-Complete countdown (and its ✕) while the hardware is
                 // disconnected, so stop it here too: no countdown runs, starts or fires unseen.
-                // Back after a drop, the motor may not have the attachment of the step shown.
+                // Back after a drop, or first up after a restart, the motor may not have the
+                // attachment of the step shown.
                 var wasConnected = false
                 _uiStateFlow.map { it.hardwareConnected }.distinctUntilChanged().collect { connected ->
                     // Up now, or up until now: see motorLinkExpected.
@@ -629,6 +630,8 @@ class SwonalRepository(
                         synchronized(telemetryLock) { pendingAttachmentResend = null }
                     } else if (wasConnected) {
                         resendAttachmentAfterReconnect()
+                    } else {
+                        declareAttachmentOnFirstConnect()
                     }
                     if (connected) wasConnected = true
                 }
@@ -2132,9 +2135,10 @@ class SwonalRepository(
     /**
      * The attachment of the exercise shown, still to be sent once a link is up and a frame reads
      * the weight off ([resendPendingAttachment]): set when a link comes back after a drop
-     * ([resendAttachmentAfterReconnect]), when a step, exercise or workout change is shown without
-     * its attachment because no link carried it ([noteChangeAttachment]), and when one isn't shown
-     * though its attachment went out ([restoreChangeDeclaration]). Sent once.
+     * ([resendAttachmentAfterReconnect]) or first connects ([declareAttachmentOnFirstConnect]),
+     * when a step, exercise or workout change is shown without its attachment because no link
+     * carried it ([noteChangeAttachment]), and when one isn't shown though its attachment went out
+     * ([restoreChangeDeclaration]). Sent once.
      * Cleared by a change that sends its own attachment, by the lifter picking an attachment
      * ([setAccessory]), by Finish and when the link drops (the next reconnect sets it again).
      * Guarded by [telemetryLock].
@@ -2165,8 +2169,10 @@ class SwonalRepository(
      * which also sends it first on every reconnect). While it differs from the daemon's active
      * attachment, a handle / bar button press can't engage. Declared when the kiosk sends or owes
      * an attachment for what it shows (a step, exercise or workout change, the lifter's pick, the
-     * resend after a reconnect), cleared when it leaves the workout (Finish) or locks. Until the
-     * first one, nothing is declared (the daemon keeps what it had). Nothing waits for the reply.
+     * resend after a reconnect), cleared when it leaves the workout (Finish) or locks. The first
+     * hardware connect declares what is shown, or clears it ([declareAttachmentOnFirstConnect]),
+     * so a declaration the daemon kept from before a restart doesn't outlive it. Nothing waits for
+     * the reply.
      */
     private fun declareAccessory(accessory: String?) {
         val (declared, current) = localDaemon.accessoryDeclaration()
@@ -2222,6 +2228,21 @@ class SwonalRepository(
      */
     private fun resendAttachmentAfterReconnect() {
         synchronized(telemetryLock) { markAttachmentResendPending() }
+    }
+
+    /**
+     * The hardware reads connected for the first time since [start]. The daemon may have kept a
+     * declaration from before a restart (of the kiosk, the device or the daemon) that no longer
+     * matches its active attachment, holding button engages with nothing on screen to clear it. As
+     * after a reconnect, the attachment of the exercise shown is declared and owed
+     * ([markAttachmentResendPending]); with none shown, the declaration is cleared (null), and with
+     * it a kept one.
+     */
+    private fun declareAttachmentOnFirstConnect() {
+        synchronized(telemetryLock) {
+            markAttachmentResendPending()
+            if (pendingAttachmentResend == null) declareAccessory(null)
+        }
     }
 
     /**
