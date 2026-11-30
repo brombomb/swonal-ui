@@ -2576,8 +2576,7 @@ async def test_read_only_reinit_from_fault_does_not_claim_a_disengage(monkeypatc
 async def test_startup_with_the_latch_on_disengages_and_confirms_first(monkeypatch):
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     log: list = []
-    ctrl = LinkFakeController("ctrl", log)
-    ctrl.telemetry.device_enabled = True  # e.g. left on by a daemon that crashed
+    ctrl = LinkFakeController("ctrl", log, latch_on=True)  # e.g. left on by a daemon that crashed
     bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
     assert bridge.state == "DISCONNECTED"
     await bridge.initialize()
@@ -2599,8 +2598,7 @@ async def test_stock_to_custom_disengages_first_on_the_new_link(monkeypatch, boa
     monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
     log: list = []
     first = LinkFakeController("first", log)
-    after_stock = LinkFakeController("after_stock", log)
-    after_stock.telemetry.device_enabled = True  # the Stock app left the weight on
+    after_stock = LinkFakeController("after_stock", log, latch_on=True)  # Stock left the weight on
     if board == "latch_stays_on":
         after_stock.disable_takes_effect = False
     bridge = MotorBridge(
@@ -2655,8 +2653,7 @@ def test_startup_confirm_failure_keeps_the_daemon_up_in_fault(monkeypatch):
     monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
     monkeypatch.delenv("MOCK_TONAL", raising=False)
     log: list = []
-    ctrl = LinkFakeController("ctrl", log)
-    ctrl.telemetry.device_enabled = True
+    ctrl = LinkFakeController("ctrl", log, latch_on=True)
     ctrl.disable_takes_effect = False  # the board never reports off
     made: list = []
 
