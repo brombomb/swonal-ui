@@ -113,6 +113,8 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
     /** An insert or rename whose name another row holds; [row] = the row being renamed (null: insert). */
     class Blocked(val key: String, val row: CatalogRowState?, val name: String, val apply: () -> Unit)
     val blocked = mutableListOf<Blocked>()
+    // Rows whose (key-linking) rename is set aside: already that entry's for the lookups below.
+    val pendingKey = mutableMapOf<String, String>()
 
     for (entry in catalog.entries) {
         val target = entry.managed()
@@ -132,8 +134,12 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
         if (row == null) {
             // A row keyed to another entry, or sitting under another entry's id, is that entry's (the
             // owner renamed it to this name): skip it here, so this entry's own row is still looked for.
-            val named = (listOf(entry.name) + legacyValues.map { it.name }).firstNotNullOfOrNull { n ->
-                byName[n]?.takeIf { (it.catalogKey ?: catalog.keyOfId[it.id] ?: entry.key) == entry.key }
+            // Old seed names first: a key-less row with only the current name may be another move's (a
+            // catalog rename onto its old name) or the user's own.
+            val named = (legacyValues.map { it.name } + entry.name).firstNotNullOfOrNull { n ->
+                byName[n]?.takeIf {
+                    (it.catalogKey ?: pendingKey[it.id] ?: catalog.keyOfId[it.id] ?: entry.key) == entry.key
+                }
             }
             if (named != null && named.catalogKey == null && old == null) {
                 // Only the original seed adopts rows by name: for a newer move, a key-less row with its
@@ -147,6 +153,7 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
             val prints = legacyValues + entry.asLegacyValues()
             val matches = rows.filter { r ->
                 r.catalogKey == null &&
+                    r.id !in pendingKey &&
                     (catalog.keyOfId[r.id] ?: entry.key) == entry.key && // not another entry's row
                     prints.any { ManagedExercise.of(r.exercise).matchesFingerprint(it, r.exercise.mediaUrl) }
             }
@@ -273,6 +280,7 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
             if (holder != null && holder.id != row.id) {
                 // Maybe another built-in that a later entry renames away: retried after the loop.
                 blocked += Blocked(entry.key, row, entry.name, update)
+                pendingKey[row.id] = entry.key
                 continue
             }
             update()

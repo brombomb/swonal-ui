@@ -258,6 +258,30 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
     expect(await snapshot()).toBe(settled);
   });
 
+  it('on an old install, a new move taking a name that a set-aside rename gives up is added in the same run', async () => {
+    await insertOldInstall(() => undefined); // own ids, no keys
+    // Bench Press moves to Cable Fly's name (set aside until Cable Fly moves on), and a new move takes
+    // the name "Bench Press". The old Bench Press row must not count as the user's own exercise.
+    const newMove = { ...entry('bench-press'), id: '0f8e6a52-4c1d-5b7e-9a3f-2d5c8b1e7a91', key: 'zz-new-bench' };
+    const renamed = [
+      ...CATALOG_EXERCISES.map((e) =>
+        e.key === 'bench-press'
+          ? { ...e, rev: 2, name: 'Cable Fly' }
+          : e.key === 'cable-fly'
+            ? { ...e, rev: 2, name: 'Cable Fly (chain test)' }
+            : e
+      ),
+      newMove,
+    ];
+    const result = await run(renamed);
+    expect(result).toMatchObject({ inserted: 1, skipped: [] });
+    expect(await db.exercise.findUnique({ where: { id: newMove.id } })).toMatchObject({ name: 'Bench Press', catalogKey: 'zz-new-bench' });
+    expect(await db.exercise.count({ where: { catalogKey: 'bench-press', name: 'Cable Fly' } })).toBe(1);
+    const settled = await snapshot();
+    expect(await run(renamed)).toMatchObject({ inserted: 0, updated: 0, linked: 0, skipped: [] });
+    expect(await snapshot()).toBe(settled);
+  });
+
   it('still skips a catalog rename onto the name of the user’s own exercise', async () => {
     await run();
     const mine = await db.exercise.create({ data: { name: 'My Own Move', muscleGroup: 'Legs' } });

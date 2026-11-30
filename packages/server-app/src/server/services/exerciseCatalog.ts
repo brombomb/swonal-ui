@@ -330,6 +330,8 @@ export async function reconcileExerciseCatalog(
 
       // Inserts and renames whose name another row holds: { the row being renamed (none for an insert) }.
       const blocked: { key: string; row?: ExerciseRow; name: string; apply: () => Promise<void> }[] = [];
+      // Rows whose (key-linking) rename is set aside: already that entry's for the lookups below.
+      const pendingKey = new Map<string, string>();
       for (const entry of entries) {
         const target = managedFieldsFromEntry(entry);
         const targetHash = managedHash(target);
@@ -347,9 +349,15 @@ export async function reconcileExerciseCatalog(
         if (!row) {
           // A row keyed to another entry, or sitting under another entry's id, is that entry's (the
           // owner renamed it to this name): skip it here, so this entry's own row is still looked for.
-          const named = [entry.name, ...legacyValues.map((v) => v.name)]
+          // Old seed names first: a key-less row with only the current name may be another move's (a
+          // catalog rename onto its old name) or the user's own.
+          const named = [...legacyValues.map((v) => v.name), entry.name]
             .map((n) => byName.get(n))
-            .find((r) => r !== undefined && (r.catalogKey ?? ownerOfId.get(r.id) ?? entry.key) === entry.key);
+            .find(
+              (r) =>
+                r !== undefined &&
+                (r.catalogKey ?? pendingKey.get(r.id) ?? ownerOfId.get(r.id) ?? entry.key) === entry.key
+            );
           if (named && named.catalogKey === null && !isOriginalSeed) {
             // Only the original seed adopts rows by name: for a newer move, a key-less row with its
             // name is the user's own exercise (and the unique name blocks an insert).
@@ -363,6 +371,7 @@ export async function reconcileExerciseCatalog(
           const matches = rows.filter(
             (r) =>
               r.catalogKey === null &&
+              !pendingKey.has(r.id) &&
               (ownerOfId.get(r.id) ?? entry.key) === entry.key && // not another entry's row
               prints.some((p) => fingerprintMatches(r, p))
           );
@@ -460,6 +469,7 @@ export async function reconcileExerciseCatalog(
           if (holder && holder.id !== row.id) {
             // Maybe another built-in that a later entry renames away: retried after the loop.
             blocked.push({ key: entry.key, row, name: target.name, apply: update });
+            pendingKey.set(row.id, entry.key);
             continue;
           }
           await update();

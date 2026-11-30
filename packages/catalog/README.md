@@ -17,7 +17,8 @@ Both engines run the same reconcile at every start. It is idempotent (a second r
 runs in one transaction, and a catalog that fails validation writes nothing.
 
 1. **Find the row** for each entry: catalog `id`, then the old kiosk id, then `catalogKey`, then the
-   name (current or an old seed's), then a renamed row whose other values equal an old seed's.
+   name (an old seed's, then the current one), then a renamed row whose other values equal an old seed's.
+   The name and value steps skip a row that belongs to another entry (its key or id).
    Only the original 50 adopt a row by name; for a newer move a row with its name is the user's own
    exercise, and the move is skipped.
 2. **Missing**: inserted under its catalog id.
