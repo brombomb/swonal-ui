@@ -2817,12 +2817,13 @@ class SwonalRepository(
         // The set the lifter tapped on. A tap made just as another log (e.g. the Auto-Complete timer)
         // logs this set must not log the next step as a second set: skipped if this set was logged
         // (or asked about) by the time it runs. One made once a set shows as logged is for the next
-        // set: it waits for that log to finish instead of being dropped.
+        // set: it waits for that log to finish instead of being dropped. Skipped quietly if the kiosk
+        // locked while it waited.
         val tap = tapSet()
         scope.launch {
             logCompletedSetInternal(
                 repsOverride,
-                guard = { _, _ -> isTapStillOpen(tap) },
+                guard = { ui, _ -> !ui.authRequired && !ui.authChecking && isTapStillOpen(tap) },
                 waitIfBusy = true,
                 tellIfAwaitingAdvance = true
             )
@@ -2871,13 +2872,13 @@ class SwonalRepository(
             return
         }
         // As for the button: a set logged since this tap (e.g. by the Auto-Complete timer) is not
-        // logged twice; the kiosk says so.
+        // logged twice; the kiosk says so. Skipped quietly if the kiosk locked while it waited.
         val tap = tapSet(target.setKey)
         scope.launch {
             logCompletedSetInternal(
                 reps,
-                guard = { _, _ ->
-                    isTapStillOpen(tap).also { open ->
+                guard = { ui, _ ->
+                    !ui.authRequired && !ui.authChecking && isTapStillOpen(tap).also { open ->
                         if (!open) _effectsFlow.tryEmit(KioskEffect.ShowMessage(PROMPT_SET_CHANGED))
                     }
                 },
