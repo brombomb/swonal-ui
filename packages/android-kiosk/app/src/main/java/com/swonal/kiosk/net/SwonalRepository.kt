@@ -335,7 +335,9 @@ class SwonalRepository(
 
     val localEngine: LocalWorkoutEngine = LocalWorkoutEngine(
         db = localDb,
-        daemonSetWeight = { w, p, m -> setWeight(w, p, m, allowWhileEngaged = false) },
+        // A Work-In partner's weight, inside the set's log: the log follows it up (a free lift sends it
+        // again if it is still owed, a routine's advance holds the step), so it isn't owed here.
+        daemonSetWeight = { w, p, m -> setWeight(w, p, m, allowWhileEngaged = false, owedIfLinkLost = false) },
         daemonResetReps = { resetReps() },
         onSessionEvent = { evType, payload ->
             handleLocalSessionEvent(evType, payload)
@@ -2549,8 +2551,14 @@ class SwonalRepository(
      *   workout change, a Work-In partner's weight, a suggested or remote weight): refused if the
      *   weight reads on, and sent with require_disengaged, so the daemon refuses it too if the weight
      *   is engaged by the time it runs ([handleLoadRefusal]), or its motor board link is down. While
-     *   the daemon reports that link down it isn't sent at all ([MotorSend.NO_LINK]). True (the
-     *   default) for the lifter's own +/-, mode and keypad: those adjust the lift in hand.
+     *   the daemon reports that link down it isn't sent at all ([MotorSend.NO_LINK]): it is owed
+     *   instead, as if the daemon had refused it with LINK_LOST ([oweWeightUntilLinkBack]), unless
+     *   [owedIfLinkLost] is false. True (the default) for the lifter's own +/-, mode and keypad:
+     *   those adjust the lift in hand.
+     * @param owedIfLinkLost false for a weight whose caller deals with the board link being down
+     *   itself: a step, exercise or workout change's own (see [sendAttachmentAndWeight]: the change
+     *   is held, and the lifter told), the engine's Work-In partner weight (the set's log follows it
+     *   up), and one a refusal left owed ([deliverOwedWeight]).
      * @return [MotorSend.REFUSED] if locked, or the weight reads on with `allowWhileEngaged = false`;
      *   [MotorSend.NO_LINK] if no link was up to carry it; [MotorSend.SENT] otherwise.
      */
@@ -2558,7 +2566,8 @@ class SwonalRepository(
         weightLb: Double,
         profileMode: String? = null,
         modifierPct: Int? = null,
-        allowWhileEngaged: Boolean = true
+        allowWhileEngaged: Boolean = true,
+        owedIfLinkLost: Boolean = true
     ): MotorSend {
         beforeSetWeightForTest?.invoke()
         if (_uiStateFlow.value.authRequired) return MotorSend.REFUSED
@@ -2570,7 +2579,10 @@ class SwonalRepository(
         // The newest weight: one an earlier refusal left owed no longer applies (owedWeight).
         val seq = weightIntentSeq.incrementAndGet()
         val requireDisengaged = !allowWhileEngaged
-        if (requireDisengaged && motorBoardLinkLost()) return MotorSend.NO_LINK
+        if (requireDisengaged && motorBoardLinkLost()) {
+            if (owedIfLinkLost) oweWeightUntilLinkBack(seq, command)
+            return MotorSend.NO_LINK
+        }
 
         // Optimistic target update so rapid +/-5 taps accumulate without server RTT loss
         _telemetryFlow.update {
@@ -2710,7 +2722,9 @@ class SwonalRepository(
      * Both go out with require_disengaged, and the daemon answers only if it refuses one (the weight
      * came on, or its board link dropped, before it ran), after the change is shown: what is shown
      * is then owed instead ([handleLoadRefusal]). While the daemon reports its board link down,
-     * neither is sent and the change waits as if no link could carry it.
+     * neither is sent and the change waits as if no link could carry it: [sendWeight] sends with
+     * `owedIfLinkLost = false` ([setWeight]), so a change held there owes nothing and says nothing
+     * itself.
      */
     private fun sendAttachmentAndWeight(
         accessory: String?,
@@ -3009,15 +3023,21 @@ class SwonalRepository(
                 "set_weight" -> oweRefusedWeight(via, viaLocal, now)
                 else -> false
             }
-            // One message for a change's attachment and weight (each is refused on its own).
-            if (!owed || _uiStateFlow.value.authRequired || (now - loadRefusedShownAtMs) in 0L..LOAD_REFUSED_MESSAGE_GAP_MS) {
-                null
-            } else {
-                loadRefusedShownAtMs = now
-                if (code == LOAD_REFUSED_LINK_LOST) LOAD_REFUSED_MOTOR_LINK else LOAD_REFUSED_WEIGHT_ON
-            }
+            if (owed) loadRefusedMessage(code, now) else null
         }
         message?.let { _effectsFlow.tryEmit(KioskEffect.ShowMessage(it)) }
+    }
+
+    /**
+     * Under [telemetryLock]: what to tell the lifter about a load of what is shown that isn't loaded
+     * yet ([code]: why, ENGAGED or LINK_LOST), or null while locked, or if they were told within
+     * [LOAD_REFUSED_MESSAGE_GAP_MS]: one message for a change's attachment and weight, which are
+     * refused each on its own.
+     */
+    private fun loadRefusedMessage(code: String, now: Long): String? {
+        if (_uiStateFlow.value.authRequired || (now - loadRefusedShownAtMs) in 0L..LOAD_REFUSED_MESSAGE_GAP_MS) return null
+        loadRefusedShownAtMs = now
+        return if (code == LOAD_REFUSED_LINK_LOST) LOAD_REFUSED_MOTOR_LINK else LOAD_REFUSED_WEIGHT_ON
     }
 
     /**
@@ -3097,6 +3117,21 @@ class SwonalRepository(
     }
 
     /**
+     * A weight the kiosk made by itself ([setWeight] with `allowWhileEngaged = false`) that isn't
+     * sent because the daemon reports its motor board link down (it would refuse it): owed with
+     * [seq] as if the daemon had refused it with LINK_LOST ([owedWeight]), in place of any weight
+     * owed before. It goes out once the link is back with the weight off, or ahead of the kiosk's
+     * next engage. The lifter is told, as for that refusal. Takes [weightSendLock], then
+     * [telemetryLock]: not called under [weightSendLock].
+     */
+    private fun oweWeightUntilLinkBack(seq: Long, command: WeightCommand) {
+        synchronized(weightSendLock) { owedWeight = OwedWeight(seq, command) }
+        val now = monotonicNowMs()
+        val message = synchronized(telemetryLock) { loadRefusedMessage(LOAD_REFUSED_LINK_LOST, now) }
+        message?.let { _effectsFlow.tryEmit(KioskEffect.ShowMessage(it)) }
+    }
+
+    /**
      * Called by [handleTelemetryFrame], under [telemetryLock], for a live [frame] already made the
      * current one: sends the weight a refusal left owed ([owedWeight]) while it is still the newest
      * asked for, once the hardware is connected, the frame reads the weight off with the board link
@@ -3118,7 +3153,7 @@ class SwonalRepository(
             if (isWeightCurrentlyEngaged() || motorBoardLinkLost()) return
             owedWeight = null
             val c = owed.command
-            setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false)
+            setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false)
         }
     }
 
@@ -3611,7 +3646,7 @@ class SwonalRepository(
                 send = {
                     val accessory = ex0?.let { _uiStateFlow.value.accessoryFor(it, step0, uid) }
                     sendResult = sendAttachmentAndWeight(accessory) {
-                        setWeight(step0.targetWeightLb, step0.mode, step0.modifierPct, allowWhileEngaged = false)
+                        setWeight(step0.targetWeightLb, step0.mode, step0.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false)
                     }
                     sendResult == MotorSend.SENT
                 }
@@ -3681,7 +3716,7 @@ class SwonalRepository(
                 // Its attachment as a free lift for the lifter shown now (their default, else the
                 // exercise's own), read as it is sent.
                 sendAttachmentAndWeight(_uiStateFlow.value.accessoryFor(exercise)) {
-                    if (suggested == null) MotorSend.SENT else setWeight(suggested, allowWhileEngaged = false)
+                    if (suggested == null) MotorSend.SENT else setWeight(suggested, allowWhileEngaged = false, owedIfLinkLost = false)
                 }
             },
             afterChange = {
@@ -3714,7 +3749,7 @@ class SwonalRepository(
                     // for the lifter the UI shows as it is sent (a lifter switch writes its lifter
                     // there before it commits, under the same lock).
                     sendAttachmentAndWeight(ex?.let { _uiStateFlow.value.accessoryFor(it, step) }) {
-                        setWeight(step.targetWeightLb, step.mode, step.modifierPct, allowWhileEngaged = false)
+                        setWeight(step.targetWeightLb, step.mode, step.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false)
                     }
                 },
                 afterChange = {
@@ -4290,10 +4325,14 @@ class SwonalRepository(
                             disengageIfRefused = needsOff
                         ) {
                             when {
-                                rotation == null ->
-                                    setWeight(nextStep.targetWeightLb, nextStep.mode, nextStep.modifierPct, allowWhileEngaged = false)
-                                rotationWeightOwed && onRotatedLifter() ->
-                                    setWeight(rotation.targetWeightLb, telemetry.profileMode, telemetry.modifierPct, allowWhileEngaged = false)
+                                rotation == null -> setWeight(
+                                    nextStep.targetWeightLb, nextStep.mode, nextStep.modifierPct,
+                                    allowWhileEngaged = false, owedIfLinkLost = false
+                                )
+                                rotationWeightOwed && onRotatedLifter() -> setWeight(
+                                    rotation.targetWeightLb, telemetry.profileMode, telemetry.modifierPct,
+                                    allowWhileEngaged = false, owedIfLinkLost = false
+                                )
                                 else -> MotorSend.SENT
                             }
                         }

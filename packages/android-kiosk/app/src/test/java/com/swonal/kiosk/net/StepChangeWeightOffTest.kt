@@ -2,6 +2,7 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.model.CoachSuggestedAction
 import com.swonal.kiosk.model.LOAD_REFUSED_ENGAGED
 import com.swonal.kiosk.model.LOAD_REFUSED_LINK_LOST
 import com.swonal.kiosk.model.QueuedWorkoutPayload
@@ -1653,5 +1654,35 @@ class StepChangeWeightOffTest {
         assertEquals(listOf("set_accessory:BAR!", "set_weight:30.0!"), motorLog())
         assertNull(repo.pendingAttachmentResendForTest())
         assertNull(repo.owedWeightForTest())
+    }
+
+    @Test
+    fun `a weight the kiosk suggests while the daemon reports its motor board link down is owed and said`() = withRepo {
+        startRepo()
+        startRoutine()
+        daemonReports(weightOn = false, linkLost = true)
+        // The overload pill (or the companion): not sent, since the daemon would refuse it, but owed
+        // and said, as if the daemon had refused it with LINK_LOST.
+        assertEquals(
+            listOf(LOAD_REFUSED_MOTOR_LINK),
+            messagesFrom(1) { assertEquals(MotorSend.NO_LINK, repo.setWeight(50.0, allowWhileEngaged = false)) }
+        )
+        assertEquals(50.0, repo.owedWeightForTest())
+        // A coach action just after replaces it (from the 25 lb the daemon's frame shows); the lifter
+        // was just told.
+        assertEquals(
+            emptyList<String>(),
+            messagesFrom(0) { repo.executeCoachAction(CoachSuggestedAction(type = "set_weight_delta", deltaLb = 10.0)) }
+        )
+        assertEquals(35.0, repo.owedWeightForTest())
+        streamFrames(weightOn = false, forMs = 1_500, linkLost = true)
+        assertEquals(emptyList<JsonObject>(), motorChanges())
+
+        // The link is back with the weight off: the newest goes out, once, flagged.
+        streamFrames(weightOn = false, forMs = 5_000) { motorChanges().isNotEmpty() }
+        streamFrames(weightOn = false, forMs = 300)
+        assertEquals(listOf("set_weight:35.0!"), motorLog())
+        assertNull(repo.owedWeightForTest())
+        assertOnStep(0, "Bench Press")
     }
 }
