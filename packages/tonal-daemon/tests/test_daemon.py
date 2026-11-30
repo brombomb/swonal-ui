@@ -763,9 +763,14 @@ def _stop_link_fake_readers():
 
 
 class LinkFakeController:
-    """swolectl-like sync controller whose serial link can be 'reset'."""
+    """swolectl-like sync controller whose serial link can be 'reset'.
 
-    def __init__(self, name: str, log: list):
+    Its reader thread starts streaming samples in __init__, so seed the board's latch with
+    `latch_on`, not by mutating `telemetry` afterwards: the reader rebuilds the sample from a copy
+    and can overwrite an unlocked change. Later changes go through _new_sample() (under the lock).
+    """
+
+    def __init__(self, name: str, log: list, latch_on: bool = False):
         self.name = name
         self.log = log
         self.broken = False
@@ -781,7 +786,7 @@ class LinkFakeController:
             right_cable_speed=0.0,
             applied_resistance_lb=0.0,
             rep_count=0,
-            device_enabled=False,
+            device_enabled=latch_on,
         )
         self._sample_lock = threading.Lock()
         self._stop = threading.Event()
@@ -1283,9 +1288,8 @@ async def test_reconnect_waits_for_board_to_report_resistance_off(monkeypatch, b
     monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
     log: list = []
     first = LinkFakeController("old", log)
-    bad = LinkFakeController("bad", log)
+    bad = LinkFakeController("bad", log, latch_on=(board == "latch_still_on"))
     if board == "latch_still_on":
-        bad.telemetry.device_enabled = True
         bad.disable_takes_effect = False
     else:
         bad.sends_samples = False  # the last sample says off, but nothing new after the disengage
@@ -1328,8 +1332,7 @@ async def test_reconnect_ignores_an_off_sample_received_while_the_disengage_is_p
     monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
     log: list = []
     first = LinkFakeController("old", log)
-    pending = LinkFakeController("pending", log)
-    pending.telemetry.device_enabled = True  # latch on when the replacement link opens
+    pending = LinkFakeController("pending", log, latch_on=True)  # latch on when the link opens
 
     def disable_resistance():
         pending._write("disable_resistance")
@@ -1374,8 +1377,7 @@ async def test_reconnect_needs_the_latch_off_across_the_settle_window(monkeypatc
     monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
     log: list = []
     first = LinkFakeController("old", log)
-    flaky = LinkFakeController("flaky", log)
-    flaky.telemetry.device_enabled = True
+    flaky = LinkFakeController("flaky", log, latch_on=True)
 
     def disable_resistance():
         flaky._write("disable_resistance")
@@ -1433,8 +1435,7 @@ async def test_reconnect_needs_fresh_samples_to_finish_the_settle_window(monkeyp
 
     log: list = []
     first = LinkFakeController("old", log)
-    quiet = GoesQuiet("quiet", log)
-    quiet.telemetry.device_enabled = True
+    quiet = GoesQuiet("quiet", log, latch_on=True)
 
     def disable_resistance():
         quiet._write("disable_resistance")
@@ -1541,14 +1542,14 @@ class BatchedLinkFake(LinkFakeController):
     """A link whose reader decodes frames in batches, like swolectl's read(512): `telemetry` only
     ever shows the last frame of a batch, while frame callbacks see every frame."""
 
-    def __init__(self, name: str, log: list):
+    def __init__(self, name: str, log: list, latch_on: bool = False):
         # Re-entrant: a frame callback reads `telemetry` while _new_sample() holds the lock.
         self._batch_lock = threading.RLock()
         self._telemetry = None
         self._callbacks: list = []
         self.latch_on_inside_batches = False
         self._ticks = 0
-        super().__init__(name, log)
+        super().__init__(name, log, latch_on=latch_on)
 
     @property
     def telemetry(self):
@@ -1592,8 +1593,7 @@ async def test_reconnect_sees_every_frame_of_a_batch(monkeypatch):
     monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
     log: list = []
     first = LinkFakeController("old", log)
-    batched = BatchedLinkFake("batched", log)
-    batched.telemetry = SimpleNamespace(**dict(vars(batched.telemetry), device_enabled=True))
+    batched = BatchedLinkFake("batched", log, latch_on=True)
 
     def disable_resistance():
         batched._write("disable_resistance")
