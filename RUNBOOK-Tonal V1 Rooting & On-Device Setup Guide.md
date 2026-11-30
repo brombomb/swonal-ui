@@ -161,7 +161,7 @@ If you are on **macOS (Apple Silicon)** or don't have a Linux host for `patcher.
    - **Why a plain Magisk-patched boot image is not enough on Tonal V1:** flashing `magisk_patched_plain.img` by itself boots straight back into the locked stock Tonal login UI with no Magisk app icon and `unauthorized`/disabled ADB, because:
      1. Stock `default.prop` ships with `ro.adb.secure=1`, `ro.debuggable=0`, and `persist.sys.usb.config=mtp`.
      2. `com.tonal.tonallauncher` is Device Owner holding Android **LockTask** mode (`LOCKED`), which hides the "Allow USB debugging?" dialog and blocks launching `com.topjohnwu.magisk` (`Error 5`).
-     3. Tonal's Android 6.0 `user`-build `sbin/adbd` authenticates strictly against `/data/misc/adb/adb_keys` on full-disk-encrypted `/data` (which isn't mounted when `adbd` first starts), requires a trailing newline (`\n`), `0644` `system:shell`, and `restorecon` after `sys.boot_completed=1`, plus permissive SELinux and an `adbd` restart.
+     3. Tonal's Android 6.0 `user`-build `sbin/adbd` authenticates strictly against `/data/misc/adb/adb_keys` on full-disk-encrypted `/data` (which isn't mounted when `adbd` first starts), and requires a trailing newline (`\n`), `0644` `system:shell`, and `restorecon` (`u:object_r:adb_keys_file:s0`) after `sys.boot_completed=1`, followed by an `adbd` restart.
      4. Magisk v27's root domain is **`u:r:magisk:s0`** (not legacy `u:r:su:s0`), so pre-granting ADB shell `uid 2000` requires `exec u:r:magisk:s0`.
    - Ensure your computer has an ADB key (`adb start-server` creates `~/.android/adbkey.pub` if missing), then run the zero-dependency Python script **from your `swonal-ui` checkout** (not from inside `mtkclient`):
      ```bash
@@ -170,7 +170,7 @@ If you are on **macOS (Apple Silicon)** or don't have a Linux host for `patcher.
        --input ~/magisk_patched_plain.img \
        --output ~/magisk_patched_adb.img
      ```
-   - The script patches `default.prop`, embeds your public key at both `/adb_keys` and `overlay.d/adb_keys` (with trailing `\n`), injects `overlay.d/init.tonal_adb.rc` (clearing `/data/system/{device_policies,device_owner,device_owner_2,profile_owner}.xml` on `post-fs-data`, syncing `adb_keys` on `boot_completed=1`, pre-granting `uid 2000` in Magisk with `u:r:magisk:s0`, and restarting `adbd`), repacks the MediaTek `ROOTFS` ramdisk, updates the Android boot SHA-1, and self-verifies the output image before returning.
+   - The script keeps `ro.adb.secure=1`, `ro.secure=1`, and SELinux `Enforcing` (so ADB still requires your embedded host RSA key — unauthenticated LAN hosts cannot connect), enables `ro.debuggable=1` + `persist.sys.usb.config=mtp,adb`, embeds your public key at `/adb_keys` and `overlay.d/adb_keys` (with trailing `\n`), injects `overlay.d/init.tonal_adb.rc` (clearing `/data/system/{device_policies,device_owner,device_owner_2,profile_owner}.xml` on `post-fs-data`, syncing + `restorecon`'ing `adb_keys` on `boot_completed=1`, pre-granting `uid 2000` once via `INSERT OR IGNORE` unless `--no-pregrant-shell-su` is passed, and restarting `adbd`), repacks the MediaTek `ROOTFS` ramdisk, updates the Android boot SHA-1, and self-verifies the output image before returning.
 
 ### Flash `magisk_patched_adb.img` to `boot`
 
@@ -296,6 +296,12 @@ adb -s <TONAL_LAN_IP>:5555 shell am start -n com.termux/.app.TermuxActivity
 This automatically installs **Termux** (Android 5/6 legacy build), **Swonal Native Kiosk APK** (Standalone-First mode with embedded SQLite, `:53013` LAN Companion Web UI, and GeckoView ESR), **`librespot-aarch64`** (`99-swonal-librespot.sh`), and **`tonal-daemon`** (`98-swonal-daemon.sh`), and runs cleanly on macOS and Android 6.0 (handling `shasum`/`mktemp`/AppleDouble-free `tar`, preserving Termux's `3003` `inet` group during `su`, clearing expired Termux Android 5/6 `game.list`/`science.list` apt sources, propagating true remote exit codes, and detaching daemon/ADB restarts). Optionally pass `--server-url http://<SERVER_IP>:3000` only if pairing an external sync server.
 
 The installer also grants the Swonal Kiosk **permanent root in Magisk** (no prompt). The kiosk uses it to hand the motor between Swonal and the stock app and for its in-app updater. On every boot the kiosk hands the motor to the daemon only if the daemon is installed and **Application Settings → Admin & System → Take over motor on boot** is on (the default); otherwise it leaves stock Tonal alone and shows a notice. To go back to stock later, follow *Going back to stock Tonal by hand* in [SECURITY.md](SECURITY.md) (setting off, daemon boot scripts removed, `pm enable com.riptlabs.mcb.service`, then reboot).
+
+### Post-Install Hardening (Optional — Recommended Once Setup Is Complete)
+
+* **ADB over Wi-Fi (`:5555`)** is convenient while installing or developing, and `scripts/patch-tonal-boot.py` keeps `ro.adb.secure=1` + SELinux `Enforcing` so only hosts matching `/data/misc/adb/adb_keys` can connect. Once your Tonal is up and running standalone (Swonal's in-app updater does not need ADB), you can turn off persistent Wi-Fi ADB and/or revoke ADB shell root:
+  * **Disable Wi-Fi ADB (`:5555`)** (USB ADB still works via the routed cable): remove the `service.adb.tcp.port` / `persist.adb.tcp.port` lines from `/data/adb/service.d/00-swonal-adbd.sh` and `/data/adb/post-fs-data.d/00-swonal-adbd.sh` (keep the `/dev/ttyACM0` and `com.riptlabs.mcb.service` isolation lines), then reboot.
+  * **Revoke ADB Shell (`uid 2000`) root:** open **Magisk → Superuser** on the Tonal and toggle **Shell** off. Because `patch-tonal-boot.py` uses `INSERT OR IGNORE`, your deny policy persists across reboots (or pass `--no-pregrant-shell-su` when patching).
 
 ---
 

@@ -31,8 +31,8 @@ def align_up(value: int, alignment: int) -> int:
     return ((value + alignment - 1) // alignment) * alignment
 
 
-def build_init_tonal_adb_rc(remove_device_owner: bool) -> bytes:
-    """Return the Magisk overlay.d init script that brings up root-authorized ADB."""
+def build_init_tonal_adb_rc(remove_device_owner: bool, pregrant_shell_su: bool) -> bytes:
+    """Return the Magisk overlay.d init script that brings up key-authorized ADB."""
     device_owner_lines = ""
     if remove_device_owner:
         device_owner_lines = (
@@ -42,19 +42,27 @@ def build_init_tonal_adb_rc(remove_device_owner: bool) -> bytes:
             "    rm /data/system/profile_owner.xml\n"
         )
 
+    shell_su_line = ""
+    if pregrant_shell_su:
+        # Use INSERT OR IGNORE so an explicit deny/revoke in Magisk Manager persists across reboots.
+        shell_su_line = (
+            '    exec u:r:magisk:s0 root root -- /sbin/magisk --sqlite '
+            '"INSERT OR IGNORE INTO policies (uid, policy, until, logging, notification) '
+            'VALUES (2000, 2, 0, 1, 0);"\n'
+        )
+
     # Tonal's FDE mounts /data after early-init, so adbd starts before
-    # /data/misc/adb/adb_keys is readable. Re-copying on boot_completed and
-    # restarting adbd ensures host key auth works on boot 1, while u:r:magisk:s0
-    # matches Magisk v27's SELinux context (not legacy u:r:su:s0).
+    # /data/misc/adb/adb_keys is readable. Keep ro.adb.secure=1, ro.secure=1, and
+    # SELinux Enforcing so ADB always requires the embedded host RSA key, while
+    # re-copying + restorecon'ing /data/misc/adb/adb_keys and restarting adbd on
+    # boot_completed makes key-based auth work on boot 1.
     script = (
         "on early-init\n"
-        "    write /sys/fs/selinux/enforce 0\n"
         "    setprop ro.debuggable 1\n"
-        "    setprop ro.secure 0\n"
-        "    setprop ro.adb.secure 0\n"
+        "    setprop ro.secure 1\n"
+        "    setprop ro.adb.secure 1\n"
         "    setprop persist.sys.usb.config mtp,adb\n"
         "    setprop sys.usb.config mtp,adb\n"
-        "    setprop service.adb.root 1\n"
         "\n"
         "on post-fs-data\n"
         f"{device_owner_lines}"
@@ -73,21 +81,19 @@ def build_init_tonal_adb_rc(remove_device_owner: bool) -> bytes:
         "    restorecon /data/misc/adb/adb_keys\n"
         "    setprop persist.sys.usb.config mtp,adb\n"
         "    setprop sys.usb.config mtp,adb\n"
-        '    exec u:r:magisk:s0 root root -- /sbin/magisk --sqlite '
-        '"INSERT OR REPLACE INTO policies (uid, policy, until, logging, notification) '
-        'VALUES (2000, 2, 0, 1, 0);"\n'
+        f"{shell_su_line}"
         "    restart adbd\n"
     )
     return script.encode("utf-8")
 
 
 def patch_default_prop(prop_bytes: bytes) -> bytes:
-    """Flip user-build ADB flags in ramdisk default.prop."""
+    """Enable USB ADB in ramdisk default.prop while keeping ro.adb.secure=1 and ro.secure=1."""
     text = prop_bytes.decode("utf-8")
     lines = text.splitlines()
     desired = {
-        "ro.adb.secure": "0",
-        "ro.secure": "0",
+        "ro.adb.secure": "1",
+        "ro.secure": "1",
         "ro.debuggable": "1",
         "persist.sys.usb.config": "mtp,adb",
     }
@@ -186,7 +192,11 @@ def compute_boot_sha1(
 
 
 def verify_output_image(
-    output_path: Path, expected_size: int, key_bytes: bytes, remove_device_owner: bool
+    output_path: Path,
+    expected_size: int,
+    key_bytes: bytes,
+    remove_device_owner: bool,
+    pregrant_shell_su: bool,
 ) -> None:
     """Re-open the generated boot image and verify headers, SHA-1, and ramdisk entries."""
     vdata = output_path.read_bytes()
@@ -223,13 +233,17 @@ def verify_output_image(
         raise RuntimeError("overlay.d/adb_keys payload verification failed")
 
     dp_text = by_name["default.prop"].decode("utf-8")
-    for prop in ("ro.adb.secure=0", "ro.secure=0", "ro.debuggable=1", "persist.sys.usb.config=mtp,adb"):
+    for prop in ("ro.adb.secure=1", "ro.secure=1", "ro.debuggable=1", "persist.sys.usb.config=mtp,adb"):
         if prop not in dp_text:
             raise RuntimeError(f"default.prop missing expected property: {prop}")
 
     rc_text = by_name["overlay.d/init.tonal_adb.rc"].decode("utf-8")
-    if "exec u:r:magisk:s0" not in rc_text:
+    if "selinux/enforce" in rc_text or "service.adb.root" in rc_text:
+        raise RuntimeError("init.tonal_adb.rc must keep SELinux enforcing and avoid adb root")
+    if pregrant_shell_su and "INSERT OR IGNORE INTO policies" not in rc_text:
         raise RuntimeError("init.tonal_adb.rc missing Magisk su policy grant")
+    if not pregrant_shell_su and "magisk --sqlite" in rc_text:
+        raise RuntimeError("init.tonal_adb.rc unexpectedly includes Magisk su grant")
     if remove_device_owner and "rm /data/system/device_owner.xml" not in rc_text:
         raise RuntimeError("init.tonal_adb.rc missing device_owner removal")
 
@@ -239,6 +253,7 @@ def patch_boot_image(
     output_path: Path,
     adb_key_path: Path,
     remove_device_owner: bool = True,
+    pregrant_shell_su: bool = True,
 ) -> str:
     """Patch a Magisk-patched Tonal V1 boot image in-place into output_path; return SHA-256 hex."""
     data = input_path.read_bytes()
@@ -277,7 +292,10 @@ def patch_boot_image(
     key_bytes = adb_key_path.read_bytes().rstrip(b"\r\n") + b"\n"
     if not key_bytes.strip():
         raise ValueError(f"ADB public key is empty: {adb_key_path}")
-    rc_bytes = build_init_tonal_adb_rc(remove_device_owner=remove_device_owner)
+    rc_bytes = build_init_tonal_adb_rc(
+        remove_device_owner=remove_device_owner,
+        pregrant_shell_su=pregrant_shell_su,
+    )
 
     replacements = {
         "adb_keys": (key_bytes, 0o100644),
@@ -352,6 +370,7 @@ def patch_boot_image(
         expected_size=target_size,
         key_bytes=key_bytes,
         remove_device_owner=remove_device_owner,
+        pregrant_shell_su=pregrant_shell_su,
     )
     return hashlib.sha256(assembled).hexdigest()
 
@@ -359,8 +378,9 @@ def patch_boot_image(
 def parse_args(argv: List[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description=(
-            "Inject ADB host key, default.prop debug flags, kiosk unlock, and Magisk "
-            "shell policy into a Magisk-patched Tonal V1 boot image."
+            "Inject RSA key-authorized ADB, kiosk unlock, and optional Magisk "
+            "shell policy into a Magisk-patched Tonal V1 boot image (keeping "
+            "ro.adb.secure=1, ro.secure=1, and SELinux enforcing)."
         )
     )
     parser.add_argument(
@@ -385,6 +405,11 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
         "--no-remove-device-owner",
         action="store_true",
         help="Keep /data/system/device_owner*.xml intact instead of clearing kiosk LockTask",
+    )
+    parser.add_argument(
+        "--no-pregrant-shell-su",
+        action="store_true",
+        help="Do not pre-grant Magisk root to ADB shell (uid 2000); approve manually on-screen instead",
     )
     return parser.parse_args(argv)
 
@@ -415,6 +440,7 @@ def main(argv: List[str]) -> int:
         output_path=args.output,
         adb_key_path=args.adb_key,
         remove_device_owner=not args.no_remove_device_owner,
+        pregrant_shell_su=not args.no_pregrant_shell_su,
     )
     print(f"OK: wrote {args.output} ({args.output.stat().st_size} bytes)")
     print(f"SHA-256: {sha256_hex}")
