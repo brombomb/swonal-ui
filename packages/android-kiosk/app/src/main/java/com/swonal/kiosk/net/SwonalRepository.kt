@@ -2132,8 +2132,9 @@ class SwonalRepository(
     /**
      * The attachment of the exercise shown, still to be sent once a link is up and a frame reads
      * the weight off ([resendPendingAttachment]): set when a link comes back after a drop
-     * ([resendAttachmentAfterReconnect]) and when a step, exercise or workout change is shown
-     * without its attachment because no link carried it ([noteChangeAttachment]). Sent once.
+     * ([resendAttachmentAfterReconnect]), when a step, exercise or workout change is shown without
+     * its attachment because no link carried it ([noteChangeAttachment]), and when one isn't shown
+     * though its attachment went out ([restoreChangeDeclaration]). Sent once.
      * Cleared by a change that sends its own attachment, by the lifter picking an attachment
      * ([setAccessory]), by Finish and when the link drops (the next reconnect sets it again).
      * Guarded by [telemetryLock].
@@ -2173,11 +2174,18 @@ class SwonalRepository(
         localDaemon.expectAccessoryDirect(accessory)
     }
 
-    /** Under [telemetryLock]: the change [sendAttachmentAndWeight] declared isn't shown; declare what is. */
+    /**
+     * Under [telemetryLock]: the change [sendAttachmentAndWeight] declared isn't shown; declare what
+     * is. If its attachment reached the motor all the same ([changeAttachmentSend]), the attachment
+     * of the exercise shown is owed again ([markAttachmentResendPending]), or the daemon would hold
+     * button engages on the mismatch until the next change or pick.
+     */
     private fun restoreChangeDeclaration() {
-        val prior = declarationBeforeChange ?: return
+        val prior = declarationBeforeChange
         declarationBeforeChange = null
-        declareAccessory(prior.accessory)
+        if (prior != null) declareAccessory(prior.accessory)
+        if (changeAttachmentSend == MotorSend.SENT) markAttachmentResendPending()
+        changeAttachmentSend = null
     }
 
     /** Under [telemetryLock]: the attachment of the exercise now shown is owed to the motor. */

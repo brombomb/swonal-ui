@@ -536,6 +536,26 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `an attachment sent for a step that isn't shown is put back once the weight is off`() = withRepo {
+        startRepo()
+        startRoutine()
+        weightOnAfterAttachmentSend()
+        assertEquals(listOf(SET_LOGGED_WEIGHT_ON), messagesFrom(1) { repo.logCompletedSet(10) })
+        assertOnStep(0, "Bench Press")
+        // The squat's bar reached the motor: the bench's handles are declared and owed again.
+        assertEquals(listOf("BAR"), accessoriesSent())
+        assertEquals(true to "HANDLES", repo.localDaemon.accessoryDeclaration())
+        assertEquals("HANDLES", repo.pendingAttachmentResendForTest())
+        repo.beforeSetAccessoryForTest = null
+        repo.beforeSetWeightForTest = null
+        streamFrames(weightOn = false, forMs = 5_000) { accessoriesSent().size >= 2 }
+        streamFrames(weightOn = false, forMs = 300)
+        assertEquals(listOf("BAR", "HANDLES"), accessoriesSent())
+        assertEquals(null, repo.pendingAttachmentResendForTest())
+        assertOnStep(0, "Bench Press")
+    }
+
+    @Test
     fun `a set of the same exercise and load still advances if the weight comes on during the send`() = withRepo {
         val bench = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }
         repo.startWorkoutTemplate(
