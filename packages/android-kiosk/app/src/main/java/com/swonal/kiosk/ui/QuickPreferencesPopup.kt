@@ -203,7 +203,7 @@ object KioskPopups {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(62))
         }
 
-        // Always shown (so arming a tile never resizes the popup); turns critical while armed.
+        // Always shown (so arming a tile never resizes the popup); turns critical while Restart is armed.
         val retractWarning = TextView(context).apply {
             text = com.swonal.kiosk.util.DevicePower.RETRACT_WARNING
             textSize = 10.5f
@@ -250,6 +250,7 @@ object KioskPopups {
             iconTint: Int,
             needsConfirm: Boolean,
             isLast: Boolean,
+            retracts: Boolean = false,
             onConfirmed: () -> Unit
         ) {
             val icon = ImageView(context).apply {
@@ -288,7 +289,7 @@ object KioskPopups {
                 armed = tile
                 style(tile, confirming = true)
                 hint.visibility = View.VISIBLE
-                retractWarning.setTextColor(palette.criticalText)
+                if (retracts) retractWarning.setTextColor(palette.criticalText)
                 val generation = armGeneration
                 view.postDelayed({ if (armGeneration == generation) disarm() }, POWER_CONFIRM_WINDOW_MS)
             }
@@ -299,7 +300,7 @@ object KioskPopups {
         addTile("Sleep", com.swonal.kiosk.R.drawable.ic_moon, palette.accentInk, needsConfirm = false, isLast = false) {
             onSleep()
         }
-        addTile("Restart", com.swonal.kiosk.R.drawable.ic_rotate_cw, palette.accentInk, needsConfirm = true, isLast = false) {
+        addTile("Restart", com.swonal.kiosk.R.drawable.ic_rotate_cw, palette.accentInk, needsConfirm = true, isLast = false, retracts = true) {
             onRestart()
         }
         addTile("Shut Down", com.swonal.kiosk.R.drawable.ic_power, palette.criticalText, needsConfirm = true, isLast = true) {
