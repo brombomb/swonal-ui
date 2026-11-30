@@ -214,17 +214,20 @@ describe('Decentralized Peer-to-Peer Friends System (Nostr Protocol)', () => {
       expect(JSON.parse((await storedSettings(userId))!.nostrRelays!)).toEqual(PRIVATE_RELAYS);
     });
 
-    it('rejects an empty list, a non-string entry, and a relays value that is not a list', async () => {
+    it('rejects an empty list, a non-string entry, and a relays value that is not a list (null included)', async () => {
       const userId = await createPrivateRelayUser('Relay Shapes');
 
-      for (const relays of [[], ['wss://relay.private.example', 42], 'wss://relay.private.example']) {
-        const res = await postSettings(userId, { relays });
+      for (const relays of [[], ['wss://relay.private.example', 42], 'wss://relay.private.example', null]) {
+        const res = await postSettings(userId, { relays, shareWorkouts: false });
         expect(res.status, JSON.stringify(relays)).toBe(400);
         const body = await res.json();
         expect(body.error).toMatch(/ws:\/\/ or wss:\/\//);
         expect(Array.isArray(body.invalidRelays)).toBe(true);
       }
-      expect(JSON.parse((await storedSettings(userId))!.nostrRelays!)).toEqual(PRIVATE_RELAYS);
+      // Nothing from the rejected requests was saved, including the shareWorkouts sent with them.
+      const stored = await storedSettings(userId);
+      expect(JSON.parse(stored!.nostrRelays!)).toEqual(PRIVATE_RELAYS);
+      expect(stored!.shareWorkouts).toBe(true);
     });
 
     it('saves a valid list trimmed, and leaves relays alone when none are sent', async () => {

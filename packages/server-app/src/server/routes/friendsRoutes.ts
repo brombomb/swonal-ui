@@ -38,7 +38,8 @@ export function createFriendsRouter(): Router {
     try {
       const userId = paramStr(req.params.userId);
       const { shareWorkouts, relays } = req.body;
-      if (relays != null && !Array.isArray(relays)) {
+      // `undefined` means "not sent": leave the relays alone. Anything else, explicit `null` included, must be a list.
+      if (relays !== undefined && !Array.isArray(relays)) {
         res.status(400).json({
           error: 'relays must be a list of ws:// or wss:// URLs',
           invalidRelays: [relays],
