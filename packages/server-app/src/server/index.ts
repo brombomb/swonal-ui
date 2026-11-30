@@ -29,6 +29,7 @@ import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { prisma } from './db';
 import { seedDatabase } from '../../prisma/seed';
+import { ensureSetLogPlanColumns } from './setPlan';
 import { createSwonalMcpServer, clearPendingQueuedWorkout, getPendingQueuedWorkout } from './mcp/mcpServer';
 import { UnknownExerciseError, unknownExerciseErrorBody } from './services/exerciseValidation';
 import { musicRegistry } from './music/Registry';
@@ -76,6 +77,12 @@ export async function createSwonalServer(
   options: SwonalServerOptions = {}
 ): Promise<SwonalServerHandle> {
   const serverConfig = getServerConfig();
+
+  // Existing databases: add columns newer code reads, so an update without `prisma db push` still starts.
+  const addedPlanColumns = await ensureSetLogPlanColumns(prisma);
+  if (addedPlanColumns.length > 0) {
+    console.log(`[db] added SetLog columns: ${addedPlanColumns.join(', ')}`);
+  }
 
   // Auto-seed fresh SQLite databases cleanly (essential for first Docker boot)
   const existingUsers = await prisma.user.count();

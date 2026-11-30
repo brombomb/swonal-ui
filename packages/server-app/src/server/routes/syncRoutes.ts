@@ -1,6 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { prisma } from '../db';
+import { SetPlanSchema, setPlanColumns } from '../setPlan';
 import { exerciseIdsInBlocks, findUnknownExerciseIds } from '../services/exerciseValidation';
 import {
   clearPendingQueuedWorkout,
@@ -86,7 +87,7 @@ const SyncSetLogSchema = z.object({
   rpe: z.number().nullable().optional(),
   timestamp: z.string(),
   updatedAtMs: z.number().nonnegative().default(0),
-});
+}).merge(SetPlanSchema);
 
 const SyncPrSchema = z.object({
   id: z.string().min(1).max(120),
@@ -440,6 +441,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
               repsCompleted: log.repsCompleted,
               volumeLb: log.volumeLb,
               rpe: log.rpe ?? null,
+              ...setPlanColumns(log),
               timestamp: toSafeDate(null, log.timestamp),
             },
           });
@@ -682,6 +684,10 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         repsCompleted: l.repsCompleted,
         volumeLb: l.volumeLb,
         rpe: l.rpe,
+        targetReps: l.targetReps,
+        targetWeightLb: l.targetWeightLb,
+        blockIndex: l.blockIndex,
+        stepIndex: l.stepIndex,
         timestamp: l.timestamp.toISOString(),
         updatedAtMs: Math.max(l.updatedAt.getTime(), l.timestamp.getTime()),
       })),

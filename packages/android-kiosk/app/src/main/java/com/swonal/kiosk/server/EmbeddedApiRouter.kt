@@ -10,6 +10,7 @@ import com.swonal.kiosk.model.AppStateResponse
 import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.NetworkInfo
 import com.swonal.kiosk.model.PersonalRecord
+import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutSession
@@ -525,7 +526,14 @@ class EmbeddedApiRouter(
             repsCompleted = b["repsCompleted"]?.jsonPrimitive?.intOrNull
                 ?: throw IllegalArgumentException("Missing repsCompleted"),
             rpe = b["rpe"]?.jsonPrimitive?.doubleOrNull,
-            restSeconds = b["restSeconds"]?.jsonPrimitive?.intOrNull ?: 60
+            restSeconds = b["restSeconds"]?.jsonPrimitive?.intOrNull ?: 60,
+            // The routine's plan (server-app's SetPlanSchema); absent, null or not a number = no plan.
+            plan = SetPlan(
+                targetReps = (b["targetReps"] as? JsonPrimitive)?.intOrNull,
+                targetWeightLb = (b["targetWeightLb"] as? JsonPrimitive)?.doubleOrNull,
+                blockIndex = (b["blockIndex"] as? JsonPrimitive)?.intOrNull,
+                stepIndex = (b["stepIndex"] as? JsonPrimitive)?.intOrNull
+            )
         )
         repo.refreshAppState()
         repo.notifyDirtySync()

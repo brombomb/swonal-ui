@@ -155,6 +155,11 @@ data class StoredSetLogSyncRecord(
     val repsCompleted: Int = 0,
     val volumeLb: Double = 0.0,
     val rpe: Double? = null,
+    /** The routine's plan ([com.swonal.kiosk.model.SetPlan]); absent from older peers = null. */
+    val targetReps: Int? = null,
+    val targetWeightLb: Double? = null,
+    val blockIndex: Int? = null,
+    val stepIndex: Int? = null,
     val timestamp: String = "",
     val updatedAtMs: Long = 0L
 )

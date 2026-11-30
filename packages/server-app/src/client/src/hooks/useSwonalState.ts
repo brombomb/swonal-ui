@@ -28,6 +28,7 @@ import { soundEngine } from '../utils/soundEngine';
 import { hexToRgba, WeightUnit } from '../utils/units';
 import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
 import { findMissingExerciseId } from '../utils/missingExercise';
+import { setPlanForStep } from '../utils/setPlan';
 import {
   autoLogReps,
   decideRepsToLog,
@@ -1044,6 +1045,8 @@ export function useSwonalState() {
           repsCompleted,
           rpe: rpe ?? null,
           restSeconds: currentStep?.restSeconds ?? 60,
+          // The routine's plan for this set (all null in a free lift).
+          ...setPlanForStep(currentStep, activeExercise.id),
         }),
       });
 

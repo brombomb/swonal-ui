@@ -1,7 +1,9 @@
 package com.swonal.kiosk.db
 
 import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.SQLiteStatement
 import com.swonal.kiosk.model.ArmPositionSets
+import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.util.IsoTime
@@ -363,6 +365,22 @@ suspend fun SwonalDatabase.updateFriendLastSeen(userId: String, pubkeyHex: Strin
 
 // --- Sync Outbox Collection, Merge & Restore ---
 
+/** set_logs columns for a [StoredSetLogSyncRecord], in [readSetLogSyncRecord]'s order. */
+private const val SET_LOG_SYNC_COLUMNS =
+    "id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb, reps_completed, volume_lb, rpe, " +
+        "timestamp, updated_at_ms, target_reps, target_weight_lb, block_index, step_index"
+
+private fun SwonalDatabase.readSetLogSyncRecord(s: SQLiteStatement): StoredSetLogSyncRecord {
+    val plan = readSetPlan(s, 12)
+    return StoredSetLogSyncRecord(
+        id = s.getText(0), sessionId = s.getText(1), exerciseId = s.getText(2), setNumber = s.getInt(3),
+        mode = s.getText(4), modifierPct = s.getInt(5), weightLb = s.getDouble(6), repsCompleted = s.getInt(7),
+        volumeLb = s.getDouble(8), rpe = getNullableDouble(s, 9), timestamp = s.getText(10), updatedAtMs = s.getLong(11),
+        targetReps = plan.targetReps, targetWeightLb = plan.targetWeightLb,
+        blockIndex = plan.blockIndex, stepIndex = plan.stepIndex
+    )
+}
+
 suspend fun SwonalDatabase.countDirtySyncRows(): Int = withDb { c ->
     val tables = listOf("users", "exercises", "workout_templates", "workout_sessions", "set_logs", "personal_records", "friends")
     var total = 0L
@@ -439,15 +457,10 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
 
     val setLogs = mutableListOf<StoredSetLogSyncRecord>()
     c.prepare(
-        "SELECT id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb, reps_completed, volume_lb, rpe, timestamp, updated_at_ms FROM set_logs WHERE dirty_sync = 1"
+        "SELECT $SET_LOG_SYNC_COLUMNS FROM set_logs WHERE dirty_sync = 1"
     ).useStmt { s ->
         while (s.step()) {
-            setLogs += StoredSetLogSyncRecord(
-                id = s.getText(0), sessionId = s.getText(1), exerciseId = s.getText(2),
-                setNumber = s.getInt(3), mode = s.getText(4), modifierPct = s.getInt(5),
-                weightLb = s.getDouble(6), repsCompleted = s.getInt(7), volumeLb = s.getDouble(8),
-                rpe = getNullableDouble(s, 9), timestamp = s.getText(10), updatedAtMs = s.getLong(11)
-            )
+            setLogs += readSetLogSyncRecord(s)
         }
     }
 
@@ -814,8 +827,9 @@ suspend fun SwonalDatabase.applyPulledSync(
             """
             INSERT OR IGNORE INTO set_logs(
                 id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb,
-                reps_completed, volume_lb, rpe, timestamp, updated_at_ms, dirty_sync
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                reps_completed, volume_lb, rpe, timestamp, updated_at_ms, dirty_sync,
+                target_reps, target_weight_lb, block_index, step_index
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, sl.id); s.bindText(2, sl.sessionId); s.bindText(3, sl.exerciseId)
@@ -823,6 +837,7 @@ suspend fun SwonalDatabase.applyPulledSync(
             s.bindDouble(7, sl.weightLb); s.bindInt(8, sl.repsCompleted); s.bindDouble(9, sl.volumeLb)
             if (sl.rpe != null) s.bindDouble(10, sl.rpe) else s.bindNull(10)
             s.bindText(11, sl.timestamp); s.bindLong(12, sl.updatedAtMs)
+            bindSetPlan(s, 13, SetPlan(sl.targetReps, sl.targetWeightLb, sl.blockIndex, sl.stepIndex).sanitized())
             s.step()
         }
         touchedSessions += sl.sessionId
@@ -937,13 +952,9 @@ suspend fun SwonalDatabase.exportRestoreBundle(): RestoreBundleDto = withDb { c 
         }
     }
     val setLogs = mutableListOf<StoredSetLogSyncRecord>()
-    c.prepare("SELECT id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb, reps_completed, volume_lb, rpe, timestamp, updated_at_ms FROM set_logs").useStmt { s ->
+    c.prepare("SELECT $SET_LOG_SYNC_COLUMNS FROM set_logs").useStmt { s ->
         while (s.step()) {
-            setLogs += StoredSetLogSyncRecord(
-                id = s.getText(0), sessionId = s.getText(1), exerciseId = s.getText(2), setNumber = s.getInt(3),
-                mode = s.getText(4), modifierPct = s.getInt(5), weightLb = s.getDouble(6), repsCompleted = s.getInt(7),
-                volumeLb = s.getDouble(8), rpe = getNullableDouble(s, 9), timestamp = s.getText(10), updatedAtMs = s.getLong(11)
-            )
+            setLogs += readSetLogSyncRecord(s)
         }
     }
     val prs = mutableListOf<StoredPrSyncRecord>()
