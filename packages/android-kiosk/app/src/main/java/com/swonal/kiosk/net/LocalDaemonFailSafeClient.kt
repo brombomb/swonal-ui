@@ -104,6 +104,9 @@ class LocalDaemonFailSafeClient(
 
     @Volatile
     private var webSocket: WebSocket? = null
+
+    // Guards opening a socket together with recording it in [webSocket]; see openSocket().
+    private val socketLock = Any()
     @Volatile
     private var lastFrameAtMs: Long = 0L
     @Volatile
@@ -213,64 +216,75 @@ class LocalDaemonFailSafeClient(
     private fun openSocket() {
         val wsUrl = SwonalPreferences.toWebSocketUrl(safeLoopbackBaseUrl())
         val req = Request.Builder().url(wsUrl).build()
-        webSocket = wsClient.newWebSocket(req, object : WebSocketListener() {
-            private var awaitingFirstFrame = true
+        // OkHttp runs the handshake on its own thread, so onFailure can arrive before
+        // newWebSocket() returns (a refused loopback connect while the daemon restarts takes well
+        // under a millisecond). Without the lock, onFailure then saw webSocket still null, ignored
+        // itself, and the assignment below stored a socket that had already failed: connectLoop()
+        // waits for webSocket == null and never opened another one. The lock makes the callbacks
+        // wait until webSocket points at their socket.
+        synchronized(socketLock) {
+            webSocket = wsClient.newWebSocket(req, socketListener())
+        }
+    }
 
-            override fun onOpen(ws: WebSocket, response: Response) {
-                lastFrameAtMs = System.currentTimeMillis()
-                _connected.value = true
-                startPingLoop()
-            }
+    private fun socketListener() = object : WebSocketListener() {
+        private var awaitingFirstFrame = true
 
-            override fun onMessage(ws: WebSocket, text: String) {
-                lastFrameAtMs = System.currentTimeMillis()
-                when (val msg = WsMessageParser.parse(text)) {
-                    is WsInboundMessage.Telemetry -> {
-                        lastTelemetryMonotonicMs = System.nanoTime() / 1_000_000L
-                        _lastLocalTelemetry.value = msg.frame
-                        noteAccessory(ws, msg.frame)
-                        frameCounter.record(msg.frame.weightEnabled)
-                        _localTelemetry.tryEmit(msg.frame)
-                    }
-                    is WsInboundMessage.Safety -> _localSafety.tryEmit(msg.event)
-                    is WsInboundMessage.Handle -> _localHandleEvents.tryEmit(msg.event)
-                    is WsInboundMessage.ServerError -> _localErrors.tryEmit(msg.message)
-                    WsInboundMessage.Pong -> Unit
-                    else -> Unit
+        override fun onOpen(ws: WebSocket, response: Response) {
+            lastFrameAtMs = System.currentTimeMillis()
+            _connected.value = true
+            startPingLoop()
+        }
+
+        override fun onMessage(ws: WebSocket, text: String) {
+            lastFrameAtMs = System.currentTimeMillis()
+            when (val msg = WsMessageParser.parse(text)) {
+                is WsInboundMessage.Telemetry -> {
+                    lastTelemetryMonotonicMs = System.nanoTime() / 1_000_000L
+                    _lastLocalTelemetry.value = msg.frame
+                    noteAccessory(ws, msg.frame)
+                    frameCounter.record(msg.frame.weightEnabled)
+                    _localTelemetry.tryEmit(msg.frame)
                 }
+                is WsInboundMessage.Safety -> _localSafety.tryEmit(msg.event)
+                is WsInboundMessage.Handle -> _localHandleEvents.tryEmit(msg.event)
+                is WsInboundMessage.ServerError -> _localErrors.tryEmit(msg.message)
+                WsInboundMessage.Pong -> Unit
+                else -> Unit
             }
+        }
 
-            private fun noteAccessory(ws: WebSocket, frame: TelemetryFrame) {
-                synchronized(frameLock) {
-                    val first = awaitingFirstFrame
-                    awaitingFirstFrame = false
-                    runCatching { onTelemetryAccessory?.invoke(frame, first, lastSeenAccessory) }
-                    lastSeenAccessory = frame.accessory
-                    // Only after the callback: an engage that checks before then still sees false.
-                    if (first) reconciledSocket = ws
-                }
+        private fun noteAccessory(ws: WebSocket, frame: TelemetryFrame) {
+            synchronized(frameLock) {
+                val first = awaitingFirstFrame
+                awaitingFirstFrame = false
+                runCatching { onTelemetryAccessory?.invoke(frame, first, lastSeenAccessory) }
+                lastSeenAccessory = frame.accessory
+                // Only after the callback: an engage that checks before then still sees false.
+                if (first) reconciledSocket = ws
             }
+        }
 
-            override fun onClosing(ws: WebSocket, code: Int, reason: String) {
-                ws.close(1000, null)
-            }
+        override fun onClosing(ws: WebSocket, code: Int, reason: String) {
+            ws.close(1000, null)
+        }
 
-            override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                if (webSocket === ws) {
-                    webSocket = null
-                    _connected.value = false
-                    pingJob?.cancel()
-                }
-            }
+        override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+            dropIfCurrent(ws)
+        }
 
-            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                if (webSocket === ws) {
-                    webSocket = null
-                    _connected.value = false
-                    pingJob?.cancel()
-                }
-            }
-        })
+        override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+            dropIfCurrent(ws)
+        }
+    }
+
+    private fun dropIfCurrent(ws: WebSocket) {
+        synchronized(socketLock) {
+            if (webSocket !== ws) return
+            webSocket = null
+            _connected.value = false
+            pingJob?.cancel()
+        }
     }
 
     private fun startPingLoop() {
