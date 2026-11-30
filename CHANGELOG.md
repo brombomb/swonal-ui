@@ -2,6 +2,14 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.6.1](https://github.com/brombomb/swonal-ui/compare/v2.6.0...v2.6.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **daemon:** pair the expect_accessory reply with its own save result ([#84](https://github.com/brombomb/swonal-ui/issues/84)) ([b6fc9ac](https://github.com/brombomb/swonal-ui/commit/b6fc9ac78a3b2c0583c953f5018f9f2a0f3edb28))
+* **kiosk:** wait for the stock motor handoff ([#86](https://github.com/brombomb/swonal-ui/issues/86)) ([1c48b32](https://github.com/brombomb/swonal-ui/commit/1c48b323fb7aa4020f1982e83fc9f5588518acb0))
+
 ## [2.6.0](https://github.com/brombomb/swonal-ui/compare/v2.5.0...v2.6.0) (2026-11-29)
 
 
