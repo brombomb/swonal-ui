@@ -656,21 +656,43 @@ class ExerciseCatalogReconcileTest {
     }
 
     @Test
-    fun `a row an older peer synced with the current hash but without the newer fields is updated`() {
+    fun `newer fields an older peer dropped are filled in locally, without a stamp or the push queue`() {
         run()
         val pushUp = entry("push-up").id
+        // The same row could carry an owner's change to one of these fields made on a newer engine and
+        // dropped by the older peer, so the fill must never win sync.
         exec("UPDATE exercises SET muscle_groups = NULL, place = NULL, sides = NULL, tracking = NULL, updated_at_ms = 5000")
         val report = run(dirty = true)
-        assertEquals(2, report.updated, "only Push-Up and the lunge differ from the defaults")
-        assertEquals(0, report.linked)
+        assertEquals(0, report.updated)
+        assertEquals(2, report.linked, "only Push-Up and the lunge differ from the defaults")
         row(pushUp)!!.let {
             assertEquals("off-tonal", it.place)
-            assertEquals(5001L, it.updatedAtMs)
-            assertEquals(1, it.dirty)
+            assertEquals("[\"Chest\"]", it.muscleGroups)
+            assertEquals(5000L, it.updatedAtMs)
+            assertEquals(0, it.dirty)
         }
         assertEquals("alternating", row(entry("alternating-reverse-lunge").id)!!.sides)
         assertNull(row(entry("bench-press").id)!!.place)
+        val settled = rows()
         assertEquals(CatalogReconcileReport(), run(dirty = true))
+        assertEquals(settled, rows())
+    }
+
+    @Test
+    fun `a dropped-fields row holding an older rev is filled in, then moved to the current rev`() {
+        run()
+        val pushUp = entry("push-up")
+        val v1 = pushUp.copy(rev = 1, notes = "Old push-up cue.")
+        exec(
+            "UPDATE exercises SET muscle_groups = NULL, place = NULL, sides = NULL, tracking = NULL, notes = 'Old push-up cue.', " +
+                "catalog_rev = 1, catalog_hash = '${v1.managed().managedHash()}', updated_at_ms = 5000 WHERE id = '${pushUp.id}'"
+        )
+        assertEquals(1, run(dirty = true).updated)
+        row(pushUp.id)!!.let {
+            assertEquals("off-tonal", it.place)
+            assertEquals(2, it.catalogRev)
+            assertEquals(5001L, it.updatedAtMs)
+        }
     }
 
     @Test

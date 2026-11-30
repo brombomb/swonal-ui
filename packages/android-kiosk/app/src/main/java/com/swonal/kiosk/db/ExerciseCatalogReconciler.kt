@@ -122,25 +122,35 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
     fun storedOf(e: CatalogExercise) = StoredExerciseFields(e.muscleGroups, e.place, e.sides, e.tracking)
 
     /**
-     * True when a row still holds what the catalog last wrote to it (its catalog_hash), allowing for
-     * fields an older writer could not store (same rule as server-app's holdsCatalogContent):
-     * - none of the newer fields set and the hash is the previous version's (an install upgraded from it);
-     * - some newer fields unset, and with the target's values in their place the hash matches (an older
-     *   peer synced the target's content and hash but dropped the fields it doesn't know).
+     * True when a row still holds what the catalog last wrote to it: its catalog_hash, or, for a row
+     * with none of the newer fields set yet, the previous version's hash of its values (same rule as
+     * server-app's holdsCatalogContent).
      */
-    fun holdsCatalogContent(row: CatalogRowState, rowFields: ManagedExercise, target: ManagedExercise): Boolean {
+    fun holdsCatalogContent(row: CatalogRowState, rowFields: ManagedExercise): Boolean {
         val hash = row.catalogHash ?: return false
         if (rowFields.managedHash() == hash) return true
+        return row.stored.allUnset && rowFields.part2Hash() == hash
+    }
+
+    /**
+     * For a row whose newer fields are partly or wholly unset: the row with the target's values in
+     * those fields, when that makes its hash equal its catalog_hash (an older peer synced the catalog's
+     * content and hash but dropped the fields it doesn't know). Null otherwise. Filled in locally
+     * without a stamp: the older peer may also have dropped an owner's change to one of these fields,
+     * so this must never win sync (same rule as server-app's droppedFieldsFill).
+     */
+    fun droppedFieldsFill(row: CatalogRowState, rowFields: ManagedExercise, target: ManagedExercise): ManagedExercise? {
+        val hash = row.catalogHash ?: return null
+        if (rowFields.managedHash() == hash) return null
         val st = row.stored
-        if (!st.anyUnset) return false
-        if (st.allUnset && rowFields.part2Hash() == hash) return true
+        if (!st.anyUnset) return null
         val filled = rowFields.copy(
             muscleGroups = if (st.muscleGroups == null) target.muscleGroups else rowFields.muscleGroups,
             place = if (st.place == null) target.place else rowFields.place,
             sides = if (st.sides == null) target.sides else rowFields.sides,
             tracking = if (st.tracking == null) target.tracking else rowFields.tracking
         )
-        return filled.managedHash() == hash
+        return filled.takeIf { it.managedHash() == hash }
     }
 
     /** An insert or rename whose name another row holds; [row] = the row being renamed (null: insert). */
@@ -290,7 +300,31 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
             continue
         }
 
-        val rowFields = ManagedExercise.of(row.exercise)
+        var rowFields = ManagedExercise.of(row.exercise)
+        // Newer fields an older peer dropped: filled in locally (no stamp, not queued), then the row is
+        // judged as usual.
+        var filledLocally = false
+        val fill = if (renamed) null else droppedFieldsFill(row, rowFields, target)
+        if (fill != null) {
+            val st = row.stored
+            val cols = buildList<Pair<String, Any?>> {
+                if (st.muscleGroups == null) add("muscle_groups" to ExerciseFields.encodeMuscleGroups(fill.muscleGroups))
+                if (st.place == null) add("place" to fill.place)
+                if (st.sides == null) add("sides" to fill.sides)
+                if (st.tracking == null) add("tracking" to fill.tracking)
+            }
+            write(row, cols, stamped = false)
+            row.stored = StoredExerciseFields(fill.muscleGroups, fill.place, fill.sides, fill.tracking)
+            row.exercise = row.exercise.copy(
+                muscleGroups = fill.muscleGroups,
+                place = fill.place,
+                sides = fill.sides,
+                tracking = fill.tracking
+            )
+            rowFields = fill
+            filledLocally = true
+            linked++
+        }
         val rowHash = rowFields.managedHash()
         val fillMedia = row.exercise.mediaUrl != entry.mediaUrl && catalog.isBuiltInOrEmptyMedia(row.exercise.mediaUrl)
         val mediaCols = if (fillMedia) listOf("media_url" to entry.mediaUrl) else emptyList()
@@ -306,11 +340,11 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
                 updated++
             } else if (row.catalogKey != entry.key || row.catalogRev != entry.rev || row.catalogHash != targetHash) {
                 write(row, bookkeeping, stamped = false)
-                linked++
+                if (!filledLocally) linked++
             }
             row.exercise = row.exercise.copy(catalogKey = entry.key, catalogRev = entry.rev, mediaUrl = if (fillMedia) entry.mediaUrl else row.exercise.mediaUrl)
             row.catalogHash = targetHash
-        } else if (holdsCatalogContent(row, rowFields, target) ||
+        } else if (holdsCatalogContent(row, rowFields) ||
             (row.catalogHash == null && legacyValues.any { rowFields.matchesLegacy(it) } && rowFields.newerFieldsAtDefaults())
         ) {
             // 6. Untouched -> the catalog's current values. Untouched = what the catalog last wrote

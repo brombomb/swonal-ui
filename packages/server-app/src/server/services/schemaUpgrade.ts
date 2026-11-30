@@ -22,7 +22,10 @@ const EXERCISE_COLUMNS: ReadonlyArray<readonly [name: string, sqlType: string]> 
  * existing rows read as "no value yet"). Never drops or changes a column. Returns the columns added.
  * A database without an Exercise table is left alone (a fresh install gets it from `db push`).
  */
-export async function ensureExerciseColumns(client: PrismaClient): Promise<string[]> {
+export async function ensureExerciseColumns(
+  client: PrismaClient,
+  log: (message: string) => void = console.log
+): Promise<string[]> {
   const columns = await client.$queryRawUnsafe<Array<{ name: string }>>('PRAGMA table_info("Exercise")');
   if (columns.length === 0) return [];
   const present = new Set(columns.map((c) => c.name));
@@ -35,6 +38,6 @@ export async function ensureExerciseColumns(client: PrismaClient): Promise<strin
   if (added.includes('catalogKey')) {
     await client.$executeRawUnsafe('CREATE INDEX IF NOT EXISTS "Exercise_catalogKey_idx" ON "Exercise"("catalogKey")');
   }
-  if (added.length > 0) console.log(`[schema] added Exercise columns: ${added.join(', ')}`);
+  if (added.length > 0) log(`[schema] added Exercise columns: ${added.join(', ')}`);
   return added;
 }

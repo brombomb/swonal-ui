@@ -116,6 +116,15 @@ describe('Exercise fields muscleGroups, place, sides, tracking', () => {
     });
   });
 
+  it('REST create takes muscleGroup from muscleGroups when it is left out', async () => {
+    const res = await send('POST', '/api/exercises', { name: name('groups only'), muscleGroups: ['Back', 'Arms'] });
+    expect(res.status).toBe(201);
+    const ex = (await res.json()) as ApiExercise;
+    ids.push(ex.id);
+    expect(ex).toMatchObject({ muscleGroup: 'Back', muscleGroups: ['Back', 'Arms'] });
+    expect((await send('POST', '/api/exercises', { name: name('no group') })).status).toBe(400);
+  });
+
   it('REST rejects unknown values', async () => {
     for (const bad of [{ place: 'gym' }, { sides: 'both' }, { tracking: 'sets' }]) {
       const res = await send('POST', '/api/exercises', { name: name(`bad-${Object.keys(bad)[0]}`), muscleGroup: 'Legs', ...bad });

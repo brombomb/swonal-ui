@@ -1,8 +1,14 @@
 import 'dotenv/config';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { createSwonalMcpServer } from './mcpServer';
+import { prisma } from '../db';
+import { ensureExerciseColumns } from '../services/schemaUpgrade';
 
 async function main() {
+  // Same columns the HTTP server adds at startup; stdout is the MCP channel, so log to stderr.
+  await ensureExerciseColumns(prisma, (m) => console.error(m)).catch((err) =>
+    console.error('[schema] adding Exercise columns failed:', err)
+  );
   const server = createSwonalMcpServer();
   const transport = new StdioServerTransport();
   await server.connect(transport);

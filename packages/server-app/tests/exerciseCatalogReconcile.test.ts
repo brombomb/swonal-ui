@@ -572,14 +572,43 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
     expect(await db.exercise.findUniqueOrThrow({ where: { id: entry('push-up').id } })).toMatchObject({ place: 'tonal' });
   });
 
-  it('re-applies a move whose newer fields an older peer dropped while keeping the current hash', async () => {
+  it('fills in newer fields an older peer dropped, locally and without a new stamp', async () => {
     // A newer engine wrote Push-Up (off-Tonal) and its hash; a previous-version peer synced the row
-    // back without the fields it doesn't know, then this engine was upgraded.
+    // back without the fields it doesn't know, then this engine was upgraded. The same row could also
+    // carry an owner's change to one of those fields made on the newer engine, so the fill must not
+    // win sync there: no stamp, no catalogAppliedAt.
     await insertPart2Row('push-up', { catalogRev: 2, catalogHash: targetHash('push-up'), updatedAt: new Date(7_000) });
-    expect(await run()).toMatchObject({ updated: 1 });
+    expect(await run()).toMatchObject({ updated: 0, linked: 1 });
     const after = await db.exercise.findUniqueOrThrow({ where: { id: entry('push-up').id } });
-    expect(after).toMatchObject({ place: 'off-tonal', catalogHash: targetHash('push-up') });
-    expect(after.updatedAt.getTime()).toBe(7_001);
+    expect(after).toMatchObject({
+      place: 'off-tonal',
+      sides: 'together',
+      tracking: 'reps',
+      muscleGroups: '["Chest"]',
+      catalogRev: 2,
+      catalogHash: targetHash('push-up'),
+      catalogAppliedAt: null,
+    });
+    expect(after.updatedAt.getTime()).toBe(7_000);
+    const settled = await snapshot();
+    expect(await run()).toMatchObject({ updated: 0, linked: 0 });
+    expect(await snapshot()).toBe(settled);
+  });
+
+  it('a dropped-fields row that holds an older rev is filled in, then moved to the current rev', async () => {
+    const v1 = { ...entry('push-up'), rev: 1, notes: 'Old push-up cue.' };
+    await insertPart2Row('push-up', {
+      notes: v1.notes,
+      catalogRev: 1,
+      catalogHash: managedHash(managedFieldsFromEntry(v1)),
+      updatedAt: new Date(7_000),
+    });
+    expect(await run()).toMatchObject({ updated: 1 });
+    expect(await db.exercise.findUniqueOrThrow({ where: { id: entry('push-up').id } })).toMatchObject({
+      notes: entry('push-up').notes,
+      place: 'off-tonal',
+      catalogRev: 2,
+    });
   });
 
   it('keeps an owner’s change to a newer field, also back to its default', async () => {

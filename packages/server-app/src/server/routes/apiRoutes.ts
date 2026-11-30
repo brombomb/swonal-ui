@@ -394,7 +394,8 @@ const PUBLIC_USER_SELECT = {
       .nullable()
       .optional()
       .transform((v) => (v === '' ? null : v)),
-    muscleGroup: z.string().min(1).max(40),
+    // Required on create unless muscleGroups gives it (its first entry).
+    muscleGroup: z.string().min(1).max(40).optional(),
     accessory: AccessorySchema.default('HANDLES'),
     unilateral: z.boolean().optional(),
     isUnilateral: z.boolean().optional(),
@@ -433,9 +434,14 @@ const PUBLIC_USER_SELECT = {
         tracking,
         ...rest
       } = parsed;
+      const muscleGroup = rest.muscleGroup ?? muscleGroups?.[0];
+      if (!muscleGroup) {
+        res.status(400).json({ error: 'muscleGroup or muscleGroups is required' });
+        return;
+      }
       const allowed = serializeAllowedPositions({ allowedHeights, allowedRotations, allowedAngles });
       const fields = explicitFieldsForCreate({
-        muscleGroup: rest.muscleGroup,
+        muscleGroup,
         muscleGroups,
         unilateral: unilateral ?? isUnilateral ?? false,
         place,

@@ -102,7 +102,13 @@ class EmbeddedApiRouter(
     /** JSON string array -> trimmed list (blanks dropped); absent/null -> null (field untouched on update). */
     private fun parseStringList(el: JsonElement?): List<String>? = when (el) {
         null, JsonNull -> null
-        is JsonArray -> el.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+        is JsonArray -> {
+            // Same limits as server-app's REST (12 groups of up to 40 characters), so a list made here
+            // is never dropped by the server on push.
+            require(el.size <= 12) { "muscleGroups takes at most 12 entries" }
+            el.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+                .onEach { require(it.length <= 40) { "muscleGroups entries are at most 40 characters" } }
+        }
         else -> throw IllegalArgumentException("muscleGroups must be an array of strings")
     }
 

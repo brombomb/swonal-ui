@@ -260,20 +260,28 @@ export function part2Hash(f: ManagedExerciseFields): string {
 }
 
 /**
- * True when a row still holds what the catalog last wrote to it (its catalogHash), allowing for
- * fields an older writer could not store:
- * - none of the newer fields set and the hash is the previous version's (an install upgraded from it);
- * - some newer fields unset, and with the target's values in their place the hash matches (an older
- *   peer synced the target's content and hash but dropped the fields it doesn't know).
+ * True when a row still holds what the catalog last wrote to it: its catalogHash, or, for a row with
+ * none of the newer fields set yet, the previous version's hash of its values (an install upgraded
+ * from that version).
  */
-function holdsCatalogContent(row: ExerciseRow, rowFields: ManagedExerciseFields, target: ManagedExerciseFields): boolean {
+function holdsCatalogContent(row: ExerciseRow, rowFields: ManagedExerciseFields): boolean {
   if (row.catalogHash === null) return false;
   if (managedHash(rowFields) === row.catalogHash) return true;
   const unset = unsetFields(row);
-  if (!unset.muscleGroups && !unset.place && !unset.sides && !unset.tracking) return false;
-  if (unset.muscleGroups && unset.place && unset.sides && unset.tracking && part2Hash(rowFields) === row.catalogHash) {
-    return true;
-  }
+  return unset.muscleGroups && unset.place && unset.sides && unset.tracking && part2Hash(rowFields) === row.catalogHash;
+}
+
+/**
+ * For a row whose newer fields are partly or wholly unset: the target's values for those fields, when
+ * with them in place the row's hash equals its catalogHash (an older peer synced the catalog's content
+ * and hash but dropped the fields it doesn't know). Null otherwise. The reconcile fills them in
+ * locally, without a new stamp: an older peer may also have dropped an owner's change to one of these
+ * fields, so this must never overwrite another engine's value.
+ */
+function droppedFieldsFill(row: ExerciseRow, rowFields: ManagedExerciseFields, target: ManagedExerciseFields) {
+  if (row.catalogHash === null || managedHash(rowFields) === row.catalogHash) return null;
+  const unset = unsetFields(row);
+  if (!unset.muscleGroups && !unset.place && !unset.sides && !unset.tracking) return null;
   const filled: ManagedExerciseFields = {
     ...rowFields,
     ...(unset.muscleGroups ? { muscleGroups: target.muscleGroups } : {}),
@@ -281,7 +289,16 @@ function holdsCatalogContent(row: ExerciseRow, rowFields: ManagedExerciseFields,
     ...(unset.sides ? { sides: target.sides } : {}),
     ...(unset.tracking ? { tracking: target.tracking } : {}),
   };
-  return managedHash(filled) === row.catalogHash;
+  if (managedHash(filled) !== row.catalogHash) return null;
+  return {
+    fields: filled,
+    data: {
+      ...(unset.muscleGroups ? { muscleGroups: serializeMuscleGroups(target.muscleGroups) } : {}),
+      ...(unset.place ? { place: target.place } : {}),
+      ...(unset.sides ? { sides: target.sides } : {}),
+      ...(unset.tracking ? { tracking: target.tracking } : {}),
+    },
+  };
 }
 
 /** The newer fields at their defaults (an older seed never wrote anything else). */
@@ -567,7 +584,17 @@ export async function reconcileExerciseCatalog(
           continue;
         }
 
-        const rowFields = managedFieldsFromRow(row);
+        let rowFields = managedFieldsFromRow(row);
+        // Newer fields an older peer dropped: filled in locally (no stamp, not pushed), then the row is
+        // judged as usual.
+        let filledLocally = false;
+        const fill = renamed ? null : droppedFieldsFill(row, rowFields, target);
+        if (fill) {
+          await write(row, { ...fill.data, updatedAt: row.updatedAt });
+          rowFields = fill.fields;
+          filledLocally = true;
+          result.linked += 1;
+        }
         const rowHash = managedHash(rowFields);
         const mediaFill =
           row.mediaUrl !== entry.mediaUrl && followsCatalogMedia(row.mediaUrl) ? { mediaUrl: entry.mediaUrl } : {};
@@ -586,10 +613,10 @@ export async function reconcileExerciseCatalog(
             row.catalogHash !== targetHash
           ) {
             await write(row, { ...bookkeeping, updatedAt: row.updatedAt });
-            result.linked += 1;
+            if (!filledLocally) result.linked += 1;
           }
         } else if (
-          holdsCatalogContent(row, rowFields, target) ||
+          holdsCatalogContent(row, rowFields) ||
           (row.catalogHash === null && rowMatchesLegacy(row, legacyValues) && newerFieldsAtDefaults(rowFields))
         ) {
           // 6. Untouched -> the catalog's current values. Untouched = what the catalog last wrote
