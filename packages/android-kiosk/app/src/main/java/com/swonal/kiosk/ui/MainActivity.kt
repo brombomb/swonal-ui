@@ -1310,7 +1310,8 @@ class MainActivity : AppCompatActivity() {
             if (ui.sessionState.activeSessionId != null) View.VISIBLE else View.GONE
 
         val nextStep = ui.nextStep
-        val nextEx = ui.nextExercise
+        // In Work-In the next set is the next partner's, so preview their attachment.
+        val nextEx = ui.nextExercise?.let { ex -> ex.copy(accessory = ui.accessoryFor(ex, nextStep, ui.nextLifterId)) }
         if (nextStep != null && nextEx != null) {
             binding.tvUpNextTitle.text = nextEx.name
             binding.tvUpNextMeta.visibility = View.VISIBLE
@@ -1437,7 +1438,8 @@ class MainActivity : AppCompatActivity() {
     private fun renderArmAlignmentBadgeIfChanged(frame: TelemetryFrame, ui: KioskUiState) {
         // No exercise (e.g. a routine step whose exercise is missing): the diagram drops the previous
         // movement's target and shows the live arms in neutral colours.
-        val ex = ui.activeExercise
+        // Judge the attachment against the routine item's / lifter's pick, not just the catalog default.
+        val ex = ui.activeExercise?.let { it.copy(accessory = ui.accessoryFor(it, ui.currentStep)) }
         val alignment = ex?.let { ArmAlignmentHelper.evaluate(frame, it) }
         val arms = frame.armPositions
 
@@ -1490,7 +1492,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderAccessoryButtonsIfChanged(activeAccessory: String) {
         val ui = app.repository.uiStateFlow.value
         val exId = ui.activeExercise?.id.orEmpty()
-        val targetAcc = ui.activeExercise?.accessory?.uppercase(Locale.US) ?: "HANDLES"
+        val targetAcc = ui.activeAccessory ?: "HANDLES"
         val norm = activeAccessory.uppercase(Locale.US)
         val isConfirmed = confirmedAccessoryExerciseId == exId && confirmedAccessoryName == targetAcc
         val cacheKey = "$exId|$targetAcc|$norm|$isConfirmed"

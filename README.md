@@ -192,6 +192,9 @@ cp .env.example .env
 docker compose up -d --build server-app
 ```
 
+The build needs Docker Compose v2.17+ (it passes `packages/catalog` as a second build context). With plain
+Docker (BuildKit), from the repo root: `docker build --build-context catalog=packages/catalog packages/server-app`.
+
 #### Option B: Bare-Metal Node.js
 
 ```bash
