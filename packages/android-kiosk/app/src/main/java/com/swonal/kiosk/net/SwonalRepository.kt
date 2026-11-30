@@ -250,11 +250,12 @@ class SwonalRepository(
             handleLocalSessionEvent(evType, payload)
             sessionEventListener?.invoke(evType, payload)
         },
-        onSessionCompletedHook = { completed ->
+        onSessionCompletedHook = { completed, wasActive ->
             // Completing the active workout (the kiosk's own finish, the companion through the
             // embedded API) ends its set: drop the held count and close any open rep prompt now.
-            // Completing some other session leaves the current set alone.
-            if (completed.id == _uiStateFlow.value.sessionState.activeSessionId) resetSetReps()
+            // Completing some other session leaves the current set alone. The engine says which it was:
+            // the UI state's copy of the session state may already be cleared by now.
+            if (wasActive) resetSetReps()
             handleLocalSessionCompleted(completed)
             sessionCompletedListener?.invoke(completed)
             notifyDirtySync()

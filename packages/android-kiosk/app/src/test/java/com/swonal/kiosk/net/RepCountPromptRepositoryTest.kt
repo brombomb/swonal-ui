@@ -422,6 +422,34 @@ class RepCountPromptRepositoryTest {
     }
 
     @Test
+    fun `companion finishing the workout closes the prompt once the session state is mirrored`() {
+        // On the Tonal the repository runs start(), whose collector copies the engine's session state into
+        // the UI state. An unconfined scope runs that collector the moment the engine clears the active
+        // session, as it can on the device, before the engine's completion hook runs (r5 device check 6).
+        val unconfinedScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val daemon = newLocalDaemon(scope)
+        try {
+            val r = newRepo(unconfinedScope, daemon)
+            r.start()
+            connectWeightOff(daemon)
+            r.logCompletedSet(5) // first set: creates the session
+            awaitTrue("first set logged") { loggedReps == listOf(5) }
+            val sessionId = r.uiStateFlow.value.sessionState.activeSessionId
+            assertTrue(sessionId != null)
+
+            r.logCompletedSet()
+            awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
+            // The companion finishes the workout (EmbeddedApiRouter's complete route). No app-state refresh.
+            runBlocking { r.localEngine.completeSession(sessionId!!) }
+            assertEquals(null, r.uiStateFlow.value.sessionState.activeSessionId, "mirror not updated yet")
+            awaitTrue("prompt dismissed") { effects.any { it is KioskEffect.DismissRepPrompt } }
+        } finally {
+            daemon.stop()
+            unconfinedScope.cancel()
+        }
+    }
+
+    @Test
     fun `completing a session that is not the active one keeps the held count`() {
         repo.logCompletedSet(5) // first set: creates the active session
         awaitTrue("first set logged") { loggedReps == listOf(5) }
