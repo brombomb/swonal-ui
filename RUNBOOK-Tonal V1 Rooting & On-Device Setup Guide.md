@@ -300,8 +300,11 @@ The installer also grants the Swonal Kiosk **permanent root in Magisk** (no prom
 ### Post-Install Hardening (Optional — Recommended Once Setup Is Complete)
 
 * **ADB over Wi-Fi (`:5555`)** is convenient while installing or developing, and `scripts/patch-tonal-boot.py` keeps `ro.adb.secure=1` + SELinux `Enforcing` so only hosts matching `/data/misc/adb/adb_keys` can connect. Once your Tonal is up and running standalone (Swonal's in-app updater does not need ADB), you can turn off persistent Wi-Fi ADB and/or revoke ADB shell root:
-  * **Disable Wi-Fi ADB (`:5555`)** (USB ADB still works via the routed cable): remove the `service.adb.tcp.port` / `persist.adb.tcp.port` lines from `/data/adb/service.d/00-swonal-adbd.sh` and `/data/adb/post-fs-data.d/00-swonal-adbd.sh` (keep the `/dev/ttyACM0` and `com.riptlabs.mcb.service` isolation lines), then reboot.
-  * **Revoke ADB Shell (`uid 2000`) root:** open **Magisk → Superuser** on the Tonal and toggle **Shell** off. Because `patch-tonal-boot.py` uses `INSERT OR IGNORE`, your deny policy persists across reboots (or pass `--no-pregrant-shell-su` when patching).
+  * **Disable Wi-Fi ADB (`:5555`)** (USB ADB still works via the routed cable): remove the `service.adb.tcp.port` / `persist.adb.tcp.port` lines from `/data/adb/service.d/00-swonal-adbd.sh` and `/data/adb/post-fs-data.d/00-swonal-adbd.sh` (keep the `/dev/ttyACM0` and `com.riptlabs.mcb.service` isolation lines), clear the stored property before rebooting, then reboot and verify port `5555` no longer accepts connections while USB ADB still works:
+    ```bash
+    adb shell "su -c 'setprop persist.adb.tcp.port \"\"'"
+    ```
+  * **Revoke ADB Shell (`uid 2000`) root:** open **Magisk → Superuser** on the Tonal and toggle **Shell** off (or revoke it). Because `patch-tonal-boot.py` records one-time initialization in `/data/adb/.tonal_shell_su_init`, both toggling off and revoking persist across reboots (or pass `--no-pregrant-shell-su` when patching).
 
 ---
 

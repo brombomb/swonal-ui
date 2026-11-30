@@ -44,11 +44,14 @@ def build_init_tonal_adb_rc(remove_device_owner: bool, pregrant_shell_su: bool) 
 
     shell_su_line = ""
     if pregrant_shell_su:
-        # Use INSERT OR IGNORE so an explicit deny/revoke in Magisk Manager persists across reboots.
+        # Guard with a one-time marker file because Magisk v27's "Revoke" deletes the
+        # policy row rather than storing a deny entry; once initialized, revocations persist.
         shell_su_line = (
-            '    exec u:r:magisk:s0 root root -- /sbin/magisk --sqlite '
-            '"INSERT OR IGNORE INTO policies (uid, policy, until, logging, notification) '
-            'VALUES (2000, 2, 0, 1, 0);"\n'
+            '    exec u:r:magisk:s0 root root -- /system/bin/sh -c '
+            '"if [ ! -f /data/adb/.tonal_shell_su_init ] && [ -f /data/adb/magisk.db ]; then '
+            "/sbin/magisk --sqlite 'INSERT OR IGNORE INTO policies "
+            "(uid, policy, until, logging, notification) VALUES (2000, 2, 0, 1, 0);' "
+            '&& touch /data/adb/.tonal_shell_su_init; fi"\n'
         )
 
     # Tonal's FDE mounts /data after early-init, so adbd starts before
@@ -240,8 +243,11 @@ def verify_output_image(
     rc_text = by_name["overlay.d/init.tonal_adb.rc"].decode("utf-8")
     if "selinux/enforce" in rc_text or "service.adb.root" in rc_text:
         raise RuntimeError("init.tonal_adb.rc must keep SELinux enforcing and avoid adb root")
-    if pregrant_shell_su and "INSERT OR IGNORE INTO policies" not in rc_text:
-        raise RuntimeError("init.tonal_adb.rc missing Magisk su policy grant")
+    if pregrant_shell_su and (
+        "INSERT OR IGNORE INTO policies" not in rc_text
+        or ".tonal_shell_su_init" not in rc_text
+    ):
+        raise RuntimeError("init.tonal_adb.rc missing one-time Magisk su policy grant")
     if not pregrant_shell_su and "magisk --sqlite" in rc_text:
         raise RuntimeError("init.tonal_adb.rc unexpectedly includes Magisk su grant")
     if remove_device_owner and "rm /data/system/device_owner.xml" not in rc_text:
@@ -446,7 +452,7 @@ def main(argv: List[str]) -> int:
     print(f"SHA-256: {sha256_hex}")
     print(f"Authorized ADB key: {args.adb_key}")
     print("Flash with mtkclient, e.g.:")
-    print(f"  python3 mtk.py w boot {format_shell_path(args.output)}")
+    print(f"  python3 mtk.py w boot {format_shell_path(args.output.resolve())}")
     return 0
 
 
