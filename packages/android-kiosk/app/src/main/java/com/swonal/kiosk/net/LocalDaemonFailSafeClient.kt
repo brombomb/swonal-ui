@@ -9,6 +9,7 @@ import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.WsInboundMessage
 import com.swonal.kiosk.model.WsMessageParser
+import com.swonal.kiosk.util.TelemetryFrameCounter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -73,6 +74,15 @@ class LocalDaemonFailSafeClient(
 
     private val _lastLocalTelemetry = MutableStateFlow<TelemetryFrame?>(null)
     val lastLocalTelemetry: StateFlow<TelemetryFrame?> = _lastLocalTelemetry.asStateFlow()
+
+    private val frameCounter = TelemetryFrameCounter()
+
+    /**
+     * Frames received so far and the current run of frames reporting weight off, read together.
+     * [lastLocalTelemetry] keeps its last frame after the socket closes, so callers that need a
+     * fresh reading compare snapshots taken before and after a request.
+     */
+    fun telemetrySnapshot(): TelemetryFrameCounter.Snapshot = frameCounter.snapshot()
 
     private val _localTelemetry = MutableSharedFlow<TelemetryFrame>(extraBufferCapacity = 32)
     val localTelemetry: SharedFlow<TelemetryFrame> = _localTelemetry.asSharedFlow()
@@ -157,6 +167,7 @@ class LocalDaemonFailSafeClient(
                 when (val msg = WsMessageParser.parse(text)) {
                     is WsInboundMessage.Telemetry -> {
                         _lastLocalTelemetry.value = msg.frame
+                        frameCounter.record(msg.frame.weightEnabled)
                         _localTelemetry.tryEmit(msg.frame)
                     }
                     is WsInboundMessage.Safety -> _localSafety.tryEmit(msg.event)
@@ -235,6 +246,20 @@ class LocalDaemonFailSafeClient(
             if (postEmergencyDisableHttp()) return@coroutineScope true
         }
         false
+    }
+
+    /**
+     * Disengages and returns true only once the daemon has acknowledged it: its HTTP disable
+     * endpoint responds after the motor has been disabled. A WS send is also made, best effort,
+     * but only proves the request was queued, so it never counts.
+     */
+    suspend fun disableWeightAcknowledged(): Boolean {
+        sendIfOpen(buildJsonObject { put("type", "disable_weight") })
+        repeat(3) { attempt ->
+            if (postEmergencyDisableHttp()) return true
+            if (attempt < 2) delay(80L)
+        }
+        return false
     }
 
     fun enableWeightDirect(): Boolean =

@@ -8,6 +8,8 @@ daemon:
   mock_mode: false
   watchdog_timeout_sec: 5.0
   server_url: "http://192.168.1.100:3000"
+  # Where the kiosk's declared attachment (expect_accessory) is kept across daemon restarts.
+  # expected_accessory_path: "/data/local/swonal-expected-accessory.json"
 
 serial:
   port: "/dev/ttyACM0"

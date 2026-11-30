@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
   ArrowDown,
@@ -38,6 +38,7 @@ import {
 import { useSwonalState } from '../hooks/useSwonalState';
 import { MusicPickerDialog } from './MusicPickerDialog';
 import { ProgressionAnalytics } from './ProgressionAnalytics';
+import { RepCountDialog } from './RepCountDialog';
 import { BlockType, CoachSuggestedAction, DynamicMode, WorkoutBlock, WorkoutTemplate } from '../types';
 import { soundEngine } from '../utils/soundEngine';
 import { acceptedPositions, armsMatchExercise, formatArmTarget } from '../utils/armPositions';
@@ -106,6 +107,10 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     stepRoutine,
     logCompletedSet,
     completeSet,
+    repConfirm,
+    confirmRepCount,
+    cancelRepConfirm,
+    setRepCount,
     skipRestTimer,
     skipRest,
     extendRestTimer,
@@ -417,6 +422,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       soundEngine.playVoiceCommandExecuted();
       return executeCoachSuggestedAction(action, {
         currentWeightLb: telemetry.target_weight_lb,
+        currentRepCount: setRepCount,
         activeUnit,
         exercises,
         setTargetWeight,
@@ -431,6 +437,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     },
     [
       telemetry.target_weight_lb,
+      setRepCount,
       activeUnit,
       exercises,
       setTargetWeight,
@@ -443,6 +450,11 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       completeSet,
     ]
   );
+
+  const executeCompanionVoiceActionRef = useRef(executeCompanionVoiceAction);
+  useLayoutEffect(() => {
+    executeCompanionVoiceActionRef.current = executeCompanionVoiceAction;
+  });
 
   const askCompanionCoach = async (promptText: string) => {
     const trimmed = promptText.trim();
@@ -488,7 +500,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
               : rawServerAction
             : null;
         if (safeServerAction && !executedClientSide) {
-          const confirmText = executeCompanionVoiceAction(safeServerAction);
+          // The latest handler, not this render's: the rep count may have changed during the request.
+          const confirmText = executeCompanionVoiceActionRef.current(safeServerAction);
           const finalReply = confirmText || data.reply;
           setVoiceCoachReply(finalReply);
           showToast(`${safeServerAction.label}: ${finalReply}`);
@@ -502,6 +515,14 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       // ignore offline coach fetch error if client action already ran
     }
   };
+
+  // The speech recognizer keeps the onresult handler from the render that started it. Call the
+  // latest askCompanionCoach through a ref so voice commands see current state (rep count, weight, exercise).
+  // Set in a layout effect, not during render, so only a committed render's handler reaches the timer.
+  const askCompanionCoachRef = useRef(askCompanionCoach);
+  useLayoutEffect(() => {
+    askCompanionCoachRef.current = askCompanionCoach;
+  });
 
   const stopCompanionVoice = () => {
     voiceMicActiveRef.current = false;
@@ -572,7 +593,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           if (query) {
             voiceLastSubmittedIdxRef.current = event.results.length;
             voicePendingRef.current = '';
-            void askCompanionCoach(query);
+            void askCompanionCoachRef.current(query);
           }
         }, 1200);
       };
@@ -994,7 +1015,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                   <div className="text-right font-mono tabular-nums shrink-0">
                     <p className="text-xs font-bold tracking-wider opacity-65">REPS</p>
                     <p className="text-4xl font-black leading-none mt-0.5">
-                      {telemetry.rep_count}
+                      {setRepCount}
                       {currentStep ? (
                         <span className="text-lg opacity-55"> / {currentStep.targetReps}</span>
                       ) : null}
@@ -1350,8 +1371,9 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                   <button
                     type="button"
                     onClick={() => {
-                      void logCompletedSet(undefined, selectedRpe);
-                      showToast('Logged set!');
+                      void logCompletedSet(undefined, selectedRpe).then((result) => {
+                        if (result === 'logged') showToast('Logged set!');
+                      });
                     }}
                     className="flex-1 py-3 rounded-2xl font-extrabold text-sm"
                     style={{ backgroundColor: 'var(--accent-primary)', color: accentTextColor }}
@@ -2500,6 +2522,18 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           </button>
         </div>
       </nav>
+
+      <RepCountDialog
+        request={repConfirm}
+        accentTextColor={accentTextColor}
+        onConfirm={(reps) => {
+          void confirmRepCount(reps).then((result) => {
+            if (result === 'logged') showToast('Logged set!');
+            else if (result === 'set_changed') showToast('The set changed. Nothing was logged.');
+          });
+        }}
+        onCancel={cancelRepConfirm}
+      />
 
       <MusicPickerDialog
         dialogRef={musicDialogRef}

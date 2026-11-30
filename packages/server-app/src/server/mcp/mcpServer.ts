@@ -1,5 +1,6 @@
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
+import { AccessorySchema } from '../accessories';
 import { prisma } from '../db';
 import { formatWeight, toCanonicalLb, WeightUnit } from '../utils/units';
 import { toApiExercise } from '../utils/armPositions';
@@ -491,7 +492,7 @@ export function createSwonalMcpServer(): McpServer {
       description: 'List Tonal exercises filtered by muscle group, accessory, or unilateral flag.',
       schema: z.object({
         muscleGroup: z.string().optional(),
-        accessory: z.enum(['HANDLES', 'BAR', 'ROPE', 'BODYWEIGHT']).optional(),
+        accessory: AccessorySchema.optional(),
         unilateral: z.boolean().optional(),
       }),
     },

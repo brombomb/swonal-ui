@@ -27,6 +27,16 @@ import { soundEngine } from '../utils/soundEngine';
 import { hexToRgba, WeightUnit } from '../utils/units';
 import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
 import { findMissingExerciseId } from '../utils/missingExercise';
+import {
+  autoLogReps,
+  decideRepsToLog,
+  isLoggedForCurrentSet,
+  isRepConfirmForSet,
+  LogSetResult,
+  RepConfirmRequest,
+  SetRepTracker,
+  setKeyOf,
+} from '../utils/setReps';
 
 interface SpotifySdkPlayer {
   connect: () => Promise<boolean>;
@@ -227,6 +237,7 @@ export function useSwonalState() {
   const [restSecondsRemaining, setRestSecondsRemaining] = useState<number>(0);
   const [lastCompletedWorkoutSummary, setLastCompletedWorkoutSummary] =
     useState<WorkoutSummaryData | null>(null);
+  const [repConfirm, setRepConfirm] = useState<RepConfirmRequest | null>(null);
   const sessionPrsRef = useRef<SessionPrHit[]>([]);
 
   // Music state
@@ -307,6 +318,38 @@ export function useSwonalState() {
     if (!activeExercise) return null;
     return personalRecords.find((pr) => pr.exerciseId === activeExercise.id) ?? null;
   }, [personalRecords, activeExercise]);
+
+  // COMPLETED REPS for the current set. Unlike telemetry.rep_count it is kept after the weight
+  // turns off (the V1 board zeroes its counter in that frame) until the set is logged.
+  const setRepTrackerRef = useRef(new SetRepTracker());
+  const setRepCountRef = useRef(0);
+  const [setRepCount, setSetRepCount] = useState(0);
+  const setKey = setKeyOf({
+    userId: activeUser?.id,
+    stepIdx: currentStepIdx,
+    exerciseId: activeExercise?.id,
+  });
+  const setKeyRef = useRef(setKey);
+  setKeyRef.current = setKey;
+  // For matching `set_logged` broadcasts against the current set (the WS handler is created once).
+  const loggedSetMatchRef = useRef({ sessionId: sessionState.activeSessionId, exerciseId: activeExercise?.id });
+  loggedSetMatchRef.current = { sessionId: sessionState.activeSessionId, exerciseId: activeExercise?.id };
+  const publishSetReps = useCallback((reps: number) => {
+    if (reps === setRepCountRef.current) return;
+    setRepCountRef.current = reps;
+    setSetRepCount(reps);
+  }, []);
+  /** Start the next set's rep count at 0 (set logged, reps reset, workout ended, exercise changed). */
+  const resetSetReps = useCallback(() => {
+    setRepTrackerRef.current.reset();
+    publishSetReps(setRepTrackerRef.current.setReps);
+  }, [publishSetReps]);
+  useEffect(() => {
+    // New user, routine step or exercise: a new set (the tracker also notices on the next frame).
+    // An open "No reps counted" prompt was about the previous set, so close it.
+    resetSetReps();
+    setRepConfirm(null);
+  }, [setKey, resetSetReps]);
 
   const symmetryMetrics: SymmetryMetrics = useMemo(() => {
     const leftPos = telemetry.left_cable.position ?? 0;
@@ -596,12 +639,15 @@ export function useSwonalState() {
           const msg = JSON.parse(event.data);
           if (msg.type === 'telemetry') {
             const frame = msg as TelemetryFrame;
+            const setReps = setRepTrackerRef.current.onFrame(frame.rep_count, setKeyRef.current);
+            publishSetReps(setReps);
             if (frame.weight_enabled && !prevWeightEnabledRef.current) {
               soundEngine.playWeightEngage();
             } else if (!frame.weight_enabled && prevWeightEnabledRef.current) {
               soundEngine.playWeightDisengage();
-              if (frame.rep_count > 0) {
-                autoLogCallbackRef.current(frame.rep_count);
+              // The V1 board already reads 0 in this disengage frame: use the held set count.
+              if (setReps > 0) {
+                autoLogCallbackRef.current(setReps);
               }
             }
             if (frame.rep_count > prevRepCountRef.current) {
@@ -695,6 +741,16 @@ export function useSwonalState() {
               [msg.userId as string]: Boolean(msg.enabled),
             }));
           } else if (msg.type === 'set_logged' || msg.type === 'partner_rotated') {
+            const current = loggedSetMatchRef.current;
+            if (
+              msg.type === 'set_logged' &&
+              isLoggedForCurrentSet(msg.setLog, current.sessionId, current.exerciseId)
+            ) {
+              // Another client (or this one) logged the current set: its held reps are used up,
+              // and an open "No reps counted" prompt for it would log it a second time.
+              resetSetReps();
+              setRepConfirm(null);
+            }
             if (activeUserIdRef.current) {
               void refreshUserHistoryRef.current(activeUserIdRef.current);
             }
@@ -902,14 +958,35 @@ export function useSwonalState() {
         }
         setWeight(firstStep.targetWeightLb, firstStep.mode, firstStep.modifierPct);
         sendWs({ type: 'reset_reps' });
+        resetSetReps();
       }
     },
-    [activeUser?.id, exercises, sendWs, setWeight]
+    [activeUser?.id, exercises, sendWs, setWeight, resetSetReps]
   );
 
   const logCompletedSet = useCallback(
-    async (repsOverride?: number, rpe?: number | null) => {
-      if (!activeUser || !activeExercise) return;
+    async (repsOverride?: number, rpe?: number | null): Promise<LogSetResult> => {
+      if (!activeUser || !activeExercise) return 'not_logged';
+
+      // The held set count, not telemetry.rep_count: the V1 board zeroes that when the weight turns off.
+      const countedReps = setRepTrackerRef.current.setReps;
+      const decision = decideRepsToLog(repsOverride, countedReps, currentStep?.targetReps);
+      if (decision.kind === 'confirm') {
+        // Nothing counted and no explicit count: never log a guessed rep count; ask instead.
+        // The prompt is a modal <dialog> that makes WEIGHT OFF unreachable, and the weight can
+        // still be on here (no rep counted yet, or a set already logged with the weight on), so
+        // release it first, like finishing a workout does.
+        sendWs({ type: 'disable_weight' });
+        setRepConfirm({
+          suggestedReps: decision.suggestedReps,
+          rpe: rpe ?? null,
+          setKey,
+          sessionId: sessionState.activeSessionId ?? null,
+        });
+        return 'needs_reps';
+      }
+      const repsCompleted = decision.reps;
+
       let sessionId = sessionState.activeSessionId;
 
       if (!sessionId) {
@@ -924,11 +1001,7 @@ export function useSwonalState() {
           setSessionState((prev) => ({ ...prev, activeSessionId: sess.id }));
         }
       }
-      if (!sessionId) return;
-
-      const repsCompleted =
-        repsOverride ??
-        (telemetry.rep_count > 0 ? telemetry.rep_count : currentStep?.targetReps ?? 10);
+      if (!sessionId) return 'not_logged';
 
       const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/sets`, {
         method: 'POST',
@@ -946,7 +1019,9 @@ export function useSwonalState() {
         }),
       });
 
-      if (!resp.ok) return;
+      if (!resp.ok) return 'not_logged';
+      // Logged (counted, entered or auto-logged): the next set starts at 0.
+      resetSetReps();
       const result = (await resp.json()) as {
         newPr: boolean;
         partnerRotation: { rotatedToUserId: string; targetWeightLb: number } | null;
@@ -1012,12 +1087,12 @@ export function useSwonalState() {
       }
 
       await refreshUserHistory(activeUser.id);
+      return 'logged';
     },
     [
       activeUser,
       activeExercise,
       sessionState.activeSessionId,
-      telemetry.rep_count,
       telemetry.profile_mode,
       telemetry.modifier_pct,
       telemetry.target_weight_lb,
@@ -1029,8 +1104,26 @@ export function useSwonalState() {
       sendWs,
       setWeight,
       refreshUserHistory,
+      resetSetReps,
+      setKey,
     ]
   );
+
+  /**
+   * "No reps counted" prompt: log the entered count (with any RPE from the original tap), only for
+   * the set that opened the prompt. Another client may have changed the user or exercise meanwhile.
+   */
+  const confirmRepCount = useCallback(
+    async (reps: number): Promise<LogSetResult> => {
+      const request = repConfirm;
+      setRepConfirm(null);
+      if (!request) return 'not_logged';
+      if (!isRepConfirmForSet(request, setKey, sessionState.activeSessionId)) return 'set_changed';
+      return logCompletedSet(reps, request.rpe);
+    },
+    [repConfirm, setKey, sessionState.activeSessionId, logCompletedSet]
+  );
+  const cancelRepConfirm = useCallback(() => setRepConfirm(null), []);
 
   const finishActiveWorkout = useCallback(async () => {
     const sessionId = sessionState.activeSessionId;
@@ -1051,10 +1144,17 @@ export function useSwonalState() {
     setActiveTemplateName(null);
     setRoutineSteps([]);
     setCurrentStepIdx(0);
+    resetSetReps();
     if (activeUser) {
       await refreshUserHistory(activeUser.id);
     }
-  }, [sessionState.activeSessionId, activeUser, sendWs, refreshUserHistory]);
+  }, [sessionState.activeSessionId, activeUser, sendWs, refreshUserHistory, resetSetReps]);
+
+  /** Reset the board's rep counter and start the current set's count at 0. */
+  const resetReps = useCallback(() => {
+    sendWs({ type: 'reset_reps' });
+    resetSetReps();
+  }, [sendWs, resetSetReps]);
 
   // Music Controls
   const handleMusicResponse = useCallback(async (resp: Response): Promise<boolean> => {
@@ -1273,10 +1373,10 @@ export function useSwonalState() {
   );
 
   useEffect(() => {
-    autoLogCallbackRef.current = (reps: number) => {
-      if (activeTemplateName && currentStep && reps >= currentStep.targetReps) {
-        void logCompletedSet(reps);
-      }
+    autoLogCallbackRef.current = (setReps: number) => {
+      if (!activeTemplateName || !currentStep) return;
+      const reps = autoLogReps(setReps, currentStep.targetReps);
+      if (reps != null) void logCompletedSet(reps);
     };
   }, [activeTemplateName, currentStep, logCompletedSet]);
 
@@ -1464,6 +1564,11 @@ export function useSwonalState() {
     stepRoutine,
     logCompletedSet,
     completeSet: logCompletedSet,
+    setRepCount,
+    resetReps,
+    repConfirm,
+    confirmRepCount,
+    cancelRepConfirm,
     finishActiveWorkout,
     lastCompletedWorkoutSummary,
     dismissWorkoutSummary: () => setLastCompletedWorkoutSummary(null),

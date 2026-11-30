@@ -4,7 +4,7 @@ Complete Guide to Rooting Tonal V1 (`tonal-freedom`), Blocking OTA Updates, and 
 
 # **Hardware & High-Force Motor Safety Warnings**
 
-1. **Unplug Power Before Opening:** Always switch off the Tonal's main power breaker and unplug the AC cord before removing the service cover.  
+1. **Unplug Power Before Opening:** Always switch off the Tonal's power switch and unplug the AC cord before removing the front panel's screws (position the right arm first, see Phase 1 step 1).  
 2. **USB VBUS Triggers Motor Initialization:** Even with the Android tablet being flashed, applying 5V USB VBUS to the internal motor controller can cause initialization and sudden arm movement. Keep the Tonal's main AC power **OFF** while flashing the MediaTek board over micro-USB if your board powers up from your laptop's USB port in BROM mode.  
 3. **If BROM Needs the Tonal Switched On, Treat the Machine as Live:** On the Tonal V1 units reported so far, the MediaTek board does **not** come up on USB power alone (no USB device appears with AC off, across several cables). BROM is then reached by starting `mtkclient` first and **switching the Tonal on** while it waits, which also powers the motor controller. Before switching on: close and secure the service door with the micro-USB cable routed out (no high voltage exposed), fold both arms in, keep hands and body clear, and keep your laptop outside the cabinet. Switch the Tonal off as soon as each `mtkclient` command finishes.  
 4. **Never Lose Your Original Dump:** Do not flash anything until your virgin `boot.bin` and partition backups are verified (exact sizes and SHA-256 checksums, see Phase 1 step 3) and copied off the flashing machine.
@@ -12,7 +12,7 @@ Complete Guide to Rooting Tonal V1 (`tonal-freedom`), Blocking OTA Updates, and 
 # **Prerequisites**
 
 * **A Linux or macOS Laptop** (Ubuntu/Debian works cleanly with `mtkclient` and `udev` rules).  
-* **Micro-USB Data Cable** (verify it passes data, not just power) \+ **Phillips screwdriver / hex key** for the Tonal top/back service access panel.  
+* **Micro-USB Data Cable** (verify it passes data, not just power) \+ **Security (tamper-resistant) Torx bit** for the 4 front-panel screws: a **T15** security Torx bit seated snugly on the V1 this was written on (tonal-freedom's guide calls it "#4"; if T15 is loose, try the neighbouring sizes before forcing anything). Use a hand driver, not a power drill, so you don't strip them.  
 * **Files downloaded to your laptop:**  
   * `mtkclient` repository  
   * `sedwardsnowden-hub/tonal-freedom` repository scripts  
@@ -22,11 +22,16 @@ Complete Guide to Rooting Tonal V1 (`tonal-freedom`), Blocking OTA Updates, and 
 
 # **Phase 1: Dump Partitions & Root with `mtkclient` (`tonal-freedom`)**
 
-## **1\. Power Down & Expose the MediaTek Service Port**
+## **1\. Open the Front Panel & Expose the MediaTek Service Port**
 
-* Turn off the Tonal power switch and unplug the AC power cable from the wall.  
-* Remove the service access cover to expose the main Android logic board. Locate the **micro-USB port** on the MediaTek board (do **not** unplug the internal USB serial cable going to the motor controller yet, or if you do, label its port).  
-* Plug the micro-USB cable into the board and route it out of the cabinet so the door closes without pinching it. If your board needs the Tonal switched on for BROM (Safety Warning 3), close and secure the service door before plugging the AC cord back in, and leave the power switch off for now.
+The Android board is mounted on the back of the screen, and the whole front panel (screen included) is a door hinged on its left side. It is held shut by 4 security Torx screws hidden behind the right arm. [tonal-freedom's guide, Step 1](https://github.com/sedwardsnowden-hub/tonal-freedom/blob/main/GUIDE.md#step-1-getting-inside) has photos of the arm position and the open door.
+
+* **Move the right arm out of the way while the Tonal is on**, as tonal-freedom's guide does (the arms are locked in place when it's off). Rotate the **right** arm all the way inward, toward the centre, then lift it upward. This uncovers **4 screws** behind the inner lip of the screen on the right-hand side.
+* **Then turn off the Tonal power switch and unplug the AC power cable from the wall** (Safety Warning 1).
+* Remove the 4 screws with the T15 security Torx bit. Go slowly and keep the bit fully seated. Keep the screws together; you will put them back before switching on for BROM.
+* Swing the front panel open from right to left, like a cabinet door. It needs almost no force. Support it as it opens: the screen and board ride on it.
+* The **MediaTek (Android) board** is on the inside of the door, upper left. Its **micro-USB port** is at the board's bottom-left corner (silkscreen `USB`); on the V1 this was written on it was empty. **If yours already has a cable in it, stop here:** don't unplug it, close the panel, and open an issue. Wait for instructions for your board before continuing. **Touch only this board and its port.** The lower compartment holds the motor drive and power electronics: **high voltage, hands off.**
+* Plug the micro-USB cable into the board and route it out of the cabinet so the door closes without pinching it (tonal-freedom routes it through the holes in the top-left corner; Kapton tape keeps it in place). If your board needs the Tonal switched on for BROM (Safety Warning 3), close the door and **put all 4 screws back** before plugging the AC cord back in, and leave the power switch off for now.
 
 ## **2\. Install `mtkclient` on Your Laptop**
 
@@ -71,8 +76,8 @@ python3 mtk.py w boot ~/magisk_patched.img
 
 ## **5\. Boot Up, Unlock Kiosk Mode & Enable Persistent ADB**
 
-* If you used the AC-on flow (Safety Warning 3), **flip the power switch off and unplug the AC cord before opening the service door.** Unplug your laptop's micro-USB cable from the Tonal board, close and secure the service door, then plug the Tonal AC cord back in and flip the power switch on. With no `mtkclient` command waiting, the Tonal boots normally.  
-* Once booted, reconnect your laptop via USB and run the `tonal-freedom` post-root unlock script (or via `adb shell`) to install the **Magisk v27.0 APK**, strip Tonal's device-owner kiosk lock, and enable **ADB over Wi-Fi** on port `5555` (commands below).  
+* **Leave the micro-USB cable plugged into the board**, routed out of the closed panel: the steps below use USB again. If you used the AC-on flow (Safety Warning 3), the panel is already closed with all 4 screws in. If the panel is still open, close it with all 4 screws and the cable routed out before plugging the AC cord back in. Then flip the power switch on: with no `mtkclient` command waiting, the Tonal boots normally.  
+* Once booted, connect the routed-out cable to your laptop and run the `tonal-freedom` post-root unlock script (or via `adb shell`) to install the **Magisk v27.0 APK**, strip Tonal's device-owner kiosk lock, and enable **ADB over Wi-Fi** on port `5555` (commands below).  
 * **If the Tonal still boots into the normal Tonal app:** on at least one Tonal V1 (Android 6.0 user build) the patch's `bypass_kiosk` service never starts (`dmesg` shows `cannot setexeccon('u:r:su:s0')`), so there is no kiosk bypass and no automatic ADB key. Magisk itself is installed; finish by hand:
   1. Switch the Tonal off and on once more. On the second boot Android shows **"Allow USB debugging?"** for your computer: tick **Always allow from this computer** and tap OK.
   2. `adb install Magisk-v27.0.apk`, open Magisk on the Tonal and accept its "additional setup" (it reboots).
@@ -86,7 +91,7 @@ adb push wifi-adb.sh /data/local/tmp/wifi-adb.sh
 adb shell "su -c 'nohup sh /data/local/tmp/wifi-adb.sh >/dev/null 2>&1 &'"
 ```
 
-* **Verification:** Disconnect the USB cable and run `adb connect <TONAL_LAN_IP>:5555` followed by `adb shell "su -c id"`. Confirm it returns `uid=0(root)`.
+* **Verification:** Unplug the USB cable from your laptop (it can stay in the board, routed out, for later USB access) and run `adb connect <TONAL_LAN_IP>:5555` followed by `adb shell "su -c id"`. Confirm it returns `uid=0(root)`.
 * **Why Wi-Fi ADB doesn't survive a reboot by itself:** the V1's `/data` is encrypted (`ro.crypto.state=encrypted`), and `adbd` starts before it is unlocked. Early in each boot `adbd` therefore sees neither your saved keys (you may see the "Allow USB debugging?" prompt again) nor `persist.*` properties, so `setprop persist.adb.tcp.port 5555` has no effect. Restarting `adbd` once boot has completed fixes both; the Phase 3 installer's boot script does exactly that.
 
 # **Phase 2: Freeze Tonal OTA Updates & Verify Motor Firmware**

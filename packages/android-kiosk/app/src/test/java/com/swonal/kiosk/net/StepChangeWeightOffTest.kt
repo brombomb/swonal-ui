@@ -162,7 +162,7 @@ class StepChangeWeightOffTest {
                 if (path == "/ws") return MockResponse().withWebSocketUpgrade(socketListener)
                 synchronized(paths) { paths += path }
                 if (path == "/api/motor/disable" && confirmOff.get()) {
-                    repoRef.get()?.handleLocalTelemetryFrameForTest(TelemetryFrame(weightEnabled = false))
+                    repoRef.get()?.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false))
                 }
                 return MockResponse().setResponseCode(200).setBody("{}")
             }
@@ -233,7 +233,7 @@ class StepChangeWeightOffTest {
     }
 
     private fun Harness.daemonReports(weightOn: Boolean, accessory: String = "HANDLES") =
-        repo.handleLocalTelemetryFrameForTest(TelemetryFrame(weightEnabled = weightOn, accessory = accessory))
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = weightOn, accessory = accessory))
 
     private suspend fun Harness.setsLogged(): Int {
         val ui = repo.uiStateFlow.value
@@ -292,8 +292,8 @@ class StepChangeWeightOffTest {
         assertEquals(1, setsLogged())
         // Nor does turning the weight off with the reps still on the counter (the release
         // auto-log, with the Auto-Complete timer Off).
-        repo.handleLocalTelemetryFrameForTest(TelemetryFrame(weightEnabled = true, repCount = 10))
-        repo.handleLocalTelemetryFrameForTest(TelemetryFrame(weightEnabled = false, repCount = 10))
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = 10))
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, repCount = 10))
         delay(300)
         assertEquals(1, setsLogged())
         assertOnStep(0, "Bench Press")
@@ -521,11 +521,11 @@ class StepChangeWeightOffTest {
             while (repo.uiStateFlow.value.activeTemplateName != "Bench" || commands("set_weight").isEmpty()) delay(20)
         }
         // The daemon has the step's load: the next set changes nothing.
-        repo.handleLocalTelemetryFrameForTest(TelemetryFrame(weightEnabled = false, targetWeightLb = 30.0))
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, targetWeightLb = 30.0))
         val flipped = AtomicBoolean(false)
         repo.beforeSetAccessoryForTest = {
             if (flipped.compareAndSet(false, true)) {
-                repo.handleLocalTelemetryFrameForTest(TelemetryFrame(weightEnabled = true, targetWeightLb = 30.0))
+                repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, targetWeightLb = 30.0))
             }
         }
         messages.clear()
