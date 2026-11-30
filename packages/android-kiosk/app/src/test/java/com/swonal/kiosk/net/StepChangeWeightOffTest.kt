@@ -459,13 +459,14 @@ class StepChangeWeightOffTest {
         assertEquals(sessionBefore, repo.localEngine.getSessionState().activeSessionId)
         assertEquals(emptyList<JsonObject>(), motorChanges())
 
-        // Once the weight is off it starts, and only then leaves the queue.
+        // Once the weight is off it starts, and only then leaves the queue: just after it shows (the
+        // start clears the queue once it has applied), so wait for that rather than race it.
         daemonReports(weightOn = false)
         repo.startQueuedWorkout()
         withTimeout(5_000) {
             while (repo.uiStateFlow.value.activeTemplateName != "Arms" || accessoriesSent() != listOf("ROPE")) delay(20)
         }
-        assertEquals(null, repo.localEngine.getSessionState().queuedWorkout)
+        withTimeout(5_000) { while (repo.localEngine.getSessionState().queuedWorkout != null) delay(20) }
     }
 
     @Test
