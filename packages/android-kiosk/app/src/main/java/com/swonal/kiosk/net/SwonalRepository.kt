@@ -32,6 +32,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -540,14 +541,21 @@ class SwonalRepository(
     private val autoCompleteSaveMutex = Mutex()
 
     private val started = AtomicBoolean(false)
-    private val logSetInFlight = AtomicBoolean(false)
     /**
-     * Bumped each time a set is committed, so a queued button tap can tell another log beat it.
-     * Bumped only once that log has also advanced the routine (or finished it), just before it
-     * releases [logSetInFlight]: a tap made while the logged step still shows sees the old count,
-     * so it is skipped instead of logging the next step as another set.
+     * One set log at a time. The button and the prompt's confirm wait their turn (up to
+     * [LOG_SET_WAIT_MS]); the automatic logs (release, Auto-Complete timer) skip when it is held.
+     */
+    private val logSetMutex = Mutex()
+    /**
+     * Bumped (under [telemetryLock]) each time a saved set shows as logged, with
+     * [lastCommittedSetKey] the set ([setKeyOf]) it was, so a waiting tap can tell whether its own
+     * set was logged meanwhile ([isTapStillOpen]). Free Lift: as soon as it is saved. A routine
+     * step: only once the routine has advanced (or finished), or the step is held as logged: a tap
+     * made while the logged step still shows is for that set, and must not log the next step.
      */
     private val committedSetSeq = AtomicLong(0L)
+    /** Guarded by [telemetryLock]. */
+    private var lastCommittedSetKey: String? = null
     /**
      * Bumped by every step, exercise or workout change request ([stepRoutine], [selectFreeExercise],
      * [startWorkoutFromBlocks]). One that has to wait for the weight to go off applies only while it
@@ -1401,7 +1409,8 @@ class SwonalRepository(
             }
         } else if (fired != null) {
             // Exactly what the "Complete & Log Set" button does, but only if the countdown is still
-            // current once this log owns the in-flight flag (checked atomically with claiming it).
+            // current once this log owns the set-log lock (checked atomically with claiming it), and
+            // skipped (re-armed) if another log holds it.
             // The guard also drops it (and re-arms) if the kiosk got locked in the meantime.
             // It never asks "No reps counted": with nothing held (e.g. the set was logged elsewhere
             // just before it ran out) it logs nothing.
@@ -2794,16 +2803,27 @@ class SwonalRepository(
     /** Unit tests only: how many sets [logCompletedSetInternal] has counted as committed. */
     internal fun committedSetCountForTest(): Long = committedSetSeq.get()
 
+    /** Unit tests only: run on the logging thread once a set is saved and broadcast, before the routine advances. */
+    @Volatile
+    internal var beforeLogSetAdvanceForTest: (() -> Unit)? = null
+
+    /** Unit tests only: run on the logging thread as a log that saved a set is about to finish. */
+    @Volatile
+    internal var beforeLogSetFinishForTest: (() -> Unit)? = null
+
     /** The "Complete & Log Set" button. */
     fun logCompletedSet(repsOverride: Int? = null) {
         if (_uiStateFlow.value.authRequired) return
-        // A tap made just as another log (e.g. the Auto-Complete timer) commits this set must not
-        // log the next step as a second set: skip it if any set was committed since the tap.
-        val committedAtTap = committedSetSeq.get()
+        // The set the lifter tapped on. A tap made just as another log (e.g. the Auto-Complete timer)
+        // logs this set must not log the next step as a second set: skipped if this set was logged
+        // (or asked about) by the time it runs. One made once a set shows as logged is for the next
+        // set: it waits for that log to finish instead of being dropped.
+        val tap = tapSet()
         scope.launch {
             logCompletedSetInternal(
                 repsOverride,
-                guard = { _, _ -> committedSetSeq.get() == committedAtTap },
+                guard = { _, _ -> isTapStillOpen(tap) },
+                waitIfBusy = true,
                 tellIfAwaitingAdvance = true
             )
         }
@@ -2814,6 +2834,29 @@ class SwonalRepository(
 
     @Volatile
     private var repConfirmTarget: RepConfirmTarget? = null
+
+    /** What a tap was for: its set ([setKeyOf]), and [committedSetSeq] and [repConfirmTarget] at the tap. */
+    private data class SetTap(val setKey: String, val committedSeq: Long, val prompt: RepConfirmTarget?)
+
+    /** Read under [telemetryLock], so it is what the screen showed: the logged step or the next one. */
+    private fun tapSet(setKey: String? = null): SetTap = synchronized(telemetryLock) {
+        SetTap(setKey ?: setKeyOf(_uiStateFlow.value), committedSetSeq.get(), repConfirmTarget)
+    }
+
+    /**
+     * Whether [tap]'s set is still neither logged nor asked about since the tap. Logged: a set
+     * committed since, unless that was the only one and another set (the lifter had moved on while
+     * it saved); Free Lift sets of one exercise share a key, so any one since counts. Asked about:
+     * a "No reps counted" prompt opened for it since (a second tap while the first was asking).
+     * Called under [telemetryLock].
+     */
+    private fun isTapStillOpen(tap: SetTap): Boolean {
+        val since = committedSetSeq.get() - tap.committedSeq
+        val notLogged = since == 0L || (since == 1L && lastCommittedSetKey != tap.setKey)
+        val prompt = repConfirmTarget
+        val notAsked = prompt === tap.prompt || prompt?.setKey != tap.setKey
+        return notLogged && notAsked
+    }
 
     /**
      * "No reps counted" prompt: log the entered count, but only for the set that opened the prompt.
@@ -2827,12 +2870,18 @@ class SwonalRepository(
             _effectsFlow.tryEmit(KioskEffect.ShowMessage(PROMPT_SET_CHANGED))
             return
         }
-        // As for the button: a set committed since this tap (e.g. by the Auto-Complete timer) is not logged twice.
-        val committedAtTap = committedSetSeq.get()
+        // As for the button: a set logged since this tap (e.g. by the Auto-Complete timer) is not
+        // logged twice; the kiosk says so.
+        val tap = tapSet(target.setKey)
         scope.launch {
             logCompletedSetInternal(
                 reps,
-                guard = { _, _ -> committedSetSeq.get() == committedAtTap },
+                guard = { _, _ ->
+                    isTapStillOpen(tap).also { open ->
+                        if (!open) _effectsFlow.tryEmit(KioskEffect.ShowMessage(PROMPT_SET_CHANGED))
+                    }
+                },
+                waitIfBusy = true,
                 tellIfAwaitingAdvance = true,
                 expectedSetKey = target.setKey,
                 expectedSessionId = target.sessionId
@@ -2841,10 +2890,12 @@ class SwonalRepository(
     }
 
     /**
-     * @param guard checked right after this call owns the in-flight flag (so no other log can run
+     * @param guard checked right after this call owns [logSetMutex] (so no other log can run
      *   between the check and the log), with the UI state and telemetry the set will be logged
      *   from, both read in the same [telemetryLock] block it runs in; `false` skips the log.
-     * @param onBusy called instead when another log is already running.
+     * @param waitIfBusy whether to wait (up to [LOG_SET_WAIT_MS]) for a log that is already
+     *   running, then check [guard]; if that log is still running after it, the kiosk says so.
+     * @param onBusy called instead when another log is already running and [waitIfBusy] is false.
      * @param tellIfAwaitingAdvance whether to say why nothing is logged when the step shown is
      *   already logged and waiting to advance ([loggedAwaitingAdvance]): the button does,
      *   automatic logs skip it quietly.
@@ -2856,6 +2907,7 @@ class SwonalRepository(
     private suspend fun logCompletedSetInternal(
         repsOverride: Int? = null,
         guard: ((KioskUiState, TelemetryFrame) -> Boolean)? = null,
+        waitIfBusy: Boolean = false,
         onBusy: (() -> Unit)? = null,
         tellIfAwaitingAdvance: Boolean = false,
         askIfNoneCounted: Boolean = true,
@@ -2863,11 +2915,32 @@ class SwonalRepository(
         expectedSessionId: String? = null,
         setChangedMessage: String = PROMPT_SET_CHANGED
     ) {
-        if (!logSetInFlight.compareAndSet(false, true)) {
+        if (waitIfBusy) {
+            // A flag, not the result: the timeout can still fire once the block has returned.
+            var owned = false
+            withTimeoutOrNull(LOG_SET_WAIT_MS) {
+                logSetMutex.lock()
+                owned = true
+            }
+            if (!owned) {
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage(LOG_SET_BUSY))
+                return
+            }
+        } else if (!logSetMutex.tryLock()) {
             onBusy?.invoke()
             return
         }
         var committed = false
+        var counted = false
+        var loggedSetKey = ""
+        // Counts the saved set (see committedSetSeq) once. Called under telemetryLock, in the same
+        // block that makes it show as logged.
+        fun countCommitted() {
+            if (!committed || counted) return
+            counted = true
+            lastCommittedSetKey = loggedSetKey
+            committedSetSeq.incrementAndGet()
+        }
         try {
             // One snapshot for both the guard and the log, taken in the same telemetryLock block the
             // guard runs in (the Auto-Complete guard takes it again; it is reentrant): frames, the
@@ -2976,8 +3049,11 @@ class SwonalRepository(
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(err.message ?: "Failed to log set"))
                 return
             }
-            // Counted in the finally below, once the routine has advanced from the logged step.
             committed = true
+            loggedSetKey = setKeyOf(ui)
+            // Free Lift stays on this exercise, so a tap from now on is for its next set. A routine
+            // step counts once the routine has advanced from it (or holds it as logged), below.
+            if (loggedSteps.isEmpty()) synchronized(telemetryLock) { countCommitted() }
             // Logged (counted, entered or auto-logged): the next set starts at 0.
             resetSetReps()
 
@@ -3067,8 +3143,11 @@ class SwonalRepository(
                     if (showsLoggedStep(_uiStateFlow.value) && appliedExerciseChangeSeq <= changeSeqAtLog) {
                         loggedAwaitingAdvance = LoggedStep(loggedSteps, loggedIdx, loggedExerciseId, user.id, message)
                     }
+                    // A tap from now on is told the step is held, or is for the step shown now.
+                    countCommitted()
                 }
             }
+            beforeLogSetAdvanceForTest?.invoke()
             val updatedUi = _uiStateFlow.value
             if (loggedSteps.isEmpty()) {
                 // Free Lift: same exercise, so only the partner's weight can still be owed.
@@ -3180,6 +3259,8 @@ class SwonalRepository(
                                 if (advanced) {
                                     loggedAwaitingAdvance = null
                                     noteChangeAttachment()
+                                    // The next step shows: a tap from now on is for it.
+                                    countCommitted()
                                 } else if (needsWeightOff) {
                                     // Sent, but a step change was asked for meanwhile: don't leave
                                     // the next step's attachment and load on under the step shown.
@@ -3211,11 +3292,10 @@ class SwonalRepository(
                 }
             }
         } finally {
-            // Only now, with the advance (or finish, or partner weight) handled, also on the early
-            // returns after the commit: a tap queued before this sees the old count and is skipped,
-            // and one made after it already saw the next step.
-            if (committed) committedSetSeq.incrementAndGet()
-            logSetInFlight.set(false)
+            if (committed) beforeLogSetFinishForTest?.invoke()
+            // Not counted yet (the workout finished, or an error): counted now, with whatever shows.
+            synchronized(telemetryLock) { countCommitted() }
+            logSetMutex.unlock()
         }
     }
 
@@ -3737,6 +3817,9 @@ class SwonalRepository(
         /** safety_event reason for a button engage the daemon held (expect_accessory, see declareAccessory). */
         const val ACCESSORY_PENDING = "ACCESSORY_PENDING"
         private const val PROMPT_SET_CHANGED = "The set changed while the rep prompt was open. Nothing was logged."
+        /** How long a tap waits for a set log that is already running (it may be waiting for the weight to go off). */
+        private const val LOG_SET_WAIT_MS = 10_000L
+        private const val LOG_SET_BUSY = "Still saving the last set. Nothing was logged; try again."
 
         /** Covers a slow framework shutdown; cleared early if the power action is aborted or fails. */
         const val POWER_ACTION_ENGAGE_BLOCK_MS = 60_000L

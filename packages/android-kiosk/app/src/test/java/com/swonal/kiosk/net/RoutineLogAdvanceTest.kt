@@ -15,12 +15,19 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.File
 import java.nio.file.Files
 import java.util.Collections
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
-/** Logging a routine set records it once and advances from the step that was logged. */
+/**
+ * Logging a routine set records it once and advances from the step that was logged; a tap made once
+ * a set shows as logged is for the next set and is not lost.
+ */
 class RoutineLogAdvanceTest {
 
     private class MemoryPrefs : SharedPreferences {
@@ -168,6 +175,102 @@ class RoutineLogAdvanceTest {
             assertEquals(1, repo.uiStateFlow.value.currentStepIdx)
         } finally {
             watchers.cancel()
+        }
+    }
+
+    /** Holds the logging thread in [hook] until [release]; [reached] counts down once it is there. */
+    private class LogPause {
+        val reached = CountDownLatch(1)
+        private val released = CountDownLatch(1)
+        val hook: () -> Unit = {
+            reached.countDown()
+            released.await(5, TimeUnit.SECONDS)
+        }
+        fun release() = released.countDown()
+    }
+
+    private suspend fun loggedReps(repo: SwonalRepository): List<Int> =
+        repo.localEngine.listSessions("u-alex").flatMap { s -> s.setLogs.map { it.repsCompleted } }
+
+    @Test
+    fun `a tap made once a Free Lift set shows as logged asks about the next set`() = withRepo { repo ->
+        assertTrue(repo.uiStateFlow.value.routineSteps.isEmpty() && repo.uiStateFlow.value.activeExercise != null)
+        val effects = CopyOnWriteArrayList<KioskEffect>()
+        val collector = CoroutineScope(Dispatchers.Unconfined).launch { repo.effectsFlow.collect { effects += it } }
+        val pause = LogPause()
+        repo.beforeLogSetFinishForTest = pause.hook
+        try {
+            repo.logCompletedSet(5)
+            // Saved and broadcast; the log is still finishing (PRs, history) when the lifter taps again.
+            assertTrue(pause.reached.await(5, TimeUnit.SECONDS))
+            assertEquals(listOf(5), loggedReps(repo))
+            repo.logCompletedSet() // nothing counted for the next set: asks
+            pause.release()
+            withTimeout(15_000) { while (effects.none { it is KioskEffect.ConfirmReps }) delay(20) }
+            assertEquals(listOf(5), loggedReps(repo))
+        } finally {
+            pause.release()
+            collector.cancel()
+        }
+    }
+
+    @Test
+    fun `a tap made once a Free Lift set shows as logged logs the next set`() = withRepo { repo ->
+        val pause = LogPause()
+        repo.beforeLogSetFinishForTest = pause.hook
+        try {
+            repo.logCompletedSet(5)
+            assertTrue(pause.reached.await(5, TimeUnit.SECONDS))
+            repo.logCompletedSet(7)
+            pause.release()
+            withTimeout(5_000) { while (loggedReps(repo).size < 2) delay(20) }
+            delay(300)
+            assertEquals(listOf(5, 7), loggedReps(repo).sorted())
+        } finally {
+            pause.release()
+        }
+    }
+
+    @Test
+    fun `a tap made once the routine has advanced logs the next step`() = withRepo { repo ->
+        val (alexId, sessionId) = startRoutine(repo, sets = 3)
+        val pause = LogPause()
+        repo.beforeLogSetFinishForTest = pause.hook
+        try {
+            repo.logCompletedSet(10)
+            assertTrue(pause.reached.await(5, TimeUnit.SECONDS))
+            assertEquals(1, repo.uiStateFlow.value.currentStepIdx)
+            repo.logCompletedSet(9) // the lifter sees step 2 and logs it
+            pause.release()
+            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 2) delay(20) }
+            delay(300)
+            assertEquals(2, repo.uiStateFlow.value.currentStepIdx)
+            val session = repo.localEngine.listSessions(alexId).first { it.id == sessionId }
+            assertEquals(listOf(10, 9), session.setLogs.sortedBy { it.setNumber }.map { it.repsCompleted })
+        } finally {
+            pause.release()
+        }
+    }
+
+    @Test
+    fun `a tap made before the routine advances does not log the next step`() = withRepo { repo ->
+        val (alexId, sessionId) = startRoutine(repo, sets = 3)
+        val pause = LogPause()
+        repo.beforeLogSetAdvanceForTest = pause.hook
+        try {
+            repo.logCompletedSet(10)
+            // Saved and broadcast, but step 1 still shows: this tap is for the set just saved.
+            assertTrue(pause.reached.await(5, TimeUnit.SECONDS))
+            assertEquals(0, repo.uiStateFlow.value.currentStepIdx)
+            repo.logCompletedSet(10)
+            pause.release()
+            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx == 0) delay(20) }
+            delay(500)
+            assertEquals(1, repo.uiStateFlow.value.currentStepIdx)
+            val session = repo.localEngine.listSessions(alexId).first { it.id == sessionId }
+            assertEquals(1, session.setLogs.size)
+        } finally {
+            pause.release()
         }
     }
 }
