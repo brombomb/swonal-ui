@@ -1034,6 +1034,7 @@ class StepChangeWeightOffTest {
             assertOnStep(0, "Bench Press")
             assertEquals(emptyList<JsonObject>(), motorChanges())
             // The reconnect declared the step shown, nothing else.
+            withTimeout(5_000) { while (attachmentCommands().isEmpty()) delay(20) }
             assertEquals(listOf("expect:HANDLES"), attachmentCommands())
             assertEquals(true to "HANDLES", repo.localDaemon.accessoryDeclaration())
             assertEquals(0, setsLogged())
