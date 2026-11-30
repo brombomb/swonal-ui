@@ -1449,6 +1449,74 @@ async def test_reconnect_needs_fresh_samples_to_finish_the_settle_window(monkeyp
             await bridge._loop_task
 
 
+def _scripted_latch_wait(monkeypatch, script):
+    """Run _wait_for_board_resistance_off() against a frame tap on a fake clock.
+
+    `script` maps each of the wait loop's sleeps (0, 1, 2, ...) to a list of steps run during
+    that sleep: ("at", t) moves the clock to t, ("off",) / ("on",) delivers one motor telemetry
+    frame with that latch at the current clock. A sleep with no entry advances the clock 20 ms.
+    Returns the coroutine; the clock starts at 0.0.
+    """
+    clock = [0.0]
+    monkeypatch.setattr(
+        motor_bridge_mod, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time)
+    )
+    ctrl = SimpleNamespace(telemetry=None)
+    tap = motor_bridge_mod._LatchSampleTap(ctrl)
+    tap.start()
+
+    def run(steps):
+        for step in steps:
+            if step[0] == "at":
+                clock[0] = step[1]
+            else:
+                ctrl.telemetry = SimpleNamespace(device_enabled=(step[0] == "on"))
+                tap.on_frame(SimpleNamespace(message_type=motor_bridge_mod.MSG_MOTOR_TELEMETRY))
+
+    real_sleep = asyncio.sleep
+    sleeps = [0]
+
+    async def fake_sleep(_delay):
+        steps = script.get(sleeps[0])
+        sleeps[0] += 1
+        if steps is None:
+            clock[0] += 0.02
+            steps = script.get("every", [])
+        run(steps)
+        await real_sleep(0)
+
+    run(script.get("before", []))
+    monkeypatch.setattr(motor_bridge_mod.asyncio, "sleep", fake_sleep)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0))
+    return bridge._wait_for_board_resistance_off(ctrl, None, tap), clock
+
+
+async def test_settle_window_is_measured_from_frame_receipt_times(monkeypatch):
+    """The settle window is how long the frames themselves span, not how long the event loop took
+    to drain them. Three off frames received within 40 ms, drained late after an event-loop stall
+    and followed by silence, do not confirm the latch off."""
+    wait, _clock = _scripted_latch_wait(
+        monkeypatch,
+        {
+            "before": [("at", 0.02), ("off",)],
+            # The loop stalls: two more off frames arrive at 40 and 60 ms, then telemetry stops,
+            # and the loop only drains them at 320 ms.
+            0: [("at", 0.04), ("off",), ("at", 0.06), ("off",), ("at", 0.32)],
+        },
+    )
+    with pytest.raises(RuntimeError, match="did not report resistance off"):
+        await wait
+
+
+async def test_settle_window_completes_on_continuous_off_frames(monkeypatch):
+    """With an off frame every 20 ms the window completes once the frames span the settle time."""
+    wait, clock = _scripted_latch_wait(
+        monkeypatch, {"before": [("off",)], "every": [("off",)]}
+    )
+    await wait
+    assert motor_bridge_mod.LINK_DISENGAGE_SETTLE_SEC <= clock[0] < 0.4
+
+
 class BatchedLinkFake(LinkFakeController):
     """A link whose reader decodes frames in batches, like swolectl's read(512): `telemetry` only
     ever shows the last frame of a batch, while frame callbacks see every frame."""
