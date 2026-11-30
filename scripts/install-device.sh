@@ -174,6 +174,18 @@ show_device_disk
 
 mkdir -p "${APK_DIR}"
 
+file_sha256() {
+  local target="$1"
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "${target}" | awk '{print $1}'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "${target}" | awk '{print $1}'
+  else
+    echo "Error: neither 'sha256sum' nor 'shasum' is available to hash ${target}." >&2
+    return 1
+  fi
+}
+
 download_if_missing() {
   local dest="$1"
   local url="$2"
@@ -191,9 +203,9 @@ download_if_missing() {
     fi
     mv "${dest}.tmp" "${dest}"
   fi
-  if [[ -n "${expected_sha256}" ]] && command -v sha256sum >/dev/null 2>&1; then
+  if [[ -n "${expected_sha256}" ]] && (command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1); then
     local actual_sha256
-    actual_sha256="$(sha256sum "${dest}" | awk '{print $1}')"
+    actual_sha256="$(file_sha256 "${dest}")"
     if [[ "${actual_sha256}" != "${expected_sha256}" ]]; then
       echo "  [error] SHA-256 mismatch for ${dest} (expected ${expected_sha256}, got ${actual_sha256})" >&2
       rm -f "${dest}"
@@ -302,8 +314,20 @@ run_in_termux() {
     echo "  [warn] Termux UID not found (open Termux once on device to bootstrap). Refusing to run pkg/pip as root." >&2
     return 1
   fi
-  local env_str="PREFIX=/data/data/com.termux/files/usr HOME=/data/data/com.termux/files/home TMPDIR=/data/data/com.termux/files/usr/tmp LD_LIBRARY_PATH=/data/data/com.termux/files/usr/lib PATH=/data/data/com.termux/files/usr/bin:\$PATH"
-  "${ADB[@]}" shell "su ${termux_uid} -c '${env_str} ${cmd}'"
+  # Export Termux paths across chained commands and preserve Android's inet group (3003) for DNS/network.
+  local env_str="export PREFIX=/data/data/com.termux/files/usr HOME=/data/data/com.termux/files/home TMPDIR=/data/data/com.termux/files/usr/tmp LD_LIBRARY_PATH=/data/data/com.termux/files/usr/lib PATH=/data/data/com.termux/files/usr/bin:\$PATH;"
+  local rc=1
+  local line=""
+  # Android 6 adb shell always returns exit code 0; stream output and capture real status via sentinel.
+  while IFS= read -r line; do
+    line="${line%$'\r'}"
+    if [[ "${line}" =~ ^__SWONAL_RC=([0-9]+)$ ]]; then
+      rc="${BASH_REMATCH[1]}"
+    else
+      printf '%s\n' "${line}"
+    fi
+  done < <("${ADB[@]}" shell "su -g ${termux_uid} -G 3003 ${termux_uid} -c '${env_str} { ${cmd}; }; printf \"\\n__SWONAL_RC=%d\\n\" \"\$?\"'")
+  return "${rc}"
 }
 
 if [[ "${SKIP_LIBRESPOT}" -eq 0 ]]; then
@@ -323,8 +347,8 @@ if [[ "${SKIP_LIBRESPOT}" -eq 0 ]]; then
 
     if [[ -d "${APK_DIR}/alsa" ]]; then
       echo "  [push] Pushing ALSA configuration -> /data/local/alsa"
-      ALSA_TAR="$(mktemp --suffix=.tar)"
-      tar -cf "${ALSA_TAR}" -C "${APK_DIR}" alsa
+      ALSA_TAR="$(mktemp)"
+      COPYFILE_DISABLE=1 tar -cf "${ALSA_TAR}" -C "${APK_DIR}" alsa
       "${ADB[@]}" push "${ALSA_TAR}" /data/local/tmp/alsa.tar
       rm -f "${ALSA_TAR}"
       "${ADB[@]}" shell "su -c 'tar -xf /data/local/tmp/alsa.tar -C /data/local/ && rm -f /data/local/tmp/alsa.tar && chown -R 0:0 /data/local/alsa && chmod -R go-w /data/local/alsa'"
@@ -556,12 +580,12 @@ EOF
     rm -rf /data/local/tmp/daemon-sync
   '"
 
-  LOCAL_REQ_HASH="$(sha256sum "${ROOT_DIR}/packages/tonal-daemon/requirements-termux-py38.txt" | awk '{print $1}')"
+  LOCAL_REQ_HASH="$(file_sha256 "${ROOT_DIR}/packages/tonal-daemon/requirements-termux-py38.txt")"
   REMOTE_REQ_HASH="$("${ADB[@]}" shell "cat /data/swonal/.requirements-py38.sha256 2>/dev/null" | tr -d '\r\n')"
 
   if [[ "${LOCAL_REQ_HASH}" != "${REMOTE_REQ_HASH}" ]]; then
     echo "  [termux] Installing Python 3.8-compatible tonal-daemon dependencies in Termux..."
-    if ! run_in_termux "pkg install -y python && pip install --upgrade \"pip<25\" wheel && pip install --no-cache-dir --no-build-isolation -r /data/swonal/packages/tonal-daemon/requirements-termux-py38.txt && cd /data/swonal/packages/tonal-daemon && python3 -c \"import fastapi, uvicorn, pydantic, websockets, serial, serial_asyncio, swolectl, yaml\""; then
+    if ! run_in_termux "rm -f /data/data/com.termux/files/usr/etc/apt/sources.list.d/game.list /data/data/com.termux/files/usr/etc/apt/sources.list.d/science.list && pkg install -y python && pip install --upgrade \"pip<25\" wheel && pip install --no-cache-dir --no-build-isolation -r /data/swonal/packages/tonal-daemon/requirements-termux-py38.txt && cd /data/swonal/packages/tonal-daemon && python3 -c \"import fastapi, uvicorn, pydantic, websockets, serial, serial_asyncio, swolectl, yaml\""; then
       echo "  [error] Failed to install or verify Python dependencies in Termux." >&2
       echo "          Make sure Termux has been opened once on the Tonal screen to finish bootstrapping," >&2
       echo "          then re-run this installer." >&2
@@ -574,7 +598,13 @@ EOF
   fi
 
   echo "  [daemon] Restarting tonal-daemon..."
-  "${ADB[@]}" shell "su -c 'sh /data/adb/service.d/98-swonal-daemon.sh'" || true
+  # Detach daemon startup because start-daemon.sh restarts adbd on the target.
+  "${ADB[@]}" shell "su -c 'nohup sh /data/adb/service.d/98-swonal-daemon.sh >/dev/null 2>&1 &'" || true
+  sleep 2
+  if [[ -n "${ADB_TARGET}" ]]; then
+    adb connect "${ADB_TARGET}" >/dev/null 2>&1 || true
+  fi
+  "${ADB[@]}" wait-for-device
 fi
 
 # Final cleanup of any staging debris
