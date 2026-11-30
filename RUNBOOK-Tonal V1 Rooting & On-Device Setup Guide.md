@@ -116,7 +116,7 @@ python3 mtk.py rl ~/tonal-backup
 * Wait for the full partition dump to finish. **It is slow:** about 30 GB, mostly `userdata` (~25 GiB), at roughly 3 MB/s, so plan for 2.5–3 hours. To get the small partitions safe first, you can dump everything except `userdata` (`python3 mtk.py rl ~/tonal-backup --skip userdata`, 22 partitions + GPT, ~4 GB, ~25 min), then `userdata` on its own straight to an external drive (`python3 mtk.py r userdata /media/<drive>/userdata.bin`).
 * **Verification:**
   1. Verify `boot.bin` exists and is **exactly** `16777216` bytes (`16 MiB`) using `wc -c < ~/tonal-backup/boot.bin` (don't rely on rounded `ls -lh` output). Better, save the partition table (`python3 mtk.py printgpt > ~/tonal-backup/gpt.txt`) and check that **every** `.bin` file's byte size matches `Length * 512` (or `Length` if printed in bytes) in the GPT.
-  2. Record checksums in a subshell so your terminal stays inside `mtkclient` (`(cd ~/tonal-backup && sha256sum -- *.bin > SHA256SUMS)`, or `(cd ~/tonal-backup && shasum -a 256 -- *.bin > SHA256SUMS)` on macOS), copy the entire `~/tonal-backup` folder (plus `userdata.bin`) to a second safe drive or NAS, and verify the copy in a subshell (`(cd /path/to/backup-copy && sha256sum -c SHA256SUMS)`, or `(cd /path/to/backup-copy && shasum -a 256 -c SHA256SUMS)` on macOS) before continuing.
+  2. Record checksums in a subshell so your terminal stays inside `mtkclient` (`(cd ~/tonal-backup && sha256sum -- *.bin > SHA256SUMS)`, or `(cd ~/tonal-backup && shasum -a 256 -- *.bin > SHA256SUMS)` on macOS), copy the entire `~/tonal-backup` folder (plus `userdata.bin`) to a second safe drive or NAS, and verify the copy in a subshell (`(cd /path/to/backup-copy && sha256sum -c SHA256SUMS)`, or `(cd /path/to/backup-copy && shasum -a 256 -c SHA256SUMS)` on macOS) before continuing. If you dumped `userdata.bin` separately to an external drive, record and verify its SHA-256 (`sha256sum /media/<drive>/userdata.bin > /media/<drive>/userdata.sha256`) as well.
   3. Prove reads are repeatable: read `boot` once more to a different path (`python3 mtk.py r boot ~/boot-check.bin`) and confirm its SHA-256 matches `boot.bin`.
 * **`userdata` is encrypted** (Android full-disk encryption), so `userdata.bin` looks like random data with no filesystem signature. That is expected. Its key lives in the crypto footer in the `metadata` partition: keep `metadata.bin` with it, and only ever restore the two together, to the same Tonal.
 * **Optional:** the eMMC boot areas (MediaTek preloader) are not part of `rl`. Read them with `mkdir -p ~/tonal-boot-areas` and then `python3 mtk.py rf ~/tonal-boot-areas/boot1.bin --parttype boot1` (and the same with `boot2`). Keep them, but **never write them back**.
@@ -141,10 +141,10 @@ If you are on **macOS (Apple Silicon)** or don't have a Linux host for `patcher.
 1. **Create a temporary Magisk-patched image on any Android phone/tablet:**
    - Enable **USB Debugging** on the helper Android device.
    - **Samsung Galaxy phones/tablets:** if **USB Debugging** or APK sideloading is blocked/grayed out, temporarily turn off **Settings → Security and privacy → Auto Blocker** (you can turn it back on as soon as you're done).
-   - Check whether **Magisk** is already installed on the helper device before installing it (`adb shell pm path com.topjohnwu.magisk`). If it is **not** installed, sideload **Magisk v27.0** (if it is already installed, keep the existing installation and skip uninstalling it afterward):
+   - Check whether **Magisk** is already installed on the helper device before installing it. **This procedure requires Magisk v27.0:** if the helper already has a *different* Magisk version installed, use another helper device instead of overwriting it; if it already runs v27.0, keep it and skip uninstalling it afterward:
      ```bash
-     # Skip `adb install` if the helper device already has Magisk installed:
-     adb shell pm path com.topjohnwu.magisk || adb install Magisk-v27.0.apk
+     # Only install Magisk v27.0 if com.topjohnwu.magisk is not already present (grep avoids Android 6 exit-0 quirks):
+     adb shell pm path com.topjohnwu.magisk | grep -q '^package:' || adb install Magisk-v27.0.apk
      adb push ~/boot-to-patch.img /sdcard/Download/boot-to-patch.img
      ```
    - Open **Magisk** on the helper device → tap **Install** (next to Magisk) → **Select and Patch a File** → choose `boot-to-patch.img` → tap **LET'S GO**.
