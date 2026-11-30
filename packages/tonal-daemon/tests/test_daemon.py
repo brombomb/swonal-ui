@@ -1391,6 +1391,205 @@ async def test_reconnect_needs_the_latch_off_across_the_settle_window(monkeypatc
             await bridge._loop_task
 
 
+
+async def test_reconnect_needs_fresh_samples_to_finish_the_settle_window(monkeypatch):
+    """The window is only accepted on a fresh off sample. If the board sends a few off samples and
+    then goes quiet, the latch has not been shown off for the whole window: no restore on that
+    link (the deadline passes and the next link is tried)."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
+    class GoesQuiet(LinkFakeController):
+        """After the disengage: 8 off samples (~160 ms at 50 Hz, well inside the 0.25 s window,
+        enough for the 3-sample minimum), then no telemetry at all."""
+
+        after_disengage = None
+
+        def _new_sample(self, **changes) -> None:
+            if self.after_disengage is not None:
+                if self.after_disengage >= 8:
+                    return
+                self.after_disengage += 1
+            super()._new_sample(**changes)
+
+    log: list = []
+    first = LinkFakeController("old", log)
+    quiet = GoesQuiet("quiet", log)
+    quiet.telemetry.device_enabled = True
+
+    def disable_resistance():
+        quiet._write("disable_resistance")
+        quiet.after_disengage = 0
+        quiet._new_sample(device_enabled=False, applied_resistance_lb=0.0)
+
+    quiet.disable_resistance = disable_resistance
+    good = LinkFakeController("good", log)
+    replacements = [quiet, good]
+    bridge = MotorBridge(
+        make_test_config(mock_mode=False, watchdog_timeout_sec=60.0),
+        controller=first,
+        controller_factory=lambda port: replacements.pop(0),
+    )
+    restored_on: list = []
+
+    def on_event(ev):
+        if ev.get("type") == "motor_link" and ev.get("status") == "restored":
+            restored_on.append(bridge._controller.name)
+
+    bridge.register_telemetry_callback(on_event)
+    await bridge.initialize()
+    try:
+        first.break_link()
+        assert await _wait_for(lambda: restored_on), "link was not restored"
+        assert restored_on == ["good"]  # never restored on the link that went quiet
+        assert quiet.closed is True
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+    finally:
+        bridge._loop_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await bridge._loop_task
+
+
+class BatchedLinkFake(LinkFakeController):
+    """A link whose reader decodes frames in batches, like swolectl's read(512): `telemetry` only
+    ever shows the last frame of a batch, while frame callbacks see every frame."""
+
+    def __init__(self, name: str, log: list):
+        # Re-entrant: a frame callback reads `telemetry` while _new_sample() holds the lock.
+        self._batch_lock = threading.RLock()
+        self._telemetry = None
+        self._callbacks: list = []
+        self.latch_on_inside_batches = False
+        self._ticks = 0
+        super().__init__(name, log)
+
+    @property
+    def telemetry(self):
+        with self._batch_lock:
+            return self._telemetry
+
+    @telemetry.setter
+    def telemetry(self, value):
+        with self._batch_lock:
+            self._telemetry = value
+
+    def add_frame_callback(self, callback):
+        self._callbacks.append(callback)
+
+    def _emit(self, **changes) -> None:
+        """One frame: store its sample, then call the callbacks (as swolectl's _handle() does).
+        Caller holds _batch_lock."""
+        self._telemetry = SimpleNamespace(**dict(vars(self._telemetry), **changes))
+        frame = SimpleNamespace(message_type=0x1024, payload=b"")
+        for callback in tuple(self._callbacks):
+            callback(frame)
+
+    def _new_sample(self, **changes) -> None:
+        if not self.sends_samples:
+            return
+        with self._batch_lock:
+            self._ticks += 1
+            if self.latch_on_inside_batches and self._ticks % 3 == 0:
+                # One read decodes [latch on, latch off]: polling only ever sees the off frame.
+                self._emit(device_enabled=True)
+                self._emit(device_enabled=False, applied_resistance_lb=0.0)
+            else:
+                self._emit(**changes)
+
+
+async def test_reconnect_sees_every_frame_of_a_batch(monkeypatch):
+    """swolectl keeps only the newest frame in `telemetry`, so a latch-on frame followed by an off
+    frame in the same read is invisible to polling. The reconnect watches every frame through a
+    frame callback: a link that keeps reporting the latch on inside its batches is not confirmed."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
+    log: list = []
+    first = LinkFakeController("old", log)
+    batched = BatchedLinkFake("batched", log)
+    batched.telemetry = SimpleNamespace(**dict(vars(batched.telemetry), device_enabled=True))
+
+    def disable_resistance():
+        batched._write("disable_resistance")
+        batched.latch_on_inside_batches = True
+        batched._new_sample(device_enabled=False, applied_resistance_lb=0.0)
+
+    batched.disable_resistance = disable_resistance
+    good = LinkFakeController("good", log)
+    replacements = [batched, good]
+    bridge = MotorBridge(
+        make_test_config(mock_mode=False, watchdog_timeout_sec=60.0),
+        controller=first,
+        controller_factory=lambda port: replacements.pop(0),
+    )
+    restored_on: list = []
+
+    def on_event(ev):
+        if ev.get("type") == "motor_link" and ev.get("status") == "restored":
+            restored_on.append(bridge._controller.name)
+
+    bridge.register_telemetry_callback(on_event)
+    await bridge.initialize()
+    try:
+        first.break_link()
+        assert await _wait_for(lambda: restored_on), "link was not restored"
+        assert restored_on == ["good"]  # the hidden latch-on frames kept that link unconfirmed
+        assert batched.closed is True
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+    finally:
+        bridge._loop_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await bridge._loop_task
+
+
+
+async def test_reconnect_polls_when_frame_callbacks_never_fire(monkeypatch):
+    """A controller that offers add_frame_callback but never calls it (as some test doubles do)
+    still gets its disengage confirmed from the polled telemetry."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
+
+    class SilentCallbacks(LinkFakeController):
+        def add_frame_callback(self, _callback):
+            pass
+
+    log: list = []
+    first = LinkFakeController("old", log)
+    silent = SilentCallbacks("silent", log)
+    bridge = MotorBridge(
+        make_test_config(mock_mode=False, watchdog_timeout_sec=60.0),
+        controller=first,
+        controller_factory=lambda port: silent,
+    )
+    restored_on: list = []
+
+    def on_event(ev):
+        if ev.get("type") == "motor_link" and ev.get("status") == "restored":
+            restored_on.append(bridge._controller.name)
+
+    bridge.register_telemetry_callback(on_event)
+    await bridge.initialize()
+    try:
+        first.break_link()
+        assert await _wait_for(lambda: restored_on), "link was not restored"
+        assert restored_on == ["silent"]
+    finally:
+        bridge._loop_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await bridge._loop_task
+
+def test_latch_tap_is_registered_once_per_controller():
+    """swolectl can't remove a frame callback, so the tap is added once per controller and reused
+    by later confirmations on the same link (e.g. a re-init)."""
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0))
+    added: list = []
+    ctrl = SimpleNamespace(telemetry=None, add_frame_callback=added.append)
+    tap = bridge._latch_tap_for(ctrl)
+    assert bridge._latch_tap_for(ctrl) is tap
+    assert len(added) == 1
+    other = SimpleNamespace(telemetry=None, add_frame_callback=added.append)
+    assert bridge._latch_tap_for(other) is not tap
+    assert len(added) == 2
+    assert bridge._latch_tap_for(SimpleNamespace(telemetry=None)) is None  # no callbacks: poll
+
+
 async def test_reconnect_fails_if_new_reader_stops_during_bring_up(monkeypatch):
     """poll_arm_sensors() swallows write errors, so a replacement link whose reader thread dies
     during bring-up must be caught before the outage is declared over."""

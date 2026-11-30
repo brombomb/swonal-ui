@@ -31,6 +31,7 @@ VALID_PROFILES = {"standard", "eccentric", "chains", "spotter", "burnout", "smar
 MSG_CART_POSITION = 0x1020
 MSG_COLUMN_ROTATION = 0x1021
 MSG_ARM_POSITION = 0x1025
+MSG_MOTOR_TELEMETRY = 0x1024
 MSG_BLE_CONNECTION = 0x1031
 MSG_BLE_CONTROL = 0x1032
 MSG_BLE_BUTTON = 0x1033
@@ -240,6 +241,51 @@ class ButtonEngageRefused(RuntimeError):
         self.active_accessory = active_accessory
 
 
+
+class _LatchSampleTap:
+    """Collects the board's enable latch from every motor telemetry frame while capturing.
+
+    `Controller.telemetry` only holds the newest sample, so when one 512-byte read decodes several
+    frames, polling it misses the ones in between. swolectl calls frame callbacks from its reader
+    thread for every frame, right after `_handle()` stored that frame's MotorTelemetry in
+    `Controller.telemetry`, so the callback reads the latch of exactly that frame.
+
+    swolectl has no way to remove a callback, so one tap is registered per controller and stays
+    idle (one flag check per frame) outside a capture.
+    """
+
+    def __init__(self, controller: Any):
+        self._controller = controller
+        self._lock = threading.Lock()
+        self._capturing = False
+        self._samples: list = []
+
+    def on_frame(self, frame: Any) -> None:
+        if getattr(frame, "message_type", None) != MSG_MOTOR_TELEMETRY:
+            return
+        with self._lock:
+            if not self._capturing:
+                return
+            sample = getattr(self._controller, "telemetry", None)
+            self._samples.append(getattr(sample, "device_enabled", None))
+
+    def start(self) -> None:
+        """Capture from now on, dropping anything seen before."""
+        with self._lock:
+            self._samples = []
+            self._capturing = True
+
+    def stop(self) -> None:
+        with self._lock:
+            self._capturing = False
+            self._samples = []
+
+    def drain(self) -> list:
+        """Latch values of the frames received since the last drain, oldest first."""
+        with self._lock:
+            samples, self._samples = self._samples, []
+        return samples
+
 class MotorBridge:
     """Manages communication with Tonal V1 Luminary Micro controller or offline mock."""
 
@@ -313,6 +359,8 @@ class MotorBridge:
         self._last_saved_arm_key = ""
         self._hardware_arm_0x1025_unlocked = {"left": False, "right": False}
         self._ble_button_callbacks: list[Callable[[dict], Any]] = []
+        # Per-controller frame tap for the reconnect's disengage confirmation (see _LatchSampleTap).
+        self._latch_tap: Optional[_LatchSampleTap] = None
         self._last_mcb_button_ts: float = 0.0
         # Uncommanded-engage guard: the motor board can latch resistance on by itself
         # (e.g. a handle button it handles in firmware) while weight_enabled stays False,
@@ -1361,8 +1409,23 @@ class MotorBridge:
             link_lost=True,
         )
 
+    def _latch_tap_for(self, ctrl: Any) -> Optional[_LatchSampleTap]:
+        """The frame tap for this controller, registered once per controller. None if the
+        controller can't call back per frame (then the confirmation polls `telemetry`)."""
+        tap = self._latch_tap
+        if tap is not None and tap._controller is ctrl:
+            return tap
+        add = getattr(ctrl, "add_frame_callback", None)
+        if not callable(add):
+            return None
+        tap = _LatchSampleTap(ctrl)
+        add(tap.on_frame)
+        self._latch_tap = tap
+        return tap
+
     async def _send_disengage_after_reconnect(self) -> None:
         ctrl = self._controller
+        tap = self._latch_tap_for(ctrl)
         try:
             if hasattr(ctrl, "disable_resistance") and callable(ctrl.disable_resistance):
                 await _invoke_controller(ctrl.disable_resistance)
@@ -1378,24 +1441,51 @@ class MotorBridge:
         # samples received after the write returned: one that arrived while it was pending
         # says nothing about it.
         after_write = getattr(ctrl, "telemetry", None)
-        await self._wait_for_board_resistance_off(ctrl, after_write)
+        if tap is not None:
+            tap.start()
+        try:
+            await self._wait_for_board_resistance_off(ctrl, after_write, tap)
+        finally:
+            if tap is not None:
+                tap.stop()
 
-    async def _wait_for_board_resistance_off(self, ctrl: Any, before: Any) -> None:
+    async def _wait_for_board_resistance_off(
+        self, ctrl: Any, before: Any, tap: Optional[_LatchSampleTap] = None
+    ) -> None:
         """Wait until the board's enable latch (device_enabled, read from its 0x1024 status word)
-        reads off in every telemetry sample newer than `before` for LINK_DISENGAGE_SETTLE_SEC, and
-        in at least LINK_DISENGAGE_SETTLE_SAMPLES of them. swolectl decodes a new MotorTelemetry
-        object per frame, so a different object means a newer frame. A sample with the latch on
-        (or unknown) restarts the window. Gives up after LINK_DISENGAGE_CONFIRM_SEC."""
+        reads off in every telemetry sample received after the disengage write for
+        LINK_DISENGAGE_SETTLE_SEC, and in at least LINK_DISENGAGE_SETTLE_SAMPLES of them. A sample
+        with the latch on (or unknown) restarts the window. Gives up after
+        LINK_DISENGAGE_CONFIRM_SEC.
+
+        With a frame tap, every motor telemetry frame is seen, including the ones decoded together
+        from one read. Until the tap delivers a frame (or without one), `ctrl.telemetry` is polled:
+        swolectl decodes a new MotorTelemetry object per frame, so a different object means a newer
+        frame.
+
+        The window is only accepted on a fresh off sample. If telemetry stops, the deadline is
+        reached and the reconnect retries: silence is no proof the latch stayed off."""
         deadline = time.monotonic() + LINK_DISENGAGE_CONFIRM_SEC
         last = before
         off_since = None  # when the current run of off samples started
         off_samples = 0
+        tap_live = False  # the tap has delivered a frame: from then on it is the only source
         while True:
-            sample = getattr(ctrl, "telemetry", None)
             now = time.monotonic()
+            polled = []
+            sample = getattr(ctrl, "telemetry", None)
             if sample is not None and sample is not last:
                 last = sample
-                if getattr(sample, "device_enabled", None) is False:
+                polled = [getattr(sample, "device_enabled", None)]
+            tapped = tap.drain() if tap is not None else []
+            if tapped:
+                tap_live = True
+            # swolectl calls the tap right after storing the frame in `telemetry`, so on real
+            # hardware the tap delivers the same frames polling sees, and more. A controller that
+            # offers add_frame_callback but never calls it still gets the polled samples.
+            latches = tapped if tap_live else polled
+            for latch in latches:
+                if latch is False:
                     if off_since is None:
                         off_since = now
                     off_samples += 1
@@ -1403,7 +1493,8 @@ class MotorBridge:
                     off_since = None
                     off_samples = 0
             if (
-                off_since is not None
+                latches
+                and off_since is not None
                 and off_samples >= LINK_DISENGAGE_SETTLE_SAMPLES
                 and now - off_since >= LINK_DISENGAGE_SETTLE_SEC
             ):
