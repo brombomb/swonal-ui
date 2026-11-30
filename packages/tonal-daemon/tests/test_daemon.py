@@ -806,9 +806,14 @@ def _stop_link_fake_readers():
 
 
 class LinkFakeController:
-    """swolectl-like sync controller whose serial link can be 'reset'."""
+    """swolectl-like sync controller whose serial link can be 'reset'.
 
-    def __init__(self, name: str, log: list):
+    Its reader thread starts streaming samples in __init__, so seed the board's latch with
+    `latch_on`, not by mutating `telemetry` afterwards: the reader rebuilds the sample from a copy
+    and can overwrite an unlocked change. Later changes go through _new_sample() (under the lock).
+    """
+
+    def __init__(self, name: str, log: list, latch_on: bool = False):
         self.name = name
         self.log = log
         self.broken = False
@@ -824,7 +829,7 @@ class LinkFakeController:
             right_cable_speed=0.0,
             applied_resistance_lb=0.0,
             rep_count=0,
-            device_enabled=False,
+            device_enabled=latch_on,
         )
         self._sample_lock = threading.Lock()
         self._stop = threading.Event()
@@ -1253,16 +1258,23 @@ async def test_link_lost_during_enable_keeps_fault_and_skips_later_writes(monkey
         "link_lost_then_runtime_error",
         "write_raises_eio",
         "short_write",
+        "write_raises_eio_disengage_fails",
         "refused_before_write",
     ],
 )
 async def test_enable_that_raises_after_a_possible_send_counts_weight_as_on(monkeypatch, failure):
     """An enable call that raises after its write may have reached the board (link lost under
-    it, or an I/O error from the write) must leave the weight counted as possibly on, in FAULT.
-    A refusal raised before anything is written (swolectl's SafetyError) changes nothing."""
+    it, or an I/O error from the write) enters FAULT with the weight counted as possibly on.
+    While the link is still usable a disengage is sent at once; only if it succeeds is the weight
+    counted off (FAULT stays). A refusal raised before anything is written (swolectl's
+    SafetyError) changes nothing."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     log: list = []
     ctrl = LinkFakeController("ctrl", log)
+
+    def disable_fails():
+        log.append(("ctrl", "disable_resistance"))
+        raise OSError(5, "write failed: [Errno 5] I/O error")
 
     def enable_resistance():
         if failure == "refused_before_write":
@@ -1284,18 +1296,32 @@ async def test_enable_that_raises_after_a_possible_send_counts_weight_as_on(monk
     bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
     events: list = []
     bridge.register_telemetry_callback(lambda ev: events.append(ev))
-    await bridge.initialize()
+    await bridge.initialize()  # startup sends its own confirmed disengage first
+    if failure == "write_raises_eio_disengage_fails":
+        ctrl.disable_resistance = disable_fails
     try:
+        mark = len(log)
         with pytest.raises((OSError, RuntimeError)):
             await bridge.enable_resistance()
+        writes = [what for _name, what in log[mark:]]
         if failure == "refused_before_write":
             assert bridge.weight_enabled is False
             assert bridge.state == "IDLE_WEIGHT_OFF"
+            assert "disable_resistance" not in writes
+        elif failure in ("write_raises_eio", "short_write"):
+            # The reader is still alive, so the fail-safe disengage goes out right after the
+            # failed enable, and its success counts the weight off. FAULT stays.
+            assert writes[-2:] == ["enable_resistance", "disable_resistance"]
+            assert bridge.weight_enabled is False
+            assert bridge.state == "FAULT"
         else:
             assert bridge.weight_enabled is True  # possibly engaged until a disengage clears it
             assert bridge.state == "FAULT"  # never ACTIVE_WEIGHT_ON, and enable stays refused
+        if failure == "write_raises_eio_disengage_fails":
+            assert writes[-2:] == ["enable_resistance", "disable_resistance"]
         if failure.startswith("link_lost_then"):
             assert any(e.get("reason") == "MOTOR_LINK_LOST" for e in events)
+            assert "disable_resistance" not in writes  # not on the dead link; the reconnect does it
     finally:
         bridge._loop_task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -1310,9 +1336,8 @@ async def test_reconnect_waits_for_board_to_report_resistance_off(monkeypatch, b
     monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
     log: list = []
     first = LinkFakeController("old", log)
-    bad = LinkFakeController("bad", log)
+    bad = LinkFakeController("bad", log, latch_on=(board == "latch_still_on"))
     if board == "latch_still_on":
-        bad.telemetry.device_enabled = True
         bad.disable_takes_effect = False
     else:
         bad.sends_samples = False  # the last sample says off, but nothing new after the disengage
@@ -1355,8 +1380,7 @@ async def test_reconnect_ignores_an_off_sample_received_while_the_disengage_is_p
     monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
     log: list = []
     first = LinkFakeController("old", log)
-    pending = LinkFakeController("pending", log)
-    pending.telemetry.device_enabled = True  # latch on when the replacement link opens
+    pending = LinkFakeController("pending", log, latch_on=True)  # latch on when the link opens
 
     def disable_resistance():
         pending._write("disable_resistance")
@@ -1401,8 +1425,7 @@ async def test_reconnect_needs_the_latch_off_across_the_settle_window(monkeypatc
     monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
     log: list = []
     first = LinkFakeController("old", log)
-    flaky = LinkFakeController("flaky", log)
-    flaky.telemetry.device_enabled = True
+    flaky = LinkFakeController("flaky", log, latch_on=True)
 
     def disable_resistance():
         flaky._write("disable_resistance")
@@ -1460,8 +1483,7 @@ async def test_reconnect_needs_fresh_samples_to_finish_the_settle_window(monkeyp
 
     log: list = []
     first = LinkFakeController("old", log)
-    quiet = GoesQuiet("quiet", log)
-    quiet.telemetry.device_enabled = True
+    quiet = GoesQuiet("quiet", log, latch_on=True)
 
     def disable_resistance():
         quiet._write("disable_resistance")
@@ -1496,18 +1518,86 @@ async def test_reconnect_needs_fresh_samples_to_finish_the_settle_window(monkeyp
             await bridge._loop_task
 
 
+def _scripted_latch_wait(monkeypatch, script):
+    """Run _wait_for_board_resistance_off() against a frame tap on a fake clock.
+
+    `script` maps each of the wait loop's sleeps (0, 1, 2, ...) to a list of steps run during
+    that sleep: ("at", t) moves the clock to t, ("off",) / ("on",) delivers one motor telemetry
+    frame with that latch at the current clock. A sleep with no entry advances the clock 20 ms.
+    Returns the coroutine; the clock starts at 0.0.
+    """
+    clock = [0.0]
+    monkeypatch.setattr(
+        motor_bridge_mod, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time)
+    )
+    ctrl = SimpleNamespace(telemetry=None)
+    tap = motor_bridge_mod._LatchSampleTap(ctrl)
+    tap.start()
+
+    def run(steps):
+        for step in steps:
+            if step[0] == "at":
+                clock[0] = step[1]
+            else:
+                ctrl.telemetry = SimpleNamespace(device_enabled=(step[0] == "on"))
+                tap.on_frame(SimpleNamespace(message_type=motor_bridge_mod.MSG_MOTOR_TELEMETRY))
+
+    real_sleep = asyncio.sleep
+    sleeps = [0]
+
+    async def fake_sleep(_delay):
+        steps = script.get(sleeps[0])
+        sleeps[0] += 1
+        if steps is None:
+            clock[0] += 0.02
+            steps = script.get("every", [])
+        run(steps)
+        await real_sleep(0)
+
+    run(script.get("before", []))
+    monkeypatch.setattr(motor_bridge_mod.asyncio, "sleep", fake_sleep)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0))
+    return bridge._wait_for_board_resistance_off(ctrl, None, tap), clock
+
+
+async def test_settle_window_is_measured_from_frame_receipt_times(monkeypatch):
+    """The settle window is how long the frames themselves span, not how long the event loop took
+    to drain them. Three off frames received within 40 ms, drained late after an event-loop stall
+    and followed by silence, do not confirm the latch off."""
+    wait, _clock = _scripted_latch_wait(
+        monkeypatch,
+        {
+            "before": [("at", 0.02), ("off",)],
+            # The loop stalls: two more off frames arrive at 40 and 60 ms, then telemetry stops,
+            # and the loop only drains them at 320 ms.
+            0: [("at", 0.04), ("off",), ("at", 0.06), ("off",), ("at", 0.32)],
+        },
+    )
+    with pytest.raises(RuntimeError, match="did not report resistance off"):
+        await wait
+
+
+async def test_settle_window_completes_on_continuous_off_frames(monkeypatch):
+    """With an off frame every 20 ms the window completes once the frames span the settle time."""
+    wait, clock = _scripted_latch_wait(
+        monkeypatch, {"before": [("off",)], "every": [("off",)]}
+    )
+    await wait
+    assert motor_bridge_mod.LINK_DISENGAGE_SETTLE_SEC <= clock[0] < 0.4
+
+
 class BatchedLinkFake(LinkFakeController):
     """A link whose reader decodes frames in batches, like swolectl's read(512): `telemetry` only
     ever shows the last frame of a batch, while frame callbacks see every frame."""
 
-    def __init__(self, name: str, log: list):
+    def __init__(self, name: str, log: list, latch_on: bool = False):
         # Re-entrant: a frame callback reads `telemetry` while _new_sample() holds the lock.
         self._batch_lock = threading.RLock()
         self._telemetry = None
         self._callbacks: list = []
         self.latch_on_inside_batches = False
         self._ticks = 0
-        super().__init__(name, log)
+        super().__init__(name, log, latch_on=latch_on)
 
     @property
     def telemetry(self):
@@ -1551,8 +1641,7 @@ async def test_reconnect_sees_every_frame_of_a_batch(monkeypatch):
     monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
     log: list = []
     first = LinkFakeController("old", log)
-    batched = BatchedLinkFake("batched", log)
-    batched.telemetry = SimpleNamespace(**dict(vars(batched.telemetry), device_enabled=True))
+    batched = BatchedLinkFake("batched", log, latch_on=True)
 
     def disable_resistance():
         batched._write("disable_resistance")
@@ -2265,7 +2354,8 @@ async def _stop_loop(bridge: MotorBridge) -> None:
 
 async def _bridge_with_weight_possibly_on(monkeypatch, cause: str):
     """A live, not link-lost bridge whose weight may be on: FAULT after a failed disengage or a
-    failed enable write (both leave weight_enabled True), or plain ACTIVE_WEIGHT_ON."""
+    failed enable write whose fail-safe disengage failed too (both leave weight_enabled True), or
+    plain ACTIVE_WEIGHT_ON."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
     log: list = []
@@ -2290,7 +2380,13 @@ async def _bridge_with_weight_possibly_on(monkeypatch, cause: str):
             real_enable()  # reached the board: its latch reads on
             raise OSError(5, "write failed: [Errno 5] I/O error")
 
+        def disable_eio_once():  # the fail-safe disengage sent right after it fails too
+            ctrl.disable_resistance = real_disable
+            ctrl._write("disable_resistance")
+            raise OSError(5, "write failed: [Errno 5] I/O error")
+
         ctrl.enable_resistance = enable_eio_once
+        ctrl.disable_resistance = disable_eio_once
         with pytest.raises(OSError):
             await bridge.enable_resistance()
     else:

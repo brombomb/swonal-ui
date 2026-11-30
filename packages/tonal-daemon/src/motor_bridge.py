@@ -255,7 +255,9 @@ class _LatchSampleTap:
     `Controller.telemetry` only holds the newest sample, so when one 512-byte read decodes several
     frames, polling it misses the ones in between. swolectl calls frame callbacks from its reader
     thread for every frame, right after `_handle()` stored that frame's MotorTelemetry in
-    `Controller.telemetry`, so the callback reads the latch of exactly that frame.
+    `Controller.telemetry`, so the callback reads the latch of exactly that frame. Each latch is
+    kept with the monotonic time the frame was received, so the settle window measures the
+    frames themselves, not when the event loop got round to draining them.
 
     swolectl has no way to remove a callback, so one tap is registered per controller and stays
     idle (one flag check per frame) outside a capture.
@@ -274,7 +276,7 @@ class _LatchSampleTap:
             if not self._capturing:
                 return
             sample = getattr(self._controller, "telemetry", None)
-            self._samples.append(getattr(sample, "device_enabled", None))
+            self._samples.append((time.monotonic(), getattr(sample, "device_enabled", None)))
 
     def start(self) -> None:
         """Capture from now on, dropping anything seen before."""
@@ -288,7 +290,7 @@ class _LatchSampleTap:
             self._samples = []
 
     def drain(self) -> list:
-        """Latch values of the frames received since the last drain, oldest first."""
+        """(received_at, latch) of the frames received since the last drain, oldest first."""
         with self._lock:
             samples, self._samples = self._samples, []
         return samples
@@ -1000,6 +1002,20 @@ class MotorBridge:
                     logger.critical("Hardware enable_resistance FAILED (weight may be on): %s", exc)
                     self.weight_enabled = True
                     self.state = "FAULT"
+                    if not self._link_lost:
+                        # The link may still work (the reader is alive): send a disengage now
+                        # instead of leaving a possible engagement to the watchdog or inactivity
+                        # cutoff, which fresh heartbeats and moving cables can hold off, and which
+                        # the uncommanded-engage guard skips while weight_enabled is True. FAULT
+                        # stays either way; weight_enabled is only cleared if the write succeeds.
+                        # A lost link is left to the reconnect, which disengages first.
+                        try:
+                            await self._disable_resistance_unlocked()
+                        except Exception as off_exc:
+                            logger.critical(
+                                "Fail-safe disengage after the failed enable also failed: %s",
+                                off_exc,
+                            )
                 raise
             if self._link_lost:
                 # Lost during the enable write. It may have reached the board, so count the weight
@@ -1563,11 +1579,13 @@ class MotorBridge:
         swolectl decodes a new MotorTelemetry object per frame, so a different object means a newer
         frame.
 
-        The window is only accepted on a fresh off sample. If telemetry stops, the deadline is
-        reached and the reconnect retries: silence is no proof the latch stayed off."""
+        The window is only accepted on a fresh off sample, and it is measured between the receipt
+        times of the samples themselves (the tap stamps each frame as it arrives), so off samples
+        drained late after an event-loop stall cannot stretch it. If telemetry stops, the deadline
+        is reached and the reconnect retries: silence is no proof the latch stayed off."""
         deadline = time.monotonic() + LINK_DISENGAGE_CONFIRM_SEC
         last = before
-        off_since = None  # when the current run of off samples started
+        off_since = None  # receipt time of the first sample in the current run of off samples
         off_samples = 0
         tap_live = False  # the tap has delivered a frame: from then on it is the only source
         while True:
@@ -1576,7 +1594,8 @@ class MotorBridge:
             sample = getattr(ctrl, "telemetry", None)
             if sample is not None and sample is not last:
                 last = sample
-                polled = [getattr(sample, "device_enabled", None)]
+                # No receipt time without the tap: the poll time is the closest bound we have.
+                polled = [(now, getattr(sample, "device_enabled", None))]
             tapped = tap.drain() if tap is not None else []
             if tapped:
                 tap_live = True
@@ -1584,10 +1603,10 @@ class MotorBridge:
             # hardware the tap delivers the same frames polling sees, and more. A controller that
             # offers add_frame_callback but never calls it still gets the polled samples.
             latches = tapped if tap_live else polled
-            for latch in latches:
+            for received_at, latch in latches:
                 if latch is False:
                     if off_since is None:
-                        off_since = now
+                        off_since = received_at
                     off_samples += 1
                 else:
                     off_since = None
@@ -1596,7 +1615,7 @@ class MotorBridge:
                 latches
                 and off_since is not None
                 and off_samples >= LINK_DISENGAGE_SETTLE_SAMPLES
-                and now - off_since >= LINK_DISENGAGE_SETTLE_SEC
+                and latches[-1][0] - off_since >= LINK_DISENGAGE_SETTLE_SEC
             ):
                 return
             if now >= deadline:
