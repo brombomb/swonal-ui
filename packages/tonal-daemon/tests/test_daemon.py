@@ -2800,6 +2800,39 @@ async def test_startup_whose_reader_stops_during_bring_up_goes_to_link_recovery(
         await _stop_loop(bridge)
 
 
+async def test_fault_with_the_latch_still_on_retries_the_disengage(monkeypatch):
+    """FAULT never commands resistance, so weight_enabled True in FAULT only means "possibly on".
+    If the startup disengage write fails once but the link stays usable and the board keeps
+    reporting its latch on, the uncommanded-engage guard retries the disengage (at its bounded
+    rate) instead of skipping because weight_enabled is True. FAULT stays."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log, latch_on=True)
+    real_disable = ctrl.disable_resistance
+
+    def disable_eio_once():
+        ctrl.disable_resistance = real_disable
+        ctrl._write("disable_resistance")
+        raise OSError(5, "write failed: [Errno 5] I/O error")  # one-off; the link stays up
+
+    ctrl.disable_resistance = disable_eio_once
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    with pytest.raises(motor_bridge_mod.DisengageNotConfirmedError):
+        await bridge.initialize()
+    try:
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+        bridge.update_heartbeat()  # a kiosk keeps the watchdog fed
+        assert await _wait_for(lambda: ctrl.telemetry.device_enabled is False, timeout=3.0)
+        assert _motor_writes(log, "ctrl") == ["disable_resistance", "disable_resistance"]
+        assert any(e.get("reason") == "UNCOMMANDED_HARDWARE_ENGAGE" for e in events)
+        assert bridge.weight_enabled is False
+        assert bridge.state == "FAULT"  # only a confirmed re-init clears FAULT
+    finally:
+        await _stop_loop(bridge)
+
+
 def test_startup_link_loss_during_bring_up_keeps_the_daemon_up(monkeypatch):
     """The daemon stays up (FAULT, reconnecting) instead of exiting when the first bring-up loses
     its reader."""

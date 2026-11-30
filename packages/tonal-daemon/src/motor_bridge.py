@@ -1701,9 +1701,16 @@ class MotorBridge:
     ENABLE_CMD_SETTLE_SEC = 1.5
 
     async def _check_uncommanded_engage(self, hw_enabled: bool) -> bool:
-        """Disengage if the motor board reports resistance on that the daemon did not command."""
+        """Disengage if the motor board reports resistance on that the daemon did not command.
+
+        weight_enabled only means a commanded engagement outside FAULT. In FAULT enables are
+        refused, and weight_enabled True only means "possibly on" (a disengage or enable write
+        failed, or a bring-up could not confirm off), so a latch that reads on there is not
+        commanded either: the guard retries the disengage at its bounded rate. FAULT stays.
+        """
         now = time.monotonic()
-        if not hw_enabled or self.weight_enabled or self.mock_mode or self.state == "STOCK_MODE":
+        commanded_on = self.weight_enabled and self.state != "FAULT"
+        if not hw_enabled or commanded_on or self.mock_mode or self.state == "STOCK_MODE":
             self._uncommanded_latch_since = None
             return False
         if now - self._last_enable_cmd_ts < self.ENABLE_CMD_SETTLE_SEC:
@@ -1716,10 +1723,15 @@ class MotorBridge:
         if now - self._last_uncommanded_alert_ts < 2.0:
             return False
         self._last_uncommanded_alert_ts = now
-        logger.critical(
-            "Motor board reports resistance ENGAGED that the daemon did not command "
-            "(e.g. a handle button handled by firmware). Disengaging."
-        )
+        if self.state == "FAULT":
+            logger.critical(
+                "Motor board still reports resistance ENGAGED in FAULT. Retrying the disengage."
+            )
+        else:
+            logger.critical(
+                "Motor board reports resistance ENGAGED that the daemon did not command "
+                "(e.g. a handle button handled by firmware). Disengaging."
+            )
         self._emit_event(
             {
                 "type": "safety_event",
