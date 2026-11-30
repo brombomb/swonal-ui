@@ -13,6 +13,7 @@ import {
   managedFieldsFromEntry,
   managedFieldsFromRow,
   managedHash,
+  part2Hash,
   reconcileExerciseCatalog,
 } from '../src/server/services/exerciseCatalog';
 import { serializePositionSet } from '../src/server/utils/armPositions';
@@ -114,8 +115,8 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
     await insertOldInstall(() => undefined);
     const before = await db.exercise.findMany();
     const result = await run();
-    // Push-Up's values never changed (#25 left it alone): it is only linked.
-    expect(result).toMatchObject({ inserted: 0, updated: 49, linked: 1, skipped: [] });
+    // Push-Up's positions never changed (#25 left it alone), but it is now off-Tonal: all 50 updated.
+    expect(result).toMatchObject({ inserted: 0, updated: 50, linked: 0, skipped: [] });
     for (const old of before) {
       const after = await db.exercise.findUniqueOrThrow({ where: { id: old.id } });
       const e = CATALOG_EXERCISES.find((x) => x.name === old.name)!;
@@ -126,13 +127,17 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
         allowedHeights: serializePositionSet(e.allowedHeights),
         allowedRotations: serializePositionSet(e.allowedRotations),
         allowedAngles: serializePositionSet(e.allowedAngles),
+        muscleGroups: JSON.stringify(e.muscleGroups),
+        place: e.place,
+        sides: e.sides,
+        tracking: e.tracking,
+        unilateral: e.unilateral,
         catalogKey: e.key,
-        catalogRev: 1,
+        catalogRev: e.rev,
         catalogHash: targetHash(e.key),
       });
-      const updated = e.key !== 'push-up';
-      expect(after.updatedAt.getTime(), e.key).toBe(old.updatedAt.getTime() + (updated ? 1 : 0));
-      expect(after.catalogAppliedAt?.getTime() ?? null, e.key).toBe(updated ? NOW.getTime() : null);
+      expect(after.updatedAt.getTime(), e.key).toBe(old.updatedAt.getTime() + 1);
+      expect(after.catalogAppliedAt?.getTime() ?? null, e.key).toBe(NOW.getTime());
     }
     // No second copy under the catalog id.
     expect(await db.exercise.count()).toBe(50);
@@ -148,7 +153,7 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
     await db.exercise.update({ where: { id: benchOldId }, data: { name: 'My Flat Bench', updatedAt: new Date(7_000) } });
 
     const result = await run();
-    expect(result).toMatchObject({ inserted: 0, updated: 48, skipped: [] });
+    expect(result).toMatchObject({ inserted: 0, updated: 49, skipped: [] });
     for (const e of CATALOG_EXERCISES) {
       const row = await db.exercise.findUniqueOrThrow({ where: { id: legacy(e.key).ids[0] } });
       expect(row.catalogKey, e.key).toBe(e.key);
@@ -500,6 +505,113 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
     expect(pushUp.mediaUrl).toBe(entry('push-up').mediaUrl);
     expect(pushUp.updatedAt.getTime()).toBe(5_001);
     expect(pushUp.catalogAppliedAt?.getTime()).toBe(later.getTime());
+  });
+
+  // ---- Part 3: muscleGroups, place, sides, tracking ----
+
+  /** A row as the previous version (part 2) left it: current old columns, its hash, no newer fields. */
+  const insertPart2Row = (key: string, extra: Record<string, unknown> = {}) => {
+    const e = entry(key);
+    return insertLegacyRow(e, {
+      id: e.id,
+      catalogKey: e.key,
+      catalogRev: 1,
+      catalogHash: part2Hash(managedFieldsFromEntry(e)),
+      ...extra,
+    });
+  };
+
+  it('upgrading from the previous version: untouched rows count as untouched, only changed moves are rewritten', async () => {
+    for (const e of CATALOG_EXERCISES) await insertPart2Row(e.key);
+    const before = new Map((await db.exercise.findMany()).map((r) => [r.id, r]));
+    const result = await run();
+    // Push-Up (now off-Tonal) and Alternating Reverse Lunge (now alternating) changed; the other 48
+    // only get the new hash.
+    expect(result).toMatchObject({ inserted: 0, updated: 2, linked: 48, newer: 0, skipped: [] });
+    for (const e of CATALOG_EXERCISES) {
+      const after = await db.exercise.findUniqueOrThrow({ where: { id: e.id } });
+      const old = before.get(e.id)!;
+      const changed = e.key === 'push-up' || e.key === 'alternating-reverse-lunge';
+      expect(after.catalogHash, e.key).toBe(targetHash(e.key));
+      expect(after.catalogRev, e.key).toBe(e.rev);
+      expect(after.updatedAt.getTime(), e.key).toBe(old.updatedAt.getTime() + (changed ? 1 : 0));
+      expect(after.catalogAppliedAt?.getTime() ?? null, e.key).toBe(changed ? NOW.getTime() : null);
+      if (!changed) expect([after.place, after.sides, after.tracking, after.muscleGroups], e.key).toEqual([null, null, null, null]);
+    }
+    expect(await db.exercise.findUniqueOrThrow({ where: { id: entry('push-up').id } })).toMatchObject({
+      place: 'off-tonal',
+      sides: 'together',
+      tracking: 'reps',
+      muscleGroups: '["Chest"]',
+    });
+    expect(await db.exercise.findUniqueOrThrow({ where: { id: entry('alternating-reverse-lunge').id } })).toMatchObject({
+      sides: 'alternating',
+      unilateral: true,
+    });
+    const settled = await snapshot();
+    expect(await run()).toMatchObject({ updated: 0, linked: 0 });
+    expect(await snapshot()).toBe(settled);
+  });
+
+  it('upgrading from the previous version: a row edited there stays edited', async () => {
+    await insertPart2Row('push-up', { notes: 'My own push-up cue' });
+    await run();
+    expect(await db.exercise.findUniqueOrThrow({ where: { id: entry('push-up').id } })).toMatchObject({
+      notes: 'My own push-up cue',
+      place: null,
+      catalogRev: 1,
+      catalogHash: part2Hash(managedFieldsFromEntry(entry('push-up'))),
+    });
+  });
+
+  it('a previous-version hash no longer counts once a newer field was set on the row', async () => {
+    // E.g. the owner marked Push-Up as on-Tonal on this version, and a previous-version peer then
+    // synced its own hash onto the row (sync keeps fields an older peer doesn't send).
+    await insertPart2Row('push-up', { place: 'tonal', sides: 'together', tracking: 'reps', muscleGroups: '["Chest"]' });
+    await run();
+    expect(await db.exercise.findUniqueOrThrow({ where: { id: entry('push-up').id } })).toMatchObject({ place: 'tonal' });
+  });
+
+  it('re-applies a move whose newer fields an older peer dropped while keeping the current hash', async () => {
+    // A newer engine wrote Push-Up (off-Tonal) and its hash; a previous-version peer synced the row
+    // back without the fields it doesn't know, then this engine was upgraded.
+    await insertPart2Row('push-up', { catalogRev: 2, catalogHash: targetHash('push-up'), updatedAt: new Date(7_000) });
+    expect(await run()).toMatchObject({ updated: 1 });
+    const after = await db.exercise.findUniqueOrThrow({ where: { id: entry('push-up').id } });
+    expect(after).toMatchObject({ place: 'off-tonal', catalogHash: targetHash('push-up') });
+    expect(after.updatedAt.getTime()).toBe(7_001);
+  });
+
+  it('keeps an owner’s change to a newer field, also back to its default', async () => {
+    await run();
+    const pushUpId = entry('push-up').id;
+    await db.exercise.update({ where: { id: pushUpId }, data: { place: 'tonal', updatedAt: new Date(5_000) } });
+    const before = await snapshot();
+    expect(await run(CATALOG_EXERCISES, new Date(NOW.getTime() + 60_000))).toMatchObject({ updated: 0, linked: 0 });
+    expect(await snapshot()).toBe(before);
+  });
+
+  it('an old seed’s row with a newer field changed is the owner’s edit, not an old seed row', async () => {
+    const row = await insertLegacyRow(preArmScales('bench-press'), { tracking: 'time' });
+    await run();
+    expect(await db.exercise.findUniqueOrThrow({ where: { id: row.id } })).toMatchObject({
+      recommendedRotation: 2,
+      tracking: 'time',
+      catalogKey: 'bench-press',
+      catalogHash: null,
+    });
+  });
+
+  it('a newer move never takes a differently named user exercise that holds its values', async () => {
+    // The user's own exercise, made before the move existed, with exactly the new move's values.
+    const mine = await insertLegacyRow({ ...newMove, name: 'My Sled Push' }, { updatedAt: new Date(9_000) });
+    const result = await run([...CATALOG_EXERCISES, newMove]);
+    expect(result).toMatchObject({ inserted: 51, skipped: [] });
+    expect(await db.exercise.findUniqueOrThrow({ where: { id: mine.id } })).toEqual(mine);
+    expect(await db.exercise.findUniqueOrThrow({ where: { id: newMove.id } })).toMatchObject({
+      name: newMove.name,
+      catalogKey: newMove.key,
+    });
   });
 
   it('does not apply an invalid catalog', async () => {

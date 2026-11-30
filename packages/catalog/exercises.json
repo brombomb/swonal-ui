@@ -6,6 +6,9 @@
       "rev": 1,
       "name": "Bench Press",
       "muscleGroup": "Chest",
+      "muscleGroups": [
+        "Chest"
+      ],
       "accessory": "BAR",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -17,6 +20,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Flat bench barbell press with Smart Bar.",
       "mediaUrl": "/media/chest-press.svg"
     },
@@ -26,6 +32,9 @@
       "rev": 1,
       "name": "Incline Bench Press",
       "muscleGroup": "Chest",
+      "muscleGroups": [
+        "Chest"
+      ],
       "accessory": "BAR",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -37,6 +46,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Upper chest focus on 30-degree incline bench.",
       "mediaUrl": "/media/chest-press.svg"
     },
@@ -46,6 +58,9 @@
       "rev": 1,
       "name": "Decline Bench Press",
       "muscleGroup": "Chest",
+      "muscleGroups": [
+        "Chest"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -57,6 +72,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Lower pectoral press using Smart Handles.",
       "mediaUrl": "/media/chest-press.svg"
     },
@@ -66,6 +84,9 @@
       "rev": 1,
       "name": "Cable Fly",
       "muscleGroup": "Chest",
+      "muscleGroups": [
+        "Chest"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 4,
       "recommendedRotation": 4,
@@ -82,6 +103,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Wide arm sweep keeping soft bend in elbows.",
       "mediaUrl": "/media/chest-press.svg"
     },
@@ -91,6 +115,9 @@
       "rev": 1,
       "name": "Incline Cable Fly",
       "muscleGroup": "Chest",
+      "muscleGroups": [
+        "Chest"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -102,6 +129,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Low-to-high fly targeting clavicular chest fibers.",
       "mediaUrl": "/media/chest-press.svg"
     },
@@ -111,6 +141,9 @@
       "rev": 1,
       "name": "Decline Cable Fly",
       "muscleGroup": "Chest",
+      "muscleGroups": [
+        "Chest"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 9,
       "recommendedRotation": 4,
@@ -122,6 +155,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "High-to-low cable crossover.",
       "mediaUrl": "/media/chest-press.svg"
     },
@@ -131,6 +167,9 @@
       "rev": 1,
       "name": "Single-Arm Chest Press",
       "muscleGroup": "Chest",
+      "muscleGroups": [
+        "Chest"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 4,
       "recommendedRotation": 4,
@@ -147,15 +186,21 @@
       ],
       "allowedAngles": [],
       "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Anti-rotation unilateral standing press.",
       "mediaUrl": "/media/chest-press.svg"
     },
     {
       "id": "2e907b66-18cb-523c-836d-736833bd2cf6",
       "key": "push-up",
-      "rev": 1,
+      "rev": 2,
       "name": "Push-Up",
       "muscleGroup": "Chest",
+      "muscleGroups": [
+        "Chest"
+      ],
       "accessory": "BODYWEIGHT",
       "recommendedHeight": 1,
       "recommendedRotation": 1,
@@ -164,6 +209,9 @@
       "allowedRotations": [],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "off-tonal",
+      "tracking": "reps",
       "notes": "Bodyweight warmup and chest finisher.",
       "mediaUrl": "/media/chest-press.svg"
     },
@@ -173,6 +221,9 @@
       "rev": 1,
       "name": "Lat Pulldown",
       "muscleGroup": "Back",
+      "muscleGroups": [
+        "Back"
+      ],
       "accessory": "BAR",
       "recommendedHeight": 9,
       "recommendedRotation": 4,
@@ -184,6 +235,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Kneeling or seated wide-grip lat pulldown.",
       "mediaUrl": "/media/lat-pulldown.svg"
     },
@@ -193,6 +247,9 @@
       "rev": 1,
       "name": "Neutral-Grip Lat Pulldown",
       "muscleGroup": "Back",
+      "muscleGroups": [
+        "Back"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 9,
       "recommendedRotation": 4,
@@ -204,6 +261,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Palms facing inward for deep lat stretch.",
       "mediaUrl": "/media/lat-pulldown.svg"
     },
@@ -213,6 +273,9 @@
       "rev": 1,
       "name": "Seated Cable Row",
       "muscleGroup": "Back",
+      "muscleGroups": [
+        "Back"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -224,6 +287,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Pull handles toward lower ribcage with braced core.",
       "mediaUrl": "/media/row.svg"
     },
@@ -233,6 +299,9 @@
       "rev": 1,
       "name": "Single-Arm Low Row",
       "muscleGroup": "Back",
+      "muscleGroups": [
+        "Back"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -244,6 +313,9 @@
       ],
       "allowedAngles": [],
       "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Unilateral row emphasizing scapular retraction.",
       "mediaUrl": "/media/row.svg"
     },
@@ -253,6 +325,9 @@
       "rev": 1,
       "name": "Bent-Over Barbell Row",
       "muscleGroup": "Back",
+      "muscleGroups": [
+        "Back"
+      ],
       "accessory": "BAR",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -264,6 +339,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Hinge at hips 45 degrees and row bar to navel.",
       "mediaUrl": "/media/row.svg"
     },
@@ -273,6 +351,9 @@
       "rev": 1,
       "name": "Face Pull",
       "muscleGroup": "Back",
+      "muscleGroups": [
+        "Back"
+      ],
       "accessory": "ROPE",
       "recommendedHeight": 9,
       "recommendedRotation": 4,
@@ -284,6 +365,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "External rotation rear-delt and upper-back health.",
       "mediaUrl": "/media/row.svg"
     },
@@ -293,6 +377,9 @@
       "rev": 1,
       "name": "Straight-Arm Pulldown",
       "muscleGroup": "Back",
+      "muscleGroups": [
+        "Back"
+      ],
       "accessory": "ROPE",
       "recommendedHeight": 9,
       "recommendedRotation": 4,
@@ -304,6 +391,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Lock elbows slightly and sweep rope to thighs.",
       "mediaUrl": "/media/lat-pulldown.svg"
     },
@@ -313,6 +403,9 @@
       "rev": 1,
       "name": "Standing Reverse Fly",
       "muscleGroup": "Back",
+      "muscleGroups": [
+        "Back"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 4,
       "recommendedRotation": 4,
@@ -329,6 +422,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Cross cables for rear deltoid and rhomboid activation.",
       "mediaUrl": "/media/row.svg"
     },
@@ -338,6 +434,9 @@
       "rev": 1,
       "name": "Single-Arm Lat Pulldown",
       "muscleGroup": "Back",
+      "muscleGroups": [
+        "Back"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 9,
       "recommendedRotation": 4,
@@ -349,6 +448,9 @@
       ],
       "allowedAngles": [],
       "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Unilateral overhead pull.",
       "mediaUrl": "/media/lat-pulldown.svg"
     },
@@ -358,6 +460,9 @@
       "rev": 1,
       "name": "Standing Overhead Press",
       "muscleGroup": "Shoulders",
+      "muscleGroups": [
+        "Shoulders"
+      ],
       "accessory": "BAR",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -369,6 +474,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Strict vertical barbell press overhead.",
       "mediaUrl": "/media/shoulder-press.svg"
     },
@@ -378,6 +486,9 @@
       "rev": 1,
       "name": "Seated Overhead Press",
       "muscleGroup": "Shoulders",
+      "muscleGroups": [
+        "Shoulders"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -389,6 +500,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Seated dual-handle shoulder press.",
       "mediaUrl": "/media/shoulder-press.svg"
     },
@@ -398,6 +512,9 @@
       "rev": 1,
       "name": "Lateral Raise",
       "muscleGroup": "Shoulders",
+      "muscleGroups": [
+        "Shoulders"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -409,6 +526,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Raise handles to shoulder height with controlled eccentric.",
       "mediaUrl": "/media/shoulder-press.svg"
     },
@@ -418,6 +538,9 @@
       "rev": 1,
       "name": "Single-Arm Cable Lateral Raise",
       "muscleGroup": "Shoulders",
+      "muscleGroups": [
+        "Shoulders"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -429,6 +552,9 @@
       ],
       "allowedAngles": [],
       "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Cross-body constant tension lateral raise.",
       "mediaUrl": "/media/shoulder-press.svg"
     },
@@ -438,6 +564,9 @@
       "rev": 1,
       "name": "Front Raise",
       "muscleGroup": "Shoulders",
+      "muscleGroups": [
+        "Shoulders"
+      ],
       "accessory": "BAR",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -449,6 +578,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Raise Smart Bar to eye level.",
       "mediaUrl": "/media/shoulder-press.svg"
     },
@@ -458,6 +590,9 @@
       "rev": 1,
       "name": "Arnold Press",
       "muscleGroup": "Shoulders",
+      "muscleGroups": [
+        "Shoulders"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -469,6 +604,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Rotational shoulder press.",
       "mediaUrl": "/media/shoulder-press.svg"
     },
@@ -478,6 +616,9 @@
       "rev": 1,
       "name": "Upright Row",
       "muscleGroup": "Shoulders",
+      "muscleGroups": [
+        "Shoulders"
+      ],
       "accessory": "BAR",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -489,6 +630,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Lead with elbows to upper chest height.",
       "mediaUrl": "/media/row.svg"
     },
@@ -498,6 +642,9 @@
       "rev": 1,
       "name": "Cable Shrug",
       "muscleGroup": "Shoulders",
+      "muscleGroups": [
+        "Shoulders"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -509,6 +656,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Upper trapezius elevation with 1-sec hold.",
       "mediaUrl": "/media/shoulder-press.svg"
     },
@@ -518,6 +668,9 @@
       "rev": 1,
       "name": "Bicep Curl",
       "muscleGroup": "Arms",
+      "muscleGroups": [
+        "Arms"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -529,6 +682,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Supinated cable curls keeping elbows pinned.",
       "mediaUrl": "/media/curl.svg"
     },
@@ -538,6 +694,9 @@
       "rev": 1,
       "name": "Barbell Bicep Curl",
       "muscleGroup": "Arms",
+      "muscleGroups": [
+        "Arms"
+      ],
       "accessory": "BAR",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -549,6 +708,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Constant-tension Smart Bar curl.",
       "mediaUrl": "/media/curl.svg"
     },
@@ -558,6 +720,9 @@
       "rev": 1,
       "name": "Hammer Curl",
       "muscleGroup": "Arms",
+      "muscleGroups": [
+        "Arms"
+      ],
       "accessory": "ROPE",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -569,6 +734,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Neutral-grip rope curl targeting brachialis.",
       "mediaUrl": "/media/curl.svg"
     },
@@ -578,6 +746,9 @@
       "rev": 1,
       "name": "Single-Arm Concentration Curl",
       "muscleGroup": "Arms",
+      "muscleGroups": [
+        "Arms"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -589,6 +760,9 @@
       ],
       "allowedAngles": [],
       "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Strict unilateral bicep peak isolation.",
       "mediaUrl": "/media/curl.svg"
     },
@@ -598,6 +772,9 @@
       "rev": 1,
       "name": "Overhead Bicep Curl",
       "muscleGroup": "Arms",
+      "muscleGroups": [
+        "Arms"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 9,
       "recommendedRotation": 4,
@@ -609,6 +786,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "High-pulley double-bicep pose curl.",
       "mediaUrl": "/media/curl.svg"
     },
@@ -618,6 +798,9 @@
       "rev": 1,
       "name": "Tricep Extension",
       "muscleGroup": "Arms",
+      "muscleGroups": [
+        "Arms"
+      ],
       "accessory": "ROPE",
       "recommendedHeight": 9,
       "recommendedRotation": 4,
@@ -629,6 +812,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Split rope at bottom for full tricep lockout.",
       "mediaUrl": "/media/tricep.svg"
     },
@@ -638,6 +824,9 @@
       "rev": 1,
       "name": "Overhead Tricep Extension",
       "muscleGroup": "Arms",
+      "muscleGroups": [
+        "Arms"
+      ],
       "accessory": "ROPE",
       "recommendedHeight": 9,
       "recommendedRotation": 4,
@@ -649,6 +838,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Long-head tricep stretch overhead.",
       "mediaUrl": "/media/tricep.svg"
     },
@@ -658,6 +850,9 @@
       "rev": 1,
       "name": "Single-Arm Tricep Kickback",
       "muscleGroup": "Arms",
+      "muscleGroups": [
+        "Arms"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -669,6 +864,9 @@
       ],
       "allowedAngles": [],
       "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Hinged unilateral tricep extension.",
       "mediaUrl": "/media/tricep.svg"
     },
@@ -678,6 +876,9 @@
       "rev": 1,
       "name": "Close-Grip Bench Press",
       "muscleGroup": "Arms",
+      "muscleGroups": [
+        "Arms"
+      ],
       "accessory": "BAR",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -689,6 +890,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Heavy compound tricep and inner chest press.",
       "mediaUrl": "/media/tricep.svg"
     },
@@ -698,6 +902,9 @@
       "rev": 1,
       "name": "Goblet Squat",
       "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs"
+      ],
       "accessory": "BAR",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -709,6 +916,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Front-racked Smart Bar squat.",
       "mediaUrl": "/media/squat.svg"
     },
@@ -718,6 +928,9 @@
       "rev": 1,
       "name": "Barbell Front Squat",
       "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs"
+      ],
       "accessory": "BAR",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -729,6 +942,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Quad-dominant front squat with upright torso.",
       "mediaUrl": "/media/squat.svg"
     },
@@ -738,6 +954,9 @@
       "rev": 1,
       "name": "Resisted Split Squat",
       "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -749,6 +968,9 @@
       ],
       "allowedAngles": [],
       "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Staggered stance quad and glute builder.",
       "mediaUrl": "/media/squat.svg"
     },
@@ -758,6 +980,9 @@
       "rev": 1,
       "name": "Bulgarian Split Squat",
       "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -769,15 +994,21 @@
       ],
       "allowedAngles": [],
       "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Rear foot elevated on bench.",
       "mediaUrl": "/media/squat.svg"
     },
     {
       "id": "db4636c3-c388-50a9-b6f5-e9d2d358dbbe",
       "key": "alternating-reverse-lunge",
-      "rev": 1,
+      "rev": 2,
       "name": "Alternating Reverse Lunge",
       "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -789,6 +1020,9 @@
       ],
       "allowedAngles": [],
       "unilateral": true,
+      "sides": "alternating",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Knee-friendly backward stepping lunge.",
       "mediaUrl": "/media/squat.svg"
     },
@@ -798,6 +1032,9 @@
       "rev": 1,
       "name": "Lateral Lunge",
       "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -809,6 +1046,9 @@
       ],
       "allowedAngles": [],
       "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Frontal plane hip mobility and adductor strength.",
       "mediaUrl": "/media/squat.svg"
     },
@@ -818,6 +1058,9 @@
       "rev": 1,
       "name": "Standing Calf Raise",
       "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs"
+      ],
       "accessory": "BAR",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -829,6 +1072,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Full plantarflexion pause at top.",
       "mediaUrl": "/media/squat.svg"
     },
@@ -838,6 +1084,9 @@
       "rev": 1,
       "name": "Romanian Deadlift",
       "muscleGroup": "Legs / Posterior",
+      "muscleGroups": [
+        "Legs / Posterior"
+      ],
       "accessory": "BAR",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -849,6 +1098,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Hip hinge keeping bar close to shins.",
       "mediaUrl": "/media/deadlift.svg"
     },
@@ -858,6 +1110,9 @@
       "rev": 1,
       "name": "Sumo Deadlift",
       "muscleGroup": "Legs / Posterior",
+      "muscleGroups": [
+        "Legs / Posterior"
+      ],
       "accessory": "BAR",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -869,6 +1124,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Wide stance posterior chain pull.",
       "mediaUrl": "/media/deadlift.svg"
     },
@@ -878,6 +1136,9 @@
       "rev": 1,
       "name": "Barbell Hip Thrust",
       "muscleGroup": "Legs / Posterior",
+      "muscleGroups": [
+        "Legs / Posterior"
+      ],
       "accessory": "BAR",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -889,6 +1150,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Back supported on bench for maximal glute drive.",
       "mediaUrl": "/media/deadlift.svg"
     },
@@ -898,6 +1162,9 @@
       "rev": 1,
       "name": "Single-Leg RDL",
       "muscleGroup": "Legs / Posterior",
+      "muscleGroups": [
+        "Legs / Posterior"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -909,6 +1176,9 @@
       ],
       "allowedAngles": [],
       "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Unilateral hamstring and balance hinge.",
       "mediaUrl": "/media/deadlift.svg"
     },
@@ -918,6 +1188,9 @@
       "rev": 1,
       "name": "Cable Pull-Through",
       "muscleGroup": "Legs / Posterior",
+      "muscleGroups": [
+        "Legs / Posterior"
+      ],
       "accessory": "ROPE",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -929,6 +1202,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Explosive hip extension with rope between legs.",
       "mediaUrl": "/media/deadlift.svg"
     },
@@ -938,6 +1214,9 @@
       "rev": 1,
       "name": "Pallof Press",
       "muscleGroup": "Core",
+      "muscleGroups": [
+        "Core"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 4,
       "recommendedRotation": 4,
@@ -954,6 +1233,9 @@
       ],
       "allowedAngles": [],
       "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Anti-rotation core stability press.",
       "mediaUrl": "/media/core.svg"
     },
@@ -963,6 +1245,9 @@
       "rev": 1,
       "name": "Standing Woodchopper",
       "muscleGroup": "Core",
+      "muscleGroups": [
+        "Core"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 9,
       "recommendedRotation": 4,
@@ -974,6 +1259,9 @@
       ],
       "allowedAngles": [],
       "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Diagonal oblique rotation across torso.",
       "mediaUrl": "/media/core.svg"
     },
@@ -983,6 +1271,9 @@
       "rev": 1,
       "name": "Kneeling Cable Crunch",
       "muscleGroup": "Core",
+      "muscleGroups": [
+        "Core"
+      ],
       "accessory": "ROPE",
       "recommendedHeight": 9,
       "recommendedRotation": 4,
@@ -994,6 +1285,9 @@
       ],
       "allowedAngles": [],
       "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Flex spine rather than hips under load.",
       "mediaUrl": "/media/core.svg"
     },
@@ -1003,6 +1297,9 @@
       "rev": 1,
       "name": "Rotational Lift",
       "muscleGroup": "Core",
+      "muscleGroups": [
+        "Core"
+      ],
       "accessory": "HANDLES",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
@@ -1014,6 +1311,9 @@
       ],
       "allowedAngles": [],
       "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
       "notes": "Low-to-high athletic rotational core drive.",
       "mediaUrl": "/media/core.svg"
     }

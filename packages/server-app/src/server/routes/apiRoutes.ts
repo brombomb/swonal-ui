@@ -36,8 +36,16 @@ import {
   positionSetSchema,
   positionValueSchema,
   serializeAllowedPositions,
-  toApiExercise,
 } from '../utils/armPositions';
+import {
+  explicitFieldsForCreate,
+  explicitFieldsForUpdate,
+  MuscleGroupListSchema,
+  PLACES,
+  SIDES,
+  toApiExerciseRow,
+  TRACKING,
+} from '../utils/exerciseFields';
 
 export interface DaemonCommandSender {
   sendToDaemon: (msg: Record<string, unknown>) => boolean;
@@ -370,7 +378,7 @@ const PUBLIC_USER_SELECT = {
         data: { mediaUrl },
       });
       bridge.broadcastToClients({ type: 'exercises_updated' });
-      res.json(toApiExercise(updated));
+      res.json(toApiExerciseRow(updated));
     } catch (err) {
       next(err);
     }
@@ -397,6 +405,12 @@ const PUBLIC_USER_SELECT = {
     allowedRotations: positionSetSchema('rotation').default([]),
     allowedAngles: positionSetSchema('angle').default([]),
     mediaUrl: SafeMediaUrlSchema.nullable().optional(),
+    // Optional; left out on update = keep. muscleGroups (main one first) also sets muscleGroup, and
+    // sides also sets unilateral.
+    muscleGroups: MuscleGroupListSchema.optional(),
+    place: z.enum(PLACES).optional(),
+    sides: z.enum(SIDES).optional(),
+    tracking: z.enum(TRACKING).optional(),
   });
 
   router.post('/exercises', async (req, res, next) => {
@@ -407,28 +421,45 @@ const PUBLIC_USER_SELECT = {
         res.status(400).json({ error: positionError });
         return;
       }
-      const { isUnilateral, unilateral, allowedHeights, allowedRotations, allowedAngles, ...rest } =
-        parsed;
-      const effectiveUnilateral = unilateral ?? isUnilateral ?? false;
+      const {
+        isUnilateral,
+        unilateral,
+        allowedHeights,
+        allowedRotations,
+        allowedAngles,
+        muscleGroups,
+        place,
+        sides,
+        tracking,
+        ...rest
+      } = parsed;
       const allowed = serializeAllowedPositions({ allowedHeights, allowedRotations, allowedAngles });
+      const fields = explicitFieldsForCreate({
+        muscleGroup: rest.muscleGroup,
+        muscleGroups,
+        unilateral: unilateral ?? isUnilateral ?? false,
+        place,
+        sides,
+        tracking,
+      });
       const created = await prisma.exercise.upsert({
         where: { name: rest.name },
         create: {
           ...rest,
           ...allowed,
-          unilateral: effectiveUnilateral,
+          ...fields,
           mediaUrl: rest.mediaUrl || null,
         },
         update: {
           ...rest,
           ...allowed,
-          unilateral: effectiveUnilateral,
+          ...fields,
           mediaUrl: rest.mediaUrl || null,
           deletedAt: null,
         },
       });
       bridge.broadcastToClients({ type: 'exercises_updated' });
-      res.status(201).json(toApiExercise(created));
+      res.status(201).json(toApiExerciseRow(created));
     } catch (err) {
       next(err);
     }
@@ -457,19 +488,31 @@ const PUBLIC_USER_SELECT = {
         res.status(400).json({ error: positionError });
         return;
       }
-      const { isUnilateral, unilateral, allowedHeights, allowedRotations, allowedAngles, ...rest } =
-        parsed;
-      const effectiveUnilateral = unilateral ?? isUnilateral;
+      const {
+        isUnilateral,
+        unilateral,
+        allowedHeights,
+        allowedRotations,
+        allowedAngles,
+        muscleGroups,
+        place,
+        sides,
+        tracking,
+        ...rest
+      } = parsed;
       const updated = await prisma.exercise.update({
         where: { id: req.params.id },
         data: {
           ...rest,
           ...serializeAllowedPositions({ allowedHeights, allowedRotations, allowedAngles }),
-          ...(effectiveUnilateral !== undefined ? { unilateral: effectiveUnilateral } : {}),
+          ...explicitFieldsForUpdate(
+            { muscleGroup: rest.muscleGroup, muscleGroups, unilateral: unilateral ?? isUnilateral, place, sides, tracking },
+            existing
+          ),
         },
       });
       bridge.broadcastToClients({ type: 'exercises_updated' });
-      res.json(toApiExercise(updated));
+      res.json(toApiExerciseRow(updated));
     } catch (err) {
       next(err);
     }
@@ -899,7 +942,7 @@ const PUBLIC_USER_SELECT = {
         include: { exercise: true },
         orderBy: { updatedAt: 'desc' },
       });
-      res.json(prs.map((pr) => ({ ...pr, exercise: toApiExercise(pr.exercise) })));
+      res.json(prs.map((pr) => ({ ...pr, exercise: toApiExerciseRow(pr.exercise) })));
     } catch (err) {
       next(err);
     }

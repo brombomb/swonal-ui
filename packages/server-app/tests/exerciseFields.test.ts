@@ -1,0 +1,238 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { prisma } from '../src/server/db';
+import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
+import { CATALOG_EXERCISES } from '../src/server/services/exerciseCatalog';
+
+type ApiExercise = {
+  id: string;
+  name: string;
+  muscleGroup: string;
+  muscleGroups: string[];
+  unilateral: boolean;
+  place: string;
+  sides: string;
+  tracking: string;
+};
+
+type PulledExercise = {
+  id: string;
+  muscleGroup: string;
+  muscleGroups: string[] | null;
+  unilateral: boolean;
+  place: string | null;
+  sides: string | null;
+  tracking: string | null;
+};
+
+// muscleGroups, place, sides and tracking over REST and sync.
+describe('Exercise fields muscleGroups, place, sides, tracking', () => {
+  let srv: SwonalServerHandle;
+  let baseUrl: string;
+  const stamp = Date.now();
+  const ids: string[] = [];
+  const names: string[] = [];
+  const name = (label: string) => {
+    const v = `Fields ${label} ${stamp}`;
+    names.push(v);
+    return v;
+  };
+  const id = (label: string) => {
+    const v = `fields-${label}-${stamp}`;
+    ids.push(v);
+    return v;
+  };
+
+  const send = async (method: 'POST' | 'PATCH', path: string, body: unknown) =>
+    fetch(`${baseUrl}${path}`, { method, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  const create = async (body: Record<string, unknown>) => {
+    const res = await send('POST', '/api/exercises', { muscleGroup: 'Legs', ...body });
+    expect(res.status).toBe(201);
+    return (await res.json()) as ApiExercise;
+  };
+  const patch = async (exId: string, body: Record<string, unknown>) => {
+    const res = await send('PATCH', `/api/exercises/${exId}`, body);
+    expect(res.status).toBe(200);
+    return (await res.json()) as ApiExercise;
+  };
+  const stored = (exId: string) =>
+    prisma.exercise.findUniqueOrThrow({
+      where: { id: exId },
+      select: { muscleGroup: true, muscleGroups: true, unilateral: true, place: true, sides: true, tracking: true },
+    });
+  const push = async (exercises: Record<string, unknown>[]) => {
+    const res = await fetch(`${baseUrl}/api/sync/push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'fields-test', pushedAtMs: Date.now(), exercises }),
+    });
+    expect(res.status).toBe(200);
+  };
+  const pull = async (exId: string) => {
+    const res = await fetch(`${baseUrl}/api/sync/pull?since=0`);
+    return ((await res.json()) as { exercises: PulledExercise[] }).exercises.find((e) => e.id === exId);
+  };
+  const later = (minutes: number) => Date.now() + minutes * 60_000;
+
+  beforeAll(async () => {
+    srv = await createSwonalServer({ port: 0, connectDaemonWs: false });
+    baseUrl = `http://127.0.0.1:${srv.port}`;
+  });
+
+  afterAll(async () => {
+    await prisma.exercise.deleteMany({ where: { OR: [{ id: { in: ids } }, { name: { in: names } }] } });
+    await srv.close();
+    await prisma.$disconnect();
+  });
+
+  it('REST create stores all four (defaults when left out) and returns them', async () => {
+    const plain = await create({ name: name('plain'), unilateral: true });
+    ids.push(plain.id);
+    expect(plain).toMatchObject({ muscleGroups: ['Legs'], place: 'tonal', sides: 'one-side', tracking: 'reps' });
+    expect(await stored(plain.id)).toEqual({
+      muscleGroup: 'Legs',
+      muscleGroups: '["Legs"]',
+      unilateral: true,
+      place: 'tonal',
+      sides: 'one-side',
+      tracking: 'reps',
+    });
+
+    const full = await create({
+      name: name('full'),
+      muscleGroups: [' Core ', 'Shoulders', 'Core', ''],
+      place: 'off-tonal',
+      sides: 'alternating',
+      tracking: 'time',
+    });
+    ids.push(full.id);
+    // muscleGroups sets muscleGroup (its first entry), sides sets unilateral.
+    expect(full).toMatchObject({
+      muscleGroup: 'Core',
+      muscleGroups: ['Core', 'Shoulders'],
+      unilateral: true,
+      place: 'off-tonal',
+      sides: 'alternating',
+      tracking: 'time',
+    });
+  });
+
+  it('REST rejects unknown values', async () => {
+    for (const bad of [{ place: 'gym' }, { sides: 'both' }, { tracking: 'sets' }]) {
+      const res = await send('POST', '/api/exercises', { name: name(`bad-${Object.keys(bad)[0]}`), muscleGroup: 'Legs', ...bad });
+      expect(res.status).toBe(400);
+    }
+  });
+
+  it('REST update keeps sides and unilateral, muscleGroup and muscleGroups consistent', async () => {
+    const ex = await create({ name: name('update'), muscleGroups: ['Back', 'Arms'], sides: 'alternating' });
+    ids.push(ex.id);
+    // unilateral alone keeps a one-sided value; false makes it together.
+    expect(await patch(ex.id, { unilateral: true })).toMatchObject({ sides: 'alternating', unilateral: true });
+    expect(await patch(ex.id, { unilateral: false })).toMatchObject({ sides: 'together', unilateral: false });
+    expect(await patch(ex.id, { unilateral: true })).toMatchObject({ sides: 'one-side', unilateral: true });
+    // muscleGroup alone moves to the front of the list.
+    expect(await patch(ex.id, { muscleGroup: 'Arms' })).toMatchObject({ muscleGroup: 'Arms', muscleGroups: ['Arms', 'Back'] });
+    expect(await patch(ex.id, { place: 'off-tonal', tracking: 'time' })).toMatchObject({ place: 'off-tonal', tracking: 'time' });
+  });
+
+  it('REST update of a row without the fields stores all four', async () => {
+    const row = await prisma.exercise.create({ data: { name: name('old row'), muscleGroup: 'Chest', unilateral: true } });
+    ids.push(row.id);
+    const res = await patch(row.id, { notes: 'cue' });
+    expect(res).toMatchObject({ muscleGroups: ['Chest'], place: 'tonal', sides: 'one-side', tracking: 'reps' });
+    expect(await stored(row.id)).toMatchObject({ muscleGroups: '["Chest"]', place: 'tonal', sides: 'one-side', tracking: 'reps' });
+  });
+
+  it('GET /api/exercises and /api/state return effective values for rows without them', async () => {
+    const row = await prisma.exercise.create({ data: { name: name('read'), muscleGroup: 'Core' } });
+    ids.push(row.id);
+    const list = (await (await fetch(`${baseUrl}/api/exercises`)).json()) as ApiExercise[];
+    expect(list.find((e) => e.id === row.id)).toMatchObject({
+      muscleGroups: ['Core'],
+      place: 'tonal',
+      sides: 'together',
+      tracking: 'reps',
+    });
+    const pushUp = list.find((e) => e.id === CATALOG_EXERCISES.find((c) => c.key === 'push-up')!.id);
+    expect(pushUp).toMatchObject({ place: 'off-tonal' });
+  });
+
+  it('sync: a create from an older peer leaves the fields unset; pulls send the stored values', async () => {
+    const exId = id('old-peer');
+    await push([{ id: exId, name: name('old peer'), muscleGroup: 'Back', unilateral: true, updatedAtMs: 10_000 }]);
+    expect(await stored(exId)).toMatchObject({ muscleGroups: null, place: null, sides: null, tracking: null, unilateral: true });
+    expect(await pull(exId)).toMatchObject({ muscleGroups: null, place: null, sides: null, tracking: null, unilateral: true });
+  });
+
+  it('sync: fields travel with a winning write; absent, null or invalid ones keep the stored value', async () => {
+    const exId = id('carry');
+    const exName = name('carry');
+    await push([
+      {
+        id: exId,
+        name: exName,
+        muscleGroup: 'Back',
+        muscleGroups: ['Back', 'Arms'],
+        unilateral: true,
+        place: 'off-tonal',
+        sides: 'alternating',
+        tracking: 'time',
+        updatedAtMs: 10_000,
+      },
+    ]);
+    expect(await pull(exId)).toMatchObject({
+      muscleGroups: ['Back', 'Arms'],
+      place: 'off-tonal',
+      sides: 'alternating',
+      tracking: 'time',
+    });
+
+    // An older peer: none of the fields. Kept; muscleGroup moves to the front, unilateral keeps alternating.
+    await push([{ id: exId, name: exName, muscleGroup: 'Arms', unilateral: true, updatedAtMs: later(1) }]);
+    expect(await stored(exId)).toMatchObject({
+      muscleGroup: 'Arms',
+      muscleGroups: '["Arms","Back"]',
+      place: 'off-tonal',
+      sides: 'alternating',
+      tracking: 'time',
+    });
+
+    // An older peer turning unilateral off makes it together.
+    await push([{ id: exId, name: exName, muscleGroup: 'Arms', unilateral: false, updatedAtMs: later(2) }]);
+    expect(await stored(exId)).toMatchObject({ sides: 'together', unilateral: false });
+
+    // Null and invalid values count as absent; the kiosk's JSON text form of muscleGroups is accepted.
+    await push([
+      {
+        id: exId,
+        name: exName,
+        muscleGroup: 'Arms',
+        muscleGroups: '["Core","Arms"]',
+        unilateral: false,
+        place: null,
+        sides: 'both',
+        tracking: 7,
+        updatedAtMs: later(3),
+      },
+    ]);
+    expect(await stored(exId)).toMatchObject({
+      muscleGroup: 'Core',
+      muscleGroups: '["Core","Arms"]',
+      place: 'off-tonal',
+      sides: 'together',
+      tracking: 'time',
+    });
+
+    // sides sets unilateral.
+    await push([{ id: exId, name: exName, muscleGroup: 'Core', unilateral: false, sides: 'one-side', updatedAtMs: later(4) }]);
+    expect(await stored(exId)).toMatchObject({ sides: 'one-side', unilateral: true });
+  });
+
+  it('sync: a losing write changes none of the fields', async () => {
+    const exId = id('lose');
+    const exName = name('lose');
+    await push([{ id: exId, name: exName, muscleGroup: 'Back', place: 'off-tonal', updatedAtMs: later(10) }]);
+    await push([{ id: exId, name: exName, muscleGroup: 'Back', place: 'tonal', tracking: 'time', updatedAtMs: 10_000 }]);
+    expect(await stored(exId)).toMatchObject({ place: 'off-tonal', tracking: null });
+  });
+});

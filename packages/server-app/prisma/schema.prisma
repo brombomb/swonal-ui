@@ -89,6 +89,12 @@ model Exercise {
   unilateral         Boolean          @default(false)
   notes               String?
   mediaUrl            String?
+  // Catalog fields (packages/catalog). null = no value yet (written before these fields existed, or
+  // by an older peer); reads use the default shown. Every writer on this version sets all four.
+  muscleGroups        String? // JSON array; null or "[]" = [muscleGroup]. muscleGroup stays the first one
+  place               String? // tonal | off-tonal; null = tonal
+  sides               String? // together | alternating | one-side; null = one-side if unilateral, else together
+  tracking            String? // reps | time; null = reps
   // Built-in catalog bookkeeping (packages/catalog/exercises.json); null key = the user's own exercise.
   catalogKey          String?
   catalogRev          Int?
