@@ -63,16 +63,18 @@ type SyncExercise = z.infer<typeof SyncExerciseSchema>;
  * the stored value. catalogKey is fill-only: a push can set it on a row where it is null, never change
  * or clear it. catalogRev and catalogHash (when set) travel with the row (last writer wins) unless the
  * row already belongs to another key. A null hash never clears a stored one (a peer whose catalog never
- * wrote the row doesn't undo what this one wrote; the kiosk pull does the same). All of them only follow an id match: a
- * row matched by name or key to a different server row keeps its own (so a catalog key never lands
- * on a user's own exercise that happens to share a move's name).
+ * wrote the row doesn't undo what this one wrote; the kiosk pull does the same).
+ * A row matched by name or key to a different server row takes none of them, unless it already holds
+ * this catalog key: then rev and hash follow the content that won, as on an id match (and as in the
+ * kiosk pull). So a catalog key never lands on a user's own exercise that shares a move's name.
  */
 function syncedCatalogFields(
   ex: SyncExercise,
   existing?: { catalogKey: string | null } | null,
   matchedById = true
 ) {
-  if (!matchedById) return {};
+  const sameKey = existing?.catalogKey != null && existing.catalogKey === ex.catalogKey;
+  if (!matchedById && !sameKey) return {};
   const keyAllowed = !existing || existing.catalogKey === null || existing.catalogKey === ex.catalogKey;
   return {
     ...(ex.catalogKey && keyAllowed ? { catalogKey: ex.catalogKey } : {}),

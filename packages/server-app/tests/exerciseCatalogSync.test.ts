@@ -189,4 +189,39 @@ describe('Catalog fields over sync and the startup reconcile', () => {
     expect((await prisma.exercise.findUniqueOrThrow({ where: { id: serverRow.id } })).name).toBe(serverRow.name);
   });
 
+  it('a winning push into the row already holding its key brings its rev and hash with the content', async () => {
+    // First pairing: this server is on rev 2 of a move, the kiosk (another id) still on rev 1, and the
+    // kiosk's write wins. The row then holds rev-1 content, so it must say rev 1 and carry the rev-1
+    // hash; otherwise the next start reads it as a user edit and never applies rev 2 again.
+    const h1 = 'd'.repeat(64);
+    const h2 = 'e'.repeat(64);
+    for (const via of ['name', 'key'] as const) {
+      const key = `paired-${via}-${stamp}`;
+      const serverRow = await prisma.exercise.create({
+        data: { name: name(`paired ${via}`), muscleGroup: 'Chest', notes: 'rev 2', catalogKey: key, catalogRev: 2, catalogHash: h2 },
+      });
+      ids.push(serverRow.id);
+      const kioskId = id(`paired-${via}`);
+      const res = await push([
+        {
+          id: kioskId,
+          name: via === 'name' ? serverRow.name : name(`paired ${via} kiosk`),
+          muscleGroup: 'Chest',
+          notes: 'rev 1',
+          catalogKey: key,
+          catalogRev: 1,
+          catalogHash: h1,
+          updatedAtMs: later(1),
+        },
+      ]);
+      expect(res.exerciseIdRemap[kioskId], via).toBe(serverRow.id);
+      expect(await prisma.exercise.findUniqueOrThrow({ where: { id: serverRow.id } }), via).toMatchObject({
+        notes: 'rev 1',
+        catalogKey: key,
+        catalogRev: 1,
+        catalogHash: h1,
+      });
+    }
+  });
+
 });
