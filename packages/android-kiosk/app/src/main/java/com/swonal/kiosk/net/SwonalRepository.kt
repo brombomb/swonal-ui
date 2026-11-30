@@ -191,6 +191,11 @@ const val WEIGHT_ON_NOT_CHANGED = "Turn the weight off first, then try again."
 const val SET_LOGGED_WEIGHT_ON = "Set logged. Turn the weight off, then tap Next."
 /** A step, exercise or workout change couldn't reach the motor, so nothing changed. */
 const val MOTOR_UNREACHABLE_NOT_CHANGED = "Can't reach the motor. Try again."
+/**
+ * A step, exercise or workout change to another attachment is held until a link can tell the motor
+ * (no link for longer than the grace, after one was seen), so nothing changed: retrying alone won't help.
+ */
+const val ATTACHMENT_CHANGE_NEEDS_MOTOR = "Can't reach the motor to change the attachment. Reconnect it, then try again."
 /** A routine set was logged, but the next step's attachment or weight couldn't reach the motor. */
 const val SET_LOGGED_MOTOR_UNREACHABLE = "Set logged. Can't reach the motor. Check the connection, then tap Next."
 /** The daemon held a handle / bar button engage: the attachment declared for the step hasn't landed yet. */
@@ -1967,6 +1972,14 @@ class SwonalRepository(
     }
 
     /**
+     * What a step, exercise or workout change that reached no link tells the lifter. With no motor
+     * expected any more ([motorLinkExpected]) such a change was held only for its attachment
+     * ([attachmentChangeUntold]), and stays held until a link is back, however often it is retried.
+     */
+    private fun motorUnreachableMessage(): String =
+        if (motorLinkExpected()) MOTOR_UNREACHABLE_NOT_CHANGED else ATTACHMENT_CHANGE_NEEDS_MOTOR
+
+    /**
      * @return [MotorSend.REFUSED] if locked, or the weight reads on with `allowWhileEngaged = false`;
      *   [MotorSend.NO_LINK] if no link was up to carry it; [MotorSend.SENT] otherwise.
      */
@@ -2601,7 +2614,7 @@ class SwonalRepository(
                 // active, so the sets of the workout still shown aren't logged into it.
                 if (session != null) restoreActiveSession(before, session.id)
                 if (exerciseChangeSeq.get() == request && !_uiStateFlow.value.authRequired) {
-                    val msg = if (sendResult == MotorSend.NO_LINK) MOTOR_UNREACHABLE_NOT_CHANGED else WEIGHT_ON_NOT_CHANGED
+                    val msg = if (sendResult == MotorSend.NO_LINK) motorUnreachableMessage() else WEIGHT_ON_NOT_CHANGED
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
                 }
                 return@launch
@@ -2726,7 +2739,7 @@ class SwonalRepository(
             ) {
                 // Not superseded, so the weight still reads on (or the send was refused, or reached
                 // no motor). Not shown if the kiosk locked: that refuses the send too.
-                val msg = if (sendResult == MotorSend.NO_LINK) MOTOR_UNREACHABLE_NOT_CHANGED else WEIGHT_ON_NOT_CHANGED
+                val msg = if (sendResult == MotorSend.NO_LINK) motorUnreachableMessage() else WEIGHT_ON_NOT_CHANGED
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
             }
         }

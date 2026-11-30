@@ -979,8 +979,9 @@ class StepChangeWeightOffTest {
         startRoutine(exercises = listOf("Bench Press", "Bench Press", "Front Squat"))
         dropLink()
         delay(700) // longer than the grace: no motor is expected any more
-        // The daemon may still expect and have the handles: the bar step isn't shown.
-        assertEquals(listOf(MOTOR_UNREACHABLE_NOT_CHANGED), messagesFrom(1) { repo.stepRoutine(2) })
+        // The daemon may still expect and have the handles: the bar step isn't shown, and the
+        // lifter is told it needs the motor back (not just to try again).
+        assertEquals(listOf(ATTACHMENT_CHANGE_NEEDS_MOTOR), messagesFrom(1) { repo.stepRoutine(2) })
         assertOnStep(0, "Bench Press")
         assertEquals(true to "HANDLES", repo.localDaemon.accessoryDeclaration())
         // Nor after a set logged on the step before it: logged once, held, and told why.
