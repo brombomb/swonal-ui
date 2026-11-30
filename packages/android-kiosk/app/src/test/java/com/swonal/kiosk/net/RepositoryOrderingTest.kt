@@ -7,9 +7,11 @@ import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.util.PlaintextTestCipher
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -173,6 +175,7 @@ class RepositoryOrderingTest {
     }
 
     private class Rig(
+        val scope: CoroutineScope,
         val repo: SwonalRepository,
         val localClient: LocalDaemonFailSafeClient,
         val daemon: FakeEndpoint,
@@ -201,7 +204,7 @@ class RepositoryOrderingTest {
         cleanup += { scope.cancel() }
         cleanup += { runCatching { repo.stop() } }
         repo.start()
-        return Rig(repo, localClient, daemon, server)
+        return Rig(scope, repo, localClient, daemon, server)
     }
 
     @Test
@@ -235,6 +238,11 @@ class RepositoryOrderingTest {
 
         val rig = startRig(daemon, server)
         val repo = rig.repo
+        val messages = CopyOnWriteArrayList<String>()
+        val effectsJob = rig.scope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            repo.effectsFlow.collect { if (it is KioskEffect.ShowMessage) messages += it.message }
+        }
+        cleanup += { effectsJob.cancel() }
         describeState = {
             val ui = repo.uiStateFlow.value
             "ws=${ui.wsConnected} daemon=${ui.daemonConnected} localReconciled=${rig.localClient.hasReconciledCurrentConnection()} " +
@@ -250,7 +258,15 @@ class RepositoryOrderingTest {
         }, "timed out waiting for both links up")
         repo.setAccessory("BAR")
         assertTrue(waitUntil("BAR on the daemon") { daemonAccessory.get() == "BAR" && serverAccessory.get() == "BAR" }, "timed out waiting for BAR on the daemon")
-        Thread.sleep(300)
+        // And the kiosk itself has handled frames showing BAR (so the change counts as arrived), not
+        // just the fake daemon: the local client's frame counter advances only after each frame's
+        // attachment report has been handled. Otherwise, on a slow machine, the restart below would
+        // strand an unconfirmed change, which by design blocks engaging until the lifter re-picks.
+        assertTrue(waitUntil("the kiosk seeing BAR") {
+            rig.localClient.lastLocalTelemetry.value?.accessory == "BAR" && repo.telemetryFlow.value.accessory == "BAR"
+        }, "timed out waiting for the kiosk seeing BAR")
+        val framesAtBar = rig.localClient.telemetrySnapshot().frames
+        assertTrue(waitUntil("BAR frames handled") { rig.localClient.telemetrySnapshot().frames >= framesAtBar + 5 }, "timed out waiting for BAR frames handled")
 
         // The daemon restarts between the engage's admission check and its handoff. The server
         // hasn't noticed yet, so its frames stay fresh and still say BAR.
@@ -294,7 +310,13 @@ class RepositoryOrderingTest {
             taps++
             waitUntil("enable after tap $taps", timeoutMs = 800) { "enable_weight" in reopened.sentTypes() }
         }
-        assertTrue("enable_weight" in reopened.sentTypes(), "no engage after $taps taps; ${describeState()}")
+        // If it never engaged, say why at a line of its own (CI's short output shows only the line).
+        if ("enable_weight" !in reopened.sentTypes()) {
+            assertFalse(messages.any { "may not have reached the motor" in it }, "a stranded change blocked engaging: $messages")
+            assertFalse(messages.any { "Waiting for the motor" in it }, "weight-off never confirmed: $messages")
+            assertFalse(messages.any { "Unable to reach the motor" in it }, "no socket for the handoff: $messages")
+        }
+        assertTrue("enable_weight" in reopened.sentTypes(), "no engage after $taps taps; $messages; ${describeState()}")
 
         // BAR was restored on that same connection before the enable.
         val types = reopened.received.toList()
