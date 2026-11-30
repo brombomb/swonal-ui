@@ -67,6 +67,12 @@ class LocalDaemonFailSafeClient(
         .writeTimeout(250, TimeUnit.MILLISECONDS)
         .build()
 
+    // The daemon releases the hardware and launches Android before acknowledging Stock mode.
+    private val stockHandoffHttpClient = emergencyHttpClient.newBuilder()
+        .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
+        .build()
+
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private val _connected = MutableStateFlow(false)
@@ -306,7 +312,7 @@ class LocalDaemonFailSafeClient(
                 .url(url)
                 .post("{}".toRequestBody(jsonMediaType))
                 .build()
-            emergencyHttpClient.newCall(req).execute().use { it.isSuccessful }
+            stockHandoffHttpClient.newCall(req).execute().use { it.isSuccessful }
         }.getOrDefault(false)
     }
 
