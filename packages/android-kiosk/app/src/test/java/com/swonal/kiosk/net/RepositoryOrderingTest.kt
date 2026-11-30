@@ -312,6 +312,11 @@ class RepositoryOrderingTest {
         }
         // If it never engaged, say why at a line of its own (CI's short output shows only the line).
         if ("enable_weight" !in reopened.sentTypes()) {
+            // Diagnostics, one cause per line (CI's short output shows only the line number).
+            assertEquals(2, daemon.conns.size, "the local daemon link reconnected again: ${daemon.conns.size}")
+            assertEquals(1, server.conns.size, "the server link reconnected: ${server.conns.size}")
+            assertFalse(messages.any { "The bar change may not have reached" in it }, "a stranded BAR change: $messages")
+            assertFalse(messages.any { "The handles change may not have reached" in it }, "a stranded HANDLES change: $messages")
             assertFalse(messages.any { "may not have reached the motor" in it }, "a stranded change blocked engaging: $messages")
             assertFalse(messages.any { "Waiting for the motor" in it }, "weight-off never confirmed: $messages")
             assertFalse(messages.any { "Unable to reach the motor" in it }, "no socket for the handoff: $messages")
