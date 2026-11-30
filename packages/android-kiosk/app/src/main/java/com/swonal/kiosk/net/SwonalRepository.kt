@@ -2862,6 +2862,13 @@ class SwonalRepository(
             // motor's attachment all end up matching the latest switch, whatever order the coroutines run in.
             val current = switchUserMutex.withLock {
                 if (switchUserSeq.get() != seq) return@withLock false
+                // The new lifter's default can change the current exercise's attachment. Loaded
+                // before they are shown, so the commit below follows without waiting on anything:
+                // the step never shows their attachment while the motor and the daemon's
+                // declaration still have the previous lifter's. Also before the slower user-scoped
+                // refresh (music can take seconds).
+                loadPreferredAccessories(listOf(userId))
+                if (switchUserSeq.get() != seq) return@withLock false
                 val nextState = localEngine.setActiveUser(userId)
                 _uiStateFlow.update { it.copy(sessionState = nextState) }
                 // The held count belongs to the previous user: drop it now, not on the next telemetry frame.
@@ -2874,9 +2881,6 @@ class SwonalRepository(
                         }
                     )
                 }
-                // The new lifter's default can change the current exercise's attachment. Load it and
-                // apply it before the slower user-scoped refresh (music can take seconds).
-                loadPreferredAccessories(listOf(userId))
                 // Under telemetryLock, like every step change's send and show: the attachment is
                 // resolved for the step shown, and declared to the daemon as its attachment.
                 synchronized(telemetryLock) {
