@@ -830,4 +830,29 @@ class StepChangeWeightOffTest {
         assertEquals("Rope Pushdown", repo.uiStateFlow.value.activeExercise?.name)
         assertEquals(listOf("ROPE"), accessoriesSent())
     }
+
+    @Test
+    fun `the Auto-Complete timer counts down after a V1 weight off and logs the counted reps`() = withRepo {
+        startRepo()
+        repo.setAutoCompleteTimerSec(3)
+        assertEquals(3, repo.uiStateFlow.value.autoCompleteTimerSec)
+        // As recorded on a V1: the board zeroes its rep counter in the weight-off frame.
+        listOf(0 to true, 2 to true, 3 to true, 4 to true, 0 to false).forEach { (reps, on) ->
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = on, repCount = reps))
+        }
+        assertEquals(4, repo.setRepCountFlow.value)
+        assertTrue(repo.uiStateFlow.value.autoCompleteCountdown != null, "the weight-off countdown must start")
+
+        // Frames keep coming while it runs out; it then logs the held count, not 0 or a prompt.
+        withTimeout(8_000) {
+            while (setsLogged() == 0) {
+                repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, repCount = 0))
+                delay(100)
+            }
+        }
+        val ui = repo.uiStateFlow.value
+        val logs = repo.localEngine.listSessions(userId("Alex"))
+            .first { it.id == ui.sessionState.activeSessionId }.setLogs
+        assertEquals(listOf(4), logs.map { it.repsCompleted })
+    }
 }

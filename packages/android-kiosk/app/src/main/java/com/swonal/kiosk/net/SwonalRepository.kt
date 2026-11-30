@@ -1359,7 +1359,7 @@ class SwonalRepository(
                 if (frame.repCount > oldReps) {
                     _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.REP_COMPLETE))
                 }
-                autoCompleteFire = updateAutoCompleteTimer(frame)
+                autoCompleteFire = updateAutoCompleteTimer(frame, setReps)
             }
 
             prevWeightEnabled = frame.weightEnabled
@@ -1488,8 +1488,11 @@ class SwonalRepository(
         return setKey to contextKey
     }
 
-    /** Called under [telemetryLock] for every frame. Returns non-null when the countdown just ran out. */
-    private fun updateAutoCompleteTimer(frame: TelemetryFrame): AutoCompleteFire? {
+    /**
+     * Called under [telemetryLock] for every frame, with the set's held rep count ([setRepTracker]).
+     * Returns non-null when the countdown just ran out.
+     */
+    private fun updateAutoCompleteTimer(frame: TelemetryFrame, setReps: Int): AutoCompleteFire? {
         val ui = _uiStateFlow.value
         // Off while locked, while the lock state is still being checked at startup, during a
         // safety cutout, while a workout is finishing, while the hardware shows as disconnected
@@ -1505,7 +1508,7 @@ class SwonalRepository(
         }
         val keys = autoCompleteKeys(ui, frame)
         val now = AutoCompleteSetTimer.nowMs()
-        val fire = autoCompleteTimer.onFrame(now, frame, keys.first, keys.second, seconds)
+        val fire = autoCompleteTimer.onFrame(now, frame, keys.first, keys.second, seconds, setReps)
         val countdown = autoCompleteTimer.countdown
 
         if (countdown != null) {

@@ -261,6 +261,9 @@ class AutoCompleteSetTimer {
      * @param contextKey the set's settings (routine step, target weight, mode). A change
      *   restarts the countdown but keeps the set's reps and cable ranges.
      * @param durationSec the active lifter's setting; `0` (Off) disables the countdown.
+     * @param repCount the set's rep count. The repository passes its held count
+     *   ([SetRepTracker.setReps]): the V1 board zeroes [TelemetryFrame.repCount] in the frame that
+     *   turns the weight off, which would read as a reset and never start the weight-off countdown.
      * @return `true` exactly once, when the countdown runs out.
      */
     fun onFrame(
@@ -268,9 +271,10 @@ class AutoCompleteSetTimer {
         frame: TelemetryFrame,
         setKey: String,
         contextKey: String,
-        durationSec: Int
+        durationSec: Int,
+        repCount: Int = frame.repCount
     ): Boolean {
-        val reps = frame.repCount
+        val reps = repCount
         val duration = normalizeSeconds(durationSec)
 
         // 0. Frames stopped for over a second (an outage or reconnect, possibly ending in a source
