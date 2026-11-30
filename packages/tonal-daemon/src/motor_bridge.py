@@ -920,6 +920,20 @@ class MotorBridge:
                     logger.critical("Hardware enable_resistance FAILED (weight may be on): %s", exc)
                     self.weight_enabled = True
                     self.state = "FAULT"
+                    if not self._link_lost:
+                        # The link may still work (the reader is alive): send a disengage now
+                        # instead of leaving a possible engagement to the watchdog or inactivity
+                        # cutoff, which fresh heartbeats and moving cables can hold off, and which
+                        # the uncommanded-engage guard skips while weight_enabled is True. FAULT
+                        # stays either way; weight_enabled is only cleared if the write succeeds.
+                        # A lost link is left to the reconnect, which disengages first.
+                        try:
+                            await self._disable_resistance_unlocked()
+                        except Exception as off_exc:
+                            logger.critical(
+                                "Fail-safe disengage after the failed enable also failed: %s",
+                                off_exc,
+                            )
                 raise
             if self._link_lost:
                 # Lost during the enable write. It may have reached the board, so count the weight

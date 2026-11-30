@@ -1206,16 +1206,25 @@ async def test_link_lost_during_enable_keeps_fault_and_skips_later_writes(monkey
         "link_lost_then_runtime_error",
         "write_raises_eio",
         "short_write",
+        "write_raises_eio_disengage_fails",
         "refused_before_write",
     ],
 )
 async def test_enable_that_raises_after_a_possible_send_counts_weight_as_on(monkeypatch, failure):
     """An enable call that raises after its write may have reached the board (link lost under
-    it, or an I/O error from the write) must leave the weight counted as possibly on, in FAULT.
-    A refusal raised before anything is written (swolectl's SafetyError) changes nothing."""
+    it, or an I/O error from the write) enters FAULT with the weight counted as possibly on.
+    While the link is still usable a disengage is sent at once; only if it succeeds is the weight
+    counted off (FAULT stays). A refusal raised before anything is written (swolectl's
+    SafetyError) changes nothing."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     log: list = []
     ctrl = LinkFakeController("ctrl", log)
+    if failure == "write_raises_eio_disengage_fails":
+        def disable_resistance():
+            log.append(("ctrl", "disable_resistance"))
+            raise OSError(5, "write failed: [Errno 5] I/O error")
+
+        ctrl.disable_resistance = disable_resistance
 
     def enable_resistance():
         if failure == "refused_before_write":
@@ -1241,14 +1250,25 @@ async def test_enable_that_raises_after_a_possible_send_counts_weight_as_on(monk
     try:
         with pytest.raises((OSError, RuntimeError)):
             await bridge.enable_resistance()
+        writes = [what for _name, what in log]
         if failure == "refused_before_write":
             assert bridge.weight_enabled is False
             assert bridge.state == "IDLE_WEIGHT_OFF"
+            assert "disable_resistance" not in writes
+        elif failure in ("write_raises_eio", "short_write"):
+            # The reader is still alive, so the fail-safe disengage goes out right after the
+            # failed enable, and its success counts the weight off. FAULT stays.
+            assert writes[-2:] == ["enable_resistance", "disable_resistance"]
+            assert bridge.weight_enabled is False
+            assert bridge.state == "FAULT"
         else:
             assert bridge.weight_enabled is True  # possibly engaged until a disengage clears it
             assert bridge.state == "FAULT"  # never ACTIVE_WEIGHT_ON, and enable stays refused
+        if failure == "write_raises_eio_disengage_fails":
+            assert writes[-2:] == ["enable_resistance", "disable_resistance"]
         if failure.startswith("link_lost_then"):
             assert any(e.get("reason") == "MOTOR_LINK_LOST" for e in events)
+            assert "disable_resistance" not in writes  # not on the dead link; the reconnect does it
     finally:
         bridge._loop_task.cancel()
         with pytest.raises(asyncio.CancelledError):
