@@ -559,6 +559,37 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
         s.bindText(2, oldId)
         s.step()
     }
+    // The canonical row may already be here (the insert below is then ignored): merge the old row into it,
+    // last writer wins on updated_at_ms, so a newer local edit or deletion isn't lost, and the result stays
+    // dirty if either row was. No-op when the canonical row is absent.
+    c.prepare(
+        """
+        UPDATE exercises SET
+            name = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN ? ELSE exercises.name END,
+            muscle_group = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.muscle_group ELSE exercises.muscle_group END,
+            accessory = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.accessory ELSE exercises.accessory END,
+            recommended_height = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.recommended_height ELSE exercises.recommended_height END,
+            recommended_rotation = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.recommended_rotation ELSE exercises.recommended_rotation END,
+            recommended_angle = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.recommended_angle ELSE exercises.recommended_angle END,
+            unilateral = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.unilateral ELSE exercises.unilateral END,
+            notes = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.notes ELSE exercises.notes END,
+            media_url = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.media_url ELSE exercises.media_url END,
+            allowed_heights = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.allowed_heights ELSE exercises.allowed_heights END,
+            allowed_rotations = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.allowed_rotations ELSE exercises.allowed_rotations END,
+            allowed_angles = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.allowed_angles ELSE exercises.allowed_angles END,
+            deleted_at_ms = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.deleted_at_ms ELSE exercises.deleted_at_ms END,
+            updated_at_ms = MAX(o.updated_at_ms, exercises.updated_at_ms),
+            dirty_sync = MAX(o.dirty_sync, exercises.dirty_sync)
+        FROM exercises AS o
+        WHERE exercises.id = ? AND o.id = ?
+        """.trimIndent()
+    ).useStmt { s ->
+        // The old row's name was set aside above; the canonical row takes the real one if the old row wins.
+        s.bindText(1, existingOld.name)
+        s.bindText(2, newId)
+        s.bindText(3, oldId)
+        s.step()
+    }
     c.prepare(
         """
         INSERT OR IGNORE INTO exercises(
