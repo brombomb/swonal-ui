@@ -60,7 +60,7 @@
 
 ## Pre-Built Releases & Distribution
 
-Because Tonal V1 is a **single, standardized, fixed hardware platform** (MediaTek MT8173, portrait 1080x1920, Android 6.0 Marshmallow with Magisk root), pre-built binaries are distributed directly — **no Android build tools or complex toolchains required**:
+Because Tonal V1 is a **single, standardized, fixed hardware platform** (MediaTek MT8163/MT8173, portrait 1080x1920, Android 6.0 Marshmallow with Magisk root), pre-built binaries are distributed directly — **no Android build tools or complex toolchains required**:
 
 ### 1. Pre-Built Android Kiosk APK (100% Standalone Default)
 Download the latest `swonal-kiosk.apk` from [GitHub Releases](https://github.com/brombomb/swonal-ui/releases) and install via Wi-Fi ADB (or deploy all-in-one with `./scripts/install-device.sh --target <TONAL_IP>:5555`):
