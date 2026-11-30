@@ -13,7 +13,9 @@ import argparse
 import gzip
 import hashlib
 import os
+import shlex
 import struct
+import subprocess
 import sys
 from pathlib import Path
 from typing import List, Tuple
@@ -387,6 +389,14 @@ def parse_args(argv: List[str]) -> argparse.Namespace:
     return parser.parse_args(argv)
 
 
+def format_shell_path(path: Path) -> str:
+    """Quote a filesystem path for copy-paste into the host shell."""
+    text = str(path)
+    if os.name == "nt":
+        return subprocess.list2cmdline([text])
+    return shlex.quote(text)
+
+
 def main(argv: List[str]) -> int:
     args = parse_args(argv)
     if not args.input.is_file():
@@ -410,7 +420,7 @@ def main(argv: List[str]) -> int:
     print(f"SHA-256: {sha256_hex}")
     print(f"Authorized ADB key: {args.adb_key}")
     print("Flash with mtkclient, e.g.:")
-    print(f"  python3 mtk.py w boot {args.output}")
+    print(f"  python3 mtk.py w boot {format_shell_path(args.output)}")
     return 0
 
 

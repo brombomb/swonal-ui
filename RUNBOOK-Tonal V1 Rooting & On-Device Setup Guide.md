@@ -115,8 +115,8 @@ python3 mtk.py rl ~/tonal-backup
 * **If nothing happens on USB power alone** (standard on Tonal V1 `MT8163` / `hwcode 0x8163`, `SBC/SLA/DAA: False`): with `mtkclient` still waiting, **switch the Tonal on** (Safety Warning 3). `mtkclient` catches Preloader/BROM within a few seconds (Linux `lsusb` shows `0e8d:2000 MediaTek MT65xx Preloader`; macOS shows `/dev/cu.usbmodem*`) and the Tonal's screen stays dark. If no device appears, switch it off, wait about 10 seconds and switch it on again. `device not accepting address, error -71` in `dmesg` means a poor USB connection: reseat the cable or try another USB port. Switch the Tonal off when the command finishes: every `mtkclient` command needs its own *start command → switch on → switch off* cycle.
 * Wait for the full partition dump to finish. **It is slow:** about 30 GB, mostly `userdata` (~25 GiB), at roughly 3 MB/s, so plan for 2.5–3 hours. To get the small partitions safe first, you can dump everything except `userdata` (`python3 mtk.py rl ~/tonal-backup --skip userdata`, 22 partitions + GPT, ~4 GB, ~25 min), then `userdata` on its own straight to an external drive (`python3 mtk.py r userdata /media/<drive>/userdata.bin`).
 * **Verification:**
-  1. Run `ls -lh ~/tonal-backup/boot.bin` and verify `boot.bin` exists and is exactly `16777216` bytes (`16 MiB`). Better, save the partition table (`python3 mtk.py printgpt > ~/tonal-backup/gpt.txt`) and check that **every** `.bin` file's byte size matches `Length * 512` (or `Length` if printed in bytes) in the GPT.
-  2. Record checksums (`cd ~/tonal-backup && sha256sum -- *.bin > SHA256SUMS`, or `shasum -a 256 *.bin > SHA256SUMS` on macOS), copy the entire `~/tonal-backup` folder (plus `userdata.bin`) to a second safe drive or NAS, and run `sha256sum -c SHA256SUMS` (`shasum -a 256 -c SHA256SUMS` on macOS) on the copy before continuing.
+  1. Verify `boot.bin` exists and is **exactly** `16777216` bytes (`16 MiB`) using `wc -c < ~/tonal-backup/boot.bin` (don't rely on rounded `ls -lh` output). Better, save the partition table (`python3 mtk.py printgpt > ~/tonal-backup/gpt.txt`) and check that **every** `.bin` file's byte size matches `Length * 512` (or `Length` if printed in bytes) in the GPT.
+  2. Record checksums in a subshell so your terminal stays inside `mtkclient` (`(cd ~/tonal-backup && sha256sum -- *.bin > SHA256SUMS)`, or `(cd ~/tonal-backup && shasum -a 256 -- *.bin > SHA256SUMS)` on macOS), copy the entire `~/tonal-backup` folder (plus `userdata.bin`) to a second safe drive or NAS, and verify the copy in a subshell (`(cd /path/to/backup-copy && sha256sum -c SHA256SUMS)`, or `(cd /path/to/backup-copy && shasum -a 256 -c SHA256SUMS)` on macOS) before continuing.
   3. Prove reads are repeatable: read `boot` once more to a different path (`python3 mtk.py r boot ~/boot-check.bin`) and confirm its SHA-256 matches `boot.bin`.
 * **`userdata` is encrypted** (Android full-disk encryption), so `userdata.bin` looks like random data with no filesystem signature. That is expected. Its key lives in the crypto footer in the `metadata` partition: keep `metadata.bin` with it, and only ever restore the two together, to the same Tonal.
 * **Optional:** the eMMC boot areas (MediaTek preloader) are not part of `rl`. Read them with `mkdir -p ~/tonal-boot-areas` and then `python3 mtk.py rf ~/tonal-boot-areas/boot1.bin --parttype boot1` (and the same with `boot2`). Keep them, but **never write them back**.
@@ -130,8 +130,9 @@ python3 mtk.py rl ~/tonal-backup
 
 ### Option A (Linux / Raspberry Pi 5 with `tonal-freedom`)
 
-* Patch `boot-to-patch.img` using the `tonal-freedom` `patcher.sh` routine.
+* Patch `~/boot-to-patch.img` using the `tonal-freedom` `patcher.sh` routine, which outputs a Magisk-patched boot image (for example, `~/magisk_patched.img`).
 * **Patching on a Raspberry Pi 5:** its default kernel uses 16 KB memory pages and Magisk's tools crash (`Segmentation fault ./magiskboot unpack`). Add `kernel=kernel8.img` under `[all]` in `/boot/firmware/config.txt`, reboot, and check `getconf PAGESIZE` prints `4096` before patching.
+* **Recommended next step for Tonal V1 Android 6.0 `user` builds:** pass the `patcher.sh` output image through **Option B, step 2** below (`scripts/patch-tonal-boot.py --input ~/magisk_patched.img --output ~/magisk_patched_adb.img`) so your image includes the Magisk v27 `u:r:magisk:s0` ADB/kiosk-unlock rules before flashing. (If you instead flash `patcher.sh`'s output directly, pass that file's path to `mtk.py w boot` and use the manual fallback in Step 5 if `bypass_kiosk` fails.)
 
 ### Option B (macOS / Windows / Any Host Using an Android Phone or Tablet + `scripts/patch-tonal-boot.py`)
 
@@ -140,17 +141,20 @@ If you are on **macOS (Apple Silicon)** or don't have a Linux host for `patcher.
 1. **Create a temporary Magisk-patched image on any Android phone/tablet:**
    - Enable **USB Debugging** on the helper Android device.
    - **Samsung Galaxy phones/tablets:** if **USB Debugging** or APK sideloading is blocked/grayed out, temporarily turn off **Settings → Security and privacy → Auto Blocker** (you can turn it back on as soon as you're done).
-   - Install **Magisk v27.0** and push your stock boot image:
+   - Check whether **Magisk** is already installed on the helper device before installing it (`adb shell pm path com.topjohnwu.magisk`). If it is **not** installed, sideload **Magisk v27.0** (if it is already installed, keep the existing installation and skip uninstalling it afterward):
      ```bash
-     adb install -r Magisk-v27.0.apk
+     # Skip `adb install` if the helper device already has Magisk installed:
+     adb shell pm path com.topjohnwu.magisk || adb install Magisk-v27.0.apk
      adb push ~/boot-to-patch.img /sdcard/Download/boot-to-patch.img
      ```
    - Open **Magisk** on the helper device → tap **Install** (next to Magisk) → **Select and Patch a File** → choose `boot-to-patch.img` → tap **LET'S GO**.
-   - Pull the resulting `magisk_patched-27000_*.img` back to your laptop, delete the files from `/sdcard/Download/`, and uninstall Magisk from the helper device:
+   - Pull the exact newly created `magisk_patched-27000_*.img` back to your laptop, then delete **only** the two files created by this procedure (and only uninstall Magisk if you installed it specifically for this step):
      ```bash
      adb shell ls -t /sdcard/Download/magisk_patched-*.img
-     adb pull /sdcard/Download/magisk_patched-27000_xxxxx.img ~/magisk_patched_plain.img
-     adb shell rm -f /sdcard/Download/boot-to-patch.img /sdcard/Download/magisk_patched-*.img
+     PATCHED_IMG="magisk_patched-27000_xxxxx.img"   # replace with the newest filename shown above
+     adb pull "/sdcard/Download/${PATCHED_IMG}" ~/magisk_patched_plain.img
+     adb shell rm -f /sdcard/Download/boot-to-patch.img "/sdcard/Download/${PATCHED_IMG}"
+     # Only run this if you installed Magisk temporarily on the helper device:
      adb uninstall com.topjohnwu.magisk
      ```
 2. **Inject ADB authorization, kiosk unlock, and shell `su` pre-grant with `scripts/patch-tonal-boot.py`:**
@@ -159,8 +163,9 @@ If you are on **macOS (Apple Silicon)** or don't have a Linux host for `patcher.
      2. `com.tonal.tonallauncher` is Device Owner holding Android **LockTask** mode (`LOCKED`), which hides the "Allow USB debugging?" dialog and blocks launching `com.topjohnwu.magisk` (`Error 5`).
      3. Tonal's Android 6.0 `user`-build `sbin/adbd` authenticates strictly against `/data/misc/adb/adb_keys` on full-disk-encrypted `/data` (which isn't mounted when `adbd` first starts), requires a trailing newline (`\n`), `0644` `system:shell`, and `restorecon` after `sys.boot_completed=1`, plus permissive SELinux and an `adbd` restart.
      4. Magisk v27's root domain is **`u:r:magisk:s0`** (not legacy `u:r:su:s0`), so pre-granting ADB shell `uid 2000` requires `exec u:r:magisk:s0`.
-   - Ensure your computer has an ADB key (`adb start-server` creates `~/.android/adbkey.pub` if missing), then run the zero-dependency Python script:
+   - Ensure your computer has an ADB key (`adb start-server` creates `~/.android/adbkey.pub` if missing), then run the zero-dependency Python script **from your `swonal-ui` checkout** (not from inside `mtkclient`):
      ```bash
+     cd /path/to/swonal-ui
      python3 scripts/patch-tonal-boot.py \
        --input ~/magisk_patched_plain.img \
        --output ~/magisk_patched_adb.img
@@ -169,9 +174,10 @@ If you are on **macOS (Apple Silicon)** or don't have a Linux host for `patcher.
 
 ### Flash `magisk_patched_adb.img` to `boot`
 
-* Re-connect in BROM mode (the same way as for the backup) and flash your patched boot image to the `boot` partition:
+* Switch back to your `mtkclient` directory, re-connect in BROM mode (the same way as for the backup), and flash your patched boot image to the `boot` partition:
 
 ```bash
+cd /path/to/mtkclient
 python3 mtk.py w boot ~/magisk_patched_adb.img
 # macOS example: ./mtk.sh w boot ~/magisk_patched_adb.img --serialport DETECT
 ```
@@ -266,19 +272,26 @@ The stock motor service logs `MCB Device: <part>_rev<rev>  FW: <version>` at eve
 
 Once Wi-Fi ADB (`:5555`) is active from Phase 1/2, you do **not** need a separate home server or manual Magisk scripts.
 
-First, launch **Termux** once after the installer pushes it (or right before running `install-device.sh` if already installed) so Android creates Termux's initial `/data/data/com.termux/files` directory and bootstrap environment:
+**On a fresh Tonal (Termux not yet installed/bootstrapped):** `scripts/install-device.sh` does not pause after Step 1 for Termux's first-run bootstrap extraction, and its Termux steps (`librespot` fallback / Python 3.8 dependencies) require `/data/data/com.termux/files` to exist first. Run these 3 commands from your `swonal-ui` checkout:
 
 ```bash
-adb shell am start -n com.termux/.app.TermuxActivity
+# 1. Install Swonal Kiosk + Termux APKs first (skipping Termux-dependent steps):
+./scripts/install-device.sh \
+  --target <TONAL_LAN_IP>:5555 \
+  --kiosk-apk /path/to/swonal-kiosk-vX.Y.Z.apk \
+  --skip-librespot --skip-daemon
+
+# 2. Launch Termux once on the Tonal and wait ~10-15s for its initial bootstrap prompt to appear:
+adb -s <TONAL_LAN_IP>:5555 shell am start -n com.termux/.app.TermuxActivity
+
+# 3. Run the remaining steps (librespot, Python 3.8 deps, tonal-daemon, and Kiosk launch):
+./scripts/install-device.sh \
+  --target <TONAL_LAN_IP>:5555 \
+  --kiosk-apk /path/to/swonal-kiosk-vX.Y.Z.apk \
+  --skip-apks
 ```
 
-Then run the automated installer from your macOS or Linux laptop:
-
-```bash
-./scripts/install-device.sh --target <TONAL_LAN_IP>:5555 --kiosk-apk /path/to/swonal-kiosk-vX.Y.Z.apk
-```
-
-*(Alternatively, copy the downloaded APK to `packages/device-assets/swonal-kiosk.apk` for automatic discovery without `--kiosk-apk`.)*
+*(If Termux is already installed and bootstrapped on your Tonal, run a single pass without `--skip-librespot --skip-daemon`: `./scripts/install-device.sh --target <TONAL_LAN_IP>:5555 --kiosk-apk /path/to/swonal-kiosk-vX.Y.Z.apk`. Alternatively, copy the downloaded APK to `packages/device-assets/swonal-kiosk.apk` for automatic discovery without `--kiosk-apk`.)*
 
 This automatically installs **Termux** (Android 5/6 legacy build), **Swonal Native Kiosk APK** (Standalone-First mode with embedded SQLite, `:53013` LAN Companion Web UI, and GeckoView ESR), **`librespot-aarch64`** (`99-swonal-librespot.sh`), and **`tonal-daemon`** (`98-swonal-daemon.sh`), and runs cleanly on macOS and Android 6.0 (handling `shasum`/`mktemp`/AppleDouble-free `tar`, preserving Termux's `3003` `inet` group during `su`, clearing expired Termux Android 5/6 `game.list`/`science.list` apt sources, propagating true remote exit codes, and detaching daemon/ADB restarts). Optionally pass `--server-url http://<SERVER_IP>:3000` only if pairing an external sync server.
 
