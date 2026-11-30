@@ -242,12 +242,15 @@ class StepChangeWeightOffTest {
     /**
      * Starts Bench (handles) -> Front Squat (bar) -> Rope Pushdown (rope), one set each, weight off.
      * [viaMotor]: wait for the daemon to receive the first step's attachment and weight (false when
-     * no daemon link is up).
+     * no daemon link is up). [exercises]: the steps' exercises instead (the first must be Bench).
      */
-    private suspend fun Harness.startRoutine(viaMotor: Boolean = true) {
+    private suspend fun Harness.startRoutine(
+        viaMotor: Boolean = true,
+        exercises: List<String> = listOf("Bench Press", "Front Squat", "Rope Pushdown")
+    ) {
         val ui = repo.uiStateFlow.value
         val alexId = ui.users.first { it.name == "Alex" }.id
-        val items = listOf("Bench Press", "Front Squat", "Rope Pushdown").map { name ->
+        val items = exercises.map { name ->
             WorkoutBlockItem(exerciseId = ui.exercises.first { it.name == name }.id, sets = 1, targetReps = 10, targetWeightLb = 30.0)
         }
         repo.startWorkoutTemplate(
@@ -260,7 +263,7 @@ class StepChangeWeightOffTest {
         )
         withTimeout(5_000) {
             while (repo.uiStateFlow.value.sessionState.activeSessionId == null ||
-                repo.uiStateFlow.value.routineSteps.size != 3 ||
+                repo.uiStateFlow.value.routineSteps.size != exercises.size ||
                 (viaMotor && (accessoriesSent() != listOf("HANDLES") || commands("set_weight").isEmpty()))
             ) delay(20)
         }
@@ -766,13 +769,13 @@ class StepChangeWeightOffTest {
     fun `a step shown during a long outage gets its attachment once the weight is off after the link is back`() = withRepo {
         repo.motorLinkGraceMs = 300L
         startRepo()
-        startRoutine()
+        startRoutine(exercises = listOf("Bench Press", "Bench Press", "Front Squat"))
         dropLink()
         delay(700) // longer than the grace: no motor is expected any more
-        // Next goes through with no link to carry its attachment.
+        // Next to a step with the same attachment goes through with no link to carry it.
         repo.stepRoutine(1)
-        assertOnStep(1, "Front Squat")
-        assertEquals("BAR", repo.pendingAttachmentResendForTest())
+        assertOnStep(1, "Bench Press")
+        assertEquals("HANDLES", repo.pendingAttachmentResendForTest())
 
         restoreLink()
         // Under load: the attachment waits.
@@ -783,7 +786,7 @@ class StepChangeWeightOffTest {
         streamFrames(weightOn = false, forMs = 500)
         streamFrames(weightOn = true, forMs = 200)
         streamFrames(weightOn = false, forMs = 500)
-        assertEquals(listOf("BAR"), accessoriesSent())
+        assertEquals(listOf("HANDLES"), accessoriesSent())
         assertEquals(emptyList<JsonObject>(), commands("set_weight"))
         assertEquals(null, repo.pendingAttachmentResendForTest())
     }
@@ -949,24 +952,70 @@ class StepChangeWeightOffTest {
     fun `a reconnect declares the step shown first, then resends its attachment once the weight is off`() = withRepo {
         repo.motorLinkGraceMs = 300L
         startRepo()
-        startRoutine()
+        startRoutine(exercises = listOf("Bench Press", "Bench Press", "Front Squat"))
         dropLink()
         delay(700) // longer than the grace: the step changes with no link to carry its attachment
         repo.stepRoutine(1)
-        assertOnStep(1, "Front Squat")
+        assertOnStep(1, "Bench Press")
         clearCommands()
 
         restoreLink()
         // The new socket's first command is the declaration, before any frame.
         withTimeout(5_000) { while (commandTypes().isEmpty()) delay(20) }
         assertEquals("expect_accessory", commandTypes().first())
-        assertEquals(listOf("BAR"), declarations())
+        assertEquals(listOf("HANDLES"), declarations())
         // Under load nothing more; once the weight reads off, the owed attachment follows.
         streamFrames(weightOn = true, forMs = 500)
-        assertEquals(listOf("expect:BAR"), attachmentCommands())
+        assertEquals(listOf("expect:HANDLES"), attachmentCommands())
         streamFrames(weightOn = false, forMs = 5_000) { accessoriesSent().isNotEmpty() }
         streamFrames(weightOn = false, forMs = 300)
+        assertEquals(listOf("expect:HANDLES", "set:HANDLES"), attachmentCommands())
+    }
+
+    @Test
+    fun `after a long outage a step with another attachment is held until the motor can be told`() = withRepo {
+        repo.motorLinkGraceMs = 300L
+        startRepo()
+        startRoutine(exercises = listOf("Bench Press", "Bench Press", "Front Squat"))
+        dropLink()
+        delay(700) // longer than the grace: no motor is expected any more
+        // The daemon may still expect and have the handles: the bar step isn't shown.
+        assertEquals(listOf(MOTOR_UNREACHABLE_NOT_CHANGED), messagesFrom(1) { repo.stepRoutine(2) })
+        assertOnStep(0, "Bench Press")
+        assertEquals(true to "HANDLES", repo.localDaemon.accessoryDeclaration())
+        // Nor after a set logged on the step before it: logged once, held, and told why.
+        repo.stepRoutine(1)
+        assertOnStep(1, "Bench Press")
+        assertEquals(listOf(SET_LOGGED_MOTOR_UNREACHABLE), messagesFrom(1) { repo.logCompletedSet(10) })
+        assertOnStep(1, "Bench Press")
+        assertEquals(listOf(SET_LOGGED_MOTOR_UNREACHABLE), messagesFrom(1) { repo.logCompletedSet(10) })
+        assertEquals(1, setsLogged())
+        assertEquals(true to "HANDLES", repo.localDaemon.accessoryDeclaration())
+        assertEquals(emptyList<JsonObject>(), motorChanges())
+
+        // The link is back and the weight reads off: Next declares the bar, then sends it.
+        restoreLink()
+        streamFrames(weightOn = false, forMs = 5_000) { accessoriesSent().isNotEmpty() }
+        streamFrames(weightOn = false, forMs = 300)
+        clearCommands()
+        repo.stepRoutine(1)
+        assertOnStep(2, "Front Squat")
+        withTimeout(5_000) { while (accessoriesSent() != listOf("BAR")) delay(20) }
         assertEquals(listOf("expect:BAR", "set:BAR"), attachmentCommands())
+    }
+
+    @Test
+    fun `with no Tonal ever seen a step with another attachment still applies after the grace`() = withRepo {
+        repo.motorLinkGraceMs = 300L
+        repo.localDaemon.stop()
+        withTimeout(5_000) { while (repo.localDaemon.connected.value) delay(20) }
+        startRoutine(viaMotor = false)
+        delay(700)
+        messages.clear()
+        repo.stepRoutine(1)
+        assertOnStep(1, "Front Squat")
+        delay(150)
+        assertEquals(emptyList<String>(), messages.toList())
     }
 
     @Test

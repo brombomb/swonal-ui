@@ -1923,6 +1923,8 @@ class SwonalRepository(
      * or none seen for longer than that) the step changes as it always has, so routines still run
      * without a Tonal and a long outage doesn't leave the kiosk stuck on a step; the attachment of
      * the step shown is resent once a link is back and the weight reads off ([pendingAttachmentResend]).
+     * Once a motor has been seen this run, though, a change to another attachment is held whatever
+     * this says ([attachmentChangeUntold]).
      */
     private fun motorLinkExpected(): Boolean {
         if (_uiStateFlow.value.hardwareConnected || localDaemon.connected.value) return true
@@ -1940,6 +1942,29 @@ class SwonalRepository(
     /** [MotorSend.NO_LINK] counts as sent when there is no motor to keep in step ([motorLinkExpected]). */
     private fun sentUnlessMotorExpected(result: MotorSend): MotorSend =
         if (result == MotorSend.NO_LINK && !motorLinkExpected()) MotorSend.SENT else result
+
+    /**
+     * The attachment a link last carried to the motor ([setAccessory]); null until one has this run.
+     */
+    @Volatile
+    private var lastCarriedAccessory: String? = null
+
+    /**
+     * Under [telemetryLock]: whether a step, exercise or workout change to [accessory] that no link
+     * carried must be held even with no motor expected any more ([motorLinkExpected]): a motor has
+     * been seen this run, and [accessory] isn't the attachment a link last carried to it (the one
+     * shown, if none has been). The daemon keeps its last declaration while the kiosk's socket is
+     * down (and across its own restart), so after a long outage it may still expect, and have, the
+     * old attachment: a Smart Handle press before the new declaration reaches it would engage on
+     * that one under a step that shows another (with the bar's tilt cutout off, say). Sending the
+     * declaration first on the next socket can't stop a press made before it. A change that keeps
+     * the attachment keeps the grace; with no motor ever seen (standalone, no Tonal) nothing changes.
+     */
+    private fun attachmentChangeUntold(accessory: String): Boolean {
+        if (motorLinkSeenAtMs == 0L) return false
+        val told = lastCarriedAccessory ?: _uiStateFlow.value.activeExercise?.let { attachmentOwedFor(it) }
+        return accessory != told
+    }
 
     /**
      * @return [MotorSend.REFUSED] if locked, or the weight reads on with `allowWhileEngaged = false`;
@@ -2058,7 +2083,9 @@ class SwonalRepository(
         } else {
             false
         }
-        return carried(sentLocal || sentServer)
+        val result = carried(sentLocal || sentServer)
+        if (result == MotorSend.SENT) lastCarriedAccessory = accessory
+        return result
     }
 
     /** Unit tests only: runs as [setAccessory] is called, before it checks the weight. */
@@ -2073,7 +2100,8 @@ class SwonalRepository(
      * Sends a step's or exercise's [accessory] (none if null) and then its weight ([sendWeight]),
      * each refused if the weight reads on by then (`allowWhileEngaged = false`); returns
      * [MotorSend.SENT], or why the first that wasn't sent wasn't. One that no link carried counts
-     * as sent only when there is no motor to keep in step ([motorLinkExpected]). If the attachment
+     * as sent only when there is no motor to keep in step ([motorLinkExpected]), and an attachment
+     * only if it is the one the motor was last told of ([attachmentChangeUntold]). If the attachment
      * went out but the weight didn't (it came on in between, or the link dropped), the screen is
      * still on the old step: with [disengageIfRefused] the weight is turned off, so that attachment
      * is never left under load. A weight no link carried is also taken back off the screen (the
@@ -2098,7 +2126,11 @@ class SwonalRepository(
                 declareAccessory(accessory)
             }
             val sent = setAccessory(accessory, allowWhileEngaged = false)
-            val attachment = sentUnlessMotorExpected(sent)
+            val attachment = if (sent == MotorSend.NO_LINK && attachmentChangeUntold(accessory)) {
+                MotorSend.NO_LINK
+            } else {
+                sentUnlessMotorExpected(sent)
+            }
             if (attachment != MotorSend.SENT) return attachment
             changeAttachmentSend = sent
         }
@@ -2221,10 +2253,12 @@ class SwonalRepository(
 
     /**
      * A motor link is back after a drop ([start]): a step, exercise or workout change shown while
-     * it was down (once no motor was expected any more, see [motorLinkExpected]) never reached the
-     * motor. The attachment of the exercise shown (the lifter's pick for it, if any) is resent once
-     * a telemetry frame from that link reads the weight off ([resendPendingAttachment]); not the
-     * weight, which the lifter may have set since.
+     * it was down (once no motor was expected any more, see [motorLinkExpected]; one that kept the
+     * attachment, see [attachmentChangeUntold]), or a pick made then, never reached the motor; nor
+     * may the attachment shown, if the daemon restarted meanwhile. The attachment of the exercise
+     * shown (the lifter's pick for it, if any) is resent once a telemetry frame from that link
+     * reads the weight off ([resendPendingAttachment]); not the weight, which the lifter may have
+     * set since.
      */
     private fun resendAttachmentAfterReconnect() {
         synchronized(telemetryLock) { markAttachmentResendPending() }
@@ -3705,7 +3739,9 @@ class SwonalRepository(
          * How long after a motor link was last seen a command it didn't carry still holds a step
          * change ([motorLinkExpected]): longer than either link takes to notice a stall (2.5 s) and
          * retry (backoff up to 4 s local, 8 s server), so a link that drops and comes back holds
-         * the step rather than show it without its setup.
+         * the step rather than show it without its setup. Only for a change that keeps the
+         * attachment the motor was last told of: once a motor has been seen this run, one to
+         * another attachment is held for as long as no link carries it (attachmentChangeUntold).
          */
         private const val MOTOR_LINK_GRACE_MS = 15_000L
 
