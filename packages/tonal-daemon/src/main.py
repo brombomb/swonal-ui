@@ -25,7 +25,12 @@ except ImportError:
 from src.ble_handles import BLEHandleManager
 from src.librespot_bridge import LibrespotBridge
 from src.mode_switcher import ModeSwitcher
-from src.motor_bridge import ButtonEngageRefused, DisengageNotConfirmedError, MotorBridge
+from src.motor_bridge import (
+    ButtonEngageRefused,
+    DisengageNotConfirmedError,
+    LinkLostDuringBringUpError,
+    MotorBridge,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -236,6 +241,10 @@ async def lifespan(_: FastAPI):
         # (enables refused; /health, telemetry, the watchdog and WEIGHT OFF work) so it can be
         # cleared the safe way with Switch to Custom Mode, instead of exiting with the weight unknown.
         logger.critical("Daemon starting with the motor in FAULT: %s", exc)
+    except LinkLostDuringBringUpError as exc:
+        # The link dropped during the first bring-up: the telemetry loop is already reconnecting
+        # (disengage first), as after any link loss. Stay up in FAULT rather than exit.
+        logger.critical("Daemon starting with the motor link lost: %s", exc)
     await ble.start()
     librespot = LibrespotBridge(mock_mode=motor.mock_mode)
     await librespot.start()

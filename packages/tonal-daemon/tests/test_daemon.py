@@ -2755,6 +2755,81 @@ async def test_link_lost_during_bring_up_keeps_fault(monkeypatch):
         await _stop_loop(bridge)
 
 
+@pytest.mark.parametrize("reader_stops", ["after_confirm", "before_confirm"])
+async def test_startup_whose_reader_stops_during_bring_up_goes_to_link_recovery(
+    monkeypatch, reader_stops
+):
+    """At startup the telemetry loop isn't running yet, so nothing has set _link_lost when the
+    reader thread dies during the bring-up. The bring-up checks the reader itself before it
+    commits: no success after an earlier off confirmation, and no DisengageNotConfirmedError for
+    a link that can't deliver telemetry. It hands the link to the reconnect instead."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.3)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log, latch_on=True)
+
+    def stop_reader():
+        ctrl._stop.set()
+        ctrl._thread.join(timeout=1.0)
+
+    if reader_stops == "after_confirm":
+        def send_raw(*_args, **_kwargs):  # the arm-sensor queries, after the confirmed disengage
+            ctrl._write("send_raw")
+            stop_reader()
+
+        ctrl.send_raw = send_raw
+    else:
+        real_disable = ctrl.disable_resistance
+
+        def disable_then_reader_stops():
+            stop_reader()
+            real_disable()
+
+        ctrl.disable_resistance = disable_then_reader_stops
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    try:
+        with pytest.raises(RuntimeError, match="link lost during bring-up") as raised:
+            await bridge.initialize()
+        assert not isinstance(raised.value, motor_bridge_mod.DisengageNotConfirmedError)
+        assert bridge._link_lost is True  # the telemetry loop reconnects (disengage first)
+        assert bridge.state == "FAULT"
+        assert any(e.get("reason") == "MOTOR_LINK_LOST" for e in events)
+    finally:
+        await _stop_loop(bridge)
+
+
+def test_startup_link_loss_during_bring_up_keeps_the_daemon_up(monkeypatch):
+    """The daemon stays up (FAULT, reconnecting) instead of exiting when the first bring-up loses
+    its reader."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.delenv("MOCK_TONAL", raising=False)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+
+    def send_raw(*_args, **_kwargs):
+        ctrl._stop.set()
+        ctrl._thread.join(timeout=1.0)
+
+    ctrl.send_raw = send_raw
+    made: list = []
+
+    def make_bridge(config):
+        bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+        made.append(bridge)
+        return bridge
+
+    monkeypatch.setattr(daemon_main, "MotorBridge", make_bridge)
+    monkeypatch.setattr(
+        daemon_main, "BLEHandleManager", lambda cfg, cb, mock_mode=False: BLEHandleManager(cfg, cb, mock_mode=True)
+    )
+    monkeypatch.setattr(daemon_main, "LibrespotBridge", lambda mock_mode=False: MagicMock(start=AsyncMock(), stop=AsyncMock()))
+    with TestClient(daemon_main.app) as client:  # startup must not raise
+        assert client.get("/health").json()["state"] == "FAULT"
+        assert made[0]._link_lost is True
+
+
 @pytest.mark.parametrize("cause", ["disengage_retried_ok", "firmware_mismatch"])
 async def test_reinit_from_fault_with_weight_off_still_disengages_first(monkeypatch, cause):
     """FAULT with weight_enabled False (the watchdog's retried disengage went through, or a

@@ -249,6 +249,14 @@ class DisengageNotConfirmedError(RuntimeError):
     """
 
 
+class LinkLostDuringBringUpError(RuntimeError):
+    """The motor link was lost (or its reader stopped) during a bring-up on that link.
+
+    The bridge is left in FAULT with _link_lost set, so the telemetry loop reconnects the way it
+    does after any link loss (new link, disengage first and confirmed).
+    """
+
+
 class _LatchSampleTap:
     """Collects the board's enable latch from every motor telemetry frame while capturing.
 
@@ -738,9 +746,16 @@ class MotorBridge:
                     self.weight_enabled = True  # not confirmed off: counts as possibly on
                     self.state = "FAULT"
             await self._bring_up_finish()
+            if not self._link_lost and self._controller_link_dead():
+                # The telemetry loop would notice a dead reader, but at startup it has only just
+                # been created, and poll_arm_sensors() swallows write errors. Check the reader
+                # before trusting the result, as the reconnect does, and hand the link to the
+                # reconnect (which disengages first): neither success nor "not confirmed".
+                await self._on_link_lost("serial reader stopped during bring-up")
             if self._link_lost:
-                # Declared by the telemetry loop (it doesn't take _cmd_lock) during the bring-up.
-                raise RuntimeError(
+                # Declared by the telemetry loop (it doesn't take _cmd_lock) during the bring-up,
+                # or just above.
+                raise LinkLostDuringBringUpError(
                     "Motor board link lost during bring-up (reconnecting; the reconnect disengages first)"
                 )
         except Exception as exc:
