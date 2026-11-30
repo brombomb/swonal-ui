@@ -3016,6 +3016,35 @@ async def test_fault_with_the_latch_still_on_retries_the_disengage(monkeypatch):
         await _stop_loop(bridge)
 
 
+async def test_latch_on_after_the_bring_up_confirmed_off_is_disengaged_by_the_guard(monkeypatch):
+    """The bring-up's confirmation covers its settle window. If the board latches on later (here
+    during the arm-sensor queries that finish the bring-up), that is an uncommanded engage: the
+    bridge reports IDLE_WEIGHT_OFF with weight_enabled False, and the uncommanded-engage guard
+    disengages it within its grace time."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log, latch_on=True)
+
+    def send_raw(*_args, **_kwargs):
+        if not any(what == "latched" for _n, what in log):
+            log.append(("ctrl", "latched"))
+            ctrl._new_sample(device_enabled=True)  # e.g. handle button 2, handled by firmware
+
+    ctrl.send_raw = send_raw
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    await bridge.initialize()
+    try:
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+        assert ctrl.telemetry.device_enabled is True  # latched on after the confirmation
+        assert await _wait_for(lambda: ctrl.telemetry.device_enabled is False, timeout=2.0)
+        assert _motor_writes(log, "ctrl").count("disable_resistance") == 2
+        assert any(e.get("reason") == "UNCOMMANDED_HARDWARE_ENGAGE" for e in events)
+    finally:
+        await _stop_loop(bridge)
+
+
 def test_startup_link_loss_during_bring_up_keeps_the_daemon_up(monkeypatch):
     """The daemon stays up (FAULT, reconnecting) instead of exiting when the first bring-up loses
     its reader."""
