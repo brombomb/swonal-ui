@@ -142,10 +142,10 @@ class ArmSetupDiagramView @JvmOverloads constructor(
         panelLeftCx = panelW * 0.5f
         panelRightCx = wf - panelW * 0.5f
         fanRadius = dp(17f).coerceAtMost(panelW * 0.26f)
-        // The fan reaches R+3dp inward and ~6dp outward (wall stub): centre that span in the panel.
+        // The fan faces outward: it reaches R+3dp outward and ~6dp inward (wall stub): centre that span in the panel.
         val fanShift = (fanRadius + dp(3f) - dp(6f)) * 0.5f
-        fanLeftX = panelLeftCx - fanShift
-        fanRightX = panelRightCx + fanShift
+        fanLeftX = panelLeftCx + fanShift
+        fanRightX = panelRightCx - fanShift
         wallY = headerY + dp(22f)
         numbersY = hf - dp(10f)
         sideLabelY = numbersY - dp(15f)
@@ -228,11 +228,12 @@ class ArmSetupDiagramView @JvmOverloads constructor(
         // Top-down rotation fan on the arm's side: wall line, latch dots, allowed latches, live swing.
         strokePaint.color = ColorMath.withAlpha(p.textMuted, 0.55f * dim)
         strokePaint.strokeWidth = dp(2f)
-        val inward = if (isLeft) 1f else -1f
-        canvas.drawLine(fx - inward * dp(6f), wallY, fx + inward * (fanRadius + dp(4f)), wallY, strokePaint)
+        val outward = if (isLeft) -1f else 1f
+        canvas.drawLine(fx - outward * dp(6f), wallY, fx + outward * (fanRadius + dp(4f)), wallY, strokePaint)
         fillPaint.color = ghostFaint
         arcRect.set(fx - fanRadius, wallY - fanRadius, fx + fanRadius, wallY + fanRadius)
-        canvas.drawArc(arcRect, if (isLeft) 0f else 65f, 115f, true, fillPaint)
+        // Swing range 0..115 deg, from the outward wall direction down (see fanAngle).
+        canvas.drawArc(arcRect, if (isLeft) 65f else 0f, 115f, true, fillPaint)
         fillPaint.color = ColorMath.withAlpha(p.textMuted, 0.7f * dim)
         for (r in 1..6) {
             val a = Math.toRadians(fanAngle(ArmSetupDiagram.rotationDegrees(r), isLeft).toDouble())
@@ -307,8 +308,8 @@ class ArmSetupDiagramView @JvmOverloads constructor(
     /** Canvas angle (clockwise from +x) of an arm tilted [tiltDeg] from straight down, pointing outward. */
     private fun frontAngle(tiltDeg: Float, isLeft: Boolean) = if (isLeft) 90f + tiltDeg else 90f - tiltDeg
 
-    /** Canvas angle of a swing [swingDeg] away from the wall (0 = stowed, pointing inward along the wall). */
-    private fun fanAngle(swingDeg: Float, isLeft: Boolean) = if (isLeft) swingDeg else 180f - swingDeg
+    /** Canvas angle of a swing [swingDeg] away from the wall (0 = stowed, along the wall toward the outside). */
+    private fun fanAngle(swingDeg: Float, isLeft: Boolean) = ArmSetupDiagram.fanCanvasAngle(swingDeg, isLeft)
 
     private fun partColor(status: ArmPartStatus): Int = when (status) {
         ArmPartStatus.IN_SET -> if (palette.isDark) 0xFF34D399.toInt() else 0xFF059669.toInt()

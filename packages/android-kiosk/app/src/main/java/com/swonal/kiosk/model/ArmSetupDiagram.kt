@@ -91,6 +91,13 @@ object ArmSetupDiagram {
     fun rotationDegrees(rotation: Int): Float = ROTATION_DEGREES[rotation.coerceIn(1, ROTATION_DEGREES.size - 1)]
 
     /**
+     * Canvas angle (degrees clockwise from +x, y down) of a rotation-fan ray [swingDeg] away from the wall, for the
+     * fan drawn on the arm's own side. The fans face outward: 0 (stowed) runs along the wall toward the outside
+     * (left for the left arm, right for the right arm), and the swing opens downward, away from the wall.
+     */
+    fun fanCanvasAngle(swingDeg: Float, isLeft: Boolean): Float = if (isLeft) 180f - swingDeg else swingDeg
+
+    /**
      * Everything about the exercise that changes the drawing: the allowed sets, the recommended values
      * (the ghost arm) and one-arm. The kiosk redraws when this, the alignment status or the arms change.
      */

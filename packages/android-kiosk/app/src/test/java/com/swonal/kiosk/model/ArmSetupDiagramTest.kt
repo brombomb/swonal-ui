@@ -191,6 +191,21 @@ class ArmSetupDiagramTest {
     }
 
     @Test
+    fun `rotation fans face outward on each arm's side`() {
+        // Canvas angles: 0 = right (+x), 90 = down, 180 = left.
+        // Stowed (R1) runs along the wall toward the outside: left arm to the left, right arm to the right.
+        assertEquals(180f, ArmSetupDiagram.fanCanvasAngle(ArmSetupDiagram.rotationDegrees(1), isLeft = true))
+        assertEquals(0f, ArmSetupDiagram.fanCanvasAngle(ArmSetupDiagram.rotationDegrees(1), isLeft = false))
+        // Straight out from the wall (R5) points down for both, and the two sides mirror each other.
+        assertEquals(90f, ArmSetupDiagram.fanCanvasAngle(ArmSetupDiagram.rotationDegrees(5), isLeft = true))
+        assertEquals(90f, ArmSetupDiagram.fanCanvasAngle(ArmSetupDiagram.rotationDegrees(5), isLeft = false))
+        for (r in 1..6) {
+            val d = ArmSetupDiagram.rotationDegrees(r)
+            assertEquals(180f, ArmSetupDiagram.fanCanvasAngle(d, isLeft = true) + ArmSetupDiagram.fanCanvasAngle(d, isLeft = false))
+        }
+    }
+
+    @Test
     fun `between notches (defensive, the daemon holds the last notch) keeps the last notch and is never in the set`() {
         val set = ArmSetupDiagram.build(frame(5 to 5, 5 to 5, 2 to 2), row)
         val moving = ArmSetupDiagram.build(frame(0 to 5, 0 to 5, 2 to 2, leftUnlocked = true), row, previous = set)
