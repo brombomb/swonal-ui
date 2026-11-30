@@ -567,9 +567,9 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
         """
         INSERT OR IGNORE INTO exercises(
             id, name, muscle_group, accessory, recommended_height, recommended_rotation, recommended_angle,
-            unilateral, notes, media_url, updated_at_ms, dirty_sync,
-            allowed_heights, allowed_rotations, allowed_angles, deleted_at_ms
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+            unilateral, notes, media_url, updated_at_ms,
+            allowed_heights, allowed_rotations, allowed_angles, deleted_at_ms, dirty_sync
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT dirty_sync FROM exercises WHERE id = ?))
         """.trimIndent()
     ).useStmt { s ->
         s.bindText(1, newId)
@@ -586,6 +586,9 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
         bindAllowedSets(s, 12, existingOld.toPublicExercise())
         // A deleted local row stays deleted under the canonical id; the pull's LWW decides from there.
         bindNullableLong(s, 15, existingOld.deletedAtMs)
+        // So does a dirty one stay dirty: the pull's LWW sees a local edit, and an edit made after the
+        // push was collected is still pushed (markPushedClean only clears rows up to the pushed stamp).
+        s.bindText(16, oldId)
         s.step()
     }
     // The canonical row keeps the local catalog bookkeeping (the pull then fills or keeps it).

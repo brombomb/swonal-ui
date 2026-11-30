@@ -404,6 +404,42 @@ class ExerciseCatalogReconcileTest {
     }
 
     @Test
+    fun `an id remap keeps a dirty local row dirty, so its newer edit is kept and still pushed`() = runBlocking {
+        run()
+        val flyLocal = entry("cable-fly").id
+        val faceLocal = entry("face-pull").id
+        exec("UPDATE exercises SET notes = 'kiosk edit', updated_at_ms = 6000, dirty_sync = 1 WHERE id IN ('$flyLocal', '$faceLocal')")
+        val bundle = db.exportRestoreBundle().exercises
+        // First sync: the server holds both under other ids with older stamps, Cable Fly under another
+        // name (key merge), Face Pull under its name (name merge). The newer local edits win.
+        db.applyPulledSync(SyncPullResponse(exercises = listOf(
+            bundle.first { it.id == flyLocal }.copy(id = "server-fly", name = "Cable Crossover", notes = "server", updatedAtMs = 2_000),
+            bundle.first { it.id == faceLocal }.copy(id = "server-face", notes = "server", updatedAtMs = 2_000)
+        )), preferRemoteOnInitialImport = true)
+        for (id in listOf("server-fly", "server-face")) {
+            val r = row(id)!!
+            assertEquals("kiosk edit", r.notes, id)
+            assertEquals(1, r.dirty, id)
+        }
+        assertTrue(db.collectSyncPushRequest().exercises.map { it.id }.containsAll(listOf("server-fly", "server-face")))
+
+        // Push acknowledged with a remap: a row edited after the push was collected stays dirty, the
+        // other one is clean.
+        val benchLocal = entry("bench-press").id
+        val rowLocal = entry("bicep-curl").id
+        exec("UPDATE exercises SET dirty_sync = 0")
+        exec("UPDATE exercises SET dirty_sync = 1, updated_at_ms = 5000 WHERE id IN ('$benchLocal', '$rowLocal')")
+        val pushed = db.collectSyncPushRequest()
+        exec("UPDATE exercises SET notes = 'after the push', updated_at_ms = 7000 WHERE id = '$benchLocal'")
+        db.markPushedClean(pushed, mapOf(benchLocal to "server-bench", rowLocal to "server-curl"))
+        row("server-bench")!!.let {
+            assertEquals("after the push", it.notes)
+            assertEquals(1, it.dirty)
+        }
+        assertEquals(0, row("server-curl")!!.dirty)
+    }
+
+    @Test
     fun `a reconcile that throws rolls back only its own writes, startup and demo seeding go on`() = runBlocking {
         // Injected failure: inserting the 8th entry (Push-Up) aborts.
         exec(
