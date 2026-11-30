@@ -45,13 +45,15 @@ def build_init_tonal_adb_rc(remove_device_owner: bool, pregrant_shell_su: bool) 
     shell_su_line = ""
     if pregrant_shell_su:
         # Guard with a one-time marker file because Magisk v27's "Revoke" deletes the
-        # policy row rather than storing a deny entry; once initialized, revocations persist.
+        # policy row rather than storing a deny entry; confirm the row exists before
+        # touching the marker since `magisk --sqlite` exits 0 even on SQL errors.
         shell_su_line = (
             '    exec u:r:magisk:s0 root root -- /system/bin/sh -c '
             '"if [ ! -f /data/adb/.tonal_shell_su_init ] && [ -f /data/adb/magisk.db ]; then '
             "/sbin/magisk --sqlite 'INSERT OR IGNORE INTO policies "
-            "(uid, policy, until, logging, notification) VALUES (2000, 2, 0, 1, 0);' "
-            '&& touch /data/adb/.tonal_shell_su_init; fi"\n'
+            "(uid, policy, until, logging, notification) VALUES (2000, 2, 0, 1, 0);'; "
+            "/sbin/magisk --sqlite 'SELECT uid FROM policies WHERE uid=2000;' "
+            "| grep -q '^uid=2000$' && touch /data/adb/.tonal_shell_su_init; fi\"\n"
         )
 
     # Tonal's FDE mounts /data after early-init, so adbd starts before
