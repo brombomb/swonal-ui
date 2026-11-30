@@ -141,9 +141,18 @@ class ModeSwitcher:
             proc_launch = await asyncio.create_subprocess_exec(
                 "su", "-c", inner_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE
             )
-            await proc_launch.communicate()
+            _out, launch_err = await proc_launch.communicate()
 
             if not_confirmed is not None:
+                if proc_launch.returncode != 0:
+                    # Stock is already stopped, so neither interface is on screen: say so as well.
+                    detail = (launch_err or b"").decode("utf-8", "replace").strip()
+                    relaunch = "kiosk relaunch failed (exit %s)%s" % (
+                        proc_launch.returncode,
+                        ": " + detail if detail else "",
+                    )
+                    logger.error("Motor held in FAULT (%s) and %s", not_confirmed, relaunch)
+                    return {"status": "error", "message": "%s; %s" % (not_confirmed, relaunch)}
                 logger.error("Custom mode is up, but the motor is held in FAULT: %s", not_confirmed)
                 return {"status": "error", "message": str(not_confirmed)}
             return {"status": "success", "mode": "CUSTOM"}

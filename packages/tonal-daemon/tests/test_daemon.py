@@ -2454,7 +2454,8 @@ async def test_reinit_from_fault_stays_in_fault_unless_board_reports_off(monkeyp
         await _stop_loop(bridge)
 
 
-async def test_switch_to_custom_from_fault_reports_the_failed_disengage(monkeypatch):
+@pytest.mark.parametrize("launch_ok", [True, False])
+async def test_switch_to_custom_from_fault_reports_the_failed_disengage(monkeypatch, launch_ok):
     bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "disengage_failed")
     ctrl.disable_takes_effect = False
     ble = BLEHandleManager(make_test_config(mock_mode=False), lambda _: None, mock_mode=True)
@@ -2462,14 +2463,23 @@ async def test_switch_to_custom_from_fault_reports_the_failed_disengage(monkeypa
     proc = MagicMock()
     proc.returncode = 0
     proc.communicate = AsyncMock(return_value=(b"", b""))
+    launch_proc = MagicMock()
+    launch_proc.returncode = 0 if launch_ok else 1
+    launch_proc.communicate = AsyncMock(return_value=(b"", b"Error: Activity not started"))
     try:
         with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=proc)), patch(
-            "asyncio.create_subprocess_exec", AsyncMock(return_value=proc)
+            "asyncio.create_subprocess_exec", AsyncMock(return_value=launch_proc)
         ) as launch:
             res = await switcher.switch_to_custom()
         assert res["status"] == "error"  # route_mode_custom answers 500 with this message
         assert "resistance off" in res["message"]
         assert launch.call_count == 1  # the kiosk is still put back on screen
+        if launch_ok:
+            assert "relaunch" not in res["message"]
+        else:
+            # Stock is already stopped: say the kiosk didn't come back too, not only the motor.
+            assert "kiosk relaunch failed" in res["message"]
+            assert "Activity not started" in res["message"]
         assert bridge.state == "FAULT"
         assert bridge.weight_enabled is True
     finally:
