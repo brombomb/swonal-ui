@@ -110,6 +110,10 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
         "notes" to e.notes
     )
 
+    /** An insert or rename whose name another row holds; [row] = the row being renamed (null: insert). */
+    class Blocked(val key: String, val row: CatalogRowState?, val name: String, val apply: () -> Unit)
+    val blocked = mutableListOf<Blocked>()
+
     for (entry in catalog.entries) {
         val target = entry.managed()
         val targetHash = target.managedHash()
@@ -162,44 +166,52 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
 
         // 2. Missing -> insert.
         if (row == null) {
-            if (byId.containsKey(entry.id) || byName.containsKey(entry.name)) {
-                skip("id or name already taken")
+            if (byId.containsKey(entry.id)) {
+                skip("id already taken")
                 continue
             }
-            c.prepare(
-                """
-                INSERT INTO exercises(
-                    id, name, muscle_group, accessory, recommended_height, recommended_rotation,
-                    recommended_angle, unilateral, notes, media_url, updated_at_ms, dirty_sync,
-                    allowed_heights, allowed_rotations, allowed_angles, catalog_key, catalog_rev, catalog_hash
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """.trimIndent()
-            ).useStmt { s ->
-                s.bindText(1, entry.id)
-                s.bindText(2, entry.name)
-                s.bindText(3, entry.muscleGroup)
-                s.bindText(4, entry.accessory)
-                s.bindInt(5, entry.recommendedHeight)
-                s.bindInt(6, entry.recommendedRotation)
-                s.bindInt(7, entry.recommendedAngle)
-                s.bindInt(8, if (entry.unilateral) 1 else 0)
-                s.bindText(9, entry.notes)
-                s.bindText(10, entry.mediaUrl)
-                s.bindLong(11, CATALOG_INSERT_UPDATED_AT_MS)
-                s.bindInt(12, dirty)
-                s.bindText(13, ArmPositionSets.toCsv(entry.allowedHeights.sorted()))
-                s.bindText(14, ArmPositionSets.toCsv(entry.allowedRotations.sorted()))
-                s.bindText(15, ArmPositionSets.toCsv(entry.allowedAngles.sorted()))
-                s.bindText(16, entry.key)
-                s.bindInt(17, entry.rev)
-                s.bindText(18, targetHash)
-                s.step()
+            val insert: () -> Unit = {
+                c.prepare(
+                    """
+                    INSERT INTO exercises(
+                        id, name, muscle_group, accessory, recommended_height, recommended_rotation,
+                        recommended_angle, unilateral, notes, media_url, updated_at_ms, dirty_sync,
+                        allowed_heights, allowed_rotations, allowed_angles, catalog_key, catalog_rev, catalog_hash
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """.trimIndent()
+                ).useStmt { s ->
+                    s.bindText(1, entry.id)
+                    s.bindText(2, entry.name)
+                    s.bindText(3, entry.muscleGroup)
+                    s.bindText(4, entry.accessory)
+                    s.bindInt(5, entry.recommendedHeight)
+                    s.bindInt(6, entry.recommendedRotation)
+                    s.bindInt(7, entry.recommendedAngle)
+                    s.bindInt(8, if (entry.unilateral) 1 else 0)
+                    s.bindText(9, entry.notes)
+                    s.bindText(10, entry.mediaUrl)
+                    s.bindLong(11, CATALOG_INSERT_UPDATED_AT_MS)
+                    s.bindInt(12, dirty)
+                    s.bindText(13, ArmPositionSets.toCsv(entry.allowedHeights.sorted()))
+                    s.bindText(14, ArmPositionSets.toCsv(entry.allowedRotations.sorted()))
+                    s.bindText(15, ArmPositionSets.toCsv(entry.allowedAngles.sorted()))
+                    s.bindText(16, entry.key)
+                    s.bindInt(17, entry.rev)
+                    s.bindText(18, targetHash)
+                    s.step()
+                }
+                val created = CatalogRowState(entry.id, entry.toExercise(), targetHash, CATALOG_INSERT_UPDATED_AT_MS, null)
+                rows += created
+                byId[created.id] = created
+                byName[created.name] = created
+                inserted++
             }
-            val created = CatalogRowState(entry.id, entry.toExercise(), targetHash, CATALOG_INSERT_UPDATED_AT_MS, null)
-            rows += created
-            byId[created.id] = created
-            byName[created.name] = created
-            inserted++
+            if (byName.containsKey(entry.name)) {
+                // Maybe another built-in that a later entry renames away: retried after the loop.
+                blocked += Blocked(entry.key, null, entry.name, insert)
+                continue
+            }
+            insert()
             continue
         }
 
@@ -245,20 +257,25 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
             // 6. Untouched -> the catalog's current values. Untouched = what the catalog last wrote, or,
             //    for a row the catalog never wrote, an old seed's values. Once the catalog has written a
             //    row, a user edit that happens to equal an old seed's values is still an edit.
+            val r = row
+            val update: () -> Unit = {
+                write(r, contentCols(entry) + mediaCols + bookkeeping, stamped = true)
+                byName.remove(r.name)
+                r.exercise = entry.toExercise().copy(
+                    id = r.id,
+                    mediaUrl = if (fillMedia) entry.mediaUrl else r.exercise.mediaUrl
+                )
+                byName[r.name] = r
+                r.catalogHash = targetHash
+                updated++
+            }
             val holder = byName[entry.name]
             if (holder != null && holder.id != row.id) {
-                skip("renaming ${row.id} to \"${entry.name}\" collides with ${holder.id}")
+                // Maybe another built-in that a later entry renames away: retried after the loop.
+                blocked += Blocked(entry.key, row, entry.name, update)
                 continue
             }
-            write(row, contentCols(entry) + mediaCols + bookkeeping, stamped = true)
-            byName.remove(row.name)
-            row.exercise = entry.toExercise().copy(
-                id = row.id,
-                mediaUrl = if (fillMedia) entry.mediaUrl else row.exercise.mediaUrl
-            )
-            byName[row.name] = row
-            row.catalogHash = targetHash
-            updated++
+            update()
         } else {
             // 7. Edited by the user -> content left alone, key linked.
             if (row.catalogKey == null) {
@@ -266,6 +283,28 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
                 row.exercise = row.exercise.copy(catalogKey = entry.key)
                 linked++
             }
+        }
+    }
+
+    // A name that another entry's rename freed in this run is taken now, so a second run still
+    // writes nothing. A name still held (e.g. by the user's own exercise) is skipped.
+    var progress = true
+    while (progress) {
+        progress = false
+        for (b in blocked.toList()) {
+            val holder = byName[b.name]
+            if (holder != null && holder.id != b.row?.id) continue
+            b.apply()
+            blocked.remove(b)
+            progress = true
+        }
+    }
+    for (b in blocked) {
+        val holder = byName.getValue(b.name).id
+        skipped += if (b.row != null) {
+            "${b.key}: renaming ${b.row.id} to \"${b.name}\" collides with $holder"
+        } else {
+            "${b.key}: name already taken by $holder"
         }
     }
 

@@ -28,6 +28,9 @@ runs in one transaction, and a catalog that fails validation writes nothing.
 5. **Edited or renamed by the user**: content left alone; only `catalogKey` is filled in.
 6. **Newer rev already applied** (`catalogRev` greater than the file's): left alone, never downgraded.
 
+An insert or rename whose name another row holds waits until the other entries ran: if one of them
+renamed that row away, it goes through in the same run. A name the user's own exercise holds is skipped.
+
 A demo URL (`mediaUrl`) is not a user edit: a row with no media or a built-in `/media/` path follows
 the catalog's; a custom URL is kept.
 

@@ -328,6 +328,8 @@ export async function reconcileExerciseCatalog(
         Object.assign(row, updated);
       };
 
+      // Inserts and renames whose name another row holds: { the row being renamed (none for an insert) }.
+      const blocked: { key: string; row?: ExerciseRow; name: string; apply: () => Promise<void> }[] = [];
       for (const entry of entries) {
         const target = managedFieldsFromEntry(entry);
         const targetHash = managedHash(target);
@@ -381,24 +383,32 @@ export async function reconcileExerciseCatalog(
 
         // 2. Missing -> insert.
         if (!row) {
-          if (byId.has(entry.id) || byName.has(entry.name)) {
-            skip(`${entry.key}: id or name already taken`);
+          if (byId.has(entry.id)) {
+            skip(`${entry.key}: id already taken`);
             continue;
           }
-          const created = await tx.exercise.create({
-            data: {
-              id: entry.id,
-              ...contentData(target),
-              mediaUrl: entry.mediaUrl,
-              ...bookkeeping,
-              updatedAt: new Date(CATALOG_INSERT_UPDATED_AT_MS),
-              catalogAppliedAt: now,
-            },
-          });
-          rows.push(created);
-          byId.set(created.id, created);
-          byName.set(created.name, created);
-          result.inserted += 1;
+          const insert = async () => {
+            const created = await tx.exercise.create({
+              data: {
+                id: entry.id,
+                ...contentData(target),
+                mediaUrl: entry.mediaUrl,
+                ...bookkeeping,
+                updatedAt: new Date(CATALOG_INSERT_UPDATED_AT_MS),
+                catalogAppliedAt: now,
+              },
+            });
+            rows.push(created);
+            byId.set(created.id, created);
+            byName.set(created.name, created);
+            result.inserted += 1;
+          };
+          if (byName.has(entry.name)) {
+            // Maybe another built-in that a later entry renames away: retried after the loop.
+            blocked.push({ key: entry.key, name: entry.name, apply: insert });
+            continue;
+          }
+          await insert();
           continue;
         }
 
@@ -441,13 +451,18 @@ export async function reconcileExerciseCatalog(
           // 6. Untouched -> the catalog's current values. Untouched = what the catalog last wrote, or,
           //    for a row the catalog never wrote, an old seed's values. Once the catalog has written a
           //    row, a user edit that happens to equal an old seed's values is still an edit.
+          const r = row;
+          const update = async () => {
+            await write(r, { ...contentData(target), ...mediaFill, ...bookkeeping, ...stamp(r) });
+            result.updated += 1;
+          };
           const holder = byName.get(target.name);
           if (holder && holder.id !== row.id) {
-            skip(`${entry.key}: renaming ${row.id} to "${target.name}" collides with ${holder.id}`);
+            // Maybe another built-in that a later entry renames away: retried after the loop.
+            blocked.push({ key: entry.key, row, name: target.name, apply: update });
             continue;
           }
-          await write(row, { ...contentData(target), ...mediaFill, ...bookkeeping, ...stamp(row) });
-          result.updated += 1;
+          await update();
         } else {
           // 7. Edited by the user -> content left alone, key linked.
           if (row.catalogKey === null) {
@@ -455,6 +470,23 @@ export async function reconcileExerciseCatalog(
             result.linked += 1;
           }
         }
+      }
+
+      // A name that another entry's rename freed in this run is taken now, so a second run still
+      // writes nothing. A name still held (e.g. by the user's own exercise) is skipped.
+      for (let progress = true; progress; ) {
+        progress = false;
+        for (const b of [...blocked]) {
+          const holder = byName.get(b.name);
+          if (holder && holder.id !== b.row?.id) continue;
+          await b.apply();
+          blocked.splice(blocked.indexOf(b), 1);
+          progress = true;
+        }
+      }
+      for (const b of blocked) {
+        const holder = byName.get(b.name)!.id;
+        skip(b.row ? `${b.key}: renaming ${b.row.id} to "${b.name}" collides with ${holder}` : `${b.key}: name already taken by ${holder}`);
       }
     },
     { timeout: 60_000 }

@@ -230,6 +230,42 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
     expect(await snapshot()).toBe(settled);
   });
 
+  it('applies a rename onto a name that a later entry renames away in the same run', async () => {
+    await run();
+    // The first entry takes Cable Fly's name; Cable Fly (later in the file) moves to a new one, and a
+    // new move takes Lat Pulldown's name while Lat Pulldown moves on too.
+    const first = CATALOG_EXERCISES[0];
+    const newMove = { ...entry('cable-fly'), id: '0f8e6a52-4c1d-5b7e-9a3f-2d5c8b1e7a90', key: 'zz-chain-move', name: 'Lat Pulldown' };
+    const renamed = [
+      ...CATALOG_EXERCISES.map((e) =>
+        e.key === first.key
+          ? { ...e, rev: 2, name: 'Cable Fly' }
+          : e.key === 'cable-fly'
+            ? { ...e, rev: 2, name: 'Cable Fly (chain test)' }
+            : e.key === 'lat-pulldown'
+              ? { ...e, rev: 2, name: 'Lat Pulldown (chain test)' }
+              : e
+      ),
+    ];
+    renamed.splice(1, 0, newMove); // before Lat Pulldown
+    const result = await run(renamed);
+    expect(result).toMatchObject({ inserted: 1, updated: 3, skipped: [] });
+    expect((await db.exercise.findUniqueOrThrow({ where: { id: first.id } })).name).toBe('Cable Fly');
+    expect((await db.exercise.findUniqueOrThrow({ where: { id: entry('cable-fly').id } })).name).toBe('Cable Fly (chain test)');
+    expect((await db.exercise.findUniqueOrThrow({ where: { id: newMove.id } })).name).toBe('Lat Pulldown');
+    const settled = await snapshot();
+    expect(await run(renamed)).toMatchObject({ inserted: 0, updated: 0, linked: 0, skipped: [] });
+    expect(await snapshot()).toBe(settled);
+  });
+
+  it('still skips a catalog rename onto the name of the user’s own exercise', async () => {
+    await run();
+    const mine = await db.exercise.create({ data: { name: 'My Own Move', muscleGroup: 'Legs' } });
+    const result = await run(withEntry('bench-press', { rev: 2, name: 'My Own Move' }));
+    expect(result.updated).toBe(0);
+    expect(result.skipped).toEqual([`bench-press: renaming ${entry('bench-press').id} to "My Own Move" collides with ${mine.id}`]);
+  });
+
   it('never downgrades: an older file leaves a newer rev alone', async () => {
     await run(withEntry('bench-press', { rev: 2, notes: 'Rev 2 cue.' }));
     const afterV2 = await snapshot();

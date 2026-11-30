@@ -290,6 +290,49 @@ class ExerciseCatalogReconcileTest {
     }
 
     @Test
+    fun `a rename onto a name that a later entry renames away goes through in the same run`() {
+        run()
+        // The first entry takes Cable Fly's name; Cable Fly (later in the file) moves to a new one, and a
+        // new move takes Lat Pulldown's name while Lat Pulldown moves on too.
+        val first = entries.first()
+        val newMove = entry("cable-fly").copy(
+            id = "0f8e6a52-4c1d-5b7e-9a3f-2d5c8b1e7a90", key = "zz-chain-move", name = "Lat Pulldown"
+        )
+        val renamed = entries.map {
+            when (it.key) {
+                first.key -> it.copy(rev = 2, name = "Cable Fly")
+                "cable-fly" -> it.copy(rev = 2, name = "Cable Fly (chain test)")
+                "lat-pulldown" -> it.copy(rev = 2, name = "Lat Pulldown (chain test)")
+                else -> it
+            }
+        }.toMutableList().apply { add(1, newMove) } // before Lat Pulldown
+        val c = ExerciseCatalogTest.builtIn(renamed)
+        val report = run(c)
+        assertEquals(emptyList<String>(), report.skipped)
+        assertEquals(1, report.inserted)
+        assertEquals(3, report.updated)
+        assertEquals("Cable Fly", row(first.id)!!.name)
+        assertEquals("Cable Fly (chain test)", row(entry("cable-fly").id)!!.name)
+        assertEquals("Lat Pulldown", row(newMove.id)!!.name)
+        val settled = rows()
+        val again = run(c)
+        assertEquals(0, again.inserted + again.updated + again.linked)
+        assertEquals(settled, rows())
+    }
+
+    @Test
+    fun `a catalog rename onto the name of the user's own exercise is still skipped`() {
+        run()
+        val mine = insertLegacyRow(preArmScales("bench-press"), name = "My Own Move", notes = "mine")
+        val report = run(withEntry("bench-press") { it.copy(rev = 2, name = "My Own Move") })
+        assertEquals(0, report.updated)
+        assertEquals(
+            listOf("bench-press: renaming ${entry("bench-press").id} to \"My Own Move\" collides with $mine"),
+            report.skipped
+        )
+    }
+
+    @Test
     fun `an edit equal to an old seed's values is kept once the catalog has written the row`() {
         run()
         val benchId = entry("bench-press").id
