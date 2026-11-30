@@ -14,6 +14,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -1003,6 +1004,53 @@ class StepChangeWeightOffTest {
         assertOnStep(2, "Front Squat")
         withTimeout(5_000) { while (accessoriesSent() != listOf("BAR")) delay(20) }
         assertEquals(listOf("expect:BAR", "set:BAR"), attachmentCommands())
+    }
+
+    @Test
+    fun `a handle press as the link comes back after a held attachment change keeps the step the daemon has`() = withRepo {
+        repo.motorLinkGraceMs = 300L
+        startRepo()
+        startRoutine()
+        dropLink()
+        delay(700) // longer than the grace: no motor is expected any more
+        // Next to the bar step is held: the daemon still expects and has the handles.
+        assertEquals(listOf(ATTACHMENT_CHANGE_NEEDS_MOTOR), messagesFrom(1) { repo.stepRoutine(1) })
+        assertOnStep(0, "Bench Press")
+        clearCommands()
+
+        // A Smart Handle press: the daemon streams weight-on frames on the handles from the moment
+        // the link is back, before the kiosk's declaration or any attachment can reach it.
+        val engaged = AtomicBoolean(true)
+        coroutineScope {
+            val press = launch {
+                while (!repo.localDaemon.connected.value) delay(5)
+                streamFrames(weightOn = true, forMs = 10_000) { !engaged.get() }
+            }
+            restoreLink()
+            delay(300)
+            // Still the handles step, as the daemon has it, and Next under load changes nothing.
+            assertOnStep(0, "Bench Press")
+            assertEquals(listOf(WEIGHT_ON_NOT_CHANGED), messagesFrom(1) { repo.stepRoutine(1) })
+            assertOnStep(0, "Bench Press")
+            assertEquals(emptyList<JsonObject>(), motorChanges())
+            // The reconnect declared the step shown, nothing else.
+            assertEquals(listOf("expect:HANDLES"), attachmentCommands())
+            assertEquals(true to "HANDLES", repo.localDaemon.accessoryDeclaration())
+            assertEquals(0, setsLogged())
+            engaged.set(false)
+            press.join()
+        }
+
+        // The weight reads off: the owed handles go out, then Next declares the bar and sends it.
+        streamFrames(weightOn = false, forMs = 5_000) { accessoriesSent().isNotEmpty() }
+        streamFrames(weightOn = false, forMs = 300)
+        assertEquals(listOf("expect:HANDLES", "set:HANDLES"), attachmentCommands())
+        clearCommands()
+        repo.stepRoutine(1)
+        assertOnStep(1, "Front Squat")
+        withTimeout(5_000) { while (accessoriesSent() != listOf("BAR")) delay(20) }
+        assertEquals(listOf("expect:BAR", "set:BAR"), attachmentCommands())
+        assertEquals(0, setsLogged())
     }
 
     @Test
