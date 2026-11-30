@@ -1,5 +1,10 @@
 import { PrismaClient } from '@prisma/client';
-import { CATALOG_EXERCISES, reconcileExerciseCatalog } from '../src/server/services/exerciseCatalog';
+import {
+  CATALOG_EXERCISES,
+  CatalogExercise,
+  LEGACY_SEED,
+  reconcileExerciseCatalog,
+} from '../src/server/services/exerciseCatalog';
 
 export const DEFAULT_USERS = {
   USER_ONE_ID: '11111111-1111-4111-8111-111111111111',
@@ -8,24 +13,33 @@ export const DEFAULT_USERS = {
   TAYLOR_ID: '22222222-2222-4222-8222-222222222222',
 };
 
-export async function seedDatabase(prisma: PrismaClient): Promise<void> {
+/** `entries`: the catalog to apply (tests pass a changed one). */
+export async function seedDatabase(
+  prisma: PrismaClient,
+  entries: readonly CatalogExercise[] = CATALOG_EXERCISES
+): Promise<void> {
   // Built-in exercises: the catalog reconcile (packages/catalog), the same one the server runs at
   // every start. It inserts missing moves and updates untouched ones, and leaves rows the owner
   // edited, renamed or deleted alone; existing rows keep their ids.
-  await reconcileExerciseCatalog(prisma);
-  // Demo data below refers to built-ins by their catalog name (soft-deleted rows included, as before).
-  // Each one resolves to the row the reconcile keeps for it, renamed or not: catalog id, then
-  // catalogKey (live row first, then the newest, like the reconcile), then the name.
+  await reconcileExerciseCatalog(prisma, { entries });
+  // Demo data below refers to built-ins by their original seed names (soft-deleted rows included, as
+  // before). Each one resolves to the row the reconcile keeps for that move, renamed by the owner or
+  // by the catalog: catalog id, then catalogKey (live row first, then the newest, like the reconcile),
+  // then the name. A move's current catalog name wins over another move's old name.
   const rows = await prisma.exercise.findMany({
     select: { id: true, name: true, catalogKey: true, deletedAt: true, updatedAt: true },
     orderBy: [{ deletedAt: { sort: 'asc', nulls: 'first' } }, { updatedAt: 'desc' }],
   });
   const exerciseMap = new Map<string, string>();
   for (const ex of rows) exerciseMap.set(ex.name, ex.id);
-  for (const e of CATALOG_EXERCISES) {
+  const builtIns = entries.flatMap((e) => {
     const row = rows.find((r) => r.id === e.id) ?? rows.find((r) => r.catalogKey === e.key);
-    if (row) exerciseMap.set(e.name, row.id);
+    return row ? [{ e, id: row.id }] : [];
+  });
+  for (const { e, id } of builtIns) {
+    for (const v of LEGACY_SEED.find((l) => l.key === e.key)?.values ?? []) exerciseMap.set(v.name, id);
   }
+  for (const { e, id } of builtIns) exerciseMap.set(e.name, id);
 
   // Upsert Household Profiles: Alex & Taylor
   const alex = await prisma.user.upsert({

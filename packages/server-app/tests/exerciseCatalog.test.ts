@@ -287,4 +287,23 @@ describe('Fresh-install seed reads the catalog', () => {
     expect(blocks).toContain(oldLat.id);
     expect(await prisma.setLog.count()).toBe(8);
   });
+
+  it('points the demo data at a built-in the catalog renamed', async () => {
+    const bench = CATALOG_EXERCISES.find((e) => e.key === 'bench-press')!;
+    await prisma.setLog.deleteMany();
+    await prisma.user.deleteMany();
+    await prisma.exercise.deleteMany();
+    await seedDatabase(prisma);
+    await prisma.setLog.deleteMany();
+    await prisma.user.deleteMany();
+    // A later catalog renames the untouched Bench Press; the demo data still says "Bench Press".
+    await seedDatabase(
+      prisma,
+      CATALOG_EXERCISES.map((e) => (e.key === bench.key ? { ...e, rev: 2, name: 'Flat Bench Press' } : e))
+    );
+    expect((await prisma.exercise.findUniqueOrThrow({ where: { id: bench.id } })).name).toBe('Flat Bench Press');
+    expect(await prisma.personalRecord.count({ where: { exerciseId: bench.id } })).toBeGreaterThan(0);
+    expect(await prisma.setLog.count({ where: { exerciseId: bench.id } })).toBeGreaterThan(0);
+    expect(await prisma.setLog.count()).toBe(8);
+  });
 });
