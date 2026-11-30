@@ -2,7 +2,10 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.model.LOAD_REFUSED_ENGAGED
+import com.swonal.kiosk.model.LOAD_REFUSED_LINK_LOST
 import com.swonal.kiosk.model.QueuedWorkoutPayload
+import com.swonal.kiosk.model.REQUIRE_DISENGAGED
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.WorkoutBlock
@@ -21,6 +24,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -42,6 +46,9 @@ import java.util.Collections
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
+
+/** Whether the kiosk sent this command with require_disengaged. */
+private fun JsonObject.requiresDisengaged(): Boolean = this[REQUIRE_DISENGAGED]?.jsonPrimitive?.booleanOrNull == true
 
 /**
  * The step or exercise shown never changes until the weight is confirmed off: a logged set's
@@ -106,7 +113,13 @@ class StepChangeWeightOffTest {
         /** While set, the daemon answers expect_accessory with an error (e.g. an attachment it doesn't know). */
         val rejectExpectAccessory: AtomicBoolean,
         /** What the daemon answers on /health (e.g. its configured weight range). */
-        val healthJson: AtomicReference<String>
+        val healthJson: AtomicReference<String>,
+        /**
+         * While set (ENGAGED or LINK_LOST), the daemon refuses every set_accessory and set_weight
+         * sent with require_disengaged, as tonal-daemon does with the weight on or its board link
+         * down: an error reply naming the command, and nothing else (no reply on success).
+         */
+        val refuseLoads: AtomicReference<String?>
     ) {
         fun commands(type: String): List<JsonObject> = synchronized(wsCommands) {
             wsCommands.filter { it["type"]?.jsonPrimitive?.content == type }
@@ -120,6 +133,22 @@ class StepChangeWeightOffTest {
 
         /** The attachment and weight commands the daemon received: what must not go out under load. */
         fun motorChanges(): List<JsonObject> = commands("set_accessory") + commands("set_weight")
+
+        /**
+         * The motor commands, in order: "set_accessory:X", "set_weight:LB", "enable_weight", each
+         * with "!" appended when sent with require_disengaged.
+         */
+        fun motorLog(): List<String> = synchronized(wsCommands) {
+            wsCommands.mapNotNull {
+                val flag = if (it.requiresDisengaged()) "!" else ""
+                when (it["type"]?.jsonPrimitive?.content) {
+                    "set_accessory" -> "set_accessory:${it["accessory"]!!.jsonPrimitive.content}$flag"
+                    "set_weight" -> "set_weight:${it["weight_lb"]!!.jsonPrimitive.double}$flag"
+                    "enable_weight" -> "enable_weight$flag"
+                    else -> null
+                }
+            }
+        }
 
         fun accessoriesSent(): List<String> = commands("set_accessory").map { it["accessory"]!!.jsonPrimitive.content }
 
@@ -165,6 +194,7 @@ class StepChangeWeightOffTest {
         val confirmOff = AtomicBoolean(false)
         val rejectExpect = AtomicBoolean(false)
         val healthJson = AtomicReference("{}")
+        val refuseLoads = AtomicReference<String?>(null)
         val daemonSocket = AtomicReference<WebSocket?>(null)
         val repoRef = AtomicReference<SwonalRepository?>(null)
         val openSockets = AtomicInteger(0)
@@ -193,6 +223,11 @@ class StepChangeWeightOffTest {
                 if (obj["type"]?.jsonPrimitive?.content == "ping") webSocket.send("""{"type":"pong"}""")
                 if (obj["type"]?.jsonPrimitive?.content == "expect_accessory" && rejectExpect.get()) {
                     webSocket.send("""{"type":"error","command":"expect_accessory","message":"Unsupported accessory"}""")
+                }
+                val type = obj["type"]?.jsonPrimitive?.content
+                val refusal = refuseLoads.get()
+                if (refusal != null && obj.requiresDisengaged() && (type == "set_accessory" || type == "set_weight")) {
+                    webSocket.send("""{"type":"error","code":"$refusal","command":"$type","message":"Refused: weight is engaged"}""")
                 }
             }
         }
@@ -233,7 +268,7 @@ class StepChangeWeightOffTest {
                 // Motor commands go to the daemon over its WebSocket.
                 repo.localDaemon.start()
                 withTimeout(5_000) { while (!repo.localDaemon.connected.value) delay(20) }
-                Harness(repo, messages, wsCommands, paths, confirmOff, daemonSocket, rejectExpect, healthJson).body()
+                Harness(repo, messages, wsCommands, paths, confirmOff, daemonSocket, rejectExpect, healthJson, refuseLoads).body()
             }
         } finally {
             // Close the daemon socket first, or the mock server can't shut down.
@@ -276,8 +311,8 @@ class StepChangeWeightOffTest {
         clearCommands()
     }
 
-    private fun Harness.daemonReports(weightOn: Boolean, accessory: String = "HANDLES") =
-        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = weightOn, accessory = accessory))
+    private fun Harness.daemonReports(weightOn: Boolean, accessory: String = "HANDLES", linkLost: Boolean = false) =
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = weightOn, accessory = accessory, linkLost = linkLost))
 
     private suspend fun Harness.setsLogged(): Int {
         val ui = repo.uiStateFlow.value
@@ -734,11 +769,19 @@ class StepChangeWeightOffTest {
         assertEquals(35.0, repo.telemetryFlow.value.targetWeightLb)
     }
 
-    /** Telemetry from the daemon, as it streams it, until [done] or the time runs out. */
-    private suspend fun Harness.streamFrames(weightOn: Boolean, forMs: Long, done: () -> Boolean = { false }) {
+    /**
+     * Telemetry from the daemon, as it streams it, until [done] or the time runs out. [linkLost]:
+     * the daemon's frames while its motor board link is down.
+     */
+    private suspend fun Harness.streamFrames(
+        weightOn: Boolean,
+        forMs: Long,
+        linkLost: Boolean = false,
+        done: () -> Boolean = { false }
+    ) {
         val until = System.currentTimeMillis() + forMs
         while (!done() && System.currentTimeMillis() < until) {
-            daemonReports(weightOn)
+            daemonReports(weightOn, linkLost = linkLost)
             delay(50)
         }
     }
@@ -1092,13 +1135,13 @@ class StepChangeWeightOffTest {
      * The daemon streams telemetry over its socket while [body] runs, as the real one does, so it
      * goes through the kiosk's own telemetry path: the accessory gate lets a lifter's pick out only
      * once a fresh frame, from a connection whose first frame has been reconciled, shows the weight
-     * off. [body] starts once a few such frames are in.
+     * off. [body] starts once a few such frames are in. [accessory]: the attachment the frames report.
      */
-    private suspend fun Harness.whileDaemonStreams(weightOn: Boolean, body: suspend () -> Unit) {
+    private suspend fun Harness.whileDaemonStreams(weightOn: Boolean, accessory: String = "HANDLES", body: suspend () -> Unit) {
         coroutineScope {
             val stream = launch {
                 while (true) {
-                    daemonSends("""{"type":"telemetry","weight_enabled":$weightOn,"accessory":"HANDLES"}""")
+                    daemonSends("""{"type":"telemetry","weight_enabled":$weightOn,"accessory":"$accessory"}""")
                     delay(30)
                 }
             }
@@ -1264,5 +1307,261 @@ class StepChangeWeightOffTest {
         delay(300) // room for the error reply to arrive
         assertEquals(emptyList<String>(), messages.toList())
         assertEquals(listOf("expect:BAR", "set:BAR"), attachmentCommands())
+    }
+
+    // --- require_disengaged: the daemon refuses a load the kiosk makes while the weight is engaged ---
+
+    private val refusedMessages = setOf(LOAD_REFUSED_WEIGHT_ON, LOAD_REFUSED_MOTOR_LINK)
+
+    @Test
+    fun `loads the kiosk makes go out with require_disengaged, the lifter's own adjustments without it`() = withRepo {
+        startRepo()
+        startRoutine()
+        // Next, a logged set's advance, a free-lift pick and a workout start: each one's attachment
+        // and weight ask the daemon to refuse them if the weight is engaged by the time they run.
+        repo.stepRoutine(1)
+        withTimeout(5_000) { while (accessoriesSent() != listOf("BAR")) delay(20) }
+        repo.logCompletedSet(10)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 2 || accessoriesSent().size < 2) delay(20) }
+        repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.name == "Front Squat" })
+        withTimeout(5_000) { while (accessoriesSent().size < 3) delay(20) }
+        repo.startWorkoutTemplate(WorkoutTemplate(id = "", userId = userId("Alex"), name = "Arms", blocks = armsBlocks()))
+        withTimeout(5_000) {
+            while (repo.uiStateFlow.value.activeTemplateName != "Arms" || accessoriesSent().size < 4) delay(20)
+        }
+        assertEquals(listOf("BAR", "ROPE", "BAR", "ROPE"), accessoriesSent())
+        assertTrue(commands("set_weight").size >= 3, "each step's weight: ${motorLog()}")
+        assertTrue(motorChanges().all { it.requiresDisengaged() }, "all flagged: ${motorLog()}")
+        // A daemon from before require_disengaged ignores it and never answers; nor does a newer
+        // one when it takes a load: nothing is owed and nothing said.
+        delay(300)
+        assertNull(repo.pendingAttachmentResendForTest())
+        assertNull(repo.owedWeightForTest())
+        assertTrue(messages.none { it in refusedMessages }, "$messages")
+
+        // The lifter's own +/-, mode and modifier buttons and attachment pick adjust the lift in
+        // hand: never flagged.
+        clearCommands()
+        repo.stepWeight(5.0)
+        repo.setDynamicMode("eccentric")
+        repo.stepModifierPct(5)
+        withTimeout(5_000) { while (commands("set_weight").size < 3) delay(20) }
+        whileDaemonStreams(weightOn = false, accessory = "ROPE") {
+            repo.setAccessory("HANDLES")
+            withTimeout(5_000) { while (accessoriesSent() != listOf("HANDLES")) delay(20) }
+        }
+        assertEquals(4, motorChanges().size, motorLog().toString())
+        assertTrue(motorChanges().none { it.requiresDisengaged() }, "none flagged: ${motorLog()}")
+    }
+
+    @Test
+    fun `a step change the daemon refuses under load stays shown and loads once the weight is off`() = withRepo {
+        startRepo()
+        startRoutine()
+        // A handle press engaged the weight just before the squat step's bar and weight ran: the
+        // daemon refuses both. The step was shown as they went out and stays; its bar stays declared
+        // (the daemon holds a button press until it lands) and is owed with its weight. One message.
+        refuseLoads.set(LOAD_REFUSED_ENGAGED)
+        assertEquals(listOf(LOAD_REFUSED_WEIGHT_ON), messagesFrom(1) { repo.stepRoutine(1) })
+        assertOnStep(1, "Front Squat")
+        assertEquals(true to "BAR", repo.localDaemon.accessoryDeclaration())
+        assertEquals(listOf("expect:BAR", "set:BAR"), attachmentCommands())
+        assertEquals("BAR", repo.pendingAttachmentResendForTest())
+        assertEquals(30.0, repo.owedWeightForTest())
+        assertEquals(listOf("set_accessory:BAR!", "set_weight:30.0!"), motorLog())
+
+        // Nothing more while the weight is on.
+        refuseLoads.set(null)
+        streamFrames(weightOn = true, forMs = 1_500)
+        assertEquals(listOf("set_accessory:BAR!", "set_weight:30.0!"), motorLog())
+
+        // The weight is off: the bar and the step's weight go out again, once each, still flagged.
+        streamFrames(weightOn = false, forMs = 5_000) { motorLog().size >= 4 }
+        streamFrames(weightOn = false, forMs = 300)
+        assertEquals(
+            listOf("set_accessory:BAR!", "set_weight:30.0!", "set_accessory:BAR!", "set_weight:30.0!"),
+            motorLog()
+        )
+        assertNull(repo.pendingAttachmentResendForTest())
+        assertNull(repo.owedWeightForTest())
+        assertEquals(true to "BAR", repo.localDaemon.accessoryDeclaration())
+        assertOnStep(1, "Front Squat")
+        assertEquals(listOf(LOAD_REFUSED_WEIGHT_ON), messages.toList())
+    }
+
+    @Test
+    fun `a step change refused while the motor board link is down loads once the link is back`() = withRepo {
+        startRepo()
+        startRoutine()
+        // The board link dropped just before the squat step's bar and weight ran.
+        refuseLoads.set(LOAD_REFUSED_LINK_LOST)
+        assertEquals(listOf(LOAD_REFUSED_MOTOR_LINK), messagesFrom(1) { repo.stepRoutine(1) })
+        assertOnStep(1, "Front Squat")
+        assertEquals(true to "BAR", repo.localDaemon.accessoryDeclaration())
+        assertEquals("BAR", repo.pendingAttachmentResendForTest())
+        assertEquals(30.0, repo.owedWeightForTest())
+
+        // While the daemon reports the link down (and the weight off) nothing is sent again, past
+        // any backoff, and Next can't load another step either.
+        refuseLoads.set(null)
+        streamFrames(weightOn = false, forMs = 2_000, linkLost = true)
+        assertEquals(listOf("set_accessory:BAR!", "set_weight:30.0!"), motorLog())
+        assertEquals(listOf(MOTOR_UNREACHABLE_NOT_CHANGED), messagesFrom(1) { repo.stepRoutine(1) })
+        assertOnStep(1, "Front Squat")
+        assertEquals("BAR", repo.pendingAttachmentResendForTest())
+        assertEquals(30.0, repo.owedWeightForTest())
+
+        // The link is back with the weight off: the squat step's bar and weight go out.
+        streamFrames(weightOn = false, forMs = 5_000) { motorLog().size >= 4 }
+        streamFrames(weightOn = false, forMs = 300)
+        assertEquals(
+            listOf("set_accessory:BAR!", "set_weight:30.0!", "set_accessory:BAR!", "set_weight:30.0!"),
+            motorLog()
+        )
+        assertNull(repo.pendingAttachmentResendForTest())
+        assertNull(repo.owedWeightForTest())
+    }
+
+    @Test
+    fun `while the daemon reports its motor board link down a step change and a logged set's advance wait`() = withRepo {
+        startRepo()
+        startRoutine()
+        daemonReports(weightOn = false, linkLost = true)
+        // It would refuse the step's load (LINK_LOST): nothing is sent, declared or shown.
+        assertEquals(listOf(MOTOR_UNREACHABLE_NOT_CHANGED), messagesFrom(1) { repo.stepRoutine(1) })
+        assertOnStep(0, "Bench Press")
+        assertEquals(listOf(SET_LOGGED_MOTOR_UNREACHABLE), messagesFrom(1) { repo.logCompletedSet(10) })
+        assertOnStep(0, "Bench Press")
+        assertEquals(1, setsLogged())
+        // Held for the motor, and still told so: the daemon's link is up, the board's isn't.
+        assertEquals(listOf(SET_LOGGED_MOTOR_UNREACHABLE), messagesFrom(1) { repo.logCompletedSet(10) })
+        assertEquals(1, setsLogged())
+        assertEquals(emptyList<JsonObject>(), motorChanges())
+        assertEquals(emptyList<String>(), attachmentCommands())
+        assertEquals(true to "HANDLES", repo.localDaemon.accessoryDeclaration())
+
+        // The board link is back: Next shows the squat step and sends its bar.
+        daemonReports(weightOn = false)
+        repo.stepRoutine(1)
+        assertOnStep(1, "Front Squat")
+        withTimeout(5_000) { while (accessoriesSent() != listOf("BAR")) delay(20) }
+    }
+
+    private val lateRefusals = listOf(
+        """{"type":"error","code":"ENGAGED","command":"set_accessory","message":"Refused: weight is engaged"}""",
+        """{"type":"error","code":"ENGAGED","command":"set_weight","message":"Refused: weight is engaged"}"""
+    )
+
+    @Test
+    fun `a refusal that comes in after a newer change leaves that change alone`() = withRepo {
+        startRepo()
+        startRoutine()
+        repo.stepRoutine(1)
+        repo.stepRoutine(1)
+        assertOnStep(2, "Rope Pushdown")
+        withTimeout(5_000) { while (accessoriesSent() != listOf("BAR", "ROPE")) delay(20) }
+        // The daemon's telemetry shows the rope step's attachment and load when a refusal comes in
+        // (a reply names no request: it can only be an earlier load's).
+        daemonSends("""{"type":"telemetry","weight_enabled":false,"accessory":"ROPE","target_weight_lb":30.0,"profile_mode":"standard","modifier_pct":0}""")
+        withTimeout(5_000) { while (repo.localDaemon.lastLocalTelemetry.value?.accessory != "ROPE") delay(20) }
+        messages.clear()
+        clearCommands()
+        lateRefusals.forEach { daemonSends(it) }
+        delay(300)
+        // Nothing rolls back or is owed, nobody is told, and the squat's bar doesn't go out again.
+        assertOnStep(2, "Rope Pushdown")
+        assertEquals(true to "ROPE", repo.localDaemon.accessoryDeclaration())
+        assertNull(repo.pendingAttachmentResendForTest())
+        assertNull(repo.owedWeightForTest())
+        assertTrue(messages.none { it in refusedMessages }, "$messages")
+        streamFrames(weightOn = false, forMs = 1_500)
+        assertEquals(emptyList<JsonObject>(), motorChanges())
+
+        // The lifter's own weight since replaces the last flagged one: a refusal owes nothing.
+        repo.stepWeight(5.0)
+        withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+        daemonSends(lateRefusals[1])
+        delay(300)
+        assertNull(repo.owedWeightForTest())
+        assertTrue(messages.none { it in refusedMessages }, "$messages")
+    }
+
+    @Test
+    fun `a refusal that comes in while a newer change is on its way owes that change's own attachment`() = withRepo {
+        startRepo()
+        startRoutine()
+        repo.stepRoutine(1)
+        withTimeout(5_000) { while (accessoriesSent() != listOf("BAR")) delay(20) }
+        daemonSends("""{"type":"telemetry","weight_enabled":false,"accessory":"BAR","target_weight_lb":30.0,"profile_mode":"standard","modifier_pct":0}""")
+        withTimeout(5_000) { while (repo.localDaemon.lastLocalTelemetry.value?.accessory != "BAR") delay(20) }
+        repo.stepRoutine(1)
+        assertOnStep(2, "Rope Pushdown")
+        withTimeout(5_000) { while (accessoriesSent() != listOf("BAR", "ROPE")) delay(20) }
+        clearCommands()
+        // The daemon still reports the bar: this refusal may be the rope's. The rope step stays,
+        // its own attachment is owed; the squat's bar is never put back.
+        daemonSends(lateRefusals[0])
+        withTimeout(5_000) { while (repo.pendingAttachmentResendForTest() == null) delay(20) }
+        assertEquals("ROPE", repo.pendingAttachmentResendForTest())
+        assertEquals(true to "ROPE", repo.localDaemon.accessoryDeclaration())
+        assertOnStep(2, "Rope Pushdown")
+        streamFrames(weightOn = false, forMs = 5_000) { accessoriesSent().isNotEmpty() }
+        streamFrames(weightOn = false, forMs = 300)
+        assertEquals(listOf("ROPE"), accessoriesSent())
+        assertTrue(commands("set_accessory").all { it.requiresDisengaged() })
+    }
+
+    @Test
+    fun `after a refusal the kiosk's engage sends the owed attachment and weight ahead of the enable`() = withRepo {
+        startRepo()
+        startRoutine()
+        refuseLoads.set(LOAD_REFUSED_ENGAGED)
+        assertEquals(listOf(LOAD_REFUSED_WEIGHT_ON), messagesFrom(1) { repo.stepRoutine(1) })
+        refuseLoads.set(null)
+        // The motor still has the bench's handles and weight. WEIGHT ON from the kiosk: the set
+        // must start on the squat step's bar and weight, never on what the motor kept.
+        whileDaemonStreams(weightOn = false) {
+            clearCommands()
+            repo.toggleWeight()
+            withTimeout(5_000) { while ("enable_weight" !in motorLog()) delay(20) }
+        }
+        val log = motorLog()
+        val enableAt = log.indexOf("enable_weight")
+        assertTrue(log.indexOfFirst { it.startsWith("set_accessory:BAR") } in 0 until enableAt, "$log")
+        assertTrue(log.indexOfFirst { it.startsWith("set_weight:30.0") } in 0 until enableAt, "$log")
+        assertTrue(log.none { it.startsWith("set_accessory:") && !it.startsWith("set_accessory:BAR") }, "$log")
+    }
+
+    @Test
+    fun `an attachment the accessory gate sends by itself that the daemon refuses is owed again`() = withRepo {
+        startRepo()
+        val bench = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(id = "", userId = userId("Alex"), name = "Bar bench", blocks = listOf(itemBlock(bench.id, "BAR")))
+        )
+        withTimeout(5_000) {
+            while (repo.uiStateFlow.value.activeTemplateName != "Bar bench" || accessoriesSent() != listOf("BAR")) delay(20)
+        }
+        clearCommands()
+        // Back to a free lift of the bench, on its own handles: held until the weight reads off.
+        repo.finishWorkout()
+        withTimeout(5_000) { while (declarations().isEmpty()) delay(20) }
+        refuseLoads.set(LOAD_REFUSED_ENGAGED)
+        messages.clear()
+        // The motor still has the bar. The gate sends the handles on a fresh weight-off frame; a
+        // handle press got there first and the daemon refuses them: still owed and declared.
+        whileDaemonStreams(weightOn = false, accessory = "BAR") {
+            withTimeout(5_000) { while (LOAD_REFUSED_WEIGHT_ON !in messages) delay(20) }
+            assertEquals("HANDLES", repo.pendingAttachmentResendForTest())
+            assertEquals(true to "HANDLES", repo.localDaemon.accessoryDeclaration())
+            assertEquals(listOf("HANDLES"), accessoriesSent())
+            // After the backoff they go out again, and are taken.
+            refuseLoads.set(null)
+            withTimeout(5_000) { while (accessoriesSent().size < 2) delay(20) }
+            delay(300)
+        }
+        assertEquals(listOf("HANDLES", "HANDLES"), accessoriesSent())
+        assertTrue(motorChanges().all { it.requiresDisengaged() }, motorLog().toString())
+        assertNull(repo.pendingAttachmentResendForTest())
     }
 }
