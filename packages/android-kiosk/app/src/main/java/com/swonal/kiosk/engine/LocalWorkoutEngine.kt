@@ -256,7 +256,11 @@ class LocalWorkoutEngine(
         mediaUrl: String? = null,
         allowedHeights: List<Int> = emptyList(),
         allowedRotations: List<Int> = emptyList(),
-        allowedAngles: List<Int> = emptyList()
+        allowedAngles: List<Int> = emptyList(),
+        muscleGroups: List<String>? = null,
+        place: String? = null,
+        sides: String? = null,
+        tracking: String? = null
     ): Exercise {
         val cleanMedia = sanitizeMediaUrl(mediaUrl)
         return db.createExercise(
@@ -271,7 +275,11 @@ class LocalWorkoutEngine(
             mediaUrl = cleanMedia,
             allowedHeights = allowedHeights,
             allowedRotations = allowedRotations,
-            allowedAngles = allowedAngles
+            allowedAngles = allowedAngles,
+            muscleGroups = muscleGroups,
+            place = place,
+            sides = sides,
+            tracking = tracking
         )
     }
 
@@ -291,7 +299,11 @@ class LocalWorkoutEngine(
         updateMediaUrl: Boolean = false,
         allowedHeights: List<Int>? = null,
         allowedRotations: List<Int>? = null,
-        allowedAngles: List<Int>? = null
+        allowedAngles: List<Int>? = null,
+        muscleGroups: List<String>? = null,
+        place: String? = null,
+        sides: String? = null,
+        tracking: String? = null
     ): Exercise? {
         val cleanMedia = if (updateMediaUrl) sanitizeMediaUrl(mediaUrl) else mediaUrl?.let { sanitizeMediaUrl(it) }
         return db.updateExercise(
@@ -309,7 +321,11 @@ class LocalWorkoutEngine(
             updateMediaUrl = updateMediaUrl,
             allowedHeights = allowedHeights,
             allowedRotations = allowedRotations,
-            allowedAngles = allowedAngles
+            allowedAngles = allowedAngles,
+            muscleGroups = muscleGroups,
+            place = place,
+            sides = sides,
+            tracking = tracking
         )
     }
 

@@ -3,6 +3,7 @@ package com.swonal.kiosk.db
 import androidx.sqlite.SQLiteConnection
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.Exercise
+import com.swonal.kiosk.model.ExerciseFields
 
 /** One exercises row as the reconcile reads it. */
 private class CatalogRowState(
@@ -10,7 +11,9 @@ private class CatalogRowState(
     var exercise: Exercise,
     var catalogHash: String?,
     var updatedAtMs: Long,
-    val deletedAtMs: Long?
+    val deletedAtMs: Long?,
+    /** The catalog part 3 columns as stored (null = no value yet: an older writer left them out). */
+    var stored: StoredExerciseFields
 ) {
     val catalogKey: String? get() = exercise.catalogKey
     val catalogRev: Int? get() = exercise.catalogRev
@@ -50,12 +53,14 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
     ).useStmt { s ->
         while (s.step()) {
             val ex = readExerciseFromRow(s)
+            val n = SwonalDatabase.EXERCISE_COLUMN_COUNT
             rows += CatalogRowState(
                 id = ex.id,
                 exercise = ex,
-                catalogHash = getNullableText(s, 15),
-                updatedAtMs = s.getLong(16),
-                deletedAtMs = getNullableLong(s, 17)
+                catalogHash = getNullableText(s, n),
+                updatedAtMs = s.getLong(n + 1),
+                deletedAtMs = getNullableLong(s, n + 2),
+                stored = readStoredExerciseFields(s, 15)
             )
         }
     }
@@ -107,8 +112,36 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
         "allowed_rotations" to ArmPositionSets.toCsv(e.allowedRotations.sorted()),
         "allowed_angles" to ArmPositionSets.toCsv(e.allowedAngles.sorted()),
         "unilateral" to e.unilateral,
+        "muscle_groups" to ExerciseFields.encodeMuscleGroups(e.muscleGroups),
+        "place" to e.place,
+        "sides" to e.sides,
+        "tracking" to e.tracking,
         "notes" to e.notes
     )
+
+    fun storedOf(e: CatalogExercise) = StoredExerciseFields(e.muscleGroups, e.place, e.sides, e.tracking)
+
+    /**
+     * True when a row still holds what the catalog last wrote to it (its catalog_hash), allowing for
+     * fields an older writer could not store (same rule as server-app's holdsCatalogContent):
+     * - none of the newer fields set and the hash is the previous version's (an install upgraded from it);
+     * - some newer fields unset, and with the target's values in their place the hash matches (an older
+     *   peer synced the target's content and hash but dropped the fields it doesn't know).
+     */
+    fun holdsCatalogContent(row: CatalogRowState, rowFields: ManagedExercise, target: ManagedExercise): Boolean {
+        val hash = row.catalogHash ?: return false
+        if (rowFields.managedHash() == hash) return true
+        val st = row.stored
+        if (!st.anyUnset) return false
+        if (st.allUnset && rowFields.part2Hash() == hash) return true
+        val filled = rowFields.copy(
+            muscleGroups = if (st.muscleGroups == null) target.muscleGroups else rowFields.muscleGroups,
+            place = if (st.place == null) target.place else rowFields.place,
+            sides = if (st.sides == null) target.sides else rowFields.sides,
+            tracking = if (st.tracking == null) target.tracking else rowFields.tracking
+        )
+        return filled.managedHash() == hash
+    }
 
     /** An insert or rename whose name another row holds; [row] = the row being renamed (null: insert). */
     class Blocked(
@@ -138,8 +171,9 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
                 INSERT INTO exercises(
                     id, name, muscle_group, accessory, recommended_height, recommended_rotation,
                     recommended_angle, unilateral, notes, media_url, updated_at_ms, dirty_sync,
-                    allowed_heights, allowed_rotations, allowed_angles, catalog_key, catalog_rev, catalog_hash
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    allowed_heights, allowed_rotations, allowed_angles, catalog_key, catalog_rev, catalog_hash,
+                    muscle_groups, place, sides, tracking
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """.trimIndent()
             ).useStmt { s ->
                 s.bindText(1, entry.id)
@@ -160,9 +194,15 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
                 s.bindText(16, entry.key)
                 s.bindInt(17, entry.rev)
                 s.bindText(18, targetHash)
+                s.bindText(19, ExerciseFields.encodeMuscleGroups(entry.muscleGroups))
+                s.bindText(20, entry.place)
+                s.bindText(21, entry.sides)
+                s.bindText(22, entry.tracking)
                 s.step()
             }
-            val created = CatalogRowState(entry.id, entry.toExercise(), targetHash, CATALOG_INSERT_UPDATED_AT_MS, null)
+            val created = CatalogRowState(
+                entry.id, entry.toExercise(), targetHash, CATALOG_INSERT_UPDATED_AT_MS, null, storedOf(entry)
+            )
             rows += created
             byId[created.id] = created
             byName[created.name] = created
@@ -194,7 +234,9 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
             }
             row = named
         }
-        if (row == null) {
+        if (row == null && old != null) {
+            // Only the original seed adopts a renamed row by its values, as with names: a newer move has
+            // no old values, and a key-less row that happens to hold its values is the user's own.
             val prints = legacyValues + entry.asLegacyValues()
             val matches = rows.filter { r ->
                 r.catalogKey == null &&
@@ -248,7 +290,8 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
             continue
         }
 
-        val rowHash = ManagedExercise.of(row.exercise).managedHash()
+        val rowFields = ManagedExercise.of(row.exercise)
+        val rowHash = rowFields.managedHash()
         val fillMedia = row.exercise.mediaUrl != entry.mediaUrl && catalog.isBuiltInOrEmptyMedia(row.exercise.mediaUrl)
         val mediaCols = if (fillMedia) listOf("media_url" to entry.mediaUrl) else emptyList()
         if (renamed) {
@@ -267,12 +310,13 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
             }
             row.exercise = row.exercise.copy(catalogKey = entry.key, catalogRev = entry.rev, mediaUrl = if (fillMedia) entry.mediaUrl else row.exercise.mediaUrl)
             row.catalogHash = targetHash
-        } else if (rowHash == row.catalogHash ||
-            (row.catalogHash == null && legacyValues.any { ManagedExercise.of(row.exercise).matchesLegacy(it) })
+        } else if (holdsCatalogContent(row, rowFields, target) ||
+            (row.catalogHash == null && legacyValues.any { rowFields.matchesLegacy(it) } && rowFields.newerFieldsAtDefaults())
         ) {
-            // 6. Untouched -> the catalog's current values. Untouched = what the catalog last wrote, or,
-            //    for a row the catalog never wrote, an old seed's values. Once the catalog has written a
-            //    row, a user edit that happens to equal an old seed's values is still an edit.
+            // 6. Untouched -> the catalog's current values. Untouched = what the catalog last wrote
+            //    (allowing for fields an older writer couldn't store), or, for a row the catalog never
+            //    wrote, an old seed's values. Once the catalog has written a row, a user edit that
+            //    happens to equal an old seed's values is still an edit.
             val r = row
             val update: () -> Unit = {
                 write(r, contentCols(entry) + mediaCols + bookkeeping, stamped = true)
@@ -283,6 +327,7 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
                 )
                 byName[r.name] = r
                 r.catalogHash = targetHash
+                r.stored = storedOf(entry)
                 updated++
             }
             val holder = byName[entry.name]
