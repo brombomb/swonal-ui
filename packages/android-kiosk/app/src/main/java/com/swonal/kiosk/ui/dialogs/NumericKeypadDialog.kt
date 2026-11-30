@@ -40,6 +40,9 @@ abstract class NumericKeypadDialog : BaseSwonalDialog() {
     /** Highlights the preset matching the current value. */
     protected open fun isPresetActive(preset: Preset): Boolean = false
 
+    /** Whether [preset] can be picked; one that can't stays in the grid, greyed out and disabled. */
+    protected open fun isPresetEnabled(preset: Preset): Boolean = true
+
     /** A preset was tapped or the draft submitted. Return true to close the dialog. */
     protected abstract fun onValueChosen(value: Double): Boolean
 
@@ -127,6 +130,10 @@ abstract class NumericKeypadDialog : BaseSwonalDialog() {
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
                         if (colIdx < cols - 1) marginEnd = dp(8)
+                    }
+                    if (!isPresetEnabled(preset)) {
+                        isEnabled = false
+                        alpha = 0.35f
                     }
                 }
                 row.addView(btn)

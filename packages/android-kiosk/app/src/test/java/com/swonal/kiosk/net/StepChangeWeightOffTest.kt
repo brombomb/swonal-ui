@@ -1083,12 +1083,40 @@ class StepChangeWeightOffTest {
         assertEquals(null, repo.pendingAttachmentResendForTest())
     }
 
+    /**
+     * The daemon streams telemetry over its socket while [body] runs, as the real one does, so it
+     * goes through the kiosk's own telemetry path: the accessory gate lets a lifter's pick out only
+     * once a fresh frame, from a connection whose first frame has been reconciled, shows the weight
+     * off. [body] starts once a few such frames are in.
+     */
+    private suspend fun Harness.whileDaemonStreams(weightOn: Boolean, body: suspend () -> Unit) {
+        coroutineScope {
+            val stream = launch {
+                while (true) {
+                    daemonSends("""{"type":"telemetry","weight_enabled":$weightOn,"accessory":"HANDLES"}""")
+                    delay(30)
+                }
+            }
+            try {
+                withTimeout(5_000) { while (!repo.localDaemon.hasReconciledCurrentConnection()) delay(20) }
+                delay(200)
+                body()
+            } finally {
+                stream.cancel()
+            }
+        }
+    }
+
     @Test
     fun `the lifter's attachment pick is declared`() = withRepo {
+        startRepo()
         startRoutine()
-        repo.setAccessory("ROPE")
-        withTimeout(5_000) { while (accessoriesSent() != listOf("ROPE")) delay(20) }
-        assertEquals(listOf("expect:ROPE", "set:ROPE"), attachmentCommands())
+        whileDaemonStreams(weightOn = false) {
+            clearCommands()
+            repo.setAccessory("ROPE")
+            withTimeout(5_000) { while (accessoriesSent() != listOf("ROPE")) delay(20) }
+            assertEquals(listOf("expect:ROPE", "set:ROPE"), attachmentCommands())
+        }
     }
 
     @Test

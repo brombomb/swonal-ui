@@ -1,8 +1,10 @@
 package com.swonal.kiosk.engine
 
+import com.swonal.kiosk.db.ExerciseCatalog
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.model.UnknownExerciseException
+import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.util.Base64Compat
@@ -55,9 +57,13 @@ class LocalWorkoutEngineTest {
         return file.readText()
     }
 
+    /** Built-in exercises from packages/catalog (the APK gets a copy at build time). */
+    private fun loadCatalog() =
+        ExerciseCatalog.parse(File("../../catalog/exercises.json").readText()).map { it.toExercise() }
+
     @Test
     fun `initializes cold from bundled seed catalog with 50 exercises, users, templates, and PRs`() = runBlocking {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val state = engine.getAppState(daemonConnected = true)
         assertEquals(50, state.exercises.size)
         assertEquals(2, state.users.size)
@@ -71,8 +77,43 @@ class LocalWorkoutEngineTest {
     }
 
     @Test
+    fun `overload suggestion stops at the daemon's weight range`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
+        val state = engine.getAppState(daemonConnected = true)
+        val alex = state.users[0]
+        val bench = state.exercises.first { it.name == "Bench Press" }
+        // One set per exercise: sets logged in the same instant have no defined "latest"
+        val other = state.exercises.first { it.id != bench.id }
+        val cap60 = WeightLimits(5.0, 60.0)
+        val session = engine.createSession(alex.id, templateId = null)
+
+        // 10 reps at 58 lb under a 60 lb cap: the bump stops at the cap (+2, not +5 to 63)
+        engine.logSet(sessionId = session.id, userId = alex.id, exerciseId = bench.id, setNumber = 1,
+            weightLb = 58.0, repsCompleted = 10, restSeconds = 0)
+        val near = engine.getOverloadSuggestion(alex.id, bench.id, cap60)
+        assertTrue(near.ready)
+        assertEquals(60.0, near.recommendedWeightLb, 0.01)
+        assertEquals(2.0, near.recommendedBumpLb, 0.01)
+
+        // 10 reps at the cap: nothing to add, so the pill isn't offered ("+5 -> 65" did nothing)
+        engine.logSet(sessionId = session.id, userId = alex.id, exerciseId = other.id, setNumber = 1,
+            weightLb = 60.0, repsCompleted = 10, restSeconds = 0)
+        val atCap = engine.getOverloadSuggestion(alex.id, other.id, cap60)
+        assertFalse(atCap.ready)
+        assertEquals(0.0, atCap.recommendedBumpLb, 0.01)
+        assertEquals(60.0, atCap.recommendedWeightLb, 0.01)
+        assertTrue(atCap.reason.contains("top of the weight range"), atCap.reason)
+
+        // Without a reported range it is the old 5-200 lb behaviour
+        val noRange = engine.getOverloadSuggestion(alex.id, other.id)
+        assertTrue(noRange.ready)
+        assertEquals(65.0, noRange.recommendedWeightLb, 0.01)
+        assertEquals(5.0, noRange.recommendedBumpLb, 0.01)
+    }
+
+    @Test
     fun `logs sets, detects PRs, computes progressive overload, and rotates partner weight`() = runBlocking {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val state = engine.getAppState(daemonConnected = true)
         val alex = state.users[0]
         val taylor = state.users[1]
@@ -129,7 +170,7 @@ class LocalWorkoutEngineTest {
 
     @Test
     fun `refuses to delete an exercise a live routine uses, naming the routine`() = runBlocking<Unit> {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val alex = engine.listUsers()[0]
         val ex = engine.createExercise(name = "Guard Test Curl", muscleGroup = "Arms", accessory = "HANDLES")
         val tpl = engine.createTemplate(
@@ -159,7 +200,7 @@ class LocalWorkoutEngineTest {
 
     @Test
     fun `refuses to delete an exercise whose routine blocks mention it but cannot be read`() = runBlocking<Unit> {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val alex = engine.listUsers()[0]
         val ex = engine.createExercise(name = "Guard Test Corrupt", muscleGroup = "Arms", accessory = "HANDLES")
         val tpl = engine.createTemplate(
@@ -191,7 +232,7 @@ class LocalWorkoutEngineTest {
 
     @Test
     fun `refuses to delete an exercise when a routine mentioning it has blocks of the wrong shape`() = runBlocking<Unit> {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val alex = engine.listUsers()[0]
         val ex = engine.createExercise(name = "Guard Test Shape", muscleGroup = "Arms", accessory = "HANDLES")
         val tpl = engine.createTemplate(
@@ -248,7 +289,7 @@ class LocalWorkoutEngineTest {
 
     @Test
     fun `refuses to delete an exercise the queued workout uses until it is dismissed`() = runBlocking<Unit> {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val alex = engine.listUsers()[0]
         val ex = engine.createExercise(name = "Guard Test Queued Curl", muscleGroup = "Arms", accessory = "HANDLES")
         val tpl = engine.createTemplate(
@@ -282,7 +323,7 @@ class LocalWorkoutEngineTest {
 
     @Test
     fun `a set with 0 reps is logged but never becomes a PR`() = runBlocking<Unit> {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val state = engine.getAppState(daemonConnected = true)
         val alex = state.users[0]
         val withPr = engine.getPrs(alex.id).map { it.exerciseId }.toSet()
@@ -322,7 +363,7 @@ class LocalWorkoutEngineTest {
 
     @Test
     fun `escapes CSV formulas, converts KG routine weights on create, and vacuums SQLite backup`() = runBlocking {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val alex = engine.listUsers()[0]
         val customEx = engine.createExercise(name = "=CMD|'/C calc'!A0", muscleGroup = "Chest", accessory = "HANDLES")
 
@@ -368,7 +409,7 @@ class LocalWorkoutEngineTest {
 
     @Test
     fun `local PBKDF2 passcode lock verifies hashes, locks out after 5 failures, and Base64Compat works`() = runBlocking {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val initial = engine.getAuthStatus(isLoopbackClient = false)
         assertFalse(initial.enabled)
         assertTrue(initial.authenticated)
@@ -421,7 +462,7 @@ class LocalWorkoutEngineTest {
 
     @Test
     fun `rejects routines that reference unknown or deleted exercises`() = runBlocking<Unit> {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val alex = engine.listUsers()[0]
         val valid = engine.getAppState(daemonConnected = true).exercises.first()
         val bogus = "00000000-0000-4000-8000-000000000000"
@@ -447,7 +488,7 @@ class LocalWorkoutEngineTest {
 
     @Test
     fun `queueTemplate refuses a routine whose exercise was deleted, and queues nothing`() = runBlocking<Unit> {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val alex = engine.listUsers()[0]
         val valid = engine.getAppState(daemonConnected = true).exercises.first()
         val doomed = engine.createExercise(name = "Queued then deleted", muscleGroup = "Test", accessory = "HANDLES")
@@ -472,7 +513,7 @@ class LocalWorkoutEngineTest {
 
     @Test
     fun `database checks routine exercises in one query inside the write transaction`() = runBlocking<Unit> {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val alex = engine.listUsers()[0]
         val valid = engine.getAppState(daemonConnected = true).exercises.take(2)
         val bogus = "00000000-0000-4000-8000-00000000beef"
@@ -492,5 +533,49 @@ class LocalWorkoutEngineTest {
         assertThrows(IllegalArgumentException::class.java) {
             runBlocking { db.updateTemplate(lenient.id, blocks = singleItemBlock(bogus), requireKnownExercises = true) }
         }
+    }
+
+    @Test
+    fun `completing an old session never clears a newer active session`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        val alex = engine.listUsers()[0]
+        val old = engine.createSession(alex.id, templateId = null)
+        // A routine start creates its session while the old one is still being completed.
+        val newer = engine.createSession(alex.id, templateId = null)
+        assertNotNull(engine.completeSession(old.id)?.completedAt)
+        assertEquals(newer.id, engine.getSessionState().activeSessionId)
+
+        // Leaving a session clears it only while it is the active one.
+        engine.clearActiveSessionIf(old.id)
+        assertEquals(newer.id, engine.getSessionState().activeSessionId)
+        engine.clearActiveSessionIf(newer.id)
+        assertNull(engine.getSessionState().activeSessionId)
+        // Completing it afterwards still records it.
+        assertNotNull(engine.completeSession(newer.id)?.completedAt)
+    }
+
+    @Test
+    fun `a slow session-state update cannot publish over a newer one`() {
+        // Update A (e.g. an old session's completion) pauses between its change and its publication;
+        // update B (e.g. a new routine's session) comes in meanwhile. The flow must end on B.
+        val aPaused = java.util.concurrent.CountDownLatch(1)
+        val releaseA = java.util.concurrent.CountDownLatch(1)
+        val pauseOnce = java.util.concurrent.atomic.AtomicBoolean(true)
+        engine.beforeSessionStatePublishForTest = {
+            if (pauseOnce.compareAndSet(true, false)) {
+                aPaused.countDown()
+                releaseA.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
+        val a = Thread { engine.setRestTimer(1_000L) }.apply { start() }
+        assertTrue(aPaused.await(5, java.util.concurrent.TimeUnit.SECONDS))
+        val b = Thread { engine.setRestTimer(2_000L) }.apply { start() }
+        Thread.sleep(100) // give B the chance to overtake A, if it can
+        releaseA.countDown()
+        a.join(5_000)
+        b.join(5_000)
+        engine.beforeSessionStatePublishForTest = null
+        assertEquals(2_000L, engine.getSessionState().restTimerEndsAt)
+        assertEquals(engine.getSessionState(), engine.sessionStateFlow.value)
     }
 }

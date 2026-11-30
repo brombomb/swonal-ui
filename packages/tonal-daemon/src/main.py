@@ -315,6 +315,10 @@ async def get_health():
         "expected_accessory": motor.expected_accessory,
         "rep_count": motor.rep_count,
         "mock_mode": motor.mock_mode,
+        # Read-only copy of the configured safety range (safety.minimum/maximum_resistance_lb) so
+        # clients can show and clamp the same range the daemon enforces on set_weight.
+        "minimum_resistance_lb": motor.min_weight,
+        "maximum_resistance_lb": motor.max_weight,
     }
 
 

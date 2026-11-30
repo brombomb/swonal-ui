@@ -67,7 +67,7 @@ jobs:
             printf '%s\n' "$CHANGED" | grep -qE "$1"
           }
 
-          if has_match '^(packages/server-app/|\.github/workflows/ci\.yml$)'; then
+          if has_match '^(packages/server-app/|packages/catalog/|\.github/workflows/ci\.yml$)'; then
             echo "server_app=true" >> "$GITHUB_OUTPUT"
           else
             echo "server_app=false" >> "$GITHUB_OUTPUT"
@@ -79,7 +79,7 @@ jobs:
             echo "tonal_daemon=false" >> "$GITHUB_OUTPUT"
           fi
 
-          if has_match '^(packages/android-kiosk/|packages/server-app/src/client/|packages/server-app/package(-lock)?\.json$|\.github/workflows/ci\.yml$)'; then
+          if has_match '^(packages/android-kiosk/|packages/catalog/|packages/server-app/src/client/|packages/server-app/package(-lock)?\.json$|\.github/workflows/ci\.yml$)'; then
             echo "android_kiosk=true" >> "$GITHUB_OUTPUT"
           else
             echo "android_kiosk=false" >> "$GITHUB_OUTPUT"

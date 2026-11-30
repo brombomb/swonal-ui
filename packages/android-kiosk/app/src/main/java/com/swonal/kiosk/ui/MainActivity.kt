@@ -43,6 +43,9 @@ import com.swonal.kiosk.model.ArmAlignmentHelper
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.AutoCompleteSetTimer
 import com.swonal.kiosk.model.ArmAlignmentStatus
+import com.swonal.kiosk.model.ArmPositions
+import com.swonal.kiosk.model.ArmSetupDiagram
+import com.swonal.kiosk.model.ArmSetupDiagramState
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.SymmetryStatus
 import com.swonal.kiosk.model.TelemetryFrame
@@ -78,7 +81,7 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
 
-/** [MainActivity.renderArmAlignmentBadgeIfChanged] cache key while there is no active exercise. */
+/** [MainActivity.renderArmAlignmentBadgeIfChanged] target key while there is no active exercise. */
 private const val NO_ARM_TARGET_KEY = "no-exercise"
 
 class MainActivity : AppCompatActivity() {
@@ -116,6 +119,8 @@ class MainActivity : AppCompatActivity() {
     private var lastArmSyncKey: String = ""
     private var lastArmExerciseId: String? = null
     private var lastArmStatus: ArmAlignmentStatus? = null
+    private var lastArmDiagram: ArmSetupDiagramState? = null
+    private var lastArmDiagramArms: ArmPositions? = null
     private var lastAccessory: String = ""
     private var confirmedAccessoryExerciseId: String? = null
     private var confirmedAccessoryName: String? = null
@@ -526,7 +531,6 @@ class MainActivity : AppCompatActivity() {
             binding.tvDeviceVolumePct,
             binding.tvSpotifyVolLabel,
             binding.tvVolumePct,
-            binding.tvArmSync,
             binding.tvUpNextMeta,
             binding.tvCenteredStepStatus,
             binding.tvHardwareStatus,
@@ -1000,7 +1004,8 @@ class MainActivity : AppCompatActivity() {
             enabled = frame.weightEnabled,
             targetLb = frame.targetWeightLb,
             appliedLb = frame.appliedResistanceLb,
-            unit = unit
+            unit = unit,
+            maxLb = ui.weightLimits.maxLb
         )
         binding.leftCableBar.updateCable(frame.leftCable, unit)
         binding.rightCableBar.updateCable(frame.rightCable, unit)
@@ -1009,8 +1014,7 @@ class MainActivity : AppCompatActivity() {
         val centerInfo = when {
             pr1Rm != null && pr1Rm > 0 -> "${((frame.targetWeightLb / pr1Rm) * 100.0).roundToInt()}% 1RM"
             frame.modifierPct > 0 -> "+${frame.modifierPct}% ${frame.profileMode.uppercase(Locale.US)}"
-            Units.isKg(unit) -> "2.5–90 KG"
-            else -> "5–200 LB"
+            else -> ui.weightLimits.rangeLabel(unit)
         }
         if (centerInfo != lastWeightCenterInfo) {
             lastWeightCenterInfo = centerInfo
@@ -1379,7 +1383,8 @@ class MainActivity : AppCompatActivity() {
         renderAutoCompleteCountdown(ui)
 
         val nextStep = ui.nextStep
-        val nextEx = ui.nextExercise
+        // In Work-In the next set is the next partner's, so preview their attachment.
+        val nextEx = ui.nextExercise?.let { ex -> ex.copy(accessory = ui.accessoryFor(ex, nextStep, ui.nextLifterId)) }
         if (nextStep != null && nextEx != null) {
             binding.tvUpNextTitle.text = nextEx.name
             binding.tvUpNextMeta.visibility = View.VISIBLE
@@ -1504,32 +1509,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderArmAlignmentBadgeIfChanged(frame: TelemetryFrame, ui: KioskUiState) {
-        val ex = ui.activeExercise ?: run {
-            // No exercise (e.g. a routine step whose exercise is missing): don't leave the previous
-            // movement's targets and aligned colors next to "Exercise not found".
-            if (lastArmSyncKey != NO_ARM_TARGET_KEY) {
-                lastArmSyncKey = NO_ARM_TARGET_KEY
-                lastArmExerciseId = null
-                lastArmStatus = null
-                binding.tvArmSync.text = android.text.SpannableString("Target  --\nNo movement selected").apply {
-                    setSpan(
-                        android.text.style.ForegroundColorSpan(currentPalette.textMuted),
-                        0,
-                        length,
-                        android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-                    )
-                }
-                binding.btnArmSync.background =
-                    currentPalette.elevatedPillDrawable(resources.displayMetrics.density, 10f, interactive = true)
-                binding.btnArmInfo.setColorFilter(currentPalette.textMuted)
-            }
-            return
-        }
-        val alignment = ArmAlignmentHelper.evaluate(frame, ex)
+        // No exercise (e.g. a routine step whose exercise is missing): the diagram drops the previous
+        // movement's target and shows the live arms in neutral colours.
+        // Judge the attachment against the routine item's / lifter's pick, not just the catalog default.
+        val ex = ui.activeExercise?.let { it.copy(accessory = ui.accessoryFor(it, ui.currentStep)) }
+        val alignment = ex?.let { ArmAlignmentHelper.evaluate(frame, it) }
         val arms = frame.armPositions
 
         // Reset chime transition state & attachment confirmation whenever the active exercise changes
-        if (lastArmExerciseId != ex.id) {
+        if (ex == null || alignment == null) {
+            lastArmExerciseId = null
+            lastArmStatus = null
+        } else if (lastArmExerciseId != ex.id) {
             lastArmExerciseId = ex.id
             lastArmStatus = alignment.status
             lastAccessory = ""
@@ -1544,79 +1535,23 @@ class MainActivity : AppCompatActivity() {
             lastArmStatus = alignment.status
         }
 
-        val key = "${ArmPositionSets.targetCoords(ex)}:${ex.unilateral}|" +
-            "${arms.height.left}:${arms.rotation.left}:${arms.angle.left}:${alignment.leftUnlocked}|" +
-            "${arms.height.right}:${arms.rotation.right}:${arms.angle.right}:${alignment.rightUnlocked}|" +
-            "${alignment.status}"
-        if (key == lastArmSyncKey) return
+        val key = if (ex == null) NO_ARM_TARGET_KEY else "${ArmSetupDiagram.targetKey(ex)}|${alignment?.status}"
+        if (key == lastArmSyncKey && arms == lastArmDiagramArms) return
         lastArmSyncKey = key
+
+        val diagram = ArmSetupDiagram.build(frame, ex, lastArmDiagram)
+        lastArmDiagram = diagram
+        lastArmDiagramArms = arms
+        binding.armSetupDiagram.update(diagram)
 
         val p = currentPalette
         val d = resources.displayMetrics.density
-        val colorGreen = if (p.isDark) 0xFF34D399.toInt() else 0xFF059669.toInt()
-        val colorYellow = if (p.isDark) 0xFFFBBF24.toInt() else 0xFFD97706.toInt()
-        val colorRed = if (p.isDark) 0xFFF87171.toInt() else 0xFFDC2626.toInt()
-
-        val sb = android.text.SpannableStringBuilder()
-        fun appendColored(text: String, color: Int) {
-            val start = sb.length
-            sb.append(text)
-            sb.setSpan(
-                android.text.style.ForegroundColorSpan(color),
-                start,
-                sb.length,
-                android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
-            )
-        }
-
-        // Row 1: Target
-        appendColored(
-            String.format(
-                Locale.US,
-                "Target  H%-2s R%s  A%s\n",
-                ArmPositionSets.formatHeight(ex),
-                ArmPositionSets.formatRotation(ex),
-                ArmPositionSets.formatAngle(ex)
-            ),
-            p.textMuted
-        )
-
-        // Helper for Left / Right rows with per-value Yellow (moving) / Green (matched) / Red (mismatched)
-        fun appendArmRow(label: String, h: Int, r: Int, a: Int, moving: Boolean, newline: Boolean) {
-            appendColored(label, p.textPrimary)
-            val hColor = when {
-                moving -> colorYellow
-                ArmPositionSets.heightMatches(ex, h) -> colorGreen
-                else -> colorRed
-            }
-            val rColor = when {
-                moving -> colorYellow
-                ArmPositionSets.rotationMatches(ex, r) -> colorGreen
-                else -> colorRed
-            }
-            val aColor = when {
-                moving -> colorYellow
-                ArmPositionSets.angleMatches(ex, a) -> colorGreen
-                else -> colorRed
-            }
-            appendColored(String.format(Locale.US, "H%-2d ", h), hColor)
-            appendColored(String.format(Locale.US, "R%d  ", r), rColor)
-            appendColored(String.format(Locale.US, "A%d", a), aColor)
-            if (newline) sb.append("\n")
-        }
-
-        appendArmRow("Left    ", arms.height.left, arms.rotation.left, arms.angle.left, alignment.leftUnlocked, true)
-        appendArmRow("Right   ", arms.height.right, arms.rotation.right, arms.angle.right, alignment.rightUnlocked, false)
-
-        binding.tvArmSync.text = sb
-        val allMatched = alignment.armsMatched
-        val anyMoving = alignment.status == ArmAlignmentStatus.UNLOCKED
         when {
-            anyMoving -> {
+            alignment?.status == ArmAlignmentStatus.UNLOCKED -> {
                 binding.btnArmSync.background = p.warningPillDrawable(d, 10f, interactive = true)
                 binding.btnArmInfo.setColorFilter(p.warningText)
             }
-            allMatched -> {
+            diagram.allMatched -> {
                 binding.btnArmSync.background = p.successPillDrawable(d, 10f, interactive = true)
                 binding.btnArmInfo.setColorFilter(p.successText)
             }
@@ -1630,7 +1565,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderAccessoryButtonsIfChanged(activeAccessory: String) {
         val ui = app.repository.uiStateFlow.value
         val exId = ui.activeExercise?.id.orEmpty()
-        val targetAcc = ui.activeExercise?.accessory?.uppercase(Locale.US) ?: "HANDLES"
+        val targetAcc = ui.activeAccessory ?: "HANDLES"
         val norm = activeAccessory.uppercase(Locale.US)
         val isConfirmed = confirmedAccessoryExerciseId == exId && confirmedAccessoryName == targetAcc
         val cacheKey = "$exId|$targetAcc|$norm|$isConfirmed"
@@ -1792,6 +1727,7 @@ class MainActivity : AppCompatActivity() {
         binding.leftCableBar.applyPalette(p)
         binding.rightCableBar.applyPalette(p)
         binding.symmetrySliderView.applyPalette(p)
+        binding.armSetupDiagram.applyPalette(p)
         binding.velocityGaugeView.applyPalette(p)
 
         // Surface Cards + Material Elevations (gives Light Mode crisp diffused depth)

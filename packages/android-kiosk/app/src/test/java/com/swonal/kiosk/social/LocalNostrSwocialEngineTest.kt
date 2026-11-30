@@ -1,5 +1,6 @@
 package com.swonal.kiosk.social
 
+import com.swonal.kiosk.db.ExerciseCatalogTest
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.upsertFriendActivity
 import com.swonal.kiosk.engine.LocalWorkoutEngine
@@ -53,7 +54,11 @@ class LocalNostrSwocialEngineTest {
     fun setUp() = runBlocking<Unit> {
         db = SwonalDatabase(tempDir.resolve("swocial_test.db").toFile().absolutePath)
         val engine = LocalWorkoutEngine(db = db, daemonSetWeight = { _, _, _ -> }, daemonResetReps = { })
-        engine.initialize(File("src/main/assets/seed/seed_catalog.json").readText(), includeDemoUsersAndRoutines = true)
+        engine.initialize(
+            File("src/main/assets/seed/seed_catalog.json").readText(),
+            includeDemoUsersAndRoutines = true,
+            builtInExercises = ExerciseCatalogTest.catalog().map { it.toExercise() }
+        )
         social = LocalNostrSwocialEngine(db)
         alex = engine.listUsers()[0]
         // Keep publishRoutine off the internet: a closed local port fails at once.

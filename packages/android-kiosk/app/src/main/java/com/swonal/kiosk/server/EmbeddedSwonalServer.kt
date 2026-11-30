@@ -537,6 +537,8 @@ class EmbeddedSwonalServer(
                             put("left_cable", SwonalJson.encodeToJsonElement(com.swonal.kiosk.model.CableData.serializer(), frame.leftCable))
                             put("right_cable", SwonalJson.encodeToJsonElement(com.swonal.kiosk.model.CableData.serializer(), frame.rightCable))
                             put("arm_positions", SwonalJson.encodeToJsonElement(com.swonal.kiosk.model.ArmPositions.serializer(), frame.armPositions))
+                            // Replayed on connect, not just sent by the daemon (see TelemetryFrame.snapshot).
+                            put("snapshot", true)
                         }
                     )
                 )
@@ -566,12 +568,22 @@ class EmbeddedSwonalServer(
                 "ping" -> runCatching { send("""{"type":"pong"}""") }
                 "set_weight" -> {
                     val w = obj["weight_lb"]?.jsonPrimitive?.doubleOrNull ?: return
-                    if (w !in 5.0..200.0) {
-                        runCatching { send("""{"type":"error","message":"Invalid weight_lb"}""") }
+                    // Refuse (like server-app and the daemon) rather than set a weight the
+                    // companion didn't ask for; the range is the daemon's once it reports one.
+                    val rangeError = if (w.isFinite()) repo.uiStateFlow.value.weightLimits.remoteWeightError(w) else "Invalid weight_lb"
+                    if (rangeError != null) {
+                        runCatching {
+                            send(SwonalJson.encodeToString(buildJsonObject {
+                                put("type", "error")
+                                put("message", rangeError)
+                            }))
+                        }
                         return
                     }
                     val rawProfile = obj["profile"]?.jsonPrimitive?.contentOrNull?.trim()
+                    // Validate in upper case, then send lower case: the daemon only accepts lower-case profiles.
                     val profile = rawProfile?.uppercase(Locale.US)?.takeIf { it in VALID_WEIGHT_PROFILES }
+                        ?.lowercase(Locale.US)
                     if (rawProfile != null && profile == null) {
                         runCatching { send("""{"type":"error","message":"Invalid weight profile"}""") }
                         return
@@ -626,7 +638,7 @@ class EmbeddedSwonalServer(
         const val SESSION_TTL_MS = 30L * 24 * 60 * 60 * 1000L
         const val COOKIE_NAME = "swonal_session"
 
-        private val VALID_WEIGHT_PROFILES = setOf("STANDARD", "ECCENTRIC", "CHAINS", "SPOTTER", "BURNOUT")
+        private val VALID_WEIGHT_PROFILES = setOf("STANDARD", "ECCENTRIC", "CHAINS", "SPOTTER", "BURNOUT", "SMART_FLEX")
 
         private val SAFE_SINGLE_FILE = Regex("^[A-Za-z0-9._-]+$")
         private val LAN_V4_10 = Regex("^10\\.\\d+\\.\\d+\\.\\d+$")

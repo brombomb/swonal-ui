@@ -493,53 +493,39 @@
                 android:layout_height="wrap_content"
                 android:orientation="vertical">
 
-                <!-- 3-Row Arm Alignment Status Button (Target / Left / Right) + Info button -->
-                <LinearLayout
+                <!-- Arm-setup diagram (front view of the rails + rotation fans) + Info button -->
+                <FrameLayout
                     android:id="@+id/btnArmSync"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:clickable="true"
                     android:focusable="true"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:paddingHorizontal="10dp"
-                    android:paddingVertical="8dp">
+                    android:paddingHorizontal="6dp"
+                    android:paddingVertical="4dp">
 
-                    <ImageView
-                        android:id="@+id/ivArmSync"
-                        android:layout_width="14dp"
-                        android:layout_height="14dp"
-                        android:src="@drawable/ic_check_circle"
-                        android:visibility="gone" />
-
-                    <TextView
-                        android:id="@+id/tvArmSync"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginEnd="6dp"
-                        android:layout_weight="1"
-                        android:fontFamily="monospace"
-                        android:lineSpacingExtra="2dp"
-                        android:maxLines="3"
-                        android:text="Target  H4  R2  A1\nLeft    H1  R1  A1\nRight   H1  R1  A1"
-                        android:textSize="11sp"
-                        android:textStyle="bold" />
+                    <com.swonal.kiosk.ui.views.ArmSetupDiagramView
+                        android:id="@+id/armSetupDiagram"
+                        android:layout_width="match_parent"
+                        android:layout_height="@dimen/kiosk_arm_diagram_height" />
 
                     <ImageView
                         android:id="@+id/btnArmInfo"
                         android:layout_width="22dp"
                         android:layout_height="22dp"
+                        android:layout_gravity="top|end"
+                        android:layout_marginTop="-4dp"
+                        android:layout_marginEnd="-2dp"
                         android:clickable="true"
                         android:focusable="true"
                         android:padding="3dp"
                         android:src="@drawable/ic_info" />
-                </LinearLayout>
+                </FrameLayout>
 
                 <!-- Attachment 4-column selector: HANDLES | BAR | ROPE | STRAPS (ankle straps) -->
                 <LinearLayout
                     android:layout_width="match_parent"
-                    android:layout_height="32dp"
-                    android:layout_marginTop="7dp"
+                    android:layout_height="30dp"
+                    android:layout_marginTop="5dp"
                     android:orientation="horizontal">
 
                     <TextView

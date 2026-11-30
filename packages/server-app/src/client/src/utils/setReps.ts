@@ -124,6 +124,19 @@ export class SetRepTracker {
 }
 
 /**
+ * Feed one telemetry frame to [tracker], unless the server replayed it from its cache (`snapshot`,
+ * sent on connect or while the daemon is away): a replay can be the startup default or out of date,
+ * so it never counts reps for the current set. Returns the current set's reps.
+ */
+export function trackSetReps(
+  tracker: SetRepTracker,
+  frame: { rep_count: number; snapshot?: boolean },
+  setKey: string
+): number {
+  return frame.snapshot ? tracker.setReps : tracker.onFrame(frame.rep_count, setKey);
+}
+
+/**
  * Whether a `set_logged` broadcast (a set logged by any client) used up the held count of the
  * current set: same exercise, and the same session unless this client has none yet. Without this a
  * second client keeps showing the same reps after weight off and could log them again. An

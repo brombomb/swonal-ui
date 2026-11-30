@@ -42,6 +42,7 @@ data class SeedPersonalRecordDto(
 
 @Serializable
 data class SeedCatalogDto(
+    /** Unused by the app: assets/seed/seed_catalog.json has none, built-ins come from ExerciseCatalog. */
     val exercises: List<Exercise> = emptyList(),
     val users: List<SeedUserDto> = emptyList(),
     val templates: List<SeedTemplateDto> = emptyList(),
