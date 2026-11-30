@@ -18,6 +18,7 @@ from src.motor_bridge import (
     MSG_COLUMN_ROTATION,
     ButtonEngageRefused,
     MotorBridge,
+    MotorLoadRefused,
     decode_arm_position,
     decode_cart_position,
     decode_column_rotation,
@@ -254,6 +255,270 @@ def test_websocket_set_accessory_ankle_straps_reported_in_telemetry(monkeypatch)
 
         assert client.get("/health").json()["accessory"] == "ANKLE_STRAPS"
         daemon_main.motor.active_accessory = "HANDLES"
+
+
+# --- require_disengaged: app-initiated loads never reach an engaged motor (review on PR #73) ------
+
+
+@pytest.mark.asyncio
+async def test_flagged_loads_refused_while_engaged():
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    await bridge.set_accessory("BAR")
+    await bridge.set_target_weight(50.0, profile="standard", modifier_pct=0)
+    await bridge.enable_resistance()
+
+    with pytest.raises(MotorLoadRefused, match="weight is engaged") as weight_exc:
+        await bridge.set_target_weight(
+            120.0, profile="chains", modifier_pct=50, require_disengaged=True
+        )
+    assert weight_exc.value.code == "ENGAGED"
+    with pytest.raises(MotorLoadRefused) as acc_exc:
+        await bridge.set_accessory("HANDLES", require_disengaged=True)
+    assert acc_exc.value.code == "ENGAGED"
+    # Still a ValueError, so callers that only catch ValueError report it
+    assert isinstance(acc_exc.value, ValueError)
+
+    # Nothing changed: same weight, mode and attachment, and the lift in hand stays engaged
+    # (a refused attachment change must not disengage like an unflagged one does)
+    assert bridge.target_weight_lb == 50.0
+    assert bridge.profile_mode == "standard"
+    assert bridge.modifier_pct == 0
+    assert bridge.active_accessory == "BAR"
+    assert bridge.weight_enabled is True
+
+
+@pytest.mark.asyncio
+async def test_flagged_loads_accepted_while_weight_off():
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    assert bridge.weight_enabled is False
+
+    await bridge.set_target_weight(
+        75.0, profile="eccentric", modifier_pct=20, require_disengaged=True
+    )
+    await bridge.set_accessory("ROPE", require_disengaged=True)
+    assert bridge.target_weight_lb == 75.0
+    assert bridge.profile_mode == "eccentric"
+    assert bridge.modifier_pct == 20
+    assert bridge.active_accessory == "ROPE"
+    assert bridge.weight_enabled is False
+
+    # The usual validation still applies
+    with pytest.raises(ValueError, match="safety bounds"):
+        await bridge.set_target_weight(250.0, require_disengaged=True)
+    with pytest.raises(ValueError, match="Unsupported accessory"):
+        await bridge.set_accessory("KETTLEBELL", require_disengaged=True)
+
+
+@pytest.mark.asyncio
+async def test_flagged_loads_refused_while_hardware_latch_engaged():
+    """A firmware-handled handle press engages the board while the daemon's flag stays off."""
+
+    class LatchedCtrl:
+        def __init__(self):
+            self.telemetry = SimpleNamespace(device_enabled=True)
+            self.configured_profile = object()
+            self.profiles = []
+
+        def configure_resistance(self, profile):
+            self.profiles.append(profile)
+
+    ctrl = LatchedCtrl()
+    bridge = MotorBridge(make_test_config(mock_mode=False), controller=ctrl)
+    bridge.state = "IDLE_WEIGHT_OFF"
+    assert bridge.weight_enabled is False
+
+    with pytest.raises(MotorLoadRefused) as weight_exc:
+        await bridge.set_target_weight(80.0, require_disengaged=True)
+    assert weight_exc.value.code == "ENGAGED"
+    with pytest.raises(MotorLoadRefused) as acc_exc:
+        await bridge.set_accessory("ROPE", require_disengaged=True)
+    assert acc_exc.value.code == "ENGAGED"
+    assert ctrl.profiles == []
+    assert bridge.active_accessory == "HANDLES"
+
+    # Both report weight off: accepted
+    ctrl.telemetry.device_enabled = False
+    await bridge.set_accessory("ROPE", require_disengaged=True)
+    assert bridge.active_accessory == "ROPE"
+
+
+@pytest.mark.asyncio
+async def test_unflagged_loads_unchanged_while_engaged():
+    """The lifter's own +/- and mode adjust the lift in hand; an attachment change disengages first."""
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    await bridge.set_accessory("BAR")
+    await bridge.set_target_weight(50.0)
+    await bridge.enable_resistance()
+
+    await bridge.set_target_weight(55.0, profile="chains", modifier_pct=25)
+    assert bridge.target_weight_lb == 55.0
+    assert bridge.profile_mode == "chains"
+    assert bridge.weight_enabled is True
+
+    await bridge.set_accessory("HANDLES")
+    assert bridge.active_accessory == "HANDLES"
+    assert bridge.weight_enabled is False
+
+
+@pytest.mark.asyncio
+async def test_flagged_load_queued_behind_enable_is_refused_under_the_lock():
+    """Checked when the command runs, not when it arrives: an enable ahead of it in the queue wins."""
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    await bridge.set_accessory("BAR")
+    await bridge.set_target_weight(50.0)
+
+    await bridge._cmd_lock.acquire()
+    try:
+        weight_task = asyncio.ensure_future(
+            bridge.set_target_weight(140.0, require_disengaged=True)
+        )
+        acc_task = asyncio.ensure_future(
+            bridge.set_accessory("HANDLES", require_disengaged=True)
+        )
+        await asyncio.sleep(0)  # both passed the early check (weight still off) and wait on the lock
+        assert not weight_task.done() and not acc_task.done()
+        bridge.weight_enabled = True  # the enable that held the lock engaged the weight
+    finally:
+        bridge._cmd_lock.release()
+
+    for task in (weight_task, acc_task):
+        with pytest.raises(MotorLoadRefused) as exc:
+            await task
+        assert exc.value.code == "ENGAGED"
+    assert bridge.target_weight_lb == 50.0
+    assert bridge.active_accessory == "BAR"
+    assert bridge.weight_enabled is True
+
+
+@pytest.mark.asyncio
+async def test_flagged_load_queued_behind_a_handle_button_engage_is_refused():
+    """The handle / bar button engages inside the daemon (no app gate sees it until the press is
+    broadcast): an app load that queued behind that toggle is refused once it runs."""
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    await bridge.set_accessory("BAR")
+    await bridge.set_target_weight(100.0)
+
+    await bridge._cmd_lock.acquire()
+    try:
+        toggle_task = asyncio.ensure_future(bridge.toggle_resistance())
+        await asyncio.sleep(0)  # the button press is first in line for the lock
+        weight_task = asyncio.ensure_future(
+            bridge.set_target_weight(150.0, require_disengaged=True)
+        )
+        acc_task = asyncio.ensure_future(
+            bridge.set_accessory("HANDLES", require_disengaged=True)
+        )
+        await asyncio.sleep(0)
+        assert not toggle_task.done() and not weight_task.done() and not acc_task.done()
+    finally:
+        bridge._cmd_lock.release()
+
+    assert await toggle_task is True
+    for task in (weight_task, acc_task):
+        with pytest.raises(MotorLoadRefused) as exc:
+            await task
+        assert exc.value.code == "ENGAGED"
+    assert bridge.target_weight_lb == 100.0
+    assert bridge.active_accessory == "BAR"
+    assert bridge.weight_enabled is True
+
+
+@pytest.mark.asyncio
+async def test_flagged_loads_refused_while_link_lost():
+    for mock_mode in (True, False):
+        bridge = MotorBridge(make_test_config(mock_mode=True))
+        await bridge.set_target_weight(50.0)
+        bridge.mock_mode = mock_mode
+        bridge._link_lost = True
+        bridge.weight_enabled = False  # weight state unknown while the link is down
+
+        with pytest.raises(MotorLoadRefused, match="link lost") as weight_exc:
+            await bridge.set_target_weight(90.0, require_disengaged=True)
+        assert weight_exc.value.code == "LINK_LOST"
+        with pytest.raises(MotorLoadRefused) as acc_exc:
+            await bridge.set_accessory("BAR", require_disengaged=True)
+        assert acc_exc.value.code == "LINK_LOST"
+        assert bridge.target_weight_lb == 50.0
+        assert bridge.active_accessory == "HANDLES"
+
+
+def _receive_until(ws, pred, limit: int = 30):
+    for _ in range(limit):
+        msg = ws.receive_json()
+        if pred(msg):
+            return msg
+    return None
+
+
+def test_websocket_require_disengaged_refuses_with_error_code(monkeypatch):
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    daemon_main._cli_mock_override = True
+
+    with TestClient(daemon_main.app) as client:
+        bridge = daemon_main.motor
+        try:
+            with client.websocket_connect("/ws") as ws:
+                ws.send_json({"type": "set_accessory", "accessory": "BAR"})
+                ws.send_json({"type": "set_weight", "weight_lb": 50})
+                ws.send_json({"type": "enable_weight"})
+                assert _receive_until(
+                    ws, lambda m: m.get("type") == "telemetry" and m.get("weight_enabled") is True
+                ) is not None
+
+                ws.send_json(
+                    {"type": "set_weight", "weight_lb": 120, "require_disengaged": True}
+                )
+                err = _receive_until(ws, lambda m: m.get("type") == "error")
+                assert err == {
+                    "type": "error",
+                    "code": "ENGAGED",
+                    "command": "set_weight",
+                    "message": "Refused: weight is engaged",
+                }
+                ws.send_json(
+                    {"type": "set_accessory", "accessory": "HANDLES", "require_disengaged": True}
+                )
+                err = _receive_until(ws, lambda m: m.get("type") == "error")
+                assert err is not None
+                assert err["code"] == "ENGAGED"
+                assert err["command"] == "set_accessory"
+                assert bridge.target_weight_lb == 50.0
+                assert bridge.active_accessory == "BAR"
+                assert bridge.weight_enabled is True
+
+                # Only JSON true opts in; no flag (the lifter's own +/-) adjusts the lift in hand
+                ws.send_json({"type": "set_weight", "weight_lb": 55, "require_disengaged": "yes"})
+                ws.send_json({"type": "set_weight", "weight_lb": 60})
+                ws.send_json({"type": "ping"})
+                got = _receive_until(ws, lambda m: m.get("type") in ("error", "pong"))
+                assert got == {"type": "pong"}
+                assert bridge.target_weight_lb == 60.0
+                assert bridge.weight_enabled is True
+
+                # Weight off: the flagged load goes through
+                ws.send_json({"type": "disable_weight"})
+                ws.send_json(
+                    {
+                        "type": "set_weight",
+                        "weight_lb": 80,
+                        "profile": "chains",
+                        "modifier_pct": 10,
+                        "require_disengaged": True,
+                    }
+                )
+                ws.send_json(
+                    {"type": "set_accessory", "accessory": "ROPE", "require_disengaged": True}
+                )
+                ws.send_json({"type": "ping"})
+                got = _receive_until(ws, lambda m: m.get("type") in ("error", "pong"))
+                assert got == {"type": "pong"}
+                assert bridge.target_weight_lb == 80.0
+                assert bridge.profile_mode == "chains"
+                assert bridge.active_accessory == "ROPE"
+                assert bridge.weight_enabled is False
+        finally:
+            bridge.weight_enabled = False
+            bridge.active_accessory = "HANDLES"
 
 
 @pytest.mark.asyncio

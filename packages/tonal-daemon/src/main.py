@@ -25,7 +25,7 @@ except ImportError:
 from src.ble_handles import BLEHandleManager
 from src.librespot_bridge import LibrespotBridge
 from src.mode_switcher import ModeSwitcher
-from src.motor_bridge import ButtonEngageRefused, MotorBridge
+from src.motor_bridge import ButtonEngageRefused, MotorBridge, MotorLoadRefused
 
 logging.basicConfig(
     level=logging.INFO,
@@ -322,6 +322,20 @@ async def get_health():
     }
 
 
+def _requires_disengaged(data: dict) -> bool:
+    """Opt-in flag on set_weight / set_accessory: refuse unless the weight is off (app-initiated loads).
+
+    Only a JSON ``true`` counts, so older clients (no flag) keep today's behavior.
+    """
+    return data.get("require_disengaged") is True
+
+
+def _load_refused_reply(command: str, exc: MotorLoadRefused) -> str:
+    return json.dumps(
+        {"type": "error", "code": exc.code, "command": command, "message": str(exc)}
+    )
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     client_host = getattr(getattr(websocket, "client", None), "host", "")
@@ -350,7 +364,10 @@ async def websocket_endpoint(websocket: WebSocket):
                         weight_lb=float(data["weight_lb"]),
                         profile=data.get("profile", "standard"),
                         modifier_pct=int(data.get("modifier_pct", 0)),
+                        require_disengaged=_requires_disengaged(data),
                     )
+                except MotorLoadRefused as exc:
+                    await websocket.send_text(_load_refused_reply(msg_type, exc))
                 except (ValueError, KeyError) as exc:
                     await websocket.send_text(
                         json.dumps({"type": "error", "message": str(exc)})
@@ -378,7 +395,12 @@ async def websocket_endpoint(websocket: WebSocket):
                     )
             elif msg_type == "set_accessory":
                 try:
-                    await motor.set_accessory(str(data["accessory"]))
+                    await motor.set_accessory(
+                        str(data["accessory"]),
+                        require_disengaged=_requires_disengaged(data),
+                    )
+                except MotorLoadRefused as exc:
+                    await websocket.send_text(_load_refused_reply(msg_type, exc))
                 except (ValueError, KeyError) as exc:
                     await websocket.send_text(
                         json.dumps({"type": "error", "message": str(exc)})

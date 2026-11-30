@@ -2,6 +2,20 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.8.0](https://github.com/brombomb/swonal-ui/compare/v2.7.1...v2.8.0) (2026-11-30)
+
+
+### New Features
+
+* **daemon:** refuse flagged app loads while the weight is engaged ([#78](https://github.com/brombomb/swonal-ui/issues/78)) ([955540f](https://github.com/brombomb/swonal-ui/commit/955540fe471c23f09d4b94141cc874c5708e21f5))
+
+## [2.7.1](https://github.com/brombomb/swonal-ui/compare/v2.7.0...v2.7.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **server-app:** run the daily backup after restarts, not only 24 h after start ([#98](https://github.com/brombomb/swonal-ui/issues/98)) ([d75c073](https://github.com/brombomb/swonal-ui/commit/d75c073c79e19102e7ce539430ed8f83ef2a43c2))
+
 ## [2.7.0](https://github.com/brombomb/swonal-ui/compare/v2.6.1...v2.7.0) (2026-11-30)
 
 
