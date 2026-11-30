@@ -527,6 +527,7 @@ EOF
   "${ADB[@]}" push --sync "${ROOT_DIR}/packages/tonal-daemon/pyproject.toml" /data/local/tmp/daemon-sync/pyproject.toml
   "${ADB[@]}" push --sync "${ROOT_DIR}/packages/tonal-daemon/requirements-termux-py38.txt" /data/local/tmp/daemon-sync/requirements-termux-py38.txt
   "${ADB[@]}" push --sync "${ROOT_DIR}/packages/tonal-daemon/start-daemon.sh" /data/local/tmp/daemon-sync/start-daemon.sh
+  "${ADB[@]}" push --sync "${ROOT_DIR}/packages/tonal-daemon/supervise-daemon.sh" /data/local/tmp/daemon-sync/supervise-daemon.sh
 
   # Starter config.yaml, installed only if the device has none (an existing config is kept).
   # Standalone installs only need the on-device kiosk to reach the daemon, so bind loopback.
@@ -545,6 +546,7 @@ EOF
     cp -u /data/local/tmp/daemon-sync/pyproject.toml /data/swonal/packages/tonal-daemon/ 2>/dev/null || cp /data/local/tmp/daemon-sync/pyproject.toml /data/swonal/packages/tonal-daemon/
     cp -u /data/local/tmp/daemon-sync/requirements-termux-py38.txt /data/swonal/packages/tonal-daemon/ 2>/dev/null || cp /data/local/tmp/daemon-sync/requirements-termux-py38.txt /data/swonal/packages/tonal-daemon/
     cp -u /data/local/tmp/daemon-sync/start-daemon.sh /data/swonal/packages/tonal-daemon/ 2>/dev/null || cp /data/local/tmp/daemon-sync/start-daemon.sh /data/swonal/packages/tonal-daemon/
+    cp -u /data/local/tmp/daemon-sync/supervise-daemon.sh /data/swonal/packages/tonal-daemon/ 2>/dev/null || cp /data/local/tmp/daemon-sync/supervise-daemon.sh /data/swonal/packages/tonal-daemon/
     cp -u -R /data/local/tmp/daemon-sync/src/* /data/swonal/packages/tonal-daemon/src/ 2>/dev/null || cp -R /data/local/tmp/daemon-sync/src/* /data/swonal/packages/tonal-daemon/src/
     cp -u -R /data/local/tmp/daemon-sync/swolectl/* /data/swonal/packages/tonal-daemon/swolectl/ 2>/dev/null || cp -R /data/local/tmp/daemon-sync/swolectl/* /data/swonal/packages/tonal-daemon/swolectl/
     cp /data/local/tmp/daemon-sync/start-daemon.sh /data/adb/service.d/98-swonal-daemon.sh
@@ -573,7 +575,7 @@ EOF
     echo "  [termux] Python dependencies unchanged. Skipping pip install."
   fi
 
-  echo "  [daemon] Restarting tonal-daemon..."
+  echo "  [daemon] Restarting tonal-daemon (under its supervisor, which restarts it if it exits)..."
   "${ADB[@]}" shell "su -c 'sh /data/adb/service.d/98-swonal-daemon.sh'" || true
 fi
 
@@ -604,6 +606,7 @@ echo ""
 echo "All-in-one device setup complete!"
 echo "  - Tonal Gym (librespot) boot script: /data/adb/service.d/99-swonal-librespot.sh"
 echo "  - tonal-daemon boot script:          /data/adb/service.d/98-swonal-daemon.sh"
+echo "  - tonal-daemon supervisor:           /data/swonal/packages/tonal-daemon/supervise-daemon.sh (stop it with: sh <path> stop)"
 if [[ "${USE_BROMITE}" -eq 0 && ( -n "${KIOSK_APK}" || "${KIOSK_INSTALLED}" -eq 1 ) ]]; then
   KIOSK_LABEL="${KIOSK_APK:-installed on device (com.swonal.kiosk)}"
   if [[ -n "${SERVER_URL}" ]]; then
