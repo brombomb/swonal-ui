@@ -3051,18 +3051,17 @@ class SwonalRepository(
                     }
                     .isSuccess
                 onSaved?.invoke(saved)
-                val ui = _uiStateFlow.value
-                if (saved && ui.activeUser?.id == uid) {
+                // Resolved and declared as the attachment of the step shown, under the lock its sends
+                // take: a step change can't land between reading the step and applying its attachment.
+                if (saved) synchronized(telemetryLock) {
+                    val ui = _uiStateFlow.value
                     // Only when it changes the current exercise's attachment, so a default that does
                     // not apply here never overrides an attachment the lifter picked by hand.
                     val accessoryAfter = ui.activeAccessory
-                    if (accessoryAfter != null && accessoryAfter != accessoryBefore) {
-                        // Declared as the attachment of the step shown, under the lock its sends take.
-                        synchronized(telemetryLock) {
-                            if (motorAccessoryGate.applyIfUnchangedSince(accessoryAfter, gateGeneration)) {
-                                noteGateAttachment(accessoryAfter)
-                            }
-                        }
+                    if (ui.activeUser?.id == uid && accessoryAfter != null && accessoryAfter != accessoryBefore &&
+                        motorAccessoryGate.applyIfUnchangedSince(accessoryAfter, gateGeneration)
+                    ) {
+                        noteGateAttachment(accessoryAfter)
                     }
                 }
             }
@@ -3793,15 +3792,15 @@ class SwonalRepository(
                 // sessionState can lag a frame), so a switch back to the previous lifter meanwhile
                 // makes this result stale. The accessory gate holds it until the weight is confirmed
                 // off; it is declared like any attachment the kiosk owes for what it shows.
-                if (rotation != null) {
+                // Read, resolved and applied in one block under telemetryLock, so a step or exercise
+                // change can't land in between and have this put the old one's attachment under it.
+                if (rotation != null) synchronized(telemetryLock) {
                     val nowUi = _uiStateFlow.value
                     val ex = nowUi.activeExercise
                     val stillTheirTurn = localEngine.getSessionState().activeUserId == effectiveUid
                     if (nowUi.routineSteps.isEmpty() && ex != null && ex.id == exercise.id && stillTheirTurn) {
                         nowUi.rotationAccessoryChange(ex, user.id, effectiveUid)?.let { change ->
-                            synchronized(telemetryLock) {
-                                if (motorAccessoryGate.applyIfUnchangedSince(change, gateGeneration)) noteGateAttachment(change)
-                            }
+                            if (motorAccessoryGate.applyIfUnchangedSince(change, gateGeneration)) noteGateAttachment(change)
                         }
                     }
                 }
