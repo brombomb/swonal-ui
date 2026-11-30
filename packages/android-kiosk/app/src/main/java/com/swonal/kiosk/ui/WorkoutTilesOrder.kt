@@ -1,6 +1,7 @@
 package com.swonal.kiosk.ui
 
 import android.content.Context
+import android.util.AttributeSet
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
@@ -43,7 +44,7 @@ internal class WorkoutTilesOrder(private val binding: ActivityKioskBinding) {
     private var homes = emptyMap<View, Home>()
     private val rows = mutableMapOf<String, LinearLayout>()
     private val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-    private val scroll = WorkoutScrollView(context).apply { addView(column) }
+    private val scroll = WorkoutTilesScrollView(context).apply { addView(column) }
     private var currentOrder: List<String> = emptyList()
     val isCustom: Boolean get() = homes.isNotEmpty()
 
@@ -68,7 +69,7 @@ internal class WorkoutTilesOrder(private val binding: ActivityKioskBinding) {
     }
 
     private fun enterCustomLayout() {
-        // Leave the restore strip, warnings and rescue controls in the fixed main column.
+        // Keep warnings in the fixed main column and the restore tabs in their side rail.
         val nativeContainers = with(binding) { listOf(stepperDemoRow, centerLoadStage, telemetryStrip, setControlDeck) }
         val moving = tiles.values.flatten() + nativeContainers
         homes = moving.associateWith { view ->
@@ -121,28 +122,28 @@ internal class WorkoutTilesOrder(private val binding: ActivityKioskBinding) {
     }
 
     private fun dp(value: Int) = (value * context.resources.displayMetrics.density).roundToInt()
+}
 
-    /** Wait for a clearly vertical gesture before the scroll container takes it from a tile. */
-    private class WorkoutScrollView(context: Context) : ScrollView(context) {
-        private val slop = ViewConfiguration.get(context).scaledTouchSlop
-        private var startX = 0f
-        private var startY = 0f
-        private var vertical = false
+/** Wait for a clearly vertical gesture before the scroll container takes it from a tile. */
+class WorkoutTilesScrollView @JvmOverloads constructor(context: Context, attrs: AttributeSet? = null) : ScrollView(context, attrs) {
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop
+    private var startX = 0f
+    private var startY = 0f
+    private var vertical = false
 
-        override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    startX = event.x
-                    startY = event.y
-                    vertical = false
-                }
-                MotionEvent.ACTION_MOVE -> if (!vertical) {
-                    val dy = abs(event.y - startY)
-                    if (dy < 2f * slop || dy < 1.4f * abs(event.x - startX)) return false
-                    vertical = true
-                }
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                startX = event.x
+                startY = event.y
+                vertical = false
             }
-            return super.onInterceptTouchEvent(event)
+            MotionEvent.ACTION_MOVE -> if (!vertical) {
+                val dy = abs(event.y - startY)
+                if (dy < 2f * slop || dy < 1.4f * abs(event.x - startX)) return false
+                vertical = true
+            }
         }
+        return super.onInterceptTouchEvent(event)
     }
 }

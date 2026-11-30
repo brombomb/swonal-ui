@@ -23,8 +23,8 @@ android {
         applicationId = "com.swonal.tilepreview"
         minSdk = 23
         targetSdk = 34
-        versionCode = 4
-        versionName = "2.6.0-tiles.4"
+        versionCode = 5
+        versionName = "2.6.0-tiles.5"
     }
     sourceSets.getByName("main") {
         java.srcDir(layout.buildDirectory.dir("generated/tileUi"))

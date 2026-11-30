@@ -35,9 +35,12 @@ def main():
         tree = ET.fromstring(adb("exec-out", "cat", xml_path))
         return [n for n in tree.iter("node") if n.get("package") == PACKAGE]
 
+    def bounds(node):
+        return tuple(map(int, re.findall(r"-?\d+", node.attrib["bounds"])))
+
     def tap(node):
         require_preview()
-        left, top, right, bottom = map(int, re.findall(r"-?\d+", node.attrib["bounds"]))
+        left, top, right, bottom = bounds(node)
         adb("shell", "input", "tap", str((left + right) // 2), str((top + bottom) // 2))
 
     def button(name):
@@ -76,6 +79,13 @@ def main():
             tap(button("Move " + first + " down"))
             tap(button("Done"))
             restart()
+            if checked == "true":
+                layout = nodes()
+                restore = next(n for n in layout if n.get("content-desc") == "Restore " + first)
+                workout = next(n for n in layout if n.get("resource-id", "").endswith(":id/mainColumn"))
+                left, _, right, _ = bounds(restore)
+                if not (0 <= left < right <= bounds(workout)[0]):
+                    raise AssertionError("The hidden tile's restore button overlaps the workout column.")
             saved = open_editor()
             if names(saved) != [second, first] or saved[1].attrib["checked"] == checked:
                 raise AssertionError("Tile order or visibility did not persist after reopening the preview.")

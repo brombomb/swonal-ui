@@ -4,8 +4,9 @@ import android.app.AlertDialog
 import android.content.Context
 import android.view.LayoutInflater
 import android.view.View
+import android.widget.Button
+import android.widget.FrameLayout
 import android.widget.LinearLayout
-import com.google.android.material.chip.Chip
 import com.swonal.kiosk.R
 import com.swonal.kiosk.databinding.ActivityKioskBinding
 import kotlin.math.abs
@@ -14,24 +15,24 @@ class WorkoutTiles(
     private val binding: ActivityKioskBinding,
     private val onChanged: () -> Unit = {}
 ) {
-    private enum class Tile(val key: String, val label: Int) {
-        TOOLBAR("toolbar", R.string.workout_tile_toolbar),
-        EXERCISE("exercise", R.string.workout_tile_exercise),
-        NAVIGATION("navigation", R.string.workout_tile_navigation),
-        DEMO("demo", R.string.workout_tile_demo),
+    private enum class Tile(val key: String, val label: Int, val tabLabel: Int = label) {
+        TOOLBAR("toolbar", R.string.workout_tile_toolbar, R.string.workout_tab_toolbar),
+        EXERCISE("exercise", R.string.workout_tile_exercise, R.string.workout_tab_exercise),
+        NAVIGATION("navigation", R.string.workout_tile_navigation, R.string.workout_tab_navigation),
+        DEMO("demo", R.string.workout_tile_demo, R.string.workout_tab_demo),
         CABLES("cables", R.string.workout_tile_cables),
-        LOAD("load", R.string.workout_tile_load),
-        STEPPERS("steppers", R.string.workout_tile_steppers),
-        RECORDS("records", R.string.workout_tile_records),
-        SYMMETRY("symmetry", R.string.workout_tile_symmetry),
-        VELOCITY("velocity", R.string.workout_tile_velocity),
-        REPS("reps", R.string.workout_tile_reps),
-        SET_ACTIONS("set_actions", R.string.workout_tile_set_actions),
+        LOAD("load", R.string.workout_tile_load, R.string.workout_tab_load),
+        STEPPERS("steppers", R.string.workout_tile_steppers, R.string.workout_tab_steppers),
+        RECORDS("records", R.string.workout_tile_records, R.string.workout_tab_records),
+        SYMMETRY("symmetry", R.string.workout_tile_symmetry, R.string.workout_tab_symmetry),
+        VELOCITY("velocity", R.string.workout_tile_velocity, R.string.workout_tab_velocity),
+        REPS("reps", R.string.workout_tile_reps, R.string.workout_tab_reps),
+        SET_ACTIONS("set_actions", R.string.workout_tile_set_actions, R.string.workout_tab_set_actions),
         UP_NEXT("up_next", R.string.workout_tile_up_next),
-        MODE_HINT("mode_hint", R.string.workout_tile_mode_hint),
-        MODES("modes", R.string.workout_tile_modes),
+        MODE_HINT("mode_hint", R.string.workout_tile_mode_hint, R.string.workout_tab_mode_hint),
+        MODES("modes", R.string.workout_tile_modes, R.string.workout_tab_modes),
         COACH("coach", R.string.workout_tile_coach),
-        AUDIO("audio", R.string.workout_tile_audio)
+        AUDIO("audio", R.string.workout_tile_audio, R.string.workout_tab_audio)
     }
 
     private val context = binding.root.context
@@ -47,29 +48,22 @@ class WorkoutTiles(
     private var coachAvailable = false
     private var musicAvailable = false
     private var editor: AlertDialog? = null
-    private val editChip = Chip(context).apply {
-        setText(R.string.workout_edit_tiles)
-        setOnClickListener { showEditor() }
-        binding.tileRestoreStrip.addView(this)
-    }
-    private val restoreChips = Tile.values().associateWith { tile ->
-        val chip = Chip(context).apply {
-            text = context.getString(tile.label)
-            contentDescription = context.getString(R.string.workout_tile_restore, text)
-            isCheckable = false
-            setEnsureMinTouchTargetSize(true)
-            setChipIconResource(R.drawable.ic_chevron_right)
-            chipIconTint = textColors
-            isChipIconVisible = true
+    private val restoreTabs = Tile.values().associateWith { tile ->
+        val tab = LayoutInflater.from(context)
+            .inflate(R.layout.workout_tile_rail_tab, binding.tileRestoreStrip, false) as Button
+        tab.apply {
+            setText(tile.tabLabel)
+            contentDescription = context.getString(R.string.workout_tile_restore, context.getString(tile.label))
             setOnClickListener { saveHidden(hidden - tile.key) }
             val swipe = WorkoutTilesSwipe(this, restore = true, profile = { profileKey }) { { performClick(); Unit } }
             setOnTouchListener { _, event -> swipe.dispatch(event, ::onTouchEvent) }
         }
-        binding.tileRestoreStrip.addView(chip)
-        chip
+        binding.tileRestoreStrip.addView(tab)
+        tab
     }
 
     init {
+        binding.tileRailEdit.setOnClickListener { showEditor() }
         val profile = { profileKey }
         fun hide(tile: Tile): () -> Unit = { saveHidden(hidden + tile.key) }
 
@@ -118,6 +112,7 @@ class WorkoutTiles(
             profileKey = key
             hidden = loadHidden()
             order = loadOrder()
+            binding.tileRailScroll.scrollTo(0, 0)
         }
         this.telemetryAvailable = telemetryAvailable
         this.coachAvailable = coachAvailable
@@ -198,13 +193,22 @@ class WorkoutTiles(
     }
 
     private fun applyLayout() {
-        for ((tile, chip) in restoreChips) {
-            chip.show(tile.key in hidden)
+        for ((tile, tab) in restoreTabs) {
+            tab.show(tile.key in hidden)
         }
         val custom = order != defaultOrder
         val fixedEditor = custom || Tile.TOOLBAR.key in hidden
-        editChip.show(fixedEditor)
-        binding.tileRestoreStrip.show(fixedEditor || restoreChips.keys.any { it.key in hidden })
+        val hasTabs = restoreTabs.keys.any { it.key in hidden }
+        binding.tileRailEdit.show(fixedEditor)
+        binding.tileRailScroll.show(hasTabs)
+        val showRail = fixedEditor || hasTabs
+        binding.tileRail.show(showRail)
+        val columnParams = binding.mainColumn.layoutParams as FrameLayout.LayoutParams
+        val railWidth = if (showRail) binding.tileRail.layoutParams.width else 0
+        if (columnParams.leftMargin != railWidth) {
+            columnParams.leftMargin = railWidth
+            binding.mainColumn.layoutParams = columnParams
+        }
 
         val visible = byKey.keys.toMutableSet().apply {
             removeAll(hidden)

@@ -182,14 +182,6 @@
             </LinearLayout>
         </com.swonal.kiosk.ui.WorkoutTilesLayout>
 
-        <com.google.android.material.chip.ChipGroup
-            android:id="@+id/tileRestoreStrip"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:visibility="gone"
-            app:chipSpacingHorizontal="4dp"
-            app:chipSpacingVertical="0dp" />
-
         <!-- 2. CONDITIONAL NOTIFICATION BANNERS -->
         <!-- Queued Workout Banner -->
         <LinearLayout
@@ -2083,6 +2075,35 @@
                 </LinearLayout>
             </LinearLayout>
         </com.swonal.kiosk.ui.WorkoutTilesLayout>
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/tileRail"
+        android:layout_width="@dimen/workout_tile_rail_width"
+        android:layout_height="wrap_content"
+        android:layout_gravity="left|center_vertical"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/tileRailEdit"
+            style="@style/WorkoutRailTab"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/workout_edit_tiles" />
+
+        <com.swonal.kiosk.ui.WorkoutTilesScrollView
+            android:id="@+id/tileRailScroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:scrollbars="vertical">
+
+            <LinearLayout
+                android:id="@+id/tileRestoreStrip"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+        </com.swonal.kiosk.ui.WorkoutTilesScrollView>
     </LinearLayout>
 
     <!-- Layer 2: Opaque Auth Lock Privacy Scrim (covers profiles/PRs/controls while locked) -->
