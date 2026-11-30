@@ -78,7 +78,7 @@ class LocalWorkoutEngineTest {
 
     @Test
     fun `overload suggestion stops at the daemon's weight range`() = runBlocking {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, builtInExercises = loadCatalog())
         val state = engine.getAppState(daemonConnected = true)
         val alex = state.users[0]
         val bench = state.exercises.first { it.name == "Bench Press" }
