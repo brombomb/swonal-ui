@@ -135,6 +135,12 @@ model SetLog {
   repsCompleted Int
   volumeLb      Float
   rpe           Float?
+  // The routine's plan for this set (null = free lift, or logged before these columns existed).
+  // blockIndex / stepIndex are 0-based positions in the routine's blocks and flattened steps.
+  targetReps     Int?
+  targetWeightLb Float?
+  blockIndex     Int?
+  stepIndex      Int?
   timestamp     DateTime       @default(now())
   updatedAt     DateTime       @default(now()) @updatedAt
 }

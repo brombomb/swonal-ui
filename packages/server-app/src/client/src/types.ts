@@ -79,6 +79,12 @@ export interface SetLogEntry {
   repsCompleted: number;
   volumeLb: number;
   rpe?: number | null;
+  /** The routine's plan for this set; null for a free lift or a set logged before these existed. */
+  targetReps?: number | null;
+  targetWeightLb?: number | null;
+  /** 0-based block in the routine and position in its flattened steps. */
+  blockIndex?: number | null;
+  stepIndex?: number | null;
   timestamp: string;
   exercise?: {
     name: string;
