@@ -1,5 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Swonal Kiosk</string>
+    <string name="workout_settings">Workout settings</string>
+    <string name="workout_edit_tiles">Edit tiles</string>
+    <string name="workout_tiles_show_all">Show all</string>
+    <string name="workout_tile_restore">Restore %1$s</string>
+    <string name="workout_tile_gesture_hint">Swipe left on a tile to hide it. Tap its name at the top of the screen or swipe right on it to restore it.</string>
+    <string name="workout_tiles_done">Done</string>
+    <string name="workout_tile_toolbar">Profile and status bar</string>
+    <string name="workout_tile_exercise">Current exercise</string>
+    <string name="workout_tile_navigation">Exercise navigation</string>
+    <string name="workout_tile_demo">Form demo and step display</string>
+    <string name="workout_tile_load">Weight dial and rest timer</string>
+    <string name="workout_tile_steppers">Weight adjustments</string>
+    <string name="workout_tile_reps">Completed reps</string>
+    <string name="workout_tile_set_actions">Set and workout actions</string>
+    <string name="workout_tile_mode_hint">Resistance mode description</string>
+    <string name="workout_tile_modes">Resistance modes</string>
+    <string name="workout_dial_handle">Weight dial layout handle</string>
+    <string name="workout_arrange_tiles">Arrange tiles</string>
+    <string name="workout_tile_symmetry">Form symmetry</string>
+    <string name="workout_tile_velocity">Velocity and fatigue</string>
+    <string name="workout_tile_cables">Cable travel</string>
+    <string name="workout_tile_records">Personal records and overload</string>
+    <string name="workout_tile_up_next">Up next</string>
+    <string name="workout_tile_coach">AI coach</string>
+    <string name="workout_tile_audio">Audio and voice</string>
+    <string name="workout_tile_telemetry_off">%1$s (telemetry is off)</string>
+    <string name="workout_tile_needs_setup">%1$s (requires setup)</string>
     <string name="accessory_ankle_straps">Ankle straps</string>
 </resources>

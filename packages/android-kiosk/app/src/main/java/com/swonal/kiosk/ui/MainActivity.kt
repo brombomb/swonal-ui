@@ -79,6 +79,7 @@ private const val NO_ARM_TARGET_KEY = "no-exercise"
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityKioskBinding
+    private lateinit var workoutTiles: WorkoutTiles
     private lateinit var app: SwonalApp
 
     private var currentPalette: SwonalPalette = SwonalThemeTokens.resolve("dark", "#00F0FF")
@@ -151,6 +152,9 @@ class MainActivity : AppCompatActivity() {
         screenSleepController = ScreenSleepController(this).also { it.attach() }
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         binding = ActivityKioskBinding.inflate(layoutInflater)
+        workoutTiles = WorkoutTiles(binding) {
+            renderVbtHotPath(app.repository.vbtFlow.value, app.repository.uiStateFlow.value)
+        }
         setContentView(binding.root)
 
         handleLaunchIntent(intent)
@@ -405,6 +409,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        workoutTiles.dismissEditor()
         bootMotorOutcomeListener?.let { app.prefs.unregisterBootMotorOutcomeListener(it) }
         bootMotorOutcomeListener = null
         stopInlineVoiceControl()
@@ -567,6 +572,7 @@ class MainActivity : AppCompatActivity() {
                 anchor = anchor,
                 palette = currentPalette,
                 onOpenProfiles = { showDialogOnce("profiles") { ProfileStyleDialog() } },
+                onEditTiles = { workoutTiles.showEditor() },
                 onOpenMenu = { showDialogOnce("app_drawer") { AppDrawerDialog() } },
                 onOpenWebPath = { path, title ->
                     when (path) {
@@ -670,8 +676,10 @@ class MainActivity : AppCompatActivity() {
         // Docked Stepper & Form Demo Row
         binding.btnPrevExercise.setOnClickListener { repo.stepRoutine(-1) }
         binding.btnNextExercise.setOnClickListener { repo.stepRoutine(1) }
-        binding.btnCloseFormDemo.setOnClickListener { repo.setShowDemoPip(false) }
-        binding.btnRestoreFormDemo.setOnClickListener { repo.setShowDemoPip(true) }
+        binding.bindFormDemoTile(
+            profile = { repo.uiStateFlow.value.activeUser?.id ?: "trainer" },
+            setShown = repo::setShowDemoPip
+        )
 
         // Load Dial Interactions
         binding.loadDialView.onToggleWeight = { repo.toggleWeight() }
@@ -968,6 +976,7 @@ class MainActivity : AppCompatActivity() {
     /** 30Hz hot path: updates custom Canvas views directly; skips all unchanged Drawables & text! */
     private fun renderTelemetryHotPath(frame: TelemetryFrame, ui: KioskUiState) {
         val unit = ui.activeUnit
+        workoutTiles.setWeightEngaged(frame.weightEnabled)
         binding.loadDialView.updateTelemetry(
             enabled = frame.weightEnabled,
             targetLb = frame.targetWeightLb,
@@ -987,15 +996,6 @@ class MainActivity : AppCompatActivity() {
         if (centerInfo != lastWeightCenterInfo) {
             lastWeightCenterInfo = centerInfo
             binding.tvWeightCenterInfo.text = centerInfo
-        }
-
-        val showTelemetry = ui.telemetryDisplayMode == TelemetryDisplayMode.ALWAYS
-        val targetVis = if (showTelemetry) View.VISIBLE else View.GONE
-        if (binding.telemetryStrip.visibility != targetVis) {
-            binding.telemetryStrip.visibility = targetVis
-            if (targetVis == View.VISIBLE) {
-                renderVbtHotPath(app.repository.vbtFlow.value, ui)
-            }
         }
 
         renderArmAlignmentBadgeIfChanged(frame, ui)
@@ -1090,6 +1090,7 @@ class MainActivity : AppCompatActivity() {
         // 1. Opaque Auth Lock Privacy Scrim + Dialog
         binding.authLockScrim.visibility = if (ui.authRequired) View.VISIBLE else View.GONE
         if (ui.authRequired) {
+            workoutTiles.dismissEditor()
             showDialogOnce("auth_lock") { AuthLockDialog() }
         }
 
@@ -1324,7 +1325,12 @@ class MainActivity : AppCompatActivity() {
         val coachCfg = ui.coachConfig
         val showCoach = coachCfg != null &&
             (coachCfg.provider != "local" || coachCfg.hasApiKey || !coachCfg.baseUrl.isNullOrBlank())
-        binding.inlineCoachRow.visibility = if (showCoach) View.VISIBLE else View.GONE
+        workoutTiles.render(
+            ui.activeUser?.id,
+            ui.telemetryDisplayMode == TelemetryDisplayMode.ALWAYS,
+            showCoach,
+            ui.musicConfigured
+        )
         if (showCoach) {
             binding.tvCoachPreview.text = ui.coachReply
                 ?: "Ask AI Coach (${coachCfg?.provider?.uppercase()}) about PRs, form, or say 'Add 5 lbs'..."
@@ -1363,11 +1369,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderMusicDock(ui: KioskUiState) {
-        if (!ui.musicConfigured) {
-            binding.musicDock.visibility = View.GONE
-            return
-        }
-        binding.musicDock.visibility = View.VISIBLE
+        if (!ui.musicConfigured) return
         val ms = ui.musicState
 
         if (!ui.musicError.isNullOrBlank()) {

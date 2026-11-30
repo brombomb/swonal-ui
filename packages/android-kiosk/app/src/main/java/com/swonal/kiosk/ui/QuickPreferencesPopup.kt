@@ -29,6 +29,7 @@ object KioskPopups {
         anchor: View,
         palette: SwonalPalette,
         onOpenProfiles: () -> Unit,
+        onEditTiles: () -> Unit,
         onOpenMenu: () -> Unit,
         onOpenWebPath: (path: String, title: String) -> Unit,
         onCheckUpdates: () -> Unit,
@@ -106,6 +107,9 @@ object KioskPopups {
             root.addView(row)
         }
 
+        addIconRow(context.getString(com.swonal.kiosk.R.string.workout_edit_tiles), com.swonal.kiosk.R.drawable.ic_settings) {
+            onEditTiles()
+        }
         addIconRow("User Prefs", com.swonal.kiosk.R.drawable.ic_users) {
             onOpenProfiles()
         }

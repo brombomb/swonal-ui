@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="workout_tile_reset_order">Reset order</string>
+    <string name="workout_tile_drag">Drag %1$s</string>
+    <string name="workout_tile_move_up">Move %1$s up</string>
+    <string name="workout_tile_move_down">Move %1$s down</string>
+    <string name="workout_tile_position">%1$s, position %2$d of %3$d</string>
+</resources>
