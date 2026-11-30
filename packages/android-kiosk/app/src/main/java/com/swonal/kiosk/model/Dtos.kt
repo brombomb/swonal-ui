@@ -13,6 +13,7 @@ import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
@@ -476,7 +477,8 @@ sealed interface WsInboundMessage {
     data class WorkoutQueued(val workout: QueuedWorkoutPayload) : WsInboundMessage
     data class Safety(val event: SafetyEvent) : WsInboundMessage
     data class Handle(val event: HandleEvent) : WsInboundMessage
-    data class ServerError(val message: String) : WsInboundMessage
+    /** [command]: the command it answers, when the sender names it (the daemon does for expect_accessory). */
+    data class ServerError(val message: String, val command: String? = null) : WsInboundMessage
     data class SetLogged(val setLog: SetLog, val newPr: Boolean, val totalVolume: Double) : WsInboundMessage
     data class PartnerRotated(val userId: String, val targetWeightLb: Double, val exerciseId: String) : WsInboundMessage
     data class MusicUpdated(val userId: String, val provider: String) : WsInboundMessage
@@ -529,7 +531,8 @@ object WsMessageParser {
                     )
                 )
                 "error" -> WsInboundMessage.ServerError(
-                    message = obj["message"]?.jsonPrimitive?.content ?: "Unknown daemon error"
+                    message = obj["message"]?.jsonPrimitive?.content ?: "Unknown daemon error",
+                    command = obj["command"]?.jsonPrimitive?.contentOrNull
                 )
                 "set_logged" -> {
                     val setLogEl = obj["setLog"] ?: return null

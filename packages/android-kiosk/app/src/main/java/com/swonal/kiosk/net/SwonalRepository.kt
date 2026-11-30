@@ -193,6 +193,8 @@ const val SET_LOGGED_WEIGHT_ON = "Set logged. Turn the weight off, then tap Next
 const val MOTOR_UNREACHABLE_NOT_CHANGED = "Can't reach the motor. Try again."
 /** A routine set was logged, but the next step's attachment or weight couldn't reach the motor. */
 const val SET_LOGGED_MOTOR_UNREACHABLE = "Set logged. Can't reach the motor. Check the connection, then tap Next."
+/** The daemon held a handle / bar button engage: the attachment declared for the step hasn't landed yet. */
+const val ACCESSORY_PENDING_MESSAGE = "Attachment still syncing, press the button again."
 
 /** What became of a motor command ([SwonalRepository.setWeight], [SwonalRepository.setAccessory]). */
 enum class MotorSend {
@@ -633,6 +635,15 @@ class SwonalRepository(
             }
 
             managedJobs += scope.launch {
+                // Locked: no step is shown, so no attachment is declared (see declareAccessory).
+                _uiStateFlow.map { it.authRequired }.distinctUntilChanged().collect { locked ->
+                    if (locked && localDaemon.accessoryDeclaration().first) {
+                        synchronized(telemetryLock) { declareAccessory(null) }
+                    }
+                }
+            }
+
+            managedJobs += scope.launch {
                 localDaemon.localTelemetry.collect { frame ->
                     emitRawLocalBroadcast(
                         SwonalJson.encodeToString(
@@ -664,6 +675,8 @@ class SwonalRepository(
             managedJobs += scope.launch {
                 localDaemon.localSafety.collect { event ->
                     handleSafetyEvent(event)
+                    // A held button press is no cutout: don't have the companion show one.
+                    if (event.reason == ACCESSORY_PENDING) return@collect
                     emitLocalBroadcast("safety_event") {
                         put("reason", event.reason)
                         event.delta?.let { put("delta", it) }
@@ -1656,7 +1669,22 @@ class SwonalRepository(
         repConfirmTarget = null
     }
 
+    /** When the kiosk last said [ACCESSORY_PENDING_MESSAGE] (the local and server links may both relay it). */
+    @Volatile
+    private var accessoryPendingShownAtMs = 0L
+
     private fun handleSafetyEvent(event: SafetyEvent) {
+        if (event.reason == ACCESSORY_PENDING) {
+            // The daemon refused a handle / bar button engage because the attachment declared for
+            // the step shown hasn't reached it yet: nothing engaged, nothing was cut. Not a cutout
+            // (no banner to acknowledge, no cutout cue, the countdown keeps running); just say so.
+            val now = System.currentTimeMillis()
+            if (now - accessoryPendingShownAtMs > 1_000L) {
+                accessoryPendingShownAtMs = now
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage(ACCESSORY_PENDING_MESSAGE))
+            }
+            return
+        }
         // A countdown that ran out just before the cutout is never logged (re-armed for after it).
         synchronized(telemetryLock) {
             _uiStateFlow.update { it.copy(safetyEvent = event) }
@@ -2011,6 +2039,8 @@ class SwonalRepository(
             synchronized(telemetryLock) {
                 pendingAttachmentResend = null
                 lifterAttachmentPick = _uiStateFlow.value.activeExercise?.let { PendingAttachment(it.id, accessory) }
+                // The pick is what is shown now: declared before it is sent, like a step's.
+                declareAccessory(accessory)
             }
         }
         if (!allowWhileEngaged && isWeightCurrentlyEngaged()) return MotorSend.REFUSED
@@ -2046,7 +2076,10 @@ class SwonalRepository(
      * is never left under load. A weight no link carried is also taken back off the screen (the
      * target, mode and modifier [setWeight] shows before it sends), as the step stays the old one.
      * Called under [telemetryLock]; notes what became of the attachment in [changeAttachmentSend].
-     * Makes no suspend call.
+     * The attachment is declared to the daemon first ([declareAccessory]), so a button press that
+     * lands before it can't engage on the old one; the caller keeps that declaration once the change
+     * is shown ([noteChangeAttachment]) and puts the previous one back if it isn't
+     * ([restoreChangeDeclaration]). Makes no suspend call.
      */
     private fun sendAttachmentAndWeight(
         accessory: String?,
@@ -2054,7 +2087,13 @@ class SwonalRepository(
         sendWeight: () -> MotorSend
     ): MotorSend {
         changeAttachmentSend = null
+        declarationBeforeChange = null
         if (accessory != null) {
+            // Only when the attachment is going out (setAccessory below refuses it otherwise).
+            if (!_uiStateFlow.value.authRequired && !isWeightCurrentlyEngaged()) {
+                declarationBeforeChange = PriorDeclaration(localDaemon.accessoryDeclaration().second)
+                declareAccessory(accessory)
+            }
             val sent = setAccessory(accessory, allowWhileEngaged = false)
             val attachment = sentUnlessMotorExpected(sent)
             if (attachment != MotorSend.SENT) return attachment
@@ -2109,10 +2148,45 @@ class SwonalRepository(
      */
     private var changeAttachmentSend: MotorSend? = null
 
+    /** What was declared before the change being sent declared its own attachment (see below). */
+    private class PriorDeclaration(val accessory: String?)
+
+    /**
+     * Set by [sendAttachmentAndWeight] when it declared the change's attachment: what was declared
+     * before (null: nothing was). Settled by the change that called it, in the same [telemetryLock]
+     * block: kept if shown ([noteChangeAttachment]), put back if not ([restoreChangeDeclaration]).
+     */
+    private var declarationBeforeChange: PriorDeclaration? = null
+
+    /**
+     * Under [telemetryLock]: declares [accessory] (null clears it) to the daemon as the attachment
+     * of the step shown, over the direct link ([LocalDaemonFailSafeClient.expectAccessoryDirect],
+     * which also sends it first on every reconnect). While it differs from the daemon's active
+     * attachment, a handle / bar button press can't engage. Declared when the kiosk sends or owes
+     * an attachment for what it shows (a step, exercise or workout change, the lifter's pick, the
+     * resend after a reconnect), cleared when it leaves the workout (Finish) or locks. Until the
+     * first one, nothing is declared (the daemon keeps what it had). Nothing waits for the reply.
+     */
+    private fun declareAccessory(accessory: String?) {
+        val (declared, current) = localDaemon.accessoryDeclaration()
+        if (declared && current == accessory) return
+        localDaemon.expectAccessoryDirect(accessory)
+    }
+
+    /** Under [telemetryLock]: the change [sendAttachmentAndWeight] declared isn't shown; declare what is. */
+    private fun restoreChangeDeclaration() {
+        val prior = declarationBeforeChange ?: return
+        declarationBeforeChange = null
+        declareAccessory(prior.accessory)
+    }
+
     /** Under [telemetryLock]: the attachment of the exercise now shown is owed to the motor. */
     private fun markAttachmentResendPending() {
         val ex = _uiStateFlow.value.activeExercise
         pendingAttachmentResend = if (ex != null) PendingAttachment(ex.id, attachmentOwedFor(ex)) else null
+        // Declared before the resend goes out (on a weight-off frame), so the daemon holds button
+        // engages until it lands.
+        pendingAttachmentResend?.let { declareAccessory(it.accessory) }
     }
 
     /**
@@ -2121,6 +2195,7 @@ class SwonalRepository(
      * way it replaces the lifter's earlier pick ([lifterAttachmentPick]).
      */
     private fun noteChangeAttachment() {
+        declarationBeforeChange = null // shown: its declaration stays
         if (changeAttachmentSend != null) lifterAttachmentPick = null
         when (changeAttachmentSend) {
             MotorSend.SENT -> pendingAttachmentResend = null
@@ -2615,7 +2690,11 @@ class SwonalRepository(
         change: (KioskUiState) -> KioskUiState
     ): Boolean = synchronized(telemetryLock) {
         if (exerciseChangeSeq.get() != request || isWeightCurrentlyEngaged()) return@synchronized false
-        if (!stillCurrent(_uiStateFlow.value) || !send()) return@synchronized false
+        if (!stillCurrent(_uiStateFlow.value)) return@synchronized false
+        if (!send()) {
+            restoreChangeDeclaration()
+            return@synchronized false
+        }
         // update() may run the lambda more than once; `applied` holds the run that was committed.
         var applied = false
         _uiStateFlow.update {
@@ -2631,6 +2710,7 @@ class SwonalRepository(
         } else {
             // Sent, but no longer the change to show (the screen moved on meanwhile).
             disableWeight()
+            restoreChangeDeclaration()
         }
         applied
     }
@@ -3031,6 +3111,8 @@ class SwonalRepository(
                                 }
                             }
                         }
+                        // Held: the step shown keeps its declared attachment.
+                        if (!advanced) restoreChangeDeclaration()
                     }
                     if (!advanced) {
                         // Couldn't confirm the weight is off, or reach the motor: the logged step
@@ -3087,6 +3169,8 @@ class SwonalRepository(
                 loggedAwaitingAdvance = null
                 pendingAttachmentResend = null
                 lifterAttachmentPick = null
+                // Out of the workout: no attachment is owed for it any more.
+                declareAccessory(null)
             }
             _uiStateFlow.update {
                 it.copy(
@@ -3574,6 +3658,8 @@ class SwonalRepository(
 
     companion object {
         const val MAX_COACH_DELTA_LB = 20.0
+        /** safety_event reason for a button engage the daemon held (expect_accessory, see declareAccessory). */
+        const val ACCESSORY_PENDING = "ACCESSORY_PENDING"
         private const val PROMPT_SET_CHANGED = "The set changed while the rep prompt was open. Nothing was logged."
 
         /** Covers a slow framework shutdown; cleared early if the power action is aborted or fails. */

@@ -18,6 +18,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -29,6 +30,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -96,7 +98,11 @@ class StepChangeWeightOffTest {
         private val wsCommands: MutableList<JsonObject>,
         private val daemonPaths: List<String>,
         /** While set, the daemon reports the weight off as soon as it is asked to disengage. */
-        val confirmOff: AtomicBoolean
+        val confirmOff: AtomicBoolean,
+        /** The daemon's side of the kiosk's latest WebSocket, to push messages to the kiosk. */
+        private val daemonSocket: AtomicReference<WebSocket?>,
+        /** While set, the daemon answers expect_accessory with an error (e.g. an attachment it doesn't know). */
+        val rejectExpectAccessory: AtomicBoolean
     ) {
         fun commands(type: String): List<JsonObject> = synchronized(wsCommands) {
             wsCommands.filter { it["type"]?.jsonPrimitive?.content == type }
@@ -112,6 +118,29 @@ class StepChangeWeightOffTest {
         fun motorChanges(): List<JsonObject> = commands("set_accessory") + commands("set_weight")
 
         fun accessoriesSent(): List<String> = commands("set_accessory").map { it["accessory"]!!.jsonPrimitive.content }
+
+        /** The attachments declared with expect_accessory, in order (null: cleared). */
+        fun declarations(): List<String?> = commands("expect_accessory").map {
+            val acc = it["accessory"]
+            if (acc == null || acc is JsonNull) null else acc.jsonPrimitive.content
+        }
+
+        /** The attachment commands, in order: "expect:X" for expect_accessory, "set:X" for set_accessory. */
+        fun attachmentCommands(): List<String> = synchronized(wsCommands) {
+            wsCommands.mapNotNull {
+                val acc = it["accessory"]?.let { a -> if (a is JsonNull) null else a.jsonPrimitive.content }
+                when (it["type"]?.jsonPrimitive?.content) {
+                    "expect_accessory" -> "expect:$acc"
+                    "set_accessory" -> "set:$acc"
+                    else -> null
+                }
+            }
+        }
+
+        /** The daemon pushes [json] to the kiosk over its WebSocket. */
+        fun daemonSends(json: String) {
+            assertTrue(daemonSocket.get()?.send(json) == true, "no daemon socket to send on")
+        }
 
         /** How many emergency disengages reached the daemon's HTTP fallback so far. */
         fun disableRequests(): Int = synchronized(daemonPaths) { daemonPaths.count { it == "/api/motor/disable" } }
@@ -130,11 +159,14 @@ class StepChangeWeightOffTest {
         val paths = mutableListOf<String>()
         val wsCommands = mutableListOf<JsonObject>()
         val confirmOff = AtomicBoolean(false)
+        val rejectExpect = AtomicBoolean(false)
+        val daemonSocket = AtomicReference<WebSocket?>(null)
         val repoRef = AtomicReference<SwonalRepository?>(null)
         val openSockets = AtomicInteger(0)
         val socketListener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 openSockets.incrementAndGet()
+                daemonSocket.set(webSocket)
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -154,6 +186,9 @@ class StepChangeWeightOffTest {
                 synchronized(wsCommands) { wsCommands += obj }
                 // Answer the kiosk's keepalive so it doesn't drop the socket as stalled.
                 if (obj["type"]?.jsonPrimitive?.content == "ping") webSocket.send("""{"type":"pong"}""")
+                if (obj["type"]?.jsonPrimitive?.content == "expect_accessory" && rejectExpect.get()) {
+                    webSocket.send("""{"type":"error","command":"expect_accessory","message":"Unsupported accessory"}""")
+                }
             }
         }
         daemon.dispatcher = object : Dispatcher() {
@@ -192,7 +227,7 @@ class StepChangeWeightOffTest {
                 // Motor commands go to the daemon over its WebSocket.
                 repo.localDaemon.start()
                 withTimeout(5_000) { while (!repo.localDaemon.connected.value) delay(20) }
-                Harness(repo, messages, wsCommands, paths, confirmOff).body()
+                Harness(repo, messages, wsCommands, paths, confirmOff, daemonSocket, rejectExpect).body()
             }
         } finally {
             // Close the daemon socket first, or the mock server can't shut down.
@@ -854,5 +889,116 @@ class StepChangeWeightOffTest {
         val logs = repo.localEngine.listSessions(userId("Alex"))
             .first { it.id == ui.sessionState.activeSessionId }.setLogs
         assertEquals(listOf(4), logs.map { it.repsCompleted })
+    }
+
+    @Test
+    fun `a step change declares the next attachment before it sends it`() = withRepo {
+        startRoutine()
+        repo.stepRoutine(1)
+        assertOnStep(1, "Front Squat")
+        withTimeout(5_000) { while (accessoriesSent() != listOf("BAR")) delay(20) }
+        assertEquals(listOf("expect:BAR", "set:BAR"), attachmentCommands())
+        assertEquals(true to "BAR", repo.localDaemon.accessoryDeclaration())
+    }
+
+    @Test
+    fun `a held step change declares nothing new`() = withRepo {
+        startRoutine()
+        // Next under load that can't confirm the weight off: not shown, nothing sent or declared.
+        daemonReports(weightOn = true)
+        assertEquals(listOf(WEIGHT_ON_NOT_CHANGED), messagesFrom(1) { repo.stepRoutine(1) })
+        assertOnStep(0, "Bench Press")
+        // A set logged under load is held on its step too.
+        assertEquals(listOf(SET_LOGGED_WEIGHT_ON), messagesFrom(1) { repo.logCompletedSet(10) })
+        assertOnStep(0, "Bench Press")
+        assertEquals(emptyList<String>(), attachmentCommands())
+        assertEquals(true to "HANDLES", repo.localDaemon.accessoryDeclaration())
+    }
+
+    @Test
+    fun `a step change no link carried puts the shown step's declaration back`() = withRepo {
+        startRepo()
+        startRoutine()
+        dropLink()
+        assertEquals(listOf(MOTOR_UNREACHABLE_NOT_CHANGED), messagesFrom(1) { repo.stepRoutine(1) })
+        assertOnStep(0, "Bench Press")
+        assertEquals(true to "HANDLES", repo.localDaemon.accessoryDeclaration())
+    }
+
+    @Test
+    fun `a reconnect declares the step shown first, then resends its attachment once the weight is off`() = withRepo {
+        repo.motorLinkGraceMs = 300L
+        startRepo()
+        startRoutine()
+        dropLink()
+        delay(700) // longer than the grace: the step changes with no link to carry its attachment
+        repo.stepRoutine(1)
+        assertOnStep(1, "Front Squat")
+        clearCommands()
+
+        restoreLink()
+        // The new socket's first command is the declaration, before any frame.
+        withTimeout(5_000) { while (commandTypes().isEmpty()) delay(20) }
+        assertEquals("expect_accessory", commandTypes().first())
+        assertEquals(listOf("BAR"), declarations())
+        // Under load nothing more; once the weight reads off, the owed attachment follows.
+        streamFrames(weightOn = true, forMs = 500)
+        assertEquals(listOf("expect:BAR"), attachmentCommands())
+        streamFrames(weightOn = false, forMs = 5_000) { accessoriesSent().isNotEmpty() }
+        streamFrames(weightOn = false, forMs = 300)
+        assertEquals(listOf("expect:BAR", "set:BAR"), attachmentCommands())
+    }
+
+    @Test
+    fun `the lifter's attachment pick is declared`() = withRepo {
+        startRoutine()
+        repo.setAccessory("ROPE")
+        withTimeout(5_000) { while (accessoriesSent() != listOf("ROPE")) delay(20) }
+        assertEquals(listOf("expect:ROPE", "set:ROPE"), attachmentCommands())
+    }
+
+    @Test
+    fun `finishing the workout clears the declaration`() = withRepo {
+        startRoutine()
+        repo.finishWorkout()
+        withTimeout(5_000) { while (declarations().isEmpty()) delay(20) }
+        assertEquals(listOf<String?>(null), declarations())
+        assertEquals(true to null, repo.localDaemon.accessoryDeclaration())
+    }
+
+    @Test
+    fun `a button engage held for a syncing attachment says so and is no cutout`() = withRepo {
+        startRepo()
+        startRoutine()
+        val held = messagesFrom(1) {
+            daemonSends(
+                """{"type":"safety_event","reason":"ACCESSORY_PENDING","source":"button",""" +
+                    """"expected_accessory":"BAR","active_accessory":"HANDLES","message":"Refused","timestamp":1.0}"""
+            )
+        }
+        assertEquals(listOf(ACCESSORY_PENDING_MESSAGE), held)
+        assertNull(repo.uiStateFlow.value.safetyEvent)
+        // The workout carries on: its next step still applies.
+        repo.stepRoutine(1)
+        assertOnStep(1, "Front Squat")
+
+        // A real cutout is handled as before.
+        daemonSends("""{"type":"safety_event","reason":"BAR_TILT","delta":30.0,"timestamp":2.0}""")
+        withTimeout(5_000) { while (repo.uiStateFlow.value.safetyEvent == null) delay(20) }
+        assertEquals("BAR_TILT", repo.uiStateFlow.value.safetyEvent?.reason)
+    }
+
+    @Test
+    fun `an error reply to a declaration is harmless`() = withRepo {
+        startRepo()
+        rejectExpectAccessory.set(true)
+        startRoutine()
+        messages.clear()
+        repo.stepRoutine(1)
+        assertOnStep(1, "Front Squat")
+        withTimeout(5_000) { while (accessoriesSent() != listOf("BAR")) delay(20) }
+        delay(300) // room for the error reply to arrive
+        assertEquals(emptyList<String>(), messages.toList())
+        assertEquals(listOf("expect:BAR", "set:BAR"), attachmentCommands())
     }
 }
