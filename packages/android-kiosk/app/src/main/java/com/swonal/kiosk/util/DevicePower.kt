@@ -51,7 +51,7 @@ object DevicePower {
             // Android 6's `svc power reboot` can swallow a framework error and exit 0, so init's
             // reboot runs anyway if the framework hasn't taken the device down within 10 s.
             command = "sync; svc power reboot; sleep 10; reboot",
-            progressMessage = "Restarting Tonal…",
+            progressMessage = "Restarting Tonal… $STAND_CLEAR",
             failureVerb = "restart"
         ),
 
@@ -61,10 +61,20 @@ object DevicePower {
          */
         SHUT_DOWN(
             command = "sync; reboot -p",
-            progressMessage = "Shutting down Tonal… Press the power button to turn it back on.",
+            progressMessage = "Shutting down Tonal… $STAND_CLEAR Press the power button to turn it back on.",
             failureVerb = "shut down"
         )
     }
+
+    /**
+     * Restart and Shut Down drop the motor board's USB link, and the board re-initializes: on a V1
+     * that pulled the cables in hard right after a Restart began (weight was already off).
+     */
+    const val RETRACT_WARNING =
+        "Restart and Shut Down can retract the cables. Let go of the handles and stand clear."
+
+    /** Repeated in the Restart / Shut Down progress toast, just before the Tonal goes down. */
+    const val STAND_CLEAR = "Stand clear: the cables can retract."
 
     /**
      * A working command never exits (the device goes down first), and one that fails quietly can

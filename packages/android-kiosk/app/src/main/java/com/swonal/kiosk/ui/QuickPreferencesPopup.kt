@@ -203,6 +203,18 @@ object KioskPopups {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(62))
         }
 
+        // Always shown (so arming a tile never resizes the popup); turns critical while armed.
+        val retractWarning = TextView(context).apply {
+            text = com.swonal.kiosk.util.DevicePower.RETRACT_WARNING
+            textSize = 10.5f
+            typeface = SwonalFonts.interBold(context)
+            setTextColor(palette.textMuted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+
         var armed: PowerTile? = null
         var armGeneration = 0
 
@@ -229,6 +241,7 @@ object KioskPopups {
             armed = null
             armGeneration++
             hint.visibility = View.INVISIBLE
+            retractWarning.setTextColor(palette.textMuted)
         }
 
         fun addTile(
@@ -275,6 +288,7 @@ object KioskPopups {
                 armed = tile
                 style(tile, confirming = true)
                 hint.visibility = View.VISIBLE
+                retractWarning.setTextColor(palette.criticalText)
                 val generation = armGeneration
                 view.postDelayed({ if (armGeneration == generation) disarm() }, POWER_CONFIRM_WINDOW_MS)
             }
@@ -293,6 +307,7 @@ object KioskPopups {
         }
 
         root.addView(tilesRow)
+        root.addView(retractWarning)
     }
 
     private const val POWER_CONFIRM_WINDOW_MS = 4_000L
