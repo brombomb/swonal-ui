@@ -1565,4 +1565,37 @@ class StepChangeWeightOffTest {
         assertTrue(motorChanges().all { it.requiresDisengaged() }, motorLog().toString())
         assertNull(repo.pendingAttachmentResendForTest())
     }
+
+    @Test
+    fun `a refusal back before the thread that sent the weight is past the send is still owed`() = withRepo {
+        startRepo()
+        startRoutine()
+        // The daemon refuses a flagged load before it even queues it, so on loopback the reply can
+        // be in while the thread that sent the weight is still at the send. Here that thread stalls
+        // there until the reply is in: a weight the kiosk suggests (the overload pill, the
+        // companion), sent off any lock.
+        refuseLoads.set(LOAD_REFUSED_ENGAGED)
+        repo.afterWeightSentForTest = { Thread.sleep(300) }
+        assertEquals(
+            listOf(LOAD_REFUSED_WEIGHT_ON),
+            messagesFrom(1) { assertEquals(MotorSend.SENT, repo.setWeight(50.0, allowWhileEngaged = false)) }
+        )
+        assertEquals(50.0, repo.owedWeightForTest())
+
+        // The owed weight the kiosk's engage carries ahead of its enable (under the accessory gate's
+        // lock), refused again just as fast: still owed, not lost.
+        repeat(3) {
+            daemonSends("""{"type":"telemetry","weight_enabled":false,"accessory":"HANDLES"}""")
+            delay(30)
+        }
+        withTimeout(5_000) { while (!repo.localDaemon.hasReconciledCurrentConnection()) delay(20) }
+        delay(100)
+        clearCommands()
+        repo.toggleWeight()
+        withTimeout(5_000) { while ("enable_weight" !in motorLog()) delay(20) }
+        val log = motorLog()
+        assertEquals("set_weight:50.0!", log[log.indexOf("enable_weight") - 1], "$log")
+        delay(300) // room for the refusal to be handled
+        assertEquals(50.0, repo.owedWeightForTest())
+    }
 }

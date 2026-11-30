@@ -47,7 +47,6 @@ import okhttp3.WebSocketListener
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
-import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.ceil
 import kotlin.math.round
 
@@ -2437,6 +2436,17 @@ class SwonalRepository(
      */
     private val weightIntentSeq = AtomicLong(0L)
 
+    /**
+     * Held while a `set_weight` is handed to a socket and recorded as [lastWeightSend] ([setWeight],
+     * [carryOwedWeight]), and while a refusal is matched against that record ([oweRefusedWeight]):
+     * the daemon refuses a flagged load before it even queues it, so on loopback its reply can be
+     * in on the link's reader thread before the sending thread is past the send, and it must find
+     * that send recorded. Also guards [owedWeight]. Taken after [frameAdmissionLock], the accessory
+     * gate's lock and [telemetryLock], never before them; nothing under it takes another lock (a
+     * send only queues on its socket).
+     */
+    private val weightSendLock = Any()
+
     /** A `set_weight` that went out: its [weightIntentSeq], connection, time and whether it was flagged. */
     private class WeightSend(
         val seq: Long,
@@ -2446,8 +2456,8 @@ class SwonalRepository(
         val command: WeightCommand
     )
 
-    /** The last `set_weight` that went out ([setWeight], [carryOwedWeight]). */
-    private val lastWeightSend = AtomicReference<WeightSend?>(null)
+    /** The last `set_weight` that went out ([setWeight], [carryOwedWeight]). Guarded by [weightSendLock]. */
+    private var lastWeightSend: WeightSend? = null
 
     /** A weight the daemon refused, owed while it is still the newest ([seq] = [weightIntentSeq]). */
     private class OwedWeight(val seq: Long, val command: WeightCommand)
@@ -2455,13 +2465,29 @@ class SwonalRepository(
     /**
      * The weight of what is shown that the daemon refused (require_disengaged: ENGAGED or
      * LINK_LOST), still to go out once the weight reads off with the board link up
-     * ([deliverOwedWeight]), or ahead of the kiosk's next engage ([carryOwedWeight]). Read without
-     * a lock by both, which never run at once (both under [frameAdmissionLock]).
+     * ([deliverOwedWeight]), or ahead of the kiosk's next engage ([carryOwedWeight]). Guarded by
+     * [weightSendLock].
      */
-    private val owedWeight = AtomicReference<OwedWeight?>(null)
+    private var owedWeight: OwedWeight? = null
 
     /** Unit tests only: the weight still owed after a refusal ([owedWeight]), if any. */
-    internal fun owedWeightForTest(): Double? = owedWeight.get()?.takeIf { it.seq == weightIntentSeq.get() }?.command?.weightLb
+    internal fun owedWeightForTest(): Double? = synchronized(weightSendLock) {
+        owedWeight?.takeIf { it.seq == weightIntentSeq.get() }?.command?.weightLb
+    }
+
+    /** Unit tests only: runs once a socket took a `set_weight`, before it is recorded (see [noteWeightSent]). */
+    @Volatile
+    internal var afterWeightSentForTest: (() -> Unit)? = null
+
+    /**
+     * Under [weightSendLock], right after [via] took [command] (handed to it at [atMs], before the
+     * send): records it as [lastWeightSend] with [seq] before the lock is let go, so a refusal of
+     * it, however soon it comes back, is matched against it ([oweRefusedWeight]).
+     */
+    private fun noteWeightSent(seq: Long, via: WebSocket, atMs: Long, command: WeightCommand, requireDisengaged: Boolean) {
+        afterWeightSentForTest?.invoke()
+        lastWeightSend = WeightSend(seq, via, atMs, requireDisengaged, command)
+    }
 
     /**
      * [weightIntentSeq] as [sendAttachmentAndWeight] started on a change, or null; settled by the
@@ -2532,10 +2558,15 @@ class SwonalRepository(
             )
         }
 
-        val local = localDaemon.currentSocket()
-        val via = local?.takeIf { sendWeightOn(it, viaLocal = true, command, requireDisengaged) }
-            ?: serverWs?.takeIf { canSendMotorViaServer() && sendWeightOn(it, viaLocal = false, command, requireDisengaged) }
-        if (via != null) lastWeightSend.set(WeightSend(seq, via, monotonicNowMs(), requireDisengaged, command))
+        // Sent and recorded under one lock: a refusal (on the link's reader thread) can't be
+        // matched in between, however soon it comes back.
+        val via = synchronized(weightSendLock) {
+            val atMs = monotonicNowMs()
+            val local = localDaemon.currentSocket()
+            val sentOn = local?.takeIf { sendWeightOn(it, viaLocal = true, command, requireDisengaged) }
+                ?: serverWs?.takeIf { canSendMotorViaServer() && sendWeightOn(it, viaLocal = false, command, requireDisengaged) }
+            sentOn?.also { noteWeightSent(seq, it, atMs, command, requireDisengaged) }
+        }
         return carried(via != null)
     }
 
@@ -3015,12 +3046,14 @@ class SwonalRepository(
      * weight of the lifter's own, other load, step change or Finish since), unless the link's own
      * telemetry shows the motor has that load anyway. Returns whether it is owed.
      */
-    private fun oweRefusedWeight(via: WebSocket, viaLocal: Boolean, now: Long): Boolean {
-        val sent = lastWeightSend.get() ?: return false
+    private fun oweRefusedWeight(via: WebSocket, viaLocal: Boolean, now: Long): Boolean = synchronized(weightSendLock) {
+        // Under the lock a send holds until it is recorded: a reply that beat its sender's record
+        // waits here for it.
+        val sent = lastWeightSend ?: return false
         if (!sent.requireDisengaged || sent.via !== via) return false
         if ((now - sent.atMs) !in 0L..MotorAccessoryGate.REFUSAL_MATCH_MS) return false
-        // Each send counts once; one sent meanwhile keeps its own record.
-        if (!lastWeightSend.compareAndSet(sent, null)) return false
+        // Each send counts once.
+        lastWeightSend = null
         if (sent.seq != weightIntentSeq.get()) return false
         // Not the optimistic copy shown (setWeight already put this load on it): the daemon's own.
         val reported = if (viaLocal) localDaemon.lastLocalTelemetry.value else lastServerLiveFrame
@@ -3030,8 +3063,8 @@ class SwonalRepository(
         ) {
             return false
         }
-        owedWeight.set(OwedWeight(sent.seq, c))
-        return true
+        owedWeight = OwedWeight(sent.seq, c)
+        true
     }
 
     /**
@@ -3044,18 +3077,20 @@ class SwonalRepository(
      * frames.
      */
     private fun deliverOwedWeight(frame: TelemetryFrame, sourceSwitched: Boolean) {
-        val owed = owedWeight.get() ?: return
-        if (owed.seq != weightIntentSeq.get()) {
-            owedWeight.compareAndSet(owed, null)
-            return
+        synchronized(weightSendLock) {
+            val owed = owedWeight ?: return
+            if (owed.seq != weightIntentSeq.get()) {
+                owedWeight = null
+                return
+            }
+            if (sourceSwitched || frame.weightEnabled || frame.linkLost || _setRepCountFlow.value > 0) return
+            val ui = _uiStateFlow.value
+            if (ui.authRequired || !ui.hardwareConnected || monotonicNowMs() < loadRefusalRetryAtMs) return
+            if (isWeightCurrentlyEngaged() || motorBoardLinkLost()) return
+            owedWeight = null
+            val c = owed.command
+            setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false)
         }
-        if (sourceSwitched || frame.weightEnabled || frame.linkLost || _setRepCountFlow.value > 0) return
-        val ui = _uiStateFlow.value
-        if (ui.authRequired || !ui.hardwareConnected || monotonicNowMs() < loadRefusalRetryAtMs) return
-        if (isWeightCurrentlyEngaged() || motorBoardLinkLost()) return
-        if (!owedWeight.compareAndSet(owed, null)) return
-        val c = owed.command
-        setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false)
     }
 
     /**
@@ -3063,21 +3098,26 @@ class SwonalRepository(
      * [deliverOwedWeight] meanwhile): the weight a refusal left owed for what is shown goes out on
      * [ws] ahead of the enable, with require_disengaged, so the set starts at it. As in
      * [deliverOwedWeight], not once reps are counted on what is shown, nor with the board link down.
+     * Sent and recorded under [weightSendLock], like [setWeight]'s: refused again, it is owed again.
      */
     private fun carryOwedWeight(ws: WebSocket, viaLocal: Boolean) {
-        val owed = owedWeight.get() ?: return
-        if (owed.seq != weightIntentSeq.get() || _setRepCountFlow.value > 0 || motorBoardLinkLost()) return
-        if (!owedWeight.compareAndSet(owed, null)) return
-        val seq = weightIntentSeq.incrementAndGet()
-        // Within the daemon's range as it is now, as setWeight sends it.
-        val c = weightCommandFor(owed.command.weightLb, owed.command.mode, owed.command.modifierPct)
-        if (!sendWeightOn(ws, viaLocal, c, requireDisengaged = true)) {
-            // The enable can't go out on this socket either; still owed.
-            owedWeight.compareAndSet(null, OwedWeight(seq, c))
-            return
+        val c = synchronized(weightSendLock) {
+            val owed = owedWeight ?: return
+            if (owed.seq != weightIntentSeq.get() || _setRepCountFlow.value > 0 || motorBoardLinkLost()) return
+            owedWeight = null
+            val seq = weightIntentSeq.incrementAndGet()
+            // Within the daemon's range as it is now, as setWeight sends it.
+            val c = weightCommandFor(owed.command.weightLb, owed.command.mode, owed.command.modifierPct)
+            val atMs = monotonicNowMs()
+            if (!sendWeightOn(ws, viaLocal, c, requireDisengaged = true)) {
+                // The enable can't go out on this socket either; still owed.
+                owedWeight = OwedWeight(seq, c)
+                return
+            }
+            noteWeightSent(seq, ws, atMs, c, requireDisengaged = true)
+            c
         }
         _telemetryFlow.update { it.copy(targetWeightLb = c.weightLb, profileMode = c.mode, modifierPct = c.modifierPct) }
-        lastWeightSend.set(WeightSend(seq, ws, monotonicNowMs(), requireDisengaged = true, command = c))
         carried(true)
     }
 
