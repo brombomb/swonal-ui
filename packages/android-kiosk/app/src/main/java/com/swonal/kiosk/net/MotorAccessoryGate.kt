@@ -31,6 +31,13 @@ package com.swonal.kiosk.net
  * connection closes first, the change may still arrive later (e.g. the server already forwarded it on
  * its own connection to the daemon), so it is [stranded]: engaging is refused until telemetry shows
  * it arrived or the lifter picks an attachment again ([sendNow]). Nothing is re-sent on its behalf.
+ *
+ * Automatic changes ([apply], [sendWithChange], [restoreAfterReconnect], and [flush] of one of
+ * those) go out with [sendAutomatic], which the daemon refuses while the weight is engaged or its
+ * motor board link is down (`require_disengaged`), so a change this Kiosk makes by itself never
+ * lands on the lift in hand; [noteRefused] settles one it refused. A lifter's pick ([sendNow]) and
+ * the change an engage carries ([engageAfterFlush]) go out with [send], which the daemon applies
+ * (turning the weight off first if it is on).
  */
 class MotorAccessoryGate(
     private val canSendNow: () -> Boolean,
@@ -39,14 +46,21 @@ class MotorAccessoryGate(
     /** Whether [route] (a connection [send] returned) is still open. */
     private val isRouteOpen: (route: Any) -> Boolean,
     /** Monotonic milliseconds. */
-    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L }
+    private val clockMs: () -> Long = { System.nanoTime() / 1_000_000L },
+    /** Sends an automatic change, like [send] but with `require_disengaged`. */
+    private val sendAutomatic: (accessory: String, route: Any?) -> Any? = send,
+    /** Whether an automatic change may go out now (at most when [canSendNow] would allow it). */
+    private val canSendAutomaticNow: () -> Boolean = canSendNow
 ) {
     private val lock = Any()
 
-    /** A change waiting for [canSendNow], or null. */
+    /** A change waiting for [canSendNow] (or [canSendAutomaticNow]), or null. */
     @Volatile
     var pending: String? = null
         private set
+
+    /** Whether [pending] is an automatic change ([sendAutomatic]) rather than a lifter's pick. */
+    private var pendingAutomatic = false
 
     /**
      * The attachment the motor should end up on: this Kiosk's last change (sent or held back), or,
@@ -71,6 +85,13 @@ class MotorAccessoryGate(
     private var lastSentAtMs: Long = 0L
     private var shown = false
 
+    /**
+     * Whether [lastSent] went out with [sendAutomatic] and its refusal hasn't been noted yet
+     * ([noteRefused]), and the connection it went out on.
+     */
+    private var lastSentAutomatic = false
+    private var lastSentVia: Any? = null
+
     /** What the daemon last reported, on either link. */
     private var lastReported: String? = null
 
@@ -87,6 +108,9 @@ class MotorAccessoryGate(
 
     /** Whether telemetry showing [stranded] settles it (see [showingProvesArrival]). */
     private var strandedAlone = false
+
+    /** The connection [stranded] was cut off on (see [noteRefused]). */
+    private var strandedRoute: Any? = null
 
     /** The changes sent on [openRoute] since it was last free, and what the daemon reported then. */
     private val routeValues = mutableListOf<String>()
@@ -117,6 +141,7 @@ class MotorAccessoryGate(
                 if (stranded == null) {
                     stranded = lastSent
                     strandedAlone = showingProvesArrival
+                    strandedRoute = r
                 } else {
                     // A second cut-off change while an earlier one is still unresolved: keep the
                     // earlier one, and since either could land last, only a new pick settles them.
@@ -148,8 +173,8 @@ class MotorAccessoryGate(
             currentRoute()
             // A new pick settles a stranded change: the lifter has chosen again with the attachment
             // in hand. (Proving the old command can't still land needs a daemon acknowledgment.)
-            stranded = null
-            return deliverOrHold(accessory)
+            clearStranded()
+            return deliverOrHold(accessory, automatic = false)
         }
     }
 
@@ -160,13 +185,14 @@ class MotorAccessoryGate(
      * doesn't go out, so it doesn't wait for [canSendNow]: it goes out now, on [route] if there is
      * one, as the newest intent. It replaces any change still held and becomes [target]. Returns
      * the connection that accepted it, or null: then nothing changes here (the step isn't shown,
-     * or the caller holds what it owes). Doesn't bump [generation]: it is no pick.
+     * or the caller holds what it owes). Doesn't bump [generation]: it is no pick. Goes out with
+     * [sendAutomatic]: the daemon refuses it if the weight came on before it runs ([noteRefused]).
      */
     fun sendWithChange(accessory: String): Any? {
         synchronized(lock) {
-            val used = send(accessory, currentRoute()) ?: return null
+            val used = sendAutomatic(accessory, currentRoute()) ?: return null
             setTarget(accessory)
-            noteSent(accessory, used)
+            noteSent(accessory, used, automatic = true)
             return used
         }
     }
@@ -195,33 +221,47 @@ class MotorAccessoryGate(
         }
     }
 
-    /** Send [accessory] now if allowed, otherwise hold it until [flush] can. */
+    /** Send [accessory] (an automatic change) now if allowed, otherwise hold it until [flush] can. */
     fun apply(accessory: String) {
         synchronized(lock) {
             setTarget(accessory)
-            deliverOrHold(accessory)
+            deliverOrHold(accessory, automatic = true)
         }
     }
 
-    /** Sends [accessory] now if allowed and a link takes it (true), otherwise holds it (false). */
-    private fun deliverOrHold(accessory: String): Boolean {
-        if (!canSendNow()) {
-            pending = accessory
+    /**
+     * Sends [accessory] now if allowed and a link takes it (true), otherwise holds it (false).
+     * [automatic]: a change this Kiosk makes by itself ([sendAutomatic]), not a lifter's pick.
+     */
+    private fun deliverOrHold(accessory: String, automatic: Boolean): Boolean {
+        if (!mayDeliver(automatic)) {
+            hold(accessory, automatic)
             return false
         }
-        val used = send(accessory, currentRoute())
+        val used = sender(automatic)(accessory, currentRoute())
         if (used == null) {
-            pending = accessory
+            hold(accessory, automatic)
             return false
         }
-        noteSent(accessory, used)
+        noteSent(accessory, used, automatic)
         return true
     }
 
-    private fun noteSent(accessory: String, via: Any) {
+    private fun hold(accessory: String, automatic: Boolean) {
+        pending = accessory
+        pendingAutomatic = automatic
+    }
+
+    private fun mayDeliver(automatic: Boolean): Boolean = if (automatic) canSendAutomaticNow() else canSendNow()
+
+    private fun sender(automatic: Boolean): (String, Any?) -> Any? = if (automatic) sendAutomatic else send
+
+    private fun noteSent(accessory: String, via: Any, automatic: Boolean) {
         pending = null
         lastSent = accessory
         lastSentAtMs = clockMs()
+        lastSentAutomatic = automatic
+        lastSentVia = via
         shown = false
         if (openRoute == null || via !== openRoute) {
             // Nothing queued ahead of it, and the daemon already has this attachment: it changes
@@ -266,7 +306,7 @@ class MotorAccessoryGate(
             val now = clockMs()
             lastReported = reported
             // A lone stranded change now in telemetry: it arrived, or a late copy would change nothing.
-            if (strandedAlone && reported.equals(stranded, ignoreCase = true)) stranded = null
+            if (strandedAlone && reported.equals(stranded, ignoreCase = true)) clearStranded()
             if (lastSentAtMs > 0L && reported.equals(lastSent, ignoreCase = true)) {
                 shown = true
                 // Frees this route only: a stranded change from an earlier connection is settled
@@ -308,7 +348,7 @@ class MotorAccessoryGate(
             val restoreTo = target ?: lastSeen ?: return
             if (restoreTo.equals(reported, ignoreCase = true)) return
             target = restoreTo
-            deliverOrHold(restoreTo)
+            deliverOrHold(restoreTo, automatic = true)
         }
     }
 
@@ -331,7 +371,9 @@ class MotorAccessoryGate(
      * time has passed. If the change went out but the enable didn't, the change counts as sent (and
      * its connection becomes the route); if it didn't go out, it stays held. Refused without calling
      * [handoff] while a change is [stranded]. Returns whether the enable went out. [handoff] must
-     * not block or take other locks.
+     * not block or take other locks. It sends the held change as a lifter's pick would ([send]),
+     * not [sendAutomatic]: the daemon then has it before the enable behind it, whatever happened
+     * meanwhile, and a refusal could only let that enable start the set on the old attachment.
      */
     fun engageAfterFlush(handoff: (held: String?, route: Any?) -> Handoff): Boolean {
         synchronized(lock) {
@@ -342,7 +384,7 @@ class MotorAccessoryGate(
             if (held != null) {
                 val via = result.via
                 if (!result.attachmentSent || via == null) return false
-                noteSent(held, via)
+                noteSent(held, via, automatic = false)
             }
             return result.enableSent
         }
@@ -354,10 +396,44 @@ class MotorAccessoryGate(
         if (pending == null) return
         synchronized(lock) {
             val accessory = pending ?: return
-            if (!canSendNow()) return
-            val used = send(accessory, currentRoute())
-            if (used != null) noteSent(accessory, used)
+            val automatic = pendingAutomatic
+            if (!mayDeliver(automatic)) return
+            val used = sender(automatic)(accessory, currentRoute())
+            if (used != null) noteSent(accessory, used, automatic)
         }
+    }
+
+    /**
+     * The daemon refused a set_accessory this Kiosk sent with `require_disengaged` on [via]: the
+     * weight was engaged, or its motor board link was down, when it ran, so the motor kept its
+     * attachment. The reply names no attachment and no request, so it counts only for this Kiosk's
+     * last change, and only if that went out with [sendAutomatic], on [via], within
+     * [REFUSAL_MATCH_MS] of the reply: after a later change (a pick, an engage's, an automatic one
+     * on another connection) the reply is moot, since the later change's own outcome (or telemetry)
+     * settles what the motor has, and a reply to another client's command on a shared connection
+     * isn't this Kiosk's. Each send counts once. Returns the attachment refused, or null.
+     *
+     * The daemon answers a connection's commands in order, so all this Kiosk sent on [via] up to that
+     * change has been processed and can no longer land: the [route] is free, a change [stranded] on
+     * it is settled, and nothing of this Kiosk's is on its way. [target] and [pending] stay as they
+     * are: the caller decides what is owed for what it shows, and applies it.
+     */
+    fun noteRefused(via: Any): String? {
+        synchronized(lock) {
+            val refused = lastSent ?: return null
+            if (!lastSentAutomatic || lastSentVia !== via) return null
+            if (lastSentAtMs <= 0L || (clockMs() - lastSentAtMs) !in 0L..REFUSAL_MATCH_MS) return null
+            lastSentAutomatic = false
+            lastSentAtMs = 0L // nothing in flight any more: not "settling" either
+            if (openRoute === via) freeRoute()
+            if (strandedRoute === via) clearStranded()
+            return refused
+        }
+    }
+
+    private fun clearStranded() {
+        stranded = null
+        strandedRoute = null
     }
 
     private fun setTarget(accessory: String) {
@@ -380,6 +456,14 @@ class MotorAccessoryGate(
          * frames). Ordering doesn't depend on it: see [MotorAccessoryGate.route].
          */
         const val SEND_RESOLVE_MS = 1_500L
+
+        /**
+         * How long after an automatic change went out a refusal can still be its own
+         * ([noteRefused]). The daemon checks before the command queues and again under its command
+         * lock, so a refusal normally comes back within milliseconds; this covers one that waited
+         * behind a slow command (an engage, a board reconnect) without matching a stale send.
+         */
+        const val REFUSAL_MATCH_MS = 10_000L
 
         /**
          * Whether telemetry shows resistance is off: a recent frame that arrived after the last
