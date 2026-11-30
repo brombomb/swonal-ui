@@ -376,3 +376,48 @@ def test_start_daemon_stops_the_old_supervisor_before_the_daemon_and_starts_a_ne
 def test_scripts_parse_under_posix_shells(shell, script):
     result = subprocess.run(shell + ["-n", str(script)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
+
+
+def test_a_stopped_daemon_is_not_restarted(rig):
+    """SIGSTOP / SIGCONT on the daemon must not look like an exit (no second daemon next to it)."""
+    rig.set_mode("hang")
+    sup = rig.start()
+    rig.wait_starts(1)
+    daemon = rig.daemon_pids()[0]
+    os.kill(daemon, signal.SIGSTOP)
+    time.sleep(1.0)
+    os.kill(daemon, signal.SIGCONT)
+    time.sleep(1.0)
+    assert rig.daemon_pids() == [daemon]
+    assert _alive(daemon) and sup.poll() is None
+    assert "daemon exited" not in rig.log_text()
+
+
+def test_an_early_return_from_wait_while_the_daemon_lives_is_not_an_exit(rig):
+    """Android's mksh returns from `wait` (status 128) when the child is only stopped or continued.
+
+    Emulate that: the first `wait` returns 128 at once without reaping. The supervisor must check that
+    the daemon is gone before it restarts it (it started a second daemon next to a paused one on a V1).
+    """
+    rig.set_mode("hang")
+    flag = rig.log.parent / "early_wait_done"
+    shim = (
+        'wait() { if [ ! -e "%s" ]; then : > "%s"; sleep 0.3; return 128; fi; command wait "$@"; }; '
+        "set -- run; . %s"
+    ) % (flag, flag, SUPERVISOR)
+    p = subprocess.Popen(
+        rig.shell + ["-c", shim],
+        env=rig.env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    rig.procs.append(p)
+    rig.wait_starts(1)
+    _wait_for(lambda: flag.exists(), what="the emulated early wait")
+    time.sleep(1.5)
+    assert len(rig.daemon_pids()) == 1, rig.log_text()
+    assert "daemon exited" not in rig.log_text()
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+    rig.wait_starts(2, timeout=5)
+    assert "daemon exited (status 137, signal 9)" in rig.log_text()

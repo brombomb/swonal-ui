@@ -114,6 +114,22 @@ stop_supervisor() {
     fi
 }
 
+# Wait until daemon pid $1 has really exited; return its exit status. Android's mksh also returns from
+# `wait` when the child is only stopped (SIGSTOP, a debugger), with status 128 and the child still alive.
+# Treating that as an exit started a second daemon next to the paused one, and both opened the motor port
+# (seen on a Tonal V1). So while the pid is still alive, wait again.
+wait_for_exit() {
+    while :; do
+        wait "$1"
+        st=$?
+        if kill -0 "$1" 2>/dev/null; then
+            sleep 1
+            continue
+        fi
+        return "$st"
+    done
+}
+
 child=""
 
 # SIGTERM / SIGINT: stop the daemon (SIGTERM so it disengages, SIGKILL after STOP_TIMEOUT s), then exit.
@@ -123,7 +139,7 @@ on_signal() {
         kill -TERM "$child" 2>/dev/null
         (sleep "$STOP_TIMEOUT"; kill -KILL "$child" 2>/dev/null) &
         killer=$!
-        wait "$child"
+        wait_for_exit "$child"
         status=$?
         kill "$killer" 2>/dev/null
         log INFO "daemon pid $child stopped ($(describe_status "$status"))"
@@ -153,7 +169,7 @@ run() {
         $DAEMON_CMD >> "$LOG" 2>&1 < /dev/null &
         child=$!
         log INFO "daemon started (pid $child)"
-        wait "$child"
+        wait_for_exit "$child"
         status=$?
         child=""
         if [ -e "$STOPFILE" ]; then
