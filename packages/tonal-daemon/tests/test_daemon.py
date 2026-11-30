@@ -1456,6 +1456,7 @@ async def test_button_engage_refused_while_expected_attachment_differs(monkeypat
         "button_engage_held": True,
         "weight_enabled": False,
         "persisted": None,  # --mock with no file configured
+        "superseded": False,
     }
 
     with pytest.raises(ButtonEngageRefused) as refused:
@@ -1846,3 +1847,54 @@ def test_websocket_expect_accessory_flags_unsaved_declaration(monkeypatch):
             assert msg["persisted"] is False
             assert msg["code"] == "NOT_PERSISTED"
         daemon_main.motor.expected_accessory = None
+
+
+@pytest.mark.asyncio
+async def test_overlapping_declarations_reply_with_the_shown_declarations_save_result(
+    tmp_path, monkeypatch
+):
+    """Two clients declare while a command holds the lock; the second save fails. Each reply's
+    `persisted` must describe the declaration it shows, and the first is marked superseded."""
+    path = tmp_path / "expected.json"
+    config = make_test_config(mock_mode=True)
+    config["daemon"]["expected_accessory_path"] = str(path)
+    bridge = MotorBridge(config)
+    real_write = motor_bridge_mod.Path.write_text
+
+    def read_only(self, *args, **kwargs):
+        raise OSError(30, "Read-only file system", str(self))
+
+    await bridge._cmd_lock.acquire()  # a command in flight
+    try:
+        first = asyncio.ensure_future(bridge.set_expected_accessory("HANDLES"))  # saved
+        await asyncio.sleep(0)
+        monkeypatch.setattr(motor_bridge_mod.Path, "write_text", read_only)
+        second = asyncio.ensure_future(bridge.set_expected_accessory("BAR"))  # save fails
+        await asyncio.sleep(0)
+        monkeypatch.setattr(motor_bridge_mod.Path, "write_text", real_write)
+    finally:
+        bridge._cmd_lock.release()
+    a, b = await first, await second
+
+    assert json.loads(path.read_text(encoding="utf-8")) == {"expected_accessory": "HANDLES"}
+    assert b["expected_accessory"] == "BAR"
+    assert b["persisted"] is False
+    assert b["superseded"] is False
+    # Before the fix: {"expected_accessory": "BAR", "persisted": True}, though BAR isn't saved.
+    assert a["expected_accessory"] == "BAR"
+    assert a["persisted"] is False
+    assert a["superseded"] is True
+    assert bridge.accessory_expectation_state()["persisted"] is False
+
+
+def test_persisted_state_after_restart_matches_the_kept_file(tmp_path):
+    path = tmp_path / "expected.json"
+    config = make_test_config(mock_mode=True)
+    config["daemon"]["expected_accessory_path"] = str(path)
+    assert MotorBridge(config).accessory_expectation_state()["persisted"] is True  # nothing kept
+    path.write_text('{"expected_accessory": "BAR"}', encoding="utf-8")
+    assert MotorBridge(config).accessory_expectation_state()["persisted"] is True
+    path.write_text("{not json", encoding="utf-8")
+    state = MotorBridge(config).accessory_expectation_state()
+    assert state["expected_accessory"] == motor_bridge_mod.UNKNOWN_ACCESSORY
+    assert state["persisted"] is False
