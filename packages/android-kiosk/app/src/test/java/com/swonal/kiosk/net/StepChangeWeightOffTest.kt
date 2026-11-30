@@ -21,6 +21,7 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.Response
@@ -103,7 +104,9 @@ class StepChangeWeightOffTest {
         /** The daemon's side of the kiosk's latest WebSocket, to push messages to the kiosk. */
         private val daemonSocket: AtomicReference<WebSocket?>,
         /** While set, the daemon answers expect_accessory with an error (e.g. an attachment it doesn't know). */
-        val rejectExpectAccessory: AtomicBoolean
+        val rejectExpectAccessory: AtomicBoolean,
+        /** What the daemon answers on /health (e.g. its configured weight range). */
+        val healthJson: AtomicReference<String>
     ) {
         fun commands(type: String): List<JsonObject> = synchronized(wsCommands) {
             wsCommands.filter { it["type"]?.jsonPrimitive?.content == type }
@@ -161,6 +164,7 @@ class StepChangeWeightOffTest {
         val wsCommands = mutableListOf<JsonObject>()
         val confirmOff = AtomicBoolean(false)
         val rejectExpect = AtomicBoolean(false)
+        val healthJson = AtomicReference("{}")
         val daemonSocket = AtomicReference<WebSocket?>(null)
         val repoRef = AtomicReference<SwonalRepository?>(null)
         val openSockets = AtomicInteger(0)
@@ -197,6 +201,7 @@ class StepChangeWeightOffTest {
                 val path = request.path.orEmpty()
                 if (path == "/ws") return MockResponse().withWebSocketUpgrade(socketListener)
                 synchronized(paths) { paths += path }
+                if (path == "/health") return MockResponse().setResponseCode(200).setBody(healthJson.get())
                 if (path == "/api/motor/disable" && confirmOff.get()) {
                     repoRef.get()?.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false))
                 }
@@ -228,7 +233,7 @@ class StepChangeWeightOffTest {
                 // Motor commands go to the daemon over its WebSocket.
                 repo.localDaemon.start()
                 withTimeout(5_000) { while (!repo.localDaemon.connected.value) delay(20) }
-                Harness(repo, messages, wsCommands, paths, confirmOff, daemonSocket, rejectExpect).body()
+                Harness(repo, messages, wsCommands, paths, confirmOff, daemonSocket, rejectExpect, healthJson).body()
             }
         } finally {
             // Close the daemon socket first, or the mock server can't shut down.
@@ -1126,6 +1131,103 @@ class StepChangeWeightOffTest {
         withTimeout(5_000) { while (declarations().isEmpty()) delay(20) }
         assertEquals(listOf<String?>(null), declarations())
         assertEquals(true to null, repo.localDaemon.accessoryDeclaration())
+    }
+
+    /** A one-set block of [exerciseId] at [weightLb], with the routine item's [accessory] pick (null: none). */
+    private fun itemBlock(exerciseId: String, accessory: String? = null, weightLb: Double = 30.0, sets: Int = 1) = WorkoutBlock(
+        blockType = "STRAIGHT_SET",
+        restSeconds = 60,
+        items = listOf(
+            WorkoutBlockItem(exerciseId = exerciseId, sets = sets, targetReps = 10, targetWeightLb = weightLb, accessory = accessory)
+        )
+    )
+
+    @Test
+    fun `step changes send and declare the attachment each step uses`() = withRepo {
+        // Alex defaults to the rope; the first and last routine items pick their own attachment.
+        repo.localEngine.setPreferredAccessory(userId("Alex"), "ROPE")
+        repo.refreshAppState()
+        val bench = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }
+        val squat = repo.uiStateFlow.value.exercises.first { it.name == "Front Squat" }
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "",
+                userId = userId("Alex"),
+                name = "Picks",
+                blocks = listOf(itemBlock(bench.id, "BAR"), itemBlock(bench.id), itemBlock(squat.id, "HANDLES"))
+            )
+        )
+        // The first item's pick, not the bench's handles or Alex's rope.
+        withTimeout(5_000) {
+            while (repo.uiStateFlow.value.activeTemplateName != "Picks" || accessoriesSent() != listOf("BAR")) delay(20)
+        }
+        assertEquals(listOf("expect:BAR", "set:BAR"), attachmentCommands())
+
+        // The same exercise next, on Alex's default: another attachment, so the logged set's advance
+        // declares and sends it before the step shows.
+        clearCommands()
+        repo.logCompletedSet(10)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+        assertEquals(listOf("expect:ROPE", "set:ROPE"), attachmentCommands())
+
+        // Next: the squat item's pick.
+        clearCommands()
+        repo.stepRoutine(1)
+        assertOnStep(2, "Front Squat")
+        withTimeout(5_000) { while (accessoriesSent() != listOf("HANDLES")) delay(20) }
+        assertEquals(listOf("expect:HANDLES", "set:HANDLES"), attachmentCommands())
+    }
+
+    @Test
+    fun `the next set's load is compared within the daemon's weight range`() = withRepo {
+        // The daemon caps resistance at 60 lb; the routine asks for 70 on both sets.
+        healthJson.set("""{"minimum_resistance_lb":5,"maximum_resistance_lb":60}""")
+        startRepo()
+        withTimeout(5_000) { while (repo.uiStateFlow.value.weightLimits.maxLb != 60.0) delay(20) }
+        val bench = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(id = "", userId = userId("Alex"), name = "Capped", blocks = listOf(itemBlock(bench.id, weightLb = 70.0, sets = 2)))
+        )
+        withTimeout(5_000) {
+            while (repo.uiStateFlow.value.activeTemplateName != "Capped" || commands("set_weight").isEmpty()) delay(20)
+        }
+        assertEquals(60.0, commands("set_weight").last()["weight_lb"]!!.jsonPrimitive.double)
+
+        // Lifted at the capped load and logged with the weight still on: the next set's load is the
+        // same once capped, so it advances without turning the weight off.
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, targetWeightLb = 60.0))
+        messages.clear()
+        repo.logCompletedSet(10)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+        delay(150)
+        assertTrue(messages.none { it == SET_LOGGED_WEIGHT_ON }, "nothing to tell: $messages")
+        assertEquals(0, disableRequests())
+    }
+
+    @Test
+    fun `finishing a routine on another attachment declares the free lift's until it goes out`() = withRepo {
+        startRepo()
+        val bench = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(id = "", userId = userId("Alex"), name = "Bar bench", blocks = listOf(itemBlock(bench.id, "BAR")))
+        )
+        withTimeout(5_000) {
+            while (repo.uiStateFlow.value.activeTemplateName != "Bar bench" || accessoriesSent() != listOf("BAR")) delay(20)
+        }
+        clearCommands()
+
+        // Back to a free lift of the bench, on its own handles: declared, and held until telemetry
+        // confirms the weight off.
+        repo.finishWorkout()
+        withTimeout(5_000) { while (declarations().isEmpty()) delay(20) }
+        assertEquals(listOf<String?>("HANDLES"), declarations())
+        assertEquals(true to "HANDLES", repo.localDaemon.accessoryDeclaration())
+        delay(300)
+        assertEquals(emptyList<String>(), accessoriesSent())
+        whileDaemonStreams(weightOn = false) {
+            withTimeout(5_000) { while (accessoriesSent() != listOf("HANDLES")) delay(20) }
+        }
+        assertEquals(listOf("expect:HANDLES", "set:HANDLES"), attachmentCommands())
     }
 
     @Test
