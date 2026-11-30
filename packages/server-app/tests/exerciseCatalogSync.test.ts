@@ -124,6 +124,12 @@ describe('Catalog fields over sync and the startup reconcile', () => {
     await push([{ id: exId, name: exName, muscleGroup: 'Legs', catalogKey: key, catalogRev: 4, catalogHash: h2, updatedAtMs: later(2) }]);
     expect(await pull(exId)).toMatchObject({ catalogRev: 4, catalogHash: h2 });
 
+    // A winning write without a rev or hash (e.g. a kiosk row the catalog never wrote) keeps both.
+    await push([
+      { id: exId, name: exName, muscleGroup: 'Legs', notes: 'no hash', catalogKey: key, catalogRev: null, catalogHash: null, updatedAtMs: later(2.5) },
+    ]);
+    expect(await pull(exId)).toMatchObject({ notes: 'no hash', catalogRev: 4, catalogHash: h2 });
+
     // catalogKey is never replaced; a different key's rev/hash are ignored too.
     await push([
       { id: exId, name: exName, muscleGroup: 'Legs', catalogKey: 'someone-else', catalogRev: 9, catalogHash: h1, updatedAtMs: later(3) },

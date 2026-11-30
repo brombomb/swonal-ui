@@ -50,7 +50,7 @@ const SyncExerciseSchema = z.object({
   // Invalid values are treated as absent rather than failing the push.
   catalogKey: z.string().min(1).max(120).nullish().catch(undefined),
   catalogRev: z.number().int().min(1).nullish().catch(undefined),
-  /** managedHash of the content the catalog last wrote to this row; null = none. */
+  /** managedHash of the content the catalog last wrote to this row; null = none (keeps the stored one). */
   catalogHash: z.string().regex(/^[0-9a-f]{64}$/).nullish().catch(undefined),
   updatedAtMs: z.number().nonnegative().default(0),
   deletedAtMs: z.number().nullable().optional(),
@@ -59,10 +59,11 @@ const SyncExerciseSchema = z.object({
 type SyncExercise = z.infer<typeof SyncExerciseSchema>;
 
 /**
- * Catalog fields for a synced exercise write. Absent fields are left out, so an update keeps the
- * stored value. catalogKey is fill-only: a push can set it on a row where it is null, never change
- * or clear it. catalogRev (when set) and catalogHash travel with the row (last
- * writer wins) unless the row already belongs to another key. All of them only follow an id match: a
+ * Catalog fields for a synced exercise write. Absent or null fields are left out, so an update keeps
+ * the stored value. catalogKey is fill-only: a push can set it on a row where it is null, never change
+ * or clear it. catalogRev and catalogHash (when set) travel with the row (last writer wins) unless the
+ * row already belongs to another key. A null hash never clears a stored one (a peer whose catalog never
+ * wrote the row doesn't undo what this one wrote; the kiosk pull does the same). All of them only follow an id match: a
  * row matched by name or key to a different server row keeps its own (so a catalog key never lands
  * on a user's own exercise that happens to share a move's name).
  */
@@ -76,7 +77,7 @@ function syncedCatalogFields(
   return {
     ...(ex.catalogKey && keyAllowed ? { catalogKey: ex.catalogKey } : {}),
     ...(ex.catalogRev && keyAllowed ? { catalogRev: ex.catalogRev } : {}),
-    ...(ex.catalogHash !== undefined && keyAllowed ? { catalogHash: ex.catalogHash } : {}),
+    ...(ex.catalogHash != null && keyAllowed ? { catalogHash: ex.catalogHash } : {}),
   };
 }
 
