@@ -389,6 +389,29 @@ class EmbeddedSwonalServerTest {
             assertTrue(pongLatch.await(5, TimeUnit.SECONDS))
             assertTrue(wsMessages.any { it.contains(""""type":"session_state"""") })
             assertTrue(wsMessages.any { it.contains(""""type":"telemetry"""") })
+
+            // 6b. Companion set_weight profile reaches the daemon path in lower case (the daemon refuses
+            // "ECCENTRIC"), smart_flex is accepted, and an unknown profile gets an error frame.
+            // repo.setWeight records the profile it sends in the optimistic telemetry.
+            fun awaitProfileMode(expected: String): String {
+                val deadline = System.currentTimeMillis() + 3000
+                while (System.currentTimeMillis() < deadline && repo.telemetryFlow.value.profileMode != expected) {
+                    Thread.sleep(20)
+                }
+                return repo.telemetryFlow.value.profileMode
+            }
+            ws.send("""{"type":"set_weight","weight_lb":20,"profile":"eccentric","modifier_pct":25}""")
+            assertEquals("eccentric", awaitProfileMode("eccentric"))
+            ws.send("""{"type":"set_weight","weight_lb":20,"profile":"SMART_FLEX","modifier_pct":25}""")
+            assertEquals("smart_flex", awaitProfileMode("smart_flex"))
+            ws.send("""{"type":"set_weight","weight_lb":20,"profile":"bogus"}""")
+            val errDeadline = System.currentTimeMillis() + 3000
+            while (System.currentTimeMillis() < errDeadline && wsMessages.none { it.contains("Invalid weight profile") }) {
+                Thread.sleep(20)
+            }
+            assertTrue(wsMessages.any { it.contains("Invalid weight profile") })
+            assertEquals("smart_flex", repo.telemetryFlow.value.profileMode)
+
             ws.close(1000, "phone locked")
             closedLatch.await(3, TimeUnit.SECONDS)
             Thread.sleep(150)

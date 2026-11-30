@@ -1,6 +1,7 @@
 package com.swonal.kiosk.engine
 
 import com.swonal.kiosk.db.SwonalDatabase
+import com.swonal.kiosk.model.Accessories
 import com.swonal.kiosk.model.AppStateResponse
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.AuthStatus
@@ -14,6 +15,7 @@ import com.swonal.kiosk.model.SharedSessionState
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.UnknownExerciseException
 import com.swonal.kiosk.model.Units
+import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.model.User
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutSession
@@ -59,8 +61,13 @@ class LocalWorkoutEngine(
     private data class LoginAttemptState(var failures: Int = 0, var lockedUntilMs: Long = 0L)
     private val loginAttempts = ConcurrentHashMap<String, LoginAttemptState>()
 
-    suspend fun initialize(seedJson: String, includeDemoUsersAndRoutines: Boolean = true) {
-        db.seedIfEmpty(seedJson, includeDemoUsersAndRoutines)
+    /** Seeds an empty install: built-in exercises from [builtInExercises] (the catalog), demo data from [seedJson]. */
+    suspend fun initialize(
+        seedJson: String,
+        includeDemoUsersAndRoutines: Boolean = true,
+        builtInExercises: List<Exercise>? = null
+    ) {
+        db.seedIfEmpty(seedJson, includeDemoUsersAndRoutines, builtInExercises)
         val users = db.listUsers()
         val firstUserId = users.firstOrNull()?.id.orEmpty()
         val partnerIds = users.take(2).map { it.id }
@@ -77,14 +84,20 @@ class LocalWorkoutEngine(
 
     fun getSessionState(): SharedSessionState = synchronized(stateLock) { sessionState }
 
-    private fun updateSessionState(transform: SharedSessionState.() -> SharedSessionState): SharedSessionState {
-        val next = synchronized(stateLock) {
+    /** Tests only: runs between a session-state change and its publication. */
+    @Volatile
+    internal var beforeSessionStatePublishForTest: (() -> Unit)? = null
+
+    private fun updateSessionState(transform: SharedSessionState.() -> SharedSessionState): SharedSessionState =
+        // Published under the same lock as the change, so updates reach the flow in the order they
+        // were made: a slow update can't publish its older state over a newer one (e.g. an old
+        // session's completion over a new routine's session). Setting a StateFlow never blocks.
+        synchronized(stateLock) {
             sessionState = sessionState.transform()
+            beforeSessionStatePublishForTest?.invoke()
+            _sessionStateFlow.value = sessionState
             sessionState
         }
-        _sessionStateFlow.value = next
-        return next
-    }
 
     suspend fun getAppState(daemonConnected: Boolean): AppStateResponse {
         val users = db.listUsers()
@@ -200,6 +213,20 @@ class LocalWorkoutEngine(
 
     suspend fun getDemoPip(userId: String): Boolean = db.getDemoPip(userId)
     suspend fun setDemoPip(userId: String, enabled: Boolean): Boolean = db.setDemoPip(userId, enabled)
+
+    /** The lifter's default attachment (HANDLES / BAR / ROPE), or null to use each exercise's own. */
+    suspend fun getPreferredAccessory(userId: String): String? =
+        Accessories.normalize(db.getSetting(preferredAccessoryKey(userId)))
+
+    /** Saves the lifter's default attachment; null or an unknown value clears it. */
+    suspend fun setPreferredAccessory(userId: String, accessory: String?): String? {
+        val clean = Accessories.normalize(accessory)
+        if (clean == null) db.deleteSetting(preferredAccessoryKey(userId))
+        else db.setSetting(preferredAccessoryKey(userId), clean)
+        return clean
+    }
+
+    private fun preferredAccessoryKey(userId: String) = "$SETTING_PREFERRED_ACCESSORY_PREFIX$userId"
 
     // --- Exercises CRUD ---
 
@@ -448,12 +475,24 @@ class LocalWorkoutEngine(
         )
     }
 
+    /**
+     * Stops [sessionId] being the active session, if it still is; a newer session started since
+     * stays active. Synchronous, so a caller can leave a session in the same step as its own state.
+     */
+    fun clearActiveSessionIf(sessionId: String): SharedSessionState = updateSessionState {
+        if (activeSessionId == sessionId) copy(activeSessionId = null, activeExerciseId = null, restTimerEndsAt = null) else this
+    }
+
     suspend fun completeSession(sessionId: String): WorkoutSession? {
         val completed = db.markSessionCompleted(sessionId) ?: return null
-        // Read before the state is cleared: the hook can't tell afterwards, and the repository's copy of
-        // the session state may already show no active session by the time the hook runs.
-        val wasActive = synchronized(stateLock) { sessionState.activeSessionId == completed.id }
-        updateSessionState { copy(activeSessionId = null, activeExerciseId = null, restTimerEndsAt = null) }
+        // Only if it is still the active one: completing an old session never clears a newer one.
+        // [wasActive] is read in the same locked step as the clear: the hook can't tell afterwards, and
+        // the repository's copy of the session state may already show no active session when it runs.
+        val wasActive = synchronized(stateLock) {
+            val active = sessionState.activeSessionId == completed.id
+            clearActiveSessionIf(sessionId)
+            active
+        }
         onSessionEvent(
             "workout_completed",
             buildJsonObject {
@@ -470,7 +509,15 @@ class LocalWorkoutEngine(
 
     suspend fun getPrs(userId: String): List<PersonalRecord> = db.listPrs(userId)
 
-    suspend fun getOverloadSuggestion(userId: String, exerciseId: String): OverloadSuggestion {
+    /**
+     * Progressive overload hint for the pill. [limits] is the daemon's weight range: at its top
+     * there is nothing to add, so the hint isn't "ready", and below it the bump stops at the top.
+     */
+    suspend fun getOverloadSuggestion(
+        userId: String,
+        exerciseId: String,
+        limits: WeightLimits = WeightLimits.DEFAULT
+    ): OverloadSuggestion {
         val recentSets = db.getRecentSetLogsForExercise(userId, exerciseId, limit = 4)
         val pr = db.getPrForExercise(userId, exerciseId)
         val latest = recentSets.firstOrNull()
@@ -479,22 +526,25 @@ class LocalWorkoutEngine(
             recentSets[1].repsCompleted >= 8 &&
             recentSets[0].weightLb >= recentSets[1].weightLb
         val highRepLatest = latest != null && latest.repsCompleted >= 10
-        val ready = latest != null && (twoStrongSets || highRepLatest) && latest.weightLb < Units.MAX_WEIGHT_LB
+        val strong = latest != null && (twoStrongSets || highRepLatest)
+        val atTop = latest != null && latest.weightLb >= limits.maxLb
+        val ready = strong && !atTop
         val recommendedWeightLb = when {
-            latest != null -> minOf(Units.MAX_WEIGHT_LB, latest.weightLb + if (ready) 5.0 else 0.0)
-            pr != null -> (round((pr.maxWeightLb * 0.85) / 5.0) * 5.0).coerceIn(Units.MIN_WEIGHT_LB, Units.MAX_WEIGHT_LB)
-            else -> 45.0
+            latest != null -> minOf(limits.maxLb, latest.weightLb + if (ready) 5.0 else 0.0)
+            pr != null -> limits.clamp(round((pr.maxWeightLb * 0.85) / 5.0) * 5.0)
+            else -> limits.clamp(45.0)
         }
+        val bumpLb = if (ready && latest != null) recommendedWeightLb - latest.weightLb else 0.0
         return OverloadSuggestion(
             ready = ready,
-            recommendedBumpLb = if (ready) 5.0 else 0.0,
+            recommendedBumpLb = bumpLb,
             recommendedWeightLb = recommendedWeightLb,
             lastWeightLb = latest?.weightLb,
             lastReps = latest?.repsCompleted,
-            reason = if (ready) {
-                "Strong rep consistency detected — ready for +5 lb progressive overload"
-            } else {
-                "Log 8+ reps across 2 sets (or 10+ reps) to unlock +5 lb overload suggestion"
+            reason = when {
+                ready -> "Strong rep consistency detected — ready for +${Units.formatCompactWeight(bumpLb, "LB")} lb progressive overload"
+                strong -> "At the top of the weight range (${Units.formatCompactWeight(limits.maxLb, "LB")} lb)"
+                else -> "Log 8+ reps across 2 sets (or 10+ reps) to unlock +5 lb overload suggestion"
             }
         )
     }
@@ -729,5 +779,6 @@ class LocalWorkoutEngine(
         const val SETTING_SYNC_CURSOR_MS = "last_sync_cursor_ms"
         const val SETTING_INITIAL_SERVER_IMPORT_DONE = "initial_server_import_done"
         const val MAX_EXERCISE_NOTES_LENGTH = 500
+        const val SETTING_PREFERRED_ACCESSORY_PREFIX = "preferred_accessory:"
     }
 }

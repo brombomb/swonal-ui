@@ -93,6 +93,7 @@ import {
 } from '../types';
 import { soundEngine } from '../utils/soundEngine';
 import { armsMatchExercise, formatArmTarget } from '../utils/armPositions';
+import { resolveAccessory } from '../utils/accessories';
 import { ATTACHMENT_BUTTONS, accessoryLabel } from '../utils/accessoryLabels';
 import {
   formatDisplayWeight,
@@ -150,6 +151,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     setShowDemoPip,
     activeExercise,
     missingExerciseId,
+    activeAccessory,
     activeExercisePr,
     overloadSuggestion,
     vbtMetrics,
@@ -967,9 +969,9 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     if (!activeExercise) return true;
     return (
       armsMatchExercise(activeExercise, telemetry.arm_positions) &&
-      telemetry.accessory === activeExercise.accessory
+      telemetry.accessory === (activeAccessory ?? activeExercise.accessory)
     );
-  }, [activeExercise, telemetry.arm_positions, telemetry.accessory]);
+  }, [activeExercise, activeAccessory, telemetry.arm_positions, telemetry.accessory]);
 
   const muscleGroups = useMemo(
     () => ['ALL', ...Array.from(new Set(exercises.map((e) => e.muscleGroup)))],
@@ -1667,7 +1669,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                   <CheckCircle2 size={18} />
                   <span>
                     ARMS {armsAligned ? 'ALIGNED' : 'ADJUST'} • {formatArmTarget(activeExercise)} •{' '}
-                    {activeExercise.accessory}
+                    {activeAccessory ?? activeExercise.accessory}
                   </span>
                   <button
                     type="button"
@@ -2283,7 +2285,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                 <>
                   <p className="font-black text-base truncate">{nextExercise.name}</p>
                   <p className="text-xs font-mono font-bold opacity-80">
-                    {nextExercise.accessory} • {formatArmTarget(nextExercise)} •{' '}
+                    {resolveAccessory(nextExercise.accessory, nextStep.accessory)} • {formatArmTarget(nextExercise)} •{' '}
                     {nextStep.targetReps} reps
                   </p>
                 </>

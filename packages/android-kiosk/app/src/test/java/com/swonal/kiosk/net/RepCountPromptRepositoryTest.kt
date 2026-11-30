@@ -450,6 +450,30 @@ class RepCountPromptRepositoryTest {
     }
 
     @Test
+    fun `the kiosk's own finish drops the held count and closes the prompt`() {
+        connectWeightOff()
+        repo.logCompletedSet(5) // first set: creates the session
+        awaitTrue("first set logged") { loggedReps == listOf(5) }
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        repo.logCompletedSet()
+        awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
+        listOf(0 to true, 3 to true, 0 to false).forEach { (reps, on) ->
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = on, repCount = reps))
+        }
+        assertEquals(3, repo.setRepCountFlow.value)
+
+        // The finish leaves the session before completing it (#31), so the engine's completion hook sees
+        // a session that is no longer active; the finish itself must still end the set.
+        repo.finishWorkout()
+        awaitTrue("workout summary") {
+            effects.any { it is KioskEffect.ShowWorkoutSummary && it.session.id == sessionId }
+        }
+        awaitTrue("prompt dismissed") { effects.any { it is KioskEffect.DismissRepPrompt } }
+        assertEquals(0, repo.setRepCountFlow.value, "the finished workout's reps are still held")
+        assertEquals(listOf(5), loggedReps)
+    }
+
+    @Test
     fun `completing a session that is not the active one keeps the held count`() {
         repo.logCompletedSet(5) // first set: creates the active session
         awaitTrue("first set logged") { loggedReps == listOf(5) }

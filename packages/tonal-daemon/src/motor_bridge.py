@@ -289,6 +289,15 @@ class MotorBridge:
             Path(expected_path) if expected_path else None
         )
         self.expected_accessory: Optional[str] = self._load_expected_accessory()
+        # Whether the declaration in expected_accessory is the one kept on disk (True), isn't
+        # (False: its save failed, or the kept file was unreadable), or there is no file (None).
+        # Updated with every declaration, so a reply never pairs one declaration with another's
+        # save result. _expected_seq counts declarations, to tell a caller it was superseded.
+        if self._expected_accessory_path is None:
+            self._expected_persisted: Optional[bool] = None
+        else:
+            self._expected_persisted = self.expected_accessory != UNKNOWN_ACCESSORY
+        self._expected_seq = 0
         self.cable_zero_offsets = {"left": 0.0, "right": 0.0}
         self.last_calibrated_at: Optional[float] = None
 
@@ -990,6 +999,9 @@ class MotorBridge:
         declaration came in time: if ``weight_enabled`` is True the weight went on before it.
         ``persisted`` says whether it was kept for after a daemon restart: True, False (the save
         failed; it still holds until the daemon restarts), or None when no file is configured.
+        It describes the declaration the reply shows, which is the caller's own unless another
+        declaration landed while this one waited for the lock: then ``superseded`` is True and
+        ``expected_accessory`` / ``persisted`` describe the newer declaration.
         """
         if accessory is None:
             normalized: Optional[str] = None
@@ -1004,11 +1016,14 @@ class MotorBridge:
                 normalized,
                 self.active_accessory,
             )
+        self._expected_seq += 1
+        seq = self._expected_seq
         self.expected_accessory = normalized
-        persisted = self._save_expected_accessory()
+        # No await between setting the declaration and its save result, so they stay paired.
+        self._expected_persisted = self._save_expected_accessory()
         async with self._cmd_lock:
             state = self.accessory_expectation_state()
-        state["persisted"] = persisted
+            state["superseded"] = seq != self._expected_seq
         return state
 
     def _load_expected_accessory(self) -> Optional[str]:
@@ -1071,6 +1086,7 @@ class MotorBridge:
             "active_accessory": self.active_accessory,
             "button_engage_held": expected is not None and expected != self.active_accessory,
             "weight_enabled": self.weight_enabled,
+            "persisted": self._expected_persisted,
         }
 
     def set_arm_positions(

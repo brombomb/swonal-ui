@@ -141,6 +141,39 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         renderBody()
     }
 
+    /** The Default Accessory row on screen: its profile, label, shown value and saves in flight. */
+    private class AccessoryRow(val userId: String?, val label: TextView, var value: String?) {
+        var latestRequest = 0
+        var saving = 0
+    }
+
+    private var accessoryRow: AccessoryRow? = null
+
+    /** The Add Household Lifter inputs on screen, so a redraw can keep what was typed. */
+    private var addNameInput: android.widget.EditText? = null
+    private var addColorInput: android.widget.EditText? = null
+
+    /** Shows the saved default for the row's profile, unless the row's own save is still running. */
+    private fun syncAccessoryRow(st: com.swonal.kiosk.net.KioskUiState) {
+        val row = accessoryRow ?: return
+        // A lifter switch landed after this card was drawn: redraw it for the new lifter (the
+        // repository refuses saves from the stale card meanwhile).
+        if (row.userId != st.activeUser?.id) {
+            val nameDraft = addNameInput?.text?.toString()
+            val colorDraft = addColorInput?.text?.toString()
+            renderBody()
+            nameDraft?.let { addNameInput?.setText(it) }
+            colorDraft?.let { addColorInput?.setText(it) }
+            return
+        }
+        if (row.saving > 0) return
+        val saved = row.userId?.let { st.preferredAccessories[it] }
+        if (saved != row.value) {
+            row.value = saved
+            row.label.text = com.swonal.kiosk.model.Accessories.defaultLabel(saved)
+        }
+    }
+
     private fun observeLiveAdminTelemetry() {
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -148,6 +181,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                     repo.uiStateFlow.collect { st ->
                         updateLiveSyncCard(st)
                         updateLiveDiagCard(st)
+                        syncAccessoryRow(st)
                     }
                 }
             }
@@ -216,6 +250,9 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     }
 
     private fun renderBody() {
+        accessoryRow = null
+        addNameInput = null
+        addColorInput = null
         liveDiagStatusTv = null
         liveSyncStatusTv = null
         latestVersionTv = null
@@ -243,7 +280,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         val prefsCard = createSurfaceCard()
         prefsCard.addView(makeCardHeading(
             "Personal Preferences — ${activeUser?.name ?: "Active Lifter"}",
-            "Units, theme, form demo video, VBT/symmetry telemetry, and accent color"
+            "Units, theme, form demo video, default accessory, VBT/symmetry telemetry, and accent color"
         ))
 
         // Toggle rows: Theme, Units, Form Demo Video, VBT & Symmetry
@@ -251,6 +288,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         var localUnit = ui.activeUnit
         var localDemoPip = ui.showDemoPip
         var localTelemetry = ui.telemetryDisplayMode
+        val localAccessory = ui.preferredAccessory
+        val cardUserId = ui.activeUser?.id
 
         val (themeRow, themeValTv) = makeLargeToggleRow("Theme", if (localDark) "Dark" else "Light")
         themeRow.setOnClickListener {
@@ -277,6 +316,33 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             repo.setShowDemoPip(localDemoPip)
         }
         prefsCard.addView(demoRow)
+
+        // Used by routine items left on "Default" and by free lifts; bodyweight moves are unaffected.
+        val accessories = com.swonal.kiosk.model.Accessories
+        val (accRow, accValTv) = makeLargeToggleRow("Default Accessory", accessories.defaultLabel(localAccessory))
+        accessoryRow = AccessoryRow(cardUserId, accValTv, localAccessory)
+        accRow.setOnClickListener {
+            val row = accessoryRow ?: return@setOnClickListener
+            row.value = accessories.cycle(row.value)
+            accValTv.text = accessories.defaultLabel(row.value)
+            // Saved for the profile this card shows (refused if another lifter is active now). Once
+            // the latest tap's save is done, show what is actually saved, whatever the order the
+            // saves finished in, so the next tap cycles on from the saved value. While a save runs
+            // the row keeps its optimistic label; otherwise it follows the saved value (see
+            // [syncAccessoryRow]), so a row drawn while an earlier save ran still catches up.
+            val request = ++row.latestRequest
+            row.saving++
+            repo.setPreferredAccessory(cardUserId, row.value) { _ ->
+                accValTv.post {
+                    row.saving--
+                    if (request == row.latestRequest) {
+                        row.value = cardUserId?.let { repo.uiStateFlow.value.preferredAccessories[it] }
+                        accValTv.text = accessories.defaultLabel(row.value)
+                    }
+                }
+            }
+        }
+        prefsCard.addView(accRow)
 
         val (vbtRow, vbtValTv) = makeLargeToggleRow("VBT & Symmetry Telemetry", localTelemetry.label)
         vbtRow.setOnClickListener {
@@ -432,11 +498,13 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             }
         }
         addCard.addView(nameInput)
+        addNameInput = nameInput
 
         val colorInput = makeInput("#00F0FF", "#00F0FF").apply {
             textSize = 15f
             layoutParams = LinearLayout.LayoutParams(0, dp(50), 1f).apply { marginEnd = dp(10) }
         }
+        addColorInput = colorInput
         val addRow = LinearLayout(requireContext()).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL

@@ -131,7 +131,8 @@ class LoadDialView @JvmOverloads constructor(
         enabled: Boolean,
         targetLb: Double,
         appliedLb: Double,
-        unit: String
+        unit: String,
+        maxLb: Double = Units.MAX_WEIGHT_LB
     ) {
         val stateChanged = (enabled != weightEnabled)
         weightEnabled = enabled
@@ -140,7 +141,8 @@ class LoadDialView @JvmOverloads constructor(
         activeUnit = unit
 
         val shown = if (enabled) appliedLb else targetLb
-        targetProgress = (shown / Units.MAX_WEIGHT_LB).coerceIn(0.025, 1.0).toFloat()
+        // A full ring is the top of the range you can dial (the daemon's cap when it reports one).
+        targetProgress = (shown / maxLb.coerceAtLeast(1.0)).coerceIn(0.025, 1.0).toFloat()
 
         val newWeightStr = Units.formatDialWeightString(shown, unit, exact = enabled)
         if (newWeightStr != cachedWeightStr) {
