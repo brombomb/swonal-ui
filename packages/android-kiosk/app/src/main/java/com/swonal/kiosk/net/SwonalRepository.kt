@@ -2443,11 +2443,20 @@ class SwonalRepository(
     }
 
     /**
-     * Bumped by every weight asked for ([setWeight], the lifter's own included), by a change shown
-     * without a weight of its own or sent but not shown ([settleChangeWeight]) and by Finish: a
-     * refusal of a weight that isn't the newest any more leaves nothing owed.
+     * Bumped, under [weightSendLock], by every weight a socket took ([noteWeightSent]: [setWeight],
+     * the lifter's own included, and [carryOwedWeight]) or that is owed until the board link is
+     * back ([oweWeightUntilLinkBack]), by a change shown without a weight of its own or sent but not
+     * shown ([settleChangeWeight]) and by Finish: a refusal of a weight that isn't the newest any
+     * more leaves nothing owed, and a weight owed for what was shown before no longer goes out. A
+     * weight that went nowhere (no link took it, or a change held while the board link is down)
+     * moves nothing, so what it would have replaced is still owed.
      */
     private val weightIntentSeq = AtomicLong(0L)
+
+    /** A weight intent that sends nothing itself ([settleChangeWeight], Finish): see [weightIntentSeq]. */
+    private fun bumpWeightIntent() {
+        synchronized(weightSendLock) { weightIntentSeq.incrementAndGet() }
+    }
 
     /**
      * Held while a `set_weight` is handed to a socket and recorded as [lastWeightSend] ([setWeight],
@@ -2505,11 +2514,13 @@ class SwonalRepository(
 
     /**
      * Under [weightSendLock], right after [via] took [command] (handed to it at [atMs], before the
-     * send): records it as [lastWeightSend] with [seq] before the lock is let go, so a refusal of
-     * it, however soon it comes back, is matched against it ([oweRefusedWeight]).
+     * send): the newest weight now ([weightIntentSeq]), recorded as [lastWeightSend] before the lock
+     * is let go, so a refusal of it, however soon it comes back, is matched against it
+     * ([oweRefusedWeight]).
      */
-    private fun noteWeightSent(seq: Long, via: WebSocket, atMs: Long, command: WeightCommand, requireDisengaged: Boolean) {
+    private fun noteWeightSent(via: WebSocket, atMs: Long, command: WeightCommand, requireDisengaged: Boolean) {
         afterWeightSentForTest?.invoke()
+        val seq = weightIntentSeq.incrementAndGet()
         lastWeightSend = WeightSend(seq, via, atMs, requireDisengaged, command, loadBefore = lastWeightLoad)
         lastWeightLoad = command
     }
@@ -2524,13 +2535,14 @@ class SwonalRepository(
      * Under [telemetryLock], as the change [sendAttachmentAndWeight] sent is shown ([shown]) or not.
      * Shown with a weight of its own: that one is the newest already. Shown without one: a weight
      * owed for what was shown before doesn't apply to it. Not shown, though its weight went out: a
-     * refusal of that weight must leave nothing owed for the step still shown.
+     * refusal of that weight must leave nothing owed for the step still shown. Not shown, and its
+     * weight went nowhere: a weight owed for the step still shown is still owed.
      */
     private fun settleChangeWeight(shown: Boolean) {
         val atStart = changeWeightSeqAtStart ?: return
         changeWeightSeqAtStart = null
         val sentItsOwn = weightIntentSeq.get() != atStart
-        if (shown != sentItsOwn) weightIntentSeq.incrementAndGet()
+        if (shown != sentItsOwn) bumpWeightIntent()
     }
 
     /**
@@ -2576,11 +2588,11 @@ class SwonalRepository(
         // Never send outside the daemon's range: it would refuse, after the optimistic update
         // below already showed the refused weight.
         val command = weightCommandFor(weightLb, profileMode, modifierPct)
-        // The newest weight: one an earlier refusal left owed no longer applies (owedWeight).
-        val seq = weightIntentSeq.incrementAndGet()
+        // It becomes the newest weight once a socket takes it, or it is owed (weightIntentSeq): one
+        // an earlier refusal left owed no longer applies then. Until then that one still does.
         val requireDisengaged = !allowWhileEngaged
         if (requireDisengaged && motorBoardLinkLost()) {
-            if (owedIfLinkLost) oweWeightUntilLinkBack(seq, command)
+            if (owedIfLinkLost) oweWeightUntilLinkBack(command)
             return MotorSend.NO_LINK
         }
 
@@ -2600,7 +2612,7 @@ class SwonalRepository(
             val local = localDaemon.currentSocket()
             val sentOn = local?.takeIf { sendWeightOn(it, viaLocal = true, command, requireDisengaged) }
                 ?: serverWs?.takeIf { canSendMotorViaServer() && sendWeightOn(it, viaLocal = false, command, requireDisengaged) }
-            sentOn?.also { noteWeightSent(seq, it, atMs, command, requireDisengaged) }
+            sentOn?.also { noteWeightSent(it, atMs, command, requireDisengaged) }
         }
         return carried(via != null)
     }
@@ -3118,14 +3130,14 @@ class SwonalRepository(
 
     /**
      * A weight the kiosk made by itself ([setWeight] with `allowWhileEngaged = false`) that isn't
-     * sent because the daemon reports its motor board link down (it would refuse it): owed with
-     * [seq] as if the daemon had refused it with LINK_LOST ([owedWeight]), in place of any weight
-     * owed before. It goes out once the link is back with the weight off, or ahead of the kiosk's
-     * next engage. The lifter is told, as for that refusal. Takes [weightSendLock], then
-     * [telemetryLock]: not called under [weightSendLock].
+     * sent because the daemon reports its motor board link down (it would refuse it): the newest
+     * weight ([weightIntentSeq]), owed as if the daemon had refused it with LINK_LOST
+     * ([owedWeight]), in place of any weight owed before. It goes out once the link is back with
+     * the weight off, or ahead of the kiosk's next engage. The lifter is told, as for that refusal.
+     * Takes [weightSendLock], then [telemetryLock]: not called under [weightSendLock].
      */
-    private fun oweWeightUntilLinkBack(seq: Long, command: WeightCommand) {
-        synchronized(weightSendLock) { owedWeight = OwedWeight(seq, command) }
+    private fun oweWeightUntilLinkBack(command: WeightCommand) {
+        synchronized(weightSendLock) { owedWeight = OwedWeight(weightIntentSeq.incrementAndGet(), command) }
         val now = monotonicNowMs()
         val message = synchronized(telemetryLock) { loadRefusedMessage(LOAD_REFUSED_LINK_LOST, now) }
         message?.let { _effectsFlow.tryEmit(KioskEffect.ShowMessage(it)) }
@@ -3137,8 +3149,8 @@ class SwonalRepository(
      * asked for, once the hardware is connected, the frame reads the weight off with the board link
      * up and a refusal's backoff is over; a refusal of it owes it again. Not while reps are counted
      * on what is shown: that set was lifted at the weight the motor kept, and is logged at it (the
-     * next one gets the owed weight, unless the step's advance sends its own). Nothing to do on most
-     * frames.
+     * next one gets the owed weight, unless the step's advance sends its own). Still owed if no link
+     * takes it after all. Nothing to do on most frames.
      */
     private fun deliverOwedWeight(frame: TelemetryFrame, sourceSwitched: Boolean) {
         synchronized(weightSendLock) {
@@ -3151,9 +3163,11 @@ class SwonalRepository(
             val ui = _uiStateFlow.value
             if (ui.authRequired || !ui.hardwareConnected || monotonicNowMs() < loadRefusalRetryAtMs) return
             if (isWeightCurrentlyEngaged() || motorBoardLinkLost()) return
-            owedWeight = null
             val c = owed.command
-            setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false)
+            // Sent: the newest weight now, whose own refusal would owe it again.
+            if (setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false) == MotorSend.SENT) {
+                owedWeight = null
+            }
         }
     }
 
@@ -3168,17 +3182,13 @@ class SwonalRepository(
         val c = synchronized(weightSendLock) {
             val owed = owedWeight ?: return
             if (owed.seq != weightIntentSeq.get() || _setRepCountFlow.value > 0 || motorBoardLinkLost()) return
-            owedWeight = null
-            val seq = weightIntentSeq.incrementAndGet()
             // Within the daemon's range as it is now, as setWeight sends it.
             val c = weightCommandFor(owed.command.weightLb, owed.command.mode, owed.command.modifierPct)
             val atMs = monotonicNowMs()
-            if (!sendWeightOn(ws, viaLocal, c, requireDisengaged = true)) {
-                // The enable can't go out on this socket either; still owed.
-                owedWeight = OwedWeight(seq, c)
-                return
-            }
-            noteWeightSent(seq, ws, atMs, c, requireDisengaged = true)
+            // Not taken: the enable can't go out on this socket either, and it is still owed.
+            if (!sendWeightOn(ws, viaLocal, c, requireDisengaged = true)) return
+            owedWeight = null
+            noteWeightSent(ws, atMs, c, requireDisengaged = true)
             c
         }
         _telemetryFlow.update { it.copy(targetWeightLb = c.weightLb, profileMode = c.mode, modifierPct = c.modifierPct) }
@@ -4453,7 +4463,7 @@ class SwonalRepository(
             pendingAttachmentResend = null
             lifterAttachmentPick = null
             // Nor is a weight a refusal left owed for the workout's step (owedWeight).
-            weightIntentSeq.incrementAndGet()
+            bumpWeightIntent()
             // The engine's state too (the UI mirrors it), so nothing puts this session back as active.
             sessionId?.let { localEngine.clearActiveSessionIf(it) }
             _uiStateFlow.update {

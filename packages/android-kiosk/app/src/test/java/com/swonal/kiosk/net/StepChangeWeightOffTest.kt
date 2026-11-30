@@ -1685,4 +1685,51 @@ class StepChangeWeightOffTest {
         assertNull(repo.owedWeightForTest())
         assertOnStep(0, "Bench Press")
     }
+
+    @Test
+    fun `a weight no link carried leaves the weight owed for the step shown owed`() = withRepo {
+        startRepo()
+        val ex = repo.uiStateFlow.value.exercises
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "",
+                userId = userId("Alex"),
+                name = "Mixed",
+                blocks = listOf(
+                    itemBlock(ex.first { it.name == "Bench Press" }.id),
+                    itemBlock(ex.first { it.name == "Front Squat" }.id, weightLb = 40.0),
+                    itemBlock(ex.first { it.name == "Rope Pushdown" }.id, weightLb = 50.0)
+                )
+            )
+        )
+        withTimeout(5_000) {
+            while (repo.uiStateFlow.value.activeTemplateName != "Mixed" || commands("set_weight").isEmpty()) delay(20)
+        }
+        // The squat step's bar and 40 are refused under load: both owed.
+        refuseLoads.set(LOAD_REFUSED_ENGAGED)
+        assertEquals(listOf(LOAD_REFUSED_WEIGHT_ON), messagesFrom(1) { repo.stepRoutine(1) })
+        refuseLoads.set(null)
+        assertEquals(40.0, repo.owedWeightForTest())
+
+        // Next: the rope step's attachment goes out, then the link drops before its weight. The
+        // squat step stays shown, and its 40 is still the weight owed.
+        val dropped = AtomicBoolean(false)
+        repo.beforeSetWeightForTest = { if (dropped.compareAndSet(false, true)) repo.localDaemon.stop() }
+        assertEquals(listOf(MOTOR_UNREACHABLE_NOT_CHANGED), messagesFrom(1) { repo.stepRoutine(1) })
+        assertTrue(dropped.get())
+        assertOnStep(1, "Front Squat")
+        assertEquals(40.0, repo.owedWeightForTest())
+        // Nor does a weight that no link carries replace it (the overload pill, say).
+        assertEquals(MotorSend.NO_LINK, repo.setWeight(45.0, allowWhileEngaged = false))
+        assertEquals(40.0, repo.owedWeightForTest())
+
+        // The link is back with the weight off: the squat step's bar and 40 go out.
+        restoreLink()
+        clearCommands()
+        streamFrames(weightOn = false, forMs = 5_000) { motorChanges().size >= 2 }
+        streamFrames(weightOn = false, forMs = 300)
+        assertEquals(listOf("set_accessory:BAR!", "set_weight:40.0!"), motorLog())
+        assertNull(repo.owedWeightForTest())
+        assertOnStep(1, "Front Squat")
+    }
 }
