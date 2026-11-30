@@ -742,6 +742,7 @@ class MotorBridge:
         logger.info("Connecting to physical Tonal motor on %s", self.port)
         disengage_error: Optional[BaseException] = None
         off_error: Optional[BaseException] = None
+        checked = True  # False: read-only, no disengage could be sent
         self._bring_up_offs = []
         self._bring_up_active = True  # from here WEIGHT OFF doesn't wait for _cmd_lock
         try:
@@ -751,7 +752,7 @@ class MotorBridge:
                 await self._bring_up_handshake()
                 if possibly_on:
                     try:
-                        await self._send_disengage_after_reconnect()
+                        checked = await self._send_disengage_after_reconnect()
                     except Exception as exc:
                         # Logged here too: if the rest of the bring-up then fails, only that is
                         # raised.
@@ -803,12 +804,28 @@ class MotorBridge:
             raise DisengageNotConfirmedError(
                 "Motor board did not confirm resistance off: %s" % disengage_error
             ) from disengage_error
+        if possibly_on and not checked and not self._read_only_latch_off():
+            # Read-only: nothing was sent or checked, and the board's own latch doesn't read off.
+            self.state = "FAULT"
+            self.weight_enabled = True
+            logger.critical(
+                "Motor bring-up from %s (read-only: no disengage sent): the board's latch is on "
+                "or unknown, so staying in FAULT with the weight counted as possibly on.",
+                was_state,
+            )
+            raise DisengageNotConfirmedError(
+                "Motor board latch not reported off (read-only: no disengage can be sent)"
+            )
         if possibly_on:
             self._mark_disengaged()
-            if self._motor_commands_allowed():
+            if checked:
                 logger.warning("Motor bring-up from %s: board reports resistance off.", was_state)
             else:
-                logger.warning("Motor bring-up from %s (read-only: no disengage sent).", was_state)
+                logger.warning(
+                    "Motor bring-up from %s (read-only: no disengage sent; the board's latch "
+                    "reads off).",
+                    was_state,
+                )
 
     def _detect_port(self) -> str:
         """Configured serial port, else the first /dev/ttyACM* (the board re-enumerates on reset)."""
@@ -843,17 +860,23 @@ class MotorBridge:
         safety = SafetyPolicy(**safety_kwargs)
         return Controller(port=port, safety=safety)
 
-    async def bring_up(self, disable_first: bool = False) -> None:
-        """Verify board/firmware revision and start hardware telemetry polling."""
+    async def bring_up(self, disable_first: bool = False) -> bool:
+        """Verify board/firmware revision and start hardware telemetry polling.
+
+        With disable_first, returns whether the board confirmed resistance off (False only for a
+        read-only daemon, which can't send the disengage); otherwise True.
+        """
         if self.mock_mode:
             self.state = "IDLE_WEIGHT_OFF"
-            return
+            return True
         await self._bring_up_handshake()
+        confirmed = True
         if disable_first:
             # Reconnect after a link loss: the board should have dropped resistance when it reset
             # its link, but never assume it. The first motor command on a new link is a disengage.
-            await self._send_disengage_after_reconnect()
+            confirmed = await self._send_disengage_after_reconnect()
         await self._bring_up_finish()
+        return confirmed
 
     async def _bring_up_handshake(self) -> None:
         """Board/firmware check and swolectl's bring-up (no motor command)."""
@@ -1648,7 +1671,13 @@ class MotorBridge:
         self._latch_tap = tap
         return tap
 
-    async def _send_disengage_after_reconnect(self) -> None:
+    async def _send_disengage_after_reconnect(self) -> bool:
+        """Send a disengage and wait for the board to confirm it (raises if it doesn't).
+
+        Returns False, without raising, only for a read-only daemon whose disengage swolectl
+        refused: nothing was sent and nothing was checked, which is not "confirmed off" (see
+        _read_only_latch_off()). True when the board confirmed resistance off.
+        """
         ctrl = self._controller
         tap = self._latch_tap_for(ctrl)
         try:
@@ -1661,7 +1690,7 @@ class MotorBridge:
                 raise
             # Read-only daemon: swolectl's SafetyPolicy refuses disable too; nothing to send.
             logger.warning("Read-only: no disengage sent (%s)", exc)
-            return
+            return False
         # A completed write is not proof the board applied it. Wait for its own feedback, from
         # samples received after the write returned: one that arrived while it was pending
         # says nothing about it.
@@ -1673,9 +1702,17 @@ class MotorBridge:
         finally:
             if tap is not None:
                 tap.stop()
+        return True
 
     def _motor_commands_allowed(self) -> bool:
         return bool(self.config.get("safety", {}).get("allow_motor_commands", True))
+
+    def _read_only_latch_off(self) -> bool:
+        """After a read-only bring-up or reconnect (no disengage could be sent): True only if the
+        board's own enable latch reads off in its newest telemetry sample. On, or no sample yet,
+        is not reported as off."""
+        sample = getattr(self._controller, "telemetry", None)
+        return getattr(sample, "device_enabled", None) is False
 
     def _mark_disengaged(self) -> None:
         """After bring_up(disable_first=True) succeeded: weight off, safety timers restarted."""
@@ -1760,7 +1797,7 @@ class MotorBridge:
             try:
                 self._controller = self._make_controller(port)
                 self.port = port
-                await self.bring_up(disable_first=True)
+                confirmed = await self.bring_up(disable_first=True)
                 if self._controller_link_dead():
                     # poll_arm_sensors() swallows write errors, so check the new reader directly.
                     raise RuntimeError("serial reader stopped during reconnect bring-up")
@@ -1777,11 +1814,22 @@ class MotorBridge:
             self._link_lost = False
             self._link_io_errors = 0
             self._mark_disengaged()
+            if not confirmed and not self._read_only_latch_off():
+                # Read-only: no disengage was sent, and the board's own latch doesn't read off.
+                # Keep the link (retrying it would change nothing) but don't report the weight off.
+                self.weight_enabled = True
+                self.state = "FAULT"
         # With motor commands allowed, bring_up(disable_first=True) only returns once the board
         # reported resistance off. A read-only daemon cannot send a disengage, so don't claim one.
-        disengaged = self._motor_commands_allowed()
+        disengaged = confirmed
         if disengaged:
             logger.warning("Motor board link restored on %s; board reports resistance off.", port)
+        elif self.state == "FAULT":
+            logger.critical(
+                "Motor board link restored on %s (read-only: no disengage sent); the board's latch "
+                "is on or unknown, so staying in FAULT.",
+                port,
+            )
         else:
             logger.warning("Motor board link restored on %s (read-only: no disengage sent).", port)
         self._emit_event(

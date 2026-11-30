@@ -1779,6 +1779,7 @@ async def test_read_only_reconnect_does_not_claim_a_disengage(monkeypatch, caplo
     def refused():  # swolectl's SafetyPolicy refuses every motor command, disable included
         raise RuntimeError("motor commands are disabled by SafetyPolicy")
 
+    first.disable_resistance = refused
     second.disable_resistance = refused
     second.sends_samples = False
     cfg = make_test_config(mock_mode=False, watchdog_timeout_sec=60.0)
@@ -2695,6 +2696,69 @@ async def test_read_only_reinit_from_fault_does_not_claim_a_disengage(monkeypatc
         assert bridge.state == "IDLE_WEIGHT_OFF"
         assert any("read-only: no disengage sent" in r.getMessage() for r in caplog.records)
         assert not any("resistance off" in r.getMessage() for r in caplog.records)
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_read_only_reinit_with_the_latch_on_does_not_report_off(monkeypatch):
+    """A read-only daemon sends no disengage, so "not checked" must not read as "confirmed off":
+    with the board's latch on, re-init keeps FAULT with the weight counted as possibly on."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+
+    def refused():
+        raise RuntimeError("motor commands are disabled by SafetyPolicy")
+
+    ctrl.disable_resistance = refused
+    cfg = make_test_config(mock_mode=False, watchdog_timeout_sec=60.0)
+    cfg["safety"]["allow_motor_commands"] = False
+    bridge = MotorBridge(cfg, controller=ctrl)
+    await bridge.initialize()
+    try:
+        ctrl._new_sample(device_enabled=True)  # e.g. a handle button the firmware handles itself
+        with pytest.raises(RuntimeError):
+            await bridge.disable_resistance()
+        assert bridge.state == "FAULT"
+        with pytest.raises(motor_bridge_mod.DisengageNotConfirmedError, match="read-only"):
+            await bridge.initialize()
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
+        # Once the board's own latch reads off, re-init reports off again.
+        ctrl._new_sample(device_enabled=False)
+        await bridge.initialize()
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert bridge.weight_enabled is False
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_read_only_reconnect_with_the_latch_on_does_not_report_off(monkeypatch):
+    """Same on the reconnect path: the link is restored (no retry loop) but stays in FAULT with
+    the weight counted as possibly on while the board's latch reads on."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 0.05)
+    log: list = []
+    first = LinkFakeController("old", log)
+    second = LinkFakeController("new", log, latch_on=True)
+
+    def refused():
+        raise RuntimeError("motor commands are disabled by SafetyPolicy")
+
+    second.disable_resistance = refused
+    cfg = make_test_config(mock_mode=False, watchdog_timeout_sec=60.0)
+    cfg["safety"]["allow_motor_commands"] = False
+    bridge = MotorBridge(cfg, controller=first, controller_factory=lambda port: second)
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    await bridge.initialize()
+    try:
+        first.break_link()
+        assert await _wait_for(lambda: any(e.get("type") == "motor_link" for e in events))
+        restored = [e for e in events if e.get("type") == "motor_link"]
+        assert [(e["status"], e["disengaged"]) for e in restored] == [("restored", False)]
+        assert bridge._link_lost is False
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
     finally:
         await _stop_loop(bridge)
 
