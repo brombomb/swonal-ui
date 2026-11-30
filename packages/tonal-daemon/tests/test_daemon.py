@@ -2521,6 +2521,125 @@ async def test_reinit_waits_for_the_command_lock(monkeypatch):
         await _stop_loop(bridge)
 
 
+def _slow_handshake(ctrl, seconds: float) -> None:
+    """swolectl's bring_up() can wait up to 3 s for a frame; make the fake's take `seconds`."""
+    real_bring_up = ctrl.bring_up
+
+    def bring_up():
+        real_bring_up()
+        time.sleep(seconds)
+
+    ctrl.bring_up = bring_up
+
+
+@pytest.mark.parametrize("start", ["weight_on", "fault"])
+async def test_weight_off_does_not_wait_for_a_live_reinit(monkeypatch, start):
+    """Re-init holds _cmd_lock for the whole bring-up, including swolectl's handshake, which can
+    wait seconds for a frame. WEIGHT OFF (and the watchdog / bar-tilt / inactivity cutoffs, which
+    use the same disable_resistance()) must not queue behind it while the link still works."""
+    cause = "weight_on" if start == "weight_on" else "disengage_failed"
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, cause)
+    _slow_handshake(ctrl, 1.0)
+    try:
+        mark = len(log)
+        init = asyncio.ensure_future(bridge.initialize())
+        await asyncio.sleep(0.1)  # re-init holds the lock, inside the handshake
+        assert bridge._cmd_lock.locked() and not init.done()
+        started = time.monotonic()
+        await asyncio.wait_for(bridge.disable_resistance(), timeout=0.5)
+        assert time.monotonic() - started < 0.5
+        assert not init.done()  # it went out while the handshake was still running
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"]
+        assert bridge.weight_enabled is False
+        await init  # the re-init still sends and confirms its own disengage
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance", "disable_resistance"]
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert bridge.weight_enabled is False
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_enable_queued_behind_a_reinit_is_dropped_by_a_weight_off(monkeypatch):
+    """A WEIGHT OFF that goes past the re-init's lock must not be undone by an enable that was
+    already waiting for that lock: the enable is refused when it gets the lock. An enable asked
+    for after the WEIGHT OFF still runs."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    await bridge.initialize()
+    _slow_handshake(ctrl, 0.5)
+    try:
+        mark = len(log)
+        init = asyncio.ensure_future(bridge.initialize())
+        await asyncio.sleep(0.1)
+        queued_enable = asyncio.ensure_future(bridge.enable_resistance())
+        await asyncio.sleep(0.05)
+        await asyncio.wait_for(bridge.disable_resistance(), timeout=0.3)
+        later_enable = asyncio.ensure_future(bridge.enable_resistance())
+        await init
+        with pytest.raises(RuntimeError, match="turned off"):
+            await queued_enable
+        await later_enable
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance", "enable_resistance"]
+        assert bridge.state == "ACTIVE_WEIGHT_ON"
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_toggle_off_during_a_reinit_turns_off_and_a_queued_toggle_on_is_refused(monkeypatch):
+    """A handle-button toggle pressed while the weight is on means WEIGHT OFF: it goes past the
+    re-init's lock too. A toggle that would engage, queued behind a re-init that disengages,
+    is refused: it must not engage what the re-init just turned off."""
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
+    _slow_handshake(ctrl, 0.5)
+    try:
+        mark = len(log)
+        init = asyncio.ensure_future(bridge.initialize())
+        await asyncio.sleep(0.1)
+        assert await asyncio.wait_for(bridge.toggle_resistance(from_button=True), timeout=0.3) is False
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"]
+        queued_toggle = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+        await init
+        with pytest.raises(RuntimeError, match="turned off"):
+            await queued_toggle
+        assert "enable_resistance" not in _motor_writes(log, "ctrl", mark)
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert await bridge.toggle_resistance(from_button=True) is True  # asked again: engages
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_failed_weight_off_during_a_reinit_keeps_fault(monkeypatch):
+    """A WEIGHT OFF sent past the re-init's lock whose write fails leaves the weight possibly on:
+    the re-init then ends in FAULT, not IDLE_WEIGHT_OFF."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    await bridge.initialize()
+    _slow_handshake(ctrl, 0.5)
+    real_disable = ctrl.disable_resistance
+
+    def disable_eio_once():
+        ctrl.disable_resistance = real_disable
+        ctrl._write("disable_resistance")
+        raise OSError(5, "write failed: [Errno 5] I/O error")
+
+    try:
+        init = asyncio.ensure_future(bridge.initialize())
+        await asyncio.sleep(0.1)
+        ctrl.disable_resistance = disable_eio_once
+        with pytest.raises(OSError):
+            await asyncio.wait_for(bridge.disable_resistance(), timeout=0.3)
+        with pytest.raises(motor_bridge_mod.DisengageNotConfirmedError):
+            await init
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
+    finally:
+        await _stop_loop(bridge)
+
+
 async def test_reinit_that_finds_the_link_lost_after_the_lock_reconnects(monkeypatch):
     """Link loss declared while re-init waited for _cmd_lock: reconnect (new link, disengage
     first) instead of bringing up the dead handle."""
