@@ -563,8 +563,10 @@ class RepCountPromptRepositoryTest {
     private fun telemetry(repCount: Int, weightEnabled: Boolean): String =
         """{"type":"telemetry","weight_enabled":$weightEnabled,"rep_count":$repCount}"""
 
+    // 15 s, not 5: under a loaded machine (parallel Gradle runs) the user switch in "reps counted for one
+    // user are not logged for the next" took over 5 s and failed the full suite. Passing waits return at once.
     private fun awaitTrue(what: String, condition: () -> Boolean) {
-        val deadline = System.currentTimeMillis() + 5_000L
+        val deadline = System.currentTimeMillis() + 15_000L
         while (System.currentTimeMillis() < deadline) {
             if (condition()) return
             Thread.sleep(20)
