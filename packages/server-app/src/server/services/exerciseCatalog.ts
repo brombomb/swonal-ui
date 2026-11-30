@@ -343,9 +343,11 @@ export async function reconcileExerciseCatalog(
           byKey(entry.key);
         let renamed = false;
         if (!row) {
+          // A row keyed to another entry, or sitting under another entry's id, is that entry's (the
+          // owner renamed it to this name): skip it here, so this entry's own row is still looked for.
           const named = [entry.name, ...legacyValues.map((v) => v.name)]
             .map((n) => byName.get(n))
-            .find((r) => r !== undefined);
+            .find((r) => r !== undefined && (r.catalogKey ?? ownerOfId.get(r.id) ?? entry.key) === entry.key);
           if (named && named.catalogKey === null && !isOriginalSeed) {
             // Only the original seed adopts rows by name: for a newer move, a key-less row with its
             // name is the user's own exercise (and the unique name blocks an insert).

@@ -126,7 +126,11 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
             ?: byKey(entry.key)
         var renamed = false
         if (row == null) {
-            val named = (listOf(entry.name) + legacyValues.map { it.name }).firstNotNullOfOrNull { byName[it] }
+            // A row keyed to another entry, or sitting under another entry's id, is that entry's (the
+            // owner renamed it to this name): skip it here, so this entry's own row is still looked for.
+            val named = (listOf(entry.name) + legacyValues.map { it.name }).firstNotNullOfOrNull { n ->
+                byName[n]?.takeIf { (it.catalogKey ?: catalog.keyOfId[it.id] ?: entry.key) == entry.key }
+            }
             if (named != null && named.catalogKey == null && old == null) {
                 // Only the original seed adopts rows by name: for a newer move, a key-less row with its
                 // name is the user's own exercise (and the unique name blocks an insert).

@@ -364,6 +364,23 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
     });
   });
 
+  it('does not take a row by name when the name sits on another entry’s row (renamed to it)', async () => {
+    // Cable Fly's row (its catalog id) was renamed "Bench Press"; Face Pull's row (linked, generated id)
+    // was renamed "Lat Pulldown". The real Bench Press and Lat Pulldown rows were renamed too.
+    const fly = await insertLegacyRow({ ...preArmScales('cable-fly'), name: 'Bench Press' }, { id: entry('cable-fly').id });
+    const face = await insertLegacyRow({ ...preArmScales('face-pull'), name: 'Lat Pulldown' }, { catalogKey: 'face-pull' });
+    const bench = await insertLegacyRow({ ...preArmScales('bench-press'), name: 'My Flat Bench' });
+    const lat = await insertLegacyRow({ ...preArmScales('lat-pulldown'), name: 'My Pulldown' });
+    const result = await run();
+    expect(result.skipped).toEqual([]);
+    const keyOf = async (id: string) => (await db.exercise.findUniqueOrThrow({ where: { id } })).catalogKey;
+    expect(await keyOf(fly.id)).toBe('cable-fly');
+    expect(await keyOf(face.id)).toBe('face-pull');
+    expect(await keyOf(bench.id)).toBe('bench-press');
+    expect(await keyOf(lat.id)).toBe('lat-pulldown');
+    expect(await db.exercise.count()).toBe(CATALOG_EXERCISES.length);
+  });
+
   it('prefers a live row, then the newest, when several rows carry the key', async () => {
     const make = (name: string, ms: number, deleted = false) =>
       db.exercise.create({

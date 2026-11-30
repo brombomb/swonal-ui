@@ -250,6 +250,24 @@ class ExerciseCatalogReconcileTest {
     }
 
     @Test
+    fun `a row renamed to another move's name is not taken by that name when it belongs to another entry`() {
+        // Cable Fly's row (its catalog id) was renamed "Bench Press"; Face Pull's row (linked, own id)
+        // was renamed "Lat Pulldown". The real Bench Press and Lat Pulldown rows were renamed too.
+        val fly = insertLegacyRow(preArmScales("cable-fly"), id = entry("cable-fly").id, name = "Bench Press")
+        val face = insertLegacyRow(preArmScales("face-pull"), name = "Lat Pulldown")
+        exec("UPDATE exercises SET catalog_key = 'face-pull' WHERE id = '$face'")
+        val bench = insertLegacyRow(preArmScales("bench-press"), name = "My Flat Bench")
+        val lat = insertLegacyRow(preArmScales("lat-pulldown"), name = "My Pulldown")
+        val report = run()
+        assertEquals(emptyList<String>(), report.skipped)
+        assertEquals("cable-fly", row(fly)!!.catalogKey)
+        assertEquals("face-pull", row(face)!!.catalogKey)
+        assertEquals("bench-press", row(bench)!!.catalogKey)
+        assertEquals("lat-pulldown", row(lat)!!.catalogKey)
+        assertEquals(entries.size, rows().size)
+    }
+
+    @Test
     fun `a bumped rev reaches untouched rows only, and an older file never downgrades`() {
         run()
         exec("UPDATE exercises SET notes = 'Edited on this box', updated_at_ms = 5000 WHERE id = '${entry("cable-fly").id}'")
