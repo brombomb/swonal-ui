@@ -329,7 +329,14 @@ export async function reconcileExerciseCatalog(
       };
 
       // Inserts and renames whose name another row holds: { the row being renamed (none for an insert) }.
-      const blocked: { key: string; row?: ExerciseRow; name: string; apply: () => Promise<void> }[] = [];
+      const blocked: {
+        key: string;
+        row?: ExerciseRow;
+        name: string;
+        apply: () => Promise<void>;
+        /** The skip message when the name is still held at the end (default: a collision). */
+        heldBy?: (holderId: string) => string;
+      }[] = [];
       // Rows whose (key-linking) rename is set aside: already that entry's for the lookups below.
       const pendingKey = new Map<string, string>();
       for (const entry of entries) {
@@ -339,6 +346,22 @@ export async function reconcileExerciseCatalog(
         const legacyValues = old?.values ?? [];
         const isOriginalSeed = old !== undefined;
         const bookkeeping = { catalogKey: entry.key, catalogRev: entry.rev, catalogHash: targetHash };
+        const insert = async () => {
+          const created = await tx.exercise.create({
+            data: {
+              id: entry.id,
+              ...contentData(target),
+              mediaUrl: entry.mediaUrl,
+              ...bookkeeping,
+              updatedAt: new Date(CATALOG_INSERT_UPDATED_AT_MS),
+              catalogAppliedAt: now,
+            },
+          });
+          rows.push(created);
+          byId.set(created.id, created);
+          byName.set(created.name, created);
+          result.inserted += 1;
+        };
 
         // 1. Find the row: id -> old kiosk id -> catalog key -> name -> legacy names -> fingerprint.
         let row: ExerciseRow | undefined =
@@ -360,8 +383,15 @@ export async function reconcileExerciseCatalog(
             );
           if (named && named.catalogKey === null && !isOriginalSeed) {
             // Only the original seed adopts rows by name: for a newer move, a key-less row with its
-            // name is the user's own exercise (and the unique name blocks an insert).
-            skip(`${entry.key}: the name "${named.name}" belongs to a user exercise (${named.id})`);
+            // name is the user's own exercise, never adopted. It may still be an original move's row
+            // that a later entry renames away, so the insert waits for the other entries.
+            const held = named.name;
+            blocked.push({
+              key: entry.key,
+              name: held,
+              apply: insert,
+              heldBy: (id) => `the name "${held}" belongs to a user exercise (${id})`,
+            });
             continue;
           }
           row = named;
@@ -396,22 +426,6 @@ export async function reconcileExerciseCatalog(
             skip(`${entry.key}: id already taken`);
             continue;
           }
-          const insert = async () => {
-            const created = await tx.exercise.create({
-              data: {
-                id: entry.id,
-                ...contentData(target),
-                mediaUrl: entry.mediaUrl,
-                ...bookkeeping,
-                updatedAt: new Date(CATALOG_INSERT_UPDATED_AT_MS),
-                catalogAppliedAt: now,
-              },
-            });
-            rows.push(created);
-            byId.set(created.id, created);
-            byName.set(created.name, created);
-            result.inserted += 1;
-          };
           if (byName.has(entry.name)) {
             // Maybe another built-in that a later entry renames away: retried after the loop.
             blocked.push({ key: entry.key, name: entry.name, apply: insert });
@@ -496,7 +510,13 @@ export async function reconcileExerciseCatalog(
       }
       for (const b of blocked) {
         const holder = byName.get(b.name)!.id;
-        skip(b.row ? `${b.key}: renaming ${b.row.id} to "${b.name}" collides with ${holder}` : `${b.key}: name already taken by ${holder}`);
+        skip(
+          b.heldBy
+            ? `${b.key}: ${b.heldBy(holder)}`
+            : b.row
+              ? `${b.key}: renaming ${b.row.id} to "${b.name}" collides with ${holder}`
+              : `${b.key}: name already taken by ${holder}`
+        );
       }
     },
     { timeout: 60_000 }

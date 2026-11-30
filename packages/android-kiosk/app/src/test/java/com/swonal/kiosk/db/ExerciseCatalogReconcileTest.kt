@@ -350,6 +350,28 @@ class ExerciseCatalogReconcileTest {
     }
 
     @Test
+    fun `on an old install a new move earlier in the file waits for an original move to give up its name`() {
+        for (e in entries) insertLegacyRow(preArmScales(e.key)) // own ids, no keys
+        // A new "Bench Press" comes first in the file; the original moves to "Flat Bench Press".
+        val newMove = entry("bench-press").copy(id = "0f8e6a52-4c1d-5b7e-9a3f-2d5c8b1e7a92", key = "zz-new-bench")
+        val c = ExerciseCatalogTest.builtIn(
+            listOf(newMove) + entries.map { if (it.key == "bench-press") it.copy(rev = 2, name = "Flat Bench Press") else it }
+        )
+        val report = run(c)
+        assertEquals(emptyList<String>(), report.skipped)
+        assertEquals(1, report.inserted)
+        row(newMove.id)!!.let {
+            assertEquals("Bench Press", it.name)
+            assertEquals("zz-new-bench", it.catalogKey)
+        }
+        assertEquals(1, rows().count { it.catalogKey == "bench-press" && it.name == "Flat Bench Press" })
+        val settled = rows()
+        val again = run(c)
+        assertEquals(0, again.inserted + again.updated + again.linked)
+        assertEquals(settled, rows())
+    }
+
+    @Test
     fun `a catalog rename onto the name of the user's own exercise is still skipped`() {
         run()
         val mine = insertLegacyRow(preArmScales("bench-press"), name = "My Own Move", notes = "mine")
@@ -404,7 +426,7 @@ class ExerciseCatalogReconcileTest {
         )
         val mine = insertLegacyRow(preArmScales("bench-press"), name = "Sled Push (test)", notes = "mine")
         val report = run(ExerciseCatalogTest.builtIn(entries + newMove))
-        assertTrue(report.skipped.any { it.startsWith("zz-sled-push") })
+        assertEquals(listOf("zz-sled-push: the name \"Sled Push (test)\" belongs to a user exercise ($mine)"), report.skipped)
         assertNull(row(mine)!!.catalogKey)
         assertNull(row(newMove.id))
     }

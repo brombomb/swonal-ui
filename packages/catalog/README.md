@@ -20,7 +20,7 @@ runs in one transaction, and a catalog that fails validation writes nothing.
    name (an old seed's, then the current one), then a renamed row whose other values equal an old seed's.
    The name and value steps skip a row that belongs to another entry (its key or id).
    Only the original 50 adopt a row by name; for a newer move a row with its name is the user's own
-   exercise, and the move is skipped.
+   exercise, and the move is skipped (unless another entry renames that row away in the same run).
 2. **Missing**: inserted under its catalog id.
 3. **Deleted by the user**: stays deleted and unchanged, and is not added back.
 4. **Untouched** (its values equal what the catalog last wrote, `catalogHash`; or, for a row the

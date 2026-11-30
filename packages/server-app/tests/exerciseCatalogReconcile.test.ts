@@ -282,6 +282,23 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
     expect(await snapshot()).toBe(settled);
   });
 
+  it('on an old install, a new move earlier in the file waits for an original move to give up its name', async () => {
+    await insertOldInstall(() => undefined); // own ids, no keys
+    // A new "Bench Press" comes first in the file; the original moves to "Flat Bench Press".
+    const newMove = { ...entry('bench-press'), id: '0f8e6a52-4c1d-5b7e-9a3f-2d5c8b1e7a92', key: 'zz-new-bench' };
+    const renamed = [
+      newMove,
+      ...CATALOG_EXERCISES.map((e) => (e.key === 'bench-press' ? { ...e, rev: 2, name: 'Flat Bench Press' } : e)),
+    ];
+    const result = await run(renamed);
+    expect(result).toMatchObject({ inserted: 1, skipped: [] });
+    expect(await db.exercise.findUnique({ where: { id: newMove.id } })).toMatchObject({ name: 'Bench Press', catalogKey: 'zz-new-bench' });
+    expect(await db.exercise.count({ where: { catalogKey: 'bench-press', name: 'Flat Bench Press' } })).toBe(1);
+    const settled = await snapshot();
+    expect(await run(renamed)).toMatchObject({ inserted: 0, updated: 0, linked: 0, skipped: [] });
+    expect(await snapshot()).toBe(settled);
+  });
+
   it('still skips a catalog rename onto the name of the user’s own exercise', async () => {
     await run();
     const mine = await db.exercise.create({ data: { name: 'My Own Move', muscleGroup: 'Legs' } });
@@ -382,7 +399,7 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
   it('leaves a user exercise named like a newer move alone and skips that move', async () => {
     const mine = await db.exercise.create({ data: { name: newMove.name, muscleGroup: 'Legs', updatedAt: new Date(9_000) } });
     const result = await run([...CATALOG_EXERCISES, newMove]);
-    expect(result.skipped.some((m) => m.startsWith('zz-sled-push'))).toBe(true);
+    expect(result.skipped).toEqual([`zz-sled-push: the name "Sled Push (test)" belongs to a user exercise (${mine.id})`]);
     expect(await db.exercise.findUniqueOrThrow({ where: { id: mine.id } })).toEqual(mine);
     expect(await db.exercise.findUnique({ where: { id: newMove.id } })).toBeNull();
   });
