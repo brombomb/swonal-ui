@@ -357,4 +357,40 @@ class RepositoryOrderingTest {
         assertEquals(routineSession, repo.uiStateFlow.value.sessionState.activeSessionId)
         repo.sessionMirrorForTest = null
     }
+
+    @Test
+    fun `a cached telemetry replay does not become the set's held rep count`() {
+        // The server's cache holds an old frame (rep_count 6, e.g. from before it lost the daemon)
+        // and replays it, tagged snapshot, as the first frame when the kiosk connects. It describes
+        // no current set. After it, live frames stream as usual: weight off, the board at 0 reps.
+        val server = FakeEndpoint(onOpen = {
+            it.ws.send("""{"type":"daemon_status","connected":true}""")
+            it.ws.send("""{"type":"telemetry","weight_enabled":false,"rep_count":6,"target_weight_lb":30,"accessory":"HANDLES","snapshot":true}""")
+        })
+        val daemon = FakeEndpoint()
+        cleanup += { daemon.shutdown() }
+        cleanup += { server.shutdown() }
+        val ticking = AtomicBoolean(true)
+        val ticker = Thread {
+            while (ticking.get()) {
+                // To every open connection, like the server's broadcast (the kiosk may hold more than one).
+                server.conns.filter { it.open }.forEach {
+                    runCatching { it.ws.send("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"target_weight_lb":33,"accessory":"HANDLES"}""") }
+                }
+                Thread.sleep(40)
+            }
+        }.apply { isDaemon = true; start() }
+        cleanup += { ticking.set(false); ticker.join(2_000) }
+
+        val rig = startRig(daemon, server)
+        val repo = rig.repo
+        assertTrue(waitUntil("live frames after the replay") {
+            repo.uiStateFlow.value.wsConnected && repo.telemetryFlow.value.targetWeightLb == 33.0
+        }, "timed out waiting for live frames after the replay; telemetry=${repo.telemetryFlow.value} serverConns=${server.conns.size}")
+        Thread.sleep(200)
+
+        // No reps were counted for any current set: the held count must be 0, so "Complete & Log
+        // Set" asks how many reps instead of logging the cached 6.
+        assertEquals(0, repo.setRepCountFlow.value)
+    }
 }

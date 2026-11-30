@@ -8,6 +8,7 @@ import {
   SetRepTracker,
   setKeyOf,
   suggestedReps,
+  trackSetReps,
 } from '../src/client/src/utils/setReps';
 import { executeCoachSuggestedAction, type VoiceActionHandlers } from '../src/client/src/utils/voiceCommands';
 
@@ -191,6 +192,21 @@ describe('SetRepTracker (V1 board zeroes reps when the weight turns off)', () =>
     const t = new SetRepTracker();
     expect(replay(t, [[0, true], [4, true], [4, false]])).toBe(4);
     expect(new SetRepTracker().onFrame(-1, KEY)).toBe(0);
+  });
+});
+
+describe('a cached telemetry replay (snapshot) never counts reps', () => {
+  it('keeps the held count when the server replays an old frame on connect', () => {
+    const tracker = new SetRepTracker();
+    const key = 'u1:0:ex-bench';
+    // The server's cache holds rep_count 6 from an earlier set; it replays it when this client connects.
+    expect(trackSetReps(tracker, { rep_count: 6, snapshot: true }, key)).toBe(0);
+    // Live frames: weight off, the board at 0. Nothing was counted for the current set.
+    expect(trackSetReps(tracker, { rep_count: 0 }, key)).toBe(0);
+    // Live counting still works as before.
+    expect(trackSetReps(tracker, { rep_count: 3 }, key)).toBe(3);
+    expect(trackSetReps(tracker, { rep_count: 9, snapshot: true }, key)).toBe(3);
+    expect(trackSetReps(tracker, { rep_count: 0 }, key)).toBe(3);
   });
 });
 

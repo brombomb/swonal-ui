@@ -37,6 +37,7 @@ import {
   RepConfirmRequest,
   SetRepTracker,
   setKeyOf,
+  trackSetReps,
 } from '../utils/setReps';
 
 interface SpotifySdkPlayer {
@@ -652,46 +653,51 @@ export function useSwonalState() {
           const msg = JSON.parse(event.data);
           if (msg.type === 'telemetry') {
             const frame = msg as TelemetryFrame;
-            const setReps = setRepTrackerRef.current.onFrame(frame.rep_count, setKeyRef.current);
+            // A frame the server replays from its cache (snapshot) is shown, but never counts reps,
+            // plays cues or triggers the weight-off auto-log: it can be the startup default or out
+            // of date (the kiosk treats it the same way).
+            const setReps = trackSetReps(setRepTrackerRef.current, frame, setKeyRef.current);
             publishSetReps(setReps);
-            if (frame.weight_enabled && !prevWeightEnabledRef.current) {
-              soundEngine.playWeightEngage();
-            } else if (!frame.weight_enabled && prevWeightEnabledRef.current) {
-              soundEngine.playWeightDisengage();
-              // The V1 board already reads 0 in this disengage frame: use the held set count.
-              if (setReps > 0) {
-                autoLogCallbackRef.current(setReps);
+            if (!frame.snapshot) {
+              if (frame.weight_enabled && !prevWeightEnabledRef.current) {
+                soundEngine.playWeightEngage();
+              } else if (!frame.weight_enabled && prevWeightEnabledRef.current) {
+                soundEngine.playWeightDisengage();
+                // The V1 board already reads 0 in this disengage frame: use the held set count.
+                if (setReps > 0) {
+                  autoLogCallbackRef.current(setReps);
+                }
               }
-            }
-            if (frame.rep_count > prevRepCountRef.current) {
-              soundEngine.playRepComplete();
-              const repPeak = Math.max(
-                currentRepPeakVelRef.current,
-                (Math.abs(frame.left_cable.velocity ?? 0) +
-                  Math.abs(frame.right_cable.velocity ?? 0)) /
-                  2
-              );
-              if (firstRepPeakVelRef.current === 0 && repPeak > 0.1) {
-                firstRepPeakVelRef.current = repPeak;
+              if (frame.rep_count > prevRepCountRef.current) {
+                soundEngine.playRepComplete();
+                const repPeak = Math.max(
+                  currentRepPeakVelRef.current,
+                  (Math.abs(frame.left_cable.velocity ?? 0) +
+                    Math.abs(frame.right_cable.velocity ?? 0)) /
+                    2
+                );
+                if (firstRepPeakVelRef.current === 0 && repPeak > 0.1) {
+                  firstRepPeakVelRef.current = repPeak;
+                }
+                lastRepPeakVelRef.current = repPeak;
+                currentRepPeakVelRef.current = 0;
+                const dropPct =
+                  firstRepPeakVelRef.current > 0
+                    ? Math.max(
+                        0,
+                        ((firstRepPeakVelRef.current - repPeak) / firstRepPeakVelRef.current) * 100
+                      )
+                    : 0;
+                setVbtMetrics((prev) => ({
+                  ...prev,
+                  lastRepPeakVelocity: repPeak,
+                  velocityDropPct: dropPct,
+                  fatigueAlert: dropPct >= 25 && frame.rep_count >= 2,
+                }));
               }
-              lastRepPeakVelRef.current = repPeak;
-              currentRepPeakVelRef.current = 0;
-              const dropPct =
-                firstRepPeakVelRef.current > 0
-                  ? Math.max(
-                      0,
-                      ((firstRepPeakVelRef.current - repPeak) / firstRepPeakVelRef.current) * 100
-                    )
-                  : 0;
-              setVbtMetrics((prev) => ({
-                ...prev,
-                lastRepPeakVelocity: repPeak,
-                velocityDropPct: dropPct,
-                fatigueAlert: dropPct >= 25 && frame.rep_count >= 2,
-              }));
+              prevWeightEnabledRef.current = frame.weight_enabled;
+              prevRepCountRef.current = frame.rep_count;
             }
-            prevWeightEnabledRef.current = frame.weight_enabled;
-            prevRepCountRef.current = frame.rep_count;
 
             const prev = telemetryRef.current;
             const discreteChanged =

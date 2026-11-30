@@ -1441,9 +1441,11 @@ class SwonalRepository(
             // Set before the frame's weight state is visible, cleared once its timestamp is stamped.
             if (source == TelemetrySource.SERVER && live) reconcilingServerFrame = true
 
-            // Before _telemetryFlow so collectors of either flow see this frame's set count.
+            // Before _telemetryFlow so collectors of either flow see this frame's set count. A frame
+            // the server replays from its cache (not [live]) can be the startup default or out of
+            // date, so it never counts reps for the current set.
             val ui = _uiStateFlow.value
-            val setReps = setRepTracker.onFrame(frame.repCount, setKeyOf(ui))
+            val setReps = if (live) setRepTracker.onFrame(frame.repCount, setKeyOf(ui)) else setRepTracker.setReps
             _setRepCountFlow.value = setReps
             _telemetryFlow.value = frame
             _vbtFlow.value = vbtTracker.update(frame)
