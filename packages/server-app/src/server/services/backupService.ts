@@ -111,8 +111,10 @@ const FUTURE_SKEW_MS = 60 * 1000;
 
 /**
  * Age in ms of the newest complete rotating backup in `backupDir`, or null when there is none.
- * A backup stamped more than a minute in the future (the clock moved back) counts as stale, so
- * backups don't stop until the clock catches up. Smaller skew (sub-ms file times) counts as fresh.
+ * Backups stamped more than a minute in the future (the clock moved back) are ignored, so they
+ * neither stop backups nor make every check due: with only such files the result is null (due), and
+ * once a backup at the current time exists, its age counts. Smaller skew (sub-ms file times) counts
+ * as fresh.
  */
 export function newestBackupAgeMs(backupDir: string, nowMs = Date.now()): number | null {
   let names: string[];
@@ -127,15 +129,14 @@ export function newestBackupAgeMs(backupDir: string, nowMs = Date.now()): number
     try {
       const stat = fs.statSync(path.join(backupDir, name));
       if (stat.size <= 0) continue;
+      if (stat.mtimeMs > nowMs + FUTURE_SKEW_MS) continue; // clock moved back: not usable
       if (newest === null || stat.mtimeMs > newest) newest = stat.mtimeMs;
     } catch {
       // ignore files removed while scanning
     }
   }
   if (newest === null) return null;
-  const age = nowMs - newest;
-  if (age < -FUTURE_SKEW_MS) return Number.POSITIVE_INFINITY;
-  return Math.max(0, age);
+  return Math.max(0, nowMs - newest);
 }
 
 /** Makes a rotating backup when the newest one is older than `maxAgeMs` (or missing). */

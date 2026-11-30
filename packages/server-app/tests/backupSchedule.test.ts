@@ -49,13 +49,25 @@ describe('Scheduled backups survive restarts', () => {
     expect(age).toBeLessThanOrEqual(2 * HOUR + 2000);
   });
 
-  it('treats a backup stamped well in the future (clock moved back) as stale, small skew as fresh', () => {
+  it('ignores backups stamped well in the future (clock moved back); small skew counts as fresh', () => {
     const now = Date.now();
     writeBackup(dir, 'swonal-backup-20990101-000000.db', now + 5 * DAY);
-    expect(newestBackupAgeMs(dir, now)).toBe(Number.POSITIVE_INFINITY);
-    fs.rmSync(path.join(dir, 'swonal-backup-20990101-000000.db'));
-    writeBackup(dir, 'swonal-backup-20261130-000000.db', now + 500);
+    expect(newestBackupAgeMs(dir, now)).toBeNull(); // only future-dated files: due
+    writeBackup(dir, 'swonal-backup-20261130-000000.db', now - 2 * HOUR);
+    const age = newestBackupAgeMs(dir, now)!; // the current-time backup counts, not the future one
+    expect(age).toBeGreaterThanOrEqual(2 * HOUR - 2000);
+    expect(age).toBeLessThanOrEqual(2 * HOUR + 2000);
+    fs.rmSync(path.join(dir, 'swonal-backup-20261130-000000.db'));
+    writeBackup(dir, 'swonal-backup-20261130-000001.db', now + 500);
     expect(newestBackupAgeMs(dir, now)).toBe(0);
+  });
+
+  it('a future-dated backup does not make every hourly check back up again', async () => {
+    const now = Date.now();
+    writeBackup(dir, 'swonal-backup-20990101-000000.db', now + 5 * DAY);
+    const first = await runBackupIfDue(prisma, { backupDir: dir });
+    expect(first).not.toBeNull(); // nothing usable yet: due
+    expect(await runBackupIfDue(prisma, { backupDir: dir, nowMs: Date.now() + HOUR })).toBeNull();
   });
 
   it('backs up only when the newest backup is over a day old or missing', async () => {
