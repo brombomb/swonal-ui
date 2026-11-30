@@ -95,7 +95,13 @@ data class TelemetryFrame(
      * when the daemon is unreachable), not one the daemon just sent: shown, but never evidence of
      * the motor's current state.
      */
-    val snapshot: Boolean = false
+    val snapshot: Boolean = false,
+    /**
+     * Set by the daemon while its link to the motor board is down and it reconnects: the values
+     * aren't live, and it refuses any load sent with `require_disengaged` (code LINK_LOST). Older
+     * daemons never send it.
+     */
+    @SerialName("link_lost") val linkLost: Boolean = false
 )
 
 @Serializable
@@ -482,6 +488,17 @@ data class PrHit(
     val reps: Int
 )
 
+/**
+ * Field on set_weight / set_accessory: the daemon refuses the load if the weight is engaged, or its
+ * motor board link is down, when it runs (DECISIONS.md, `require_disengaged`). Kiosk-started loads
+ * set it; the lifter's own +/-, mode and attachment buttons don't. Daemons from before it ignore it.
+ */
+const val REQUIRE_DISENGAGED = "require_disengaged"
+/** [WsInboundMessage.ServerError.code] of a load refused with the weight engaged. */
+const val LOAD_REFUSED_ENGAGED = "ENGAGED"
+/** [WsInboundMessage.ServerError.code] of a load refused while the motor board link is down. */
+const val LOAD_REFUSED_LINK_LOST = "LINK_LOST"
+
 sealed interface WsInboundMessage {
     data object Pong : WsInboundMessage
     data class DaemonStatus(val connected: Boolean) : WsInboundMessage
@@ -490,8 +507,20 @@ sealed interface WsInboundMessage {
     data class WorkoutQueued(val workout: QueuedWorkoutPayload) : WsInboundMessage
     data class Safety(val event: SafetyEvent) : WsInboundMessage
     data class Handle(val event: HandleEvent) : WsInboundMessage
-    /** [command]: the command it answers, when the sender names it (the daemon does for expect_accessory). */
-    data class ServerError(val message: String, val command: String? = null) : WsInboundMessage
+    /**
+     * [command]: the command it answers, when the sender names it (the daemon does for
+     * expect_accessory and for a refused load). [code]: why, when the sender gives one.
+     */
+    data class ServerError(val message: String, val command: String? = null, val code: String? = null) : WsInboundMessage {
+        /**
+         * The daemon refused a set_weight or set_accessory sent with `require_disengaged`: the
+         * weight was engaged (ENGAGED) or its motor board link was down (LINK_LOST) when it ran,
+         * so nothing changed. No reply names the request it answers, and none comes on success.
+         */
+        val isLoadRefusal: Boolean
+            get() = (code == LOAD_REFUSED_ENGAGED || code == LOAD_REFUSED_LINK_LOST) &&
+                (command == "set_weight" || command == "set_accessory")
+    }
     data class SetLogged(val setLog: SetLog, val newPr: Boolean, val totalVolume: Double) : WsInboundMessage
     data class PartnerRotated(val userId: String, val targetWeightLb: Double, val exerciseId: String) : WsInboundMessage
     data class MusicUpdated(val userId: String, val provider: String) : WsInboundMessage
@@ -545,7 +574,8 @@ object WsMessageParser {
                 )
                 "error" -> WsInboundMessage.ServerError(
                     message = obj["message"]?.jsonPrimitive?.content ?: "Unknown daemon error",
-                    command = obj["command"]?.jsonPrimitive?.contentOrNull
+                    command = obj["command"]?.jsonPrimitive?.contentOrNull,
+                    code = obj["code"]?.jsonPrimitive?.contentOrNull
                 )
                 "set_logged" -> {
                     val setLogEl = obj["setLog"] ?: return null

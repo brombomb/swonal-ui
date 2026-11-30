@@ -4,6 +4,7 @@ import com.swonal.kiosk.model.CalibrationStatus
 import com.swonal.kiosk.model.DaemonHealth
 import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.HandleEvent
+import com.swonal.kiosk.model.REQUIRE_DISENGAGED
 import com.swonal.kiosk.model.SafetyEvent
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
@@ -125,6 +126,17 @@ class LocalDaemonFailSafeClient(
      */
     @Volatile
     var onTelemetryAccessory: ((frame: TelemetryFrame, firstOfConnection: Boolean, previousAccessory: String?) -> Unit)? = null
+
+    /**
+     * Called with each refusal of a load sent with `require_disengaged`
+     * ([WsInboundMessage.ServerError.isLoadRefusal]: [command] set_weight or set_accessory, [code]
+     * ENGAGED or LINK_LOST), on the socket's reader thread, with the socket [ws] it came on (the
+     * daemon answers a connection's commands in order, and only on that connection). While set,
+     * such a refusal isn't also emitted on [localErrors]: whoever sent the load says what it means.
+     * Keep it non-blocking.
+     */
+    @Volatile
+    var onLoadRefused: ((ws: WebSocket, command: String, code: String) -> Unit)? = null
 
     private val frameLock = Any()
     private var lastSeenAccessory: String? = null
@@ -252,9 +264,16 @@ class LocalDaemonFailSafeClient(
                     }
                     is WsInboundMessage.Safety -> _localSafety.tryEmit(msg.event)
                     is WsInboundMessage.Handle -> _localHandleEvents.tryEmit(msg.event)
-                    // A refused declaration changes nothing on the motor: not worth a message.
-                    is WsInboundMessage.ServerError ->
-                        if (msg.command != "expect_accessory") _localErrors.tryEmit(msg.message)
+                    is WsInboundMessage.ServerError -> {
+                        val refused = onLoadRefused
+                        when {
+                            // A refused declaration changes nothing on the motor: not worth a message.
+                            msg.command == "expect_accessory" -> Unit
+                            msg.isLoadRefusal && refused != null ->
+                                runCatching { refused(ws, msg.command.orEmpty(), msg.code.orEmpty()) }
+                            else -> _localErrors.tryEmit(msg.message)
+                        }
+                    }
                     WsInboundMessage.Pong -> Unit
                     else -> Unit
                 }
@@ -330,10 +349,22 @@ class LocalDaemonFailSafeClient(
     private fun sendOn(ws: WebSocket, payload: JsonObject): Boolean =
         _connected.value && webSocket === ws && ws.send(SwonalJson.encodeToString(payload))
 
-    fun setAccessoryOn(ws: WebSocket, accessory: String): Boolean =
+    /** [requireDisengaged]: see [REQUIRE_DISENGAGED]; a refusal comes back to [onLoadRefused]. */
+    fun setAccessoryOn(ws: WebSocket, accessory: String, requireDisengaged: Boolean = false): Boolean =
         sendOn(ws, buildJsonObject {
             put("type", "set_accessory")
             put("accessory", accessory)
+            if (requireDisengaged) put(REQUIRE_DISENGAGED, true)
+        })
+
+    /** Like [setWeightDirect], on [ws] only; [requireDisengaged] as for [setAccessoryOn]. */
+    fun setWeightOn(ws: WebSocket, weightLb: Double, profile: String, modifierPct: Int, requireDisengaged: Boolean = false): Boolean =
+        sendOn(ws, buildJsonObject {
+            put("type", "set_weight")
+            put("weight_lb", weightLb)
+            put("profile", profile)
+            put("modifier_pct", modifierPct)
+            if (requireDisengaged) put(REQUIRE_DISENGAGED, true)
         })
 
     fun enableWeightOn(ws: WebSocket): Boolean = sendOn(ws, buildJsonObject { put("type", "enable_weight") })
