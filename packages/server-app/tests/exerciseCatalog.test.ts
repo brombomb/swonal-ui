@@ -187,9 +187,12 @@ describe('legacy-seed.json (the values older seeds wrote)', () => {
     }
   });
 
-  it('lists the current catalog values and the pre-#25 values (rotation 2) of the original seed', () => {
-    for (const e of CATALOG_EXERCISES) {
-      const l = LEGACY_SEED.find((x) => x.key === e.key)!;
+  it('lists the last seed’s values (each move’s rev 1) and the pre-#25 values (rotation 2)', () => {
+    // Rev 1 of each original move is what the last seed wrote. A later rev or a new move is catalog
+    // content, not an old seed's, and is not added to legacy-seed.json.
+    for (const l of LEGACY_SEED) {
+      const e = CATALOG_EXERCISES.find((x) => x.key === l.key)!;
+      if (e.rev !== 1) continue;
       const { id: _id, key: _key, rev: _rev, ...current } = e;
       expect(l.values, e.key).toContainEqual(current);
     }
