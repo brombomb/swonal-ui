@@ -23,10 +23,22 @@ import {
   WorkoutSummaryData,
   WorkoutTemplate,
 } from '../types';
+import { resolveAccessory } from '../utils/accessories';
 import { soundEngine } from '../utils/soundEngine';
 import { hexToRgba, WeightUnit } from '../utils/units';
 import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
 import { findMissingExerciseId } from '../utils/missingExercise';
+import {
+  autoLogReps,
+  decideRepsToLog,
+  isLoggedForCurrentSet,
+  isRepConfirmForSet,
+  LogSetResult,
+  RepConfirmRequest,
+  SetRepTracker,
+  setKeyOf,
+  trackSetReps,
+} from '../utils/setReps';
 
 interface SpotifySdkPlayer {
   connect: () => Promise<boolean>;
@@ -91,6 +103,7 @@ export function flattenTemplateBlocks(blocks: WorkoutBlock[]): RoutineStep[] {
               mode: item.mode,
               modifierPct: item.modifierPct,
               exerciseId: item.exerciseId,
+              accessory: item.accessory ?? null,
             });
           }
         });
@@ -110,6 +123,7 @@ export function flattenTemplateBlocks(blocks: WorkoutBlock[]): RoutineStep[] {
             mode: item.mode,
             modifierPct: item.modifierPct,
             exerciseId: item.exerciseId,
+            accessory: item.accessory ?? null,
           });
         }
       });
@@ -227,7 +241,12 @@ export function useSwonalState() {
   const [restSecondsRemaining, setRestSecondsRemaining] = useState<number>(0);
   const [lastCompletedWorkoutSummary, setLastCompletedWorkoutSummary] =
     useState<WorkoutSummaryData | null>(null);
+  const [repConfirm, setRepConfirm] = useState<RepConfirmRequest | null>(null);
   const sessionPrsRef = useRef<SessionPrHit[]>([]);
+  // Bumped by each startWorkoutTemplate, and whenever the routine moves on (a step change, a free
+  // lift, the end), so a start whose session request is still running doesn't apply its first
+  // step's attachment and weight over what the lifter has moved on to.
+  const workoutStartSeqRef = useRef(0);
 
   // Music state
   const [musicProviders, setMusicProviders] = useState<MusicProviderMeta[]>([]);
@@ -302,11 +321,49 @@ export function useSwonalState() {
     () => findMissingExerciseId(exercises, currentStep?.exerciseId || selectedExerciseId, exercisesLoaded),
     [exercises, exercisesLoaded, currentStep, selectedExerciseId]
   );
+  // The attachment the active exercise uses: the current routine item's pick, else the exercise's own.
+  const activeAccessory: AccessoryType | null = useMemo(() => {
+    if (!activeExercise) return null;
+    const step = currentStep?.exerciseId === activeExercise.id ? currentStep : null;
+    return resolveAccessory(activeExercise.accessory, step?.accessory);
+  }, [activeExercise, currentStep]);
 
   const activeExercisePr = useMemo(() => {
     if (!activeExercise) return null;
     return personalRecords.find((pr) => pr.exerciseId === activeExercise.id) ?? null;
   }, [personalRecords, activeExercise]);
+
+  // COMPLETED REPS for the current set. Unlike telemetry.rep_count it is kept after the weight
+  // turns off (the V1 board zeroes its counter in that frame) until the set is logged.
+  const setRepTrackerRef = useRef(new SetRepTracker());
+  const setRepCountRef = useRef(0);
+  const [setRepCount, setSetRepCount] = useState(0);
+  const setKey = setKeyOf({
+    userId: activeUser?.id,
+    stepIdx: currentStepIdx,
+    exerciseId: activeExercise?.id,
+  });
+  const setKeyRef = useRef(setKey);
+  setKeyRef.current = setKey;
+  // For matching `set_logged` broadcasts against the current set (the WS handler is created once).
+  const loggedSetMatchRef = useRef({ sessionId: sessionState.activeSessionId, exerciseId: activeExercise?.id });
+  loggedSetMatchRef.current = { sessionId: sessionState.activeSessionId, exerciseId: activeExercise?.id };
+  const publishSetReps = useCallback((reps: number) => {
+    if (reps === setRepCountRef.current) return;
+    setRepCountRef.current = reps;
+    setSetRepCount(reps);
+  }, []);
+  /** Start the next set's rep count at 0 (set logged, reps reset, workout ended, exercise changed). */
+  const resetSetReps = useCallback(() => {
+    setRepTrackerRef.current.reset();
+    publishSetReps(setRepTrackerRef.current.setReps);
+  }, [publishSetReps]);
+  useEffect(() => {
+    // New user, routine step or exercise: a new set (the tracker also notices on the next frame).
+    // An open "No reps counted" prompt was about the previous set, so close it.
+    resetSetReps();
+    setRepConfirm(null);
+  }, [setKey, resetSetReps]);
 
   const symmetryMetrics: SymmetryMetrics = useMemo(() => {
     const leftPos = telemetry.left_cable.position ?? 0;
@@ -596,43 +653,51 @@ export function useSwonalState() {
           const msg = JSON.parse(event.data);
           if (msg.type === 'telemetry') {
             const frame = msg as TelemetryFrame;
-            if (frame.weight_enabled && !prevWeightEnabledRef.current) {
-              soundEngine.playWeightEngage();
-            } else if (!frame.weight_enabled && prevWeightEnabledRef.current) {
-              soundEngine.playWeightDisengage();
-              if (frame.rep_count > 0) {
-                autoLogCallbackRef.current(frame.rep_count);
+            // A frame the server replays from its cache (snapshot) is shown, but never counts reps,
+            // plays cues or triggers the weight-off auto-log: it can be the startup default or out
+            // of date (the kiosk treats it the same way).
+            const setReps = trackSetReps(setRepTrackerRef.current, frame, setKeyRef.current);
+            publishSetReps(setReps);
+            if (!frame.snapshot) {
+              if (frame.weight_enabled && !prevWeightEnabledRef.current) {
+                soundEngine.playWeightEngage();
+              } else if (!frame.weight_enabled && prevWeightEnabledRef.current) {
+                soundEngine.playWeightDisengage();
+                // The V1 board already reads 0 in this disengage frame: use the held set count.
+                if (setReps > 0) {
+                  autoLogCallbackRef.current(setReps);
+                }
               }
-            }
-            if (frame.rep_count > prevRepCountRef.current) {
-              soundEngine.playRepComplete();
-              const repPeak = Math.max(
-                currentRepPeakVelRef.current,
-                (Math.abs(frame.left_cable.velocity ?? 0) +
-                  Math.abs(frame.right_cable.velocity ?? 0)) /
-                  2
-              );
-              if (firstRepPeakVelRef.current === 0 && repPeak > 0.1) {
-                firstRepPeakVelRef.current = repPeak;
+              if (frame.rep_count > prevRepCountRef.current) {
+                soundEngine.playRepComplete();
+                const repPeak = Math.max(
+                  currentRepPeakVelRef.current,
+                  (Math.abs(frame.left_cable.velocity ?? 0) +
+                    Math.abs(frame.right_cable.velocity ?? 0)) /
+                    2
+                );
+                if (firstRepPeakVelRef.current === 0 && repPeak > 0.1) {
+                  firstRepPeakVelRef.current = repPeak;
+                }
+                lastRepPeakVelRef.current = repPeak;
+                currentRepPeakVelRef.current = 0;
+                const dropPct =
+                  firstRepPeakVelRef.current > 0
+                    ? Math.max(
+                        0,
+                        ((firstRepPeakVelRef.current - repPeak) / firstRepPeakVelRef.current) * 100
+                      )
+                    : 0;
+                setVbtMetrics((prev) => ({
+                  ...prev,
+                  lastRepPeakVelocity: repPeak,
+                  velocityDropPct: dropPct,
+                  fatigueAlert: dropPct >= 25 && frame.rep_count >= 2,
+                }));
               }
-              lastRepPeakVelRef.current = repPeak;
-              currentRepPeakVelRef.current = 0;
-              const dropPct =
-                firstRepPeakVelRef.current > 0
-                  ? Math.max(
-                      0,
-                      ((firstRepPeakVelRef.current - repPeak) / firstRepPeakVelRef.current) * 100
-                    )
-                  : 0;
-              setVbtMetrics((prev) => ({
-                ...prev,
-                lastRepPeakVelocity: repPeak,
-                velocityDropPct: dropPct,
-                fatigueAlert: dropPct >= 25 && frame.rep_count >= 2,
-              }));
+              prevWeightEnabledRef.current = frame.weight_enabled;
+              prevRepCountRef.current = frame.rep_count;
             }
-            prevWeightEnabledRef.current = frame.weight_enabled;
-            prevRepCountRef.current = frame.rep_count;
 
             const prev = telemetryRef.current;
             const discreteChanged =
@@ -695,6 +760,16 @@ export function useSwonalState() {
               [msg.userId as string]: Boolean(msg.enabled),
             }));
           } else if (msg.type === 'set_logged' || msg.type === 'partner_rotated') {
+            const current = loggedSetMatchRef.current;
+            if (
+              msg.type === 'set_logged' &&
+              isLoggedForCurrentSet(msg.setLog, current.sessionId, current.exerciseId)
+            ) {
+              // Another client (or this one) logged the current set: its held reps are used up,
+              // and an open "No reps counted" prompt for it would log it a second time.
+              resetSetReps();
+              setRepConfirm(null);
+            }
             if (activeUserIdRef.current) {
               void refreshUserHistoryRef.current(activeUserIdRef.current);
             }
@@ -770,11 +845,13 @@ export function useSwonalState() {
 
   const alignMockArmsToExercise = useCallback(
     async (exercise: Exercise) => {
+      // Keep the routine item's accessory pick rather than resetting it to the catalog one.
+      const step = currentStep?.exerciseId === exercise.id ? currentStep : null;
       await fetch('/api/daemon/mock/arm-positions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          accessory: exercise.accessory,
+          accessory: resolveAccessory(exercise.accessory, step?.accessory),
           height_left: exercise.recommendedHeight,
           height_right: exercise.recommendedHeight,
           rot_left: exercise.recommendedRotation,
@@ -784,7 +861,7 @@ export function useSwonalState() {
         }),
       });
     },
-    []
+    [currentStep]
   );
 
   // User, Theme, Accent, Units, & Partner Actions
@@ -858,6 +935,7 @@ export function useSwonalState() {
   // Workout Routine & Logging
   const selectFreeExercise = useCallback(
     (exercise: Exercise) => {
+      workoutStartSeqRef.current += 1;
       setActiveTemplateName(null);
       setRoutineSteps([]);
       setCurrentStepIdx(0);
@@ -877,6 +955,7 @@ export function useSwonalState() {
       const targetUserId = template.userId || activeUser?.id;
       if (!targetUserId) return;
 
+      const startSeq = ++workoutStartSeqRef.current;
       const steps = flattenTemplateBlocks(template.blocks);
       setActiveTemplateName(template.name);
       setRoutineSteps(steps);
@@ -890,26 +969,52 @@ export function useSwonalState() {
       });
       if (resp.ok) {
         const session = (await resp.json()) as WorkoutSession;
+        // Overtaken by a newer start: leave its session and attachment alone.
+        if (startSeq !== workoutStartSeqRef.current) return;
         setSessionState((prev) => ({ ...prev, activeSessionId: session.id }));
       }
 
+      if (startSeq !== workoutStartSeqRef.current) return;
       if (steps[0]) {
         const firstStep = steps[0];
         setSelectedExerciseId(firstStep.exerciseId);
         const ex = exercises.find((e) => e.id === firstStep.exerciseId);
         if (ex) {
-          sendWs({ type: 'set_accessory', accessory: ex.accessory });
+          sendWs({ type: 'set_accessory', accessory: resolveAccessory(ex.accessory, firstStep.accessory) });
         }
         setWeight(firstStep.targetWeightLb, firstStep.mode, firstStep.modifierPct);
         sendWs({ type: 'reset_reps' });
+        resetSetReps();
       }
     },
-    [activeUser?.id, exercises, sendWs, setWeight]
+    [activeUser?.id, exercises, sendWs, setWeight, resetSetReps]
   );
 
   const logCompletedSet = useCallback(
-    async (repsOverride?: number, rpe?: number | null) => {
-      if (!activeUser || !activeExercise) return;
+    async (repsOverride?: number, rpe?: number | null): Promise<LogSetResult> => {
+      if (!activeUser || !activeExercise) return 'not_logged';
+      // The routine this set belongs to: if another starts (or this one moves on) while the set is
+      // logged, its result mustn't advance or set the attachment and weight over the newer one.
+      const routineSeq = workoutStartSeqRef.current;
+
+      // The held set count, not telemetry.rep_count: the V1 board zeroes that when the weight turns off.
+      const countedReps = setRepTrackerRef.current.setReps;
+      const decision = decideRepsToLog(repsOverride, countedReps, currentStep?.targetReps);
+      if (decision.kind === 'confirm') {
+        // Nothing counted and no explicit count: never log a guessed rep count; ask instead.
+        // The prompt is a modal <dialog> that makes WEIGHT OFF unreachable, and the weight can
+        // still be on here (no rep counted yet, or a set already logged with the weight on), so
+        // release it first, like finishing a workout does.
+        sendWs({ type: 'disable_weight' });
+        setRepConfirm({
+          suggestedReps: decision.suggestedReps,
+          rpe: rpe ?? null,
+          setKey,
+          sessionId: sessionState.activeSessionId ?? null,
+        });
+        return 'needs_reps';
+      }
+      const repsCompleted = decision.reps;
       let sessionId = sessionState.activeSessionId;
 
       if (!sessionId) {
@@ -924,11 +1029,7 @@ export function useSwonalState() {
           setSessionState((prev) => ({ ...prev, activeSessionId: sess.id }));
         }
       }
-      if (!sessionId) return;
-
-      const repsCompleted =
-        repsOverride ??
-        (telemetry.rep_count > 0 ? telemetry.rep_count : currentStep?.targetReps ?? 10);
+      if (!sessionId) return 'not_logged';
 
       const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/sets`, {
         method: 'POST',
@@ -946,7 +1047,9 @@ export function useSwonalState() {
         }),
       });
 
-      if (!resp.ok) return;
+      if (!resp.ok) return 'not_logged';
+      // Logged (counted, entered or auto-logged): the next set starts at 0.
+      resetSetReps();
       const result = (await resp.json()) as {
         newPr: boolean;
         partnerRotation: { rotatedToUserId: string; targetWeightLb: number } | null;
@@ -979,45 +1082,59 @@ export function useSwonalState() {
       }
 
       // Advance routine step if running a structured workout
-      if (routineSteps.length > 0) {
+      if (routineSteps.length > 0 && routineSeq === workoutStartSeqRef.current) {
+        workoutStartSeqRef.current += 1;
         const nextIdx = currentStepIdx + 1;
         if (nextIdx < routineSteps.length) {
           setCurrentStepIdx(nextIdx);
           const nextStep = routineSteps[nextIdx];
           setSelectedExerciseId(nextStep.exerciseId);
+          // On a partner rotation nothing is sent, as on main: resistance may already be back on for
+          // the next lifter, and telemetry can't show that in time. Changing the attachment safely
+          // there needs the web-runtime gate (follow-up). The server already set the weight.
           if (!result.partnerRotation) {
             const ex = exercises.find((e) => e.id === nextStep.exerciseId);
-            if (ex) sendWs({ type: 'set_accessory', accessory: ex.accessory });
+            if (ex) sendWs({ type: 'set_accessory', accessory: resolveAccessory(ex.accessory, nextStep.accessory) });
             setWeight(nextStep.targetWeightLb, nextStep.mode, nextStep.modifierPct);
           }
         } else {
           // Workout finished — complete session and show Post-Workout Summary
           sendWs({ type: 'disable_weight' });
           sendWs({ type: 'skip_rest_timer' });
+          // Back to a free lift: drop the last routine item's pick for the exercise's own attachment.
+          // Sent before the awaited /complete (as in finishActiveWorkout), so an exercise picked
+          // while it runs sends its own attachment after this one rather than being overwritten.
+          // Not on a partner rotation, as on main: the next lifter may already have resistance back
+          // on (the web-runtime gate follow-up handles that).
+          if (activeExercise && !result.partnerRotation) {
+            sendWs({ type: 'set_accessory', accessory: activeExercise.accessory });
+          }
+          // Leave the routine now too, so activeAccessory reports the exercise's own attachment
+          // (what was just sent) while /complete runs. The summary uses the PRs captured here; if
+          // the request fails the routine stays finished, as it did when /complete returned an error.
+          const sessionPrs = [...sessionPrsRef.current];
+          sessionPrsRef.current = [];
+          setActiveTemplateName(null);
+          setRoutineSteps([]);
+          setCurrentStepIdx(0);
           const completeResp = await fetch(
             `/api/sessions/${encodeURIComponent(sessionId)}/complete`,
             { method: 'POST' }
           );
           if (completeResp.ok) {
             const completed = (await completeResp.json()) as WorkoutSession;
-            setLastCompletedWorkoutSummary(
-              buildWorkoutSummary(completed, [...sessionPrsRef.current])
-            );
+            setLastCompletedWorkoutSummary(buildWorkoutSummary(completed, sessionPrs));
           }
-          sessionPrsRef.current = [];
-          setActiveTemplateName(null);
-          setRoutineSteps([]);
-          setCurrentStepIdx(0);
         }
       }
 
       await refreshUserHistory(activeUser.id);
+      return 'logged';
     },
     [
       activeUser,
       activeExercise,
       sessionState.activeSessionId,
-      telemetry.rep_count,
       telemetry.profile_mode,
       telemetry.modifier_pct,
       telemetry.target_weight_lb,
@@ -1029,32 +1146,70 @@ export function useSwonalState() {
       sendWs,
       setWeight,
       refreshUserHistory,
+      resetSetReps,
+      setKey,
     ]
   );
 
+  /**
+   * "No reps counted" prompt: log the entered count (with any RPE from the original tap), only for
+   * the set that opened the prompt. Another client may have changed the user or exercise meanwhile.
+   */
+  const confirmRepCount = useCallback(
+    async (reps: number): Promise<LogSetResult> => {
+      const request = repConfirm;
+      setRepConfirm(null);
+      if (!request) return 'not_logged';
+      if (!isRepConfirmForSet(request, setKey, sessionState.activeSessionId)) return 'set_changed';
+      return logCompletedSet(reps, request.rpe);
+    },
+    [repConfirm, setKey, sessionState.activeSessionId, logCompletedSet]
+  );
+  const cancelRepConfirm = useCallback(() => setRepConfirm(null), []);
+
   const finishActiveWorkout = useCallback(async () => {
+    workoutStartSeqRef.current += 1;
     const sessionId = sessionState.activeSessionId;
+    const wasInRoutine = routineSteps.length > 0;
     sendWs({ type: 'disable_weight' });
     sendWs({ type: 'skip_rest_timer' });
+    // Back to a free lift, as on natural completion: drop the routine item's pick for the
+    // exercise's own attachment. Sent before the awaited /complete, so an exercise picked while it
+    // runs sends its own attachment after this one, not before. The Node server and the
+    // Kiosk-embedded server normally deliver the disable_weight above to the daemon first, but not
+    // if the daemon link reconnects in between; a follow-up holds automatic changes until telemetry
+    // shows resistance off. A free-lift session keeps whatever attachment the lifter chose.
+    if (wasInRoutine && activeExercise) {
+      sendWs({ type: 'set_accessory', accessory: activeExercise.accessory });
+    }
+    // Leave the routine now too, so activeAccessory reports the exercise's own attachment while
+    // /complete runs. The summary uses the PRs captured here; if the request fails the workout
+    // stays finished, as it did when /complete returned an error.
+    const sessionPrs = [...sessionPrsRef.current];
+    sessionPrsRef.current = [];
+    setActiveTemplateName(null);
+    setRoutineSteps([]);
+    setCurrentStepIdx(0);
     if (sessionId) {
       const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/complete`, {
         method: 'POST',
       });
       if (resp.ok) {
         const completed = (await resp.json()) as WorkoutSession;
-        setLastCompletedWorkoutSummary(
-          buildWorkoutSummary(completed, [...sessionPrsRef.current])
-        );
+        setLastCompletedWorkoutSummary(buildWorkoutSummary(completed, sessionPrs));
       }
     }
-    sessionPrsRef.current = [];
-    setActiveTemplateName(null);
-    setRoutineSteps([]);
-    setCurrentStepIdx(0);
+    resetSetReps();
     if (activeUser) {
       await refreshUserHistory(activeUser.id);
     }
-  }, [sessionState.activeSessionId, activeUser, sendWs, refreshUserHistory]);
+  }, [sessionState.activeSessionId, routineSteps, activeUser, activeExercise, sendWs, refreshUserHistory, resetSetReps]);
+
+  /** Reset the board's rep counter and start the current set's count at 0. */
+  const resetReps = useCallback(() => {
+    sendWs({ type: 'reset_reps' });
+    resetSetReps();
+  }, [sendWs, resetSetReps]);
 
   // Music Controls
   const handleMusicResponse = useCallback(async (resp: Response): Promise<boolean> => {
@@ -1202,18 +1357,21 @@ export function useSwonalState() {
     (delta: number) => {
       if (routineSteps.length > 0) {
         const nextIdx = Math.max(0, Math.min(routineSteps.length - 1, currentStepIdx + delta));
+        // A press at either end changes nothing, so it leaves a pending start alone.
         if (nextIdx === currentStepIdx) return;
+        workoutStartSeqRef.current += 1;
         setCurrentStepIdx(nextIdx);
         const step = routineSteps[nextIdx];
         setSelectedExerciseId(step.exerciseId);
         const ex = exercises.find((e) => e.id === step.exerciseId);
-        if (ex) sendWs({ type: 'set_accessory', accessory: ex.accessory });
+        if (ex) sendWs({ type: 'set_accessory', accessory: resolveAccessory(ex.accessory, step.accessory) });
         setWeight(step.targetWeightLb, step.mode, step.modifierPct);
         return;
       }
       // Also works when the selected exercise is gone: it then picks one from the library.
       const nextEx = nextFreeLiftExercise(exercises, activeExercise?.id ?? null, delta);
       if (nextEx) {
+        workoutStartSeqRef.current += 1;
         setSelectedExerciseId(nextEx.id);
         sendWs({ type: 'set_accessory', accessory: nextEx.accessory });
       }
@@ -1273,10 +1431,10 @@ export function useSwonalState() {
   );
 
   useEffect(() => {
-    autoLogCallbackRef.current = (reps: number) => {
-      if (activeTemplateName && currentStep && reps >= currentStep.targetReps) {
-        void logCompletedSet(reps);
-      }
+    autoLogCallbackRef.current = (setReps: number) => {
+      if (!activeTemplateName || !currentStep) return;
+      const reps = autoLogReps(setReps, currentStep.targetReps);
+      if (reps != null) void logCompletedSet(reps);
     };
   }, [activeTemplateName, currentStep, logCompletedSet]);
 
@@ -1452,6 +1610,7 @@ export function useSwonalState() {
     setWeightEnabled,
     setWeightMode,
     setAccessory,
+    activeAccessory,
     alignMockArmsToExercise,
     switchUser,
     updateUserPreferences,
@@ -1464,6 +1623,11 @@ export function useSwonalState() {
     stepRoutine,
     logCompletedSet,
     completeSet: logCompletedSet,
+    setRepCount,
+    resetReps,
+    repConfirm,
+    confirmRepCount,
+    cancelRepConfirm,
     finishActiveWorkout,
     lastCompletedWorkoutSummary,
     dismissWorkoutSummary: () => setLastCompletedWorkoutSummary(null),

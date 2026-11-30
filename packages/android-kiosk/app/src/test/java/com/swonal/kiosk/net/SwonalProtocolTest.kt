@@ -37,6 +37,14 @@ class SwonalProtocolTest {
     }
 
     @Test
+    fun `a telemetry frame replayed from the server cache is marked as a snapshot`() {
+        val replay = WsMessageParser.parse("""{"type":"telemetry","weight_enabled":false,"accessory":"BAR","snapshot":true}""")
+        assertTrue((replay as WsInboundMessage.Telemetry).frame.snapshot)
+        val live = WsMessageParser.parse("""{"type":"telemetry","weight_enabled":false,"accessory":"BAR"}""")
+        assertFalse((live as WsInboundMessage.Telemetry).frame.snapshot)
+    }
+
+    @Test
     fun `WsMessageParser parses all server event types and handles malformed input gracefully`() {
         assertInstanceOf(WsInboundMessage.Pong::class.java, WsMessageParser.parse("""{"type":"pong"}"""))
         assertInstanceOf(WsInboundMessage.DaemonStatus::class.java, WsMessageParser.parse("""{"type":"daemon_status","connected":true}"""))

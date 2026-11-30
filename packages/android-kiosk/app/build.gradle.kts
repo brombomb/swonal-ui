@@ -163,6 +163,21 @@ val syncWebAssets by tasks.registering {
     }
 }
 
+// Built-in exercise catalog shared with server-app: packages/catalog/exercises.json ->
+// assets/catalog/exercises.json. Generated under build/ (never committed), so there is one copy in git.
+val catalogAssetsDir = layout.buildDirectory.dir("generated/catalogAssets")
+val syncCatalogAssets by tasks.registering {
+    val catalogFile = file("../../catalog/exercises.json")
+    inputs.file(catalogFile) // a missing catalog fails the build here
+    outputs.dir(catalogAssetsDir)
+    doLast {
+        val dest = catalogAssetsDir.get().file("catalog/exercises.json").asFile
+        dest.parentFile.mkdirs()
+        catalogFile.copyTo(dest, overwrite = true)
+    }
+}
+android.sourceSets.getByName("main").assets.srcDir(catalogAssetsDir)
+
 val syncVoskModel by tasks.registering {
     val modelName = "vosk-model-small-en-us-0.15"
     val modelUrl = "https://alphacephei.com/vosk/models/$modelName.zip"
@@ -205,5 +220,5 @@ val syncVoskModel by tasks.registering {
 }
 
 tasks.matching { it.name == "preBuild" }.configureEach {
-    dependsOn(syncWebAssets, syncVoskModel)
+    dependsOn(syncWebAssets, syncCatalogAssets, syncVoskModel)
 }

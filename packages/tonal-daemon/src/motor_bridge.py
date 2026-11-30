@@ -226,6 +226,32 @@ class TelemetryFrame(BaseModel):
     link_lost: bool = False  # True while the motor board link is down (values are not live)
 
 
+# expected_accessory after a daemon restart when the kept declaration can't be read: matches no
+# attachment, so button engages stay held until an app declares (or clears) one again.
+UNKNOWN_ACCESSORY = "UNKNOWN"
+
+
+class ButtonEngageRefused(RuntimeError):
+    """A Smart Handle / Bar button press asked to engage while the app still owes an attachment.
+
+    Raised by ``toggle_resistance(from_button=True)`` when an app has declared, with
+    ``set_expected_accessory``, the attachment of the step it shows and the daemon's
+    ``active_accessory`` is still another one (the app's ``set_accessory`` hasn't landed yet).
+    Turning the weight off is never refused. A RuntimeError, so callers that already catch
+    RuntimeError from toggle_resistance keep working.
+    """
+
+    code = "ACCESSORY_PENDING"
+
+    def __init__(self, expected_accessory: str, active_accessory: str) -> None:
+        super().__init__(
+            "Refused: the attachment for this step (%s) has not reached the daemon yet "
+            "(active: %s)" % (expected_accessory, active_accessory)
+        )
+        self.expected_accessory = expected_accessory
+        self.active_accessory = active_accessory
+
+
 class MotorBridge:
     """Manages communication with Tonal V1 Luminary Micro controller or offline mock."""
 
@@ -269,6 +295,27 @@ class MotorBridge:
         self.modifier_pct = 0
         self.rep_count = 0
         self.active_accessory = "HANDLES"
+        # Opt-in (set_expected_accessory): the attachment of the step an app shows. While it is
+        # set and differs from active_accessory, a handle / bar button press can't engage. Kept on
+        # disk (see _load_expected_accessory) so a daemon restart, which resets active_accessory
+        # to a HANDLES guess, still holds button engages until the app confirms the attachment.
+        daemon_cfg = config.get("daemon", {})
+        expected_path = daemon_cfg.get("expected_accessory_path")
+        if expected_path is None and not self.mock_mode:
+            expected_path = "/data/local/swonal-expected-accessory.json"
+        self._expected_accessory_path: Optional[Path] = (
+            Path(expected_path) if expected_path else None
+        )
+        self.expected_accessory: Optional[str] = self._load_expected_accessory()
+        # Whether the declaration in expected_accessory is the one kept on disk (True), isn't
+        # (False: its save failed, or the kept file was unreadable), or there is no file (None).
+        # Updated with every declaration, so a reply never pairs one declaration with another's
+        # save result. _expected_seq counts declarations, to tell a caller it was superseded.
+        if self._expected_accessory_path is None:
+            self._expected_persisted: Optional[bool] = None
+        else:
+            self._expected_persisted = self.expected_accessory != UNKNOWN_ACCESSORY
+        self._expected_seq = 0
         self.cable_zero_offsets = {"left": 0.0, "right": 0.0}
         self.last_calibrated_at: Optional[float] = None
 
@@ -942,14 +989,25 @@ class MotorBridge:
                 "state": self.state,
             }
 
-    async def toggle_resistance(self) -> bool:
-        """Toggle weight ON/OFF and return resulting enabled state."""
+    async def toggle_resistance(self, from_button: bool = False) -> bool:
+        """Toggle weight ON/OFF and return resulting enabled state.
+
+        ``from_button`` marks a Smart Handle / Bar button press. Such a press is refused
+        (ButtonEngageRefused) if it would engage while an app's declared expected attachment
+        differs from the active one; checked again under the command lock, so a declaration that
+        lands while the press waits for the lock still holds it. Turning the weight off is never
+        refused. Without a declaration (or without ``from_button``) it behaves as before.
+        """
         if self._link_lost and not self.mock_mode:  # refuse now, don't queue behind a reconnect
             raise RuntimeError("Cannot toggle resistance: motor board link lost (reconnecting)")
+        if from_button and not self.weight_enabled:
+            self._check_button_engage_allowed()
         async with self._cmd_lock:
             if self.weight_enabled:
                 await self._disable_resistance_unlocked()
             else:
+                if from_button:
+                    self._check_button_engage_allowed()
                 await self._enable_resistance_unlocked()
             return self.weight_enabled
 
@@ -982,6 +1040,113 @@ class MotorBridge:
             self.active_accessory = normalized
             if normalized != "BAR":
                 self._bar_tilt_start_time = None
+
+    def _check_button_engage_allowed(self) -> None:
+        """Raise ButtonEngageRefused while a declared expected attachment isn't the active one."""
+        expected = self.expected_accessory
+        if expected is not None and expected != self.active_accessory:
+            raise ButtonEngageRefused(expected, self.active_accessory)
+
+    async def set_expected_accessory(self, accessory: Optional[str]) -> dict:
+        """Declare the attachment of the step an app shows (None clears the declaration).
+
+        Opt-in: until an app declares one, button presses engage as before. Applied at once,
+        before waiting for the command lock, so a button press that queued behind an in-flight
+        command is held by it too. Changes no weight, mode or attachment, so it is never refused
+        for an engaged weight. Returns, under the command lock (after any command that was
+        already running, such as a button engage), the state the app needs to know whether its
+        declaration came in time: if ``weight_enabled`` is True the weight went on before it.
+        ``persisted`` says whether it was kept for after a daemon restart: True, False (the save
+        failed; it still holds until the daemon restarts), or None when no file is configured.
+        It describes the declaration the reply shows, which is the caller's own unless another
+        declaration landed while this one waited for the lock: then ``superseded`` is True and
+        ``expected_accessory`` / ``persisted`` describe the newer declaration.
+        """
+        if accessory is None:
+            normalized: Optional[str] = None
+        else:
+            normalized = str(accessory).upper().strip()
+            if normalized not in VALID_ACCESSORIES:
+                raise ValueError(f"Unsupported accessory: {accessory}")
+        if normalized != self.expected_accessory:
+            logger.info(
+                "Expected attachment %s -> %s (active %s)",
+                self.expected_accessory,
+                normalized,
+                self.active_accessory,
+            )
+        self._expected_seq += 1
+        seq = self._expected_seq
+        self.expected_accessory = normalized
+        # No await between setting the declaration and its save result, so they stay paired.
+        self._expected_persisted = self._save_expected_accessory()
+        async with self._cmd_lock:
+            state = self.accessory_expectation_state()
+            state["superseded"] = seq != self._expected_seq
+        return state
+
+    def _load_expected_accessory(self) -> Optional[str]:
+        """The declaration kept from before a daemon restart, if any.
+
+        After a restart active_accessory is a HANDLES guess, not what the app last sent. A kept
+        declaration that differs keeps button engages held until the app's set_accessory confirms
+        it. A file that can't be read or names no known attachment holds them too (as BAR's
+        safety depends on it), until the app declares again.
+        """
+        path = self._expected_accessory_path
+        if path is None:
+            return None
+        try:
+            # No exists() check first: on Python 3.8 it raises (PermissionError) for a parent
+            # directory the daemon can't enter, which would abort construction.
+            raw = json.loads(path.read_text(encoding="utf-8")).get("expected_accessory")
+        except FileNotFoundError:
+            return None
+        except Exception as exc:
+            logger.warning("Unreadable expected attachment %s (%s): holding button engages", path, exc)
+            return UNKNOWN_ACCESSORY
+        if raw is None:
+            return None
+        normalized = str(raw).upper().strip()
+        if normalized not in VALID_ACCESSORIES:
+            logger.warning("Unknown expected attachment %r in %s: holding button engages", raw, path)
+            return UNKNOWN_ACCESSORY
+        logger.info("Kept expected attachment %s (active %s)", normalized, self.active_accessory)
+        return normalized
+
+    def _save_expected_accessory(self) -> Optional[bool]:
+        """Keep the declaration for after a restart: True if kept (or the file removed on a
+        clear), False if that failed, None when no file is configured (``--mock``)."""
+        path = self._expected_accessory_path
+        if path is None:
+            return None
+        try:
+            if self.expected_accessory is None:
+                try:
+                    path.unlink()
+                except FileNotFoundError:
+                    pass
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(
+                    json.dumps({"expected_accessory": self.expected_accessory}), encoding="utf-8"
+                )
+        except Exception as exc:
+            # The in-memory declaration still holds; only a daemon restart would lose it (or, for
+            # a failed clear, keep holding the old one). The reply reports it (persisted: false).
+            logger.warning("Could not save expected attachment to %s: %s", path, exc)
+            return False
+        return True
+
+    def accessory_expectation_state(self) -> dict:
+        expected = self.expected_accessory
+        return {
+            "expected_accessory": expected,
+            "active_accessory": self.active_accessory,
+            "button_engage_held": expected is not None and expected != self.active_accessory,
+            "weight_enabled": self.weight_enabled,
+            "persisted": self._expected_persisted,
+        }
 
     def set_arm_positions(
         self,

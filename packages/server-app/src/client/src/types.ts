@@ -38,6 +38,8 @@ export interface WorkoutBlockItem {
   mode: DynamicMode;
   modifierPct: number;
   targetWeightLb: number;
+  /** HANDLES / BAR / ROPE for this item; null/absent = the lifter's default, else the exercise's own. */
+  accessory?: AccessoryType | null;
 }
 
 export interface WorkoutBlock {
@@ -119,6 +121,8 @@ export interface TelemetryFrame {
     rotation: { left: number; right: number; left_unlocked?: boolean; right_unlocked?: boolean };
     angle: { left: number; right: number };
   };
+  /** Set by the server on a frame replayed from its cache rather than just sent by the daemon. */
+  snapshot?: boolean;
 }
 
 export interface SafetyEvent {
@@ -210,6 +214,8 @@ export interface RoutineStep {
   mode: DynamicMode;
   modifierPct: number;
   exerciseId: string;
+  /** The routine item's accessory pick, if any. */
+  accessory?: AccessoryType | null;
 }
 
 export interface HomeAssistantEventRecord {

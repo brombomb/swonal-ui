@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { KioskCableBar } from './KioskCableBar';
 
@@ -82,6 +82,7 @@ import {
 } from 'lucide-react';
 import { useSwonalState } from '../hooks/useSwonalState';
 import { PostWorkoutSummaryModal } from './PostWorkoutSummaryModal';
+import { RepCountDialog } from './RepCountDialog';
 import { MusicPickerDialog } from './MusicPickerDialog';
 import {
   AiCoachPublicConfig,
@@ -92,6 +93,7 @@ import {
 } from '../types';
 import { soundEngine } from '../utils/soundEngine';
 import { armsMatchExercise, formatArmTarget } from '../utils/armPositions';
+import { resolveAccessory } from '../utils/accessories';
 import { ATTACHMENT_BUTTONS, accessoryLabel } from '../utils/accessoryLabels';
 import {
   formatDisplayWeight,
@@ -149,6 +151,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     setShowDemoPip,
     activeExercise,
     missingExerciseId,
+    activeAccessory,
     activeExercisePr,
     overloadSuggestion,
     vbtMetrics,
@@ -189,6 +192,11 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     stepRoutine,
     logCompletedSet,
     completeSet,
+    repConfirm,
+    confirmRepCount,
+    cancelRepConfirm,
+    setRepCount,
+    resetReps,
     finishActiveWorkout,
     lastCompletedWorkoutSummary,
     dismissWorkoutSummary,
@@ -404,6 +412,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
       soundEngine.playVoiceCommandExecuted();
       return executeCoachSuggestedAction(action, {
         currentWeightLb: telemetry.target_weight_lb,
+        currentRepCount: setRepCount,
         activeUnit,
         exercises,
         setTargetWeight,
@@ -418,6 +427,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     },
     [
       telemetry.target_weight_lb,
+      setRepCount,
       activeUnit,
       exercises,
       setTargetWeight,
@@ -516,6 +526,11 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     soundMuted,
   ]);
 
+  const executeVoiceActionRef = useRef(executeVoiceAction);
+  useLayoutEffect(() => {
+    executeVoiceActionRef.current = executeVoiceAction;
+  });
+
   const askCoach = async (promptText: string) => {
     const trimmed = promptText.trim();
     if (!trimmed || !activeUser) return;
@@ -565,7 +580,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         setCoachAction(safeServerAction);
 
         if (safeServerAction && !executedClientSide) {
-          const confirmText = executeVoiceAction(safeServerAction);
+          // The latest handler, not this render's: the rep count may have changed during the request.
+          const confirmText = executeVoiceActionRef.current(safeServerAction);
           const finalReply = confirmText || data.reply;
           setCoachReply(finalReply);
           showVoiceStatusToast(trimmed, finalReply, safeServerAction.label);
@@ -600,6 +616,14 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
       }
     };
   }, []);
+
+  // The speech recognizer keeps the onresult handler from the render that started it. Call the
+  // latest askCoach through a ref so voice commands see current state (rep count, weight, exercise).
+  // Set in a layout effect, not during render, so only a committed render's handler reaches the timer.
+  const askCoachRef = useRef(askCoach);
+  useLayoutEffect(() => {
+    askCoachRef.current = askCoach;
+  });
 
   const stopVoiceListening = () => {
     voiceMicActiveRef.current = false;
@@ -676,7 +700,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             voiceLastSubmittedIdxRef.current = event.results.length;
             voicePendingRef.current = '';
             setCoachPrompt('');
-            void askCoach(query);
+            void askCoachRef.current(query);
           }
         }, 1400);
       };
@@ -946,9 +970,9 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     if (!activeExercise) return true;
     return (
       armsMatchExercise(activeExercise, telemetry.arm_positions) &&
-      telemetry.accessory === activeExercise.accessory
+      telemetry.accessory === (activeAccessory ?? activeExercise.accessory)
     );
-  }, [activeExercise, telemetry.arm_positions, telemetry.accessory]);
+  }, [activeExercise, activeAccessory, telemetry.arm_positions, telemetry.accessory]);
 
   const muscleGroups = useMemo(
     () => ['ALL', ...Array.from(new Set(exercises.map((e) => e.muscleGroup)))],
@@ -1646,7 +1670,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                   <CheckCircle2 size={18} />
                   <span>
                     ARMS {armsAligned ? 'ALIGNED' : 'ADJUST'} • {formatArmTarget(activeExercise)} •{' '}
-                    {activeExercise.accessory}
+                    {activeAccessory ?? activeExercise.accessory}
                   </span>
                   <button
                     type="button"
@@ -2222,7 +2246,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                   Completed Reps
                 </p>
                 <p className="font-mono tabular-nums text-6xl font-black mt-0.5">
-                  {telemetry.rep_count}
+                  {setRepCount}
                   {currentStep ? (
                     <span className="text-3xl opacity-55"> / {currentStep.targetReps}</span>
                   ) : null}
@@ -2262,7 +2286,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                 <>
                   <p className="font-black text-base truncate">{nextExercise.name}</p>
                   <p className="text-xs font-mono font-bold opacity-80">
-                    {nextExercise.accessory} • {formatArmTarget(nextExercise)} •{' '}
+                    {resolveAccessory(nextExercise.accessory, nextStep.accessory)} • {formatArmTarget(nextExercise)} •{' '}
                     {nextStep.targetReps} reps
                   </p>
                 </>
@@ -2891,7 +2915,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             <button
               type="button"
               onClick={() => {
-                sendWs({ type: 'reset_reps' });
+                resetReps();
                 setMockStatusMsg('Reset rep counter to 0');
               }}
               className="elevated-pill py-3 rounded-xl text-sm font-bold"
@@ -3213,6 +3237,14 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           Set Weight
         </button>
       </dialog>
+
+      {/* "NO REPS COUNTED" PROMPT (Complete & Log Set with COMPLETED REPS at 0) */}
+      <RepCountDialog
+        request={repConfirm}
+        accentTextColor={accentTextColor}
+        onConfirm={(reps) => void confirmRepCount(reps)}
+        onCancel={cancelRepConfirm}
+      />
 
       {/* POST-WORKOUT SUMMARY MODAL */}
       <PostWorkoutSummaryModal

@@ -9,6 +9,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import time
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Request, WebSocket, WebSocketDisconnect
@@ -24,7 +25,7 @@ except ImportError:
 from src.ble_handles import BLEHandleManager
 from src.librespot_bridge import LibrespotBridge
 from src.mode_switcher import ModeSwitcher
-from src.motor_bridge import MotorBridge, MotorLoadRefused
+from src.motor_bridge import ButtonEngageRefused, MotorBridge, MotorLoadRefused
 
 logging.basicConfig(
     level=logging.INFO,
@@ -150,9 +151,27 @@ async def handle_ble_event(event: dict) -> None:
         action = event.get("action")
         try:
             if action == "toggle_weight":
-                await motor.toggle_resistance()
+                await motor.toggle_resistance(from_button=True)
             elif action == "emergency_stop":
                 await motor.disable_resistance()
+        except ButtonEngageRefused as exc:
+            # An app declared (expect_accessory) the attachment of the step it shows and its
+            # set_accessory hasn't landed: engaging now would use the old one (on a HANDLES -> BAR
+            # step, with the bar-tilt cutout disarmed). Tell every client why nothing happened.
+            logger.warning("Button engage refused: %s", exc)
+            await _broadcast_payload(
+                json.dumps(
+                    {
+                        "type": "safety_event",
+                        "reason": exc.code,
+                        "source": "button",
+                        "expected_accessory": exc.expected_accessory,
+                        "active_accessory": exc.active_accessory,
+                        "message": str(exc),
+                        "timestamp": time.time(),
+                    }
+                )
+            )
         except Exception as exc:  # e.g. motor board link lost: refused, weight_enabled unchanged
             # Still broadcast below so the kiosk sees the button press. While the link is down the
             # board drops resistance when it stops hearing the host, and the reconnect sends a
@@ -293,8 +312,13 @@ async def get_health():
         "profile_mode": motor.profile_mode,
         "modifier_pct": motor.modifier_pct,
         "accessory": motor.active_accessory,
+        "expected_accessory": motor.expected_accessory,
         "rep_count": motor.rep_count,
         "mock_mode": motor.mock_mode,
+        # Read-only copy of the configured safety range (safety.minimum/maximum_resistance_lb) so
+        # clients can show and clamp the same range the daemon enforces on set_weight.
+        "minimum_resistance_lb": motor.min_weight,
+        "maximum_resistance_lb": motor.max_weight,
     }
 
 
@@ -381,6 +405,26 @@ async def websocket_endpoint(websocket: WebSocket):
                     await websocket.send_text(
                         json.dumps({"type": "error", "message": str(exc)})
                     )
+            elif msg_type == "expect_accessory":
+                # Opt-in: the attachment of the step this app shows (null clears it). While it
+                # differs from the active one, handle / bar button presses can't engage.
+                try:
+                    raw = data["accessory"]
+                    state = await motor.set_expected_accessory(None if raw is None else str(raw))
+                except (ValueError, KeyError) as exc:
+                    await websocket.send_text(
+                        json.dumps({"type": "error", "command": msg_type, "message": str(exc)})
+                    )
+                else:
+                    reply = dict(state, type="accessory_expectation")
+                    if state.get("persisted") is False:
+                        # Holds now, but a daemon restart would not keep it: flag it, so the
+                        # kiosk doesn't count on it surviving one (it re-declares on reconnect).
+                        reply["code"] = "NOT_PERSISTED"
+                        reply["message"] = (
+                            "Declared, but not saved: a daemon restart will not keep it"
+                        )
+                    await websocket.send_text(json.dumps(reply))
             elif msg_type == "set_arm_positions":
                 if not motor.mock_mode:
                     await websocket.send_text(
