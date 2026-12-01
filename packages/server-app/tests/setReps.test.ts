@@ -4,6 +4,7 @@ import {
   decideRepsToLog,
   isLoggedForCurrentSet,
   isRepConfirmForSet,
+  isRoutineStillCurrent,
   isSameSetGeneration,
   isWorkoutEnded,
   loggedSetOutcome,
@@ -469,6 +470,25 @@ describe('a log applies its results only while its set is current', () => {
     const expected = tracker.generation;
     tracker.reset();
     expect(isSameSetGeneration(expected, tracker.generation)).toBe(false);
+  });
+});
+
+describe('a logged set advances or finishes only the routine it was logged in', () => {
+  it('continues while the routine and its shared session are current', () => {
+    expect(isRoutineStillCurrent(4, 4, 'session-1', 'session-1')).toBe(true);
+    // Shared session not reported yet, or the workout was completed elsewhere.
+    expect(isRoutineStillCurrent(4, 4, 'session-1', null)).toBe(true);
+    expect(isRoutineStillCurrent(4, 4, 'session-1', undefined)).toBe(true);
+  });
+
+  it('stops when another workout started on this client', () => {
+    expect(isRoutineStillCurrent(4, 5, 'session-1', 'session-1')).toBe(false);
+  });
+
+  it('stops when the shared session was replaced (e.g. by another client) while the set was logged', () => {
+    // Otherwise a final set would send weight off and skip rest, and complete session-1, which
+    // clears session-2 as the active workout on the server.
+    expect(isRoutineStillCurrent(4, 4, 'session-1', 'session-2')).toBe(false);
   });
 });
 

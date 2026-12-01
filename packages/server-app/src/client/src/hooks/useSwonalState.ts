@@ -34,6 +34,7 @@ import {
   InFlightSlot,
   isLoggedForCurrentSet,
   isRepConfirmForSet,
+  isRoutineStillCurrent,
   isSameSetGeneration,
   isWorkoutEnded,
   loggedSetOutcome,
@@ -1122,8 +1123,12 @@ export function useSwonalState() {
         soundEngine.playSetComplete(activeProviderId, activeUser.id);
       }
 
-      // Advance routine step if running a structured workout
-      if (routineSteps.length > 0 && routineSeq === workoutStartSeqRef.current) {
+      // Advance routine step if running a structured workout, unless another workout took over
+      // while the set was logged (here, or the shared session replaced by another client).
+      if (
+        routineSteps.length > 0 &&
+        isRoutineStillCurrent(routineSeq, workoutStartSeqRef.current, sessionId, sharedSessionIdRef.current)
+      ) {
         workoutStartSeqRef.current += 1;
         const nextIdx = currentStepIdx + 1;
         if (nextIdx < routineSteps.length) {

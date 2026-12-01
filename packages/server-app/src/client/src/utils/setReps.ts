@@ -51,6 +51,23 @@ export function loggedSetOutcome(body: unknown): LoggedSetOutcome {
   return { newPr: b.newPr === true, partnerRotation: b.partnerRotation != null };
 }
 
+/**
+ * Whether a logged set may still advance or finish the routine it was logged in. Not when another
+ * workout started on this client meanwhile (`routineSeq` moved on), nor when the shared session is
+ * now another workout (replaced here or by another client): finishing would send weight off and
+ * skip rest to the machine and complete the old session, which clears the newer one on the server.
+ * No shared session (not reported yet, or completed elsewhere) doesn't stop it.
+ */
+export function isRoutineStillCurrent(
+  routineSeq: number,
+  currentSeq: number,
+  loggedSessionId: string,
+  sharedSessionId: string | null | undefined
+): boolean {
+  if (routineSeq !== currentSeq) return false;
+  return !sharedSessionId || sharedSessionId === loggedSessionId;
+}
+
 /** Where `singleFlight` keeps the call in flight and the set it is for (a React ref fits). */
 export interface InFlightSlot<T> {
   current: { key: string; promise: Promise<T> } | null;
