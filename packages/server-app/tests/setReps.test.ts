@@ -9,6 +9,8 @@ import {
   parseEnteredReps,
   SetRepTracker,
   setKeyOf,
+  type InFlightSlot,
+  singleFlight,
   suggestedReps,
   trackSetReps,
 } from '../src/client/src/utils/setReps';
@@ -106,6 +108,85 @@ describe('voice "complete set"', () => {
     for (const r of ['not_logged', 'set_changed', new Error('offline')] as const) {
       expect(await say(handlers(r).h)).not.toMatch(/set logged/i);
     }
+  });
+
+  it('a second "complete set" while the first is logging posts nothing and says what the first log did', async () => {
+    // What the hook hands the voice actions: the set log behind singleFlight.
+    let logs = 0;
+    let finishLog: (r: LogSetResult) => void = () => {};
+    const slot: InFlightSlot<LogSetResult> = { current: null };
+    const h: VoiceActionHandlers = {
+      ...handlers('logged').h,
+      completeSet: () =>
+        singleFlight(slot, () => {
+          logs += 1;
+          return new Promise<LogSetResult>((resolve) => {
+            finishLog = resolve;
+          });
+        }),
+    };
+    const first = say(h); // e.g. Send
+    const second = say(h); // Enter (or voice) before the set POST returns
+    expect(logs).toBe(1);
+    finishLog('logged');
+    expect(await first).toMatch(/set logged/i);
+    expect(await second).toMatch(/set logged/i);
+    expect(logs).toBe(1);
+  });
+});
+
+describe('singleFlight', () => {
+  function deferred<T>() {
+    let resolve: (v: T) => void = () => {};
+    let reject: (e: unknown) => void = () => {};
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+    return { promise, resolve, reject };
+  }
+
+  it('returns the pending call to a second caller and runs once', async () => {
+    const slot: InFlightSlot<string> = { current: null };
+    const d = deferred<string>();
+    let runs = 0;
+    const run = () => {
+      runs += 1;
+      return d.promise;
+    };
+    const a = singleFlight(slot, run);
+    const b = singleFlight(slot, run);
+    expect(b).toBe(a);
+    expect(runs).toBe(1);
+    d.resolve('logged');
+    expect(await a).toBe('logged');
+    expect(await b).toBe('logged');
+  });
+
+  it('runs again once the call has settled, also after a failure', async () => {
+    const slot: InFlightSlot<string> = { current: null };
+    let runs = 0;
+    await expect(
+      singleFlight(slot, () => {
+        runs += 1;
+        return Promise.reject(new Error('offline'));
+      })
+    ).rejects.toThrow('offline');
+    expect(slot.current).toBeNull();
+    await expect(
+      singleFlight(slot, () => {
+        runs += 1;
+        throw new Error('sync');
+      })
+    ).rejects.toThrow('sync');
+    expect(slot.current).toBeNull();
+    expect(
+      await singleFlight(slot, () => {
+        runs += 1;
+        return 'logged';
+      })
+    ).toBe('logged');
+    expect(runs).toBe(3);
   });
 });
 

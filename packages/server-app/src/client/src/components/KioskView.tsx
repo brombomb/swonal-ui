@@ -537,17 +537,19 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     const fastAction = matchClientVoiceCommand(trimmed, activeUnit);
     let executedClientSide = false;
     let spokenConfirmation = '';
-    if (fastAction) {
-      executedClientSide = true;
-      spokenConfirmation = await executeVoiceAction(fastAction);
-      setCoachReply(spokenConfirmation);
-      setCoachAction(fastAction);
-      showVoiceStatusToast(trimmed, spokenConfirmation, fastAction.label);
-      speakCoachAudio(spokenConfirmation, soundMuted);
-    }
-
+    // Busy from the start: "complete set" waits for its log, and the Send button shows that.
+    // No early return while busy: a spoken "weight off" must never be dropped.
     setCoachBusy(true);
     try {
+      if (fastAction) {
+        executedClientSide = true;
+        spokenConfirmation = await executeVoiceAction(fastAction);
+        setCoachReply(spokenConfirmation);
+        setCoachAction(fastAction);
+        showVoiceStatusToast(trimmed, spokenConfirmation, fastAction.label);
+        speakCoachAudio(spokenConfirmation, soundMuted);
+      }
+
       const res = await fetch('/api/coach/ask', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },

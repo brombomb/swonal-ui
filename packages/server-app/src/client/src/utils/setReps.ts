@@ -30,6 +30,32 @@ export interface RepConfirmRequest {
   generation: number;
 }
 
+/** Where `singleFlight` keeps the call in flight (a React ref fits). */
+export interface InFlightSlot<T> {
+  current: Promise<T> | null;
+}
+
+/**
+ * Runs `run` unless a call through the same `slot` is still in flight; then it returns that call's
+ * promise instead. A second "complete set" (Send, Enter or voice) while the first one is logging
+ * would otherwise post the same set again: the held count is only reset once the POST returns.
+ * Both callers get what the one log did. The slot is free again once the call settles.
+ */
+export function singleFlight<T>(slot: InFlightSlot<T>, run: () => T | Promise<T>): Promise<T> {
+  if (slot.current) return slot.current;
+  let started: Promise<T>;
+  try {
+    started = Promise.resolve(run());
+  } catch (err) {
+    started = Promise.reject(err);
+  }
+  const tracked: Promise<T> = started.finally(() => {
+    if (slot.current === tracked) slot.current = null;
+  });
+  slot.current = tracked;
+  return tracked;
+}
+
 /**
  * Whether an open "No reps counted" prompt still belongs to the current set. Another client can
  * change the user or exercise, log the set, or finish the workout while it is open; the count must
