@@ -828,6 +828,30 @@ def test_motor_port_holders_reads_the_fd_links(tmp_path):
     assert mode_switcher_mod._motor_port_holders(["/dev/ttyACM0"], str(free), _os.getpid()) == []
 
 
+async def test_an_fd_link_that_cannot_be_read_leaves_the_motor_port_unchecked(
+    monkeypatch, tmp_path
+):
+    """An fd link that can't be read (EACCES) may be the stock motor service's: the check can't
+    tell, so the port counts as held."""
+    import errno as _errno
+    import os as _os
+
+    service = _fake_proc(tmp_path, _os.getpid(), holder=False)
+    real_readlink = _os.readlink
+
+    def readlink(path, *args, **kwargs):
+        if str(path).startswith(str(tmp_path / str(service))):
+            raise PermissionError(_errno.EACCES, "Permission denied", str(path))
+        return real_readlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(mode_switcher_mod.os, "readlink", readlink)
+    with pytest.raises(PermissionError):
+        mode_switcher_mod._motor_port_holders(["/dev/ttyACM0"], str(tmp_path), _os.getpid())
+    monkeypatch.setattr(mode_switcher_mod, "PROC_ROOT", str(tmp_path))
+    problem = await mode_switcher_mod._motor_port_still_held(["/dev/ttyACM0"])
+    assert problem is not None and "could not check whether it is free" in problem
+
+
 @pytest.mark.parametrize("port", ["free", "held", "check_fails"])
 async def test_a_hung_stock_teardown_does_not_stop_the_switch_to_custom(monkeypatch, tmp_path, port):
     """A hung Stock teardown is killed after STOCK_TEARDOWN_TIMEOUT_SEC. If no other process has

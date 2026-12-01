@@ -70,9 +70,9 @@ def _motor_port_holders(ports: List[str], proc_root: str, own_pid: int) -> List[
     anything, and the result goes back in the HTTP error.
 
     Reads the fd links under `proc_root`, as root can for every process (the daemon runs as root).
-    A process or fd that vanishes while it is read (ENOENT, ESRCH), or an fd link that can't be
-    read (EACCES), is skipped. Anything else raises: the caller then can't tell, and treats the
-    port as held."""
+    A process or fd that vanishes while it is read (ENOENT, ESRCH) is skipped. Anything else,
+    such as an fd link that can't be read (EACCES), raises: the caller then can't tell, and
+    treats the port as held."""
     vanished = (errno.ENOENT, errno.ESRCH)
     holders: List[str] = []
     for name in os.listdir(proc_root):
@@ -89,7 +89,7 @@ def _motor_port_holders(ports: List[str], proc_root: str, own_pid: int) -> List[
             try:
                 target = os.readlink(os.path.join(fd_dir, fd))
             except OSError as exc:
-                if exc.errno in vanished or exc.errno == errno.EACCES:
+                if exc.errno in vanished:
                     continue
                 raise
             if target in ports or target.startswith("/dev/ttyACM"):
