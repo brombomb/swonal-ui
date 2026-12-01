@@ -670,6 +670,93 @@ async def test_ble_start_during_disconnect_all_keeps_its_listeners(monkeypatch):
     assert all(t.done() for t in live)
 
 
+def _switcher_with_ble_listeners(monkeypatch, order: list):
+    """A ModeSwitcher on real-hardware paths with a fake motor bridge and a BLE manager whose
+    listeners take 0.2 s to unwind when cancelled. `order` records listener ends and
+    release_port() calls."""
+    cfg = make_test_config(mock_mode=False)
+    cfg["bluetooth"] = {"handle_left_mac": "AA:AA", "bar_control_mac": "BB:BB"}
+    ble = BLEHandleManager(cfg, lambda _: None, mock_mode=False)
+
+    async def listen(mac):
+        try:
+            while True:
+                await asyncio.sleep(1.0)
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.2)  # a BLE disconnect takes a while to unwind
+            order.append("listener stopped")
+            raise
+
+    monkeypatch.setattr(ble, "_connect_and_listen", listen)
+
+    async def release_port():
+        order.append("release_port")
+
+    motor = SimpleNamespace(
+        mock_mode=False,
+        weight_enabled=False,
+        disable_resistance=AsyncMock(),
+        release_port=release_port,
+        initialize=AsyncMock(),
+    )
+    return ModeSwitcher(motor, ble, "http://192.168.1.50:3000"), ble
+
+
+def _ok_subprocess() -> MagicMock:
+    proc = MagicMock()
+    proc.returncode = 0
+    proc.communicate = AsyncMock(return_value=(b"", b""))
+    return proc
+
+
+async def test_overlapping_switches_to_stock_both_wait_for_the_ble_teardown(monkeypatch):
+    """Two Switch to Stock requests at once run one after the other: neither releases the serial
+    port before the BLE listeners have stopped."""
+    order: list = []
+    switcher, ble = _switcher_with_ble_listeners(monkeypatch, order)
+    await ble.start()
+    await asyncio.sleep(0)
+    proc = _ok_subprocess()
+    with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=proc)):
+        first = asyncio.ensure_future(switcher.switch_to_stock())
+        await asyncio.sleep(0)
+        second = asyncio.ensure_future(switcher.switch_to_stock())
+        results = await asyncio.gather(first, second)
+    assert [r["status"] for r in results] == ["success", "success"]
+    assert order == ["listener stopped", "listener stopped", "release_port", "release_port"]
+
+
+@pytest.mark.parametrize("first", ["custom", "stock"])
+async def test_crossing_stock_and_custom_switches_end_in_the_last_ones_state(monkeypatch, first):
+    """A Switch to Custom and a Switch to Stock that cross run one after the other, so the BLE
+    listeners end as the later request left them: running after Custom, stopped after Stock."""
+    order: list = []
+    switcher, ble = _switcher_with_ble_listeners(monkeypatch, order)
+    await ble.start()
+    await asyncio.sleep(0)
+    proc = _ok_subprocess()
+    switches = {"custom": switcher.switch_to_custom, "stock": switcher.switch_to_stock}
+    last = "stock" if first == "custom" else "custom"
+    try:
+        with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=proc)), patch(
+            "asyncio.create_subprocess_exec", AsyncMock(return_value=proc)
+        ):
+            a = asyncio.ensure_future(switches[first]())
+            await asyncio.sleep(0)
+            b = asyncio.ensure_future(switches[last]())
+            results = await asyncio.gather(a, b)
+        assert [r["status"] for r in results] == ["success", "success"]
+        live = [t for t in ble._tasks if not t.done()]
+        if last == "custom":
+            assert len(live) == 2 and sorted(ble._task_by_mac) == ["AA:AA", "BB:BB"]
+        else:
+            assert live == [] and ble._task_by_mac == {}
+            # Stock released the port only after both listeners had stopped.
+            assert order == ["listener stopped", "listener stopped", "release_port"]
+    finally:
+        await ble.disconnect_all()
+
+
 @pytest.mark.asyncio
 async def test_mode_switcher_mock_and_hardware_transitions():
     # Mock mode transition

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 import shlex
 import subprocess
@@ -17,6 +18,17 @@ LAUNCHER_PACKAGE = "com.tonal.tonallauncher"
 SWONAL_KIOSK_COMPONENT = "com.swonal.kiosk/.ui.MainActivity"
 
 
+def _one_transition_at_a_time(method: Any) -> Any:
+    """Run a mode transition under the switcher's transition lock."""
+
+    @functools.wraps(method)
+    async def run(self: "ModeSwitcher", *args: Any, **kwargs: Any) -> Any:
+        async with self._transition_lock:
+            return await method(self, *args, **kwargs)
+
+    return run
+
+
 class ModeSwitcher:
     """Coordinates safe hardware handoff between Custom swonal-ui and Stock Tonal app."""
 
@@ -24,7 +36,13 @@ class ModeSwitcher:
         self.motor_bridge = motor_bridge
         self.ble_manager = ble_manager
         self.server_url = server_url
+        # One Stock/Custom transition at a time (two requests, or Stock and Custom crossing).
+        # Each one's order (BLE stopped before the serial port is released, the motor and BLE
+        # brought up before the kiosk) only holds if the other can't interleave with it, and the
+        # last request decides the final state. Neither transition calls the other.
+        self._transition_lock = asyncio.Lock()
 
+    @_one_transition_at_a_time
     async def switch_to_stock(self) -> Dict[str, Any]:
         """Zero load, release serial/BLE locks, and launch Stock Tonal app."""
         logger.info("Executing Mode Transition: CUSTOM -> STOCK TONAL APP")
@@ -84,6 +102,7 @@ class ModeSwitcher:
             logger.error("Failure during transition to stock mode: %s", exc)
             return {"status": "error", "message": str(exc)}
 
+    @_one_transition_at_a_time
     async def switch_to_custom(self) -> Dict[str, Any]:
         """Stop Stock Tonal app, release lock-task mode, re-acquire hardware, and open swonal-ui."""
         logger.info("Executing Mode Transition: STOCK TONAL APP -> CUSTOM SWONAL-UI")
