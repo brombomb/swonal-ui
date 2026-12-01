@@ -1813,8 +1813,13 @@ class MotorBridge:
                 # No receipt time without the tap: the poll time is the closest bound we have.
                 polled = [(now, getattr(sample, "device_enabled", None))]
             tapped = tap.drain() if tap is not None else []
-            if tapped:
+            if tapped and not tap_live:
                 tap_live = True
+                # The frames polled so far can come again in this first tapped batch (swolectl
+                # stores a frame in `telemetry` before it calls the tap). Start the run over from
+                # the tap's frames so no frame is counted twice.
+                off_since = None
+                off_samples = 0
             # swolectl calls the tap right after storing the frame in `telemetry`, so on real
             # hardware the tap delivers the same frames polling sees, and more. A controller that
             # offers add_frame_callback but never calls it still gets the polled samples.

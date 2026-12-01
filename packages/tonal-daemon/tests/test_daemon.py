@@ -1788,7 +1788,9 @@ def _scripted_latch_wait(monkeypatch, script):
 
     `script` maps each of the wait loop's sleeps (0, 1, 2, ...) to a list of steps run during
     that sleep: ("at", t) moves the clock to t, ("off",) / ("on",) delivers one motor telemetry
-    frame with that latch at the current clock. A sleep with no entry advances the clock 20 ms.
+    frame with that latch at the current clock. ("stored", "off") only stores the frame in
+    `telemetry`, and ("tap",) then calls the tap for it, like swolectl's _handle() does in two
+    steps. A sleep with no entry advances the clock 20 ms.
     Returns the coroutine; the clock starts at 0.0.
     """
     clock = [0.0]
@@ -1803,6 +1805,10 @@ def _scripted_latch_wait(monkeypatch, script):
         for step in steps:
             if step[0] == "at":
                 clock[0] = step[1]
+            elif step[0] == "stored":
+                ctrl.telemetry = SimpleNamespace(device_enabled=(step[1] == "on"))
+            elif step[0] == "tap":
+                tap.on_frame(SimpleNamespace(message_type=motor_bridge_mod.MSG_MOTOR_TELEMETRY))
             else:
                 ctrl.telemetry = SimpleNamespace(device_enabled=(step[0] == "on"))
                 tap.on_frame(SimpleNamespace(message_type=motor_bridge_mod.MSG_MOTOR_TELEMETRY))
@@ -1836,6 +1842,25 @@ async def test_settle_window_is_measured_from_frame_receipt_times(monkeypatch):
             # The loop stalls: two more off frames arrive at 40 and 60 ms, then telemetry stops,
             # and the loop only drains them at 320 ms.
             0: [("at", 0.04), ("off",), ("at", 0.06), ("off",), ("at", 0.32)],
+        },
+    )
+    with pytest.raises(RuntimeError, match="did not report resistance off"):
+        await wait
+
+
+async def test_settle_window_does_not_count_a_polled_frame_again_when_the_tap_takes_over(
+    monkeypatch,
+):
+    """swolectl stores a frame in `telemetry` before it calls the tap, so polling can count a frame
+    that the tap then delivers again. Two distinct off frames 0.3 s apart, the first one polled
+    and then tapped, are not three samples: with telemetry stopping after them, no confirmation."""
+    wait, _clock = _scripted_latch_wait(
+        monkeypatch,
+        {
+            # Off frame 1 is stored, and the first pass polls it before the tap is called.
+            "before": [("stored", "off")],
+            # Then the tap gets frame 1, and off frame 2 arrives 0.3 s later. Telemetry stops.
+            0: [("tap",), ("at", 0.3), ("off",)],
         },
     )
     with pytest.raises(RuntimeError, match="did not report resistance off"):
