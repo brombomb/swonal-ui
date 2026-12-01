@@ -179,7 +179,7 @@ describe('voice "complete set"', () => {
     };
     const h: VoiceActionHandlers = {
       ...handlers('logged').h,
-      completeSet: () => singleFlight(slot, setLogKey(key, tracker.generation), log),
+      completeSet: () => singleFlight(slot, setLogKey(key, tracker.generation, 0), log),
     };
     for (const reps of [0, 3, 5, 0]) tracker.onFrame(reps, key); // 5 reps, then weight off (the V1 reads 0)
     const first = say(h);
@@ -282,9 +282,34 @@ describe('singleFlight', () => {
     expect(runs).toBe(3);
   });
 
-  it('keys a set by its set key and generation', () => {
-    expect(setLogKey('u-alex:0:ex-bench', 2)).not.toBe(setLogKey('u-alex:0:ex-bench', 3));
-    expect(setLogKey('u-alex:0:ex-bench', 2)).not.toBe(setLogKey('u-alex:1:ex-row', 2));
+  it('a tap on Log Set while the auto-log posts the same set shares that log', async () => {
+    // Both go through the hook's slot with the key of the set current when they are asked.
+    const key = setKeyOf({ userId: 'u-alex', stepIdx: 2, exerciseId: 'ex-bench' });
+    const tracker = new SetRepTracker();
+    tracker.onFrame(8, key);
+    const slot: InFlightSlot<LogSetResult> = { current: null };
+    const post = deferred<void>();
+    const posted: number[] = [];
+    const log = (reps: number) => async (): Promise<LogSetResult> => {
+      posted.push(reps);
+      await post.promise;
+      tracker.reset();
+      return 'logged';
+    };
+    const autoLog = singleFlight(slot, setLogKey(key, tracker.generation, 4), log(8));
+    const tap = singleFlight(slot, setLogKey(key, tracker.generation, 4), log(tracker.setReps));
+    post.resolve();
+    expect(await autoLog).toBe('logged');
+    expect(await tap).toBe('logged');
+    expect(posted).toEqual([8]);
+  });
+
+  it('keys a set by its set key, generation and workout sequence', () => {
+    expect(setLogKey('u-alex:0:ex-bench', 2, 0)).toBe(setLogKey('u-alex:0:ex-bench', 2, 0));
+    expect(setLogKey('u-alex:0:ex-bench', 2, 0)).not.toBe(setLogKey('u-alex:0:ex-bench', 3, 0));
+    expect(setLogKey('u-alex:0:ex-bench', 2, 0)).not.toBe(setLogKey('u-alex:1:ex-row', 2, 0));
+    // A routine start or step moves the sequence before the tracker resets.
+    expect(setLogKey('u-alex:0:ex-bench', 2, 0)).not.toBe(setLogKey('u-alex:0:ex-bench', 2, 1));
   });
 });
 

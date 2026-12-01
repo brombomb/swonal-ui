@@ -190,7 +190,6 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     selectExercise,
     startWorkoutTemplate,
     stepRoutine,
-    logCompletedSet,
     completeSet,
     repConfirm,
     confirmRepCount,
@@ -2255,7 +2254,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
               </div>
               <button
                 type="button"
-                onClick={() => void logCompletedSet()}
+                onClick={() => void completeSet()}
                 disabled={!activeExercise}
                 title={activeExercise ? undefined : 'No exercise to log this set against'}
                 className="min-h-[64px] px-8 py-4 rounded-2xl font-black text-lg transition hover:scale-[1.02] disabled:opacity-40 disabled:hover:scale-100"

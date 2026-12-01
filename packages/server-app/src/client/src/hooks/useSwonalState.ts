@@ -1206,17 +1206,27 @@ export function useSwonalState() {
     ]
   );
 
-  // "Complete set" for the voice and coach actions: single-flight per set, so a second Send, Enter or
-  // voice command for a set that is still being logged reports that log instead of posting it again.
-  // Keyed by the set and its generation when asked: once the first log reset the count, a "complete
-  // set" for the next set logs that set, even while the first log is still finishing.
+  // Every "complete set" except the prompt's confirmation (the Log Set buttons, voice and coach
+  // actions, the routine auto-log) goes through one single-flight slot per set: a second request for
+  // a set that is still being logged (a double tap, Send then Enter, a tap during the auto-log) gets
+  // that log's result instead of posting the set again, since the held count is only reset once the
+  // POST returns. Keyed like the log's guard (set, generation, workout sequence when asked): once
+  // the first log reset the count, a request for the next set logs that set, even while the first
+  // log is still finishing.
   const completeSetInFlightRef = useRef<InFlightSlot<LogSetResult>['current']>(null);
-  const completeSet = useCallback(
-    () =>
-      singleFlight(completeSetInFlightRef, setLogKey(setKey, setRepTrackerRef.current.generation), () =>
-        logCompletedSet()
+  const logSetOnce = useCallback(
+    (log: () => Promise<LogSetResult>) =>
+      singleFlight(
+        completeSetInFlightRef,
+        setLogKey(setKey, setRepTrackerRef.current.generation, workoutStartSeqRef.current),
+        log
       ),
-    [setKey, logCompletedSet]
+    [setKey]
+  );
+  /** Log the current set (`rpe` from the companion), or open the rep prompt when nothing was counted. */
+  const completeSet = useCallback(
+    (rpe?: number | null) => logSetOnce(() => logCompletedSet(undefined, rpe)),
+    [logSetOnce, logCompletedSet]
   );
 
   /**
@@ -1507,9 +1517,9 @@ export function useSwonalState() {
     autoLogCallbackRef.current = (setReps: number) => {
       if (!activeTemplateName || !currentStep) return;
       const reps = autoLogReps(setReps, currentStep.targetReps);
-      if (reps != null) void logCompletedSet(reps);
+      if (reps != null) void logSetOnce(() => logCompletedSet(reps));
     };
-  }, [activeTemplateName, currentStep, logCompletedSet]);
+  }, [activeTemplateName, currentStep, logSetOnce, logCompletedSet]);
 
   // Spotify Web Playback SDK (opt-in) — registers this browser as "Swonal Web Player"
   // when enabled. librespot ("Tonal Gym") remains the default without loading third-party DRM.

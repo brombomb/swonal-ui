@@ -107,7 +107,6 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     selectExercise,
     startWorkoutTemplate,
     stepRoutine,
-    logCompletedSet,
     completeSet,
     repConfirm,
     confirmRepCount,
@@ -1372,7 +1371,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                   <button
                     type="button"
                     onClick={() => {
-                      void logCompletedSet(undefined, selectedRpe).then((result) => {
+                      void completeSet(selectedRpe).then((result) => {
                         if (result === 'logged') showToast('Logged set!');
                       });
                     }}

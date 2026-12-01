@@ -78,9 +78,12 @@ export interface InFlightSlot<T> {
   current: { key: string; promise: Promise<T> } | null;
 }
 
-/** The set a "complete set" is for: the set key plus the tracker generation when it was asked. */
-export function setLogKey(setKey: string, generation: number): string {
-  return `${setKey}#${generation}`;
+/**
+ * The set a "complete set" is for: the set key plus the tracker generation and the workout sequence
+ * when it was asked (what the log's `setLogGuard` checks).
+ */
+export function setLogKey(setKey: string, generation: number, workoutSeq: number): string {
+  return `${setKey}#${generation}#${workoutSeq}`;
 }
 
 /**
