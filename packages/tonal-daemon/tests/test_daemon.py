@@ -3451,9 +3451,16 @@ async def test_startup_whose_reader_stops_during_bring_up_goes_to_link_recovery(
     commits: no success after an earlier off confirmation, and no DisengageNotConfirmedError for
     a link that can't deliver telemetry. It hands the link to the reconnect instead."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
-    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.3)
+    # before_confirm can only time out; after_confirm must really confirm, even on a slow runner.
+    monkeypatch.setattr(
+        motor_bridge_mod,
+        "LINK_DISENGAGE_CONFIRM_SEC",
+        0.3 if reader_stops == "before_confirm" else 2.0,
+    )
     log: list = []
     ctrl = LinkFakeController("ctrl", log, latch_on=True)
+    confirmed: list = []  # results of the bring-up's disengage confirmation
+    confirmed_before_stop: list = []
 
     def stop_reader():
         ctrl._stop.set()
@@ -3462,6 +3469,8 @@ async def test_startup_whose_reader_stops_during_bring_up_goes_to_link_recovery(
     if reader_stops == "after_confirm":
         def send_raw(*_args, **_kwargs):  # the arm-sensor queries, after the confirmed disengage
             ctrl._write("send_raw")
+            if not confirmed_before_stop:
+                confirmed_before_stop.append(confirmed == [True])
             stop_reader()
 
         ctrl.send_raw = send_raw
@@ -3474,12 +3483,23 @@ async def test_startup_whose_reader_stops_during_bring_up_goes_to_link_recovery(
 
         ctrl.disable_resistance = disable_then_reader_stops
     bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    real_confirm = bridge._send_disengage_after_reconnect
+
+    async def confirm_and_record():
+        result = await real_confirm()
+        confirmed.append(result)
+        return result
+
+    bridge._send_disengage_after_reconnect = confirm_and_record
     events: list = []
     bridge.register_telemetry_callback(lambda ev: events.append(ev))
     try:
         with pytest.raises(RuntimeError, match="link lost during bring-up") as raised:
             await bridge.initialize()
         assert not isinstance(raised.value, motor_bridge_mod.DisengageNotConfirmedError)
+        if reader_stops == "after_confirm":
+            # The confirmation succeeded before the reader stopped: link loss still wins.
+            assert confirmed_before_stop == [True]
         assert bridge._link_lost is True  # the telemetry loop reconnects (disengage first)
         assert bridge.state == "FAULT"
         assert any(e.get("reason") == "MOTOR_LINK_LOST" for e in events)
@@ -3511,7 +3531,12 @@ async def test_fault_with_the_latch_still_on_retries_the_disengage(monkeypatch):
     try:
         assert bridge.state == "FAULT" and bridge.weight_enabled is True
         bridge.update_heartbeat()  # a kiosk keeps the watchdog fed
-        assert await _wait_for(lambda: ctrl.telemetry.device_enabled is False, timeout=3.0)
+        # Both the board's latch and the bridge's bookkeeping: the fake publishes the latch off
+        # in the executor thread before _disable_resistance_unlocked() resumes.
+        assert await _wait_for(
+            lambda: ctrl.telemetry.device_enabled is False and bridge.weight_enabled is False,
+            timeout=3.0,
+        )
         assert _motor_writes(log, "ctrl") == ["disable_resistance", "disable_resistance"]
         assert any(e.get("reason") == "UNCOMMANDED_HARDWARE_ENGAGE" for e in events)
         assert bridge.weight_enabled is False
