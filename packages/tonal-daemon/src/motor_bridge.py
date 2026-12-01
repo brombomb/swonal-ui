@@ -2030,7 +2030,17 @@ class MotorBridge:
         """
         now = time.monotonic()
         commanded_on = self.weight_enabled and self.state != "FAULT"
-        if not hw_enabled or commanded_on or self.mock_mode or self.state == "STOCK_MODE":
+        if (
+            not hw_enabled
+            or commanded_on
+            or self.mock_mode
+            or self.state == "STOCK_MODE"
+            # A bring-up in progress disengages and confirms the latch itself, and reads FAULT
+            # meanwhile when the weight may be on (e.g. a re-init from ACTIVE_WEIGHT_ON): that
+            # latch is not uncommanded. Once the bring-up ends, a latch still on in FAULT is the
+            # guard's again (its grace time starts then).
+            or self._bring_up_active
+        ):
             self._uncommanded_latch_since = None
             return False
         if now - self._last_enable_cmd_ts < self.ENABLE_CMD_SETTLE_SEC:

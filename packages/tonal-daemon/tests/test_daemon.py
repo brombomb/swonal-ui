@@ -3403,6 +3403,43 @@ async def test_reinit_whose_confirmation_failed_stays_in_fault_while_a_weight_of
         await _stop_loop(bridge)
 
 
+@pytest.mark.parametrize("board", ["confirms_off", "latch_stays_on"])
+async def test_reinit_from_weight_on_raises_no_uncommanded_engage_alarm(monkeypatch, board):
+    """A re-init that starts with the weight on reads FAULT while its handshake runs, with the
+    board still reporting the latch on. That is the engagement the lifter had: no
+    UNCOMMANDED_HARDWARE_ENGAGE (and no extra disengage) while the bring-up disengages and
+    confirms it itself. If the latch is still on after a failed bring-up, the guard does fire."""
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
+    bridge._last_enable_cmd_ts = 0.0  # the enable was long ago: no settle time hides the guard
+    if board == "latch_stays_on":
+        ctrl.disable_takes_effect = False
+    _slow_handshake(ctrl, 1.0)  # longer than the guard's 0.5 s grace
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    try:
+        mark = len(log)
+        if board == "confirms_off":
+            await bridge.initialize()
+        else:
+            with pytest.raises(motor_bridge_mod.DisengageNotConfirmedError):
+                await bridge.initialize()
+        assert not any(e.get("reason") == "UNCOMMANDED_HARDWARE_ENGAGE" for e in events)
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"]  # only its own
+        if board == "confirms_off":
+            assert bridge.state == "IDLE_WEIGHT_OFF"
+            return
+        # After the bring-up, a latch that stays on in FAULT is the guard's again.
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+        bridge.update_heartbeat()
+        assert await _wait_for(
+            lambda: any(e.get("reason") == "UNCOMMANDED_HARDWARE_ENGAGE" for e in events),
+            timeout=3.0,
+        ), "the guard did not fire after the failed bring-up"
+        assert await _wait_for(lambda: _motor_writes(log, "ctrl", mark).count("disable_resistance") >= 2)
+    finally:
+        await _stop_loop(bridge)
+
+
 async def test_weight_off_during_a_reinit_from_weight_on_does_not_publish_idle(monkeypatch):
     """A WEIGHT OFF that goes past the lock of a re-init that started with the weight on returns
     as soon as its write did. The board may still report the latch on: until the re-init has
