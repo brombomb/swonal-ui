@@ -142,8 +142,15 @@ class RoutineLogAdvanceTest {
     @Test
     fun `two quick Complete and Log Set taps log one set and advance one step`() = withRepo { repo ->
         val (alexId, sessionId) = startRoutine(repo, sets = 3)
+        // Both taps are made while the first set is saving: its log waits, after the save and
+        // before the advance, until the second tap is in. Otherwise a slow test thread could make
+        // the second tap only once the routine has advanced, and that tap rightly logs the next step.
+        val secondTapMade = CountDownLatch(1)
+        repo.beforeLogSetAdvanceForTest = { secondTapMade.await(5, TimeUnit.SECONDS) }
         repo.logCompletedSet(10)
         repo.logCompletedSet(10)
+        assertEquals(0L, repo.committedSetCountForTest(), "the first set showed as logged before the second tap")
+        secondTapMade.countDown()
         withTimeout(5_000) {
             while (repo.uiStateFlow.value.currentStepIdx == 0) delay(20)
         }
