@@ -6,6 +6,7 @@ import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.Exercise
+import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.ExerciseName
 import com.swonal.kiosk.model.MissingExercise
 import com.swonal.kiosk.model.PersonalRecord
@@ -123,7 +124,14 @@ class SwonalDatabase(
                 dirty_sync INTEGER NOT NULL DEFAULT 0,
                 allowed_heights TEXT NOT NULL DEFAULT '',
                 allowed_rotations TEXT NOT NULL DEFAULT '',
-                allowed_angles TEXT NOT NULL DEFAULT ''
+                allowed_angles TEXT NOT NULL DEFAULT '',
+                catalog_key TEXT,
+                catalog_rev INTEGER,
+                catalog_hash TEXT,
+                muscle_groups TEXT,
+                place TEXT,
+                sides TEXT,
+                tracking TEXT
             );
             """.trimIndent()
         )
@@ -131,6 +139,16 @@ class SwonalDatabase(
         ensureColumnUnlocked(c, "exercises", "allowed_heights", "TEXT NOT NULL DEFAULT ''")
         ensureColumnUnlocked(c, "exercises", "allowed_rotations", "TEXT NOT NULL DEFAULT ''")
         ensureColumnUnlocked(c, "exercises", "allowed_angles", "TEXT NOT NULL DEFAULT ''")
+        // Existing installs: built-in catalog bookkeeping (NULL key = the user's own exercise).
+        ensureColumnUnlocked(c, "exercises", "catalog_key", "TEXT")
+        ensureColumnUnlocked(c, "exercises", "catalog_rev", "INTEGER")
+        ensureColumnUnlocked(c, "exercises", "catalog_hash", "TEXT")
+        // Existing installs: catalog part 3 fields. NULL = no value yet; reads use the default
+        // (muscle_groups = [muscle_group], place tonal, sides from unilateral, tracking reps).
+        ensureColumnUnlocked(c, "exercises", "muscle_groups", "TEXT")
+        ensureColumnUnlocked(c, "exercises", "place", "TEXT")
+        ensureColumnUnlocked(c, "exercises", "sides", "TEXT")
+        ensureColumnUnlocked(c, "exercises", "tracking", "TEXT")
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS workout_templates (
@@ -289,8 +307,11 @@ class SwonalDatabase(
     }
 
     /**
-     * Seeds an empty install. Built-in exercises come from [builtInExercises] (the shared exercise
-     * catalog, see ExerciseCatalog); `exercises` in [seedJson] is only used when that is null.
+     * Runs at every start. Built-in exercises: [catalog] is reconciled with the table
+     * ([reconcileExerciseCatalogUnlocked]: missing moves inserted, untouched ones updated, the
+     * owner's edits kept); without one (unreadable asset), `exercises` in [seedJson] seed an empty
+     * table. [catalogInsertsDirty] queues the catalog's writes for the server push (sync configured).
+     * Then demo users, routines and PRs go into an install without a live profile.
      *
      * The demo routines and PRs refer to catalog ids. An older install (or one whose ids were
      * remapped onto a server's) keeps its own ids for the built-ins, so each reference is resolved
@@ -300,28 +321,30 @@ class SwonalDatabase(
     suspend fun seedIfEmpty(
         seedJson: String,
         includeDemoUsersAndRoutines: Boolean = true,
-        builtInExercises: List<Exercise>? = null
-    ) {
+        catalog: BuiltInExerciseCatalog? = null,
+        catalogInsertsDirty: Boolean = false
+    ): CatalogReconcileReport? {
         val seed = SwonalJson.decodeFromString<SeedCatalogDto>(seedJson)
-        val exercises = builtInExercises ?: seed.exercises
-        withTx { c ->
+        val exercises = catalog?.entries?.map { it.toExercise() } ?: seed.exercises
+        return withTx { c ->
             // Seed placeholder records with epoch+1ms (NOT wall-clock now) so any real server-app
             // profile, routine, exercise, or PR always has a newer updated_at_ms and wins LWW sync.
             val seedMs = 1L
             val seedIso = IsoTime.formatUtc(seedMs)
 
-            val exCount = queryLongUnlocked(c, "SELECT COUNT(*) FROM exercises WHERE deleted_at_ms IS NULL")
-            if (exCount == 0L) {
-                for (ex in exercises) {
-                    insertOrIgnoreExerciseUnlocked(c, ex, seedMs)
+            val report = catalog?.let { reconcileInSavepointUnlocked(c, it, catalogInsertsDirty) }
+            if (catalog == null) {
+                val exCount = queryLongUnlocked(c, "SELECT COUNT(*) FROM exercises WHERE deleted_at_ms IS NULL")
+                if (exCount == 0L) {
+                    for (ex in exercises) insertOrIgnoreExerciseUnlocked(c, ex, seedMs)
                 }
             }
 
             if (includeDemoUsersAndRoutines) {
-                val catalogNameById = exercises.associate { it.id to it.name }
+                val catalogById = exercises.associateBy { it.id }
                 val resolved = HashMap<String, String?>()
                 fun libraryExerciseId(seedId: String): String? = resolved.getOrPut(seedId) {
-                    resolveSeedExerciseIdUnlocked(c, seedId, catalogNameById[seedId])
+                    resolveSeedExerciseIdUnlocked(c, seedId, catalogById[seedId]?.name, catalogById[seedId]?.catalogKey)
                 }
                 val userCount = queryLongUnlocked(c, "SELECT COUNT(*) FROM users WHERE deleted_at_ms IS NULL")
                 if (userCount == 0L) {
@@ -400,16 +423,55 @@ class SwonalDatabase(
                     }
                 }
             }
+            report
         }
     }
 
     /** The library row a demo-seed exercise reference stands for: same id, else the catalog name; live rows first. */
-    private fun resolveSeedExerciseIdUnlocked(c: SQLiteConnection, seedId: String, catalogName: String?): String? {
+    /**
+     * The catalog reconcile in its own savepoint: if it throws, only its writes are rolled back and
+     * the error is reported (the repository logs it), so the rest of startup still runs on the
+     * exercises the install already has, as the server does.
+     */
+    private fun reconcileInSavepointUnlocked(
+        c: SQLiteConnection,
+        catalog: BuiltInExerciseCatalog,
+        insertsDirty: Boolean
+    ): CatalogReconcileReport {
+        c.execSQL("SAVEPOINT catalog_reconcile;")
+        return try {
+            reconcileExerciseCatalogUnlocked(c, catalog, insertsDirty).also { c.execSQL("RELEASE catalog_reconcile;") }
+        } catch (e: Exception) {
+            runCatching {
+                c.execSQL("ROLLBACK TO catalog_reconcile;")
+                c.execSQL("RELEASE catalog_reconcile;")
+            }
+            CatalogReconcileReport(errors = listOf("reconcile failed: ${e.message ?: e::class.simpleName}"))
+        }
+    }
+
+    private fun resolveSeedExerciseIdUnlocked(
+        c: SQLiteConnection,
+        seedId: String,
+        catalogName: String?,
+        catalogKey: String? = null
+    ): String? {
         val byId = c.prepare("SELECT id FROM exercises WHERE id = ?").useStmt { s ->
             s.bindText(1, seedId)
             if (s.step()) s.getText(0) else null
         }
-        if (byId != null || catalogName == null) return byId
+        if (byId != null) return byId
+        // The reconcile links an older install's built-ins (own ids, maybe renamed) by catalog key.
+        if (catalogKey != null) {
+            val byKey = c.prepare(
+                "SELECT id FROM exercises WHERE catalog_key = ? ORDER BY deleted_at_ms IS NOT NULL, updated_at_ms DESC LIMIT 1"
+            ).useStmt { s ->
+                s.bindText(1, catalogKey)
+                if (s.step()) s.getText(0) else null
+            }
+            if (byKey != null) return byKey
+        }
+        if (catalogName == null) return null
         return c.prepare("SELECT id FROM exercises WHERE name = ? ORDER BY deleted_at_ms IS NOT NULL LIMIT 1").useStmt { s ->
             s.bindText(1, catalogName)
             if (s.step()) s.getText(0) else null
@@ -629,9 +691,7 @@ class SwonalDatabase(
         unilateral: Boolean? = null,
         searchQuery: String? = null
     ): List<Exercise> = withDb { c ->
-        val sb = StringBuilder(
-            "SELECT id, name, muscle_group, accessory, recommended_height, recommended_rotation, recommended_angle, unilateral, notes, media_url, allowed_heights, allowed_rotations, allowed_angles FROM exercises WHERE deleted_at_ms IS NULL"
-        )
+        val sb = StringBuilder("SELECT $EXERCISE_COLUMNS FROM exercises WHERE deleted_at_ms IS NULL")
         val args = mutableListOf<Any>()
         if (!muscleGroup.isNullOrBlank()) {
             sb.append(" AND muscle_group = ?")
@@ -670,7 +730,7 @@ class SwonalDatabase(
 
     suspend fun getExerciseById(exerciseId: String): Exercise? = withDb { c ->
         c.prepare(
-            "SELECT id, name, muscle_group, accessory, recommended_height, recommended_rotation, recommended_angle, unilateral, notes, media_url, allowed_heights, allowed_rotations, allowed_angles FROM exercises WHERE id = ? AND deleted_at_ms IS NULL"
+            "SELECT $EXERCISE_COLUMNS FROM exercises WHERE id = ? AND deleted_at_ms IS NULL"
         ).useStmt { s ->
             s.bindText(1, exerciseId)
             if (s.step()) readExerciseFromRow(s) else null
@@ -689,14 +749,29 @@ class SwonalDatabase(
         mediaUrl: String? = null,
         allowedHeights: List<Int> = emptyList(),
         allowedRotations: List<Int> = emptyList(),
-        allowedAngles: List<Int> = emptyList()
+        allowedAngles: List<Int> = emptyList(),
+        /** Main group first; a non-empty list also sets [muscleGroup]. */
+        muscleGroups: List<String>? = null,
+        place: String? = null,
+        /** Wins over [unilateral] when given (unilateral = sides != together). */
+        sides: String? = null,
+        tracking: String? = null
     ): Exercise = withTx { c ->
         val id = UUID.randomUUID().toString()
         val nowMs = System.currentTimeMillis()
+        // Every field stored explicitly (a NULL would read as "an older writer left it out").
+        val groups = ExerciseFields.resolveMuscleGroupsWrite(muscleGroup, muscleGroups, null)
+        val primaryGroup = groups.muscleGroup ?: muscleGroup
+        val createdSides = ExerciseFields.sidesOrNull(sides) ?: ExerciseFields.defaultSides(unilateral)
         val created = normalizeAllowedSets(
             Exercise(
-                id, name, muscleGroup, accessory, recommendedHeight, recommendedRotation, recommendedAngle, unilateral, notes, mediaUrl,
-                allowedHeights, allowedRotations, allowedAngles
+                id, name, primaryGroup, accessory, recommendedHeight, recommendedRotation, recommendedAngle,
+                createdSides != ExerciseFields.SIDES_TOGETHER, notes, mediaUrl,
+                allowedHeights, allowedRotations, allowedAngles,
+                muscleGroups = groups.muscleGroups ?: listOf(primaryGroup),
+                place = ExerciseFields.placeOrNull(place) ?: ExerciseFields.PLACE_TONAL,
+                sides = createdSides,
+                tracking = ExerciseFields.trackingOrNull(tracking) ?: ExerciseFields.TRACKING_REPS
             )
         )
         c.prepare(
@@ -704,25 +779,35 @@ class SwonalDatabase(
             INSERT INTO exercises(
                 id, name, muscle_group, accessory, recommended_height, recommended_rotation,
                 recommended_angle, unilateral, notes, media_url, updated_at_ms, dirty_sync,
-                allowed_heights, allowed_rotations, allowed_angles
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)
+                allowed_heights, allowed_rotations, allowed_angles,
+                muscle_groups, place, sides, tracking
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, ?, ?)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, id)
             s.bindText(2, name)
-            s.bindText(3, muscleGroup)
+            s.bindText(3, created.muscleGroup)
             s.bindText(4, accessory)
             s.bindInt(5, recommendedHeight)
             s.bindInt(6, recommendedRotation)
             s.bindInt(7, recommendedAngle)
-            s.bindInt(8, if (unilateral) 1 else 0)
+            s.bindInt(8, if (created.unilateral) 1 else 0)
             bindNullableText(s, 9, notes)
             bindNullableText(s, 10, mediaUrl)
             s.bindLong(11, nowMs)
             bindAllowedSets(s, 12, created)
+            bindExerciseFields(s, 15, created)
             s.step()
         }
         created
+    }
+
+    /** Binds muscle_groups, place, sides, tracking from [ex] (explicit values) at [start]..start+3. */
+    internal fun bindExerciseFields(s: SQLiteStatement, start: Int, ex: Exercise) {
+        s.bindText(start, ExerciseFields.encodeMuscleGroups(ExerciseFields.effectiveMuscleGroups(ex.muscleGroups, ex.muscleGroup)))
+        s.bindText(start + 1, ex.place)
+        s.bindText(start + 2, ex.sides)
+        s.bindText(start + 3, ex.tracking)
     }
 
     suspend fun updateExercise(
@@ -741,28 +826,53 @@ class SwonalDatabase(
         updateMediaUrl: Boolean = false,
         allowedHeights: List<Int>? = null,
         allowedRotations: List<Int>? = null,
-        allowedAngles: List<Int>? = null
+        allowedAngles: List<Int>? = null,
+        /** Main group first; a non-empty list also sets the muscle group. Null = keep. */
+        muscleGroups: List<String>? = null,
+        place: String? = null,
+        /** Wins over [unilateral] when given. Null = keep. */
+        sides: String? = null,
+        tracking: String? = null
     ): Exercise? = withTx { c ->
-        val existing = c.prepare(
-            "SELECT id, name, muscle_group, accessory, recommended_height, recommended_rotation, recommended_angle, unilateral, notes, media_url, allowed_heights, allowed_rotations, allowed_angles FROM exercises WHERE id = ? AND deleted_at_ms IS NULL"
+        val (existing, stored) = c.prepare(
+            "SELECT $EXERCISE_COLUMNS FROM exercises WHERE id = ? AND deleted_at_ms IS NULL"
         ).useStmt { s ->
             s.bindText(1, exerciseId)
-            if (s.step()) readExerciseFromRow(s) else null
+            if (s.step()) readExerciseFromRow(s) to readStoredExerciseFields(s, 15) else null
         } ?: return@withTx null
 
+        // The given fields win, keeping muscle_group = muscle_groups[0] and unilateral = sides != together.
+        // A field the request leaves out keeps its stored value, also when that is unset: an unset field
+        // may have been dropped by an older peer while another engine still holds its value, and storing
+        // the default here would send it there with this edit's newer stamp.
+        val groups = ExerciseFields.resolveMuscleGroupsWrite(muscleGroup, muscleGroups, stored.muscleGroups)
+        val nextGroup = groups.muscleGroup ?: existing.muscleGroup
+        val sidesWrite = ExerciseFields.resolveSidesWrite(sides, unilateral, stored.sides)
+        val nextUnilateral = sidesWrite.unilateral ?: existing.unilateral
+        val nextSides = sidesWrite.sides ?: ExerciseFields.effectiveSides(stored.sides, nextUnilateral)
+        val nextStored = StoredExerciseFields(
+            muscleGroups = groups.muscleGroups ?: stored.muscleGroups,
+            place = ExerciseFields.placeOrNull(place) ?: stored.place,
+            sides = sidesWrite.sides ?: stored.sides,
+            tracking = ExerciseFields.trackingOrNull(tracking) ?: stored.tracking
+        )
         val next = normalizeAllowedSets(existing.copy(
             name = name ?: existing.name,
-            muscleGroup = muscleGroup ?: existing.muscleGroup,
+            muscleGroup = nextGroup,
             accessory = accessory ?: existing.accessory,
             recommendedHeight = recommendedHeight ?: existing.recommendedHeight,
             recommendedRotation = recommendedRotation ?: existing.recommendedRotation,
             recommendedAngle = recommendedAngle ?: existing.recommendedAngle,
-            unilateral = unilateral ?: existing.unilateral,
+            unilateral = nextSides != ExerciseFields.SIDES_TOGETHER,
             notes = if (updateNotes) notes else (notes ?: existing.notes),
             mediaUrl = if (updateMediaUrl) mediaUrl else (mediaUrl ?: existing.mediaUrl),
             allowedHeights = allowedHeights ?: existing.allowedHeights,
             allowedRotations = allowedRotations ?: existing.allowedRotations,
-            allowedAngles = allowedAngles ?: existing.allowedAngles
+            allowedAngles = allowedAngles ?: existing.allowedAngles,
+            muscleGroups = groups.muscleGroups ?: ExerciseFields.effectiveMuscleGroups(stored.muscleGroups, nextGroup),
+            place = ExerciseFields.placeOrNull(place) ?: existing.place,
+            sides = nextSides,
+            tracking = ExerciseFields.trackingOrNull(tracking) ?: existing.tracking
         ))
         val nowMs = System.currentTimeMillis()
         c.prepare(
@@ -770,7 +880,8 @@ class SwonalDatabase(
             UPDATE exercises SET
                 name = ?, muscle_group = ?, accessory = ?, recommended_height = ?, recommended_rotation = ?,
                 recommended_angle = ?, unilateral = ?, notes = ?, media_url = ?, updated_at_ms = ?, dirty_sync = 1,
-                allowed_heights = ?, allowed_rotations = ?, allowed_angles = ?
+                allowed_heights = ?, allowed_rotations = ?, allowed_angles = ?,
+                muscle_groups = ?, place = ?, sides = ?, tracking = ?
             WHERE id = ?
             """.trimIndent()
         ).useStmt { s ->
@@ -785,7 +896,11 @@ class SwonalDatabase(
             bindNullableText(s, 9, next.mediaUrl)
             s.bindLong(10, nowMs)
             bindAllowedSets(s, 11, next)
-            s.bindText(14, exerciseId)
+            bindNullableText(s, 14, nextStored.muscleGroups?.let { ExerciseFields.encodeMuscleGroups(it) })
+            bindNullableText(s, 15, nextStored.place)
+            bindNullableText(s, 16, nextStored.sides)
+            bindNullableText(s, 17, nextStored.tracking)
+            s.bindText(18, exerciseId)
             s.step()
         }
         next
@@ -1318,6 +1433,26 @@ class SwonalDatabase(
         DbLoggedSetOutcome(setLog, isNewPr, newTotalVolume)
     }
 
+    /**
+     * Removes session [sessionId] if it holds no sets and hasn't been synced yet (dirty_sync = 1).
+     * For a workout start that never applied: no event, no sync, nothing in history. A row that
+     * already synced, or that a set reached, is left as it is.
+     */
+    suspend fun discardUnusedSession(sessionId: String) = withTx { c ->
+        c.prepare(
+            """
+            DELETE FROM workout_sessions
+            WHERE id = ? AND dirty_sync = 1
+              AND NOT EXISTS (SELECT 1 FROM set_logs WHERE session_id = ?)
+            """.trimIndent()
+        ).useStmt { s ->
+            s.bindText(1, sessionId)
+            s.bindText(2, sessionId)
+            s.step()
+        }
+        Unit
+    }
+
     suspend fun markSessionCompleted(sessionId: String): WorkoutSession? = withTx { c ->
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
@@ -1362,9 +1497,7 @@ class SwonalDatabase(
         c.prepare(
             """
             SELECT pr.id, pr.user_id, pr.exercise_id, pr.one_rep_max_est, pr.max_weight_lb, pr.updated_at,
-                   ex.id, ex.name, ex.muscle_group, ex.accessory, ex.recommended_height, ex.recommended_rotation,
-                   ex.recommended_angle, ex.unilateral, ex.notes, ex.media_url,
-                   ex.allowed_heights, ex.allowed_rotations, ex.allowed_angles
+                   $EXERCISE_COLUMNS_EX
             FROM personal_records pr
             LEFT JOIN exercises ex ON ex.id = pr.exercise_id
             WHERE pr.user_id = ?
@@ -1373,24 +1506,7 @@ class SwonalDatabase(
         ).useStmt { s ->
             s.bindText(1, userId)
             while (s.step()) {
-                val exId = getNullableText(s, 6)
-                val exercise = if (exId != null) {
-                    Exercise(
-                        id = exId,
-                        name = getNullableText(s, 7) ?: "",
-                        muscleGroup = getNullableText(s, 8) ?: "",
-                        accessory = getNullableText(s, 9) ?: "HANDLES",
-                        recommendedHeight = s.getInt(10),
-                        recommendedRotation = s.getInt(11),
-                        recommendedAngle = s.getInt(12),
-                        unilateral = s.getInt(13) != 0,
-                        notes = getNullableText(s, 14),
-                        mediaUrl = getNullableText(s, 15),
-                        allowedHeights = getAllowedList(s, 16, ArmPositionSets.HEIGHT_RANGE),
-                        allowedRotations = getAllowedList(s, 17, ArmPositionSets.ROTATION_RANGE),
-                        allowedAngles = getAllowedList(s, 18, ArmPositionSets.ANGLE_RANGE)
-                    )
-                } else null
+                val exercise = if (!s.isNull(6)) readExerciseFromRow(s, offset = 6) else null
                 out += PersonalRecord(
                     id = s.getText(0),
                     userId = s.getText(1),
@@ -1536,21 +1652,55 @@ class SwonalDatabase(
         updatedAt = s.getText(8)
     )
 
-    private fun readExerciseFromRow(s: SQLiteStatement): Exercise = Exercise(
-        id = s.getText(0),
-        name = s.getText(1),
-        muscleGroup = s.getText(2),
-        accessory = s.getText(3),
-        recommendedHeight = s.getInt(4),
-        recommendedRotation = s.getInt(5),
-        recommendedAngle = s.getInt(6),
-        unilateral = s.getInt(7) != 0,
-        notes = getNullableText(s, 8),
-        mediaUrl = getNullableText(s, 9),
-        allowedHeights = getAllowedList(s, 10, ArmPositionSets.HEIGHT_RANGE),
-        allowedRotations = getAllowedList(s, 11, ArmPositionSets.ROTATION_RANGE),
-        allowedAngles = getAllowedList(s, 12, ArmPositionSets.ANGLE_RANGE)
+    /** Reads the [EXERCISE_COLUMNS] projection starting at [offset]. */
+    internal fun readExerciseFromRow(s: SQLiteStatement, offset: Int = 0): Exercise {
+        val muscleGroup = getNullableText(s, offset + 2) ?: ""
+        val unilateral = s.getInt(offset + 7) != 0
+        val stored = readStoredExerciseFields(s, offset + 15)
+        return Exercise(
+            id = s.getText(offset),
+            name = getNullableText(s, offset + 1) ?: "",
+            muscleGroup = muscleGroup,
+            accessory = getNullableText(s, offset + 3) ?: "HANDLES",
+            recommendedHeight = s.getInt(offset + 4),
+            recommendedRotation = s.getInt(offset + 5),
+            recommendedAngle = s.getInt(offset + 6),
+            unilateral = unilateral,
+            notes = getNullableText(s, offset + 8),
+            mediaUrl = getNullableText(s, offset + 9),
+            allowedHeights = getAllowedList(s, offset + 10, ArmPositionSets.HEIGHT_RANGE),
+            allowedRotations = getAllowedList(s, offset + 11, ArmPositionSets.ROTATION_RANGE),
+            allowedAngles = getAllowedList(s, offset + 12, ArmPositionSets.ANGLE_RANGE),
+            catalogKey = getNullableText(s, offset + 13),
+            catalogRev = if (s.isNull(offset + 14)) null else s.getInt(offset + 14),
+            muscleGroups = ExerciseFields.effectiveMuscleGroups(stored.muscleGroups, muscleGroup),
+            place = stored.place ?: ExerciseFields.PLACE_TONAL,
+            sides = stored.sides ?: ExerciseFields.defaultSides(unilateral),
+            tracking = stored.tracking ?: ExerciseFields.TRACKING_REPS
+        )
+    }
+
+    /**
+     * The catalog part 3 columns as stored (muscle_groups, place, sides, tracking from [offset]):
+     * null = no value yet (NULL, '[]' or an unknown value).
+     */
+    internal fun readStoredExerciseFields(s: SQLiteStatement, offset: Int): StoredExerciseFields = StoredExerciseFields(
+        muscleGroups = ExerciseFields.decodeMuscleGroups(getNullableText(s, offset)).takeIf { it.isNotEmpty() },
+        place = ExerciseFields.placeOrNull(getNullableText(s, offset + 1)),
+        sides = ExerciseFields.sidesOrNull(getNullableText(s, offset + 2)),
+        tracking = ExerciseFields.trackingOrNull(getNullableText(s, offset + 3))
     )
+
+    internal companion object {
+        /** The public exercise projection [readExerciseFromRow] reads (19 columns). */
+        const val EXERCISE_COLUMNS =
+            "id, name, muscle_group, accessory, recommended_height, recommended_rotation, recommended_angle, " +
+                "unilateral, notes, media_url, allowed_heights, allowed_rotations, allowed_angles, " +
+                "catalog_key, catalog_rev, muscle_groups, place, sides, tracking"
+        /** Number of columns in [EXERCISE_COLUMNS]. */
+        const val EXERCISE_COLUMN_COUNT = 19
+        val EXERCISE_COLUMNS_EX: String = EXERCISE_COLUMNS.split(", ").joinToString(", ") { "ex.$it" }
+    }
 
     /**
      * Whether a routine uses the exercise. Reads the parsed JSON rather than decoded

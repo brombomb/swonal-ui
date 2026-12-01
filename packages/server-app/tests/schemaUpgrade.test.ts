@@ -1,0 +1,87 @@
+import { execSync } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { PrismaClient } from '@prisma/client';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { reconcileExerciseCatalog } from '../src/server/services/exerciseCatalog';
+import { ensureExerciseColumns } from '../src/server/services/schemaUpgrade';
+
+const SERVER_DIR = path.resolve(__dirname, '..');
+const ADDED = ['catalogKey', 'catalogRev', 'catalogHash', 'catalogAppliedAt', 'muscleGroups', 'place', 'sides', 'tracking'];
+
+// An install made before the catalog columns, updated without `prisma db push`.
+describe('Exercise columns added at startup (no prisma db push)', () => {
+  let tmpDir: string;
+  let url: string;
+  let db: PrismaClient;
+  const columns = async () =>
+    (await db.$queryRawUnsafe<Array<{ name: string }>>('PRAGMA table_info("Exercise")')).map((c) => c.name);
+
+  beforeAll(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swonal-schema-test-'));
+    url = `file:${path.join(tmpDir, 'old.db')}`;
+    execSync('npx prisma db push --skip-generate', { cwd: SERVER_DIR, env: { ...process.env, DATABASE_URL: url }, stdio: 'ignore' });
+    db = new PrismaClient({ datasources: { db: { url } } });
+    // Back to the Exercise table an older release created.
+    await db.$executeRawUnsafe('DROP INDEX "Exercise_catalogKey_idx"');
+    for (const c of ADDED) await db.$executeRawUnsafe(`ALTER TABLE "Exercise" DROP COLUMN "${c}"`);
+    await db.$executeRawUnsafe(
+      `INSERT INTO "Exercise" ("id", "name", "muscleGroup", "unilateral", "updatedAt") VALUES ('old-row', 'Old Row', 'Back', 1, 1000)`
+    );
+  }, 60_000);
+
+  afterAll(async () => {
+    await db.$disconnect();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  it('adds the missing columns as nullable, keeps the rows, and runs once', async () => {
+    expect(await columns()).not.toContain('place');
+    expect((await ensureExerciseColumns(db)).sort()).toEqual([...ADDED].sort());
+    expect(await columns()).toEqual(expect.arrayContaining(ADDED));
+    expect(await db.exercise.findUniqueOrThrow({ where: { id: 'old-row' } })).toMatchObject({
+      name: 'Old Row',
+      unilateral: true,
+      place: null,
+      sides: null,
+      tracking: null,
+      muscleGroups: null,
+      catalogKey: null,
+    });
+    expect(await ensureExerciseColumns(db)).toEqual([]);
+  });
+
+  it('leaves nothing for `prisma db push` to change', () => {
+    // --exit-code: 0 = no difference, 2 = a difference.
+    expect(() =>
+      execSync(`npx prisma migrate diff --from-url "${url}" --to-schema-datamodel prisma/schema.prisma --exit-code`, {
+        cwd: SERVER_DIR,
+        stdio: 'pipe',
+      })
+    ).not.toThrow();
+  });
+
+  it('adds the catalogKey index when only the column made it (an interrupted start)', async () => {
+    await db.$executeRawUnsafe('DROP INDEX "Exercise_catalogKey_idx"');
+    expect(await ensureExerciseColumns(db)).toEqual([]);
+    const index = await db.$queryRawUnsafe<Array<{ name: string }>>(
+      `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'Exercise_catalogKey_idx'`
+    );
+    expect(index).toHaveLength(1);
+  });
+
+  it('still leaves nothing for `prisma db push` to change', () => {
+    expect(() =>
+      execSync(`npx prisma migrate diff --from-url "${url}" --to-schema-datamodel prisma/schema.prisma --exit-code`, {
+        cwd: SERVER_DIR,
+        stdio: 'pipe',
+      })
+    ).not.toThrow();
+  });
+
+  it('the catalog then applies on the upgraded table', async () => {
+    const result = await reconcileExerciseCatalog(db, { log: { log: () => {}, warn: () => {} } });
+    expect(result).toMatchObject({ inserted: 50, errors: [] });
+  });
+});

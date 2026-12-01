@@ -2,6 +2,68 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.11.0](https://github.com/brombomb/swonal-ui/compare/v2.10.0...v2.11.0) (2026-12-01)
+
+
+### New Features
+
+* muscle groups, sides, place and tracking for exercises (part 3 of 3 for [#30](https://github.com/brombomb/swonal-ui/issues/30)) ([#111](https://github.com/brombomb/swonal-ui/issues/111)) ([53b312d](https://github.com/brombomb/swonal-ui/commit/53b312d951423976d43095c41f734786aa5eb776))
+
+
+### Bug Fixes
+
+* **android-kiosk:** warn that Restart retracts the cables; say what Shut Down really turns off ([#113](https://github.com/brombomb/swonal-ui/issues/113)) ([fe1b60f](https://github.com/brombomb/swonal-ui/commit/fe1b60f537dfe84b2b765527b05c7249ca9cde33))
+* **kiosk:** reconnect to the daemon after a handshake fails fast ([#112](https://github.com/brombomb/swonal-ui/issues/112)) ([5977577](https://github.com/brombomb/swonal-ui/commit/59775776d4db08deef4cdfb4e187991a4e48b635))
+
+## [2.10.0](https://github.com/brombomb/swonal-ui/compare/v2.9.0...v2.10.0) (2026-12-01)
+
+
+### New Features
+
+* **kiosk,docs:** add safety & liability disclaimer and first-launch acknowledgment ([#110](https://github.com/brombomb/swonal-ui/issues/110)) ([a59f5a5](https://github.com/brombomb/swonal-ui/commit/a59f5a5fa249a056df81b224f4fd458cc35e3855))
+
+## [2.9.0](https://github.com/brombomb/swonal-ui/compare/v2.8.0...v2.9.0) (2026-12-01)
+
+
+### New Features
+
+* built-in exercises follow the catalog on every start (part 2 of 3 for [#30](https://github.com/brombomb/swonal-ui/issues/30)) ([#101](https://github.com/brombomb/swonal-ui/issues/101)) ([83144b1](https://github.com/brombomb/swonal-ui/commit/83144b100a63740fb6b563fb0c37233309e88eb5))
+
+
+### Bug Fixes
+
+* **kiosk:** keep the newer edit, deletion and unsynced flag when an exercise id remap meets an existing row ([#104](https://github.com/brombomb/swonal-ui/issues/104)) ([48d3d10](https://github.com/brombomb/swonal-ui/commit/48d3d10948e2cd2d8222bc75fd79c37ea7ee07c9))
+
+## [2.8.0](https://github.com/brombomb/swonal-ui/compare/v2.7.1...v2.8.0) (2026-11-30)
+
+
+### New Features
+
+* **daemon:** refuse flagged app loads while the weight is engaged ([#78](https://github.com/brombomb/swonal-ui/issues/78)) ([955540f](https://github.com/brombomb/swonal-ui/commit/955540fe471c23f09d4b94141cc874c5708e21f5))
+
+## [2.7.1](https://github.com/brombomb/swonal-ui/compare/v2.7.0...v2.7.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **server-app:** run the daily backup after restarts, not only 24 h after start ([#98](https://github.com/brombomb/swonal-ui/issues/98)) ([d75c073](https://github.com/brombomb/swonal-ui/commit/d75c073c79e19102e7ce539430ed8f83ef2a43c2))
+
+## [2.7.0](https://github.com/brombomb/swonal-ui/compare/v2.6.1...v2.7.0) (2026-11-30)
+
+
+### New Features
+
+* **kiosk:** arm-setup diagram replaces the H/R/A target box ([#89](https://github.com/brombomb/swonal-ui/issues/89)) ([2a0740b](https://github.com/brombomb/swonal-ui/commit/2a0740b6c8883ca85f7f114882c0b0dcf6af7ab7))
+* one exercise catalog file for the server and the kiosk (part 1 of 3 for [#30](https://github.com/brombomb/swonal-ui/issues/30)) ([#67](https://github.com/brombomb/swonal-ui/issues/67)) ([ccfa9aa](https://github.com/brombomb/swonal-ui/commit/ccfa9aae1ec5fef397bf6b68f5766c8532686079))
+* **routines:** pick the accessory per exercise and set a default per lifter ([#31](https://github.com/brombomb/swonal-ui/issues/31)) ([7e6e71c](https://github.com/brombomb/swonal-ui/commit/7e6e71c205cf4295771bcabbc53c00137f967700))
+* the kiosk's dial and steppers use the daemon's configured weight range ([#91](https://github.com/brombomb/swonal-ui/issues/91)) ([8b79806](https://github.com/brombomb/swonal-ui/commit/8b79806cf9f7023edc66a5e099630e1cb2ae7dc0))
+
+
+### Bug Fixes
+
+* **kiosk,server-app:** send the companion's weight profile in lower case, allow smart_flex ([#92](https://github.com/brombomb/swonal-ui/issues/92)) ([239f0ff](https://github.com/brombomb/swonal-ui/commit/239f0ffedfb7d1273102887bbdde5e6417f4b4e6))
+* **server-app:** reject invalid Nostr relay lists instead of falling back to public relays ([#88](https://github.com/brombomb/swonal-ui/issues/88)) ([74c81ac](https://github.com/brombomb/swonal-ui/commit/74c81acd8b9225607c61bd322f445e621fecd782))
+
 ## [2.6.1](https://github.com/brombomb/swonal-ui/compare/v2.6.0...v2.6.1) (2026-11-30)
 
 

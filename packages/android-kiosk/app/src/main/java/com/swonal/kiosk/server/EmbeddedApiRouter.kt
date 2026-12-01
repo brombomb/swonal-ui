@@ -8,6 +8,7 @@ import com.swonal.kiosk.db.getFriendActivityByEventId
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.model.AppStateResponse
 import com.swonal.kiosk.model.Exercise
+import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.NetworkInfo
 import com.swonal.kiosk.model.PersonalRecord
 import com.swonal.kiosk.model.SwonalJson
@@ -96,6 +97,35 @@ class EmbeddedApiRouter(
         is JsonArray -> el.mapNotNull { (it as? JsonPrimitive)?.intOrNull }
         is JsonPrimitive -> el.contentOrNull?.split(',')?.mapNotNull { it.trim().toIntOrNull() }
         else -> null
+    }
+
+    /**
+     * JSON string array -> trimmed list (blanks dropped); absent/null -> null (field untouched on update).
+     * Anything else, or an entry that is not a string, is a 400 (as server-app's REST).
+     */
+    private fun parseStringList(el: JsonElement?): List<String>? = when (el) {
+        null, JsonNull -> null
+        is JsonArray -> {
+            // Same limits as server-app's REST (12 groups of up to 40 characters), so a list made here
+            // is never dropped by the server on push.
+            require(el.size <= ExerciseFields.MAX_MUSCLE_GROUPS) { "muscleGroups takes at most ${ExerciseFields.MAX_MUSCLE_GROUPS} entries" }
+            el.map { item ->
+                require(item is JsonPrimitive && item.isString) { "muscleGroups must be an array of strings" }
+                item.content.trim()
+            }
+                .filter { it.isNotEmpty() }
+                .onEach { require(it.length <= 40) { "muscleGroups entries are at most 40 characters" } }
+        }
+        else -> throw IllegalArgumentException("muscleGroups must be an array of strings")
+    }
+
+    /** An optional enum field (place, sides, tracking): absent/null -> null; not a string or unknown -> 400. */
+    private fun parseEnumField(b: JsonObject, key: String, allowed: List<String>): String? {
+        val el = b[key]
+        if (el == null || el is JsonNull) return null
+        val v = (el as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (v == null || v !in allowed) throw IllegalArgumentException("$key must be one of ${allowed.joinToString(", ")}")
+        return v
     }
 
     private fun parseJsonBody(session: IHTTPSession, maxBytes: Long = EmbeddedSwonalServer.DEFAULT_JSON_MAX_BYTES): JsonObject {
@@ -309,12 +339,14 @@ class EmbeddedApiRouter(
         }
         if (segs.size == 2 && m == Method.POST) {
             val b = parseJsonBody(session)
+            val muscleGroups = parseStringList(b["muscleGroups"])
             val unilateral = b["unilateral"]?.jsonPrimitive?.booleanOrNull
                 ?: b["isUnilateral"]?.jsonPrimitive?.booleanOrNull
                 ?: false
             val created = engine.createExercise(
                 name = b["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
-                muscleGroup = b["muscleGroup"]?.jsonPrimitive?.contentOrNull.orEmpty(),
+                // muscleGroup (kept for older clients) defaults to the first of muscleGroups.
+                muscleGroup = b["muscleGroup"]?.jsonPrimitive?.contentOrNull ?: muscleGroups?.firstOrNull().orEmpty(),
                 accessory = b["accessory"]?.jsonPrimitive?.contentOrNull ?: "HANDLES",
                 unilateral = unilateral,
                 recommendedHeight = b["recommendedHeight"]?.jsonPrimitive?.intOrNull ?: 4,
@@ -324,7 +356,11 @@ class EmbeddedApiRouter(
                 mediaUrl = b["mediaUrl"]?.jsonPrimitive?.contentOrNull,
                 allowedHeights = parseIntList(b["allowedHeights"]).orEmpty(),
                 allowedRotations = parseIntList(b["allowedRotations"]).orEmpty(),
-                allowedAngles = parseIntList(b["allowedAngles"]).orEmpty()
+                allowedAngles = parseIntList(b["allowedAngles"]).orEmpty(),
+                muscleGroups = muscleGroups,
+                place = parseEnumField(b, "place", ExerciseFields.PLACES),
+                sides = parseEnumField(b, "sides", ExerciseFields.SIDES),
+                tracking = parseEnumField(b, "tracking", ExerciseFields.TRACKINGS)
             )
             repo.refreshAppState()
             repo.notifyDirtySync()
@@ -345,6 +381,10 @@ class EmbeddedApiRouter(
         if (segs.size == 3 && (m == Method.PATCH || m == Method.PUT)) {
             val b = parseJsonBody(session)
             val unilateral = b["unilateral"]?.jsonPrimitive?.booleanOrNull ?: b["isUnilateral"]?.jsonPrimitive?.booleanOrNull
+            val muscleGroups = parseStringList(b["muscleGroups"])
+            val place = parseEnumField(b, "place", ExerciseFields.PLACES)
+            val sides = parseEnumField(b, "sides", ExerciseFields.SIDES)
+            val tracking = parseEnumField(b, "tracking", ExerciseFields.TRACKINGS)
             val updated = engine.updateExercise(
                 exerciseId = exId,
                 // Same as server-app: "notes": null or "" clears them; leaving "notes" out keeps them.
@@ -360,7 +400,11 @@ class EmbeddedApiRouter(
                 mediaUrl = b["mediaUrl"]?.jsonPrimitive?.contentOrNull,
                 allowedHeights = parseIntList(b["allowedHeights"]),
                 allowedRotations = parseIntList(b["allowedRotations"]),
-                allowedAngles = parseIntList(b["allowedAngles"])
+                allowedAngles = parseIntList(b["allowedAngles"]),
+                muscleGroups = muscleGroups,
+                place = place,
+                sides = sides,
+                tracking = tracking
             ) ?: return server.jsonError(Status.NOT_FOUND, "Exercise not found")
             repo.refreshAppState()
             repo.notifyDirtySync()

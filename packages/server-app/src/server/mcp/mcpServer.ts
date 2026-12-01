@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { AccessorySchema } from '../accessories';
 import { prisma } from '../db';
 import { formatWeight, toCanonicalLb, WeightUnit } from '../utils/units';
-import { toApiExercise } from '../utils/armPositions';
+import { toApiExerciseRow } from '../utils/exerciseFields';
 import { QueuedWorkoutPayload, sessionCoordinator } from '../services/sessionState';
 import { assertExercisesExist } from '../services/exerciseValidation';
 
@@ -101,7 +101,7 @@ export async function getExercisesCatalog(filters?: {
     },
     orderBy: [{ muscleGroup: 'asc' }, { name: 'asc' }],
   });
-  return rows.map(toApiExercise);
+  return rows.map(toApiExerciseRow);
 }
 
 export async function getUserProfileAndPrs(userId: string) {

@@ -57,7 +57,8 @@ class SwonalApp : Application(), ImageLoaderFactory {
             localDbPath = localDbFile.absolutePath,
             // Demo profiles, routines and PRs; the built-in exercises come from the catalog.
             seedCatalogJson = readAsset("seed/seed_catalog.json"),
-            exerciseCatalogJson = readAsset(com.swonal.kiosk.db.ExerciseCatalog.ASSET_PATH)
+            exerciseCatalogJson = readAsset(com.swonal.kiosk.db.ExerciseCatalog.ASSET_PATH),
+            exerciseLegacySeedJson = readAsset(com.swonal.kiosk.db.ExerciseCatalog.LEGACY_ASSET_PATH)
         )
         startEmbeddedCompanionServer()
 

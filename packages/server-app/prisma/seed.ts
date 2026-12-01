@@ -1,6 +1,11 @@
 import { PrismaClient } from '@prisma/client';
-import { CATALOG_EXERCISES } from '../src/server/services/exerciseCatalog';
-import { normalizeSyncedAllowedPositions } from '../src/server/utils/armPositions';
+import {
+  CATALOG_EXERCISES,
+  CatalogExercise,
+  LEGACY_SEED,
+  reconcileExerciseCatalog,
+} from '../src/server/services/exerciseCatalog';
+import { ensureExerciseColumns } from '../src/server/services/schemaUpgrade';
 
 export const DEFAULT_USERS = {
   USER_ONE_ID: '11111111-1111-4111-8111-111111111111',
@@ -9,42 +14,34 @@ export const DEFAULT_USERS = {
   TAYLOR_ID: '22222222-2222-4222-8222-222222222222',
 };
 
-export async function seedDatabase(prisma: PrismaClient): Promise<void> {
-  console.log(`Seeding ${CATALOG_EXERCISES.length} Tonal exercises...`);
+/** `entries`: the catalog to apply (tests pass a changed one). */
+export async function seedDatabase(
+  prisma: PrismaClient,
+  entries: readonly CatalogExercise[] = CATALOG_EXERCISES
+): Promise<void> {
+  // Built-in exercises: the catalog reconcile (packages/catalog), the same one the server runs at
+  // every start. It inserts missing moves and updates untouched ones, and leaves rows the owner
+  // edited, renamed or deleted alone; existing rows keep their ids.
+  await ensureExerciseColumns(prisma);
+  await reconcileExerciseCatalog(prisma, { entries });
+  // Demo data below refers to built-ins by their original seed names (soft-deleted rows included, as
+  // before). Each one resolves to the row the reconcile keeps for that move, renamed by the owner or
+  // by the catalog: catalog id, then catalogKey (live row first, then the newest, like the reconcile),
+  // then the name. A move's current catalog name wins over another move's old name.
+  const rows = await prisma.exercise.findMany({
+    select: { id: true, name: true, catalogKey: true, deletedAt: true, updatedAt: true },
+    orderBy: [{ deletedAt: { sort: 'asc', nulls: 'first' } }, { updatedAt: 'desc' }],
+  });
   const exerciseMap = new Map<string, string>();
-
-  for (const entry of CATALOG_EXERCISES) {
-    const { id, key: _key, allowedHeights, allowedRotations, allowedAngles, ...ex } = entry;
-    // The catalog id is already taken by a row with another name: the owner renamed this built-in.
-    // Leave it alone (and don't try to create a second row with the same id).
-    const renamed = await prisma.exercise.findFirst({
-      where: { id, NOT: { name: ex.name } },
-      select: { id: true },
-    });
-    if (renamed) {
-      exerciseMap.set(ex.name, renamed.id);
-      continue;
-    }
-    // Seed sets are ours, but normalise like sync: drop out-of-range values, add recommended*.
-    const allowed = normalizeSyncedAllowedPositions({ ...ex, allowedHeights, allowedRotations, allowedAngles });
-    // Matched by name, so rows an older seed created keep their generated id.
-    const record = await prisma.exercise.upsert({
-      where: { name: ex.name },
-      update: {
-        muscleGroup: ex.muscleGroup,
-        accessory: ex.accessory,
-        recommendedHeight: ex.recommendedHeight,
-        recommendedRotation: ex.recommendedRotation,
-        recommendedAngle: ex.recommendedAngle,
-        ...allowed,
-        unilateral: ex.unilateral,
-        notes: ex.notes,
-        mediaUrl: ex.mediaUrl,
-      },
-      create: { id, ...ex, ...allowed },
-    });
-    exerciseMap.set(ex.name, record.id);
+  for (const ex of rows) exerciseMap.set(ex.name, ex.id);
+  const builtIns = entries.flatMap((e) => {
+    const row = rows.find((r) => r.id === e.id) ?? rows.find((r) => r.catalogKey === e.key);
+    return row ? [{ e, id: row.id }] : [];
+  });
+  for (const { e, id } of builtIns) {
+    for (const v of LEGACY_SEED.find((l) => l.key === e.key)?.values ?? []) exerciseMap.set(v.name, id);
   }
+  for (const { e, id } of builtIns) exerciseMap.set(e.name, id);
 
   // Upsert Household Profiles: Alex & Taylor
   const alex = await prisma.user.upsert({
