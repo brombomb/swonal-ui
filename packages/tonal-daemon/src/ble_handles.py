@@ -204,18 +204,20 @@ class BLEHandleManager:
                 st["pending_single_handle"] = None
         self._device_states.clear()
 
-        for task in self._tasks:
+        # Take the tasks and clients out of the tracking before any await: a start() that runs
+        # while this waits (an overlapping Switch to Custom Mode) then starts and keeps its own.
+        tasks, self._tasks = self._tasks, []
+        self._task_by_mac.clear()
+        clients, self.clients = list(self.clients), []
+        for task in tasks:
             if not task.done():
                 task.cancel()
-        if self._tasks:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
-        self._tasks.clear()
-        self._task_by_mac.clear()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
-        for client in list(self.clients):
+        for client in clients:
             try:
                 if client.is_connected:
                     await client.disconnect()
             except Exception as exc:
                 logger.warning("Failed disconnecting BLE client: %s", exc)
-        self.clients.clear()

@@ -634,6 +634,42 @@ async def test_ble_start_again_keeps_one_listener_per_accessory(monkeypatch):
     await manager.disconnect_all()
 
 
+async def test_ble_start_during_disconnect_all_keeps_its_listeners(monkeypatch):
+    """An overlapping Stock -> Custom switch: start() runs while disconnect_all() still waits for
+    the cancelled listeners. The new listeners stay running and tracked, so a later start() adds
+    none and disconnect_all() still stops them."""
+    cfg = make_test_config(mock_mode=False)
+    cfg["bluetooth"] = {"handle_left_mac": "AA:AA", "bar_control_mac": "BB:BB"}
+    manager = BLEHandleManager(cfg, lambda _: None, mock_mode=False)
+    started: list = []
+
+    async def listen(mac):
+        started.append(mac)
+        try:
+            while True:
+                await asyncio.sleep(1.0)
+        except asyncio.CancelledError:
+            await asyncio.sleep(0.2)  # a BLE disconnect takes a while to unwind
+            raise
+
+    monkeypatch.setattr(manager, "_connect_and_listen", listen)
+    await manager.start()
+    await asyncio.sleep(0)
+    stopping = asyncio.ensure_future(manager.disconnect_all())
+    await asyncio.sleep(0.05)  # disconnect_all() is waiting for the old listeners
+    await manager.start()
+    await asyncio.sleep(0)
+    await stopping
+    live = [t for t in manager._tasks if not t.done()]
+    assert len(live) == 2
+    assert sorted(manager._task_by_mac) == ["AA:AA", "BB:BB"]
+    await manager.start()  # nothing new: both listeners are alive and tracked
+    await asyncio.sleep(0)
+    assert sorted(started) == ["AA:AA", "AA:AA", "BB:BB", "BB:BB"]
+    await manager.disconnect_all()
+    assert all(t.done() for t in live)
+
+
 @pytest.mark.asyncio
 async def test_mode_switcher_mock_and_hardware_transitions():
     # Mock mode transition
