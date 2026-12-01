@@ -10,8 +10,8 @@ import {
   type LogSetResult,
   parseEnteredReps,
   SetRepTracker,
-  setGenerationGuard,
   setKeyOf,
+  setLogGuard,
   type InFlightSlot,
   setLogKey,
   singleFlight,
@@ -408,7 +408,7 @@ describe('a cached telemetry replay (snapshot) never counts reps', () => {
 
 describe('"No reps counted" prompt is bound to the set that opened it', () => {
   const bench = setKeyOf({ userId: 'u-alex', stepIdx: 0, exerciseId: 'ex-bench' });
-  const request = { suggestedReps: 10, rpe: 8, setKey: bench, sessionId: 'session-1', generation: 3 };
+  const request = { suggestedReps: 10, rpe: 8, setKey: bench, sessionId: 'session-1', generation: 3, workoutSeq: 1 };
 
   it('applies while the same set is current', () => {
     expect(isRepConfirmForSet(request, bench, 'session-1', 3)).toBe(true);
@@ -466,10 +466,11 @@ describe('set generation', () => {
 });
 
 describe('a log applies its results only while its set is current', () => {
-  it('a log without an expected generation (tap, voice, auto-log) is for the set current when it starts', () => {
+  it('a log without an expected set (tap, voice, auto-log) is for the set current when it starts', () => {
     const tracker = new SetRepTracker();
+    const workoutSeq = { current: 0 };
     tracker.onFrame(5, 'u-alex:0:ex-bench');
-    const isSameSet = setGenerationGuard(tracker);
+    const isSameSet = setLogGuard(tracker, workoutSeq);
     expect(isSameSet()).toBe(true);
     tracker.onFrame(6, 'u-alex:0:ex-bench'); // more reps in the same set
     expect(isSameSet()).toBe(true);
@@ -478,20 +479,36 @@ describe('a log applies its results only while its set is current', () => {
     expect(isSameSet()).toBe(false); // so this client doesn't post the same set again
   });
 
+  it('a routine started while a Free Lift log waits for its session stops that log, before the routine resets the tracker', () => {
+    const tracker = new SetRepTracker();
+    const workoutSeq = { current: 0 };
+    tracker.onFrame(5, 'u-alex:0:ex-bench');
+    const isSameSet = setLogGuard(tracker, workoutSeq);
+    // startWorkoutTemplate moves the sequence at once; it resets the tracker only after its own
+    // POST /sessions returns, which can be after the Free Lift session response.
+    workoutSeq.current += 1;
+    expect(isSameSet()).toBe(false);
+  });
+
   it('a prompt confirmation is for the set that opened the prompt', () => {
     const tracker = new SetRepTracker();
-    const opened = tracker.generation;
-    expect(setGenerationGuard(tracker, opened)()).toBe(true);
-    tracker.reset(); // e.g. a routine started, or the set was logged elsewhere, before the confirm
-    // Checked against the prompt's generation, not the one current when the confirmation started.
-    expect(setGenerationGuard(tracker, opened)()).toBe(false);
+    const workoutSeq = { current: 2 };
+    const opened = { generation: tracker.generation, workoutSeq: workoutSeq.current };
+    expect(setLogGuard(tracker, workoutSeq, opened)()).toBe(true);
+    // Checked against the prompt's set, not the one current when the confirmation starts.
+    workoutSeq.current += 1; // e.g. a routine started (its session request still running)
+    expect(setLogGuard(tracker, workoutSeq, opened)()).toBe(false);
+    workoutSeq.current = 2;
+    tracker.reset(); // or the set was logged elsewhere
+    expect(setLogGuard(tracker, workoutSeq, opened)()).toBe(false);
   });
 
   it('a prompt confirmation whose set ended meanwhile applies nothing (not even its Free Lift session)', () => {
-    // E.g. a routine started while the confirmation's POST /sessions ran: its reset bumped the generation.
+    // E.g. a routine started while the confirmation's POST /sessions ran.
     const tracker = new SetRepTracker();
-    const isSameSet = setGenerationGuard(tracker, tracker.generation);
-    tracker.reset();
+    const workoutSeq = { current: 0 };
+    const isSameSet = setLogGuard(tracker, workoutSeq, { generation: tracker.generation, workoutSeq: 0 });
+    workoutSeq.current += 1;
     expect(isSameSet()).toBe(false);
   });
 });

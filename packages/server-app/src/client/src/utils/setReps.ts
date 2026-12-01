@@ -28,6 +28,11 @@ export interface RepConfirmRequest {
   sessionId: string | null;
   /** `SetRepTracker.generation` when it opened: any set boundary since then invalidates it. */
   generation: number;
+  /**
+   * The client's workout sequence when it opened (moves on a routine start or step, an exercise
+   * pick or a finish, at once, before the tracker resets): any change since then invalidates it.
+   */
+  workoutSeq: number;
 }
 
 /** What the client acts on from a stored set's POST /sets response. */
@@ -120,19 +125,23 @@ export function isRepConfirmForSet(
 }
 
 /**
- * The set a log is for, fixed when the log starts: the generation of the set that opened the "No
- * reps counted" prompt, or, for any other log (a tap, voice, auto-log), the tracker's generation
- * at that moment. Returns whether that set is still current. Any set boundary since then (another
- * client logged it, a workout started or ended, user/step/exercise changed) means the log must not
- * apply its results, not even the Free Lift session its request created. A Free Lift's own session
- * appearing is not a boundary, so a normal first set still logs.
+ * The set a log is for, fixed when the log starts: the set that opened the "No reps counted"
+ * prompt (`expected`), or, for any other log (a tap, voice, auto-log), the set current at that
+ * moment. Returns whether that set is still current, so a log checks it after each request and
+ * before the write. It ends at any set boundary: the tracker's generation (another client logged
+ * it, a workout ended or was replaced, user/step/exercise changed) or this client's workout
+ * sequence, which moves at once when a routine starts or steps, an exercise is picked or the
+ * workout is finished, while the tracker only resets once e.g. the routine's session request
+ * returns. A Free Lift's own session appearing is not a boundary, so a normal first set still logs.
  */
-export function setGenerationGuard(
+export function setLogGuard(
   tracker: { readonly generation: number },
-  expectedGeneration?: number
+  workoutSeq: { readonly current: number },
+  expected?: { generation: number; workoutSeq: number }
 ): () => boolean {
-  const generation = expectedGeneration ?? tracker.generation;
-  return () => tracker.generation === generation;
+  const generation = expected?.generation ?? tracker.generation;
+  const seq = expected?.workoutSeq ?? workoutSeq.current;
+  return () => tracker.generation === generation && workoutSeq.current === seq;
 }
 
 /**

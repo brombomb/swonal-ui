@@ -40,8 +40,8 @@ import {
   LogSetResult,
   RepConfirmRequest,
   SetRepTracker,
-  setGenerationGuard,
   setKeyOf,
+  setLogGuard,
   setLogKey,
   singleFlight,
   trackSetReps,
@@ -1020,14 +1020,14 @@ export function useSwonalState() {
     async (
       repsOverride?: number,
       rpe?: number | null,
-      /** From the "No reps counted" prompt: only log while this set generation is current. */
-      expectedGeneration?: number
+      /** From the "No reps counted" prompt: the set that opened it; only logged while it is current. */
+      expected?: { generation: number; workoutSeq: number }
     ): Promise<LogSetResult> => {
       if (!activeUser || !activeExercise) return 'not_logged';
       // The set this log is for: the prompt's, or the current one now (taken before any await, and in
-      // the same tick as completeSet's single-flight key). If it ends while a request runs (e.g.
-      // another client logs it), this log applies nothing.
-      const isSameSet = setGenerationGuard(setRepTrackerRef.current, expectedGeneration);
+      // the same tick as completeSet's single-flight key). If it ends while a request runs (another
+      // client logs it, a routine starts, the exercise changes), this log applies nothing.
+      const isSameSet = setLogGuard(setRepTrackerRef.current, workoutStartSeqRef, expected);
       // The routine this set belongs to: if another starts (or this one moves on) while the set is
       // logged, its result mustn't advance or set the attachment and weight over the newer one.
       const routineSeq = workoutStartSeqRef.current;
@@ -1047,6 +1047,7 @@ export function useSwonalState() {
           setKey,
           sessionId: sessionState.activeSessionId ?? null,
           generation: setRepTrackerRef.current.generation,
+          workoutSeq: workoutStartSeqRef.current,
         });
         return 'needs_reps';
       }
@@ -1233,7 +1234,7 @@ export function useSwonalState() {
       if (!isRepConfirmForSet(request, setKey, sessionState.activeSessionId, generation)) {
         return 'set_changed';
       }
-      return logCompletedSet(reps, request.rpe, request.generation);
+      return logCompletedSet(reps, request.rpe, request);
     },
     [repConfirm, setKey, sessionState.activeSessionId, logCompletedSet]
   );
