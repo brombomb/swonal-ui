@@ -424,6 +424,10 @@ class MotorBridge:
         # bring-up that disengaged, so an enable that was already waiting for the lock is refused
         # when it gets it instead of undoing the off.
         self._bring_up_active = False
+        # True from the start of a bring-up that will send its own disengage (the weight may be
+        # on) until that disengage has been confirmed or has failed: meanwhile the
+        # uncommanded-engage guard leaves the latch to it.
+        self._bring_up_disengaging = False
         self._bring_up_offs: list = []
         self._off_epoch = 0
         self._telemetry_callbacks: list[Callable[[dict], Any]] = []
@@ -814,6 +818,7 @@ class MotorBridge:
             self.state = "FAULT"
         self._bring_up_offs = []
         self._bring_up_active = True  # from here WEIGHT OFF doesn't wait for _cmd_lock
+        self._bring_up_disengaging = possibly_on
         try:
             try:
                 if self._controller is None:
@@ -831,12 +836,14 @@ class MotorBridge:
                         disengage_error = exc
                         self.weight_enabled = True  # not confirmed off: counts as possibly on
                         self.state = "FAULT"
+                self._bring_up_disengaging = False  # the guard watches the latch again
                 # IDLE_WEIGHT_OFF is only published at the end, once the drain below has found no
                 # failed WEIGHT OFF and the checks after it pass. A WEIGHT OFF that fails during
                 # the bring-up sets FAULT, and nothing here overwrites it. (A bring-up that started
                 # idle with the weight off keeps that state; one that may find it on is in FAULT.)
                 await self._bring_up_finish(publish_idle=False)
             finally:
+                self._bring_up_disengaging = False  # also when the handshake raised
                 # Before anything is committed or the lock is released: no more WEIGHT OFF past
                 # the lock, and every one already sent has finished.
                 off_error = await self._end_bring_up_offs()
@@ -2039,11 +2046,11 @@ class MotorBridge:
             or commanded_on
             or self.mock_mode
             or self.state == "STOCK_MODE"
-            # A bring-up in progress disengages and confirms the latch itself, and reads FAULT
-            # meanwhile when the weight may be on (e.g. a re-init from ACTIVE_WEIGHT_ON): that
-            # latch is not uncommanded. Once the bring-up ends, a latch still on in FAULT is the
-            # guard's again (its grace time starts then).
-            or self._bring_up_active
+            # A bring-up that may find the weight on (e.g. a re-init from ACTIVE_WEIGHT_ON) reads
+            # FAULT and sends its own disengage, which it confirms: until that is done, the latch
+            # it is turning off is not uncommanded. Any other time, including the rest of that
+            # bring-up and a bring-up that sends no disengage, the guard watches the latch.
+            or self._bring_up_disengaging
         ):
             self._uncommanded_latch_since = None
             return False

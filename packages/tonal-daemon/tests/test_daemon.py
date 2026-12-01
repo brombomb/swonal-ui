@@ -3463,6 +3463,42 @@ async def test_reinit_whose_confirmation_failed_stays_in_fault_while_a_weight_of
         await _stop_loop(bridge)
 
 
+async def test_latch_on_during_an_idle_reinit_is_disengaged_by_the_guard(monkeypatch):
+    """A re-init of an idle link whose latch reads off sends no disengage of its own. If the board
+    latches on during its handshake (e.g. a handle button the firmware handles), the
+    uncommanded-engage guard must not wait for the bring-up to end: it disengages within its
+    grace time, as outside a bring-up."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    await bridge.initialize()
+    real_bring_up = ctrl.bring_up
+
+    def bring_up_while_the_latch_comes_on():
+        real_bring_up()
+        ctrl._new_sample(device_enabled=True)
+        time.sleep(2.0)  # swolectl's handshake steps can wait up to 3 s each
+
+    ctrl.bring_up = bring_up_while_the_latch_comes_on
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    try:
+        assert bridge.state == "IDLE_WEIGHT_OFF" and ctrl.telemetry.device_enabled is False
+        mark = len(log)
+        init = asyncio.ensure_future(bridge.initialize())
+        assert await _wait_for(
+            lambda: "disable_resistance" in _motor_writes(log, "ctrl", mark), timeout=1.5
+        ), "the guard waited for the bring-up"
+        assert not init.done()  # still in the handshake
+        assert any(e.get("reason") == "UNCOMMANDED_HARDWARE_ENGAGE" for e in events)
+        await init
+        assert ctrl.telemetry.device_enabled is False
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+    finally:
+        await _stop_loop(bridge)
+
+
 @pytest.mark.parametrize("board", ["confirms_off", "latch_stays_on"])
 async def test_reinit_from_weight_on_raises_no_uncommanded_engage_alarm(monkeypatch, board):
     """A re-init that starts with the weight on reads FAULT while its handshake runs, with the
