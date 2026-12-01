@@ -126,6 +126,8 @@ class MainActivity : AppCompatActivity() {
     private var lastAccessory: String = ""
     private var confirmedAccessoryExerciseId: String? = null
     private var confirmedAccessoryName: String? = null
+    /** Lifter who confirmed the attachment: another lifter (Work-In handover, profile switch) confirms again. */
+    private var confirmedAccessoryUserId: String? = null
     private var lastModeKey: String = ""
     private var lastSymStatus: SymmetryStatus? = null
     private var lastSymBadgeText: String = ""
@@ -703,9 +705,10 @@ class MainActivity : AppCompatActivity() {
         binding.btnArmSync.setOnClickListener { openArmGuide(binding.btnArmInfo) }
         binding.btnArmInfo.setOnClickListener { anchor -> openArmGuide(anchor) }
         val confirmAttachment: (String) -> Unit = { acc ->
-            val curExId = repo.uiStateFlow.value.activeExercise?.id
-            confirmedAccessoryExerciseId = curExId
+            val curUi = repo.uiStateFlow.value
+            confirmedAccessoryExerciseId = curUi.activeExercise?.id
             confirmedAccessoryName = acc
+            confirmedAccessoryUserId = curUi.activeUser?.id
             lastAccessory = ""
             repo.setAccessory(acc)
             renderAccessoryButtonsIfChanged(acc)
@@ -756,7 +759,7 @@ class MainActivity : AppCompatActivity() {
         binding.overloadReadyPill.setOnClickListener {
             val sug = repo.uiStateFlow.value.overloadSuggestion ?: return@setOnClickListener
             if (sug.ready && sug.recommendedWeightLb >= Units.MIN_WEIGHT_LB) {
-                repo.setWeight(sug.recommendedWeightLb, allowWhileEngaged = false)
+                repo.setWeight(sug.recommendedWeightLb, allowWhileEngaged = false, byLifter = true)
             }
         }
 
@@ -1654,6 +1657,12 @@ class MainActivity : AppCompatActivity() {
         val exId = ui.activeExercise?.id.orEmpty()
         val targetAcc = ui.activeAccessory ?: "HANDLES"
         val norm = activeAccessory.uppercase(Locale.US)
+        // A confirmation is the confirming lifter's own: the next lifter has to confirm again
+        if (confirmedAccessoryExerciseId != null && confirmedAccessoryUserId != ui.activeUser?.id) {
+            confirmedAccessoryExerciseId = null
+            confirmedAccessoryName = null
+            confirmedAccessoryUserId = null
+        }
         val isConfirmed = confirmedAccessoryExerciseId == exId && confirmedAccessoryName == targetAcc
         val cacheKey = "$exId|$targetAcc|$norm|$isConfirmed"
         if (cacheKey == lastAccessory) return
