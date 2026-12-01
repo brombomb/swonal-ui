@@ -3204,6 +3204,50 @@ async def test_switch_to_custom_finishes_the_handoff_when_the_link_is_lost_durin
         await _stop_loop(bridge)
 
 
+@pytest.mark.parametrize("link", ["writable", "read_only_latch_on", "read_only_no_sample"])
+async def test_idle_reinit_checks_the_boards_latch_before_skipping_the_disengage(
+    monkeypatch, link
+):
+    """IDLE_WEIGHT_OFF with weight_enabled False is the daemon's own record; the board can still
+    report its latch on (e.g. a handle button the firmware handled). A re-init then disengages
+    and confirms first on a writable link. A read-only link, which can't send one, stays in
+    FAULT with DisengageNotConfirmedError when the latch reads on or there is no sample."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    cfg = make_test_config(mock_mode=False, watchdog_timeout_sec=60.0)
+    if link != "writable":
+        def refused():
+            raise RuntimeError("motor commands are disabled by SafetyPolicy")
+
+        ctrl.disable_resistance = refused
+        cfg["safety"]["allow_motor_commands"] = False
+    bridge = MotorBridge(cfg, controller=ctrl)
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the re-init acts
+    await bridge.initialize()
+    try:
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+        if link == "read_only_no_sample":
+            with ctrl._sample_lock:
+                ctrl.sends_samples = False
+                ctrl.telemetry = None
+        else:
+            ctrl._new_sample(device_enabled=True)  # the board latched on by itself
+        mark = len(log)
+        if link == "writable":
+            await bridge.initialize()
+            assert _motor_writes(log, "ctrl", mark)[:1] == ["disable_resistance"]
+            assert ctrl.telemetry.device_enabled is False
+            assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+            return
+        with pytest.raises(motor_bridge_mod.DisengageNotConfirmedError, match="read-only"):
+            await bridge.initialize()
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+    finally:
+        await _stop_loop(bridge)
+
+
 async def test_reinit_with_weight_off_sends_no_motor_command(monkeypatch):
     """Normal re-init (IDLE, weight off) behaves as before: no disengage, no other motor write."""
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)

@@ -792,7 +792,14 @@ class MotorBridge:
         weight_enabled True and raises DisengageNotConfirmedError. A later initialize() retries.
         """
         was_state = self.state
-        possibly_on = self.weight_enabled or was_state != "IDLE_WEIGHT_OFF"
+        # IDLE_WEIGHT_OFF with weight_enabled False is only the daemon's record: on a live link
+        # the board's own latch must read off in its newest sample too (it can latch on by
+        # itself, e.g. a handle button the firmware handles). Otherwise the weight may be on.
+        possibly_on = (
+            self.weight_enabled
+            or was_state != "IDLE_WEIGHT_OFF"
+            or not self._read_only_latch_off()
+        )
         self.port = self._detect_port()
         logger.info("Connecting to physical Tonal motor on %s", self.port)
         disengage_error: Optional[BaseException] = None
@@ -1864,9 +1871,9 @@ class MotorBridge:
         return not self.mock_mode and not self._motor_commands_allowed()
 
     def _read_only_latch_off(self) -> bool:
-        """After a read-only bring-up or reconnect (no disengage could be sent): True only if the
-        board's own enable latch reads off in its newest telemetry sample. On, or no sample yet,
-        is not reported as off."""
+        """True only if the board's own enable latch reads off in its newest telemetry sample. On,
+        or no sample yet, is not reported as off. Used after a read-only bring-up or reconnect (no
+        disengage could be sent), and before a bring-up decides it needn't send one."""
         sample = getattr(self._controller, "telemetry", None)
         return getattr(sample, "device_enabled", None) is False
 
