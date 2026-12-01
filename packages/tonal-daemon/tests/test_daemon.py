@@ -1600,7 +1600,6 @@ async def test_enable_that_raises_after_a_possible_send_counts_weight_as_on(monk
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     log: list = []
     ctrl = LinkFakeController("ctrl", log)
-
     def disable_fails():
         log.append(("ctrl", "disable_resistance"))
         raise OSError(5, "write failed: [Errno 5] I/O error")

@@ -2,6 +2,9 @@
 
 Complete Guide to Rooting Tonal V1 (`tonal-freedom`), Blocking OTA Updates, and Installing the On-Device `swonal-ui` Stack
 
+> [!CAUTION]
+> **Use at Your Own Risk:** Rooting, flashing partitions, and running community-maintained motor-control software carry real risks of **personal injury (up to 200 lb motorized force)**, **permanently bricking your device**, and **voiding manufacturer warranty/support**. This software and guide are provided **AS IS** with no warranty ([LICENSE](LICENSE)) and are **not affiliated with or endorsed by Tonal Systems, Inc.** Read [DISCLAIMER.md](DISCLAIMER.md) before proceeding.
+
 # **Hardware & High-Force Motor Safety Warnings**
 
 1. **Unplug Power Before Opening:** Always switch off the Tonal's power switch and unplug the AC cord before removing the front panel's screws (position the right arm first, see Phase 1 step 1).  

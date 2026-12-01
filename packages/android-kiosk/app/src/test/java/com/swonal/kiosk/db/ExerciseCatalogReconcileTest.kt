@@ -41,21 +41,31 @@ class ExerciseCatalogReconcileTest {
         val dirty: Int,
         val catalogKey: String?,
         val catalogRev: Int?,
-        val catalogHash: String?
+        val catalogHash: String?,
+        /** Catalog part 3 columns as stored (null = unset). */
+        val muscleGroups: String? = null,
+        val place: String? = null,
+        val sides: String? = null,
+        val tracking: String? = null,
+        val unilateral: Int = 0,
+        val muscleGroup: String = ""
     )
 
     private fun rows(): List<Row> = runBlocking {
         db.withDb { c ->
             c.prepare(
                 "SELECT id, name, recommended_rotation, allowed_rotations, notes, media_url, updated_at_ms, deleted_at_ms, " +
-                    "dirty_sync, catalog_key, catalog_rev, catalog_hash FROM exercises ORDER BY id"
+                    "dirty_sync, catalog_key, catalog_rev, catalog_hash, muscle_groups, place, sides, tracking, unilateral, " +
+                    "muscle_group FROM exercises ORDER BY id"
             ).useStmt { s ->
                 val out = mutableListOf<Row>()
                 while (s.step()) {
                     out += Row(
                         s.getText(0), s.getText(1), s.getInt(2), s.getText(3), db.getNullableText(s, 4),
                         db.getNullableText(s, 5), s.getLong(6), db.getNullableLong(s, 7), s.getInt(8),
-                        db.getNullableText(s, 9), db.getNullableLong(s, 10)?.toInt(), db.getNullableText(s, 11)
+                        db.getNullableText(s, 9), db.getNullableLong(s, 10)?.toInt(), db.getNullableText(s, 11),
+                        db.getNullableText(s, 12), db.getNullableText(s, 13), db.getNullableText(s, 14),
+                        db.getNullableText(s, 15), s.getInt(16), s.getText(17)
                     )
                 }
                 out
@@ -127,10 +137,17 @@ class ExerciseCatalogReconcileTest {
     @Test
     fun `managedHash matches the server-app vectors byte for byte`() {
         fun hash(key: String) = entry(key).managed().managedHash()
-        assertEquals("5d5483db3ade4f3e912ca7118c8d5bf703ab76f46a8452aa96957b1dbd75c058", hash("bench-press"))
-        assertEquals("587a6f4cf51635925d56f36cd3f73054d500baf5874a6cda37e2f216e00cb76c", hash("cable-fly"))
-        assertEquals("a6e85ca5de43b203ca5bdbfe89396701b14f6ad10acce196ea50af64fefc6da4", hash("push-up"))
-        assertEquals("2fd9ee850ffb1a8492177930dc89894f2d23ee0dab208711f929f3b4125bdf22", hash("single-arm-chest-press"))
+        assertEquals("51f982010d873eecdd1dc501be62f2ee53eb130acb476161573b4b05f11685ca", hash("bench-press"))
+        assertEquals("a51e21fd8890debbfd1d1ea9a1cb321d39a9568b4b042f7c8ac0550409ac5c61", hash("cable-fly"))
+        assertEquals("4aa8ba7c46b2e9120674ccf3310cfd3bf388737666bc057150430c1b9b7b54c2", hash("push-up"))
+        assertEquals("0bdaed6e511beea242b760b5b27a2a142e7771f86b72c8fdf46339b4b478ee62", hash("alternating-reverse-lunge"))
+        assertEquals("92e8ace80b80499e3e4b0af9ea93cbf8005a395c4a0f1c748f04f0c53102889b", hash("single-arm-chest-press"))
+        // The previous version's hash (no muscleGroups, sides, place, tracking), still recognised on upgrade.
+        fun part2(key: String) = entry(key).managed().part2Hash()
+        assertEquals("5d5483db3ade4f3e912ca7118c8d5bf703ab76f46a8452aa96957b1dbd75c058", part2("bench-press"))
+        assertEquals("587a6f4cf51635925d56f36cd3f73054d500baf5874a6cda37e2f216e00cb76c", part2("cable-fly"))
+        assertEquals("a6e85ca5de43b203ca5bdbfe89396701b14f6ad10acce196ea50af64fefc6da4", part2("push-up"))
+        assertEquals("2fd9ee850ffb1a8492177930dc89894f2d23ee0dab208711f929f3b4125bdf22", part2("single-arm-chest-press"))
         // JSON.stringify(['Café — “quoted” \\ "x"', [], '', '']) in server-app's test.
         assertEquals(
             "58bdc02873e5003fcf7df951857ba9107ae2acc9bb291f2ec608c8a42acba968",
@@ -148,6 +165,16 @@ class ExerciseCatalogReconcileTest {
         assertTrue(withEntry("bench-press") { it.copy(allowedRotations = listOf(5, 4)) }.validate().any { "sorted" in it })
         assertTrue(withEntry("bench-press") { it.copy(rev = 0) }.validate().any { "rev" in it })
         assertTrue(withEntry("bench-press") { it.copy(name = "Cable Fly") }.validate().any { "duplicate name" in it })
+        assertTrue(withEntry("bench-press") { it.copy(muscleGroups = emptyList()) }.validate().any { "muscleGroups is empty" in it })
+        assertTrue(withEntry("bench-press") { it.copy(muscleGroups = listOf("Chest", " ")) }.validate().any { "blank value" in it })
+        assertTrue(withEntry("bench-press") { it.copy(muscleGroups = listOf("Chest", "Chest")) }.validate().any { "duplicate" in it })
+        assertTrue(withEntry("bench-press") { it.copy(muscleGroups = listOf("Chest", " Back ")) }.validate().any { "spaces around it" in it })
+        assertTrue(withEntry("bench-press") { it.copy(muscleGroup = " Chest", muscleGroups = listOf(" Chest")) }.validate().any { "spaces around it" in it })
+        assertTrue(withEntry("bench-press") { it.copy(muscleGroups = listOf("Arms", "Chest")) }.validate().any { "muscleGroups[0]" in it })
+        assertTrue(withEntry("bench-press") { it.copy(place = "gym") }.validate().any { "place gym" in it })
+        assertTrue(withEntry("bench-press") { it.copy(sides = "both") }.validate().any { "sides both" in it })
+        assertTrue(withEntry("bench-press") { it.copy(sides = "one-side") }.validate().any { "unilateral must be" in it })
+        assertTrue(withEntry("bench-press") { it.copy(tracking = "distance") }.validate().any { "tracking distance" in it })
     }
 
     @Test
@@ -187,7 +214,7 @@ class ExerciseCatalogReconcileTest {
 
         val report = run(dirty = true)
         assertEquals(0, report.inserted)
-        assertEquals(48, report.updated) // minus the renamed one and Push-Up (values never changed)
+        assertEquals(49, report.updated) // minus the renamed one (Push-Up gets its newer place field)
         assertEquals(50, rows().size)
         val fly = row(legacy("cable-fly").ids.single())!!
         assertEquals(4, fly.recommendedRotation)
@@ -204,8 +231,13 @@ class ExerciseCatalogReconcileTest {
         assertEquals(0, bench.dirty)
         assertNull(row(entry("bench-press").id))
         val pushUp = row(legacy("push-up").ids.single())!!
-        assertEquals(1_700_000_000_000L, pushUp.updatedAtMs, "already current: linked, not stamped")
+        assertEquals(1_700_000_000_001L, pushUp.updatedAtMs, "an old seed's values: updated, stamped + 1 ms")
         assertEquals("push-up", pushUp.catalogKey)
+        assertEquals("off-tonal", pushUp.place)
+        row(legacy("alternating-reverse-lunge").ids.single())!!.let {
+            assertEquals("alternating", it.sides)
+            assertEquals(1, it.unilateral)
+        }
 
         val settled = rows()
         run(dirty = true)
@@ -561,5 +593,225 @@ class ExerciseCatalogReconcileTest {
             assertEquals("cable-fly", it.catalogKey)
         }
         assertEquals(1, rows().count { it.catalogKey == "cable-fly" })
+    }
+
+    /** As the previous version left a row: its hash, rev 1, and none of the newer fields. */
+    private fun asPart2(key: String) {
+        val e = entry(key)
+        val part2 = e.managed().part2Hash()
+        exec(
+            "UPDATE exercises SET muscle_groups = NULL, place = NULL, sides = NULL, tracking = NULL, " +
+                "catalog_rev = 1, catalog_hash = '$part2' WHERE id = '${e.id}'"
+        )
+    }
+
+    @Test
+    fun `an install upgraded from the previous version - 48 linked, Push-Up and the lunge updated, rerun silent`() {
+        run()
+        for (e in entries) asPart2(e.key)
+        exec("UPDATE exercises SET updated_at_ms = 5000")
+        val report = run(dirty = true)
+        assertEquals(0, report.inserted)
+        assertEquals(2, report.updated)
+        assertEquals(48, report.linked)
+        assertEquals(emptyList<String>(), report.skipped)
+        row(entry("push-up").id)!!.let {
+            assertEquals("off-tonal", it.place)
+            assertEquals("together", it.sides)
+            assertEquals("[\"Chest\"]", it.muscleGroups)
+            assertEquals("reps", it.tracking)
+            assertEquals(2, it.catalogRev)
+            assertEquals(entry("push-up").managed().managedHash(), it.catalogHash)
+            assertEquals(5001L, it.updatedAtMs)
+            assertEquals(1, it.dirty)
+        }
+        row(entry("alternating-reverse-lunge").id)!!.let {
+            assertEquals("alternating", it.sides)
+            assertEquals(1, it.unilateral)
+            assertEquals(2, it.catalogRev)
+        }
+        row(entry("bench-press").id)!!.let {
+            assertEquals(entry("bench-press").managed().managedHash(), it.catalogHash, "hash moved to the new formula")
+            assertEquals(1, it.catalogRev)
+            assertEquals(5000L, it.updatedAtMs, "bookkeeping only")
+            assertEquals(0, it.dirty)
+            assertNull(it.place, "newer fields stay unset; they read as the defaults")
+        }
+        val settled = rows()
+        assertEquals(CatalogReconcileReport(), run(dirty = true))
+        assertEquals(settled, rows())
+    }
+
+    @Test
+    fun `a previous-version hash on a row whose newer fields are set counts as an edit`() {
+        run()
+        val pushUp = entry("push-up").id
+        // Someone on this version set Push-Up back to on-Tonal, then an older peer synced its own hash in.
+        exec(
+            "UPDATE exercises SET place = 'tonal', catalog_rev = 1, " +
+                "catalog_hash = '${entry("push-up").managed().part2Hash()}' WHERE id = '$pushUp'"
+        )
+        val before = rows()
+        val report = run()
+        assertEquals(0, report.updated)
+        assertEquals(before, rows())
+    }
+
+    @Test
+    fun `rows whose newer fields an older peer dropped count as untouched, and the fields stay unset`() {
+        run()
+        // The same row could carry an owner's change to one of these fields, made on a newer engine that
+        // still holds it, so the values the rows are judged with are never stored.
+        exec("UPDATE exercises SET muscle_groups = NULL, place = NULL, sides = NULL, tracking = NULL, updated_at_ms = 5000")
+        val before = rows()
+        assertEquals(CatalogReconcileReport(), run(dirty = true))
+        assertEquals(before, rows())
+    }
+
+    @Test
+    fun `a dropped-fields row whose demo media is filled is stamped, and the dropped fields stay unset`() {
+        run()
+        val pushUp = entry("push-up")
+        exec(
+            "UPDATE exercises SET muscle_groups = NULL, place = NULL, sides = NULL, tracking = NULL, media_url = NULL, " +
+                "updated_at_ms = 5000 WHERE id = '${pushUp.id}'"
+        )
+        assertEquals(1, run(dirty = true).updated)
+        row(pushUp.id)!!.let {
+            assertEquals(pushUp.mediaUrl, it.mediaUrl)
+            assertNull(it.place)
+            assertNull(it.sides)
+            assertNull(it.tracking)
+            assertNull(it.muscleGroups)
+            assertEquals(5001L, it.updatedAtMs)
+            assertEquals(1, it.dirty)
+        }
+        val settled = rows()
+        assertEquals(CatalogReconcileReport(), run(dirty = true))
+        assertEquals(settled, rows())
+    }
+
+    @Test
+    fun `a dropped-fields row holding an older rev is moved to the current rev, the dropped fields stay unset`() {
+        run()
+        val pushUp = entry("push-up")
+        val v1 = pushUp.copy(rev = 1, notes = "Old push-up cue.")
+        exec(
+            "UPDATE exercises SET muscle_groups = NULL, place = NULL, sides = NULL, tracking = NULL, notes = 'Old push-up cue.', " +
+                "catalog_rev = 1, catalog_hash = '${v1.managed().managedHash()}', updated_at_ms = 5000 WHERE id = '${pushUp.id}'"
+        )
+        assertEquals(1, run(dirty = true).updated)
+        row(pushUp.id)!!.let {
+            assertEquals(pushUp.notes, it.notes)
+            assertNull(it.place)
+            assertNull(it.sides)
+            assertNull(it.tracking)
+            assertNull(it.muscleGroups)
+            assertEquals(2, it.catalogRev)
+            assertEquals(pushUp.managed().managedHash(), it.catalogHash)
+            assertEquals(5001L, it.updatedAtMs)
+        }
+        val settled = rows()
+        assertEquals(CatalogReconcileReport(), run(dirty = true))
+        assertEquals(settled, rows())
+    }
+
+    @Test
+    fun `a row with only some newer fields dropped keeps the ones it holds and leaves the rest unset`() {
+        run()
+        val lunge = entry("alternating-reverse-lunge")
+        val old = lunge.copy(rev = 1, notes = "Old cue.")
+        exec(
+            "UPDATE exercises SET muscle_groups = NULL, place = NULL, tracking = NULL, notes = 'Old cue.', " +
+                "catalog_rev = 1, catalog_hash = '${old.managed().managedHash()}', updated_at_ms = 5000 WHERE id = '${lunge.id}'"
+        )
+        assertEquals(1, run(dirty = true).updated)
+        row(lunge.id)!!.let {
+            assertEquals(lunge.notes, it.notes)
+            assertEquals("alternating", it.sides)
+            assertNull(it.place)
+            assertNull(it.tracking)
+            assertNull(it.muscleGroups)
+            assertEquals(lunge.managed().managedHash(), it.catalogHash)
+        }
+    }
+
+    @Test
+    fun `a dropped field the catalog changes is written, the ones it keeps stay unset`() {
+        run()
+        // Push-Up as a newer engine's rev 1 wrote it (on-Tonal), the fields then dropped by an older peer.
+        // Rev 2 makes it off-Tonal: the catalog's own change, so it is stored.
+        val pushUp = entry("push-up")
+        val v1 = pushUp.copy(rev = 1, place = "tonal")
+        exec(
+            "UPDATE exercises SET muscle_groups = NULL, place = NULL, sides = NULL, tracking = NULL, " +
+                "catalog_rev = 1, catalog_hash = '${v1.managed().managedHash()}', updated_at_ms = 5000 WHERE id = '${pushUp.id}'"
+        )
+        assertEquals(1, run(dirty = true).updated)
+        row(pushUp.id)!!.let {
+            assertEquals("off-tonal", it.place)
+            assertNull(it.sides)
+            assertNull(it.tracking)
+            assertNull(it.muscleGroups)
+            assertEquals(2, it.catalogRev)
+        }
+        val settled = rows()
+        assertEquals(CatalogReconcileReport(), run(dirty = true))
+        assertEquals(settled, rows())
+    }
+
+    @Test
+    fun `a dropped field is recognised by its hash when the new rev changes it back to the default`() {
+        run()
+        // Push-Up as rev 2 wrote it (off-Tonal), the fields then dropped by an older peer. A rev 3 that makes
+        // it on-Tonal again and changes its notes still applies: the hash proves the row held off-Tonal.
+        val pushUp = entry("push-up")
+        exec("UPDATE exercises SET muscle_groups = NULL, place = NULL, sides = NULL, tracking = NULL, updated_at_ms = 5000 WHERE id = '${pushUp.id}'")
+        val rev3 = withEntry("push-up") { it.copy(rev = 3, place = "tonal", notes = "New push-up cue.") }
+        val report = run(rev3, dirty = true)
+        assertEquals(1, report.updated)
+        assertEquals(emptyList<String>(), report.skipped)
+        row(pushUp.id)!!.let {
+            assertEquals("New push-up cue.", it.notes)
+            assertEquals("tonal", it.place)
+            assertNull(it.sides)
+            assertNull(it.tracking)
+            assertNull(it.muscleGroups)
+            assertEquals(3, it.catalogRev)
+            assertEquals(5001L, it.updatedAtMs)
+        }
+        val settled = rows()
+        assertEquals(CatalogReconcileReport(), run(rev3, dirty = true))
+        assertEquals(settled, rows())
+    }
+
+    @Test
+    fun `a user edit of a newer field is kept`() = runBlocking {
+        run()
+        val pushUp = entry("push-up").id
+        val edited = db.updateExercise(pushUp, place = "tonal")!!
+        assertEquals("tonal", edited.place)
+        val before = rows()
+        val report = run()
+        assertEquals(0, report.updated)
+        assertEquals(before, rows())
+        assertEquals("tonal", db.getExerciseById(pushUp)!!.place)
+    }
+
+    @Test
+    fun `a newer move never adopts a differently named user row that holds its values`() {
+        run()
+        val newMove = entry("bench-press").copy(
+            id = "0f8e6a52-4c1d-5b7e-9a3f-2d5c8b1e7a93", key = "zz-press-variant", name = "Press Variant (test)"
+        )
+        val mine = insertLegacyRow(newMove.asLegacyValues(), name = "My Press Copy")
+        val report = run(ExerciseCatalogTest.builtIn(entries + newMove))
+        assertEquals(1, report.inserted)
+        assertEquals(emptyList<String>(), report.skipped)
+        row(mine)!!.let {
+            assertNull(it.catalogKey, "the user's own row stays theirs")
+            assertEquals("My Press Copy", it.name)
+        }
+        assertEquals("zz-press-variant", row(newMove.id)!!.catalogKey)
     }
 }

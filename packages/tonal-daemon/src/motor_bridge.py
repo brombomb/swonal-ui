@@ -297,7 +297,6 @@ class LinkLostDuringBringUpError(RuntimeError):
     does after any link loss (new link, disengage first and confirmed).
     """
 
-
 class _LatchSampleTap:
     """Collects the board's enable latch from every motor telemetry frame while capturing.
 
@@ -1871,7 +1870,6 @@ class MotorBridge:
         self._last_cable_activity_ts = time.monotonic()
         self._last_activity_cable_pos = None
         self._prev_cable_pos = None
-
     async def _wait_for_board_resistance_off(
         self, ctrl: Any, before: Any, tap: Optional[_LatchSampleTap] = None
     ) -> None:

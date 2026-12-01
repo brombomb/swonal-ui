@@ -29,6 +29,18 @@ class AccessoriesTest {
     }
 
     @Test
+    fun `an exercise's accessory is read with the catalog's names`() {
+        // As AccessoryCatalog (and the daemon) spell them, so a lifter default can't replace straps.
+        assertEquals("ANKLE_STRAPS", Accessories.resolve("ankle straps", null, "BAR"))
+        assertEquals("ANKLE_STRAPS", Accessories.resolve("Ankle-Straps", null, "HANDLES"))
+        assertEquals("HANDLES", Accessories.resolve(" bar ", null, "HANDLES"))
+        // An unknown one stays as stored, upper-cased, as before.
+        assertEquals("KETTLEBELL", Accessories.resolve("kettlebell"))
+        // Picks and defaults are the selectable subset of the same names.
+        assertEquals(Accessories.SELECTABLE, AccessoryCatalog.ATTACHMENT_BUTTONS.filter { Accessories.normalize(it) != null })
+    }
+
+    @Test
     fun `unknown or blank values are treated as unset`() {
         assertNull(Accessories.normalize("KETTLEBELL"))
         assertNull(Accessories.normalize("BODYWEIGHT"))

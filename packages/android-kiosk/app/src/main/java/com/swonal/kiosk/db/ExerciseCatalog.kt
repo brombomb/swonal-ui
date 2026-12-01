@@ -2,6 +2,7 @@ package com.swonal.kiosk.db
 
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.Exercise
+import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.util.CryptoCompat
 import kotlinx.serialization.Serializable
@@ -19,7 +20,10 @@ data class CatalogExercise(
     /** Content revision: bumped when the entry changes, so installs apply the new values. */
     val rev: Int = 1,
     val name: String,
+    /** muscleGroups[0]; kept for older peers. */
     val muscleGroup: String,
+    /** Every muscle group the move works, main one first. */
+    val muscleGroups: List<String> = emptyList(),
     val accessory: String,
     val recommendedHeight: Int,
     val recommendedRotation: Int,
@@ -27,7 +31,14 @@ data class CatalogExercise(
     val allowedHeights: List<Int>,
     val allowedRotations: List<Int>,
     val allowedAngles: List<Int>,
+    /** sides != together; kept for older peers. */
     val unilateral: Boolean,
+    /** together, alternating (rep by rep) or one-side (all reps per side). */
+    val sides: String = "",
+    /** tonal or off-tonal. */
+    val place: String = "",
+    /** reps or time. */
+    val tracking: String = "",
     val notes: String,
     val mediaUrl: String
 ) {
@@ -46,11 +57,16 @@ data class CatalogExercise(
         allowedRotations = allowedRotations,
         allowedAngles = allowedAngles,
         catalogKey = key,
-        catalogRev = rev
+        catalogRev = rev,
+        muscleGroups = muscleGroups,
+        place = place,
+        sides = sides,
+        tracking = tracking
     )
 
     fun managed(): ManagedExercise = ManagedExercise(
         name = name,
+        muscleGroups = muscleGroups,
         muscleGroup = muscleGroup,
         accessory = accessory,
         recommendedHeight = recommendedHeight,
@@ -60,6 +76,9 @@ data class CatalogExercise(
         allowedRotations = allowedRotations.sorted(),
         allowedAngles = allowedAngles.sorted(),
         unilateral = unilateral,
+        sides = sides,
+        place = place,
+        tracking = tracking,
         notes = notes
     )
 
@@ -101,9 +120,11 @@ data class LegacyEntry(
 @Serializable
 data class LegacySeedFile(val entries: List<LegacyEntry> = emptyList())
 
-/** The exercise columns the catalog manages (everything [managedHash] covers). */
+/** The exercise columns the catalog manages (everything [managedHash] covers); effective values. */
 data class ManagedExercise(
     val name: String,
+    /** The effective list (a row with none means [muscleGroup]). */
+    val muscleGroups: List<String>,
     val muscleGroup: String,
     val accessory: String,
     val recommendedHeight: Int,
@@ -113,14 +134,41 @@ data class ManagedExercise(
     val allowedRotations: List<Int>,
     val allowedAngles: List<Int>,
     val unilateral: Boolean,
+    val sides: String,
+    val place: String,
+    val tracking: String,
     val notes: String?
 ) {
     /**
      * SHA-256 hex of the compact JSON array of the managed fields, byte-identical with server-app
      * (synced as catalogHash: "the content the catalog last wrote to this row"). mediaUrl is not
-     * managed, so a custom demo URL never blocks a catalog fix. A later field is appended at the end.
+     * managed, so a custom demo URL never blocks a catalog fix.
      */
     fun managedHash(): String = CatalogHash.sha256OfJson(
+        listOf(
+            name,
+            muscleGroups,
+            muscleGroup,
+            accessory,
+            recommendedHeight,
+            recommendedRotation,
+            recommendedAngle,
+            allowedHeights.sorted(),
+            allowedRotations.sorted(),
+            allowedAngles.sorted(),
+            unilateral,
+            sides,
+            place,
+            tracking,
+            notes ?: ""
+        )
+    )
+
+    /**
+     * The hash the previous version (before muscleGroups, sides, place and tracking) wrote. A row whose
+     * catalogHash is this, and that has none of the newer fields yet, is still untouched.
+     */
+    fun part2Hash(): String = CatalogHash.sha256OfJson(
         listOf(
             name,
             muscleGroup,
@@ -170,9 +218,20 @@ data class ManagedExercise(
             allowedRotations = ex.allowedRotations.sorted(),
             allowedAngles = ex.allowedAngles.sorted(),
             unilateral = ex.unilateral,
-            notes = ex.notes
+            sides = ex.sides,
+            place = ex.place,
+            tracking = ex.tracking,
+            notes = ex.notes,
+            muscleGroups = ExerciseFields.effectiveMuscleGroups(ex.muscleGroups, ex.muscleGroup)
         )
     }
+
+    /** The newer fields at their defaults (an older seed never wrote anything else). */
+    fun newerFieldsAtDefaults(): Boolean =
+        muscleGroups == listOf(muscleGroup) &&
+            place == ExerciseFields.PLACE_TONAL &&
+            sides == ExerciseFields.defaultSides(unilateral) &&
+            tracking == ExerciseFields.TRACKING_REPS
 }
 
 object ExerciseCatalog {
@@ -237,6 +296,24 @@ class BuiltInExerciseCatalog(
             if (e.rev < 1) errors += "$at: rev ${e.rev} is not an integer >= 1"
             if (e.name.isBlank()) errors += "$at: name is blank"
             if (e.muscleGroup.isBlank()) errors += "$at: muscleGroup is blank"
+            if (e.muscleGroups.isEmpty()) errors += "$at: muscleGroups is empty"
+            if (e.muscleGroups.any { it.isBlank() }) {
+                errors += "$at: muscleGroups has a blank value"
+            } else if (e.muscleGroups.any { it != it.trim() }) {
+                // Stored trimmed (encodeMuscleGroups), so an untrimmed value would hash differently from its row.
+                errors += "$at: muscleGroups has a value with spaces around it"
+            }
+            if (e.muscleGroups.toSet().size != e.muscleGroups.size) errors += "$at: muscleGroups has a duplicate"
+            if (e.muscleGroups.isNotEmpty() && e.muscleGroups[0] != e.muscleGroup) errors += "$at: muscleGroup must be muscleGroups[0]"
+            if (e.place !in ExerciseFields.PLACES) errors += "$at: place ${e.place} is not one of ${ExerciseFields.PLACES.joinToString(", ")}"
+            if (e.sides !in ExerciseFields.SIDES) {
+                errors += "$at: sides ${e.sides} is not one of ${ExerciseFields.SIDES.joinToString(", ")}"
+            } else if (e.unilateral != (e.sides != ExerciseFields.SIDES_TOGETHER)) {
+                errors += "$at: unilateral must be (sides != together)"
+            }
+            if (e.tracking !in ExerciseFields.TRACKINGS) {
+                errors += "$at: tracking ${e.tracking} is not one of ${ExerciseFields.TRACKINGS.joinToString(", ")}"
+            }
             for (axis in listOf(
                 Axis("Height", e.recommendedHeight, e.allowedHeights, ArmPositionSets.HEIGHT_RANGE),
                 Axis("Rotation", e.recommendedRotation, e.allowedRotations, ArmPositionSets.ROTATION_RANGE),

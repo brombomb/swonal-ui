@@ -2,6 +2,8 @@ package com.swonal.kiosk.model
 
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
@@ -13,6 +15,7 @@ import kotlinx.serialization.json.JsonDecoder
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.intOrNull
@@ -94,7 +97,13 @@ data class TelemetryFrame(
      * when the daemon is unreachable), not one the daemon just sent: shown, but never evidence of
      * the motor's current state.
      */
-    val snapshot: Boolean = false
+    val snapshot: Boolean = false,
+    /**
+     * Set by the daemon while its link to the motor board is down and it reconnects: the values
+     * aren't live, and it refuses any load sent with `require_disengaged` (code LINK_LOST). Older
+     * daemons never send it.
+     */
+    @SerialName("link_lost") val linkLost: Boolean = false
 )
 
 @Serializable
@@ -128,8 +137,103 @@ data class Exercise(
     val allowedAngles: List<Int> = emptyList(),
     /** Built-in catalog key (packages/catalog); null = the user's own exercise. */
     val catalogKey: String? = null,
-    val catalogRev: Int? = null
+    val catalogRev: Int? = null,
+    /** Every muscle group the move works, main one ([muscleGroup]) first; rows read from the DB carry at least one. */
+    val muscleGroups: List<String> = emptyList(),
+    /** "tonal" or "off-tonal" (see [ExerciseFields]). */
+    val place: String = ExerciseFields.PLACE_TONAL,
+    /** "together", "alternating" or "one-side"; [unilateral] is always sides != together. */
+    val sides: String = ExerciseFields.defaultSides(unilateral),
+    /** "reps" or "time". */
+    val tracking: String = ExerciseFields.TRACKING_REPS
 )
+
+/**
+ * The exercise fields added with the catalog's part 3 (muscleGroups, place, sides, tracking), and the
+ * rules that keep them consistent with the older muscle_group / unilateral columns. Same rules as
+ * server-app's utils/exerciseFields.ts.
+ *
+ * Each is stored nullable: NULL means "no value yet" (a row written before these fields existed, or
+ * by an older peer that doesn't send them); reads use the effective value. Creates on this version
+ * store all four and no write clears one; an update stores only what it changes, so an unset field
+ * is never filled with a guess (see SwonalDatabase.updateExercise).
+ */
+object ExerciseFields {
+    const val PLACE_TONAL = "tonal"
+    const val PLACE_OFF_TONAL = "off-tonal"
+    const val SIDES_TOGETHER = "together"
+    const val SIDES_ALTERNATING = "alternating"
+    const val SIDES_ONE_SIDE = "one-side"
+    const val TRACKING_REPS = "reps"
+    const val TRACKING_TIME = "time"
+
+    val PLACES = listOf(PLACE_TONAL, PLACE_OFF_TONAL)
+
+    /** At most this many muscle groups per exercise (REST and the resolver below; server-app's sync limit). */
+    const val MAX_MUSCLE_GROUPS = 12
+    val SIDES = listOf(SIDES_TOGETHER, SIDES_ALTERNATING, SIDES_ONE_SIDE)
+    val TRACKINGS = listOf(TRACKING_REPS, TRACKING_TIME)
+
+    fun defaultSides(unilateral: Boolean): String = if (unilateral) SIDES_ONE_SIDE else SIDES_TOGETHER
+
+    fun placeOrNull(v: String?): String? = v?.takeIf { it in PLACES }
+    fun sidesOrNull(v: String?): String? = v?.takeIf { it in SIDES }
+    fun trackingOrNull(v: String?): String? = v?.takeIf { it in TRACKINGS }
+
+    /** Trims values, drops blanks and duplicates; the order of first appearance is kept. */
+    fun cleanMuscleGroups(groups: List<String>?): List<String> =
+        groups.orEmpty().map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+
+    /** The stored list, or [muscleGroup] when there is none. */
+    fun effectiveMuscleGroups(stored: List<String>?, muscleGroup: String): List<String> =
+        cleanMuscleGroups(stored).ifEmpty { listOf(muscleGroup) }
+
+    fun effectiveSides(stored: String?, unilateral: Boolean): String = sidesOrNull(stored) ?: defaultSides(unilateral)
+
+    /** What a write stores: null = leave that column as it is. */
+    data class SidesWrite(val sides: String?, val unilateral: Boolean?)
+
+    /**
+     * Keeps sides and unilateral consistent on a write. [sides] wins when given. A writer that sends only
+     * [unilateral] keeps a stored sides value that still agrees with it, turns together into one-side
+     * (true) or anything into together (false), and leaves an unset sides unset (it follows unilateral).
+     */
+    fun resolveSidesWrite(sides: String?, unilateral: Boolean?, storedSides: String?): SidesWrite {
+        val given = sidesOrNull(sides)
+        if (given != null) return SidesWrite(given, given != SIDES_TOGETHER)
+        if (unilateral == null) return SidesWrite(null, null)
+        val current = sidesOrNull(storedSides) ?: return SidesWrite(null, unilateral)
+        if (!unilateral) return SidesWrite(SIDES_TOGETHER, false)
+        return SidesWrite(if (current == SIDES_TOGETHER) SIDES_ONE_SIDE else current, true)
+    }
+
+    /** What a write stores: null = leave that column as it is. */
+    data class MuscleGroupsWrite(val muscleGroup: String?, val muscleGroups: List<String>?)
+
+    /**
+     * Keeps muscleGroup = muscleGroups[0] on a write. A non-empty list sets both. A writer that sends only
+     * [muscleGroup] moves it to the front of a stored list, or leaves an unset list unset. A full list
+     * drops its last group to stay within [MAX_MUSCLE_GROUPS], so the result always passes sync.
+     */
+    fun resolveMuscleGroupsWrite(muscleGroup: String?, muscleGroups: List<String>?, storedList: List<String>?): MuscleGroupsWrite {
+        val list = cleanMuscleGroups(muscleGroups)
+        if (list.isNotEmpty()) return MuscleGroupsWrite(list.first(), list)
+        val group = muscleGroup?.trim()?.takeIf { it.isNotEmpty() } ?: return MuscleGroupsWrite(null, null)
+        val stored = cleanMuscleGroups(storedList)
+        if (stored.isEmpty() || stored.first() == group) return MuscleGroupsWrite(group, null)
+        return MuscleGroupsWrite(group, (listOf(group) + stored.filter { it != group }).take(MAX_MUSCLE_GROUPS))
+    }
+
+    /** Encoded muscle_groups column (JSON array of strings). */
+    fun encodeMuscleGroups(groups: List<String>): String =
+        com.swonal.kiosk.db.CatalogHash.stringify(cleanMuscleGroups(groups))
+
+    /** Stored muscle_groups JSON; NULL, '[]' or junk = none (reads as [muscle_group]). */
+    fun decodeMuscleGroups(raw: String?): List<String> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching { SwonalJson.decodeFromString(ListSerializer(String.serializer()), raw) }.getOrNull()?.let { cleanMuscleGroups(it) }.orEmpty()
+    }
+}
 
 @Serializable
 data class WorkoutBlockItem(
@@ -484,6 +588,17 @@ data class PrHit(
     val reps: Int
 )
 
+/**
+ * Field on set_weight / set_accessory: the daemon refuses the load if the weight is engaged, or its
+ * motor board link is down, when it runs (DECISIONS.md, `require_disengaged`). Kiosk-started loads
+ * set it; the lifter's own +/-, mode and attachment buttons don't. Daemons from before it ignore it.
+ */
+const val REQUIRE_DISENGAGED = "require_disengaged"
+/** [WsInboundMessage.ServerError.code] of a load refused with the weight engaged. */
+const val LOAD_REFUSED_ENGAGED = "ENGAGED"
+/** [WsInboundMessage.ServerError.code] of a load refused while the motor board link is down. */
+const val LOAD_REFUSED_LINK_LOST = "LINK_LOST"
+
 sealed interface WsInboundMessage {
     data object Pong : WsInboundMessage
     data class DaemonStatus(val connected: Boolean) : WsInboundMessage
@@ -492,7 +607,20 @@ sealed interface WsInboundMessage {
     data class WorkoutQueued(val workout: QueuedWorkoutPayload) : WsInboundMessage
     data class Safety(val event: SafetyEvent) : WsInboundMessage
     data class Handle(val event: HandleEvent) : WsInboundMessage
-    data class ServerError(val message: String) : WsInboundMessage
+    /**
+     * [command]: the command it answers, when the sender names it (the daemon does for
+     * expect_accessory and for a refused load). [code]: why, when the sender gives one.
+     */
+    data class ServerError(val message: String, val command: String? = null, val code: String? = null) : WsInboundMessage {
+        /**
+         * The daemon refused a set_weight or set_accessory sent with `require_disengaged`: the
+         * weight was engaged (ENGAGED) or its motor board link was down (LINK_LOST) when it ran,
+         * so nothing changed. No reply names the request it answers, and none comes on success.
+         */
+        val isLoadRefusal: Boolean
+            get() = (code == LOAD_REFUSED_ENGAGED || code == LOAD_REFUSED_LINK_LOST) &&
+                (command == "set_weight" || command == "set_accessory")
+    }
     data class SetLogged(val setLog: SetLog, val newPr: Boolean, val totalVolume: Double) : WsInboundMessage
     data class PartnerRotated(val userId: String, val targetWeightLb: Double, val exerciseId: String) : WsInboundMessage
     data class MusicUpdated(val userId: String, val provider: String) : WsInboundMessage
@@ -545,7 +673,9 @@ object WsMessageParser {
                     )
                 )
                 "error" -> WsInboundMessage.ServerError(
-                    message = obj["message"]?.jsonPrimitive?.content ?: "Unknown daemon error"
+                    message = obj["message"]?.jsonPrimitive?.content ?: "Unknown daemon error",
+                    command = obj["command"]?.jsonPrimitive?.contentOrNull,
+                    code = obj["code"]?.jsonPrimitive?.contentOrNull
                 )
                 "set_logged" -> {
                     val setLogEl = obj["setLog"] ?: return null

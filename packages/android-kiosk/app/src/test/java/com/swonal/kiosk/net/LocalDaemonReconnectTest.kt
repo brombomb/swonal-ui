@@ -4,6 +4,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import okhttp3.Dispatcher
+import okhttp3.OkHttpClient
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -15,15 +17,18 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import java.net.ServerSocket
+import java.util.concurrent.AbstractExecutorService
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * A local frame only shows the motor's state once the current connection's first frame has been
- * reconciled (the HANDLES restore check), so nothing from a dropped socket, or a reopened one before
- * its first frame, can admit an engage.
+ * Reconnecting to the local daemon. A local frame only shows the motor's state once the current
+ * connection's first frame has been reconciled (the HANDLES restore check), so nothing from a dropped
+ * socket, or a reopened one before its first frame, can admit an engage. And a handshake that fails
+ * before newWebSocket() returns never leaves the client holding a dead socket.
  */
 class LocalDaemonReconnectTest {
 
@@ -132,5 +137,67 @@ class LocalDaemonReconnectTest {
         client.stop()
         assertFalse(client.hasReconciledCurrentConnection())
         daemon2.close(1000, "done")
+    }
+
+    /**
+     * Runs each OkHttp call on its own thread but returns only once the call has finished or
+     * [waitMs] has passed. A call that fails fast (a refused loopback connect) therefore delivers
+     * its callback before `newWebSocket` returns: the ordering that, on a busy device, left the
+     * kiosk holding a dead socket after the daemon crash-loop test.
+     */
+    private class CallbackFirstExecutor(private val waitMs: Long = 300) : AbstractExecutorService() {
+        @Volatile private var shutdown = false
+        override fun execute(command: Runnable) {
+            val done = CountDownLatch(1)
+            Thread {
+                try { command.run() } finally { done.countDown() }
+            }.apply { isDaemon = true; start() }
+            done.await(waitMs, TimeUnit.MILLISECONDS)
+        }
+        override fun shutdown() { shutdown = true }
+        override fun shutdownNow(): MutableList<Runnable> { shutdown = true; return mutableListOf() }
+        override fun isShutdown() = shutdown
+        override fun isTerminated() = shutdown
+        override fun awaitTermination(timeout: Long, unit: TimeUnit) = true
+    }
+
+    private fun waitFor(timeoutMs: Long, condition: () -> Boolean): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (condition()) return true
+            Thread.sleep(50)
+        }
+        return condition()
+    }
+
+    @Test
+    fun `reconnects when a failed handshake reports before newWebSocket returns`() {
+        // A port with nothing listening: every connect is refused at once, like a daemon that is down.
+        val port = ServerSocket(0).use { it.localPort }
+        val client = OkHttpClient.Builder()
+            .dispatcher(Dispatcher(CallbackFirstExecutor()))
+            .connectTimeout(500, TimeUnit.MILLISECONDS)
+            .readTimeout(2, TimeUnit.SECONDS)
+            .build()
+        val daemon = LocalDaemonFailSafeClient({ "http://127.0.0.1:$port" }, scope, client = client)
+        val restarted = MockWebServer()
+        try {
+            daemon.start()
+            Thread.sleep(1200) // at least two refused attempts while the daemon is "down"
+
+            // The daemon comes back on the same port.
+            restarted.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                override fun onOpen(webSocket: WebSocket, response: Response) {}
+            }))
+            restarted.start(port)
+
+            assertTrue(
+                waitFor(8000) { daemon.connected.value },
+                "kiosk never reopened the daemon WebSocket after a fast handshake failure"
+            )
+        } finally {
+            daemon.stop()
+            runCatching { restarted.shutdown() }
+        }
     }
 }

@@ -20,6 +20,7 @@ import androidx.lifecycle.repeatOnLifecycle
 import com.swonal.kiosk.BuildConfig
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmPositionSets
+import com.swonal.kiosk.model.AutoCompleteSetTimer
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.net.AppUpdateManager
 import com.swonal.kiosk.net.BugReportContext
@@ -64,6 +65,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     private var liveDiagStatusTv: TextView? = null
     private var liveSyncStatusTv: TextView? = null
     private var latestVersionTv: TextView? = null
+    // Live value of the active profile's Auto-Complete Set timer row (Tab 0)
+    private var liveAutoCompleteTimerTv: TextView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -110,6 +113,12 @@ open class AppSettingsDialog : BaseSwonalDialog() {
 
         refreshChromeAndBody()
         observeLiveAdminTelemetry()
+        parentFragmentManager.setFragmentResultListener(
+            SafetyDisclaimerDialog.RESULT_KEY_SAFETY_DISMISSED,
+            viewLifecycleOwner
+        ) { _, _ ->
+            if (isAdded) dismissAllowingStateLoss()
+        }
         return rootView
     }
 
@@ -181,6 +190,10 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                     repo.uiStateFlow.collect { st ->
                         updateLiveSyncCard(st)
                         updateLiveDiagCard(st)
+                        liveAutoCompleteTimerTv?.let { tv ->
+                            val label = AutoCompleteSetTimer.label(st.autoCompleteTimerSec)
+                            if (tv.text.toString() != label) tv.text = label
+                        }
                         syncAccessoryRow(st)
                     }
                 }
@@ -256,6 +269,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         liveDiagStatusTv = null
         liveSyncStatusTv = null
         latestVersionTv = null
+        liveAutoCompleteTimerTv = null
         bodyContainer.removeAllViews()
         when (activeTab) {
             0 -> renderProfilesTab()
@@ -280,7 +294,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         val prefsCard = createSurfaceCard()
         prefsCard.addView(makeCardHeading(
             "Personal Preferences — ${activeUser?.name ?: "Active Lifter"}",
-            "Units, theme, form demo video, default accessory, VBT/symmetry telemetry, and accent color"
+            "Units, theme, form demo video, default accessory, VBT/symmetry telemetry, auto-complete set timer, and accent color"
         ))
 
         // Toggle rows: Theme, Units, Form Demo Video, VBT & Symmetry
@@ -351,6 +365,34 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             repo.cycleTelemetryDisplayMode()
         }
         prefsCard.addView(vbtRow)
+
+        // Auto-Complete Set timer (per profile, Off by default): Off / 5 / 10 / 20 s or exact seconds
+        val (autoRow, autoValTv) = makeLargeToggleRow(
+            "Auto-Complete Set Timer",
+            AutoCompleteSetTimer.label(ui.autoCompleteTimerSec)
+        )
+        liveAutoCompleteTimerTv = autoValTv
+        autoRow.setOnClickListener {
+            val fm = parentFragmentManager
+            if (!fm.isStateSaved && fm.findFragmentByTag("auto_complete_timer") == null) {
+                AutoCompleteTimerDialog().show(fm, "auto_complete_timer")
+            }
+        }
+        prefsCard.addView(autoRow)
+        prefsCard.addView(TextView(requireContext()).apply {
+            text = "After at least 1 rep, logs the set automatically once you stop (handles back at rest) or turn the weight off. Tap ✕ on the countdown to cancel."
+            textSize = 12f
+            setTextColor(p.textMuted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = -dp(4)
+                bottomMargin = dp(10)
+                marginStart = dp(4)
+                marginEnd = dp(4)
+            }
+        })
 
         // Accent Color Swatches
         prefsCard.addView(makeSectionLabel("Accent Color"))
@@ -939,6 +981,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         renderEmbeddedCloudSyncCard()
         renderEmbeddedExerciseCatalogCard()
         renderEmbeddedBugReportCard()
+        renderSafetyDisclaimerCard()
     }
 
     private fun renderVersionUpdateCard() {
@@ -1795,6 +1838,48 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52))
         }
         card.addView(sendBtn)
+        bodyContainer.addView(card)
+    }
+
+    private fun renderSafetyDisclaimerCard() {
+        val p = palette
+        val card = createSurfaceCard()
+        val acceptedVersion = app.prefs.safetyDisclaimerAcceptedVersion
+        val statusLabel = if (app.prefs.hasAcceptedSafetyDisclaimer) {
+            "Acknowledged (v$acceptedVersion) · Provided \"AS IS\" under the MIT License"
+        } else {
+            "Not yet acknowledged · Provided \"AS IS\" under the MIT License"
+        }
+        card.addView(makeCardHeading(
+            "Safety & Liability Notice",
+            "Review Swonal's motorized resistance safety warning, hardware risk notice, and non-affiliation disclaimer"
+        ))
+        card.addView(TextView(requireContext()).apply {
+            text = statusLabel
+            textSize = 13f
+            setTextColor(p.textMuted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        })
+        card.addView(makePillButton("View Safety & Liability Notice") {
+            if (repo.isWeightCurrentlyEngaged()) {
+                Toast.makeText(
+                    requireContext(),
+                    "Disengage weight before viewing the Safety Notice",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@makePillButton
+            }
+            val fm = parentFragmentManager
+            if (!fm.isStateSaved && fm.findFragmentByTag("safety_disclaimer") == null) {
+                SafetyDisclaimerDialog.newInstance(requireAcceptance = false).show(fm, "safety_disclaimer")
+            }
+        }.apply {
+            textSize = 14.5f
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
+        })
         bodyContainer.addView(card)
     }
 

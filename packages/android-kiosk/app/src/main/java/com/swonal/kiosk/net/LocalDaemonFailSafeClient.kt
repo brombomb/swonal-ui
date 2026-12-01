@@ -4,6 +4,7 @@ import com.swonal.kiosk.model.CalibrationStatus
 import com.swonal.kiosk.model.DaemonHealth
 import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.HandleEvent
+import com.swonal.kiosk.model.REQUIRE_DISENGAGED
 import com.swonal.kiosk.model.SafetyEvent
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
@@ -26,7 +27,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.MediaType.Companion.toMediaType
@@ -104,6 +107,9 @@ class LocalDaemonFailSafeClient(
 
     @Volatile
     private var webSocket: WebSocket? = null
+
+    // Guards opening a socket together with recording it in [webSocket]; see openSocket().
+    private val socketLock = Any()
     @Volatile
     private var lastFrameAtMs: Long = 0L
     @Volatile
@@ -123,6 +129,17 @@ class LocalDaemonFailSafeClient(
      */
     @Volatile
     var onTelemetryAccessory: ((frame: TelemetryFrame, firstOfConnection: Boolean, previousAccessory: String?) -> Unit)? = null
+
+    /**
+     * Called with each refusal of a load sent with `require_disengaged`
+     * ([WsInboundMessage.ServerError.isLoadRefusal]: [command] set_weight or set_accessory, [code]
+     * ENGAGED or LINK_LOST), on the socket's reader thread, with the socket [ws] it came on (the
+     * daemon answers a connection's commands in order, and only on that connection). While set,
+     * such a refusal isn't also emitted on [localErrors]: whoever sent the load says what it means.
+     * Keep it non-blocking.
+     */
+    @Volatile
+    var onLoadRefused: ((ws: WebSocket, command: String, code: String) -> Unit)? = null
 
     private val frameLock = Any()
     private var lastSeenAccessory: String? = null
@@ -164,6 +181,16 @@ class LocalDaemonFailSafeClient(
     private var pingJob: Job? = null
 
     private val started = AtomicBoolean(false)
+
+    /**
+     * The attachment last declared with [expectAccessoryDirect] (null: cleared), and whether one was
+     * declared at all. Replayed as the first command on every new socket ([openSocket]); guarded by
+     * [expectationLock], which also covers marking a new socket connected, so a declaration made
+     * while it opens is either replayed on it or sent over it, never lost.
+     */
+    private val expectationLock = Any()
+    private var declaredAccessory: String? = null
+    private var accessoryDeclared = false
 
     private fun safeLoopbackBaseUrl(): String =
         SwonalPreferences.normalizeLoopbackDaemonUrl(daemonBaseUrlProvider())
@@ -213,64 +240,90 @@ class LocalDaemonFailSafeClient(
     private fun openSocket() {
         val wsUrl = SwonalPreferences.toWebSocketUrl(safeLoopbackBaseUrl())
         val req = Request.Builder().url(wsUrl).build()
-        webSocket = wsClient.newWebSocket(req, object : WebSocketListener() {
-            private var awaitingFirstFrame = true
+        // OkHttp runs the handshake on its own thread, so onFailure can arrive before
+        // newWebSocket() returns (a refused loopback connect while the daemon restarts takes well
+        // under a millisecond). Without the lock, onFailure then saw webSocket still null, ignored
+        // itself, and the assignment below stored a socket that had already failed: connectLoop()
+        // waits for webSocket == null and never opened another one. The lock makes the callbacks
+        // wait until webSocket points at their socket.
+        synchronized(socketLock) {
+            webSocket = wsClient.newWebSocket(req, socketListener())
+        }
+    }
 
-            override fun onOpen(ws: WebSocket, response: Response) {
-                lastFrameAtMs = System.currentTimeMillis()
+    private fun socketListener() = object : WebSocketListener() {
+        private var awaitingFirstFrame = true
+
+        override fun onOpen(ws: WebSocket, response: Response) {
+            lastFrameAtMs = System.currentTimeMillis()
+            synchronized(expectationLock) {
+                // Before anything else can go out on this socket (sendIfOpen waits for
+                // _connected): the daemon may have restarted, or the kiosk changed the step
+                // while the link was down. The owed set_accessory follows later, on weight off.
+                if (accessoryDeclared) ws.send(SwonalJson.encodeToString(expectAccessoryPayload(declaredAccessory)))
                 _connected.value = true
-                startPingLoop()
             }
+            startPingLoop()
+        }
 
-            override fun onMessage(ws: WebSocket, text: String) {
-                lastFrameAtMs = System.currentTimeMillis()
-                when (val msg = WsMessageParser.parse(text)) {
-                    is WsInboundMessage.Telemetry -> {
-                        lastTelemetryMonotonicMs = System.nanoTime() / 1_000_000L
-                        _lastLocalTelemetry.value = msg.frame
-                        noteAccessory(ws, msg.frame)
-                        frameCounter.record(msg.frame.weightEnabled)
-                        _localTelemetry.tryEmit(msg.frame)
+        override fun onMessage(ws: WebSocket, text: String) {
+            lastFrameAtMs = System.currentTimeMillis()
+            when (val msg = WsMessageParser.parse(text)) {
+                is WsInboundMessage.Telemetry -> {
+                    lastTelemetryMonotonicMs = System.nanoTime() / 1_000_000L
+                    _lastLocalTelemetry.value = msg.frame
+                    noteAccessory(ws, msg.frame)
+                    frameCounter.record(msg.frame.weightEnabled)
+                    _localTelemetry.tryEmit(msg.frame)
+                }
+                is WsInboundMessage.Safety -> _localSafety.tryEmit(msg.event)
+                is WsInboundMessage.Handle -> _localHandleEvents.tryEmit(msg.event)
+                is WsInboundMessage.ServerError -> {
+                    val refused = onLoadRefused
+                    when {
+                        // A refused declaration changes nothing on the motor: not worth a message.
+                        msg.command == "expect_accessory" -> Unit
+                        msg.isLoadRefusal && refused != null ->
+                            runCatching { refused(ws, msg.command.orEmpty(), msg.code.orEmpty()) }
+                        else -> _localErrors.tryEmit(msg.message)
                     }
-                    is WsInboundMessage.Safety -> _localSafety.tryEmit(msg.event)
-                    is WsInboundMessage.Handle -> _localHandleEvents.tryEmit(msg.event)
-                    is WsInboundMessage.ServerError -> _localErrors.tryEmit(msg.message)
-                    WsInboundMessage.Pong -> Unit
-                    else -> Unit
                 }
+                WsInboundMessage.Pong -> Unit
+                else -> Unit
             }
+        }
 
-            private fun noteAccessory(ws: WebSocket, frame: TelemetryFrame) {
-                synchronized(frameLock) {
-                    val first = awaitingFirstFrame
-                    awaitingFirstFrame = false
-                    runCatching { onTelemetryAccessory?.invoke(frame, first, lastSeenAccessory) }
-                    lastSeenAccessory = frame.accessory
-                    // Only after the callback: an engage that checks before then still sees false.
-                    if (first) reconciledSocket = ws
-                }
+        private fun noteAccessory(ws: WebSocket, frame: TelemetryFrame) {
+            synchronized(frameLock) {
+                val first = awaitingFirstFrame
+                awaitingFirstFrame = false
+                runCatching { onTelemetryAccessory?.invoke(frame, first, lastSeenAccessory) }
+                lastSeenAccessory = frame.accessory
+                // Only after the callback: an engage that checks before then still sees false.
+                if (first) reconciledSocket = ws
             }
+        }
 
-            override fun onClosing(ws: WebSocket, code: Int, reason: String) {
-                ws.close(1000, null)
-            }
+        override fun onClosing(ws: WebSocket, code: Int, reason: String) {
+            ws.close(1000, null)
+        }
 
-            override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                if (webSocket === ws) {
-                    webSocket = null
-                    _connected.value = false
-                    pingJob?.cancel()
-                }
-            }
+        override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+            dropIfCurrent(ws)
+        }
 
-            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                if (webSocket === ws) {
-                    webSocket = null
-                    _connected.value = false
-                    pingJob?.cancel()
-                }
-            }
-        })
+        override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+            dropIfCurrent(ws)
+        }
+    }
+
+    private fun dropIfCurrent(ws: WebSocket) {
+        synchronized(socketLock) {
+            if (webSocket !== ws) return
+            webSocket = null
+            _connected.value = false
+            pingJob?.cancel()
+        }
     }
 
     private fun startPingLoop() {
@@ -310,10 +363,22 @@ class LocalDaemonFailSafeClient(
     private fun sendOn(ws: WebSocket, payload: JsonObject): Boolean =
         _connected.value && webSocket === ws && ws.send(SwonalJson.encodeToString(payload))
 
-    fun setAccessoryOn(ws: WebSocket, accessory: String): Boolean =
+    /** [requireDisengaged]: see [REQUIRE_DISENGAGED]; a refusal comes back to [onLoadRefused]. */
+    fun setAccessoryOn(ws: WebSocket, accessory: String, requireDisengaged: Boolean = false): Boolean =
         sendOn(ws, buildJsonObject {
             put("type", "set_accessory")
             put("accessory", accessory)
+            if (requireDisengaged) put(REQUIRE_DISENGAGED, true)
+        })
+
+    /** Like [setWeightDirect], on [ws] only; [requireDisengaged] as for [setAccessoryOn]. */
+    fun setWeightOn(ws: WebSocket, weightLb: Double, profile: String, modifierPct: Int, requireDisengaged: Boolean = false): Boolean =
+        sendOn(ws, buildJsonObject {
+            put("type", "set_weight")
+            put("weight_lb", weightLb)
+            put("profile", profile)
+            put("modifier_pct", modifierPct)
+            if (requireDisengaged) put(REQUIRE_DISENGAGED, true)
         })
 
     fun enableWeightOn(ws: WebSocket): Boolean = sendOn(ws, buildJsonObject { put("type", "enable_weight") })
@@ -382,6 +447,28 @@ class LocalDaemonFailSafeClient(
                 put("accessory", accessory)
             }
         )
+    }
+
+    /**
+     * Declares to the daemon the attachment of the step the kiosk shows (null clears it): while it
+     * differs from the daemon's active attachment, a Smart Handle / Bar button press can't engage
+     * (the daemon broadcasts a `safety_event` ACCESSORY_PENDING instead). Remembered and sent again
+     * first on every new socket, so it holds across a reconnect or a daemon restart. Fire and
+     * forget: nothing waits for the reply, and a daemon without the command ignores it.
+     * @return whether it went out now (false: it goes out when the socket opens).
+     */
+    fun expectAccessoryDirect(accessory: String?): Boolean = synchronized(expectationLock) {
+        declaredAccessory = accessory
+        accessoryDeclared = true
+        sendIfOpen(expectAccessoryPayload(accessory))
+    }
+
+    /** Whether [expectAccessoryDirect] was called yet, and what it declared. */
+    fun accessoryDeclaration(): Pair<Boolean, String?> = synchronized(expectationLock) { accessoryDeclared to declaredAccessory }
+
+    private fun expectAccessoryPayload(accessory: String?): JsonObject = buildJsonObject {
+        put("type", "expect_accessory")
+        put("accessory", if (accessory == null) JsonNull else JsonPrimitive(accessory))
     }
 
     fun resetRepsDirect(): Boolean =

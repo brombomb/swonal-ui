@@ -26,6 +26,13 @@ SKIP_APKS=0
 SKIP_LIBRESPOT=0
 SKIP_DAEMON=0
 
+echo "================================================================================"
+echo "  swonal-ui — UNOFFICIAL OPEN-SOURCE SOFTWARE (PROVIDED AS IS, NO WARRANTY)"
+echo "  Controls motorized resistance up to 200 lb and modifies rooted Tonal V1 files."
+echo "  You assume all risk of personal injury, device bricking, or voided warranty."
+echo "  Not affiliated with Tonal Systems, Inc. See DISCLAIMER.md and LICENSE."
+echo "================================================================================"
+
 require_arg() {
   if [[ $# -lt 2 || -z "${2:-}" ]]; then
     echo "Error: Option $1 requires a value." >&2

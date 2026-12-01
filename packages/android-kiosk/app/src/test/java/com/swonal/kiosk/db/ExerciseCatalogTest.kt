@@ -3,6 +3,7 @@ package com.swonal.kiosk.db
 import androidx.sqlite.execSQL
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.model.ArmPositionSets
+import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.SwonalJson
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
@@ -30,10 +31,10 @@ class ExerciseCatalogTest {
         // Unit tests run from packages/android-kiosk/app.
         val CATALOG_FILE = File("../../catalog/exercises.json")
         val FIELDS = setOf(
-            "id", "key", "rev", "name", "muscleGroup", "accessory",
+            "id", "key", "rev", "name", "muscleGroup", "muscleGroups", "accessory",
             "recommendedHeight", "recommendedRotation", "recommendedAngle",
             "allowedHeights", "allowedRotations", "allowedAngles",
-            "unilateral", "notes", "mediaUrl"
+            "unilateral", "sides", "place", "tracking", "notes", "mediaUrl"
         )
         val ACCESSORIES = setOf("HANDLES", "BAR", "ROPE", "BODYWEIGHT")
         val UUID_RE = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
@@ -81,11 +82,27 @@ class ExerciseCatalogTest {
         for (entry in raw) {
             val obj = entry as JsonObject
             assertEquals(FIELDS, obj.keys, "fields of ${obj["key"]}")
-            for (f in listOf("id", "key", "name", "muscleGroup", "accessory", "notes", "mediaUrl")) {
+            for (f in listOf("id", "key", "name", "muscleGroup", "accessory", "sides", "place", "tracking", "notes", "mediaUrl")) {
                 assertTrue(obj[f]!!.jsonPrimitive.isString, "${obj["key"]}.$f is a string")
                 assertTrue(obj[f]!!.jsonPrimitive.content.isNotBlank(), "${obj["key"]}.$f is not blank")
             }
         }
+    }
+
+    @Test
+    fun `muscleGroups, place, sides and tracking are valid and agree with muscleGroup and unilateral`() {
+        for (e in catalog()) {
+            assertTrue(e.muscleGroups.isNotEmpty(), "muscleGroups of ${e.key}")
+            assertEquals(e.muscleGroup, e.muscleGroups.first(), "muscleGroup of ${e.key} is the first group")
+            assertEquals(e.muscleGroups.distinct(), e.muscleGroups, "no duplicate groups in ${e.key}")
+            assertTrue(e.place in ExerciseFields.PLACES, "place of ${e.key}")
+            assertTrue(e.sides in ExerciseFields.SIDES, "sides of ${e.key}")
+            assertEquals(e.sides != ExerciseFields.SIDES_TOGETHER, e.unilateral, "unilateral of ${e.key}")
+            assertTrue(e.tracking in ExerciseFields.TRACKINGS, "tracking of ${e.key}")
+        }
+        val pushUp = catalog().first { it.key == "push-up" }
+        assertEquals(ExerciseFields.PLACE_OFF_TONAL, pushUp.place)
+        assertEquals(ExerciseFields.SIDES_ALTERNATING, catalog().first { it.key == "alternating-reverse-lunge" }.sides)
     }
 
     @Test

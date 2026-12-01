@@ -7,6 +7,7 @@ import com.swonal.kiosk.model.Accessories
 import com.swonal.kiosk.model.AppStateResponse
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.AuthStatus
+import com.swonal.kiosk.model.AutoCompleteSetTimer
 import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.OverloadSuggestion
 import com.swonal.kiosk.model.PartnerRotation
@@ -221,6 +222,18 @@ class LocalWorkoutEngine(
     suspend fun getDemoPip(userId: String): Boolean = db.getDemoPip(userId)
     suspend fun setDemoPip(userId: String, enabled: Boolean): Boolean = db.setDemoPip(userId, enabled)
 
+    /** Per-profile "Auto-Complete Set" timer in seconds (0 = Off, the default). Device-local setting. */
+    suspend fun getAutoCompleteTimerSec(userId: String): Int {
+        val raw = db.getSetting(SETTING_AUTO_COMPLETE_TIMER_PREFIX + userId)
+        return AutoCompleteSetTimer.normalizeSeconds(raw?.trim()?.toIntOrNull() ?: 0)
+    }
+
+    suspend fun setAutoCompleteTimerSec(userId: String, seconds: Int): Int {
+        val normalized = AutoCompleteSetTimer.normalizeSeconds(seconds)
+        db.setSetting(SETTING_AUTO_COMPLETE_TIMER_PREFIX + userId, normalized.toString())
+        return normalized
+    }
+
     /** The lifter's default attachment (HANDLES / BAR / ROPE), or null to use each exercise's own. */
     suspend fun getPreferredAccessory(userId: String): String? =
         Accessories.normalize(db.getSetting(preferredAccessoryKey(userId)))
@@ -256,7 +269,11 @@ class LocalWorkoutEngine(
         mediaUrl: String? = null,
         allowedHeights: List<Int> = emptyList(),
         allowedRotations: List<Int> = emptyList(),
-        allowedAngles: List<Int> = emptyList()
+        allowedAngles: List<Int> = emptyList(),
+        muscleGroups: List<String>? = null,
+        place: String? = null,
+        sides: String? = null,
+        tracking: String? = null
     ): Exercise {
         val cleanMedia = sanitizeMediaUrl(mediaUrl)
         return db.createExercise(
@@ -271,7 +288,11 @@ class LocalWorkoutEngine(
             mediaUrl = cleanMedia,
             allowedHeights = allowedHeights,
             allowedRotations = allowedRotations,
-            allowedAngles = allowedAngles
+            allowedAngles = allowedAngles,
+            muscleGroups = muscleGroups,
+            place = place,
+            sides = sides,
+            tracking = tracking
         )
     }
 
@@ -291,7 +312,11 @@ class LocalWorkoutEngine(
         updateMediaUrl: Boolean = false,
         allowedHeights: List<Int>? = null,
         allowedRotations: List<Int>? = null,
-        allowedAngles: List<Int>? = null
+        allowedAngles: List<Int>? = null,
+        muscleGroups: List<String>? = null,
+        place: String? = null,
+        sides: String? = null,
+        tracking: String? = null
     ): Exercise? {
         val cleanMedia = if (updateMediaUrl) sanitizeMediaUrl(mediaUrl) else mediaUrl?.let { sanitizeMediaUrl(it) }
         return db.updateExercise(
@@ -309,7 +334,11 @@ class LocalWorkoutEngine(
             updateMediaUrl = updateMediaUrl,
             allowedHeights = allowedHeights,
             allowedRotations = allowedRotations,
-            allowedAngles = allowedAngles
+            allowedAngles = allowedAngles,
+            muscleGroups = muscleGroups,
+            place = place,
+            sides = sides,
+            tracking = tracking
         )
     }
 
@@ -400,6 +429,9 @@ class LocalWorkoutEngine(
         setActiveSession(sess.id, null)
         return sess
     }
+
+    /** Drops a session a workout start made but never used (no sets, not synced). No event. */
+    suspend fun discardUnusedSession(sessionId: String) = db.discardUnusedSession(sessionId)
 
     suspend fun logSet(
         sessionId: String,
@@ -779,6 +811,7 @@ class LocalWorkoutEngine(
         const val SETTING_SESSION_SECRET = "local_session_secret"
         const val SETTING_SYNC_CURSOR_MS = "last_sync_cursor_ms"
         const val SETTING_INITIAL_SERVER_IMPORT_DONE = "initial_server_import_done"
+        const val SETTING_AUTO_COMPLETE_TIMER_PREFIX = "auto_complete_set_timer_sec:"
         const val MAX_EXERCISE_NOTES_LENGTH = 500
         const val SETTING_PREFERRED_ACCESSORY_PREFIX = "preferred_accessory:"
     }

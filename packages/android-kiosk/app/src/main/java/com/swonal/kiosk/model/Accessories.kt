@@ -6,7 +6,9 @@ import java.util.Locale
  * Tonal attachments a routine item or a lifter can pick, and the rule for which one an exercise
  * actually uses. BODYWEIGHT is a property of the exercise, never a pick. Ankle straps
  * ([AccessoryCatalog.ANKLE_STRAPS]) belong to the movement too: a lifter's handles/bar/rope
- * default doesn't replace them.
+ * default doesn't replace them. Names are read the way [AccessoryCatalog.normalizeOrNull] reads
+ * them (the names the daemon accepts), so a pick, a default and an exercise's own accessory
+ * compare and reach the motor as the same values.
  */
 object Accessories {
     const val HANDLES = "HANDLES"
@@ -17,11 +19,9 @@ object Accessories {
     /** Attachments a lifter can choose, in the order the pickers cycle through them. */
     val SELECTABLE: List<String> = listOf(HANDLES, BAR, ROPE)
 
-    /** Upper-cased [raw] when it names a selectable attachment; null when unset or unknown. */
-    fun normalize(raw: String?): String? {
-        val v = raw?.trim()?.uppercase(Locale.US) ?: return null
-        return v.takeIf { it in SELECTABLE }
-    }
+    /** [raw] as the catalog names it when that is a selectable attachment; null when unset or unknown. */
+    fun normalize(raw: String?): String? =
+        AccessoryCatalog.normalizeOrNull(raw)?.takeIf { it in SELECTABLE }
 
     /**
      * The attachment an exercise uses, most specific first: the routine item's own pick, then the
@@ -30,7 +30,10 @@ object Accessories {
      */
     fun resolve(exerciseAccessory: String?, itemAccessory: String? = null, userDefault: String? = null): String {
         normalize(itemAccessory)?.let { return it }
-        val catalog = exerciseAccessory?.trim()?.uppercase(Locale.US)?.ifEmpty { null } ?: HANDLES
+        // A known name as the catalog (and the daemon) spells it, e.g. "ankle straps" is ANKLE_STRAPS;
+        // anything else upper-cased, as stored.
+        val catalog = AccessoryCatalog.normalizeOrNull(exerciseAccessory)
+            ?: exerciseAccessory?.trim()?.uppercase(Locale.US)?.ifEmpty { null } ?: HANDLES
         if (catalog == BODYWEIGHT || catalog == AccessoryCatalog.ANKLE_STRAPS) return catalog
         return normalize(userDefault) ?: catalog
     }

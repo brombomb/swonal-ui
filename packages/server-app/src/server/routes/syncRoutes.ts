@@ -8,6 +8,15 @@ import {
 } from '../mcp/mcpServer';
 import { getDemoPipEnabled, setDemoPipEnabled } from '../services/runtimeSettings';
 import { normalizeSyncedAllowedPositions, parsePositionSet } from '../utils/armPositions';
+import {
+  parseMuscleGroups,
+  PLACES,
+  MAX_MUSCLE_GROUPS,
+  resolveMuscleGroupsWrite,
+  resolveSidesWrite,
+  SIDES,
+  TRACKING,
+} from '../utils/exerciseFields';
 
 type BroadcastFn = (payload: Record<string, unknown>) => void;
 
@@ -46,6 +55,16 @@ const SyncExerciseSchema = z.object({
   unilateral: z.boolean().default(false),
   notes: z.string().nullable().optional(),
   mediaUrl: z.string().nullable().optional(),
+  // Catalog fields (optional: older peers omit them). Absent, null or invalid = keep the stored value
+  // on update, no value yet on create. muscleGroups also accepts the JSON text a kiosk stores. Entries
+  // have muscleGroup's limit: the first one becomes muscleGroup, which a later push must still pass.
+  muscleGroups: z
+    .preprocess(parseJsonListOrPassThrough, z.array(z.string().max(60)).max(MAX_MUSCLE_GROUPS))
+    .nullish()
+    .catch(undefined),
+  place: z.enum(PLACES).nullish().catch(undefined),
+  sides: z.enum(SIDES).nullish().catch(undefined),
+  tracking: z.enum(TRACKING).nullish().catch(undefined),
   // Built-in catalog bookkeeping (optional: older peers omit it; absent = keep the stored value).
   // Invalid values are treated as absent rather than failing the push.
   catalogKey: z.string().min(1).max(120).nullish().catch(undefined),
@@ -57,6 +76,35 @@ const SyncExerciseSchema = z.object({
 });
 
 type SyncExercise = z.infer<typeof SyncExerciseSchema>;
+
+/** A list, or the JSON text of one. */
+function parseJsonListOrPassThrough(v: unknown): unknown {
+  if (typeof v !== 'string') return v;
+  try {
+    return JSON.parse(v);
+  } catch {
+    return v;
+  }
+}
+
+/**
+ * The newer content fields of a synced exercise write (muscleGroups, place, sides, tracking), kept
+ * consistent with muscleGroup and unilateral (exerciseFields.ts). Absent ones keep the stored value;
+ * on a create (no stored row) they stay unset.
+ */
+function syncedExerciseFields(
+  ex: SyncExercise,
+  existing?: { muscleGroups: string | null; sides: string | null } | null
+) {
+  return {
+    muscleGroup: ex.muscleGroup,
+    ...resolveMuscleGroupsWrite({ muscleGroup: ex.muscleGroup, muscleGroups: ex.muscleGroups }, existing),
+    unilateral: ex.unilateral,
+    ...resolveSidesWrite({ sides: ex.sides, unilateral: ex.unilateral }, existing),
+    ...(ex.place ? { place: ex.place } : {}),
+    ...(ex.tracking ? { tracking: ex.tracking } : {}),
+  };
+}
 
 /**
  * Catalog fields for a synced exercise write. Absent or null fields are left out, so an update keeps
@@ -329,13 +377,12 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
               data: {
                 id: ex.id,
                 name: ex.name,
-                muscleGroup: ex.muscleGroup,
                 accessory: ex.accessory,
                 recommendedHeight: ex.recommendedHeight,
                 recommendedRotation: ex.recommendedRotation,
                 recommendedAngle: ex.recommendedAngle,
                 ...normalizeSyncedAllowedPositions(ex),
-                unilateral: ex.unilateral,
+                ...syncedExerciseFields(ex),
                 notes: ex.notes ?? null,
                 mediaUrl: ex.mediaUrl ?? null,
                 ...syncedCatalogFields(ex),
@@ -351,13 +398,12 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
               where: { id: existing.id },
               data: {
                 ...(nameConflict ? {} : { name: ex.name }),
-                muscleGroup: ex.muscleGroup,
                 accessory: ex.accessory,
                 recommendedHeight: ex.recommendedHeight,
                 recommendedRotation: ex.recommendedRotation,
                 recommendedAngle: ex.recommendedAngle,
                 ...normalizeSyncedAllowedPositions(ex, existing),
-                unilateral: ex.unilateral,
+                ...syncedExerciseFields(ex, existing),
                 notes: ex.notes ?? null,
                 mediaUrl: ex.mediaUrl ?? null,
                 ...syncedCatalogFields(ex, existing, existing.id === ex.id),
@@ -696,6 +742,11 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         unilateral: e.unilateral,
         notes: e.notes,
         mediaUrl: e.mediaUrl,
+        // Stored values: null = no value yet (the receiver keeps its own, or leaves a new row unset).
+        muscleGroups: parseMuscleGroups(e.muscleGroups).length > 0 ? parseMuscleGroups(e.muscleGroups) : null,
+        place: e.place,
+        sides: e.sides,
+        tracking: e.tracking,
         catalogKey: e.catalogKey,
         catalogRev: e.catalogRev,
         catalogHash: e.catalogHash,

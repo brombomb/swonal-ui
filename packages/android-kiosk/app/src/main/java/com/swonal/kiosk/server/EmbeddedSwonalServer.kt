@@ -1,5 +1,6 @@
 package com.swonal.kiosk.server
 
+import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.UnknownExerciseException
 import com.swonal.kiosk.net.SwonalRepository
@@ -603,7 +604,9 @@ class EmbeddedSwonalServer(
                         repo.setWeightEnabled(true)
                     }
                 }
-                "set_accessory" -> obj["accessory"]?.jsonPrimitive?.contentOrNull?.let { repo.setAccessory(it) }
+                // A name the daemon would reject is ignored, not declared and kept as the lifter's pick.
+                "set_accessory" -> AccessoryCatalog.normalizeOrNull(obj["accessory"]?.jsonPrimitive?.contentOrNull)
+                    ?.let { repo.setAccessory(it) }
                 "reset_reps" -> repo.resetReps()
                 "set_active_user" -> obj["userId"]?.jsonPrimitive?.contentOrNull?.let { repo.switchUser(it) }
                 "set_partner_mode" -> {

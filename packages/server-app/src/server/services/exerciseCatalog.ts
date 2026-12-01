@@ -8,6 +8,20 @@ import { Exercise as ExerciseRow, Prisma, PrismaClient } from '@prisma/client';
 import catalogFile from '../../../../catalog/exercises.json';
 import legacyFile from '../../../../catalog/legacy-seed.json';
 import { ARM_POSITION_RANGES, parsePositionSet, serializePositionSet } from '../utils/armPositions';
+import {
+  effectiveMuscleGroups,
+  effectivePlace,
+  effectiveSides,
+  effectiveTracking,
+  Place,
+  PLACES,
+  serializeMuscleGroups,
+  Sides,
+  SIDES,
+  Tracking,
+  TRACKING,
+  unsetFields,
+} from '../utils/exerciseFields';
 
 export interface CatalogExercise {
   /** uuidv5(SWONAL_CATALOG_NAMESPACE, key); never changes. */
@@ -17,7 +31,10 @@ export interface CatalogExercise {
   /** Content revision: bump it when the entry changes, so installs apply the new values. */
   rev: number;
   name: string;
+  /** muscleGroups[0]; kept for older peers. */
   muscleGroup: string;
+  /** Every muscle group the move works, main one first. */
+  muscleGroups: string[];
   accessory: string;
   recommendedHeight: number;
   recommendedRotation: number;
@@ -26,7 +43,14 @@ export interface CatalogExercise {
   allowedHeights: number[];
   allowedRotations: number[];
   allowedAngles: number[];
+  /** sides !== 'together'; kept for older peers. */
   unilateral: boolean;
+  /** together, alternating (one side, then the other, rep by rep) or one-side (all reps per side). */
+  sides: Sides;
+  /** tonal, or off-tonal (done away from the machine, e.g. Push-Up). */
+  place: Place;
+  /** reps or time. */
+  tracking: Tracking;
   notes: string;
   mediaUrl: string;
 }
@@ -91,6 +115,19 @@ export function validateCatalog(
     if (!Number.isInteger(e.rev) || e.rev < 1) errors.push(`${at}: rev ${e.rev} is not an integer >= 1`);
     if (e.name.trim() === '') errors.push(`${at}: name is blank`);
     if (e.muscleGroup.trim() === '') errors.push(`${at}: muscleGroup is blank`);
+    const groups = Array.isArray(e.muscleGroups) ? e.muscleGroups : [];
+    if (groups.length === 0) errors.push(`${at}: muscleGroups is empty`);
+    if (groups.some((g) => typeof g !== 'string' || g.trim() === '')) errors.push(`${at}: muscleGroups has a blank value`);
+    // Stored trimmed (serializeMuscleGroups), so an untrimmed value would hash differently from its row.
+    else if (groups.some((g) => g !== g.trim())) errors.push(`${at}: muscleGroups has a value with spaces around it`);
+    if (new Set(groups).size !== groups.length) errors.push(`${at}: muscleGroups has a duplicate`);
+    if (groups.length > 0 && groups[0] !== e.muscleGroup) errors.push(`${at}: muscleGroup must be muscleGroups[0]`);
+    if (!(PLACES as readonly string[]).includes(e.place)) errors.push(`${at}: place ${e.place} is not one of ${PLACES.join(', ')}`);
+    if (!(SIDES as readonly string[]).includes(e.sides)) errors.push(`${at}: sides ${e.sides} is not one of ${SIDES.join(', ')}`);
+    else if (e.unilateral !== (e.sides !== 'together')) errors.push(`${at}: unilateral must be (sides != together)`);
+    if (!(TRACKING as readonly string[]).includes(e.tracking)) {
+      errors.push(`${at}: tracking ${e.tracking} is not one of ${TRACKING.join(', ')}`);
+    }
     for (const [axis, recommended, allowed] of AXES) {
       const { min, max } = ARM_POSITION_RANGES[axis];
       const rec = e[recommended];
@@ -115,6 +152,8 @@ export function validateCatalog(
 /** The exercise columns the catalog manages (everything in managedHash), allowed sets sorted. */
 export interface ManagedExerciseFields {
   name: string;
+  /** The effective list (a row with none means [muscleGroup]). */
+  muscleGroups: string[];
   muscleGroup: string;
   accessory: string;
   recommendedHeight: number;
@@ -124,6 +163,10 @@ export interface ManagedExerciseFields {
   allowedRotations: number[];
   allowedAngles: number[];
   unilateral: boolean;
+  /** Effective values (a row with none uses the default). */
+  sides: Sides;
+  place: Place;
+  tracking: Tracking;
   notes: string | null;
 }
 
@@ -132,6 +175,7 @@ const sorted = (values: readonly number[]) => [...values].sort((a, b) => a - b);
 export function managedFieldsFromEntry(e: CatalogExercise): ManagedExerciseFields {
   return {
     name: e.name,
+    muscleGroups: [...e.muscleGroups],
     muscleGroup: e.muscleGroup,
     accessory: e.accessory,
     recommendedHeight: e.recommendedHeight,
@@ -141,6 +185,9 @@ export function managedFieldsFromEntry(e: CatalogExercise): ManagedExerciseField
     allowedRotations: sorted(e.allowedRotations),
     allowedAngles: sorted(e.allowedAngles),
     unilateral: e.unilateral,
+    sides: e.sides,
+    place: e.place,
+    tracking: e.tracking,
     notes: e.notes,
   };
 }
@@ -148,6 +195,7 @@ export function managedFieldsFromEntry(e: CatalogExercise): ManagedExerciseField
 export function managedFieldsFromRow(row: ExerciseRow): ManagedExerciseFields {
   return {
     name: row.name,
+    muscleGroups: effectiveMuscleGroups(row),
     muscleGroup: row.muscleGroup,
     accessory: row.accessory,
     recommendedHeight: row.recommendedHeight,
@@ -157,18 +205,48 @@ export function managedFieldsFromRow(row: ExerciseRow): ManagedExerciseFields {
     allowedRotations: parsePositionSet(row.allowedRotations),
     allowedAngles: parsePositionSet(row.allowedAngles),
     unilateral: row.unilateral,
+    sides: effectiveSides(row),
+    place: effectivePlace(row),
+    tracking: effectiveTracking(row),
     notes: row.notes,
   };
 }
+
+const sha256OfJson = (payload: unknown[]) =>
+  crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
 
 /**
  * SHA-256 hex of the UTF-8 bytes of the compact JSON array (JSON.stringify, no whitespace,
  * non-ASCII not escaped) of the managed fields. Byte-identical with the kiosk, and synced as
  * catalogHash: "the content the catalog last wrote to this row". mediaUrl is not managed (a custom
- * demo URL never blocks a catalog fix). A later field (e.g. muscleGroups) is appended at the end.
+ * demo URL never blocks a catalog fix).
  */
 export function managedHash(f: ManagedExerciseFields): string {
-  const payload = [
+  return sha256OfJson([
+    f.name,
+    f.muscleGroups,
+    f.muscleGroup,
+    f.accessory,
+    f.recommendedHeight,
+    f.recommendedRotation,
+    f.recommendedAngle,
+    sorted(f.allowedHeights),
+    sorted(f.allowedRotations),
+    sorted(f.allowedAngles),
+    f.unilateral,
+    f.sides,
+    f.place,
+    f.tracking,
+    f.notes ?? '',
+  ]);
+}
+
+/**
+ * The hash the previous version (before muscleGroups, sides, place and tracking) wrote. A row whose
+ * catalogHash is this, and that has none of the newer fields yet, is still untouched.
+ */
+export function part2Hash(f: ManagedExerciseFields): string {
+  return sha256OfJson([
     f.name,
     f.muscleGroup,
     f.accessory,
@@ -180,8 +258,90 @@ export function managedHash(f: ManagedExerciseFields): string {
     sorted(f.allowedAngles),
     f.unilateral,
     f.notes ?? '',
-  ];
-  return crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex');
+  ]);
+}
+
+/**
+ * True when a row still holds what the catalog last wrote to it: its catalogHash, or, for a row with
+ * none of the newer fields set yet, the previous version's hash of its values (an install upgraded
+ * from that version).
+ */
+function holdsCatalogContent(row: ExerciseRow, rowFields: ManagedExerciseFields): boolean {
+  if (row.catalogHash === null) return false;
+  if (managedHash(rowFields) === row.catalogHash) return true;
+  const unset = unsetFields(row);
+  return unset.muscleGroups && unset.place && unset.sides && unset.tracking && part2Hash(rowFields) === row.catalogHash;
+}
+
+/**
+ * For a row whose newer fields are partly or wholly unset: the row's values with the ones those fields
+ * held, when the row's catalogHash proves them (an older peer synced the catalog's content and hash but
+ * dropped the fields it doesn't know). Null otherwise. Each unset field is tried with the entry's value
+ * first, then every other value it can take (the muscle group list: the entry's, or [muscleGroup]), so a
+ * revision that changes a field away from the value the hash was made with is still recognised. Only
+ * used to judge the row: these values are never stored (see keepDroppedFieldsUnset).
+ */
+function droppedFieldsFill(row: ExerciseRow, rowFields: ManagedExerciseFields, target: ManagedExerciseFields) {
+  if (row.catalogHash === null || managedHash(rowFields) === row.catalogHash) return null;
+  const unset = unsetFields(row);
+  if (!unset.muscleGroups && !unset.place && !unset.sides && !unset.tracking) return null;
+  const options = <T>(isUnset: boolean, current: T, preferred: T, all: readonly T[]): T[] =>
+    isUnset ? [...new Set([preferred, ...all])] : [current];
+  const groupOptions = unset.muscleGroups ? [target.muscleGroups, [rowFields.muscleGroup]] : [rowFields.muscleGroups];
+  for (const muscleGroups of groupOptions) {
+    for (const place of options(unset.place, rowFields.place, target.place, PLACES)) {
+      for (const sides of options(unset.sides, rowFields.sides, target.sides, SIDES)) {
+        for (const tracking of options(unset.tracking, rowFields.tracking, target.tracking, TRACKING)) {
+          const filled: ManagedExerciseFields = { ...rowFields, muscleGroups, place, sides, tracking };
+          if (managedHash(filled) === row.catalogHash) return filled;
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * The content write for an untouched row, minus the newer fields an older peer dropped that the catalog
+ * isn't changing. A row the current hash formula vouches for, with one of these fields unset, lost it on
+ * the way through an older peer (a newer engine wrote that hash; creates on this version store all four,
+ * and no write clears one). The value the row was judged with (the entry's, or the default) is a guess, and a stamped
+ * write would send it to every engine, including a newer one that still holds an owner's change to it.
+ * Left unset, sync sends null and the receiver keeps its own value. A field the catalog does change is
+ * written: that is the catalog's own update of a row it judged untouched.
+ */
+function keepDroppedFieldsUnset(
+  content: ReturnType<typeof contentData>,
+  row: ExerciseRow,
+  rowFields: ManagedExerciseFields,
+  target: ManagedExerciseFields
+) {
+  if (row.catalogHash === null || managedHash(rowFields) !== row.catalogHash) return content;
+  const unset = unsetFields(row);
+  const { muscleGroups, place, sides, tracking, ...rest } = content;
+  const keep = (field: 'place' | 'sides' | 'tracking') => unset[field] && rowFields[field] === target[field];
+  const keepGroups =
+    unset.muscleGroups &&
+    rowFields.muscleGroups.length === target.muscleGroups.length &&
+    rowFields.muscleGroups.every((g, i) => g === target.muscleGroups[i]);
+  return {
+    ...rest,
+    ...(keepGroups ? {} : { muscleGroups }),
+    ...(keep('place') ? {} : { place }),
+    ...(keep('sides') ? {} : { sides }),
+    ...(keep('tracking') ? {} : { tracking }),
+  };
+}
+
+/** The newer fields at their defaults (an older seed never wrote anything else). */
+function newerFieldsAtDefaults(f: ManagedExerciseFields): boolean {
+  return (
+    f.muscleGroups.length === 1 &&
+    f.muscleGroups[0] === f.muscleGroup &&
+    f.place === 'tonal' &&
+    f.sides === (f.unilateral ? 'one-side' : 'together') &&
+    f.tracking === 'reps'
+  );
 }
 
 const sameList = (a: readonly number[], b: readonly number[]) => {
@@ -231,6 +391,10 @@ function contentData(t: ManagedExerciseFields) {
     allowedRotations: serializePositionSet(t.allowedRotations),
     allowedAngles: serializePositionSet(t.allowedAngles),
     unilateral: t.unilateral,
+    muscleGroups: serializeMuscleGroups(t.muscleGroups),
+    place: t.place,
+    sides: t.sides,
+    tracking: t.tracking,
     notes: t.notes,
   };
 }
@@ -396,7 +560,9 @@ export async function reconcileExerciseCatalog(
           }
           row = named;
         }
-        if (!row) {
+        if (!row && isOriginalSeed) {
+          // Only the original seed adopts a renamed row by its values, as with names: a newer move has
+          // no old values, and a key-less row that happens to hold its values is the user's own.
           const prints: LegacyValues[] = [...legacyValues, { ...target, mediaUrl: entry.mediaUrl }];
           const matches = rows.filter(
             (r) =>
@@ -450,7 +616,11 @@ export async function reconcileExerciseCatalog(
           continue;
         }
 
-        const rowHash = managedHash(managedFieldsFromRow(row));
+        // Newer fields an older peer dropped: the row is judged with the entry's values in them, but they
+        // stay unset (see droppedFieldsFill).
+        const fill = renamed ? null : droppedFieldsFill(row, managedFieldsFromRow(row), target);
+        const rowFields = fill ?? managedFieldsFromRow(row);
+        const rowHash = managedHash(rowFields);
         const mediaFill =
           row.mediaUrl !== entry.mediaUrl && followsCatalogMedia(row.mediaUrl) ? { mediaUrl: entry.mediaUrl } : {};
         if (renamed) {
@@ -470,13 +640,18 @@ export async function reconcileExerciseCatalog(
             await write(row, { ...bookkeeping, updatedAt: row.updatedAt });
             result.linked += 1;
           }
-        } else if (rowHash === row.catalogHash || (row.catalogHash === null && rowMatchesLegacy(row, legacyValues))) {
-          // 6. Untouched -> the catalog's current values. Untouched = what the catalog last wrote, or,
-          //    for a row the catalog never wrote, an old seed's values. Once the catalog has written a
-          //    row, a user edit that happens to equal an old seed's values is still an edit.
+        } else if (
+          holdsCatalogContent(row, rowFields) ||
+          (row.catalogHash === null && rowMatchesLegacy(row, legacyValues) && newerFieldsAtDefaults(rowFields))
+        ) {
+          // 6. Untouched -> the catalog's current values. Untouched = what the catalog last wrote
+          //    (allowing for fields an older writer couldn't store), or, for a row the catalog never
+          //    wrote, an old seed's values. Once the catalog has written a row, a user edit that
+          //    happens to equal an old seed's values is still an edit.
           const r = row;
+          const content = keepDroppedFieldsUnset(contentData(target), row, rowFields, target);
           const update = async () => {
-            await write(r, { ...contentData(target), ...mediaFill, ...bookkeeping, ...stamp(r) });
+            await write(r, { ...content, ...mediaFill, ...bookkeeping, ...stamp(r) });
             result.updated += 1;
           };
           const holder = byName.get(target.name);
