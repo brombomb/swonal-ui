@@ -3257,6 +3257,38 @@ async def test_reinit_whose_confirmation_failed_stays_in_fault_while_a_weight_of
         await _stop_loop(bridge)
 
 
+async def test_weight_off_during_a_reinit_from_weight_on_does_not_publish_idle(monkeypatch):
+    """A WEIGHT OFF that goes past the lock of a re-init that started with the weight on returns
+    as soon as its write did. The board may still report the latch on: until the re-init has
+    confirmed off itself, the bridge must not read IDLE_WEIGHT_OFF."""
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
+    ctrl.disable_takes_effect = False  # the latch stays on
+    real_bring_up = ctrl.bring_up
+    in_handshake = threading.Event()
+    release = threading.Event()
+
+    def blocking_bring_up():
+        real_bring_up()
+        in_handshake.set()
+        release.wait(3.0)
+
+    ctrl.bring_up = blocking_bring_up
+    try:
+        init = asyncio.ensure_future(bridge.initialize())
+        assert await _wait_for(in_handshake.is_set)
+        await asyncio.wait_for(bridge.disable_resistance(), timeout=0.5)  # returned at once
+        assert not init.done()  # the handshake is still blocked
+        assert ctrl.telemetry.device_enabled is True
+        assert bridge.state == "FAULT"  # not IDLE_WEIGHT_OFF on a write that returned
+        release.set()
+        with pytest.raises(motor_bridge_mod.DisengageNotConfirmedError):
+            await init
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+    finally:
+        release.set()
+        await _stop_loop(bridge)
+
+
 @pytest.mark.parametrize("case", ["off_fails_during_finish", "off_pending_after_weight_on"])
 async def test_reinit_publishes_idle_only_after_the_weight_offs_drain(monkeypatch, case):
     """IDLE_WEIGHT_OFF is published at the end of a bring-up, not while it still waits for the

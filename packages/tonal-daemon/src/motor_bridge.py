@@ -798,6 +798,13 @@ class MotorBridge:
         disengage_error: Optional[BaseException] = None
         off_error: Optional[BaseException] = None
         checked = True  # False: read-only, no disengage could be sent
+        if possibly_on:
+            # Not shown off until this bring-up has confirmed it: FAULT from before the first
+            # await until IDLE_WEIGHT_OFF is published at the end. A WEIGHT OFF that goes past the
+            # lock meanwhile keeps FAULT (its write returning is no latch reading), so neither its
+            # reply nor /health reads idle, and the uncommanded-engage guard treats a latch that
+            # reads on as uncommanded.
+            self.state = "FAULT"
         self._bring_up_offs = []
         self._bring_up_active = True  # from here WEIGHT OFF doesn't wait for _cmd_lock
         try:
@@ -819,14 +826,9 @@ class MotorBridge:
                         self.state = "FAULT"
                 # IDLE_WEIGHT_OFF is only published at the end, once the drain below has found no
                 # failed WEIGHT OFF and the checks after it pass. A WEIGHT OFF that fails during
-                # the bring-up sets FAULT, and nothing here overwrites it.
+                # the bring-up sets FAULT, and nothing here overwrites it. (A bring-up that started
+                # idle with the weight off keeps that state; one that may find it on is in FAULT.)
                 await self._bring_up_finish(publish_idle=False)
-                if possibly_on:
-                    # Not shown off yet: FAULT while the drain below may wait on a WEIGHT OFF
-                    # still in flight, so /health and the uncommanded-engage guard never take
-                    # this bring-up for idle. (A bring-up that started idle with the weight off
-                    # keeps that state.)
-                    self.state = "FAULT"
             finally:
                 # Before anything is committed or the lock is released: no more WEIGHT OFF past
                 # the lock, and every one already sent has finished.
