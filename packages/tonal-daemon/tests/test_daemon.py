@@ -3626,6 +3626,45 @@ def test_startup_confirm_failure_keeps_the_daemon_up_in_fault(monkeypatch):
         assert health["weight_enabled"] is False
 
 
+async def test_read_only_link_in_fault_keeps_publishing_frames_after_the_heartbeat_expires(
+    monkeypatch,
+):
+    """A read-only link whose latch reads on stays in FAULT with the weight counted as possibly
+    on. When the heartbeat then expires, the watchdog must not try a disengage swolectl refuses:
+    that raised on every tick and stopped the telemetry frames."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log, latch_on=True)
+    refused_calls = [0]
+
+    def refused():
+        refused_calls[0] += 1
+        raise RuntimeError("motor commands are disabled by SafetyPolicy")
+
+    ctrl.disable_resistance = refused
+    cfg = make_test_config(mock_mode=False, watchdog_timeout_sec=0.2)
+    cfg["safety"]["allow_motor_commands"] = False
+    bridge = MotorBridge(cfg, controller=ctrl)
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    with pytest.raises(motor_bridge_mod.DisengageNotConfirmedError, match="read-only"):
+        await bridge.initialize()
+    try:
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+        await asyncio.sleep(0.4)  # no heartbeat: expired
+        refused_before = refused_calls[0]
+        mark = len(events)
+        await asyncio.sleep(0.4)
+        frames = [e for e in events[mark:] if e.get("type") == "telemetry"]
+        assert len(frames) >= 5, "telemetry stopped after the heartbeat expired"
+        # No refused disengage per tick. (The uncommanded-engage guard still tries at most once
+        # every 2 s while the latch reads on; it handles the refusal itself.)
+        assert refused_calls[0] - refused_before <= 1
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+    finally:
+        await _stop_loop(bridge)
+
+
 async def test_read_only_startup_starts_normally(monkeypatch, caplog):
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     log: list = []

@@ -1652,6 +1652,7 @@ class MotorBridge:
             not self.bar_tilt_enabled
             or not self.weight_enabled
             or self.active_accessory != "BAR"
+            or self._read_only_link()
         ):
             self._bar_tilt_start_time = None
             return False
@@ -1681,7 +1682,7 @@ class MotorBridge:
         """Emergency disable resistance if client heartbeat expired (monotonic clock)."""
         now = time.monotonic()
         if now - self.last_heartbeat > self.watchdog_timeout_sec:
-            if self.weight_enabled:
+            if self.weight_enabled and not self._read_only_link():
                 logger.warning("Heartbeat missed! Emergency disabling resistance.")
                 await self.disable_resistance()
                 self._emit_event(
@@ -1699,7 +1700,7 @@ class MotorBridge:
     ) -> bool:
         """Auto-disengage resistance if cables remain stationary for `inactivity_cutoff_sec` (default 45s)."""
         now = time.monotonic()
-        if not self.weight_enabled or self.inactivity_cutoff_sec <= 0:
+        if not self.weight_enabled or self.inactivity_cutoff_sec <= 0 or self._read_only_link():
             self._last_cable_activity_ts = now
             self._last_activity_cable_pos = None
             return False
@@ -1848,6 +1849,13 @@ class MotorBridge:
 
     def _motor_commands_allowed(self) -> bool:
         return bool(self.config.get("safety", {}).get("allow_motor_commands", True))
+
+    def _read_only_link(self) -> bool:
+        """A hardware link on which swolectl's SafetyPolicy refuses every motor command, disable
+        included. The automatic cutoffs (watchdog, bar tilt, inactivity) send nothing there: their
+        disable would only raise, every telemetry tick, and stop the frames from being published.
+        FAULT and weight_enabled ("possibly on") are left as they are."""
+        return not self.mock_mode and not self._motor_commands_allowed()
 
     def _read_only_latch_off(self) -> bool:
         """After a read-only bring-up or reconnect (no disengage could be sent): True only if the
