@@ -106,16 +106,97 @@ export async function createRotatingSqliteBackup(
   return targetPath;
 }
 
-export function startScheduledBackupLoop(prisma: PrismaClient): () => void {
-  if (process.env.SWONAL_SKIP_DOTENV === '1' || process.env.NODE_ENV === 'test') {
+const DAY_MS = 24 * 60 * 60 * 1000;
+const FUTURE_SKEW_MS = 60 * 1000;
+
+/**
+ * Age in ms of the newest complete rotating backup in `backupDir`, or null when there is none.
+ * Backups stamped more than a minute in the future (the clock moved back) are ignored, so they
+ * neither stop backups nor make every check due: with only such files the result is null (due), and
+ * once a backup at the current time exists, its age counts. Smaller skew (sub-ms file times) counts
+ * as fresh.
+ */
+export function newestBackupAgeMs(backupDir: string, nowMs = Date.now()): number | null {
+  let names: string[];
+  try {
+    names = fs.readdirSync(backupDir);
+  } catch {
+    return null;
+  }
+  let newest: number | null = null;
+  for (const name of names) {
+    if (!name.startsWith(BACKUP_PREFIX) || !name.endsWith('.db')) continue;
+    try {
+      const stat = fs.statSync(path.join(backupDir, name));
+      if (stat.size <= 0) continue;
+      if (stat.mtimeMs > nowMs + FUTURE_SKEW_MS) continue; // clock moved back: not usable
+      if (newest === null || stat.mtimeMs > newest) newest = stat.mtimeMs;
+    } catch {
+      // ignore files removed while scanning
+    }
+  }
+  if (newest === null) return null;
+  return Math.max(0, nowMs - newest);
+}
+
+/** Makes a rotating backup when the newest one is older than `maxAgeMs` (or missing). */
+export async function runBackupIfDue(
+  prisma: PrismaClient,
+  options: { backupDir?: string; nowMs?: number; maxAgeMs?: number } = {}
+): Promise<string | null> {
+  const backupDir = options.backupDir ?? getDefaultBackupDir();
+  const age = newestBackupAgeMs(backupDir, options.nowMs ?? Date.now());
+  if (age !== null && age < (options.maxAgeMs ?? DAY_MS)) return null;
+  return createRotatingSqliteBackup(prisma, backupDir);
+}
+
+export interface BackupLoopOptions {
+  /** First check after start-up; 0 runs it on the next tick. */
+  startupDelayMs?: number;
+  /** How often to check whether a backup is due. */
+  checkIntervalMs?: number;
+  /** Test hook: replaces the due-check + backup. */
+  run?: () => Promise<unknown>;
+  /** Test hook: run even when NODE_ENV is test. */
+  ignoreTestEnv?: boolean;
+}
+
+/**
+ * Daily rotating backups that survive restarts. A plain 24 h interval from process start never
+ * fires on a server that restarts more often than daily (updates, reboots), so instead this checks
+ * shortly after start-up and then hourly, and backs up whenever the newest backup is over 24 h old.
+ */
+export function startScheduledBackupLoop(
+  prisma: PrismaClient,
+  options: BackupLoopOptions = {}
+): () => void {
+  if (
+    !options.ignoreTestEnv &&
+    (process.env.SWONAL_SKIP_DOTENV === '1' || process.env.NODE_ENV === 'test')
+  ) {
     return () => {};
   }
 
-  const timer = setInterval(() => {
-    void createRotatingSqliteBackup(prisma).catch((err) => {
-      console.warn('[BackupService] Scheduled rotating backup failed:', err);
-    });
-  }, 24 * 60 * 60 * 1000);
+  const run = options.run ?? (() => runBackupIfDue(prisma));
+  let inFlight = false;
+  const tick = () => {
+    if (inFlight) return;
+    inFlight = true;
+    void run()
+      .catch((err) => {
+        console.warn('[BackupService] Scheduled rotating backup failed:', err);
+      })
+      .finally(() => {
+        inFlight = false;
+      });
+  };
+
+  const startup = setTimeout(tick, options.startupDelayMs ?? 60 * 1000);
+  startup.unref();
+  const timer = setInterval(tick, options.checkIntervalMs ?? 60 * 60 * 1000);
   timer.unref();
-  return () => clearInterval(timer);
+  return () => {
+    clearTimeout(startup);
+    clearInterval(timer);
+  };
 }

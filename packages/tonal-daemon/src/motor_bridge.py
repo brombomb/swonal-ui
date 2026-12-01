@@ -162,6 +162,24 @@ async def _invoke_controller(fn: Callable[..., Any], *args: Any, **kwargs: Any) 
     return result
 
 
+class MotorLoadRefused(ValueError):
+    """A ``require_disengaged`` load (weight / mode / attachment) was refused.
+
+    Apps set ``require_disengaged`` on loads they start themselves (next routine step, a Work-In
+    partner's settings, a remembered exercise), which must never land on an engaged motor: the
+    lifter would get a different weight in hand, and on the BAR the attachment drives the bar-tilt
+    cutout. The lifter's own +/- and mode buttons don't set it and still adjust the lift in hand.
+
+    ``code`` is ``"ENGAGED"`` (the weight is on) or ``"LINK_LOST"`` (the motor board link is down,
+    so the weight state isn't known). A ValueError, so callers that only catch ValueError still
+    report it instead of dropping the client.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 class CableState(BaseModel):
     position: float = 0.0
     velocity: float = 0.0
@@ -289,6 +307,15 @@ class MotorBridge:
             Path(expected_path) if expected_path else None
         )
         self.expected_accessory: Optional[str] = self._load_expected_accessory()
+        # Whether the declaration in expected_accessory is the one kept on disk (True), isn't
+        # (False: its save failed, or the kept file was unreadable), or there is no file (None).
+        # Updated with every declaration, so a reply never pairs one declaration with another's
+        # save result. _expected_seq counts declarations, to tell a caller it was superseded.
+        if self._expected_accessory_path is None:
+            self._expected_persisted: Optional[bool] = None
+        else:
+            self._expected_persisted = self.expected_accessory != UNKNOWN_ACCESSORY
+        self._expected_seq = 0
         self.cable_zero_offsets = {"left": 0.0, "right": 0.0}
         self.last_calibrated_at: Optional[float] = None
 
@@ -819,13 +846,46 @@ class MotorBridge:
                     modifier_pct=self.modifier_pct,
                 )
 
+    def _check_disengaged_for_load(self) -> None:
+        """Raise MotorLoadRefused unless a ``require_disengaged`` load may go to the motor now."""
+        if self._link_lost:
+            raise MotorLoadRefused("LINK_LOST", "Refused: motor board link lost (reconnecting)")
+        if self.weight_enabled or self._hardware_reports_engaged():
+            raise MotorLoadRefused("ENGAGED", "Refused: weight is engaged")
+
+    def _hardware_reports_engaged(self) -> bool:
+        """The motor board's own enable latch (device_enabled) is on.
+
+        It can be on while ``weight_enabled`` is False: the board engages by itself on a handle
+        button it handles in firmware, until _check_uncommanded_engage disengages it after its
+        grace period. A flagged load must not land on the motor in that window either.
+        """
+        if self.mock_mode or self._controller is None:
+            return False
+        telemetry = getattr(self._controller, "telemetry", None)
+        return bool(getattr(telemetry, "device_enabled", False))
+
     async def set_target_weight(
-        self, weight_lb: float, profile: str = "standard", modifier_pct: int = 0
+        self,
+        weight_lb: float,
+        profile: str = "standard",
+        modifier_pct: int = 0,
+        require_disengaged: bool = False,
     ) -> None:
-        """Validate safety bounds and configure target resistance profile."""
+        """Validate safety bounds and configure target resistance profile.
+
+        With ``require_disengaged`` the change is refused (MotorLoadRefused) if the weight is
+        engaged or the motor board link is lost when it runs under the command lock, so an app
+        load queued behind an enable can never change the lift in hand. Without it (the lifter's
+        own adjustments) it behaves as before.
+        """
+        if require_disengaged:  # refuse now, don't queue behind a reconnect
+            self._check_disengaged_for_load()
         if self._link_lost and not self.mock_mode:  # refuse now, don't queue behind a reconnect
             raise ValueError("Cannot change resistance: motor board link lost (reconnecting)")
         async with self._cmd_lock:
+            if require_disengaged:
+                self._check_disengaged_for_load()
             await self._set_target_weight_unlocked(weight_lb, profile, modifier_pct)
 
     async def _enable_resistance_unlocked(self) -> None:
@@ -951,17 +1011,25 @@ class MotorBridge:
                 await self._enable_resistance_unlocked()
             return self.weight_enabled
 
-    async def set_accessory(self, accessory: str) -> None:
+    async def set_accessory(self, accessory: str, require_disengaged: bool = False) -> None:
         """Set the selected accessory (HANDLES, BAR, ROPE, ANKLE_STRAPS, BODYWEIGHT).
 
         Changing the attachment while resistance is on turns resistance off first, so a switch
         away from BAR can't drop the bar-tilt cutout mid-set. Re-selecting the current
         attachment changes nothing.
+
+        With ``require_disengaged`` it is instead refused (MotorLoadRefused) while the weight is
+        engaged or the motor board link is lost, checked under the command lock: an app load
+        neither changes the attachment nor ends the lifter's set.
         """
         normalized = accessory.upper().strip()
         if normalized not in VALID_ACCESSORIES:
             raise ValueError(f"Unsupported accessory: {accessory}")
+        if require_disengaged:  # refuse now, don't queue behind a reconnect
+            self._check_disengaged_for_load()
         async with self._cmd_lock:
+            if require_disengaged:
+                self._check_disengaged_for_load()
             if normalized != self.active_accessory and self.weight_enabled:
                 logger.info(
                     "Accessory change %s -> %s: disengaging resistance first",
@@ -990,6 +1058,9 @@ class MotorBridge:
         declaration came in time: if ``weight_enabled`` is True the weight went on before it.
         ``persisted`` says whether it was kept for after a daemon restart: True, False (the save
         failed; it still holds until the daemon restarts), or None when no file is configured.
+        It describes the declaration the reply shows, which is the caller's own unless another
+        declaration landed while this one waited for the lock: then ``superseded`` is True and
+        ``expected_accessory`` / ``persisted`` describe the newer declaration.
         """
         if accessory is None:
             normalized: Optional[str] = None
@@ -1004,11 +1075,14 @@ class MotorBridge:
                 normalized,
                 self.active_accessory,
             )
+        self._expected_seq += 1
+        seq = self._expected_seq
         self.expected_accessory = normalized
-        persisted = self._save_expected_accessory()
+        # No await between setting the declaration and its save result, so they stay paired.
+        self._expected_persisted = self._save_expected_accessory()
         async with self._cmd_lock:
             state = self.accessory_expectation_state()
-        state["persisted"] = persisted
+            state["superseded"] = seq != self._expected_seq
         return state
 
     def _load_expected_accessory(self) -> Optional[str]:
@@ -1071,6 +1145,7 @@ class MotorBridge:
             "active_accessory": self.active_accessory,
             "button_engage_held": expected is not None and expected != self.active_accessory,
             "weight_enabled": self.weight_enabled,
+            "persisted": self._expected_persisted,
         }
 
     def set_arm_positions(

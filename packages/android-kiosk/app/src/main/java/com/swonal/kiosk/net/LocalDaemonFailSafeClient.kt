@@ -67,6 +67,12 @@ class LocalDaemonFailSafeClient(
         .writeTimeout(250, TimeUnit.MILLISECONDS)
         .build()
 
+    // The daemon releases the hardware and launches Android before acknowledging Stock mode.
+    private val stockHandoffHttpClient = emergencyHttpClient.newBuilder()
+        .readTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(25, TimeUnit.SECONDS)
+        .build()
+
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private val _connected = MutableStateFlow(false)
@@ -98,8 +104,63 @@ class LocalDaemonFailSafeClient(
 
     @Volatile
     private var webSocket: WebSocket? = null
+
+    // Guards opening a socket together with recording it in [webSocket]; see openSocket().
+    private val socketLock = Any()
     @Volatile
     private var lastFrameAtMs: Long = 0L
+    @Volatile
+    private var lastTelemetryMonotonicMs: Long = Long.MIN_VALUE
+
+    fun isLastTelemetryFresh(windowMs: Long): Boolean {
+        val last = lastTelemetryMonotonicMs
+        if (last == Long.MIN_VALUE) return false
+        return ((System.nanoTime() / 1_000_000L) - last) in 0L..windowMs
+    }
+
+    /**
+     * Called with every telemetry frame, on the socket's reader thread in frame order, so it can't
+     * race the frames around it. firstOfConnection marks the first frame of each new connection, and
+     * previousAccessory is the attachment the daemon reported in the last frame before it (null if
+     * none yet). Used to put the attachment back after a daemon restart; keep it non-blocking.
+     */
+    @Volatile
+    var onTelemetryAccessory: ((frame: TelemetryFrame, firstOfConnection: Boolean, previousAccessory: String?) -> Unit)? = null
+
+    private val frameLock = Any()
+    private var lastSeenAccessory: String? = null
+    /** The socket whose first frame has been through [onTelemetryAccessory] (see [hasReconciledCurrentConnection]). */
+    @Volatile
+    private var reconciledSocket: WebSocket? = null
+
+    /**
+     * True once the current connection's first frame has been through [onTelemetryAccessory] (so a
+     * daemon restart on HANDLES has been seen and its restore queued). Until then, nothing this link
+     * reported before, including a frame from a previous connection, shows the motor's state now.
+     */
+    fun hasReconciledCurrentConnection(): Boolean {
+        val ws = currentSocket() ?: return false
+        return ws === reconciledSocket
+    }
+
+    /**
+     * True while a connection is open but its first frame hasn't been through [onTelemetryAccessory]
+     * yet: the daemon may just have restarted on HANDLES, and nothing else (not even a fresh frame
+     * relayed by the server, which may predate the restart) shows that yet.
+     */
+    /**
+     * Whether [ws] is a connection whose first frame has been through [onTelemetryAccessory]. Checked
+     * on the socket an engage actually picked, so a connection that opened after the admission check
+     * can't carry the enable before its restore. The flag is set only after the callback returns,
+     * and the restore it queues needs the gate's lock, so while an engage holds that lock a socket
+     * can't become reconciled without its restore already being in the handoff.
+     */
+    fun isReconciled(ws: WebSocket): Boolean = ws === reconciledSocket
+
+    fun isConnectionAwaitingFirstFrame(): Boolean {
+        val ws = currentSocket() ?: return false
+        return ws !== reconciledSocket
+    }
     @Volatile
     private var reconnectJob: Job? = null
     @Volatile
@@ -155,49 +216,75 @@ class LocalDaemonFailSafeClient(
     private fun openSocket() {
         val wsUrl = SwonalPreferences.toWebSocketUrl(safeLoopbackBaseUrl())
         val req = Request.Builder().url(wsUrl).build()
-        webSocket = wsClient.newWebSocket(req, object : WebSocketListener() {
-            override fun onOpen(ws: WebSocket, response: Response) {
-                lastFrameAtMs = System.currentTimeMillis()
-                _connected.value = true
-                startPingLoop()
-            }
+        // OkHttp runs the handshake on its own thread, so onFailure can arrive before
+        // newWebSocket() returns (a refused loopback connect while the daemon restarts takes well
+        // under a millisecond). Without the lock, onFailure then saw webSocket still null, ignored
+        // itself, and the assignment below stored a socket that had already failed: connectLoop()
+        // waits for webSocket == null and never opened another one. The lock makes the callbacks
+        // wait until webSocket points at their socket.
+        synchronized(socketLock) {
+            webSocket = wsClient.newWebSocket(req, socketListener())
+        }
+    }
 
-            override fun onMessage(ws: WebSocket, text: String) {
-                lastFrameAtMs = System.currentTimeMillis()
-                when (val msg = WsMessageParser.parse(text)) {
-                    is WsInboundMessage.Telemetry -> {
-                        _lastLocalTelemetry.value = msg.frame
-                        frameCounter.record(msg.frame.weightEnabled)
-                        _localTelemetry.tryEmit(msg.frame)
-                    }
-                    is WsInboundMessage.Safety -> _localSafety.tryEmit(msg.event)
-                    is WsInboundMessage.Handle -> _localHandleEvents.tryEmit(msg.event)
-                    is WsInboundMessage.ServerError -> _localErrors.tryEmit(msg.message)
-                    WsInboundMessage.Pong -> Unit
-                    else -> Unit
+    private fun socketListener() = object : WebSocketListener() {
+        private var awaitingFirstFrame = true
+
+        override fun onOpen(ws: WebSocket, response: Response) {
+            lastFrameAtMs = System.currentTimeMillis()
+            _connected.value = true
+            startPingLoop()
+        }
+
+        override fun onMessage(ws: WebSocket, text: String) {
+            lastFrameAtMs = System.currentTimeMillis()
+            when (val msg = WsMessageParser.parse(text)) {
+                is WsInboundMessage.Telemetry -> {
+                    lastTelemetryMonotonicMs = System.nanoTime() / 1_000_000L
+                    _lastLocalTelemetry.value = msg.frame
+                    noteAccessory(ws, msg.frame)
+                    frameCounter.record(msg.frame.weightEnabled)
+                    _localTelemetry.tryEmit(msg.frame)
                 }
+                is WsInboundMessage.Safety -> _localSafety.tryEmit(msg.event)
+                is WsInboundMessage.Handle -> _localHandleEvents.tryEmit(msg.event)
+                is WsInboundMessage.ServerError -> _localErrors.tryEmit(msg.message)
+                WsInboundMessage.Pong -> Unit
+                else -> Unit
             }
+        }
 
-            override fun onClosing(ws: WebSocket, code: Int, reason: String) {
-                ws.close(1000, null)
+        private fun noteAccessory(ws: WebSocket, frame: TelemetryFrame) {
+            synchronized(frameLock) {
+                val first = awaitingFirstFrame
+                awaitingFirstFrame = false
+                runCatching { onTelemetryAccessory?.invoke(frame, first, lastSeenAccessory) }
+                lastSeenAccessory = frame.accessory
+                // Only after the callback: an engage that checks before then still sees false.
+                if (first) reconciledSocket = ws
             }
+        }
 
-            override fun onClosed(ws: WebSocket, code: Int, reason: String) {
-                if (webSocket === ws) {
-                    webSocket = null
-                    _connected.value = false
-                    pingJob?.cancel()
-                }
-            }
+        override fun onClosing(ws: WebSocket, code: Int, reason: String) {
+            ws.close(1000, null)
+        }
 
-            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
-                if (webSocket === ws) {
-                    webSocket = null
-                    _connected.value = false
-                    pingJob?.cancel()
-                }
-            }
-        })
+        override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+            dropIfCurrent(ws)
+        }
+
+        override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+            dropIfCurrent(ws)
+        }
+    }
+
+    private fun dropIfCurrent(ws: WebSocket) {
+        synchronized(socketLock) {
+            if (webSocket !== ws) return
+            webSocket = null
+            _connected.value = false
+            pingJob?.cancel()
+        }
     }
 
     private fun startPingLoop() {
@@ -226,6 +313,24 @@ class LocalDaemonFailSafeClient(
         val ws = webSocket ?: return false
         return ws.send(SwonalJson.encodeToString(payload))
     }
+
+    /** The socket to the daemon while it is open, or null. Identifies one connection. */
+    fun currentSocket(): WebSocket? = if (_connected.value) webSocket else null
+
+    /**
+     * Queues [payload] on [ws] only if it is still the open connection, so messages meant to follow
+     * each other never end up on two different connections.
+     */
+    private fun sendOn(ws: WebSocket, payload: JsonObject): Boolean =
+        _connected.value && webSocket === ws && ws.send(SwonalJson.encodeToString(payload))
+
+    fun setAccessoryOn(ws: WebSocket, accessory: String): Boolean =
+        sendOn(ws, buildJsonObject {
+            put("type", "set_accessory")
+            put("accessory", accessory)
+        })
+
+    fun enableWeightOn(ws: WebSocket): Boolean = sendOn(ws, buildJsonObject { put("type", "enable_weight") })
 
     /**
      * Safety-first emergency disengage:
@@ -264,6 +369,14 @@ class LocalDaemonFailSafeClient(
 
     fun enableWeightDirect(): Boolean =
         sendIfOpen(buildJsonObject { put("type", "enable_weight") })
+
+    /**
+     * Queues `disable_weight` on the open socket right away, on the caller's thread, so anything the
+     * caller sends next on this socket reaches the daemon after it. [emergencyDisableWeight] is still
+     * the fail-safe (HTTP fallback, retries); sending disable twice is harmless.
+     */
+    fun disableWeightDirect(): Boolean =
+        sendIfOpen(buildJsonObject { put("type", "disable_weight") })
 
     fun setWeightDirect(weightLb: Double, profile: String, modifierPct: Int): Boolean {
         return sendIfOpen(
@@ -306,7 +419,7 @@ class LocalDaemonFailSafeClient(
                 .url(url)
                 .post("{}".toRequestBody(jsonMediaType))
                 .build()
-            emergencyHttpClient.newCall(req).execute().use { it.isSuccessful }
+            stockHandoffHttpClient.newCall(req).execute().use { it.isSuccessful }
         }.getOrDefault(false)
     }
 

@@ -246,6 +246,16 @@ class SwonalPreferences(context: Context) {
             prefs.edit().putBoolean(KEY_DEV_MODE, value).apply()
         }
 
+    /** Version of the Safety & Liability Notice acknowledged by the user (0 = not yet accepted). */
+    var safetyDisclaimerAcceptedVersion: Int
+        get() = prefs.getInt(KEY_SAFETY_DISCLAIMER_VERSION, 0)
+        set(value) {
+            prefs.edit().putInt(KEY_SAFETY_DISCLAIMER_VERSION, value).apply()
+        }
+
+    val hasAcceptedSafetyDisclaimer: Boolean
+        get() = safetyDisclaimerAcceptedVersion >= CURRENT_SAFETY_DISCLAIMER_VERSION
+
     var cachedUsersJson: String?
         get() = prefs.getString(KEY_CACHED_USERS, null)
         set(value) {
@@ -331,6 +341,7 @@ class SwonalPreferences(context: Context) {
         const val DEFAULT_DAEMON_URL = "http://127.0.0.1:8765"
         const val DEFAULT_EMBEDDED_PORT = 53013
         const val DEFAULT_EMBEDDED_HTTPS_PORT = 53443
+        const val CURRENT_SAFETY_DISCLAIMER_VERSION = 1
 
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "swonal_kiosk_secret_key_v1"
@@ -356,6 +367,7 @@ class SwonalPreferences(context: Context) {
         private const val KEY_LAST_BOOT_MOTOR_OUTCOME = "last_boot_motor_outcome"
         private const val KEY_LAST_BOOT_DAEMON_PRESENCE = "last_boot_daemon_presence"
         private const val KEY_BOOT_MOTOR_NOTICE_DISMISSED = "boot_motor_notice_dismissed"
+        private const val KEY_SAFETY_DISCLAIMER_VERSION = "safety_disclaimer_accepted_version"
 
         fun normalizeBaseUrl(raw: String, fallback: String = DEFAULT_SERVER_URL): String {
             val trimmed = raw.trim().removeSuffix("/")

@@ -29,6 +29,16 @@ export interface Exercise {
   unilateral: boolean;
   notes?: string | null;
   mediaUrl?: string | null;
+  /** Every muscle group the move works, main one (muscleGroup) first. Missing from older builds. */
+  muscleGroups?: string[];
+  /** off-tonal: done away from the machine (e.g. Push-Up). */
+  place?: 'tonal' | 'off-tonal';
+  /** alternating: one side then the other, rep by rep; one-side: all reps on one side. unilateral = not together. */
+  sides?: 'together' | 'alternating' | 'one-side';
+  tracking?: 'reps' | 'time';
+  /** Built-in catalog key (packages/catalog); null = the user's own exercise. */
+  catalogKey?: string | null;
+  catalogRev?: number | null;
 }
 
 export interface WorkoutBlockItem {
@@ -38,6 +48,8 @@ export interface WorkoutBlockItem {
   mode: DynamicMode;
   modifierPct: number;
   targetWeightLb: number;
+  /** HANDLES / BAR / ROPE for this item; null/absent = the lifter's default, else the exercise's own. */
+  accessory?: AccessoryType | null;
 }
 
 export interface WorkoutBlock {
@@ -119,6 +131,8 @@ export interface TelemetryFrame {
     rotation: { left: number; right: number; left_unlocked?: boolean; right_unlocked?: boolean };
     angle: { left: number; right: number };
   };
+  /** Set by the server on a frame replayed from its cache rather than just sent by the daemon. */
+  snapshot?: boolean;
 }
 
 export interface SafetyEvent {
@@ -210,6 +224,8 @@ export interface RoutineStep {
   mode: DynamicMode;
   modifierPct: number;
   exerciseId: string;
+  /** The routine item's accessory pick, if any. */
+  accessory?: AccessoryType | null;
 }
 
 export interface HomeAssistantEventRecord {

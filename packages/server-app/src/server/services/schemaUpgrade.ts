@@ -1,0 +1,49 @@
+import { PrismaClient } from '@prisma/client';
+
+/**
+ * Exercise columns added after the first release, as `prisma db push` creates them from
+ * prisma/schema.prisma (same names and SQLite types, all nullable). Older installs that update the
+ * server without running `prisma db push` get them here at startup, the way the kiosk adds its
+ * columns (ensureColumnUnlocked). Adding them first keeps a later `db push` a no-op.
+ */
+const EXERCISE_COLUMNS: ReadonlyArray<readonly [name: string, sqlType: string]> = [
+  ['catalogKey', 'TEXT'],
+  ['catalogRev', 'INTEGER'],
+  ['catalogHash', 'TEXT'],
+  ['catalogAppliedAt', 'DATETIME'],
+  ['muscleGroups', 'TEXT'],
+  ['place', 'TEXT'],
+  ['sides', 'TEXT'],
+  ['tracking', 'TEXT'],
+];
+
+/**
+ * Adds any missing Exercise column from [EXERCISE_COLUMNS] (ALTER TABLE ... ADD COLUMN, nullable, so
+ * existing rows read as "no value yet"). Never drops or changes a column. Returns the columns added.
+ * A database without an Exercise table is left alone (a fresh install gets it from `db push`).
+ */
+export async function ensureExerciseColumns(
+  client: PrismaClient,
+  log: (message: string) => void = console.log
+): Promise<string[]> {
+  const columns = await client.$queryRawUnsafe<Array<{ name: string }>>('PRAGMA table_info("Exercise")');
+  if (columns.length === 0) return [];
+  const present = new Set(columns.map((c) => c.name));
+  const added: string[] = [];
+  for (const [name, sqlType] of EXERCISE_COLUMNS) {
+    if (present.has(name)) continue;
+    await client.$executeRawUnsafe(`ALTER TABLE "Exercise" ADD COLUMN "${name}" ${sqlType}`);
+    added.push(name);
+  }
+  if (added.length > 0) log(`[schema] added Exercise columns: ${added.join(', ')}`);
+  // Whenever it is missing, not only when catalogKey was just added: a start interrupted between the
+  // column and its index would otherwise never get the index.
+  const index = await client.$queryRawUnsafe<Array<{ name: string }>>(
+    `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'Exercise_catalogKey_idx'`
+  );
+  if (index.length === 0) {
+    await client.$executeRawUnsafe('CREATE INDEX "Exercise_catalogKey_idx" ON "Exercise"("catalogKey")');
+    log('[schema] added index Exercise_catalogKey_idx');
+  }
+  return added;
+}

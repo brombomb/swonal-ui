@@ -29,6 +29,8 @@ import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { prisma } from './db';
 import { seedDatabase } from '../../prisma/seed';
+import { reconcileExerciseCatalog } from './services/exerciseCatalog';
+import { ensureExerciseColumns } from './services/schemaUpgrade';
 import { createSwonalMcpServer, clearPendingQueuedWorkout, getPendingQueuedWorkout } from './mcp/mcpServer';
 import { UnknownExerciseError, unknownExerciseErrorBody } from './services/exerciseValidation';
 import { musicRegistry } from './music/Registry';
@@ -76,6 +78,21 @@ export async function createSwonalServer(
   options: SwonalServerOptions = {}
 ): Promise<SwonalServerHandle> {
   const serverConfig = getServerConfig();
+
+  // Existing installs that skipped `prisma db push`: add the newer Exercise columns first.
+  try {
+    await ensureExerciseColumns(prisma);
+  } catch (err) {
+    console.error('[schema] adding Exercise columns failed:', err);
+  }
+
+  // Bring built-in exercises up to date with packages/catalog on every start (idempotent).
+  // A failure is logged, not fatal: the server still runs on the exercises it already has.
+  try {
+    await reconcileExerciseCatalog(prisma);
+  } catch (err) {
+    console.error('[catalog] exercise catalog reconcile failed:', err);
+  }
 
   // Auto-seed fresh SQLite databases cleanly (essential for first Docker boot)
   const existingUsers = await prisma.user.count();
@@ -427,7 +444,9 @@ export async function createSwonalServer(
     client.send(
       JSON.stringify({ type: 'session_state', state: sessionCoordinator.getState() })
     );
-    client.send(JSON.stringify(latestTelemetry));
+    // Replayed from the cache, not a frame the daemon just sent: clients show it but must not take
+    // it as the motor's current state (it can be the startup default or predate a daemon restart).
+    client.send(JSON.stringify({ ...latestTelemetry, snapshot: true }));
 
     client.on('message', (raw) => {
       try {
@@ -459,7 +478,7 @@ export async function createSwonalServer(
             }
             if (msg.profile !== undefined) {
               const p = String(msg.profile).trim().toUpperCase();
-              if (!['STANDARD', 'ECCENTRIC', 'CHAINS', 'SPOTTER', 'BURNOUT'].includes(p)) {
+              if (!['STANDARD', 'ECCENTRIC', 'CHAINS', 'SPOTTER', 'BURNOUT', 'SMART_FLEX'].includes(p)) {
                 client.send(JSON.stringify({ type: 'error', message: `Invalid weight profile: ${msg.profile}` }));
                 return;
               }
@@ -490,13 +509,13 @@ export async function createSwonalServer(
               profile_mode: String(msg.profile ?? latestTelemetry.profile_mode),
               modifier_pct: Number(msg.modifier_pct ?? 0),
             };
-            broadcastToClients(latestTelemetry);
+            broadcastToClients({ ...latestTelemetry, snapshot: true });
           } else if (!sent && type === 'set_accessory') {
             latestTelemetry = {
               ...latestTelemetry,
               accessory: String(msg.accessory ?? latestTelemetry.accessory),
             };
-            broadcastToClients(latestTelemetry);
+            broadcastToClients({ ...latestTelemetry, snapshot: true });
           } else if (!sent && (type === 'toggle_weight' || type === 'enable_weight' || type === 'disable_weight')) {
             const nextEnabled =
               type === 'enable_weight'
@@ -509,7 +528,7 @@ export async function createSwonalServer(
               weight_enabled: nextEnabled,
               applied_resistance_lb: nextEnabled ? Number(latestTelemetry.target_weight_lb ?? 45) : 0,
             };
-            broadcastToClients(latestTelemetry);
+            broadcastToClients({ ...latestTelemetry, snapshot: true });
           }
           return;
         }

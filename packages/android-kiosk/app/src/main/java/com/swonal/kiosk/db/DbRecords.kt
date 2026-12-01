@@ -1,6 +1,7 @@
 package com.swonal.kiosk.db
 
 import com.swonal.kiosk.model.Exercise
+import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.PersonalRecord
 import com.swonal.kiosk.model.QueuedWorkoutPayload
 import com.swonal.kiosk.model.SetLog
@@ -42,6 +43,7 @@ data class SeedPersonalRecordDto(
 
 @Serializable
 data class SeedCatalogDto(
+    /** Unused by the app: assets/seed/seed_catalog.json has none, built-ins come from ExerciseCatalog. */
     val exercises: List<Exercise> = emptyList(),
     val users: List<SeedUserDto> = emptyList(),
     val templates: List<SeedTemplateDto> = emptyList(),
@@ -80,6 +82,17 @@ data class StoredUserSyncRecord(
     )
 }
 
+/** The catalog part 3 columns as stored; null = no value yet (see [com.swonal.kiosk.model.ExerciseFields]). */
+data class StoredExerciseFields(
+    val muscleGroups: List<String>?,
+    val place: String?,
+    val sides: String?,
+    val tracking: String?
+) {
+    val allUnset: Boolean get() = muscleGroups == null && place == null && sides == null && tracking == null
+    val anyUnset: Boolean get() = muscleGroups == null || place == null || sides == null || tracking == null
+}
+
 @Serializable
 data class StoredExerciseSyncRecord(
     val id: String,
@@ -98,7 +111,19 @@ data class StoredExerciseSyncRecord(
     // Rows read from the DB always carry lists, so pushes always send all three (even []).
     val allowedHeights: List<Int>? = null,
     val allowedRotations: List<Int>? = null,
-    val allowedAngles: List<Int>? = null
+    val allowedAngles: List<Int>? = null,
+    // Built-in catalog bookkeeping; null = absent (older peer) or none. Pull keeps the stored key
+    // (fill-only); rev and hash travel with a winning write of the same key.
+    val catalogKey: String? = null,
+    val catalogRev: Int? = null,
+    /** managedHash of the content the catalog last wrote to this row. */
+    val catalogHash: String? = null,
+    // Catalog part 3 fields, as stored: null = no value yet (absent from an older peer, or unset here).
+    // Pull: null or invalid keeps the stored value; a new row stays unset.
+    val muscleGroups: List<String>? = null,
+    val place: String? = null,
+    val sides: String? = null,
+    val tracking: String? = null
 ) {
     fun toPublicExercise(): Exercise = Exercise(
         id = id,
@@ -113,7 +138,13 @@ data class StoredExerciseSyncRecord(
         mediaUrl = mediaUrl,
         allowedHeights = allowedHeights.orEmpty(),
         allowedRotations = allowedRotations.orEmpty(),
-        allowedAngles = allowedAngles.orEmpty()
+        allowedAngles = allowedAngles.orEmpty(),
+        catalogKey = catalogKey,
+        catalogRev = catalogRev,
+        muscleGroups = ExerciseFields.effectiveMuscleGroups(muscleGroups, muscleGroup),
+        place = ExerciseFields.placeOrNull(place) ?: ExerciseFields.PLACE_TONAL,
+        sides = ExerciseFields.effectiveSides(sides, unilateral),
+        tracking = ExerciseFields.trackingOrNull(tracking) ?: ExerciseFields.TRACKING_REPS
     )
 }
 
