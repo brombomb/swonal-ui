@@ -2,6 +2,18 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.9.0](https://github.com/brombomb/swonal-ui/compare/v2.8.0...v2.9.0) (2026-12-01)
+
+
+### New Features
+
+* built-in exercises follow the catalog on every start (part 2 of 3 for [#30](https://github.com/brombomb/swonal-ui/issues/30)) ([#101](https://github.com/brombomb/swonal-ui/issues/101)) ([83144b1](https://github.com/brombomb/swonal-ui/commit/83144b100a63740fb6b563fb0c37233309e88eb5))
+
+
+### Bug Fixes
+
+* **kiosk:** keep the newer edit, deletion and unsynced flag when an exercise id remap meets an existing row ([#104](https://github.com/brombomb/swonal-ui/issues/104)) ([48d3d10](https://github.com/brombomb/swonal-ui/commit/48d3d10948e2cd2d8222bc75fd79c37ea7ee07c9))
+
 ## [2.8.0](https://github.com/brombomb/swonal-ui/compare/v2.7.1...v2.8.0) (2026-11-30)
 
 
