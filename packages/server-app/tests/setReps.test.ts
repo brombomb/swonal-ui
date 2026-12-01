@@ -6,6 +6,7 @@ import {
   isRepConfirmForSet,
   isSameSetGeneration,
   isWorkoutEnded,
+  loggedSetOutcome,
   type LogSetResult,
   parseEnteredReps,
   SetRepTracker,
@@ -133,6 +134,21 @@ describe('voice "complete set"', () => {
     expect(await first).toMatch(/set logged/i);
     expect(await second).toMatch(/set logged/i);
     expect(logs).toBe(1);
+  });
+});
+
+describe('a stored set whose response body is unreadable', () => {
+  it('reads a normal response', () => {
+    expect(loggedSetOutcome({ newPr: true, partnerRotation: null })).toEqual({ newPr: true, partnerRotation: false });
+    expect(
+      loggedSetOutcome({ newPr: false, partnerRotation: { rotatedToUserId: 'u-sam', targetWeightLb: 40 } })
+    ).toEqual({ newPr: false, partnerRotation: true });
+  });
+
+  it('counts as logged with no PR, and as a possible partner rotation (nothing sent for the next step)', () => {
+    // logCompletedSet passes `await resp.json().catch(() => null)`.
+    expect(loggedSetOutcome(null)).toEqual({ newPr: false, partnerRotation: true });
+    expect(loggedSetOutcome('not json')).toEqual({ newPr: false, partnerRotation: true });
   });
 });
 

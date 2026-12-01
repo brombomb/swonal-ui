@@ -35,6 +35,7 @@ import {
   isRepConfirmForSet,
   isSameSetGeneration,
   isWorkoutEnded,
+  loggedSetOutcome,
   LogSetResult,
   RepConfirmRequest,
   SetRepTracker,
@@ -1089,10 +1090,9 @@ export function useSwonalState() {
       if (!resp.ok) return 'not_logged';
       // Logged (counted, entered or auto-logged): the next set starts at 0.
       resetSetReps();
-      const result = (await resp.json()) as {
-        newPr: boolean;
-        partnerRotation: { rotatedToUserId: string; targetWeightLb: number } | null;
-      };
+      // The set is stored: a body that can't be read must not report it as not logged (that invites
+      // a duplicate retry). It is then treated as no PR and a possible partner rotation.
+      const result = loggedSetOutcome(await resp.json().catch(() => null));
 
       if (result.newPr) {
         soundEngine.playPersonalRecord(activeProviderId, activeUser.id);
@@ -1130,7 +1130,8 @@ export function useSwonalState() {
           setSelectedExerciseId(nextStep.exerciseId);
           // On a partner rotation nothing is sent, as on main: resistance may already be back on for
           // the next lifter, and telemetry can't show that in time. Changing the attachment safely
-          // there needs the web-runtime gate (follow-up). The server already set the weight.
+          // there needs the web-runtime gate (follow-up). The server already set the weight. Also
+          // when the response body was unreadable: a rotation can't be ruled out then.
           if (!result.partnerRotation) {
             const ex = exercises.find((e) => e.id === nextStep.exerciseId);
             if (ex) sendWs({ type: 'set_accessory', accessory: resolveAccessory(ex.accessory, nextStep.accessory) });

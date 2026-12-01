@@ -30,6 +30,27 @@ export interface RepConfirmRequest {
   generation: number;
 }
 
+/** What the client acts on from a stored set's POST /sets response. */
+export interface LoggedSetOutcome {
+  newPr: boolean;
+  /**
+   * The server rotated to the partner, or that can't be ruled out (the body was unreadable): the
+   * attachment and weight for the next step are then not sent.
+   */
+  partnerRotation: boolean;
+}
+
+/**
+ * Reads a 2xx POST /sets body. The set is stored by then, so an unreadable body (`null`, e.g. the
+ * connection dropped mid-body) still counts as logged: no PR banner, and the conservative
+ * partner-rotation branch, since a rotation can't be ruled out.
+ */
+export function loggedSetOutcome(body: unknown): LoggedSetOutcome {
+  if (body === null || typeof body !== 'object') return { newPr: false, partnerRotation: true };
+  const b = body as { newPr?: unknown; partnerRotation?: unknown };
+  return { newPr: b.newPr === true, partnerRotation: b.partnerRotation != null };
+}
+
 /** Where `singleFlight` keeps the call in flight (a React ref fits). */
 export interface InFlightSlot<T> {
   current: Promise<T> | null;
