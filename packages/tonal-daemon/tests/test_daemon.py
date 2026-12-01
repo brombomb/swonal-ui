@@ -3651,6 +3651,46 @@ async def test_reinit_from_weight_on_raises_no_uncommanded_engage_alarm(monkeypa
         await _stop_loop(bridge)
 
 
+@pytest.mark.parametrize("start", ["recorded_off", "fault"])
+async def test_guard_keeps_watching_an_uncommanded_latch_during_a_reinit_handshake(
+    monkeypatch, start
+):
+    """Only an engagement the daemon commanded is left to a bring-up's own disengage. A latch
+    that was already uncommanded when the re-init started (on while the daemon recorded the
+    weight off, or still on in FAULT) stays the guard's during the handshake: it disengages it
+    within its grace time instead of waiting for the bring-up's disengage after the handshake."""
+    if start == "fault":
+        bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "disengage_failed")
+        bridge._last_enable_cmd_ts = 0.0  # the enable was long ago: no settle time hides the guard
+    else:
+        monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+        monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
+        log = []
+        ctrl = LinkFakeController("ctrl", log)
+        bridge = MotorBridge(
+            make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl
+        )
+        await bridge.initialize()
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+        ctrl._new_sample(device_enabled=True)  # the board latched on by itself
+    _slow_handshake(ctrl, 1.5)  # longer than the guard's 0.5 s grace
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    try:
+        mark = len(log)
+        init = asyncio.ensure_future(bridge.initialize())
+        assert await _wait_for(
+            lambda: "disable_resistance" in _motor_writes(log, "ctrl", mark), timeout=1.2
+        ), "the guard stood down for the handshake"
+        assert not init.done()  # still in the handshake
+        assert any(e.get("reason") == "UNCOMMANDED_HARDWARE_ENGAGE" for e in events)
+        await init
+        assert ctrl.telemetry.device_enabled is False
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+    finally:
+        await _stop_loop(bridge)
+
+
 async def test_weight_off_during_a_reinit_from_weight_on_does_not_publish_idle(monkeypatch):
     """A WEIGHT OFF that goes past the lock of a re-init that started with the weight on returns
     as soon as its write did. The board may still report the latch on: until the re-init has

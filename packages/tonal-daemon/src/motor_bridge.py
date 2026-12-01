@@ -424,9 +424,10 @@ class MotorBridge:
         # bring-up that disengaged, so an enable that was already waiting for the lock is refused
         # when it gets it instead of undoing the off.
         self._bring_up_active = False
-        # True from the start of a bring-up that will send its own disengage (the weight may be
-        # on) until that disengage has been confirmed or has failed: meanwhile the
-        # uncommanded-engage guard leaves the latch to it.
+        # True from the start of a bring-up that will send its own disengage to end an engagement
+        # the daemon commanded (e.g. a re-init from ACTIVE_WEIGHT_ON) until that disengage has
+        # been confirmed or has failed: meanwhile the uncommanded-engage guard leaves the latch
+        # to it.
         self._bring_up_disengaging = False
         self._bring_up_offs: list = []
         self._off_epoch = 0
@@ -809,6 +810,9 @@ class MotorBridge:
         disengage_error: Optional[BaseException] = None
         off_error: Optional[BaseException] = None
         checked = True  # False: read-only, no disengage could be sent
+        # The guard's own test of a commanded engagement (see _check_uncommanded_engage()), taken
+        # before FAULT below would turn it into an uncommanded one.
+        was_commanded_on = self.weight_enabled and was_state != "FAULT"
         if possibly_on:
             # Not shown off until this bring-up has confirmed it: FAULT from before the first
             # await until IDLE_WEIGHT_OFF is published at the end. A WEIGHT OFF that goes past the
@@ -818,7 +822,10 @@ class MotorBridge:
             self.state = "FAULT"
         self._bring_up_offs = []
         self._bring_up_active = True  # from here WEIGHT OFF doesn't wait for _cmd_lock
-        self._bring_up_disengaging = possibly_on
+        # Only an engagement the daemon commanded is left to this bring-up's own disengage. A
+        # latch that was already uncommanded (on while recorded off, or in FAULT) stays the
+        # guard's, during the handshake too.
+        self._bring_up_disengaging = possibly_on and was_commanded_on
         try:
             try:
                 if self._controller is None:
@@ -2046,10 +2053,11 @@ class MotorBridge:
             or commanded_on
             or self.mock_mode
             or self.state == "STOCK_MODE"
-            # A bring-up that may find the weight on (e.g. a re-init from ACTIVE_WEIGHT_ON) reads
+            # A bring-up that ends a commanded engagement (a re-init from ACTIVE_WEIGHT_ON) reads
             # FAULT and sends its own disengage, which it confirms: until that is done, the latch
             # it is turning off is not uncommanded. Any other time, including the rest of that
-            # bring-up and a bring-up that sends no disengage, the guard watches the latch.
+            # bring-up and a bring-up that finds a latch on that nobody commanded, the guard
+            # watches the latch.
             or self._bring_up_disengaging
         ):
             self._uncommanded_latch_since = None
