@@ -823,6 +823,15 @@ class MotorBridge:
             logger.error("Failed to bind motor controller hardware: %s", exc)
             self.state = "FAULT"
             raise
+        except asyncio.CancelledError:
+            # E.g. daemon shutdown during the bring-up. Every WEIGHT OFF sent past the lock has
+            # finished (see _end_bring_up_offs()), but nothing here is confirmed: never report
+            # this bring-up as idle with the weight off.
+            logger.error("Motor bring-up cancelled; staying in FAULT")
+            self.state = "FAULT"
+            if possibly_on:
+                self.weight_enabled = True
+            raise
         if off_error is not None and disengage_error is None:
             # A WEIGHT OFF sent during the bring-up failed. It may have been asked for because the
             # board latched on after any confirmation above, so don't report the weight off.
@@ -1262,16 +1271,36 @@ class MotorBridge:
     async def _end_bring_up_offs(self) -> Optional[BaseException]:
         """Stop letting WEIGHT OFF past the lock and wait for those already sent. Returns the
         first failure, if any. No await between the last check and clearing the flag, so none
-        can slip in after it."""
+        can slip in after it.
+
+        If the bring-up is cancelled meanwhile (e.g. daemon shutdown), the writes still finish
+        and are still waited for, so the caller keeps _cmd_lock until they have; then
+        CancelledError is raised."""
         error: Optional[BaseException] = None
+        cancelled = False
         try:
             while self._bring_up_offs:
                 offs, self._bring_up_offs = self._bring_up_offs, []
-                for result in await asyncio.gather(*offs, return_exceptions=True):
+                # Shielded: cancelling a plain gather would cancel the off tasks, whose executor
+                # writes run on without their bookkeeping.
+                gathered = asyncio.gather(*offs, return_exceptions=True)
+                while True:
+                    try:
+                        results = await asyncio.shield(gathered)
+                        break
+                    except asyncio.CancelledError:
+                        if gathered.cancelled():
+                            raise
+                        cancelled = True  # wait on; the next pass returns once they are done
+                for result in results:
                     if isinstance(result, BaseException) and error is None:
                         error = result
         finally:
             self._bring_up_active = False
+        if cancelled:
+            if error is not None:
+                self.weight_enabled = True  # a failed WEIGHT OFF: possibly on (as below)
+            raise asyncio.CancelledError()
         return error
 
     def _refuse_enable_after_weight_off(self, epoch: int) -> None:
