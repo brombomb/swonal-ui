@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.10.0](https://github.com/brombomb/swonal-ui/compare/v2.9.0...v2.10.0) (2026-12-01)
+
+
+### New Features
+
+* **kiosk,docs:** add safety & liability disclaimer and first-launch acknowledgment ([#110](https://github.com/brombomb/swonal-ui/issues/110)) ([a59f5a5](https://github.com/brombomb/swonal-ui/commit/a59f5a5fa249a056df81b224f4fd458cc35e3855))
+
 ## [2.9.0](https://github.com/brombomb/swonal-ui/compare/v2.8.0...v2.9.0) (2026-12-01)
 
 
