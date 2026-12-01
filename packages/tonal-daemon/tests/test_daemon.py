@@ -3124,6 +3124,46 @@ async def test_read_only_reconnect_with_the_latch_on_does_not_report_off(monkeyp
         await _stop_loop(bridge)
 
 
+async def test_read_only_initialize_during_an_outage_with_the_latch_on_reports_not_confirmed(
+    monkeypatch,
+):
+    """initialize() during an outage (e.g. Switch to Custom Mode while reconnecting) reconnects
+    itself. On a read-only daemon whose new link reports the latch on, that reconnect keeps the
+    link but stays in FAULT: initialize() must not report success for it."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)  # loop won't retry
+    log: list = []
+    first = LinkFakeController("old", log)
+    second = LinkFakeController("new", log, latch_on=True)
+
+    def refused():
+        raise RuntimeError("motor commands are disabled by SafetyPolicy")
+
+    second.disable_resistance = refused
+    cfg = make_test_config(mock_mode=False, watchdog_timeout_sec=60.0)
+    cfg["safety"]["allow_motor_commands"] = False
+    bridge = MotorBridge(cfg, controller=first, controller_factory=lambda port: second)
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    await bridge.initialize()
+    try:
+        first.break_link()
+        assert await _wait_for(lambda: bridge._link_lost), "link loss was not detected"
+        with pytest.raises(motor_bridge_mod.DisengageNotConfirmedError, match="read-only"):
+            await bridge.initialize()
+        assert bridge._controller is second and second.closed is False  # link kept
+        assert bridge._link_lost is False
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
+        mark = len(events)
+        assert await _wait_for(
+            lambda: any(
+                e.get("type") == "telemetry" and not e.get("link_lost") for e in events[mark:]
+            )
+        ), "telemetry did not resume on the kept link"
+    finally:
+        await _stop_loop(bridge)
+
+
 # --- Every fresh open disengages first: startup and Stock -> Custom (tonal-dsx.55 follow-up) --------
 
 

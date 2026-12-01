@@ -739,6 +739,18 @@ class MotorBridge:
                 raise RuntimeError(
                     "Motor board link lost: port was released during reconnect; no controller open"
                 )
+            if self.state == "FAULT":
+                # A read-only reconnect keeps a link whose latch reads on or unknown, but stays in
+                # FAULT with the weight counted as possibly on. Link and telemetry are kept; this
+                # is not a success. (Another caller's reconnect can also have ended in FAULT.)
+                if not self._motor_commands_allowed():
+                    raise DisengageNotConfirmedError(
+                        "Motor board link restored, but its latch is not reported off "
+                        "(read-only: no disengage can be sent)"
+                    )
+                raise DisengageNotConfirmedError(
+                    "Motor board link restored, but the motor is still in FAULT"
+                )
             return
         raise RuntimeError("Motor board link lost: reconnect failed (see log)")
 
