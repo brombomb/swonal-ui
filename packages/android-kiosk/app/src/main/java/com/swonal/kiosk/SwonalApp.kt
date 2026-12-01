@@ -14,6 +14,7 @@ import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
 class SwonalApp : Application(), ImageLoaderFactory {
+    val workoutSkins by lazy { com.swonal.kiosk.theme.WorkoutSkins(this) }
     lateinit var prefs: SwonalPreferences
         private set
     lateinit var tlsConfig: SwonalTlsConfig

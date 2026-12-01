@@ -10,6 +10,7 @@ import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import androidx.core.view.ViewCompat
+import com.swonal.kiosk.model.WorkoutSkin
 import com.swonal.kiosk.R
 import com.swonal.kiosk.databinding.ActivityKioskBinding
 import com.swonal.kiosk.theme.SwonalPalette
@@ -33,6 +34,7 @@ internal class StudioWorkoutLayout(private val binding: ActivityKioskBinding) {
     }
     private val chips = mutableListOf<Tile>()
     private var owner: String? = null
+    private var activeSkin = WorkoutSkin.classic
     private var menuOpen = false
 
     init {
@@ -42,14 +44,17 @@ internal class StudioWorkoutLayout(private val binding: ActivityKioskBinding) {
         }
     }
 
-    fun render(profile: String?, colors: SwonalPalette, routine: Boolean, engaged: Boolean) {
-        val selected = profile?.takeIf { prefs.getBoolean("studio/$it", false) }
-        if (owner != selected) {
+    fun render(profile: String?, skin: WorkoutSkin, colors: SwonalPalette, routine: Boolean, engaged: Boolean) {
+        val selected = profile?.takeIf { skin.layout == "minimalist" }
+        val flip = skin.repsSide == "right"
+        if (owner != selected || activeSkin != skin) {
             for (tile in chips) tile.detach()
             chips.clear()
             if (owner != null) {
-                for ((view, index, params, cable, cableParams) in readouts) {
+                for ((view, index, params) in readouts) {
                     val slot = view.parent as LinearLayout
+                    val cable = slot.getChildAt(0)
+                    val cableParams = readouts.first { it.cable === cable }.cableParams
                     val slotIndex = binding.dialRow.indexOfChild(slot)
                     slot.removeView(view)
                     slot.removeView(cable)
@@ -58,11 +63,16 @@ internal class StudioWorkoutLayout(private val binding: ActivityKioskBinding) {
                     dock.addView(view, index, params)
                 }
             }
+            activeSkin = skin
             owner = selected
-            menuOpen = false
+            menuOpen = skin.menuStartsOpen
             if (selected != null) {
                 // Give reps and the next set equal space on either side of the central load dial.
-                for ((view, _, _, cable, cableParams) in readouts) {
+                for ((i, readout) in readouts.withIndex()) {
+                    val view = readout.view
+                    val side = if (flip) readouts[readouts.lastIndex - i] else readout
+                    val cable = side.cable
+                    val cableParams = side.cableParams
                     dock.removeView(view)
                     val index = binding.dialRow.indexOfChild(cable)
                     binding.dialRow.removeViewAt(index)
@@ -79,17 +89,19 @@ internal class StudioWorkoutLayout(private val binding: ActivityKioskBinding) {
                 addTile(binding.telemetryStrip, "telemetry", "Telemetry", R.drawable.ic_activity)
                 addTile(binding.upNextCard, "next", "Up next", R.drawable.ic_fast_forward)
             }
-            binding.armSetupDiagram.visibility = if (selected == null) View.VISIBLE else View.GONE
-            binding.studioArmSummary.visibility = if (selected == null) View.GONE else View.VISIBLE
-            binding.studioMenuToggle.visibility = binding.studioArmSummary.visibility
+            val compactArms = skin.armGuide == "compact" || (skin.armGuide == null && selected != null)
+            binding.armSetupDiagram.visibility = if (compactArms) View.GONE else View.VISIBLE
+            binding.studioArmSummary.visibility = if (compactArms) View.VISIBLE else View.GONE
+            binding.studioMenuToggle.visibility = if (selected == null) View.GONE else View.VISIBLE
             showMenu()
         }
         binding.studioSkipMovement.visibility = if (selected != null && routine && !engaged) View.VISIBLE else View.GONE
         binding.btnFinishWorkout.text = if (selected == null) "Finish" else "End workout"
-        binding.setControlDeck.background?.alpha = if (selected == null) 255 else 155
+        binding.setControlDeck.background?.alpha = skin.deckOpacityPercent?.let { it * 255 / 100 }
+            ?: if (selected == null) 255 else 155
+        binding.studioArmSummary.setTextColor(colors.textPrimary)
         if (selected == null) return
         binding.studioMenuToggle.setTextColor(colors.accentInk)
-        binding.studioArmSummary.setTextColor(colors.textPrimary)
         for (tile in chips) {
             tile.host.visibility = tile.content.visibility
             tile.icon.imageTintList = ColorStateList.valueOf(colors.accentInk)
@@ -121,12 +133,13 @@ internal class StudioWorkoutLayout(private val binding: ActivityKioskBinding) {
         parent.addView(host, index, original)
         val tile = Tile(content, host, icon, body, original)
         chips.add(tile)
-        val prefKey = "minimized/$owner/$key"
+        val prefKey = if (activeSkin.id == WorkoutSkin.minimalist.id) "minimized/$owner/$key"
+            else "skin-tile/$owner/${activeSkin.id}/$key"
         fun minimize(value: Boolean) {
             prefs.edit().putBoolean(prefKey, value).apply()
             tile.resize(value)
         }
-        tile.resize(prefs.getBoolean(prefKey, false))
+        tile.resize(prefs.getBoolean(prefKey, key in activeSkin.minimizedTiles))
         host.canSwipe = { body.visibility == View.VISIBLE }
         host.minimize = { minimize(true) }
         icon.setOnClickListener { minimize(false) }

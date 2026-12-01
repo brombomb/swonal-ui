@@ -1267,10 +1267,13 @@ class MainActivity : AppCompatActivity() {
 
         // 2. Theme & Accent Palette (honors "dark" | "light" | "system")
         val sysNight = SwonalThemeTokens.isSystemNight(this)
-        val paletteKey = "${ui.activeThemeMode}|${ui.activeAccentHex}|$sysNight"
+        val skin = app.workoutSkins.selected(ui.activeUser?.id)
+        val mode = skin.colorMode ?: ui.activeThemeMode
+        val accent = skin.accent ?: ui.activeAccentHex
+        val paletteKey = "${skin.id}|${skin.version}|$mode|$accent|$sysNight"
         if (paletteKey != lastPaletteKey) {
             lastPaletteKey = paletteKey
-            currentPalette = SwonalThemeTokens.resolve(ui.activeThemeMode, ui.activeAccentHex, sysNight)
+            currentPalette = SwonalThemeTokens.resolve(mode, accent, sysNight)
             resetHotPathCaches()
             applyPaletteToAllViews(currentPalette)
         }
@@ -1516,7 +1519,7 @@ class MainActivity : AppCompatActivity() {
 
         // 14. Re-sync telemetry & VBT-coupled highlights (cheap due to diff caches)
         renderTelemetryHotPath(telemetry, ui)
-        studioLayout.render(ui.activeUser?.id, currentPalette, ui.currentStep != null,
+        studioLayout.render(ui.activeUser?.id, skin, currentPalette, ui.currentStep != null,
             telemetry.weightEnabled || app.repository.isWeightCurrentlyEngaged())
         renderVbtHotPath(app.repository.vbtFlow.value, ui)
     }
@@ -1821,7 +1824,7 @@ class MainActivity : AppCompatActivity() {
         val d = resources.displayMetrics.density
         binding.rootContainer.setBackgroundColor(p.bgCanvas)
         binding.authLockScrim.setBackgroundColor(p.bgCanvas)
-        binding.backdropView.applyPalette(p)
+        binding.backdropView.applyPalette(p, app.workoutSkins.selected(app.repository.uiStateFlow.value.activeUser?.id).backdropImage)
         binding.loadDialView.applyPalette(p)
         binding.leftCableBar.applyPalette(p)
         binding.rightCableBar.applyPalette(p)
