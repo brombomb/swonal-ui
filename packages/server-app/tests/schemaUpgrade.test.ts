@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import { PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { reconcileExerciseCatalog } from '../src/server/services/exerciseCatalog';
+import { CATALOG_EXERCISES, reconcileExerciseCatalog } from '../src/server/services/exerciseCatalog';
 import { ensureExerciseColumns } from '../src/server/services/schemaUpgrade';
 
 const SERVER_DIR = path.resolve(__dirname, '..');
@@ -82,6 +82,6 @@ describe('Exercise columns added at startup (no prisma db push)', () => {
 
   it('the catalog then applies on the upgraded table', async () => {
     const result = await reconcileExerciseCatalog(db, { log: { log: () => {}, warn: () => {} } });
-    expect(result).toMatchObject({ inserted: 50, errors: [] });
+    expect(result).toMatchObject({ inserted: CATALOG_EXERCISES.length, errors: [] });
   });
 });

@@ -64,10 +64,11 @@ class LocalWorkoutEngineTest {
     )
 
     @Test
-    fun `initializes cold from bundled seed catalog with 50 exercises, users, templates, and PRs`() = runBlocking {
+    fun `initializes cold from bundled seed catalog with every catalog exercise, users, templates, and PRs`() = runBlocking {
         engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
         val state = engine.getAppState(daemonConnected = true)
-        assertEquals(50, state.exercises.size)
+        assertEquals(loadCatalog().entries.size, state.exercises.size)
+        assertEquals(145, state.exercises.size)
         assertEquals(2, state.users.size)
         assertEquals(4, state.templates.size)
         assertEquals("Alex", state.users[0].name)
@@ -403,7 +404,7 @@ class LocalWorkoutEngineTest {
         // Verify the backup SQLite file opens cleanly with BundledSQLiteDriver
         val reopened = SwonalDatabase(backupFile.absolutePath)
         try {
-            assertEquals(51, reopened.listExercises().size)
+            assertEquals(loadCatalog().entries.size + 1, reopened.listExercises().size)
         } finally {
             reopened.close()
         }
@@ -434,6 +435,24 @@ class LocalWorkoutEngineTest {
         val nowMs = 1763980000123L
         val iso = IsoTime.formatUtc(nowMs)
         assertEquals(nowMs, IsoTime.parseUtcMs(iso))
+    }
+
+    @Test
+    fun `auto-complete set timer is per profile, Off by default and normalized`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        val state = engine.getAppState(daemonConnected = true)
+        val alex = state.users[0]
+        val taylor = state.users[1]
+
+        assertEquals(0, engine.getAutoCompleteTimerSec(alex.id))
+        assertEquals(7, engine.setAutoCompleteTimerSec(alex.id, 7))
+        assertEquals(7, engine.getAutoCompleteTimerSec(alex.id))
+        assertEquals(0, engine.getAutoCompleteTimerSec(taylor.id))
+
+        assertEquals(60, engine.setAutoCompleteTimerSec(taylor.id, 999))
+        assertEquals(60, engine.getAutoCompleteTimerSec(taylor.id))
+        assertEquals(0, engine.setAutoCompleteTimerSec(alex.id, 0))
+        assertEquals(0, engine.getAutoCompleteTimerSec(alex.id))
     }
 
     private fun singleItemBlock(exerciseId: String) = listOf(

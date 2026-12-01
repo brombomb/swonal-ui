@@ -31,6 +31,7 @@ VALID_PROFILES = {"standard", "eccentric", "chains", "spotter", "burnout", "smar
 MSG_CART_POSITION = 0x1020
 MSG_COLUMN_ROTATION = 0x1021
 MSG_ARM_POSITION = 0x1025
+MSG_MOTOR_TELEMETRY = 0x1024
 MSG_BLE_CONNECTION = 0x1031
 MSG_BLE_CONTROL = 0x1032
 MSG_BLE_BUTTON = 0x1033
@@ -51,9 +52,15 @@ ROTATION_HYSTERESIS_DEG = 8
 # Only a good frame resets the count: a timeout is not counted, but it is no sign of a live link either.
 LINK_LOST_IO_ERRORS = 3
 LINK_RECONNECT_INTERVAL_SEC = 1.0
-# After the reconnect disengage, how long to wait for a new telemetry sample (~50 Hz) in which the
-# board's own enable latch reads off. Without one the outage continues and the link is retried.
+# After the reconnect disengage, how long to wait for the board's own enable latch to read off.
+# Without that the outage continues and the link is retried.
 LINK_DISENGAGE_CONFIRM_SEC = 1.0
+# The latch must read off in every new sample seen for this long (and in at least
+# LINK_DISENGAGE_SETTLE_SAMPLES of them). swolectl's reader does read(512) with a 0.1 s timeout,
+# so frames arrive in batches up to ~100 ms old: the first sample after the write can predate the
+# board applying the disengage. The window spans more than two such batches.
+LINK_DISENGAGE_SETTLE_SEC = 0.25
+LINK_DISENGAGE_SETTLE_SAMPLES = 3
 
 
 def quantize_arm_rotation_notch(raw_value: int, prev_notch: int = 1) -> int:
@@ -252,6 +259,53 @@ class ButtonEngageRefused(RuntimeError):
         self.active_accessory = active_accessory
 
 
+
+class _LatchSampleTap:
+    """Collects the board's enable latch from every motor telemetry frame while capturing.
+
+    `Controller.telemetry` only holds the newest sample, so when one 512-byte read decodes several
+    frames, polling it misses the ones in between. swolectl calls frame callbacks from its reader
+    thread for every frame, right after `_handle()` stored that frame's MotorTelemetry in
+    `Controller.telemetry`, so the callback reads the latch of exactly that frame. Each latch is
+    kept with the monotonic time the frame was received, so the settle window measures the
+    frames themselves, not when the event loop got round to draining them.
+
+    swolectl has no way to remove a callback, so one tap is registered per controller and stays
+    idle (one flag check per frame) outside a capture.
+    """
+
+    def __init__(self, controller: Any):
+        self._controller = controller
+        self._lock = threading.Lock()
+        self._capturing = False
+        self._samples: list = []
+
+    def on_frame(self, frame: Any) -> None:
+        if getattr(frame, "message_type", None) != MSG_MOTOR_TELEMETRY:
+            return
+        with self._lock:
+            if not self._capturing:
+                return
+            sample = getattr(self._controller, "telemetry", None)
+            self._samples.append((time.monotonic(), getattr(sample, "device_enabled", None)))
+
+    def start(self) -> None:
+        """Capture from now on, dropping anything seen before."""
+        with self._lock:
+            self._samples = []
+            self._capturing = True
+
+    def stop(self) -> None:
+        with self._lock:
+            self._capturing = False
+            self._samples = []
+
+    def drain(self) -> list:
+        """(received_at, latch) of the frames received since the last drain, oldest first."""
+        with self._lock:
+            samples, self._samples = self._samples, []
+        return samples
+
 class MotorBridge:
     """Manages communication with Tonal V1 Luminary Micro controller or offline mock."""
 
@@ -334,6 +388,8 @@ class MotorBridge:
         self._last_saved_arm_key = ""
         self._hardware_arm_0x1025_unlocked = {"left": False, "right": False}
         self._ble_button_callbacks: list[Callable[[dict], Any]] = []
+        # Per-controller frame tap for the reconnect's disengage confirmation (see _LatchSampleTap).
+        self._latch_tap: Optional[_LatchSampleTap] = None
         self._last_mcb_button_ts: float = 0.0
         # Uncommanded-engage guard: the motor board can latch resistance on by itself
         # (e.g. a handle button it handles in firmware) while weight_enabled stays False,
@@ -654,16 +710,24 @@ class MotorBridge:
                 return
             raise RuntimeError("Motor board link lost: reconnect failed (see log)")
 
+        # weight_enabled True here can mean "possibly on" (FAULT after a failed enable or
+        # disengage write on a link that stayed up). Then the first motor command is a disengage
+        # the board must confirm, as on a reconnect, before bring_up() reports IDLE_WEIGHT_OFF.
+        # If it isn't confirmed, FAULT and the flag stay, so the uncommanded-engage guard keeps
+        # retrying.
+        possibly_on = self.weight_enabled
         self.port = self._detect_port()
         logger.info("Connecting to physical Tonal motor on %s", self.port)
         try:
             if self._controller is None:
                 self._controller = self._make_controller(self.port)
-            await self.bring_up()
+            await self.bring_up(disable_first=possibly_on)
         except Exception as exc:
             logger.error("Failed to bind motor controller hardware: %s", exc)
             self.state = "FAULT"
             raise
+        if possibly_on:
+            self.weight_enabled = False  # confirmed off; no await since bring_up() said IDLE
 
     def _detect_port(self) -> str:
         """Configured serial port, else the first /dev/ttyACM* (the board re-enumerates on reset)."""
@@ -907,14 +971,38 @@ class MotorBridge:
             # profile write above runs in a worker thread. Don't send the enable after that.
             if self._link_lost:
                 raise RuntimeError("Cannot enable resistance: motor board link lost (reconnecting)")
-            if hasattr(self._controller, "enable_resistance") and callable(
-                self._controller.enable_resistance
-            ):
-                await _invoke_controller(self._controller.enable_resistance)
-            elif hasattr(self._controller, "enable_power") and callable(
-                self._controller.enable_power
-            ):
-                await _invoke_controller(self._controller.enable_power)
+            try:
+                if hasattr(self._controller, "enable_resistance") and callable(
+                    self._controller.enable_resistance
+                ):
+                    await _invoke_controller(self._controller.enable_resistance)
+                elif hasattr(self._controller, "enable_power") and callable(
+                    self._controller.enable_power
+                ):
+                    await _invoke_controller(self._controller.enable_power)
+            except Exception as exc:
+                if self._link_lost or self._is_link_error(exc) or self._is_short_write(exc):
+                    # The write failed mid-way or the link dropped under it, so the enable may
+                    # still have reached the board. Treat the weight as possibly engaged and
+                    # enter FAULT, as for a failed disengage.
+                    logger.critical("Hardware enable_resistance FAILED (weight may be on): %s", exc)
+                    self.weight_enabled = True
+                    self.state = "FAULT"
+                    if not self._link_lost:
+                        # The link may still work (the reader is alive): send a disengage now
+                        # instead of leaving a possible engagement to the watchdog or inactivity
+                        # cutoff, which fresh heartbeats and moving cables can hold off, and which
+                        # the uncommanded-engage guard skips while weight_enabled is True. FAULT
+                        # stays either way; weight_enabled is only cleared if the write succeeds.
+                        # A lost link is left to the reconnect, which disengages first.
+                        try:
+                            await self._disable_resistance_unlocked()
+                        except Exception as off_exc:
+                            logger.critical(
+                                "Fail-safe disengage after the failed enable also failed: %s",
+                                off_exc,
+                            )
+                raise
             if self._link_lost:
                 # Lost during the enable write. It may have reached the board, so count the weight
                 # as possibly engaged (like a loss with weight on), but keep FAULT: the reconnect
@@ -1377,6 +1465,13 @@ class MotorBridge:
         # pyserial's SerialException subclasses OSError ("write failed: [Errno 5] I/O error").
         return isinstance(exc, OSError) and not isinstance(exc, TimeoutError)
 
+    @staticmethod
+    def _is_short_write(exc: BaseException) -> bool:
+        # swolectl's _send() raises ControllerError("short write: n/m") after part of a frame was
+        # written. Its other ControllerErrors (not open, SafetyError) are raised before any byte
+        # is sent, so match this one by its message, by class name to avoid importing swolectl.
+        return type(exc).__name__ == "ControllerError" and str(exc).startswith("short write")
+
     async def _on_link_lost(self, detail: str) -> None:
         if self._link_lost:
             return
@@ -1413,9 +1508,23 @@ class MotorBridge:
             link_lost=True,
         )
 
+    def _latch_tap_for(self, ctrl: Any) -> Optional[_LatchSampleTap]:
+        """The frame tap for this controller, registered once per controller. None if the
+        controller can't call back per frame (then the confirmation polls `telemetry`)."""
+        tap = self._latch_tap
+        if tap is not None and tap._controller is ctrl:
+            return tap
+        add = getattr(ctrl, "add_frame_callback", None)
+        if not callable(add):
+            return None
+        tap = _LatchSampleTap(ctrl)
+        add(tap.on_frame)
+        self._latch_tap = tap
+        return tap
+
     async def _send_disengage_after_reconnect(self) -> None:
         ctrl = self._controller
-        before = getattr(ctrl, "telemetry", None)
+        tap = self._latch_tap_for(ctrl)
         try:
             if hasattr(ctrl, "disable_resistance") and callable(ctrl.disable_resistance):
                 await _invoke_controller(ctrl.disable_resistance)
@@ -1427,23 +1536,77 @@ class MotorBridge:
             # Read-only daemon: swolectl's SafetyPolicy refuses disable too; nothing to send.
             logger.warning("Read-only: no disengage sent after reconnect (%s)", exc)
             return
-        # A completed write is not proof the board applied it. Wait for its own feedback.
-        await self._wait_for_board_resistance_off(ctrl, before)
+        # A completed write is not proof the board applied it. Wait for its own feedback, from
+        # samples received after the write returned: one that arrived while it was pending
+        # says nothing about it.
+        after_write = getattr(ctrl, "telemetry", None)
+        if tap is not None:
+            tap.start()
+        try:
+            await self._wait_for_board_resistance_off(ctrl, after_write, tap)
+        finally:
+            if tap is not None:
+                tap.stop()
 
-    async def _wait_for_board_resistance_off(self, ctrl: Any, before: Any) -> None:
-        """Wait for a telemetry sample newer than `before` whose enable latch (device_enabled,
-        read from the board's 0x1024 status word) is off. swolectl decodes a new MotorTelemetry
-        object per frame, so a different object means a frame arrived after the disengage began."""
+    async def _wait_for_board_resistance_off(
+        self, ctrl: Any, before: Any, tap: Optional[_LatchSampleTap] = None
+    ) -> None:
+        """Wait until the board's enable latch (device_enabled, read from its 0x1024 status word)
+        reads off in every telemetry sample received after the disengage write for
+        LINK_DISENGAGE_SETTLE_SEC, and in at least LINK_DISENGAGE_SETTLE_SAMPLES of them. A sample
+        with the latch on (or unknown) restarts the window. Gives up after
+        LINK_DISENGAGE_CONFIRM_SEC.
+
+        With a frame tap, every motor telemetry frame is seen, including the ones decoded together
+        from one read. Until the tap delivers a frame (or without one), `ctrl.telemetry` is polled:
+        swolectl decodes a new MotorTelemetry object per frame, so a different object means a newer
+        frame.
+
+        The window is only accepted on a fresh off sample, and it is measured between the receipt
+        times of the samples themselves (the tap stamps each frame as it arrives), so off samples
+        drained late after an event-loop stall cannot stretch it. If telemetry stops, the deadline
+        is reached and the reconnect retries: silence is no proof the latch stayed off."""
         deadline = time.monotonic() + LINK_DISENGAGE_CONFIRM_SEC
+        last = before
+        off_since = None  # receipt time of the first sample in the current run of off samples
+        off_samples = 0
+        tap_live = False  # the tap has delivered a frame: from then on it is the only source
         while True:
+            now = time.monotonic()
+            polled = []
             sample = getattr(ctrl, "telemetry", None)
+            if sample is not None and sample is not last:
+                last = sample
+                # No receipt time without the tap: the poll time is the closest bound we have.
+                polled = [(now, getattr(sample, "device_enabled", None))]
+            tapped = tap.drain() if tap is not None else []
+            if tapped and not tap_live:
+                tap_live = True
+                # The frames polled so far can come again in this first tapped batch (swolectl
+                # stores a frame in `telemetry` before it calls the tap). Start the run over from
+                # the tap's frames so no frame is counted twice.
+                off_since = None
+                off_samples = 0
+            # swolectl calls the tap right after storing the frame in `telemetry`, so on real
+            # hardware the tap delivers the same frames polling sees, and more. A controller that
+            # offers add_frame_callback but never calls it still gets the polled samples.
+            latches = tapped if tap_live else polled
+            for received_at, latch in latches:
+                if latch is False:
+                    if off_since is None:
+                        off_since = received_at
+                    off_samples += 1
+                else:
+                    off_since = None
+                    off_samples = 0
             if (
-                sample is not None
-                and sample is not before
-                and getattr(sample, "device_enabled", None) is False
+                latches
+                and off_since is not None
+                and off_samples >= LINK_DISENGAGE_SETTLE_SAMPLES
+                and latches[-1][0] - off_since >= LINK_DISENGAGE_SETTLE_SEC
             ):
                 return
-            if time.monotonic() >= deadline:
+            if now >= deadline:
                 raise RuntimeError(
                     "motor board did not report resistance off within %.1f s of the disengage"
                     % LINK_DISENGAGE_CONFIRM_SEC
@@ -1515,9 +1678,16 @@ class MotorBridge:
     ENABLE_CMD_SETTLE_SEC = 1.5
 
     async def _check_uncommanded_engage(self, hw_enabled: bool) -> bool:
-        """Disengage if the motor board reports resistance on that the daemon did not command."""
+        """Disengage if the motor board reports resistance on that the daemon did not command.
+
+        weight_enabled only means a commanded engagement outside FAULT. In FAULT enables are
+        refused, and weight_enabled True only means "possibly on" (a disengage or enable write
+        failed, or a bring-up could not confirm off), so a latch that reads on there is not
+        commanded either: the guard retries the disengage at its bounded rate. FAULT stays.
+        """
         now = time.monotonic()
-        if not hw_enabled or self.weight_enabled or self.mock_mode or self.state == "STOCK_MODE":
+        commanded_on = self.weight_enabled and self.state != "FAULT"
+        if not hw_enabled or commanded_on or self.mock_mode or self.state == "STOCK_MODE":
             self._uncommanded_latch_since = None
             return False
         if now - self._last_enable_cmd_ts < self.ENABLE_CMD_SETTLE_SEC:
@@ -1530,10 +1700,15 @@ class MotorBridge:
         if now - self._last_uncommanded_alert_ts < 2.0:
             return False
         self._last_uncommanded_alert_ts = now
-        logger.critical(
-            "Motor board reports resistance ENGAGED that the daemon did not command "
-            "(e.g. a handle button handled by firmware). Disengaging."
-        )
+        if self.state == "FAULT":
+            logger.critical(
+                "Motor board still reports resistance ENGAGED in FAULT. Retrying the disengage."
+            )
+        else:
+            logger.critical(
+                "Motor board reports resistance ENGAGED that the daemon did not command "
+                "(e.g. a handle button handled by firmware). Disengaging."
+            )
         self._emit_event(
             {
                 "type": "safety_event",

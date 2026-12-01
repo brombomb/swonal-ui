@@ -1433,6 +1433,26 @@ class SwonalDatabase(
         DbLoggedSetOutcome(setLog, isNewPr, newTotalVolume)
     }
 
+    /**
+     * Removes session [sessionId] if it holds no sets and hasn't been synced yet (dirty_sync = 1).
+     * For a workout start that never applied: no event, no sync, nothing in history. A row that
+     * already synced, or that a set reached, is left as it is.
+     */
+    suspend fun discardUnusedSession(sessionId: String) = withTx { c ->
+        c.prepare(
+            """
+            DELETE FROM workout_sessions
+            WHERE id = ? AND dirty_sync = 1
+              AND NOT EXISTS (SELECT 1 FROM set_logs WHERE session_id = ?)
+            """.trimIndent()
+        ).useStmt { s ->
+            s.bindText(1, sessionId)
+            s.bindText(2, sessionId)
+            s.step()
+        }
+        Unit
+    }
+
     suspend fun markSessionCompleted(sessionId: String): WorkoutSession? = withTx { c ->
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)

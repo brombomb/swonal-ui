@@ -1316,6 +1316,2526 @@
       "tracking": "reps",
       "notes": "Low-to-high athletic rotational core drive.",
       "mediaUrl": "/media/core.svg"
+    },
+    {
+      "id": "f56d7664-ba16-5680-b522-cde3fa18051f",
+      "key": "tall-kneeling-single-arm-chest-press",
+      "rev": 1,
+      "name": "Tall Kneeling Single-Arm Chest Press",
+      "muscleGroup": "Chest",
+      "muscleGroups": [
+        "Chest",
+        "Arms",
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 4,
+      "recommendedRotation": 4,
+      "recommendedAngle": 3,
+      "allowedHeights": [
+        3,
+        4,
+        5,
+        6
+      ],
+      "allowedRotations": [
+        3,
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Kneel tall with hips squeezed and press one handle forward. Resist twisting toward the cable.",
+      "mediaUrl": "/media/chest-press.svg"
+    },
+    {
+      "id": "827caf7e-27de-57ed-b36a-7c66d232ad2a",
+      "key": "alternating-bench-press",
+      "rev": 1,
+      "name": "Alternating Bench Press",
+      "muscleGroup": "Chest",
+      "muscleGroups": [
+        "Chest",
+        "Arms",
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "alternating",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Lie on a bench and press one handle at a time. Keep your hips still and avoid twisting.",
+      "mediaUrl": "/media/chest-press.svg"
+    },
+    {
+      "id": "52e1d873-c299-5471-be8e-021b1e3e60ef",
+      "key": "standing-decline-chest-press",
+      "rev": 1,
+      "name": "Standing Decline Chest Press",
+      "muscleGroup": "Chest",
+      "muscleGroups": [
+        "Chest",
+        "Arms"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 9,
+      "recommendedRotation": 4,
+      "recommendedAngle": 4,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Stand with the handles high and press both down and forward. Brace your core and keep your wrists straight.",
+      "mediaUrl": "/media/chest-press.svg"
+    },
+    {
+      "id": "63e3cf8e-2f43-5317-9e14-4fe6e028ccdf",
+      "key": "single-arm-decline-chest-fly",
+      "rev": 1,
+      "name": "Single-Arm Decline Chest Fly",
+      "muscleGroup": "Chest",
+      "muscleGroups": [
+        "Chest",
+        "Shoulders",
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 9,
+      "recommendedRotation": 4,
+      "recommendedAngle": 4,
+      "allowedHeights": [],
+      "allowedRotations": [
+        3,
+        4
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Stand with the cable high and sweep one arm down and across your chest. Keep a soft elbow bend.",
+      "mediaUrl": "/media/chest-press.svg"
+    },
+    {
+      "id": "657143a0-1d14-54e9-a802-c2a2051ca1fa",
+      "key": "middle-chest-fly",
+      "rev": 1,
+      "name": "Middle Chest Fly",
+      "muscleGroup": "Chest",
+      "muscleGroups": [
+        "Chest",
+        "Shoulders"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 4,
+      "recommendedRotation": 4,
+      "recommendedAngle": 3,
+      "allowedHeights": [
+        3,
+        4,
+        5,
+        6
+      ],
+      "allowedRotations": [
+        3,
+        4
+      ],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Stand with arms at chest height and bring both handles together in a wide arc. Keep a soft elbow bend.",
+      "mediaUrl": "/media/chest-press.svg"
+    },
+    {
+      "id": "2fc4b23a-7cc4-565f-8fc7-dedee098e8ff",
+      "key": "bench-chest-fly",
+      "rev": 1,
+      "name": "Bench Chest Fly",
+      "muscleGroup": "Chest",
+      "muscleGroups": [
+        "Chest",
+        "Shoulders"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        3,
+        4
+      ],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Lie back on a bench and sweep both handles up and together over your chest. Keep a soft elbow bend.",
+      "mediaUrl": "/media/chest-press.svg"
+    },
+    {
+      "id": "bea1c502-d748-5063-903b-ce00b82a3aca",
+      "key": "inline-chest-press",
+      "rev": 1,
+      "name": "Inline Chest Press",
+      "muscleGroup": "Chest",
+      "muscleGroups": [
+        "Chest",
+        "Arms",
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 4,
+      "recommendedRotation": 4,
+      "recommendedAngle": 3,
+      "allowedHeights": [
+        3,
+        4,
+        5,
+        6
+      ],
+      "allowedRotations": [
+        3,
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Back to the machine, one handle at chest height. Push it straight out in front, bracing so your shoulders and hips don't turn.",
+      "mediaUrl": "/media/chest-press.svg"
+    },
+    {
+      "id": "8dfc8642-886f-5257-bd8a-9ebc44572998",
+      "key": "isometric-split-squat-single-arm-chest-press",
+      "rev": 1,
+      "name": "Isometric Split Squat Single-Arm Chest Press",
+      "muscleGroup": "Chest",
+      "muscleGroups": [
+        "Chest",
+        "Legs",
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 4,
+      "recommendedRotation": 4,
+      "recommendedAngle": 3,
+      "allowedHeights": [
+        3,
+        4,
+        5,
+        6
+      ],
+      "allowedRotations": [
+        3,
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hold a split squat while pressing one handle forward. Keep hips square and resist twisting.",
+      "mediaUrl": "/media/chest-press.svg"
+    },
+    {
+      "id": "136eb266-4716-5a98-b6a1-f921050315af",
+      "key": "standing-chest-press",
+      "rev": 1,
+      "name": "Standing Chest Press",
+      "muscleGroup": "Chest",
+      "muscleGroups": [
+        "Chest",
+        "Arms"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 4,
+      "recommendedRotation": 4,
+      "recommendedAngle": 3,
+      "allowedHeights": [
+        3,
+        4,
+        5,
+        6
+      ],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Stand in a split stance and press both handles forward. Keep your ribs down and core braced.",
+      "mediaUrl": "/media/chest-press.svg"
+    },
+    {
+      "id": "a1cf56b6-01ad-5627-9e5f-63db614de7aa",
+      "key": "single-arm-bench-press",
+      "rev": 1,
+      "name": "Single-Arm Bench Press",
+      "muscleGroup": "Chest",
+      "muscleGroups": [
+        "Chest",
+        "Arms",
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Lie on a bench and press one handle up. Brace your core so your torso doesn't twist.",
+      "mediaUrl": "/media/chest-press.svg"
+    },
+    {
+      "id": "f32dadb6-7def-50f5-8588-b83cd705d57d",
+      "key": "wide-grip-barbell-bench-press",
+      "rev": 1,
+      "name": "Wide Grip Barbell Bench Press",
+      "muscleGroup": "Chest",
+      "muscleGroups": [
+        "Chest",
+        "Arms"
+      ],
+      "accessory": "BAR",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Lie flat with hands wider than shoulders. Lower the bar to mid-chest, then press up with the shoulder blades pinched.",
+      "mediaUrl": "/media/chest-press.svg"
+    },
+    {
+      "id": "aea95325-778a-51f6-95e8-c532a9c61794",
+      "key": "single-arm-bent-over-row",
+      "rev": 1,
+      "name": "Single-Arm Bent Over Row",
+      "muscleGroup": "Back",
+      "muscleGroups": [
+        "Back",
+        "Arms",
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hinge forward with a flat back and row one handle to your hip. Keep your hips square.",
+      "mediaUrl": "/media/row.svg"
+    },
+    {
+      "id": "7f4ebf97-ba91-5ef4-bf82-27f777996f6f",
+      "key": "half-kneeling-single-arm-row",
+      "rev": 1,
+      "name": "Half Kneeling Single-Arm Row",
+      "muscleGroup": "Back",
+      "muscleGroups": [
+        "Back",
+        "Arms",
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        3,
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Kneel on one knee and row one handle to your ribs. Stay tall and keep your torso from twisting.",
+      "mediaUrl": "/media/row.svg"
+    },
+    {
+      "id": "1a2f594e-6963-5442-841a-35585abd2e45",
+      "key": "bent-over-row",
+      "rev": 1,
+      "name": "Bent Over Row",
+      "muscleGroup": "Back",
+      "muscleGroups": [
+        "Back",
+        "Arms",
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hinge forward with a flat back and row both handles to your lower ribs. Keep your neck long.",
+      "mediaUrl": "/media/row.svg"
+    },
+    {
+      "id": "64ab2298-6239-5878-9203-f00d4e2f2c05",
+      "key": "rotational-row",
+      "rev": 1,
+      "name": "Rotational Row",
+      "muscleGroup": "Back",
+      "muscleGroups": [
+        "Back",
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hinge slightly and row one handle while turning your torso with it. Control the return.",
+      "mediaUrl": "/media/row.svg"
+    },
+    {
+      "id": "af496e86-d56e-5ab0-9d36-e1f69f7bcfc3",
+      "key": "standing-single-arm-row",
+      "rev": 1,
+      "name": "Standing Single-Arm Row",
+      "muscleGroup": "Back",
+      "muscleGroups": [
+        "Back",
+        "Arms",
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 4,
+      "recommendedRotation": 4,
+      "recommendedAngle": 3,
+      "allowedHeights": [
+        3,
+        4,
+        5,
+        6
+      ],
+      "allowedRotations": [
+        3,
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Stand in a split stance and row one handle to your ribs. Keep your torso from rotating.",
+      "mediaUrl": "/media/row.svg"
+    },
+    {
+      "id": "2285bf4d-2209-5b1b-8f37-e1cb51399afe",
+      "key": "half-kneeling-single-arm-pulldown",
+      "rev": 1,
+      "name": "Half Kneeling Single-Arm Pulldown",
+      "muscleGroup": "Back",
+      "muscleGroups": [
+        "Back",
+        "Arms"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 9,
+      "recommendedRotation": 4,
+      "recommendedAngle": 4,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Kneel on one knee and pull one handle down to your ribs. Keep your torso tall and still.",
+      "mediaUrl": "/media/lat-pulldown.svg"
+    },
+    {
+      "id": "5e2164e8-c6a3-58f7-84cf-adb30da95306",
+      "key": "seated-alternating-row",
+      "rev": 1,
+      "name": "Seated Alternating Row",
+      "muscleGroup": "Back",
+      "muscleGroups": [
+        "Back",
+        "Arms"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "alternating",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Sit tall and row one handle at a time to your side. Squeeze the shoulder blade back.",
+      "mediaUrl": "/media/row.svg"
+    },
+    {
+      "id": "7d853f71-23eb-5fa0-9508-b9a5ae62f527",
+      "key": "standing-alternating-push-pull",
+      "rev": 1,
+      "name": "Standing Alternating Push-Pull",
+      "muscleGroup": "Back",
+      "muscleGroups": [
+        "Back",
+        "Chest",
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 4,
+      "recommendedRotation": 2,
+      "recommendedAngle": 3,
+      "allowedHeights": [
+        3,
+        4,
+        5,
+        6
+      ],
+      "allowedRotations": [
+        2,
+        3
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Stand in a split stance, pressing one handle forward as the other rows back. Keep hips square.",
+      "mediaUrl": "/media/chest-press.svg"
+    },
+    {
+      "id": "7f7c0019-07d4-5f64-9a93-c312cdea1c42",
+      "key": "tall-kneeling-single-arm-lat-pulldown",
+      "rev": 1,
+      "name": "Tall Kneeling Single-Arm Lat Pulldown",
+      "muscleGroup": "Back",
+      "muscleGroups": [
+        "Back",
+        "Arms",
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 9,
+      "recommendedRotation": 4,
+      "recommendedAngle": 4,
+      "allowedHeights": [],
+      "allowedRotations": [
+        3,
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Kneel tall, glutes squeezed. Pull one handle down to your ribs without leaning back.",
+      "mediaUrl": "/media/lat-pulldown.svg"
+    },
+    {
+      "id": "c4da2b9e-204c-5457-9104-f2d37848b7bb",
+      "key": "alternating-neutral-grip-lat-pulldown",
+      "rev": 1,
+      "name": "Alternating Neutral-Grip Lat Pulldown",
+      "muscleGroup": "Back",
+      "muscleGroups": [
+        "Back",
+        "Arms",
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 9,
+      "recommendedRotation": 4,
+      "recommendedAngle": 4,
+      "allowedHeights": [],
+      "allowedRotations": [
+        3,
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "alternating",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Sit tall with palms facing in. Pull one handle down to your ribs at a time.",
+      "mediaUrl": "/media/lat-pulldown.svg"
+    },
+    {
+      "id": "81c21de5-75d5-5f52-ba63-bb74cf6b3d58",
+      "key": "crossover-pulldown",
+      "rev": 1,
+      "name": "Crossover Pulldown",
+      "muscleGroup": "Back",
+      "muscleGroups": [
+        "Back",
+        "Arms",
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 9,
+      "recommendedRotation": 4,
+      "recommendedAngle": 4,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Cross the handles overhead, then pull them apart down to your sides. Keep your chest up.",
+      "mediaUrl": "/media/lat-pulldown.svg"
+    },
+    {
+      "id": "033d54c0-e511-5abd-87ce-3fa28404c53f",
+      "key": "crossover-pulldown-with-triceps-extension",
+      "rev": 1,
+      "name": "Crossover Pulldown with Triceps Extension",
+      "muscleGroup": "Back",
+      "muscleGroups": [
+        "Back",
+        "Arms"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 9,
+      "recommendedRotation": 4,
+      "recommendedAngle": 4,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Cross and pull the handles down, then press your hands back to extend your elbows.",
+      "mediaUrl": "/media/lat-pulldown.svg"
+    },
+    {
+      "id": "e70623ca-c512-5510-8b89-0f9cdb49fba5",
+      "key": "barbell-chinup",
+      "rev": 1,
+      "name": "Barbell Chinup",
+      "muscleGroup": "Back",
+      "muscleGroups": [
+        "Back",
+        "Arms",
+        "Core"
+      ],
+      "accessory": "BAR",
+      "recommendedHeight": 9,
+      "recommendedRotation": 4,
+      "recommendedAngle": 4,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Underhand grip, shoulder width. Pull your chest toward the bar with elbows driving down and the core braced.",
+      "mediaUrl": "/media/lat-pulldown.svg"
+    },
+    {
+      "id": "176d8aad-321b-5e0a-b9ef-326f0b0a932e",
+      "key": "neutral-single-arm-straight-arm-pulldown",
+      "rev": 1,
+      "name": "Neutral Single-Arm Straight Arm Pulldown",
+      "muscleGroup": "Back",
+      "muscleGroups": [
+        "Back",
+        "Shoulders"
+      ],
+      "accessory": "ROPE",
+      "recommendedHeight": 9,
+      "recommendedRotation": 4,
+      "recommendedAngle": 4,
+      "allowedHeights": [],
+      "allowedRotations": [
+        3,
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "One rope end, palm in. Keep the elbow nearly straight and sweep the arm down to your thigh, ribs down.",
+      "mediaUrl": "/media/lat-pulldown.svg"
+    },
+    {
+      "id": "ce327f10-459e-5f95-8ae2-349d15557cdf",
+      "key": "barbell-straight-arm-pulldown",
+      "rev": 1,
+      "name": "Barbell Straight Arm Pulldown",
+      "muscleGroup": "Back",
+      "muscleGroups": [
+        "Back",
+        "Shoulders"
+      ],
+      "accessory": "BAR",
+      "recommendedHeight": 9,
+      "recommendedRotation": 4,
+      "recommendedAngle": 4,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hinge slightly, arms nearly straight. Sweep the bar down to your thighs using your lats, not by bending the elbows.",
+      "mediaUrl": "/media/lat-pulldown.svg"
+    },
+    {
+      "id": "06495f3f-7655-5a6f-beb1-3b029dc0cec6",
+      "key": "standing-incline-press",
+      "rev": 1,
+      "name": "Standing Incline Press",
+      "muscleGroup": "Shoulders",
+      "muscleGroups": [
+        "Shoulders",
+        "Chest",
+        "Arms"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        3,
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Stand in a split stance and press both handles up and forward. Brace your core and keep your ribs down.",
+      "mediaUrl": "/media/chest-press.svg"
+    },
+    {
+      "id": "7d19768b-8358-57e3-a1b7-48864296291b",
+      "key": "half-kneeling-single-arm-overhead-press",
+      "rev": 1,
+      "name": "Half Kneeling Single-Arm Overhead Press",
+      "muscleGroup": "Shoulders",
+      "muscleGroups": [
+        "Shoulders",
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Kneel on one knee and press one handle overhead. Squeeze your glute and keep your ribs down.",
+      "mediaUrl": "/media/shoulder-press.svg"
+    },
+    {
+      "id": "16b54b9b-d60a-5564-9c16-c9cdbb92cdc0",
+      "key": "seated-single-arm-overhead-press",
+      "rev": 1,
+      "name": "Seated Single-Arm Overhead Press",
+      "muscleGroup": "Shoulders",
+      "muscleGroups": [
+        "Shoulders",
+        "Arms"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Sit tall and press one handle overhead. Keep your ribs down and avoid leaning.",
+      "mediaUrl": "/media/shoulder-press.svg"
+    },
+    {
+      "id": "0f32cd78-8dea-5437-8c73-56bd58c7cd5e",
+      "key": "seated-alternating-overhead-press",
+      "rev": 1,
+      "name": "Seated Alternating Overhead Press",
+      "muscleGroup": "Shoulders",
+      "muscleGroups": [
+        "Shoulders",
+        "Arms"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "alternating",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Sit tall and press one handle overhead at a time. Keep ribs down and don't lean back.",
+      "mediaUrl": "/media/shoulder-press.svg"
+    },
+    {
+      "id": "e3674454-96c6-5b32-a90f-1832d851a329",
+      "key": "half-kneeling-alternating-overhead-press",
+      "rev": 1,
+      "name": "Half Kneeling Alternating Overhead Press",
+      "muscleGroup": "Shoulders",
+      "muscleGroups": [
+        "Shoulders",
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "alternating",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Kneel on one knee, tall and braced. Press one handle overhead at a time without arching.",
+      "mediaUrl": "/media/shoulder-press.svg"
+    },
+    {
+      "id": "8b858965-ce74-5906-8e13-1003d27ec8d5",
+      "key": "half-kneeling-overhead-press",
+      "rev": 1,
+      "name": "Half Kneeling Overhead Press",
+      "muscleGroup": "Shoulders",
+      "muscleGroups": [
+        "Shoulders",
+        "Arms"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Kneel on one knee, tall and braced. Press both handles overhead without arching your back.",
+      "mediaUrl": "/media/shoulder-press.svg"
+    },
+    {
+      "id": "82d33c32-99da-5855-a270-7a8010d47413",
+      "key": "y-pull",
+      "rev": 1,
+      "name": "Y-Pull",
+      "muscleGroup": "Shoulders",
+      "muscleGroups": [
+        "Shoulders",
+        "Back"
+      ],
+      "accessory": "ROPE",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hinge slightly and pull the rope ends apart and up into a Y shape. Squeeze the shoulder blades; do not shrug.",
+      "mediaUrl": "/media/row.svg"
+    },
+    {
+      "id": "d3ddf66d-6473-50c2-b556-c912a6986f25",
+      "key": "barbell-pullover",
+      "rev": 1,
+      "name": "Barbell Pullover",
+      "muscleGroup": "Shoulders",
+      "muscleGroups": [
+        "Shoulders",
+        "Back"
+      ],
+      "accessory": "BAR",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Lying back, arms nearly straight. Arc the bar from overhead to above the chest, keeping the ribs down.",
+      "mediaUrl": "/media/lat-pulldown.svg"
+    },
+    {
+      "id": "0b756fbc-3003-5bae-9acc-598699af0ffe",
+      "key": "barbell-seated-overhead-press",
+      "rev": 1,
+      "name": "Barbell Seated Overhead Press",
+      "muscleGroup": "Shoulders",
+      "muscleGroups": [
+        "Shoulders",
+        "Arms"
+      ],
+      "accessory": "BAR",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Sit tall against support, bar at the collarbone. Press straight overhead until arms lock, then lower under control.",
+      "mediaUrl": "/media/shoulder-press.svg"
+    },
+    {
+      "id": "b8acfad8-097e-51a6-9a3f-06fdaad51248",
+      "key": "skull-crusher",
+      "rev": 1,
+      "name": "Skull Crusher",
+      "muscleGroup": "Arms",
+      "muscleGroups": [
+        "Arms"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Lie back with elbows pointing up and bend only at the elbows to lower the handles. Press back up.",
+      "mediaUrl": "/media/tricep.svg"
+    },
+    {
+      "id": "bafd18fd-d925-53be-a472-45c3ebe79bea",
+      "key": "triceps-kickback",
+      "rev": 1,
+      "name": "Triceps Kickback",
+      "muscleGroup": "Arms",
+      "muscleGroups": [
+        "Arms"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hinge forward with elbows pinned to your sides and straighten both arms back. Squeeze, then return slowly.",
+      "mediaUrl": "/media/tricep.svg"
+    },
+    {
+      "id": "f9ed5aac-2a4c-5525-b258-c9acf7486fd2",
+      "key": "reverse-grip-triceps-extension",
+      "rev": 1,
+      "name": "Reverse Grip Triceps Extension",
+      "muscleGroup": "Arms",
+      "muscleGroups": [
+        "Arms"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 9,
+      "recommendedRotation": 4,
+      "recommendedAngle": 4,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hold the handles palms up and press down. Keep your elbows pinned to your sides.",
+      "mediaUrl": "/media/tricep.svg"
+    },
+    {
+      "id": "1403f392-75ac-5750-b750-426e28939db6",
+      "key": "lying-biceps-curl",
+      "rev": 1,
+      "name": "Lying Biceps Curl",
+      "muscleGroup": "Arms",
+      "muscleGroups": [
+        "Arms"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Lie back and curl the handles up with elbows at your sides. Lower slowly without swinging.",
+      "mediaUrl": "/media/curl.svg"
+    },
+    {
+      "id": "7ae73714-ba55-5535-aaa0-d76172092970",
+      "key": "seated-alternating-biceps-curl",
+      "rev": 1,
+      "name": "Seated Alternating Biceps Curl",
+      "muscleGroup": "Arms",
+      "muscleGroups": [
+        "Arms"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "alternating",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Sit tall and curl one handle at a time. Keep your elbows pinned at your sides.",
+      "mediaUrl": "/media/curl.svg"
+    },
+    {
+      "id": "2154be9b-2eff-59c8-b2b7-a8751dcb2e48",
+      "key": "seated-biceps-curl",
+      "rev": 1,
+      "name": "Seated Biceps Curl",
+      "muscleGroup": "Arms",
+      "muscleGroups": [
+        "Arms"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Sit tall and curl both handles together. Keep your elbows at your sides and don't swing.",
+      "mediaUrl": "/media/curl.svg"
+    },
+    {
+      "id": "43fa6c45-a9cd-5e9a-8f90-742b92aa7a6f",
+      "key": "alternating-biceps-curl",
+      "rev": 1,
+      "name": "Alternating Biceps Curl",
+      "muscleGroup": "Arms",
+      "muscleGroups": [
+        "Arms"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "alternating",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Stand tall and curl one handle at a time. Keep your elbows pinned and avoid swinging.",
+      "mediaUrl": "/media/curl.svg"
+    },
+    {
+      "id": "65fe5f70-ad79-5686-b55e-72c2851e3a4c",
+      "key": "lying-cable-curl",
+      "rev": 1,
+      "name": "Lying Cable Curl",
+      "muscleGroup": "Arms",
+      "muscleGroups": [
+        "Arms"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 9,
+      "recommendedRotation": 4,
+      "recommendedAngle": 4,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Lie back with handles above you. Curl them toward your face, keeping upper arms still.",
+      "mediaUrl": "/media/curl.svg"
+    },
+    {
+      "id": "56f158d0-3fef-587c-a593-2bd03fc670ae",
+      "key": "reverse-grip-biceps-curl",
+      "rev": 1,
+      "name": "Reverse Grip Biceps Curl",
+      "muscleGroup": "Arms",
+      "muscleGroups": [
+        "Arms"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hold the handles palms down and curl up. Keep your elbows at your sides and wrists straight.",
+      "mediaUrl": "/media/curl.svg"
+    },
+    {
+      "id": "e1513a5e-5d3d-5468-b890-bab96dca2578",
+      "key": "reverse-grip-barbell-biceps-curl",
+      "rev": 1,
+      "name": "Reverse Grip Barbell Biceps Curl",
+      "muscleGroup": "Arms",
+      "muscleGroups": [
+        "Arms"
+      ],
+      "accessory": "BAR",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Overhand grip, elbows pinned at your sides. Curl the bar up without swinging; keep wrists straight.",
+      "mediaUrl": "/media/curl.svg"
+    },
+    {
+      "id": "91754c7c-fd8f-52c1-8dc0-cde01a904a82",
+      "key": "single-arm-triceps-extension",
+      "rev": 1,
+      "name": "Single-Arm Triceps Extension",
+      "muscleGroup": "Arms",
+      "muscleGroups": [
+        "Arms"
+      ],
+      "accessory": "ROPE",
+      "recommendedHeight": 9,
+      "recommendedRotation": 4,
+      "recommendedAngle": 4,
+      "allowedHeights": [],
+      "allowedRotations": [
+        3,
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Elbow pinned at your side, rope in one hand. Straighten the arm fully and return slowly without moving the shoulder.",
+      "mediaUrl": "/media/tricep.svg"
+    },
+    {
+      "id": "7c4fd4c9-944d-5e66-b5a5-677db7022de3",
+      "key": "barbell-skull-crusher",
+      "rev": 1,
+      "name": "Barbell Skull Crusher",
+      "muscleGroup": "Arms",
+      "muscleGroups": [
+        "Arms"
+      ],
+      "accessory": "BAR",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Lie back, bar over the chest. Bend only at the elbows to lower toward the forehead, then extend.",
+      "mediaUrl": "/media/tricep.svg"
+    },
+    {
+      "id": "6ffbcf24-0673-5511-911f-8eb5fa0b35d8",
+      "key": "reverse-grip-barbell-triceps-extension",
+      "rev": 1,
+      "name": "Reverse Grip Barbell Triceps Extension",
+      "muscleGroup": "Arms",
+      "muscleGroups": [
+        "Arms"
+      ],
+      "accessory": "BAR",
+      "recommendedHeight": 9,
+      "recommendedRotation": 4,
+      "recommendedAngle": 4,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Bar set high, palms facing up. With elbows tucked in, straighten your arms to push the bar down, then let it rise slowly.",
+      "mediaUrl": "/media/tricep.svg"
+    },
+    {
+      "id": "74177d68-af36-5181-9dee-5abe6506d559",
+      "key": "goblet-reverse-lunge",
+      "rev": 1,
+      "name": "Goblet Reverse Lunge",
+      "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hold both handles at your chest and step back into a lunge. Keep your torso tall and drive through the front heel.",
+      "mediaUrl": "/media/squat.svg"
+    },
+    {
+      "id": "798c849b-0508-5d72-973c-2e47b4d9f4e2",
+      "key": "neutral-grip-deadlift",
+      "rev": 1,
+      "name": "Neutral Grip Deadlift",
+      "muscleGroup": "Legs / Posterior",
+      "muscleGroups": [
+        "Legs / Posterior",
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hold both handles with palms facing in and stand tall from a hip hinge. Keep your back flat.",
+      "mediaUrl": "/media/deadlift.svg"
+    },
+    {
+      "id": "30f19cfd-ffb9-5627-a830-0290a9d1dec1",
+      "key": "goblet-curtsey-lunge",
+      "rev": 1,
+      "name": "Goblet Curtsey Lunge",
+      "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Handles held at your chest. Cross one leg behind the other and sink into a lunge, front knee steady and chest up.",
+      "mediaUrl": "/media/squat.svg"
+    },
+    {
+      "id": "79b32b1b-acdf-5ca3-89b1-388c7d013d47",
+      "key": "suitcase-deadlift",
+      "rev": 1,
+      "name": "Suitcase Deadlift",
+      "muscleGroup": "Legs / Posterior",
+      "muscleGroups": [
+        "Legs / Posterior",
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hold one handle at your side and hinge down, then stand tall. Keep your shoulders level.",
+      "mediaUrl": "/media/deadlift.svg"
+    },
+    {
+      "id": "ebf5a076-3d3d-50ba-a905-c117e7dc8a82",
+      "key": "single-arm-deadlift",
+      "rev": 1,
+      "name": "Single-Arm Deadlift",
+      "muscleGroup": "Legs / Posterior",
+      "muscleGroups": [
+        "Legs / Posterior",
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hinge with one handle in front of you and stand tall. Keep your back flat and hips square.",
+      "mediaUrl": "/media/deadlift.svg"
+    },
+    {
+      "id": "c70920d8-7a80-55df-90df-50aee79a34c1",
+      "key": "offset-front-rack-squat",
+      "rev": 1,
+      "name": "Offset Front Rack Squat",
+      "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs",
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hold one handle at your shoulder and squat. Resist leaning toward the weighted side.",
+      "mediaUrl": "/media/squat.svg"
+    },
+    {
+      "id": "fcc677af-9014-54cb-ac29-1b2f9690cfee",
+      "key": "goblet-split-squat",
+      "rev": 1,
+      "name": "Goblet Split Squat",
+      "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs",
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hold both handles at your chest in a split stance and lower straight down. Keep your front foot flat.",
+      "mediaUrl": "/media/squat.svg"
+    },
+    {
+      "id": "4ed205ce-9064-5aa6-bf9b-d3cf868c8eb6",
+      "key": "reverse-lunge-with-single-arm-row",
+      "rev": 1,
+      "name": "Reverse Lunge with Single-Arm Row",
+      "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs",
+        "Back"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Step back into a lunge, then row one handle as you stand. Keep your hips level.",
+      "mediaUrl": "/media/row.svg"
+    },
+    {
+      "id": "8d232818-1fa5-5520-82ab-42f2fc7a7063",
+      "key": "front-rack-squat",
+      "rev": 1,
+      "name": "Front Rack Squat",
+      "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hold both handles at your shoulders and squat. Keep your chest up and elbows forward.",
+      "mediaUrl": "/media/squat.svg"
+    },
+    {
+      "id": "35d30f75-fc14-5125-a734-eadeed0fbc9e",
+      "key": "front-rack-reverse-lunge",
+      "rev": 1,
+      "name": "Front Rack Reverse Lunge",
+      "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs",
+        "Core",
+        "Shoulders"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hold both handles at your shoulders and step back into a lunge. Stay tall through your torso.",
+      "mediaUrl": "/media/squat.svg"
+    },
+    {
+      "id": "777eb033-cc77-5eaa-8e59-d40f987deb5a",
+      "key": "resisted-step-up",
+      "rev": 1,
+      "name": "Resisted Step Up",
+      "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Step onto a box with the handles at your sides and drive through the lead heel. Lower with control.",
+      "mediaUrl": "/media/squat.svg"
+    },
+    {
+      "id": "6cb5d23e-e503-551f-9818-6f3bd8e52ab6",
+      "key": "handle-romanian-deadlift",
+      "rev": 1,
+      "name": "Handle Romanian Deadlift",
+      "muscleGroup": "Legs / Posterior",
+      "muscleGroups": [
+        "Legs / Posterior",
+        "Back"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hold the handles in front and push your hips back with soft knees. Keep them close and your back flat.",
+      "mediaUrl": "/media/deadlift.svg"
+    },
+    {
+      "id": "f8c553d4-1d78-5097-9e62-196d492bb948",
+      "key": "suitcase-reverse-lunge",
+      "rev": 1,
+      "name": "Suitcase Reverse Lunge",
+      "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hold one handle at your side and step back into a lunge. Keep your torso upright and shoulders level.",
+      "mediaUrl": "/media/squat.svg"
+    },
+    {
+      "id": "1e6a572d-de1a-5af5-877e-37c60987442b",
+      "key": "resisted-alternating-lunge",
+      "rev": 1,
+      "name": "Resisted Alternating Lunge",
+      "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "alternating",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hold the handles and alternate lunging legs. Keep your torso tall and front knee over your foot.",
+      "mediaUrl": "/media/squat.svg"
+    },
+    {
+      "id": "f69bdb16-e82d-5020-876e-c4421e5d8f20",
+      "key": "resisted-calf-raise",
+      "rev": 1,
+      "name": "Resisted Calf Raise",
+      "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Stand holding the handles at your sides. Rise high onto your toes, pause, and lower slowly.",
+      "mediaUrl": "/media/squat.svg"
+    },
+    {
+      "id": "a1f9d78c-2f14-5cd7-9578-2f28ddb8ae63",
+      "key": "single-arm-squat-with-row",
+      "rev": 1,
+      "name": "Single-Arm Squat with Row",
+      "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs",
+        "Back"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Squat down, then drive up and row one handle to your ribs. Keep your chest tall and knees tracking over toes.",
+      "mediaUrl": "/media/squat.svg"
+    },
+    {
+      "id": "cb1d5382-1efa-5c29-8b91-11a6f8e3ca76",
+      "key": "squat-to-press",
+      "rev": 1,
+      "name": "Squat to Press",
+      "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs",
+        "Shoulders",
+        "Arms"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Handles at shoulder height. Lower into a squat, then use the drive up to push both handles overhead.",
+      "mediaUrl": "/media/shoulder-press.svg"
+    },
+    {
+      "id": "a6903873-e197-55e4-afb4-acd6c4adba23",
+      "key": "mini-sumo-squat",
+      "rev": 1,
+      "name": "Mini Sumo Squat",
+      "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Take a wide stance with toes out and squat a short depth. Keep your chest up and knees over toes.",
+      "mediaUrl": "/media/squat.svg"
+    },
+    {
+      "id": "2b0d4e14-5a09-5865-afbe-1a0d33817510",
+      "key": "bulgarian-split-squat-with-hip-internal-rotation",
+      "rev": 1,
+      "name": "Bulgarian Split Squat with Hip Internal Rotation",
+      "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Rear foot on a bench, squat down, then rotate the front hip inward as you rise. Keep your torso tall.",
+      "mediaUrl": "/media/squat.svg"
+    },
+    {
+      "id": "67ee698e-d53b-50e1-ba5f-fa898c0adabf",
+      "key": "alternating-goblet-reverse-lunge",
+      "rev": 1,
+      "name": "Alternating Goblet Reverse Lunge",
+      "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "alternating",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hold both handles at your chest and step back into a lunge, alternating legs. Keep your torso tall.",
+      "mediaUrl": "/media/squat.svg"
+    },
+    {
+      "id": "b92e21f4-eecd-5762-83fe-3ab977b90db9",
+      "key": "offset-split-squat-with-rotation",
+      "rev": 1,
+      "name": "Offset Split Squat with Rotation",
+      "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs",
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hold one handle at your shoulder in a split squat. Lower, then rotate your torso as you rise.",
+      "mediaUrl": "/media/squat.svg"
+    },
+    {
+      "id": "dc1248ec-9ff4-5ee7-bfa9-2253411fd755",
+      "key": "goblet-squat-to-bench",
+      "rev": 1,
+      "name": "Goblet Squat to Bench",
+      "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hold the handles at your chest and sit back to touch a bench lightly, then stand. Keep your chest up.",
+      "mediaUrl": "/media/squat.svg"
+    },
+    {
+      "id": "1d06c5c8-a8e8-52b1-8d00-627a2507931b",
+      "key": "squat-to-bench",
+      "rev": 1,
+      "name": "Squat to Bench",
+      "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hold the handles at your shoulders and sit back to a bench lightly, then stand. Keep your chest up.",
+      "mediaUrl": "/media/squat.svg"
+    },
+    {
+      "id": "32eae253-0d5f-5408-ada1-1a8323065618",
+      "key": "barbell-deadlift",
+      "rev": 1,
+      "name": "Barbell Deadlift",
+      "muscleGroup": "Legs / Posterior",
+      "muscleGroups": [
+        "Legs / Posterior",
+        "Core"
+      ],
+      "accessory": "BAR",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Bar over midfoot, flat back, chest up. Push the floor away and stand tall, then lower the bar along your legs.",
+      "mediaUrl": "/media/deadlift.svg"
+    },
+    {
+      "id": "ff34cc8f-8165-53b8-a9e3-fb3f53519787",
+      "key": "squat-with-row",
+      "rev": 1,
+      "name": "Squat with Row",
+      "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs",
+        "Back"
+      ],
+      "accessory": "ROPE",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Squat down with the rope at your chest. Stand up and row the rope to your ribs in one smooth motion.",
+      "mediaUrl": "/media/squat.svg"
+    },
+    {
+      "id": "bb36e8b2-8b26-538e-94cd-82b634105545",
+      "key": "barbell-front-racked-split-squat",
+      "rev": 1,
+      "name": "Barbell Front Racked Split Squat",
+      "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs"
+      ],
+      "accessory": "BAR",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Bar racked on the front of the shoulders, staggered stance. Lower straight down with an upright torso, then drive up.",
+      "mediaUrl": "/media/squat.svg"
+    },
+    {
+      "id": "e975bb4b-3bde-549f-84db-93d14a797ca6",
+      "key": "barbell-lying-glute-bridge",
+      "rev": 1,
+      "name": "Barbell Lying Glute Bridge",
+      "muscleGroup": "Legs / Posterior",
+      "muscleGroups": [
+        "Legs / Posterior"
+      ],
+      "accessory": "BAR",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Lie on your back, bar over the hips. Drive the heels down and lift the hips until your body forms a straight line.",
+      "mediaUrl": "/media/deadlift.svg"
+    },
+    {
+      "id": "bc3199a8-e4f8-5a48-a33e-0f36332dda3f",
+      "key": "barbell-single-leg-rdl",
+      "rev": 1,
+      "name": "Barbell Single-Leg RDL",
+      "muscleGroup": "Legs / Posterior",
+      "muscleGroups": [
+        "Legs / Posterior",
+        "Back"
+      ],
+      "accessory": "BAR",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Stand on one leg with a soft knee. Hinge at the hip with a flat back, trailing leg back, then stand tall.",
+      "mediaUrl": "/media/deadlift.svg"
+    },
+    {
+      "id": "786005d9-f177-58aa-bbbe-ac4743ee4cbc",
+      "key": "barbell-front-racked-reverse-lunge",
+      "rev": 1,
+      "name": "Barbell Front Racked Reverse Lunge",
+      "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs"
+      ],
+      "accessory": "BAR",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Bar racked in front, torso upright. Step back, lower the rear knee toward the floor, and drive through the front heel.",
+      "mediaUrl": "/media/squat.svg"
+    },
+    {
+      "id": "9c5dc080-8b40-58dd-af2e-c8e74cec2023",
+      "key": "barbell-squat-to-press",
+      "rev": 1,
+      "name": "Barbell Squat to Press",
+      "muscleGroup": "Legs",
+      "muscleGroups": [
+        "Legs",
+        "Shoulders"
+      ],
+      "accessory": "BAR",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Bar resting across the front of your shoulders. Squat down, and on the way up keep moving until the bar is locked out overhead.",
+      "mediaUrl": "/media/squat.svg"
+    },
+    {
+      "id": "f38d91f9-3eb5-569d-a07e-8dbc24297216",
+      "key": "standing-hip-abduction",
+      "rev": 1,
+      "name": "Standing Hip Abduction",
+      "muscleGroup": "Legs / Posterior",
+      "muscleGroups": [
+        "Legs / Posterior"
+      ],
+      "accessory": "ANKLE_STRAPS",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5,
+        6
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Strap on the working ankle, stand tall holding support. Lift that leg out to the side without leaning, then lower slowly.",
+      "mediaUrl": "/media/squat.svg"
+    },
+    {
+      "id": "114da2b3-dc73-5dd1-997c-c4676e637c68",
+      "key": "standing-straight-leg-glute-kickback",
+      "rev": 1,
+      "name": "Standing Straight Leg Glute Kickback",
+      "muscleGroup": "Legs / Posterior",
+      "muscleGroups": [
+        "Legs / Posterior"
+      ],
+      "accessory": "ANKLE_STRAPS",
+      "recommendedHeight": 1,
+      "recommendedRotation": 6,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Strap on the working ankle, hold support, torso tall. Kick the straight leg back by squeezing the glute, not arching the back.",
+      "mediaUrl": "/media/deadlift.svg"
+    },
+    {
+      "id": "3ba545cf-1e7d-59ad-a262-642f02d8e610",
+      "key": "standing-diagonal-glute-kickback",
+      "rev": 1,
+      "name": "Standing Diagonal Glute Kickback",
+      "muscleGroup": "Legs / Posterior",
+      "muscleGroups": [
+        "Legs / Posterior"
+      ],
+      "accessory": "ANKLE_STRAPS",
+      "recommendedHeight": 1,
+      "recommendedRotation": 6,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Strap on the working ankle, hold support. Kick the leg back and across behind you, keeping the hips square.",
+      "mediaUrl": "/media/deadlift.svg"
+    },
+    {
+      "id": "c2cec451-d718-5e5e-9a32-ff7858c73f7d",
+      "key": "quadruped-donkey-kick",
+      "rev": 1,
+      "name": "Quadruped Donkey Kick",
+      "muscleGroup": "Legs / Posterior",
+      "muscleGroups": [
+        "Legs / Posterior"
+      ],
+      "accessory": "ANKLE_STRAPS",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Ankle strap on one leg, kneeling on all fours. Keep that knee bent at a right angle and lift the sole of the foot upward without tilting your hips.",
+      "mediaUrl": "/media/deadlift.svg"
+    },
+    {
+      "id": "36785ec4-9ee4-5ac1-b7fa-1114fafc41b7",
+      "key": "standing-single-leg-hamstring-curl",
+      "rev": 1,
+      "name": "Standing Single-Leg Hamstring Curl",
+      "muscleGroup": "Legs / Posterior",
+      "muscleGroups": [
+        "Legs / Posterior"
+      ],
+      "accessory": "ANKLE_STRAPS",
+      "recommendedHeight": 1,
+      "recommendedRotation": 6,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Strap on the working ankle, hold support. Curl the heel toward your glute, keeping the thigh still and hips square.",
+      "mediaUrl": "/media/deadlift.svg"
+    },
+    {
+      "id": "53edc26d-8832-5bd8-b267-ffce0c7daa38",
+      "key": "half-kneeling-lift",
+      "rev": 1,
+      "name": "Half Kneeling Lift",
+      "muscleGroup": "Core",
+      "muscleGroups": [
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Kneel on one knee and pull the handle up and across your body. Keep your ribs down and hips square.",
+      "mediaUrl": "/media/core.svg"
+    },
+    {
+      "id": "0ee7dfee-f48c-5178-a392-6f0c2e98361c",
+      "key": "half-kneeling-chop",
+      "rev": 1,
+      "name": "Half Kneeling Chop",
+      "muscleGroup": "Core",
+      "muscleGroups": [
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 9,
+      "recommendedRotation": 4,
+      "recommendedAngle": 4,
+      "allowedHeights": [],
+      "allowedRotations": [
+        3,
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Kneel on one knee and pull the handle down across your body. Keep your hips square and ribs stacked.",
+      "mediaUrl": "/media/core.svg"
+    },
+    {
+      "id": "e9753743-8f1e-53b8-b3a7-d84b7bcb6e9e",
+      "key": "bird-dog-with-row",
+      "rev": 1,
+      "name": "Bird Dog with Row",
+      "muscleGroup": "Core",
+      "muscleGroups": [
+        "Core",
+        "Back"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "From hands and knees, extend one leg back and row the opposite handle. Keep your hips level.",
+      "mediaUrl": "/media/row.svg"
+    },
+    {
+      "id": "04f7b6c1-a405-5c7c-aba9-8d46643e7be8",
+      "key": "lateral-bridge-with-row",
+      "rev": 1,
+      "name": "Lateral Bridge with Row",
+      "muscleGroup": "Core",
+      "muscleGroups": [
+        "Core",
+        "Legs"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Side plank on the floor, hips lifted. Row the handle to your ribs without letting your hips sag.",
+      "mediaUrl": "/media/row.svg"
+    },
+    {
+      "id": "f5716daa-61c8-5bdf-b492-0957bdf40401",
+      "key": "straight-line-chop",
+      "rev": 1,
+      "name": "Straight-Line Chop",
+      "muscleGroup": "Core",
+      "muscleGroups": [
+        "Core"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 9,
+      "recommendedRotation": 4,
+      "recommendedAngle": 4,
+      "allowedHeights": [],
+      "allowedRotations": [
+        3,
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Face the machine squarely with the handle high. Pull it down across your body in one straight path to the opposite hip, core braced.",
+      "mediaUrl": "/media/core.svg"
+    },
+    {
+      "id": "3ecef913-e4fe-5487-902a-074c6927e46a",
+      "key": "pullover-crunch",
+      "rev": 1,
+      "name": "Pullover Crunch",
+      "muscleGroup": "Core",
+      "muscleGroups": [
+        "Core",
+        "Back"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Lie on your back holding the handles overhead. Crunch up, pulling the handles over your chest.",
+      "mediaUrl": "/media/core.svg"
+    },
+    {
+      "id": "2e381585-ad30-5c7a-abb7-a861eb3a2643",
+      "key": "isometric-split-squat-lift",
+      "rev": 1,
+      "name": "Isometric Split Squat Lift",
+      "muscleGroup": "Core",
+      "muscleGroups": [
+        "Core",
+        "Legs"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Hold a split squat while lifting one handle diagonally up. Keep your hips level and torso tall.",
+      "mediaUrl": "/media/core.svg"
+    },
+    {
+      "id": "8f0fb224-2529-581a-bcf8-1ec625f726d7",
+      "key": "half-kneeling-pallof-press",
+      "rev": 1,
+      "name": "Half Kneeling Pallof Press",
+      "muscleGroup": "Core",
+      "muscleGroups": [
+        "Core",
+        "Shoulders"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 4,
+      "recommendedRotation": 4,
+      "recommendedAngle": 3,
+      "allowedHeights": [
+        3,
+        4,
+        5,
+        6
+      ],
+      "allowedRotations": [
+        3,
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Half kneel side-on to the machine, handle at your breastbone. Push it straight out and back in while your torso refuses to turn toward the pull.",
+      "mediaUrl": "/media/core.svg"
+    },
+    {
+      "id": "d6bf28f3-6cd4-52cc-924b-84ad6206f803",
+      "key": "resisted-dead-bug",
+      "rev": 1,
+      "name": "Resisted Dead Bug",
+      "muscleGroup": "Core",
+      "muscleGroups": [
+        "Core",
+        "Shoulders"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "alternating",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Lie on your back, handles overhead. Extend opposite arm and leg while keeping your lower back flat.",
+      "mediaUrl": "/media/core.svg"
+    },
+    {
+      "id": "f340d1c8-4e8b-5bcb-91eb-9282644af3dc",
+      "key": "resisted-star-reach",
+      "rev": 1,
+      "name": "Resisted Star Reach",
+      "muscleGroup": "Core",
+      "muscleGroups": [
+        "Core",
+        "Legs",
+        "Shoulders"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "From all fours, stretch a handle arm forward and the leg on the other side back and out wide. Hold your hips level, then come back in.",
+      "mediaUrl": "/media/core.svg"
+    },
+    {
+      "id": "2db114e4-5cb7-57ff-ba2a-6756595d5a51",
+      "key": "single-arm-pullover-with-single-leg-hip-thrust",
+      "rev": 1,
+      "name": "Single-Arm Pullover with Single-Leg Hip Thrust",
+      "muscleGroup": "Core",
+      "muscleGroups": [
+        "Core",
+        "Back",
+        "Legs"
+      ],
+      "accessory": "HANDLES",
+      "recommendedHeight": 9,
+      "recommendedRotation": 4,
+      "recommendedAngle": 4,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Lie back, one foot planted. Lift your hips while pulling one handle over your chest.",
+      "mediaUrl": "/media/core.svg"
+    },
+    {
+      "id": "ebd6a4ab-12cf-52f4-95ad-07cee7bd1809",
+      "key": "rotational-chop",
+      "rev": 1,
+      "name": "Rotational Chop",
+      "muscleGroup": "Core",
+      "muscleGroups": [
+        "Core",
+        "Legs"
+      ],
+      "accessory": "ROPE",
+      "recommendedHeight": 9,
+      "recommendedRotation": 4,
+      "recommendedAngle": 4,
+      "allowedHeights": [],
+      "allowedRotations": [
+        3,
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": true,
+      "sides": "one-side",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Stand side-on, rope high. Pull diagonally down across your body, turning from the hips and ribs while the arms stay long.",
+      "mediaUrl": "/media/core.svg"
     }
   ]
 }

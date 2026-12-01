@@ -68,7 +68,7 @@ Each entry has the same fields as an exercise row, plus `key` and `rev`:
 | `name` | unique, shown in the UI |
 | `muscleGroup` | the main group, e.g. `Chest`, `Back`, `Legs / Posterior`; must be `muscleGroups[0]` |
 | `muscleGroups` | every group the move works, main one first; no blanks or duplicates |
-| `accessory` | `HANDLES`, `BAR`, `ROPE` or `BODYWEIGHT` |
+| `accessory` | `HANDLES`, `BAR`, `ROPE`, `ANKLE_STRAPS` or `BODYWEIGHT` |
 | `recommendedHeight` / `recommendedRotation` / `recommendedAngle` | arm positions (height 1-12, rotation 1-6, angle 1-5) |
 | `allowedHeights` / `allowedRotations` / `allowedAngles` | acceptable positions; `[]` = only the recommended value. A non-empty set must contain the recommended value |
 | `unilateral` | `true` for one arm or leg at a time; must be `sides != "together"` |

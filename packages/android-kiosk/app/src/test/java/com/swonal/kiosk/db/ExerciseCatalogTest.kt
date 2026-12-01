@@ -2,6 +2,7 @@ package com.swonal.kiosk.db
 
 import androidx.sqlite.execSQL
 import com.swonal.kiosk.engine.LocalWorkoutEngine
+import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.SwonalJson
@@ -36,7 +37,8 @@ class ExerciseCatalogTest {
             "allowedHeights", "allowedRotations", "allowedAngles",
             "unilateral", "sides", "place", "tracking", "notes", "mediaUrl"
         )
-        val ACCESSORIES = setOf("HANDLES", "BAR", "ROPE", "BODYWEIGHT")
+        /** Any accessory the app accepts (ankle straps since #31). */
+        val ACCESSORIES = AccessoryCatalog.ALL.toSet()
         val UUID_RE = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
         fun catalogJson(): String {
@@ -78,7 +80,7 @@ class ExerciseCatalogTest {
     @Test
     fun `every entry has exactly the known fields`() {
         val raw = SwonalJson.parseToJsonElement(catalogJson()).jsonObject["exercises"]!!.jsonArray
-        assertEquals(50, raw.size)
+        assertEquals(145, raw.size)
         for (entry in raw) {
             val obj = entry as JsonObject
             assertEquals(FIELDS, obj.keys, "fields of ${obj["key"]}")
@@ -209,7 +211,9 @@ class ExerciseCatalogTest {
         // (here: a move the bundled catalog doesn't have, so the reconcile does not add it back).
         val db = SwonalDatabase(tempDir.resolve("legacy.db").toFile().absolutePath)
         try {
-            val legacy = catalog().map { it.toExercise().copy(id = UUID.randomUUID().toString(), catalogKey = null, catalogRev = null) }
+            val originalKeys = builtIn().legacy.map { it.key }.toSet()
+            val originals = catalog().filter { it.key in originalKeys }
+            val legacy = originals.map { it.toExercise().copy(id = UUID.randomUUID().toString(), catalogKey = null, catalogRev = null) }
             db.seedIfEmpty(SwonalJson.encodeToString(SeedCatalogDto(exercises = legacy)), includeDemoUsersAndRoutines = false)
             db.withTx { c -> c.execSQL("DELETE FROM exercises WHERE name = 'Pallof Press'") }
 
@@ -218,7 +222,7 @@ class ExerciseCatalogTest {
                 File("src/main/assets/seed/seed_catalog.json").readText(),
                 includeDemoUsersAndRoutines = true,
                 catalog = BuiltInExerciseCatalog(
-                    catalog().filter { it.name != "Pallof Press" },
+                    originals.filter { it.name != "Pallof Press" },
                     builtIn().legacy.filter { it.key != "pallof-press" }
                 )
             )

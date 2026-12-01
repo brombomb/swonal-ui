@@ -26,11 +26,14 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -102,7 +105,11 @@ data class KioskUiState(
     val calibrationStatus: CalibrationStatus? = null,
     val haStatus: HomeAssistantStatus? = null,
     val recentSessions: List<WorkoutSession> = emptyList(),
-    val statusToast: String? = null
+    val statusToast: String? = null,
+    /** Per-profile "Auto-Complete Set" timer seconds (0 / missing = Off), keyed by user id. */
+    val autoCompleteTimerSecByUser: Map<String, Int> = emptyMap(),
+    /** The running auto-complete countdown, or null when none is showing. */
+    val autoCompleteCountdown: AutoCompleteCountdown? = null
 ) {
     val activeUser: User?
         get() = users.firstOrNull { it.id == sessionState.activeUserId } ?: users.firstOrNull()
@@ -116,6 +123,10 @@ data class KioskUiState(
 
     val activeUnit: String
         get() = activeUser?.weightUnit ?: "LB"
+
+    /** The active lifter's Auto-Complete Set timer in seconds (0 = Off). */
+    val autoCompleteTimerSec: Int
+        get() = activeUser?.id?.let { autoCompleteTimerSecByUser[it] } ?: 0
 
     val activeThemeMode: String
         get() = activeUser?.themeMode ?: "dark"
@@ -223,6 +234,41 @@ const val MISSING_EXERCISE_TITLE = "Exercise not found"
 const val MISSING_EXERCISE_HINT = "This movement was deleted or isn't on this Tonal. Skip this step or edit the routine."
 const val MISSING_EXERCISE_NOT_LOGGED = "Set not logged: this movement was deleted or isn't on this Tonal."
 const val NO_EXERCISE_NOT_LOGGED = "Set not logged: select a movement first."
+/** A step, exercise or workout change couldn't confirm the weight off, so nothing changed. */
+const val WEIGHT_ON_NOT_CHANGED = "Turn the weight off first, then try again."
+/** A routine set was logged, but the weight couldn't be confirmed off to show the next step. */
+const val SET_LOGGED_WEIGHT_ON = "Set logged. Turn the weight off, then tap Next."
+/** A step, exercise or workout change couldn't reach the motor, so nothing changed. */
+const val MOTOR_UNREACHABLE_NOT_CHANGED = "Can't reach the motor. Try again."
+/**
+ * A step, exercise or workout change to another attachment is held until a link can tell the motor
+ * (no link for longer than the grace, after one was seen), so nothing changed: retrying alone won't help.
+ */
+const val ATTACHMENT_CHANGE_NEEDS_MOTOR = "Can't reach the motor to change the attachment. Reconnect it, then try again."
+/** A routine set was logged, but the next step's attachment or weight couldn't reach the motor. */
+const val SET_LOGGED_MOTOR_UNREACHABLE = "Set logged. Can't reach the motor. Check the connection, then tap Next."
+/** The daemon held a handle / bar button engage: the attachment declared for the step hasn't landed yet. */
+const val ACCESSORY_PENDING_MESSAGE = "Attachment still syncing, press the button again."
+/**
+ * The daemon refused the attachment or weight of what is shown (require_disengaged, ENGAGED): the
+ * weight was on when it ran. Owed, and sent once the weight reads off.
+ */
+const val LOAD_REFUSED_WEIGHT_ON = "The weight was on, so this step isn't loaded yet. Turn the weight off to load it."
+/** As [LOAD_REFUSED_WEIGHT_ON], but the daemon's link to the motor board was down (LINK_LOST). */
+const val LOAD_REFUSED_MOTOR_LINK = "The motor is reconnecting, so this step isn't loaded yet. It loads once the motor is back."
+
+/** What became of a motor command ([SwonalRepository.setWeight], [SwonalRepository.setAccessory]). */
+enum class MotorSend {
+    /**
+     * A link (the local daemon, or the server's link to its daemon) carried it. One sent with
+     * require_disengaged can still be refused when it runs; the daemon replies only then.
+     */
+    SENT,
+    /** Not sent: the kiosk is locked, or the weight reads on with `allowWhileEngaged = false`. */
+    REFUSED,
+    /** Not refused, but no link was up to carry it. */
+    NO_LINK
+}
 
 sealed interface KioskEffect {
     data class PlayCue(val cue: SwonalSoundEngine.Cue) : KioskEffect
@@ -291,7 +337,9 @@ class SwonalRepository(
 
     val localEngine: LocalWorkoutEngine = LocalWorkoutEngine(
         db = localDb,
-        daemonSetWeight = { w, p, m -> setWeight(w, p, m, allowWhileEngaged = false) },
+        // A Work-In partner's weight, inside the set's log: the log follows it up (a free lift sends it
+        // again if it is still owed, a routine's advance holds the step), so it isn't owed here.
+        daemonSetWeight = { w, p, m -> setWeight(w, p, m, allowWhileEngaged = false, owedIfLinkLost = false) },
         daemonResetReps = { resetReps() },
         onSessionEvent = { evType, payload ->
             handleLocalSessionEvent(evType, payload)
@@ -393,6 +441,11 @@ class SwonalRepository(
         scope = scope,
         uiAliveCheck = { isUiAliveForWatchdog() }
     )
+
+    init {
+        // From the first socket on: a load this kiosk sent with require_disengaged can be refused.
+        localDaemon.onLoadRefused = { ws, command, code -> handleLoadRefusal(ws, viaLocal = true, command, code) }
+    }
 
     val localSpotify: LocalSpotifyController = LocalSpotifyController(localDb, localDaemon, scope, tlsConfig)
     val localLanMusic: LocalLanMusicProviders = LocalLanMusicProviders(localDb, secretCipher, localHaClient, tlsConfig)
@@ -531,16 +584,47 @@ class SwonalRepository(
     private var prevRepCount = 0
     private var activeTelemetrySource = TelemetrySource.NONE
     private var lastAutoLoggedStepKey: String? = null
+    /**
+     * A routine step whose set was logged but that could not advance: the weight didn't read off,
+     * or a step, exercise or workout change asked for meanwhile is still waiting for it. While that
+     * step is shown with the lifter who logged it active, no log path (the button, the Auto-Complete
+     * timer, the release auto-log) logs it again; another lifter's set on it is theirs to log. Any
+     * step, exercise or workout change, a later advance and Finish clear it. Guarded by
+     * [telemetryLock], like the step changes.
+     */
+    private var loggedAwaitingAdvance: LoggedStep? = null
+    /**
+     * Number of workout finishes in progress (they can overlap). While above 0, turning the weight
+     * off can't release-auto-log leftover reps and the Auto-Complete timer can't start or log.
+     */
+    private var finishHolds = 0
+    private val autoCompleteTimer = AutoCompleteSetTimer()
+    private var autoCompleteTickSec = 0
+    /** What the countdown belonged to when it ran out; checked again before the deferred log. */
+    private var autoCompleteFired: AutoCompleteFire? = null
+    /**
+     * Per-user count of timer-setting changes and of saves still in flight, so a settings
+     * refresh never replaces a newer choice with an older stored value. Guarded by itself.
+     */
+    private val autoCompleteSettingEdits = HashMap<String, Long>()
+    private val autoCompletePendingSaves = HashMap<String, Int>()
+    /** The most recent choice per user; saves are serialized and always write this, so the last tap wins. */
+    private val autoCompleteLatestChoice = HashMap<String, Int>()
+    private val autoCompleteSaveMutex = Mutex()
 
     /**
      * Holds automatic attachment changes until resistance is off and the Kiosk is unlocked
      * (see [applyMotorAccessory]); an explicit pick ([setAccessory]) replaces anything waiting.
+     * Automatic changes go out with require_disengaged and also wait while the daemon reports its
+     * motor board link down, and for a refusal's backoff ([automaticLoadAllowed]).
      */
     private val motorAccessoryGate = MotorAccessoryGate(
         canSendNow = { !_uiStateFlow.value.authRequired && weightOffConfirmed(monotonicNowMs()) },
-        send = ::sendAccessoryToMotor,
+        send = { accessory, route -> sendAccessoryToMotor(accessory, route, requireDisengaged = false) },
         isRouteOpen = ::isMotorRouteOpen,
-        clockMs = { monotonicNowMs() }
+        clockMs = { monotonicNowMs() },
+        sendAutomatic = { accessory, route -> sendAccessoryToMotor(accessory, route, requireDisengaged = true) },
+        canSendAutomaticNow = { automaticLoadAllowed(monotonicNowMs()) }
     )
 
     /**
@@ -566,6 +650,41 @@ class SwonalRepository(
         return MotorAccessoryGate.confirmsWeightOff(engaged, nowMs, lastFrameAtMs, lastEngageRequestAtMs)
     }
 
+    /**
+     * Whether a load the kiosk sends by itself again (the accessory gate's held or owed automatic
+     * change, a weight a refusal left owed) may go out now: unlocked and [weightOffConfirmed], the
+     * daemon doesn't report its motor board link down ([motorBoardLinkLost]: it would refuse it),
+     * and no refusal's backoff is running ([loadRefusalRetryAtMs]), so a refusal that came before
+     * the frame showing why can't turn into a resend loop.
+     */
+    private fun automaticLoadAllowed(nowMs: Long): Boolean =
+        !_uiStateFlow.value.authRequired && nowMs >= loadRefusalRetryAtMs && !motorBoardLinkLost() &&
+            weightOffConfirmed(nowMs)
+
+    /**
+     * Whether the daemon reports its link to the motor board down (it streams `link_lost` frames
+     * while it reconnects; the board drops resistance when it stops hearing it): it refuses every
+     * load sent with require_disengaged then (LINK_LOST), so the kiosk doesn't send one, and a step
+     * change waits as if no link could carry it. The frame shown, or the local link's latest while
+     * that link is up.
+     */
+    private fun motorBoardLinkLost(): Boolean =
+        _telemetryFlow.value.linkLost ||
+            (localDaemon.currentSocket() != null && localDaemon.lastLocalTelemetry.value?.linkLost == true)
+
+    /**
+     * Monotonic time until which loads the kiosk sends by itself again wait after the daemon refused
+     * one ([noteLoadRefusal]). With [loadRefusalStreak] and [lastLoadRefusalAtMs] (guarded by
+     * [telemetryLock]), refusals in quick succession back off further.
+     */
+    @Volatile
+    private var loadRefusalRetryAtMs = 0L
+    private var loadRefusalStreak = 0
+    private var lastLoadRefusalAtMs = 0L
+
+    /** When the kiosk last said a load was refused ([LOAD_REFUSED_WEIGHT_ON]); guarded by [telemetryLock]. */
+    private var loadRefusedShownAtMs = 0L
+
     /** Orders [setPreferredAccessory] calls: a save that reaches the lock after a newer one is dropped. */
     private val preferredAccessorySeq = AtomicLong(0L)
     private var preferredAccessorySavedSeq = 0L
@@ -576,10 +695,14 @@ class SwonalRepository(
     /** Set once the motor has been told the attachment resolved from the hydrated state. */
     private val motorAccessoryHydrated = AtomicBoolean(false)
 
-    /** Orders [switchUser] calls, and holds the attachment from before the first of a quick chain. */
+    /**
+     * Orders [switchUser] calls, and holds the attachment from before the first of a quick chain.
+     * A switch registers and commits under [telemetryLock], the lock every step, exercise and
+     * workout change sends its attachment and shows the step under, so a commit's attachment always
+     * belongs to the step shown.
+     */
     private val switchUserSeq = AtomicLong(0L)
     private val switchUserMutex = Mutex()
-    private val switchAccessoryLock = Any()
     private var switchStartAccessory: String? = null
     /** The routine step (exercise and index) when the chain began, to tell whether it moved on since. */
     private var switchStartStep: String? = null
@@ -594,9 +717,35 @@ class SwonalRepository(
     private var checkServerDaemonAccessory = false
     @Volatile
     private var serverLastSeenAccessory: String? = null
+    /** The last live frame the server relayed from its daemon, as the daemon sent it (see [oweRefusedWeight]). */
+    @Volatile
+    private var lastServerLiveFrame: TelemetryFrame? = null
 
     private val started = AtomicBoolean(false)
-    private val logSetInFlight = AtomicBoolean(false)
+    /**
+     * One set log at a time. The button and the prompt's confirm wait their turn (up to
+     * [LOG_SET_WAIT_MS]); the automatic logs (release, Auto-Complete timer) skip when it is held.
+     */
+    private val logSetMutex = Mutex()
+    /**
+     * Bumped (under [telemetryLock]) each time a saved set shows as logged, with
+     * [lastCommittedSetKey] the set ([setKeyOf]) it was, so a waiting tap can tell whether its own
+     * set was logged meanwhile ([isTapStillOpen]). Free Lift: as soon as it is saved. A routine
+     * step: only once the routine has advanced (or finished), or the step is held as logged: a tap
+     * made while the logged step still shows is for that set, and must not log the next step.
+     */
+    private val committedSetSeq = AtomicLong(0L)
+    /** Guarded by [telemetryLock]. */
+    private var lastCommittedSetKey: String? = null
+    /**
+     * Bumped by every step, exercise or workout change request ([stepRoutine], [selectFreeExercise],
+     * [startWorkoutFromBlocks]). One that has to wait for the weight to go off applies only while it
+     * is still the latest, so rapid taps never land out of order, and a logged set's advance gives
+     * way to one asked for while that set was saving or waiting.
+     */
+    private val exerciseChangeSeq = AtomicLong(0L)
+    /** The last [exerciseChangeSeq] request that changed the screen. Guarded by [telemetryLock]. */
+    private var appliedExerciseChangeSeq = 0L
     private val lastEnableTapMs = AtomicLong(0L)
 
     /**
@@ -687,6 +836,37 @@ class SwonalRepository(
             }
 
             managedJobs += scope.launch {
+                // The kiosk hides the Auto-Complete countdown (and its ✕) while the hardware is
+                // disconnected, so stop it here too: no countdown runs, starts or fires unseen.
+                // Back after a drop, or first up after a restart, the motor may not have the
+                // attachment of the step shown.
+                var wasConnected = false
+                _uiStateFlow.map { it.hardwareConnected }.distinctUntilChanged().collect { connected ->
+                    // Up now, or up until now: see motorLinkExpected.
+                    if (connected || wasConnected) motorLinkSeenAtMs = System.currentTimeMillis()
+                    if (!connected) {
+                        interruptAutoComplete()
+                        // Nothing to send it over now; the next reconnect decides again.
+                        synchronized(telemetryLock) { pendingAttachmentResend = null }
+                    } else if (wasConnected) {
+                        resendAttachmentAfterReconnect()
+                    } else {
+                        declareAttachmentOnFirstConnect()
+                    }
+                    if (connected) wasConnected = true
+                }
+            }
+
+            managedJobs += scope.launch {
+                // Locked: no step is shown, so no attachment is declared (see declareAccessory).
+                _uiStateFlow.map { it.authRequired }.distinctUntilChanged().collect { locked ->
+                    if (locked && localDaemon.accessoryDeclaration().first) {
+                        synchronized(telemetryLock) { declareAccessory(null) }
+                    }
+                }
+            }
+
+            managedJobs += scope.launch {
                 localDaemon.localTelemetry.collect { frame ->
                     lastLocalTelemetryAtMs = monotonicNowMs()
                     emitRawLocalBroadcast(
@@ -719,6 +899,8 @@ class SwonalRepository(
             managedJobs += scope.launch {
                 localDaemon.localSafety.collect { event ->
                     handleSafetyEvent(event)
+                    // A held button press is no cutout: don't have the companion show one.
+                    if (event.reason == ACCESSORY_PENDING) return@collect
                     emitLocalBroadcast("safety_event") {
                         put("reason", event.reason)
                         event.delta?.let { put("delta", it) }
@@ -1008,6 +1190,7 @@ class SwonalRepository(
                     authRequired = false
                 )
             }
+            refreshAutoCompleteSettings(state.users)
             // Every lifter's default, so starting another lifter's routine or a partner rotation
             // resolves their attachment without waiting for them to become the active user first.
             loadPreferredAccessories(state.users.map { it.id })
@@ -1279,7 +1462,7 @@ class SwonalRepository(
             override fun onMessage(ws: WebSocket, text: String) {
                 lastServerFrameAtMs = System.currentTimeMillis()
                 val msg = WsMessageParser.parse(text) ?: return
-                handleServerWsMessage(msg)
+                handleServerWsMessage(msg, ws)
             }
 
             override fun onClosing(ws: WebSocket, code: Int, reason: String) {
@@ -1340,7 +1523,8 @@ class SwonalRepository(
     private fun canSendMotorViaServer(): Boolean =
         _uiStateFlow.value.wsConnected && _uiStateFlow.value.daemonConnected && serverWs != null
 
-    private fun handleServerWsMessage(msg: WsInboundMessage) {
+    /** [via]: the server socket [msg] came on. */
+    private fun handleServerWsMessage(msg: WsInboundMessage, via: WebSocket? = null) {
         when (msg) {
             WsInboundMessage.Pong -> Unit
             is WsInboundMessage.DaemonStatus -> {
@@ -1368,6 +1552,7 @@ class SwonalRepository(
                 if (msg.frame.snapshot) {
                     handleTelemetryFrame(msg.frame, TelemetrySource.SERVER, live = false)
                 } else {
+                    lastServerLiveFrame = msg.frame
                     handleTelemetryFrame(msg.frame, TelemetrySource.SERVER) { noteServerDaemonAccessory(msg.frame) }
                 }
             }
@@ -1397,7 +1582,13 @@ class SwonalRepository(
                 }
             }
             is WsInboundMessage.ServerError -> {
-                _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg.message))
+                // The server relays the daemon's replies to all of its clients: a refused load is
+                // matched against this kiosk's own sends on this socket (handleLoadRefusal).
+                if (msg.isLoadRefusal && via != null) {
+                    handleLoadRefusal(via, viaLocal = false, msg.command.orEmpty(), msg.code.orEmpty())
+                } else {
+                    _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg.message))
+                }
             }
             is WsInboundMessage.SetLogged -> {
                 val current = _uiStateFlow.value
@@ -1472,6 +1663,7 @@ class SwonalRepository(
     ) {
         var shouldAutoLogReps: Int? = null
         var shouldAutoLogSetKey: String? = null
+        var autoCompleteFire: AutoCompleteFire? = null
 
         synchronized(telemetryLock) {
             val sourceSwitched = (activeTelemetrySource != TelemetrySource.NONE && activeTelemetrySource != source)
@@ -1490,6 +1682,11 @@ class SwonalRepository(
             val setReps = if (live) setRepTracker.onFrame(frame.repCount, setKeyOf(ui)) else setRepTracker.setReps
             _setRepCountFlow.value = setReps
             _telemetryFlow.value = frame
+            // Not on a frame the server replays from its cache: it may predate a daemon restart.
+            if (live) {
+                resendPendingAttachment(frame, sourceSwitched)
+                deliverOwedWeight(frame, sourceSwitched)
+            }
             _vbtFlow.value = vbtTracker.update(frame)
 
             // Suppress edge-triggered cues & auto-log when transitioning between server WS & local fail-safe
@@ -1503,7 +1700,8 @@ class SwonalRepository(
                     val stepKey = "${ui.sessionState.activeSessionId}:${ui.currentStepIdx}:${step?.exerciseId}"
                     // The V1 board already reads 0 in this disengage frame: use the held set count.
                     val autoReps = step?.let { SetRepTracker.autoLogReps(setReps, it.targetReps) }
-                    if (autoReps != null && stepKey != lastAutoLoggedStepKey) {
+                    // With the Auto-Complete Set timer on, a release starts its (cancelable) countdown instead.
+                    if (ui.autoCompleteTimerSec == 0 && finishHolds == 0 && autoReps != null && stepKey != lastAutoLoggedStepKey) {
                         lastAutoLoggedStepKey = stepKey
                         shouldAutoLogReps = autoReps
                         shouldAutoLogSetKey = setKeyOf(ui)
@@ -1512,6 +1710,7 @@ class SwonalRepository(
                 if (frame.repCount > oldReps) {
                     _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.REP_COMPLETE))
                 }
+                autoCompleteFire = updateAutoCompleteTimer(frame, setReps)
             }
 
             if (live) {
@@ -1536,6 +1735,7 @@ class SwonalRepository(
 
         val repsToLog = shouldAutoLogReps
         val setKeyToLog = shouldAutoLogSetKey
+        val fired = autoCompleteFire
         if (repsToLog != null && setKeyToLog != null) {
             // Bound to the set the reps were counted for: the step or exercise can change before this runs.
             scope.launch {
@@ -1544,6 +1744,259 @@ class SwonalRepository(
                     expectedSetKey = setKeyToLog,
                     setChangedMessage = "The set changed before it was auto-logged. Nothing was logged."
                 )
+            }
+        } else if (fired != null) {
+            // Exactly what the "Complete & Log Set" button does, but only if the countdown is still
+            // current once this log owns the set-log lock (checked atomically with claiming it), and
+            // skipped (re-armed) if another log holds it.
+            // The guard also drops it (and re-arms) if the kiosk got locked in the meantime.
+            // It never asks "No reps counted": with nothing held (e.g. the set was logged elsewhere
+            // just before it ran out) it logs nothing.
+            scope.launch {
+                logCompletedSetInternal(
+                    guard = { ui, frame -> consumeAutoCompleteFire(fired, ui, frame) },
+                    onBusy = { rearmAutoCompleteIfPending(fired) },
+                    askIfNoneCounted = false
+                )
+            }
+        }
+    }
+
+    /**
+     * The log after a countdown ran out happens a moment later: go ahead only if it is still the
+     * same lifter, exercise, step and weight, and nothing (✕, a rep, a reset) happened since.
+     * If something else changed it, re-arm the timer so the new context gets its own countdown.
+     *
+     * [ui] and [frame] are the snapshot the log will use, so what is checked is what is logged.
+     * [logCompletedSetInternal] takes it inside the same [telemetryLock] block this runs in, so no
+     * frame, step or exercise change or safety event can land between the snapshot and the check.
+     */
+    private fun consumeAutoCompleteFire(
+        fired: AutoCompleteFire,
+        ui: KioskUiState,
+        frame: TelemetryFrame
+    ): Boolean = synchronized(telemetryLock) {
+        if (autoCompleteFired != fired) return@synchronized false // cancelled, or already handled
+        autoCompleteFired = null
+        // A workout is finishing: its reps are not a next set (they are discarded once it's done).
+        if (finishHolds > 0) return@synchronized false
+        // Locked (or still checking the lock), a safety cutout, or the hardware disconnected since
+        // it ran out (the disconnect can land before its collector interrupts the timer): drop it,
+        // and re-arm so that once unlocked / cleared / reconnected the set gets a fresh countdown.
+        if (ui.authRequired || ui.authChecking || ui.safetyEvent != null || !ui.hardwareConnected) {
+            autoCompleteTimer.rearm()
+            return@synchronized false
+        }
+        // Also check the weight state: the frame that turned it back on may have been a source
+        // switch, which the timer skips, so the generation alone wouldn't catch it.
+        val current = autoCompleteTimer.generation == fired.generation &&
+            frame.weightEnabled == fired.weightOn &&
+            autoCompleteKeys(ui, frame) == fired.keys
+        if (!current) autoCompleteTimer.rearm()
+        current
+    }
+
+    /** Another log was already running: don't leave this fire stranded (suppressed until the next rep). */
+    private fun rearmAutoCompleteIfPending(fired: AutoCompleteFire) = synchronized(telemetryLock) {
+        if (autoCompleteFired == fired) {
+            autoCompleteFired = null
+            autoCompleteTimer.rearm()
+        }
+    }
+
+    /**
+     * Call under [telemetryLock], in the same block as the change that makes it stale (another
+     * exercise or step, a safety event, a timer setting): drops a countdown fire that hasn't been
+     * logged yet and re-arms the timer, so the new context gets its own countdown. The guard
+     * ([consumeAutoCompleteFire]) takes the same lock, so it ran before the change or finds no fire.
+     */
+    private fun dropPendingAutoCompleteFire() {
+        if (autoCompleteFired != null) {
+            autoCompleteFired = null
+            autoCompleteTimer.rearm()
+        }
+    }
+
+    /**
+     * A routine step's set: the run (the step list, by identity), the step index, its exercise and
+     * the lifter it was logged for. [message] is what a log tapped while it is held is told: why
+     * it is held (unless that was the motor and a link is up again, see [logCompletedSetInternal]).
+     */
+    private class LoggedStep(
+        val steps: List<RoutineStep>,
+        val idx: Int,
+        val exerciseId: String?,
+        val userId: String,
+        val message: String
+    ) {
+        /** Shown with that lifter active, so a log now would log the same set again. */
+        fun isShownIn(ui: KioskUiState): Boolean =
+            ui.routineSteps === steps && ui.currentStepIdx == idx && ui.activeExerciseId == exerciseId &&
+                ui.activeUser?.id == userId
+    }
+
+    /** What an Auto-Complete countdown belonged to when it ran out. */
+    private data class AutoCompleteFire(val generation: Long, val keys: Pair<String, String>, val weightOn: Boolean)
+
+    /**
+     * (setKey, contextKey) for [AutoCompleteSetTimer.onFrame]: who is lifting what, and with
+     * which settings. A different lifter or exercise is a new set; a different session,
+     * routine step, weight or mode restarts the countdown.
+     */
+    private fun autoCompleteKeys(ui: KioskUiState, frame: TelemetryFrame): Pair<String, String> {
+        val setKey = "${ui.activeUser?.id}|${ui.activeExercise?.id}"
+        val contextKey = listOf(
+            ui.sessionState.activeSessionId,
+            ui.activeTemplateName,
+            ui.currentStepIdx,
+            frame.targetWeightLb,
+            frame.profileMode,
+            frame.modifierPct
+        ).joinToString("|")
+        return setKey to contextKey
+    }
+
+    /**
+     * Called under [telemetryLock] for every frame, with the set's held rep count ([setRepTracker]).
+     * Returns non-null when the countdown just ran out.
+     */
+    private fun updateAutoCompleteTimer(frame: TelemetryFrame, setReps: Int): AutoCompleteFire? {
+        val ui = _uiStateFlow.value
+        // Off while locked, while the lock state is still being checked at startup, during a
+        // safety cutout, while a workout is finishing, while the hardware shows as disconnected
+        // (the countdown is hidden then), with no exercise selected, or on a step whose set is
+        // already logged and waiting to advance (it would log nothing).
+        val seconds = if (ui.authRequired || ui.authChecking || ui.safetyEvent != null ||
+            finishHolds > 0 || !ui.hardwareConnected || ui.activeExercise == null ||
+            loggedAwaitingAdvance?.isShownIn(ui) == true
+        ) {
+            0
+        } else {
+            ui.autoCompleteTimerSec
+        }
+        val keys = autoCompleteKeys(ui, frame)
+        val now = AutoCompleteSetTimer.nowMs()
+        val fire = autoCompleteTimer.onFrame(now, frame, keys.first, keys.second, seconds, setReps)
+        val countdown = autoCompleteTimer.countdown
+
+        if (countdown != null) {
+            val remaining = countdown.secondsRemaining(now)
+            if (remaining != autoCompleteTickSec) {
+                if (remaining in 1..3 && remaining < autoCompleteTickSec) {
+                    _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.COUNTDOWN_TICK))
+                }
+                autoCompleteTickSec = remaining
+            }
+        } else {
+            autoCompleteTickSec = 0
+        }
+        if (countdown != ui.autoCompleteCountdown) {
+            _uiStateFlow.update { it.copy(autoCompleteCountdown = countdown) }
+        }
+        if (!fire) return null
+        return AutoCompleteFire(autoCompleteTimer.generation, keys, frame.weightEnabled).also { autoCompleteFired = it }
+    }
+
+    /**
+     * The hardware disconnected: stop the countdown (a pending fire is dropped by the generation
+     * check) and hide it. Published under the lock so a frame can't interleave and leave the UI
+     * and the timer disagreeing. Once reconnected, a fresh, full countdown starts as usual.
+     */
+    private fun interruptAutoComplete() {
+        synchronized(telemetryLock) {
+            autoCompleteTimer.interrupt()
+            autoCompleteTickSec = 0
+            _uiStateFlow.update { it.copy(autoCompleteCountdown = null) }
+        }
+    }
+
+    /** The countdown's ✕ button: stop it for this set (the next rep re-arms it). */
+    fun cancelAutoComplete() {
+        synchronized(telemetryLock) {
+            autoCompleteTimer.cancel()
+            autoCompleteTickSec = 0
+            autoCompleteFired = null
+        }
+        _uiStateFlow.update { it.copy(autoCompleteCountdown = null) }
+    }
+
+    fun setAutoCompleteTimerSec(seconds: Int) {
+        if (_uiStateFlow.value.authRequired) return
+        val uid = _uiStateFlow.value.activeUser?.id ?: return
+        val normalized = AutoCompleteSetTimer.normalizeSeconds(seconds)
+        val thisEdit = synchronized(autoCompleteSettingEdits) {
+            val edit = (autoCompleteSettingEdits[uid] ?: 0L) + 1L
+            autoCompleteSettingEdits[uid] = edit
+            autoCompletePendingSaves[uid] = (autoCompletePendingSaves[uid] ?: 0) + 1
+            autoCompleteLatestChoice[uid] = normalized
+            edit
+        }
+        publishAutoCompleteTimerSec(uid, normalized)
+        scope.launch {
+            try {
+                autoCompleteSaveMutex.withLock {
+                    // Two quick taps launch two saves that could finish out of order; each one
+                    // writes the latest choice, so whichever runs last stores the right value.
+                    val latest = synchronized(autoCompleteSettingEdits) { autoCompleteLatestChoice[uid] } ?: normalized
+                    val err = runCatching { localEngine.setAutoCompleteTimerSec(uid, latest) }.exceptionOrNull()
+                    if (err != null) {
+                        // Show (and run) what is actually stored, not the choice that failed to save;
+                        // unless a newer choice was made since, whose own save comes after this one.
+                        // Unreadable: Off, the safe value.
+                        val stored = runCatching { localEngine.getAutoCompleteTimerSec(uid) }.getOrNull() ?: 0
+                        synchronized(autoCompleteSettingEdits) {
+                            if (autoCompleteSettingEdits[uid] == thisEdit) {
+                                autoCompleteLatestChoice[uid] = stored
+                                publishAutoCompleteTimerSec(uid, stored)
+                            }
+                        }
+                        _effectsFlow.tryEmit(KioskEffect.ShowMessage(err.message ?: "Failed to save timer setting"))
+                    }
+                }
+            } finally {
+                synchronized(autoCompleteSettingEdits) {
+                    val stillSaving = (autoCompletePendingSaves[uid] ?: 1) - 1
+                    if (stillSaving > 0) autoCompletePendingSaves[uid] = stillSaving else autoCompletePendingSaves.remove(uid)
+                }
+            }
+        }
+    }
+
+    /**
+     * Publishes a lifter's timer setting and drops a countdown fire that hasn't been logged yet, in
+     * one [telemetryLock] block: a fire that ran out just before the change (e.g. to Off) must not
+     * log. [consumeAutoCompleteFire] takes the same lock, so it either ran before this (that log
+     * was already under way) or finds no fire; a re-armed countdown uses the new value.
+     */
+    private fun publishAutoCompleteTimerSec(uid: String, seconds: Int) {
+        synchronized(telemetryLock) {
+            _uiStateFlow.update {
+                it.copy(autoCompleteTimerSecByUser = it.autoCompleteTimerSecByUser + (uid to seconds))
+            }
+            dropPendingAutoCompleteFire()
+        }
+    }
+
+    private suspend fun refreshAutoCompleteSettings(users: List<User>) {
+        val (editsBefore, savingBefore) = synchronized(autoCompleteSettingEdits) {
+            HashMap(autoCompleteSettingEdits) to HashSet(autoCompletePendingSaves.keys)
+        }
+        val byUser = users.associate { u ->
+            u.id to (runCatching { localEngine.getAutoCompleteTimerSec(u.id) }.getOrNull() ?: 0)
+        }
+        synchronized(autoCompleteSettingEdits) {
+            _uiStateFlow.update { state ->
+                // A choice that was still being saved when we started, or was made while we were
+                // reading, wins over the (possibly older) stored value we just read. Saves only
+                // start with an edit, so "no save pending at the start and no edit since" means
+                // the stored value is current.
+                val merged = HashMap(byUser)
+                for (uid in autoCompleteSettingEdits.keys) {
+                    if (uid in savingBefore || editsBefore[uid] != autoCompleteSettingEdits[uid]) {
+                        state.autoCompleteTimerSecByUser[uid]?.let { merged[uid] = it }
+                    }
+                }
+                state.copy(autoCompleteTimerSecByUser = merged)
             }
         }
     }
@@ -1571,8 +2024,27 @@ class SwonalRepository(
         repConfirmTarget = null
     }
 
+    /** When the kiosk last said [ACCESSORY_PENDING_MESSAGE] (the local and server links may both relay it). */
+    @Volatile
+    private var accessoryPendingShownAtMs = 0L
+
     private fun handleSafetyEvent(event: SafetyEvent) {
-        _uiStateFlow.update { it.copy(safetyEvent = event) }
+        if (event.reason == ACCESSORY_PENDING) {
+            // The daemon refused a handle / bar button engage because the attachment declared for
+            // the step shown hasn't reached it yet: nothing engaged, nothing was cut. Not a cutout
+            // (no banner to acknowledge, no cutout cue, the countdown keeps running); just say so.
+            val now = System.currentTimeMillis()
+            if (now - accessoryPendingShownAtMs > 1_000L) {
+                accessoryPendingShownAtMs = now
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage(ACCESSORY_PENDING_MESSAGE))
+            }
+            return
+        }
+        // A countdown that ran out just before the cutout is never logged (re-armed for after it).
+        synchronized(telemetryLock) {
+            _uiStateFlow.update { it.copy(safetyEvent = event) }
+            dropPendingAutoCompleteFire()
+        }
         _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.SAFETY_CUTOUT))
         duckMusicForCue(1800)
     }
@@ -1624,15 +2096,24 @@ class SwonalRepository(
 
     // --- Safety-Critical Motor Commands (with Phase 3 Local Fail-Safe Fast Path) ---
 
+    /**
+     * Engaged if the telemetry shown or the local daemon's last frame says so. That last frame is
+     * kept when the local link drops. It counts while it is fresh, or while the local link is up
+     * (a link gone quiet is reconnected by its stall watchdog), or while the server's telemetry
+     * isn't live: it is skipped only once it is stale, the local link is down and the server's
+     * frames are the current ones, so a dropped link's last frame can't keep every step change
+     * refused or block engaging on the server. With no fresh frame from either link,
+     * weightOffConfirmed still can't confirm "off", so attachment changes and engaging stay held.
+     */
     fun isWeightCurrentlyEngaged(): Boolean {
-        // The local client keeps its last frame after the socket drops. A weight-on frame from a
-        // link that has gone quiet isn't current state, so it only counts while it is fresh. With
-        // no fresh frame from either link, weightOffConfirmed still can't confirm "off", so
-        // attachment changes and engaging stay held.
-        val localFresh = (monotonicNowMs() - lastLocalTelemetryAtMs) in 0L..MotorAccessoryGate.TELEMETRY_FRESH_MS ||
+        if (_telemetryFlow.value.weightEnabled) return true
+        if (localDaemon.lastLocalTelemetry.value?.weightEnabled != true) return false
+        val now = monotonicNowMs()
+        val localFresh = (now - lastLocalTelemetryAtMs) in 0L..MotorAccessoryGate.TELEMETRY_FRESH_MS ||
             localDaemon.isLastTelemetryFresh(MotorAccessoryGate.TELEMETRY_FRESH_MS)
-        return _telemetryFlow.value.weightEnabled ||
-            (localFresh && localDaemon.lastLocalTelemetry.value?.weightEnabled == true)
+        if (localFresh) return true
+        val serverTelemetryLive = (now - lastServerTelemetryAtMs) in 0L..500L
+        return localDaemon.connected.value || !serverTelemetryLive
     }
 
     /**
@@ -1731,12 +2212,20 @@ class SwonalRepository(
     /**
      * Sends [held] (if any) and then `enable_weight` on [ws], the one socket [pickMotorSocket] chose
      * (the gate's route if it gave one, else the local link, else the server). Reports what went out
-     * (see [MotorAccessoryGate.Handoff]).
+     * (see [MotorAccessoryGate.Handoff]). [held] goes without require_disengaged, like a lifter's
+     * pick: the daemon applies it before the enable behind it (turning the weight off first if it
+     * came on meanwhile), so this set starts on the attachment shown; a refusal would let that
+     * enable start it on the old one. A weight a refusal left owed for what is shown goes out
+     * between the two ([carryOwedWeight]).
      */
     private fun engageHandoff(held: String?, ws: WebSocket?): MotorAccessoryGate.Handoff {
         if (ws == null) return MotorAccessoryGate.Handoff.NOT_SENT
         val viaLocal = ws === localDaemon.currentSocket()
-        if (held != null && !sendAccessoryOn(ws, viaLocal, held)) return MotorAccessoryGate.Handoff.NOT_SENT
+        if (held != null) {
+            if (!sendAccessoryOn(ws, viaLocal, held, requireDisengaged = false)) return MotorAccessoryGate.Handoff.NOT_SENT
+            noteAttachmentCarried(held)
+        }
+        carryOwedWeight(ws, viaLocal)
         val enabled = if (viaLocal) {
             localDaemon.enableWeightOn(ws)
         } else {
@@ -1756,15 +2245,35 @@ class SwonalRepository(
     private fun isMotorRouteOpen(route: Any): Boolean =
         route === localDaemon.currentSocket() || (route === serverWs && canSendMotorViaServer())
 
-    private fun sendAccessoryOn(ws: WebSocket, viaLocal: Boolean, accessory: String): Boolean =
+    /** [requireDisengaged]: the daemon refuses it while the weight is engaged ([REQUIRE_DISENGAGED]). */
+    private fun sendAccessoryOn(ws: WebSocket, viaLocal: Boolean, accessory: String, requireDisengaged: Boolean): Boolean =
         if (viaLocal) {
-            localDaemon.setAccessoryOn(ws, accessory)
+            localDaemon.setAccessoryOn(ws, accessory, requireDisengaged)
         } else {
             ws.send(
                 SwonalJson.encodeToString(
                     buildJsonObject {
                         put("type", "set_accessory")
                         put("accessory", accessory)
+                        if (requireDisengaged) put(REQUIRE_DISENGAGED, true)
+                    }
+                )
+            )
+        }
+
+    /** Like [sendAccessoryOn], for `set_weight` with [command]. */
+    private fun sendWeightOn(ws: WebSocket, viaLocal: Boolean, command: WeightCommand, requireDisengaged: Boolean): Boolean =
+        if (viaLocal) {
+            localDaemon.setWeightOn(ws, command.weightLb, command.mode, command.modifierPct, requireDisengaged)
+        } else {
+            ws.send(
+                SwonalJson.encodeToString(
+                    buildJsonObject {
+                        put("type", "set_weight")
+                        put("weight_lb", command.weightLb)
+                        put("profile", command.mode)
+                        put("modifier_pct", command.modifierPct)
+                        if (requireDisengaged) put(REQUIRE_DISENGAGED, true)
                     }
                 )
             )
@@ -1867,42 +2376,266 @@ class SwonalRepository(
         return localOk || !isWeightCurrentlyEngaged()
     }
 
+    /**
+     * When a motor link was last seen up (or seen to drop) or last carried a motor command; 0 until
+     * then. See [motorLinkExpected].
+     */
+    @Volatile
+    private var motorLinkSeenAtMs = 0L
+
+    private fun carried(sent: Boolean): MotorSend {
+        if (!sent) return MotorSend.NO_LINK
+        motorLinkSeenAtMs = System.currentTimeMillis()
+        return MotorSend.SENT
+    }
+
+    /**
+     * Whether there is a motor to keep in step with the screen, so a step change whose attachment
+     * or weight no link carried must be held: the hardware reads connected, or a link to it was up
+     * within the last [MOTOR_LINK_GRACE_MS]. That covers a link that dropped mid-change, before
+     * (or just after) [KioskUiState.hardwareConnected] caught up. With no motor at all (no daemon,
+     * or none seen for longer than that) the step changes as it always has, so routines still run
+     * without a Tonal and a long outage doesn't leave the kiosk stuck on a step; the attachment of
+     * the step shown is resent once a link is back and the weight reads off ([pendingAttachmentResend]).
+     * Once a motor has been seen this run, though, a change to another attachment is held whatever
+     * this says ([attachmentChangeUntold]).
+     */
+    private fun motorLinkExpected(): Boolean {
+        if (_uiStateFlow.value.hardwareConnected || localDaemon.connected.value) return true
+        val seenAt = motorLinkSeenAtMs
+        return seenAt > 0L && System.currentTimeMillis() - seenAt <= motorLinkGraceMs
+    }
+
+    /** [MOTOR_LINK_GRACE_MS]; unit tests shorten it rather than wait out the real one. */
+    @Volatile
+    internal var motorLinkGraceMs = MOTOR_LINK_GRACE_MS
+
+    /** Unit tests only: the attachment still owed to the motor ([pendingAttachmentResend]), if any. */
+    internal fun pendingAttachmentResendForTest(): String? = synchronized(telemetryLock) { pendingAttachmentResend?.accessory }
+
+    /** Unit tests only: the change the accessory gate holds for the next idle frame or engage, if any. */
+    internal fun heldAttachmentForTest(): String? = motorAccessoryGate.pending
+
+    /** [MotorSend.NO_LINK] counts as sent when there is no motor to keep in step ([motorLinkExpected]). */
+    private fun sentUnlessMotorExpected(result: MotorSend): MotorSend =
+        if (result == MotorSend.NO_LINK && !motorLinkExpected()) MotorSend.SENT else result
+
+    /**
+     * The attachment a link last carried to the motor (any set_accessory: a step change's, a pick,
+     * one the accessory gate sent, see [noteAttachmentCarried]); null until one has this run.
+     */
+    @Volatile
+    private var lastCarriedAccessory: String? = null
+
+    /**
+     * Under [telemetryLock]: whether a step, exercise or workout change to [accessory] that no link
+     * carried must be held even with no motor expected any more ([motorLinkExpected]): a motor has
+     * been seen this run, and [accessory] isn't the attachment a link last carried to it (the one
+     * shown, if none has been). The daemon keeps its last declaration while the kiosk's socket is
+     * down (and across its own restart), so after a long outage it may still expect, and have, the
+     * old attachment: a Smart Handle press before the new declaration reaches it would engage on
+     * that one under a step that shows another (with the bar's tilt cutout off, say). Sending the
+     * declaration first on the next socket can't stop a press made before it. A change that keeps
+     * the attachment keeps the grace; with no motor ever seen (standalone, no Tonal) nothing changes.
+     */
+    private fun attachmentChangeUntold(accessory: String): Boolean {
+        if (motorLinkSeenAtMs == 0L) return false
+        val told = lastCarriedAccessory ?: _uiStateFlow.value.activeExercise?.let { attachmentOwedFor(it) }
+        return !accessory.equals(told, ignoreCase = true)
+    }
+
+    /**
+     * What a step, exercise or workout change that reached no link tells the lifter. With no motor
+     * expected any more ([motorLinkExpected]) such a change was held only for its attachment
+     * ([attachmentChangeUntold]), and stays held until a link is back, however often it is retried.
+     */
+    private fun motorUnreachableMessage(): String =
+        if (motorLinkExpected()) MOTOR_UNREACHABLE_NOT_CHANGED else ATTACHMENT_CHANGE_NEEDS_MOTOR
+
+    /** The `set_weight` [setWeight] sends: weight, profile and the profile's effective modifier. */
+    private class WeightCommand(val weightLb: Double, val mode: String, val modifierPct: Int) {
+        fun isSameLoadAs(other: WeightCommand): Boolean = isLoad(other.weightLb, other.mode, other.modifierPct)
+
+        /** Whether [frame]'s target, profile and modifier are this load. */
+        fun isShownBy(frame: TelemetryFrame): Boolean = isLoad(frame.targetWeightLb, frame.profileMode, frame.modifierPct)
+
+        private fun isLoad(lb: Double, profile: String, pct: Int): Boolean =
+            lb == weightLb && profile.equals(mode, ignoreCase = true) && pct == modifierPct
+    }
+
+    /**
+     * Bumped, under [weightSendLock], by every weight a socket took ([noteWeightSent]: [setWeight],
+     * the lifter's own included, and [carryOwedWeight]) or that is owed until the board link is
+     * back ([oweWeightUntilLinkBack]), by a change shown without a weight of its own or sent but not
+     * shown ([settleChangeWeight]) and by Finish: a refusal of a weight that isn't the newest any
+     * more leaves nothing owed, and a weight owed for what was shown before no longer goes out. A
+     * weight that went nowhere (no link took it, or a change held while the board link is down)
+     * moves nothing, so what it would have replaced is still owed.
+     */
+    private val weightIntentSeq = AtomicLong(0L)
+
+    /** A weight intent that sends nothing itself ([settleChangeWeight], Finish): see [weightIntentSeq]. */
+    private fun bumpWeightIntent() {
+        synchronized(weightSendLock) { weightIntentSeq.incrementAndGet() }
+    }
+
+    /**
+     * Held while a `set_weight` is handed to a socket and recorded as [lastWeightSend] ([setWeight],
+     * [carryOwedWeight]), and while a refusal is matched against that record ([oweRefusedWeight]):
+     * the daemon refuses a flagged load before it even queues it, so on loopback its reply can be
+     * in on the link's reader thread before the sending thread is past the send, and it must find
+     * that send recorded. Also guards [owedWeight]. Taken after [frameAdmissionLock], the accessory
+     * gate's lock and [telemetryLock], never before them; nothing under it takes another lock (a
+     * send only queues on its socket).
+     */
+    private val weightSendLock = Any()
+
+    /**
+     * A `set_weight` that went out: its [weightIntentSeq], connection, time, whether it was flagged,
+     * and [lastWeightLoad] as it went out ([loadBefore]).
+     */
+    private class WeightSend(
+        val seq: Long,
+        val via: WebSocket,
+        val atMs: Long,
+        val requireDisengaged: Boolean,
+        val command: WeightCommand,
+        val loadBefore: WeightCommand?
+    )
+
+    /** The last `set_weight` that went out ([setWeight], [carryOwedWeight]). Guarded by [weightSendLock]. */
+    private var lastWeightSend: WeightSend? = null
+
+    /**
+     * The load of the last `set_weight` that went out, unless the daemon refused it (then the one
+     * before it again), or null before the first: the load the motor should be on once that is in.
+     * Guarded by [weightSendLock].
+     */
+    private var lastWeightLoad: WeightCommand? = null
+
+    /** A weight the daemon refused, owed while it is still the newest ([seq] = [weightIntentSeq]). */
+    private class OwedWeight(val seq: Long, val command: WeightCommand)
+
+    /**
+     * The weight of what is shown that the daemon refused (require_disengaged: ENGAGED or
+     * LINK_LOST), still to go out once the weight reads off with the board link up
+     * ([deliverOwedWeight]), or ahead of the kiosk's next engage ([carryOwedWeight]). Guarded by
+     * [weightSendLock].
+     */
+    private var owedWeight: OwedWeight? = null
+
+    /** Unit tests only: the weight still owed after a refusal ([owedWeight]), if any. */
+    internal fun owedWeightForTest(): Double? = synchronized(weightSendLock) {
+        owedWeight?.takeIf { it.seq == weightIntentSeq.get() }?.command?.weightLb
+    }
+
+    /** Unit tests only: runs once a socket took a `set_weight`, before it is recorded (see [noteWeightSent]). */
+    @Volatile
+    internal var afterWeightSentForTest: (() -> Unit)? = null
+
+    /**
+     * Under [weightSendLock], right after [via] took [command] (handed to it at [atMs], before the
+     * send): the newest weight now ([weightIntentSeq]), recorded as [lastWeightSend] before the lock
+     * is let go, so a refusal of it, however soon it comes back, is matched against it
+     * ([oweRefusedWeight]).
+     */
+    private fun noteWeightSent(via: WebSocket, atMs: Long, command: WeightCommand, requireDisengaged: Boolean) {
+        afterWeightSentForTest?.invoke()
+        val seq = weightIntentSeq.incrementAndGet()
+        lastWeightSend = WeightSend(seq, via, atMs, requireDisengaged, command, loadBefore = lastWeightLoad)
+        lastWeightLoad = command
+    }
+
+    /**
+     * [weightIntentSeq] as [sendAttachmentAndWeight] started on a change, or null; settled by the
+     * change's caller in the same [telemetryLock] block ([settleChangeWeight]).
+     */
+    private var changeWeightSeqAtStart: Long? = null
+
+    /**
+     * Under [telemetryLock], as the change [sendAttachmentAndWeight] sent is shown ([shown]) or not.
+     * Shown with a weight of its own: that one is the newest already. Shown without one: a weight
+     * owed for what was shown before doesn't apply to it. Not shown, though its weight went out: a
+     * refusal of that weight must leave nothing owed for the step still shown. Not shown, and its
+     * weight went nowhere: a weight owed for the step still shown is still owed.
+     */
+    private fun settleChangeWeight(shown: Boolean) {
+        val atStart = changeWeightSeqAtStart ?: return
+        changeWeightSeqAtStart = null
+        val sentItsOwn = weightIntentSeq.get() != atStart
+        if (shown != sentItsOwn) bumpWeightIntent()
+    }
+
+    /**
+     * What [setWeight] sends for [weightLb] in [profileMode] at [modifierPct] (each null: the one
+     * shown): never outside the daemon's range ([KioskUiState.weightLimits]), including the
+     * dynamic-mode total. A step advance compares it with the load shown to tell whether the next
+     * set changes the load.
+     */
+    private fun weightCommandFor(weightLb: Double, profileMode: String?, modifierPct: Int?): WeightCommand {
+        val current = _telemetryFlow.value
+        val mode = profileMode ?: current.profileMode
+        val effMod = Units.effectiveModifierPct(mode, modifierPct ?: current.modifierPct)
+        return WeightCommand(Units.clampWeightForDynamicMode(weightLb, mode, effMod, _uiStateFlow.value.weightLimits), mode, effMod)
+    }
+
+    /**
+     * @param allowWhileEngaged false for a load the kiosk makes by itself (a step, exercise or
+     *   workout change, a Work-In partner's weight, a suggested or remote weight): refused if the
+     *   weight reads on, and sent with require_disengaged, so the daemon refuses it too if the weight
+     *   is engaged by the time it runs ([handleLoadRefusal]), or its motor board link is down. While
+     *   the daemon reports that link down it isn't sent at all ([MotorSend.NO_LINK]): it is owed
+     *   instead, as if the daemon had refused it with LINK_LOST ([oweWeightUntilLinkBack]), unless
+     *   [owedIfLinkLost] is false. True (the default) for the lifter's own +/-, mode and keypad:
+     *   those adjust the lift in hand.
+     * @param owedIfLinkLost false for a weight whose caller deals with the board link being down
+     *   itself: a step, exercise or workout change's own (see [sendAttachmentAndWeight]: the change
+     *   is held, and the lifter told), the engine's Work-In partner weight (the set's log follows it
+     *   up), and one a refusal left owed ([deliverOwedWeight]).
+     * @return [MotorSend.REFUSED] if locked, or the weight reads on with `allowWhileEngaged = false`;
+     *   [MotorSend.NO_LINK] if no link was up to carry it; [MotorSend.SENT] otherwise.
+     */
     fun setWeight(
         weightLb: Double,
         profileMode: String? = null,
         modifierPct: Int? = null,
-        allowWhileEngaged: Boolean = true
-    ) {
-        if (_uiStateFlow.value.authRequired) return
-        if (!allowWhileEngaged && isWeightCurrentlyEngaged()) return
+        allowWhileEngaged: Boolean = true,
+        owedIfLinkLost: Boolean = true
+    ): MotorSend {
+        beforeSetWeightForTest?.invoke()
+        if (_uiStateFlow.value.authRequired) return MotorSend.REFUSED
+        if (!allowWhileEngaged && isWeightCurrentlyEngaged()) return MotorSend.REFUSED
 
-        val current = _telemetryFlow.value
-        val mode = profileMode ?: current.profileMode
-        val rawMod = modifierPct ?: current.modifierPct
-        val effMod = Units.effectiveModifierPct(mode, rawMod)
         // Never send outside the daemon's range: it would refuse, after the optimistic update
         // below already showed the refused weight.
-        val safeLb = Units.clampWeightForDynamicMode(weightLb, mode, effMod, _uiStateFlow.value.weightLimits)
+        val command = weightCommandFor(weightLb, profileMode, modifierPct)
+        // It becomes the newest weight once a socket takes it, or it is owed (weightIntentSeq): one
+        // an earlier refusal left owed no longer applies then. Until then that one still does.
+        val requireDisengaged = !allowWhileEngaged
+        if (requireDisengaged && motorBoardLinkLost()) {
+            if (owedIfLinkLost) oweWeightUntilLinkBack(command)
+            return MotorSend.NO_LINK
+        }
 
         // Optimistic target update so rapid +/-5 taps accumulate without server RTT loss
         _telemetryFlow.update {
             it.copy(
-                targetWeightLb = safeLb,
-                profileMode = mode,
-                modifierPct = effMod
+                targetWeightLb = command.weightLb,
+                profileMode = command.mode,
+                modifierPct = command.modifierPct
             )
         }
 
-        val sentLocal = if (localDaemon.connected.value) localDaemon.setWeightDirect(safeLb, mode, effMod) else false
-        if (!sentLocal && canSendMotorViaServer()) {
-            val payload = buildJsonObject {
-                put("type", "set_weight")
-                put("weight_lb", safeLb)
-                put("profile", mode)
-                put("modifier_pct", effMod)
-            }
-            sendWs(payload)
+        // Sent and recorded under one lock: a refusal (on the link's reader thread) can't be
+        // matched in between, however soon it comes back.
+        val via = synchronized(weightSendLock) {
+            val atMs = monotonicNowMs()
+            val local = localDaemon.currentSocket()
+            val sentOn = local?.takeIf { sendWeightOn(it, viaLocal = true, command, requireDisengaged) }
+                ?: serverWs?.takeIf { canSendMotorViaServer() && sendWeightOn(it, viaLocal = false, command, requireDisengaged) }
+            sentOn?.also { noteWeightSent(it, atMs, command, requireDisengaged) }
         }
+        return carried(via != null)
     }
 
     fun stepWeight(deltaDisplay: Double) {
@@ -1947,38 +2680,540 @@ class SwonalRepository(
     }
 
     /**
-     * The lifter picked an attachment: it replaces any change still waiting, and goes out at once
-     * if resistance is off. A different attachment picked while resistance may be on turns the
-     * weight off first (as the daemon itself would), and goes out once telemetry shows it off.
+     * Tells the motor which attachment to use.
+     *
+     * @param allowWhileEngaged false for a step, exercise or workout change (and the attachment
+     *   owed after one, see [resendPendingAttachment]): refused if the weight reads on by now (never
+     *   switch the attachment under load), like [setWeight]. Otherwise it goes out at once, on the
+     *   accessory gate's route and ahead of anything the gate holds
+     *   ([MotorAccessoryGate.sendWithChange]), with require_disengaged: the daemon refuses it too if
+     *   the weight is engaged by the time it runs ([handleLoadRefusal]). While the daemon reports
+     *   its motor board link down it isn't sent ([MotorSend.NO_LINK]: it would be refused). The
+     *   caller decides what a send no link carried means (it holds the step back, see
+     *   [sendAttachmentAndWeight]).
+     *   Left true (the default) only by a lifter's own pick (an attachment pill, or a set_accessory
+     *   command from the embedded server), which replaces any attachment still owed for the
+     *   exercise shown ([pendingAttachmentResend]) and is the one a later reconnect owes for it
+     *   ([lifterAttachmentPick]). It replaces any change the gate still holds and goes out at once
+     *   if telemetry confirms resistance is off ([MotorAccessoryGate.sendNow]); a different
+     *   attachment picked while resistance may be on turns the weight off first (as the daemon
+     *   itself would), and goes out once telemetry shows it off.
+     * @return whether it was sent, refused or reached no link, like [setWeight]. A pick the gate
+     *   holds (no link took it yet, or the weight isn't confirmed off) is [MotorSend.NO_LINK].
      */
-    fun setAccessory(accessory: String) {
-        if (_uiStateFlow.value.authRequired) return
+    fun setAccessory(accessory: String, allowWhileEngaged: Boolean = true): MotorSend {
+        beforeSetAccessoryForTest?.invoke()
+        if (_uiStateFlow.value.authRequired) return MotorSend.REFUSED
+        if (!allowWhileEngaged) {
+            if (isWeightCurrentlyEngaged()) return MotorSend.REFUSED
+            if (motorBoardLinkLost()) return MotorSend.NO_LINK
+            return if (motorAccessoryGate.sendWithChange(accessory) != null) MotorSend.SENT else MotorSend.NO_LINK
+        }
         // A hand pick does the first-hydration send's job, so that send can't override it later.
         motorAccessoryHydrated.set(true)
+        synchronized(telemetryLock) {
+            pendingAttachmentResend = null
+            lifterAttachmentPick = _uiStateFlow.value.activeExercise?.let { PendingAttachment(it.id, accessory) }
+            // The pick is what is shown now: declared before it is sent, like a step's.
+            declareAccessory(accessory)
+        }
         // Compared with what the motor reports: a pick of the attachment it already has changes nothing.
         val current = localDaemon.lastLocalTelemetry.value?.accessory ?: _telemetryFlow.value.accessory
         if (!weightOffConfirmed(monotonicNowMs()) && !accessory.equals(current, ignoreCase = true)) {
             disableWeight()
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Weight off to change attachments. ${accessory.lowercase(Locale.US).replace('_', ' ')} is set once it's released."))
         }
-        motorAccessoryGate.sendNow(accessory)
+        return if (motorAccessoryGate.sendNow(accessory)) MotorSend.SENT else MotorSend.NO_LINK
+    }
+
+    /** Unit tests only: runs as [setAccessory] is called, before it checks the weight. */
+    @Volatile
+    internal var beforeSetAccessoryForTest: (() -> Unit)? = null
+
+    /** Unit tests only: runs as [setWeight] is called, before it checks the weight. */
+    @Volatile
+    internal var beforeSetWeightForTest: (() -> Unit)? = null
+
+    /**
+     * Sends a step's or exercise's [accessory] (none if null) and then its weight ([sendWeight]),
+     * each refused if the weight reads on by then (`allowWhileEngaged = false`); returns
+     * [MotorSend.SENT], or why the first that wasn't sent wasn't. [accessory] is the attachment the
+     * step uses ([KioskUiState.accessoryFor]: the routine item's pick, then the lifter's default,
+     * then the exercise's own). One that no link carried counts
+     * as sent only when there is no motor to keep in step ([motorLinkExpected]), and an attachment
+     * only if it is the one the motor was last told of ([attachmentChangeUntold]). If the attachment
+     * went out but the weight didn't (it came on in between, or the link dropped), the screen is
+     * still on the old step: with [disengageIfRefused] the weight is turned off, so that attachment
+     * is never left under load. A weight no link carried is also taken back off the screen (the
+     * target, mode and modifier [setWeight] shows before it sends), as the step stays the old one.
+     * Called under [telemetryLock]; notes what became of the attachment in [changeAttachmentSend].
+     * The attachment is declared to the daemon first ([declareAccessory]), so a button press that
+     * lands before it can't engage on the old one; the caller keeps that declaration once the change
+     * is shown ([noteChangeAttachment]) and puts the previous one back if it isn't
+     * ([restoreChangeDeclaration]). Makes no suspend call.
+     *
+     * Both go out with require_disengaged, and the daemon answers only if it refuses one (the weight
+     * came on, or its board link dropped, before it ran), after the change is shown: what is shown
+     * is then owed instead ([handleLoadRefusal]). While the daemon reports its board link down,
+     * neither is sent and the change waits as if no link could carry it: [sendWeight] sends with
+     * `owedIfLinkLost = false` ([setWeight]), so a change held there owes nothing and says nothing
+     * itself.
+     */
+    private fun sendAttachmentAndWeight(
+        accessory: String?,
+        disengageIfRefused: Boolean = true,
+        sendWeight: () -> MotorSend
+    ): MotorSend {
+        changeAttachmentSend = null
+        declarationBeforeChange = null
+        changeWeightSeqAtStart = weightIntentSeq.get()
+        if (accessory != null) {
+            // Only when the attachment is going out (setAccessory below refuses it otherwise).
+            if (!_uiStateFlow.value.authRequired && !isWeightCurrentlyEngaged() && !motorBoardLinkLost()) {
+                declarationBeforeChange = PriorDeclaration(localDaemon.accessoryDeclaration().second)
+                declareAccessory(accessory)
+            }
+            val sent = setAccessory(accessory, allowWhileEngaged = false)
+            val attachment = if (sent == MotorSend.NO_LINK && attachmentChangeUntold(accessory)) {
+                MotorSend.NO_LINK
+            } else {
+                sentUnlessMotorExpected(sent)
+            }
+            if (attachment != MotorSend.SENT) return attachment
+            changeAttachmentSend = sent
+        }
+        val before = _telemetryFlow.value
+        val weight = sentUnlessMotorExpected(sendWeight())
+        if (weight == MotorSend.NO_LINK) {
+            _telemetryFlow.update {
+                it.copy(targetWeightLb = before.targetWeightLb, profileMode = before.profileMode, modifierPct = before.modifierPct)
+            }
+        }
+        if (weight == MotorSend.SENT) return MotorSend.SENT
+        if (accessory != null && disengageIfRefused) disableWeight()
+        return weight
+    }
+
+    /**
+     * An attachment for an exercise: one still owed to the motor ([pendingAttachmentResend]), or
+     * the lifter's own pick ([lifterAttachmentPick]).
+     */
+    private class PendingAttachment(val exerciseId: String, val accessory: String)
+
+    /**
+     * The attachment the lifter last picked ([setAccessory] with `allowWhileEngaged`), and for which
+     * exercise: owed by a reconnect instead of the one that exercise resolves to while it is the one
+     * shown ([attachmentOwedFor]). Cleared by a change shown with its own attachment
+     * ([noteChangeAttachment]), by one the accessory gate applies for it ([noteGateAttachment]) and
+     * by Finish. Guarded by [telemetryLock].
+     */
+    private var lifterAttachmentPick: PendingAttachment? = null
+
+    /**
+     * Under [telemetryLock]: the attachment [ex] should have on the motor as [ui] shows it: the
+     * lifter's pick for it if any, else the one its step resolves to for the active lifter
+     * ([KioskUiState.accessoryFor]: the routine item's pick, then the lifter's default, then the
+     * exercise's own).
+     */
+    private fun attachmentOwedFor(ex: Exercise, ui: KioskUiState = _uiStateFlow.value): String =
+        lifterAttachmentPick?.takeIf { it.exerciseId == ex.id }?.accessory
+            ?: ui.accessoryFor(ex, ui.currentStep?.takeIf { it.exerciseId == ex.id })
+
+    /**
+     * The attachment of the exercise shown, still to be sent once a link is up and a frame reads
+     * the weight off ([resendPendingAttachment]): set when a link comes back after a drop
+     * ([resendAttachmentAfterReconnect]) or first connects ([declareAttachmentOnFirstConnect]),
+     * when a step, exercise or workout change is shown without its attachment because no link
+     * carried it ([noteChangeAttachment]), when one isn't shown though its attachment went out
+     * ([restoreChangeDeclaration]), and when the daemon refused the attachment of what is shown
+     * ([handleLoadRefusal]). Sent once (a refusal of it owes it again). The accessory gate holds it
+     * too, so an engage sends it ahead of the enable ([markAttachmentResendPending]).
+     * Cleared by a change that sends its own attachment, by the lifter picking an attachment
+     * ([setAccessory]), by Finish and when the link drops (the next reconnect sets it again).
+     * Guarded by [telemetryLock].
+     */
+    private var pendingAttachmentResend: PendingAttachment? = null
+
+    /**
+     * What the last [sendAttachmentAndWeight] did with its attachment: [MotorSend.SENT] if a link
+     * carried it, [MotorSend.NO_LINK] if none did and it counted as sent (no motor expected), null
+     * if it had none (or didn't get that far). Read by the change that called it, in the same
+     * [telemetryLock] block ([noteChangeAttachment]).
+     */
+    private var changeAttachmentSend: MotorSend? = null
+
+    /** What was declared before the change being sent declared its own attachment (see below). */
+    private class PriorDeclaration(val accessory: String?)
+
+    /**
+     * Set by [sendAttachmentAndWeight] when it declared the change's attachment: what was declared
+     * before (null: nothing was). Settled by the change that called it, in the same [telemetryLock]
+     * block: kept if shown ([noteChangeAttachment]), put back if not ([restoreChangeDeclaration]).
+     */
+    private var declarationBeforeChange: PriorDeclaration? = null
+
+    /**
+     * Under [telemetryLock]: declares [accessory] (null clears it) to the daemon as the attachment
+     * of the step shown, over the direct link ([LocalDaemonFailSafeClient.expectAccessoryDirect],
+     * which also sends it first on every reconnect). While it differs from the daemon's active
+     * attachment, a handle / bar button press can't engage. Declared when the kiosk sends or owes
+     * an attachment for what it shows (a step, exercise or workout change, the lifter's pick, the
+     * resend after a reconnect, one the accessory gate applies for it: see [noteGateAttachment]),
+     * cleared when it leaves the workout (Finish, unless that changes the attachment) or locks. The
+     * first hardware connect declares what is shown, or clears it ([declareAttachmentOnFirstConnect]),
+     * so a declaration the daemon kept from before a restart doesn't outlive it. Nothing waits for
+     * the reply.
+     */
+    private fun declareAccessory(accessory: String?) {
+        val (declared, current) = localDaemon.accessoryDeclaration()
+        if (declared && current == accessory) return
+        localDaemon.expectAccessoryDirect(accessory)
+    }
+
+    /**
+     * Under [telemetryLock]: the change [sendAttachmentAndWeight] declared isn't shown; declare what
+     * is. If its attachment reached the motor all the same ([changeAttachmentSend]), the attachment
+     * of the exercise shown is owed again ([markAttachmentResendPending]), or the daemon would hold
+     * button engages on the mismatch until the next change or pick.
+     */
+    private fun restoreChangeDeclaration() {
+        val prior = declarationBeforeChange
+        declarationBeforeChange = null
+        if (prior != null) declareAccessory(prior.accessory)
+        if (changeAttachmentSend == MotorSend.SENT) markAttachmentResendPending()
+        changeAttachmentSend = null
+        settleChangeWeight(shown = false)
+    }
+
+    /**
+     * Under [telemetryLock]: the attachment of the exercise now shown is owed to the motor. The
+     * accessory gate holds it as its newest intent too ([MotorAccessoryGate.apply]): it goes out on
+     * the next idle frame once telemetry confirms the weight off, and an engage sends it ahead of
+     * the enable, so a set never starts on the attachment the motor had instead. Whichever goes out
+     * first, the other doesn't send it again ([resendPendingAttachment]).
+     */
+    private fun markAttachmentResendPending() {
+        val ex = _uiStateFlow.value.activeExercise
+        pendingAttachmentResend = if (ex != null) PendingAttachment(ex.id, attachmentOwedFor(ex)) else null
+        pendingAttachmentResend?.let {
+            // Declared before the resend goes out (on a weight-off frame), so the daemon holds button
+            // engages until it lands.
+            declareAccessory(it.accessory)
+            motorAccessoryGate.apply(it.accessory)
+        }
+    }
+
+    /**
+     * Under [telemetryLock], as a step, exercise or workout change is shown: if a link carried its
+     * attachment, nothing is owed any more; if none did, the attachment now shown is owed. Either
+     * way it replaces the lifter's earlier pick ([lifterAttachmentPick]).
+     */
+    private fun noteChangeAttachment() {
+        declarationBeforeChange = null // shown: its declaration stays
+        if (changeAttachmentSend != null) lifterAttachmentPick = null
+        when (changeAttachmentSend) {
+            MotorSend.SENT -> pendingAttachmentResend = null
+            MotorSend.NO_LINK -> markAttachmentResendPending()
+            else -> Unit
+        }
+        changeAttachmentSend = null
+        settleChangeWeight(shown = true)
+    }
+
+    /**
+     * Under [telemetryLock]: the accessory gate applied [accessory] as the attachment of the step
+     * shown (a lifter switch, a default saved in settings, a free-lift partner rotation, leaving a
+     * routine, the first hydrated send). It is declared, like a change's, and replaces the lifter's
+     * earlier pick and anything owed for the exercise shown, so a reconnect owes it instead.
+     */
+    private fun noteGateAttachment(accessory: String) {
+        lifterAttachmentPick = null
+        val shownId = _uiStateFlow.value.activeExercise?.id
+        pendingAttachmentResend = pendingAttachmentResend?.takeIf { it.exerciseId == shownId }
+            ?.let { PendingAttachment(it.exerciseId, accessory) }
+        declareAccessory(accessory)
+    }
+
+    /**
+     * A motor link is back after a drop ([start]): a step, exercise or workout change shown while
+     * it was down (once no motor was expected any more, see [motorLinkExpected]; one that kept the
+     * attachment, see [attachmentChangeUntold]), or a pick made then, never reached the motor; nor
+     * may the attachment shown, if the daemon restarted meanwhile. The attachment of the exercise
+     * shown (the lifter's pick for it, if any) is resent once a telemetry frame from that link
+     * reads the weight off ([resendPendingAttachment]); not the weight, which the lifter may have
+     * set since.
+     */
+    private fun resendAttachmentAfterReconnect() {
+        synchronized(telemetryLock) { markAttachmentResendPending() }
+    }
+
+    /**
+     * The hardware reads connected for the first time since [start]. The daemon may have kept a
+     * declaration from before a restart (of the kiosk, the device or the daemon) that no longer
+     * matches its active attachment, holding button engages with nothing on screen to clear it. As
+     * after a reconnect, the attachment of the exercise shown is declared and owed
+     * ([markAttachmentResendPending]); with none shown, the declaration is cleared (null), and with
+     * it a kept one.
+     */
+    private fun declareAttachmentOnFirstConnect() {
+        synchronized(telemetryLock) {
+            markAttachmentResendPending()
+            if (pendingAttachmentResend == null) declareAccessory(null)
+        }
+    }
+
+    /**
+     * Called by [handleTelemetryFrame], under [telemetryLock], for a live [frame] already made the
+     * current one: with an attachment owed, the hardware connected and the weight reading off,
+     * sends it (refused if the weight reads on by then), but only while the exercise it is for is
+     * still the one shown, with that attachment. Sent once: cleared when sent, when the accessory
+     * gate already sent it (it is on its way), or when the exercise shown is another; otherwise
+     * tried again on the next frame that reads off. Not on a frame that moved telemetry
+     * to the other source ([sourceSwitched]), which may be a stale cached one: it waits for the
+     * next from that source. Nor while the daemon reports its motor board link down, or a refusal's
+     * backoff runs ([loadRefusalRetryAtMs]): the daemon would refuse it again. Nothing to do on most
+     * frames.
+     */
+    private fun resendPendingAttachment(frame: TelemetryFrame, sourceSwitched: Boolean) {
+        val pending = pendingAttachmentResend ?: return
+        if (sourceSwitched || frame.weightEnabled || frame.linkLost) return
+        if (monotonicNowMs() < loadRefusalRetryAtMs) return
+        val ui = _uiStateFlow.value
+        if (!ui.hardwareConnected) return
+        val ex = ui.activeExercise
+        if (ex == null || ex.id != pending.exerciseId || !attachmentOwedFor(ex, ui).equals(pending.accessory, ignoreCase = true)) {
+            pendingAttachmentResend = null
+            return
+        }
+        // The gate already sent it (on an idle frame, or ahead of an engage) and telemetry hasn't
+        // shown it arriving yet: a second copy changes nothing, but would keep that connection
+        // pinned (see MotorAccessoryGate.route).
+        if (motorAccessoryGate.isInFlight(pending.accessory)) {
+            pendingAttachmentResend = null
+            return
+        }
+        if (setAccessory(pending.accessory, allowWhileEngaged = false) == MotorSend.SENT) {
+            pendingAttachmentResend = null
+        }
     }
 
     /**
      * Runs under [motorAccessoryGate]'s lock, so it must stay non-blocking (sends only queue). Uses
      * [route] when the gate gives one (the connection of a change not yet shown arriving), else the
      * local link, else the server. Returns the socket that accepted it, or null; then the gate keeps
-     * the change for the next idle frame.
+     * the change for the next idle frame (or, for a step change, the caller holds the step).
+     * [requireDisengaged]: an automatic change (see [MotorAccessoryGate]), which the daemon refuses
+     * while the weight is engaged; false for a lifter's pick.
      */
-    private fun sendAccessoryToMotor(accessory: String, route: Any?): Any? {
+    private fun sendAccessoryToMotor(accessory: String, route: Any?, requireDisengaged: Boolean): Any? {
         val ws = pickMotorSocket(route) ?: return null
         val local = localDaemon.currentSocket()
-        if (sendAccessoryOn(ws, ws === local, accessory)) return ws
+        if (sendAccessoryOn(ws, ws === local, accessory, requireDisengaged)) return ws.also { noteAttachmentCarried(accessory) }
         // Free to choose (no change of ours pins a connection) and the local socket refused it
         // (e.g. it is closing): the server, if it can reach the daemon.
         if (route != null || ws !== local) return null
         val server = serverWs?.takeIf { canSendMotorViaServer() } ?: return null
-        return server.takeIf { sendAccessoryOn(it, false, accessory) }
+        return server.takeIf { sendAccessoryOn(it, false, accessory, requireDisengaged) }?.also { noteAttachmentCarried(accessory) }
+    }
+
+    /**
+     * A link carried [accessory] to the motor ([lastCarriedAccessory], [motorLinkSeenAtMs]). Called
+     * for every set_accessory that went out, under the accessory gate's lock: no other lock here.
+     */
+    private fun noteAttachmentCarried(accessory: String) {
+        carried(true)
+        lastCarriedAccessory = accessory
+    }
+
+    /**
+     * The daemon refused a load this kiosk sent with require_disengaged on [via] ([viaLocal]: the
+     * local link; else the server, which relays the daemon's replies to all of its clients):
+     * [command] set_accessory or set_weight, [code] ENGAGED (the weight was on when it ran) or
+     * LINK_LOST (its motor board link was down). The motor kept what it had. The reply names no
+     * request and none comes on success, so it counts only for this kiosk's last send of that
+     * command, and only if that went out flagged on [via] (a weight also only while it is still the
+     * newest asked for): see [MotorAccessoryGate.noteRefused] and [oweRefusedWeight]. A refusal of an
+     * earlier send is moot (the later one's own outcome settles what the motor has), and nothing is
+     * ever put back, so a late reply can't undo a newer change: only what is shown now is owed.
+     *
+     * The change was already shown (send-before-show) and isn't undone. Like one shown without its
+     * attachment because no link carried it ([noteChangeAttachment]), what is shown is owed and goes
+     * out once the weight reads off with the board link up: its attachment through the resend
+     * ([oweShownAttachment]: declared, held by the accessory gate) unless the link's telemetry shows
+     * the motor has it anyway, its weight through [owedWeight]. Until it lands no set starts on the
+     * old attachment: the daemon holds a button press while its attachment differs from the one
+     * declared, and the kiosk's engage sends the held one ahead of its enable ([engageHandoff]).
+     * The lifter is told. Loads sent again wait for a backoff first ([noteLoadRefusal]). Called on
+     * the link's reader thread; non-blocking.
+     */
+    private fun handleLoadRefusal(via: WebSocket, viaLocal: Boolean, command: String, code: String) {
+        val now = monotonicNowMs()
+        val message = synchronized(telemetryLock) {
+            noteLoadRefusal(now)
+            val owed = when (command) {
+                "set_accessory" -> motorAccessoryGate.noteRefused(via)
+                    ?.let { oweShownAttachment(viaLocal, reportCurrent = !it.afterOther) } == true
+                "set_weight" -> oweRefusedWeight(via, viaLocal, now)
+                else -> false
+            }
+            if (owed) loadRefusedMessage(code, now) else null
+        }
+        message?.let { _effectsFlow.tryEmit(KioskEffect.ShowMessage(it)) }
+    }
+
+    /**
+     * Under [telemetryLock]: what to tell the lifter about a load of what is shown that isn't loaded
+     * yet ([code]: why, ENGAGED or LINK_LOST), or null while locked, or if they were told within
+     * [LOAD_REFUSED_MESSAGE_GAP_MS]: one message for a change's attachment and weight, which are
+     * refused each on its own.
+     */
+    private fun loadRefusedMessage(code: String, now: Long): String? {
+        if (_uiStateFlow.value.authRequired || (now - loadRefusedShownAtMs) in 0L..LOAD_REFUSED_MESSAGE_GAP_MS) return null
+        loadRefusedShownAtMs = now
+        return if (code == LOAD_REFUSED_LINK_LOST) LOAD_REFUSED_MOTOR_LINK else LOAD_REFUSED_WEIGHT_ON
+    }
+
+    /**
+     * Under [telemetryLock]: a refusal tells that the weight is on, or the board link down, possibly
+     * before any frame does (the reply can beat the next frame), so loads the kiosk sends by itself
+     * again ([automaticLoadAllowed], [resendPendingAttachment], [deliverOwedWeight]) wait
+     * [LOAD_REFUSAL_BACKOFF_MS] first; refusals that keep coming double it, up to
+     * [LOAD_REFUSAL_BACKOFF_MAX_MS], so a daemon that keeps refusing gets one try per backoff. A
+     * change's attachment and weight, refused together, count once.
+     */
+    private fun noteLoadRefusal(now: Long) {
+        val since = now - lastLoadRefusalAtMs
+        loadRefusalStreak = when {
+            lastLoadRefusalAtMs <= 0L || since !in 0L..LOAD_REFUSAL_STREAK_MS -> 1
+            since < LOAD_REFUSAL_BURST_MS -> loadRefusalStreak.coerceAtLeast(1)
+            else -> loadRefusalStreak + 1
+        }
+        lastLoadRefusalAtMs = now
+        val backoff = LOAD_REFUSAL_BACKOFF_MS shl (loadRefusalStreak - 1).coerceIn(0, 5)
+        loadRefusalRetryAtMs = now + backoff.coerceAtMost(LOAD_REFUSAL_BACKOFF_MAX_MS)
+    }
+
+    /**
+     * Under [telemetryLock], once the daemon refused this kiosk's last attachment change: owes the
+     * attachment of what is shown now (the lifter's pick for it, else the one its step resolves to),
+     * unless the link's telemetry shows the motor has it anyway (the change kept the attachment,
+     * or an earlier one already put it there). That report counts only if [reportCurrent]: not when
+     * another change of the kiosk's went out ahead of the refused one on that link
+     * ([MotorAccessoryGate.Refusal.afterOther], say Next twice within one frame). The daemon applied
+     * that one first, and the last frame may predate it: the motor may have another attachment than
+     * it shows. Owing one the motor has costs only a resend. Returns whether one is owed.
+     */
+    private fun oweShownAttachment(viaLocal: Boolean, reportCurrent: Boolean): Boolean {
+        val ui = _uiStateFlow.value
+        val ex = ui.activeExercise ?: return false
+        val owed = attachmentOwedFor(ex, ui)
+        val reported = if (viaLocal) localDaemon.lastLocalTelemetry.value?.accessory else serverLastSeenAccessory
+        if (reportCurrent && owed.equals(reported, ignoreCase = true)) return false
+        if (ui.authRequired) {
+            // Locked: nothing is declared (a button press isn't held for a step not shown), but it
+            // is still owed. The gate holds it until unlocked with the weight off, and the kiosk's
+            // next engage sends it first.
+            pendingAttachmentResend = PendingAttachment(ex.id, owed)
+            motorAccessoryGate.apply(owed)
+            return true
+        }
+        markAttachmentResendPending()
+        return pendingAttachmentResend != null
+    }
+
+    /**
+     * Under [telemetryLock], once the daemon refused a set_weight on [via]: owes this kiosk's last
+     * one ([owedWeight]) if it went out flagged on [via] and is still the newest weight asked for (no
+     * weight of the lifter's own, other load, step change or Finish since), unless the link's own
+     * telemetry shows the motor has that load anyway. That report counts only if the `set_weight`
+     * before it asked for the same load too ([WeightSend.loadBefore]): one for another load can have
+     * gone in after the last frame (say Next twice within one frame), and the motor be on that one.
+     * Returns whether it is owed.
+     */
+    private fun oweRefusedWeight(via: WebSocket, viaLocal: Boolean, now: Long): Boolean = synchronized(weightSendLock) {
+        // Under the lock a send holds until it is recorded: a reply that beat its sender's record
+        // waits here for it.
+        val sent = lastWeightSend ?: return false
+        if (!sent.requireDisengaged || sent.via !== via) return false
+        if ((now - sent.atMs) !in 0L..MotorAccessoryGate.REFUSAL_MATCH_MS) return false
+        // Each send counts once. The motor kept the load it had.
+        lastWeightSend = null
+        lastWeightLoad = sent.loadBefore
+        if (sent.seq != weightIntentSeq.get()) return false
+        // Not the optimistic copy shown (setWeight already put this load on it): the daemon's own.
+        val reported = if (viaLocal) localDaemon.lastLocalTelemetry.value else lastServerLiveFrame
+        val c = sent.command
+        val reportCurrent = sent.loadBefore?.isSameLoadAs(c) != false
+        if (reportCurrent && reported != null && c.isShownBy(reported)) return false
+        owedWeight = OwedWeight(sent.seq, c)
+        true
+    }
+
+    /**
+     * A weight the kiosk made by itself ([setWeight] with `allowWhileEngaged = false`) that isn't
+     * sent because the daemon reports its motor board link down (it would refuse it): the newest
+     * weight ([weightIntentSeq]), owed as if the daemon had refused it with LINK_LOST
+     * ([owedWeight]), in place of any weight owed before. It goes out once the link is back with
+     * the weight off, or ahead of the kiosk's next engage. The lifter is told, as for that refusal.
+     * Takes [weightSendLock], then [telemetryLock]: not called under [weightSendLock].
+     */
+    private fun oweWeightUntilLinkBack(command: WeightCommand) {
+        synchronized(weightSendLock) { owedWeight = OwedWeight(weightIntentSeq.incrementAndGet(), command) }
+        val now = monotonicNowMs()
+        val message = synchronized(telemetryLock) { loadRefusedMessage(LOAD_REFUSED_LINK_LOST, now) }
+        message?.let { _effectsFlow.tryEmit(KioskEffect.ShowMessage(it)) }
+    }
+
+    /**
+     * Called by [handleTelemetryFrame], under [telemetryLock], for a live [frame] already made the
+     * current one: sends the weight a refusal left owed ([owedWeight]) while it is still the newest
+     * asked for, once the hardware is connected, the frame reads the weight off with the board link
+     * up and a refusal's backoff is over; a refusal of it owes it again. Not while reps are counted
+     * on what is shown: that set was lifted at the weight the motor kept, and is logged at it (the
+     * next one gets the owed weight, unless the step's advance sends its own). Still owed if no link
+     * takes it after all. Nothing to do on most frames.
+     */
+    private fun deliverOwedWeight(frame: TelemetryFrame, sourceSwitched: Boolean) {
+        synchronized(weightSendLock) {
+            val owed = owedWeight ?: return
+            if (owed.seq != weightIntentSeq.get()) {
+                owedWeight = null
+                return
+            }
+            if (sourceSwitched || frame.weightEnabled || frame.linkLost || _setRepCountFlow.value > 0) return
+            val ui = _uiStateFlow.value
+            if (ui.authRequired || !ui.hardwareConnected || monotonicNowMs() < loadRefusalRetryAtMs) return
+            if (isWeightCurrentlyEngaged() || motorBoardLinkLost()) return
+            val c = owed.command
+            // Sent: the newest weight now, whose own refusal would owe it again.
+            if (setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false) == MotorSend.SENT) {
+                owedWeight = null
+            }
+        }
+    }
+
+    /**
+     * In an engage's handoff ([engageHandoff], under the accessory gate's lock, so no frame runs
+     * [deliverOwedWeight] meanwhile): the weight a refusal left owed for what is shown goes out on
+     * [ws] ahead of the enable, with require_disengaged, so the set starts at it. As in
+     * [deliverOwedWeight], not once reps are counted on what is shown, nor with the board link down.
+     * Sent and recorded under [weightSendLock], like [setWeight]'s: refused again, it is owed again.
+     */
+    private fun carryOwedWeight(ws: WebSocket, viaLocal: Boolean) {
+        val c = synchronized(weightSendLock) {
+            val owed = owedWeight ?: return
+            if (owed.seq != weightIntentSeq.get() || _setRepCountFlow.value > 0 || motorBoardLinkLost()) return
+            // Within the daemon's range as it is now, as setWeight sends it.
+            val c = weightCommandFor(owed.command.weightLb, owed.command.mode, owed.command.modifierPct)
+            val atMs = monotonicNowMs()
+            // Not taken: the enable can't go out on this socket either, and it is still owed.
+            if (!sendWeightOn(ws, viaLocal, c, requireDisengaged = true)) return
+            owedWeight = null
+            noteWeightSent(ws, atMs, c, requireDisengaged = true)
+            c
+        }
+        _telemetryFlow.update { it.copy(targetWeightLb = c.weightLb, profileMode = c.mode, modifierPct = c.modifierPct) }
+        carried(true)
     }
 
     /**
@@ -2021,7 +3256,8 @@ class SwonalRepository(
      * attachment (a hand pick also counts as the first send); a daemon restart is handled by
      * [MotorAccessoryGate.restoreAfterReconnect]. Until an attachment first resolves (e.g. the
      * exercise list is still empty), it is retried after each data sync. Not called from inside
-     * [refreshAppState], which also runs before the passcode check.
+     * [refreshAppState], which also runs before the passcode check. Declared like any attachment
+     * the kiosk owes for what it shows ([noteGateAttachment]).
      */
     private fun syncMotorAccessoryAfterHydration() {
         if (_uiStateFlow.value.authRequired) return
@@ -2030,7 +3266,9 @@ class SwonalRepository(
         val gateGeneration = motorAccessoryGate.generation
         val accessory = _uiStateFlow.value.activeAccessory ?: return
         if (motorAccessoryHydrated.compareAndSet(false, true)) {
-            motorAccessoryGate.applyIfUnchangedSince(accessory, gateGeneration)
+            synchronized(telemetryLock) {
+                if (motorAccessoryGate.applyIfUnchangedSince(accessory, gateGeneration)) noteGateAttachment(accessory)
+            }
         }
     }
 
@@ -2061,11 +3299,11 @@ class SwonalRepository(
         if (_uiStateFlow.value.authRequired) return
         // Quick switches A -> B -> C compare C's attachment with A's, the first of the chain: a
         // switch overtaken by a newer one applies nothing. Registering (sequence, chain start, gate
-        // generation) and committing below share switchAccessoryLock, so an older switch either
+        // generation) and committing below share telemetryLock, so an older switch either
         // commits before this one reads the generation or sees it was overtaken and does nothing;
         // it can never invalidate this one's generation. A tap after this point still wins over this
         // switch's result (automatic changes don't count: the commit resolves from current state).
-        val (seq, gateGeneration) = synchronized(switchAccessoryLock) {
+        val (seq, gateGeneration) = synchronized(telemetryLock) {
             val s = switchUserSeq.incrementAndGet()
             if (switchStartAccessory == null) {
                 switchStartAccessory = _uiStateFlow.value.activeAccessory ?: ""
@@ -2079,6 +3317,13 @@ class SwonalRepository(
             // motor's attachment all end up matching the latest switch, whatever order the coroutines run in.
             val current = switchUserMutex.withLock {
                 if (switchUserSeq.get() != seq) return@withLock false
+                // The new lifter's default can change the current exercise's attachment. Loaded
+                // before they are shown, so the commit below follows without waiting on anything:
+                // the step never shows their attachment while the motor and the daemon's
+                // declaration still have the previous lifter's. Also before the slower user-scoped
+                // refresh (music can take seconds).
+                loadPreferredAccessories(listOf(userId))
+                if (switchUserSeq.get() != seq) return@withLock false
                 val nextState = localEngine.setActiveUser(userId)
                 _uiStateFlow.update { it.copy(sessionState = nextState) }
                 // The held count belongs to the previous user: drop it now, not on the next telemetry frame.
@@ -2091,10 +3336,9 @@ class SwonalRepository(
                         }
                     )
                 }
-                // The new lifter's default can change the current exercise's attachment. Load it and
-                // apply it before the slower user-scoped refresh (music can take seconds).
-                loadPreferredAccessories(listOf(userId))
-                synchronized(switchAccessoryLock) {
+                // Under telemetryLock, like every step change's send and show: the attachment is
+                // resolved for the step shown, and declared to the daemon as its attachment.
+                synchronized(telemetryLock) {
                     if (switchUserSeq.get() == seq) {
                         // The latest switch always ends the chain, even if it can't apply anything.
                         val accessoryBefore = switchStartAccessory.also { switchStartAccessory = null }
@@ -2106,8 +3350,10 @@ class SwonalRepository(
                             stepChanged = stepChanged,
                             target = motorAccessoryGate.target
                         )
-                        if (_uiStateFlow.value.activeUser?.id == userId && change != null) {
+                        if (_uiStateFlow.value.activeUser?.id == userId && change != null &&
                             motorAccessoryGate.applyIfUnchangedSince(change, gateGeneration)
+                        ) {
+                            noteGateAttachment(change)
                         }
                     }
                 }
@@ -2264,13 +3510,17 @@ class SwonalRepository(
                     }
                     .isSuccess
                 onSaved?.invoke(saved)
-                val ui = _uiStateFlow.value
-                if (saved && ui.activeUser?.id == uid) {
+                // Resolved and declared as the attachment of the step shown, under the lock its sends
+                // take: a step change can't land between reading the step and applying its attachment.
+                if (saved) synchronized(telemetryLock) {
+                    val ui = _uiStateFlow.value
                     // Only when it changes the current exercise's attachment, so a default that does
                     // not apply here never overrides an attachment the lifter picked by hand.
                     val accessoryAfter = ui.activeAccessory
-                    if (accessoryAfter != null && accessoryAfter != accessoryBefore) {
+                    if (ui.activeUser?.id == uid && accessoryAfter != null && accessoryAfter != accessoryBefore &&
                         motorAccessoryGate.applyIfUnchangedSince(accessoryAfter, gateGeneration)
+                    ) {
+                        noteGateAttachment(accessoryAfter)
                     }
                 }
             }
@@ -2364,12 +3614,13 @@ class SwonalRepository(
     fun startQueuedWorkout() {
         if (_uiStateFlow.value.authRequired) return
         val queued = _uiStateFlow.value.sessionState.queuedWorkout ?: return
-        clearQueuedWorkout()
+        // Cleared only once it has started: a start refused under load leaves it queued to try again.
         startWorkoutFromBlocks(
             templateId = queued.templateId.takeIf { it.isNotBlank() },
             templateName = queued.templateName,
             blocks = queued.blocks,
-            preferredUserId = queued.userId.takeIf { it.isNotBlank() }
+            preferredUserId = queued.userId.takeIf { it.isNotBlank() },
+            onStarted = { clearQueuedWorkout() }
         )
     }
 
@@ -2381,11 +3632,13 @@ class SwonalRepository(
         }
     }
 
+    /** @param onStarted called once the workout is shown (its attachment and weight are sent first). */
     private fun startWorkoutFromBlocks(
         templateId: String?,
         templateName: String,
         blocks: List<WorkoutBlock>,
-        preferredUserId: String?
+        preferredUserId: String?,
+        onStarted: (() -> Unit)? = null
     ) {
         val steps = Units.flattenTemplateBlocks(blocks)
         if (steps.isEmpty()) {
@@ -2393,109 +3646,153 @@ class SwonalRepository(
             return
         }
         val uid = preferredUserId ?: _uiStateFlow.value.activeUser?.id ?: return
+        val request = exerciseChangeSeq.incrementAndGet()
         scope.launch {
+            // Never change the exercise under load: turn the weight off first, and start only once
+            // it reads off. Not if another start, step or pick has been asked for since. Checked
+            // before the session is created, so a start that can't apply doesn't create one.
             if (isWeightCurrentlyEngaged()) {
                 disableWeightAndAwait()
             }
+            if (exerciseChangeSeq.get() != request) return@launch
+            if (isWeightCurrentlyEngaged()) {
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage(WEIGHT_ON_NOT_CHANGED))
+                return@launch
+            }
+            val before = localEngine.getSessionState()
             val session = runCatching { localEngine.createSession(uid, templateId) }.getOrNull()
             // The routine may belong to a lifter who isn't active yet; their default must be loaded
             // before the first step resolves its attachment.
             loadPreferredAccessories(listOf(uid))
             val step0 = steps[0]
             val ex0 = _uiStateFlow.value.exercises.firstOrNull { it.id == step0.exerciseId }
-            // Publishing the routine and applying its attachment are one unit under
-            // switchAccessoryLock, shared with step changes and a finish, so a set-log finish of the
-            // previous routine either lands first or sees this one and stands down.
-            synchronized(switchAccessoryLock) {
-                lastAutoLoggedStepKey = null
-                _uiStateFlow.update {
-                    it.copy(
-                        activeTemplateName = templateName,
-                        routineSteps = steps,
-                        currentStepIdx = 0,
-                        activeExerciseId = step0.exerciseId,
-                        sessionPrHits = emptyList(),
-                        sessionState = if (session != null) {
-                            it.sessionState.copy(activeUserId = uid, activeSessionId = session.id)
-                        } else it.sessionState.copy(activeUserId = uid)
-                    )
+            var sendResult = MotorSend.SENT
+            // Sending the first step's attachment and weight and then publishing the routine are one
+            // unit under telemetryLock (applyExerciseChange), shared with step changes, a lifter
+            // switch's commit and a finish, so a set-log finish of the previous routine either lands
+            // first or sees this one and stands down. The attachment is the one the step uses for
+            // the routine's lifter: the item's pick, then their default, then the exercise's own.
+            val applied = applyExerciseChange(
+                request,
+                send = {
+                    val accessory = ex0?.let { _uiStateFlow.value.accessoryFor(it, step0, uid) }
+                    sendResult = sendAttachmentAndWeight(accessory) {
+                        setWeight(step0.targetWeightLb, step0.mode, step0.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false)
+                    }
+                    sendResult == MotorSend.SENT
                 }
-                if (ex0 != null) applyMotorAccessory(_uiStateFlow.value.accessoryFor(ex0, step0, uid))
+            ) {
+                it.copy(
+                    activeTemplateName = templateName,
+                    routineSteps = steps,
+                    currentStepIdx = 0,
+                    activeExerciseId = step0.exerciseId,
+                    sessionPrHits = emptyList(),
+                    sessionState = if (session != null) {
+                        it.sessionState.copy(activeUserId = uid, activeSessionId = session.id)
+                    } else it.sessionState.copy(activeUserId = uid)
+                )
             }
-            setWeight(step0.targetWeightLb, step0.mode, step0.modifierPct, allowWhileEngaged = false)
+            if (!applied) {
+                // Superseded while the session was being created (that request applies itself), or
+                // the weight came back on meanwhile (up to its attachment or weight send), or the
+                // motor couldn't be reached, or the kiosk locked (no message then). createSession
+                // made the new, empty session and its lifter the active ones: put back what was
+                // active, so the sets of the workout still shown aren't logged into it.
+                if (session != null) restoreActiveSession(before, session.id)
+                if (exerciseChangeSeq.get() == request && !_uiStateFlow.value.authRequired) {
+                    val msg = if (sendResult == MotorSend.NO_LINK) motorUnreachableMessage() else WEIGHT_ON_NOT_CHANGED
+                    _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
+                }
+                return@launch
+            }
+            onStarted?.invoke()
             resetReps()
             refreshOverload(uid, step0.exerciseId)
             notifyDirtySync()
         }
     }
 
-    fun selectFreeExercise(exercise: Exercise) {
-        if (_uiStateFlow.value.authRequired) return
-        lastAutoLoggedStepKey = null
-        val wasEngaged = isWeightCurrentlyEngaged()
-        _uiStateFlow.update {
-            it.copy(
-                activeTemplateName = null,
-                routineSteps = emptyList(),
-                currentStepIdx = 0,
-                activeExerciseId = exercise.id
-            )
+    /**
+     * A workout start that didn't apply had already made session [createdId] (and its lifter) the
+     * engine's active ones: restores the session and lifter of [before], unless something else has
+     * made another session active since. Either way the unused session is removed while it is
+     * still empty and unsynced, so it doesn't show in History or sync as an empty workout.
+     */
+    private suspend fun restoreActiveSession(before: SharedSessionState, createdId: String) {
+        if (localEngine.getSessionState().activeSessionId == createdId) {
+            localEngine.setActiveSession(before.activeSessionId)
+            if (before.activeUserId.isNotBlank() && before.activeUserId != localEngine.getSessionState().activeUserId) {
+                runCatching { localEngine.setActiveUser(before.activeUserId) }
+            }
         }
-        applyMotorAccessory(_uiStateFlow.value.accessoryFor(exercise))
-        resetReps()
+        runCatching { localEngine.discardUnusedSession(createdId) }
+    }
+
+    fun selectFreeExercise(exercise: Exercise) {
         val ui = _uiStateFlow.value
+        if (ui.authRequired) return
         val pr = ui.prs.firstOrNull { it.exerciseId == exercise.id }
         val suggested = if (pr != null && pr.maxWeightLb > 0) {
             (round((pr.maxWeightLb * 0.85) / 5.0) * 5.0)
                 .coerceIn(Units.MIN_WEIGHT_LB, Units.MAX_WEIGHT_LB)
         } else null
-        scope.launch {
-            if (wasEngaged) {
-                disableWeightAndAwait()
-                flushPendingMotorAccessory()
+        changeExerciseWhenWeightOff(
+            change = {
+                it.copy(
+                    activeTemplateName = null,
+                    routineSteps = emptyList(),
+                    currentStepIdx = 0,
+                    activeExerciseId = exercise.id
+                )
+            },
+            send = {
+                // Its attachment as a free lift for the lifter shown now (their default, else the
+                // exercise's own), read as it is sent.
+                sendAttachmentAndWeight(_uiStateFlow.value.accessoryFor(exercise)) {
+                    if (suggested == null) MotorSend.SENT else setWeight(suggested, allowWhileEngaged = false, owedIfLinkLost = false)
+                }
+            },
+            afterChange = {
+                resetReps()
+                ui.activeUser?.id?.let { uid ->
+                    scope.launch { refreshOverload(uid, exercise.id) }
+                }
             }
-            if (suggested != null) {
-                setWeight(suggested, allowWhileEngaged = false)
-            }
-            ui.activeUser?.id?.let { uid ->
-                refreshOverload(uid, exercise.id)
-            }
-        }
+        )
     }
 
     fun stepRoutine(delta: Int) {
         val ui = _uiStateFlow.value
         if (ui.authRequired) return
         if (ui.routineSteps.isNotEmpty()) {
-            val wasEngaged = isWeightCurrentlyEngaged()
-            // Publishing the step and applying its attachment are one unit under switchAccessoryLock,
-            // shared with the set-log advance and a lifter switch's commit, and both read the current
-            // state inside it: the attachment always belongs to the step that was published, for the
-            // lifter the UI shows (a switch writes its lifter there before it commits).
-            val step = synchronized(switchAccessoryLock) {
-                val cur = _uiStateFlow.value
-                if (cur.routineSteps.isEmpty()) return
-                val nextIdx = (cur.currentStepIdx + delta).coerceIn(0, cur.routineSteps.lastIndex)
-                if (nextIdx == cur.currentStepIdx) return
-                val next = cur.routineSteps[nextIdx]
-                _uiStateFlow.update {
-                    it.copy(currentStepIdx = nextIdx, activeExerciseId = next.exerciseId)
+            val nextIdx = (ui.currentStepIdx + delta).coerceIn(0, ui.routineSteps.lastIndex)
+            if (nextIdx == ui.currentStepIdx) return
+            val step = ui.routineSteps[nextIdx]
+            val ex = ui.exercises.firstOrNull { it.id == step.exerciseId }
+            changeExerciseWhenWeightOff(
+                // Still on the step the tap was made on: same routine run (by identity), step and exercise.
+                stillCurrent = { now ->
+                    now.routineSteps === ui.routineSteps &&
+                        now.currentStepIdx == ui.currentStepIdx &&
+                        now.activeExerciseId == ui.activeExerciseId
+                },
+                change = { it.copy(currentStepIdx = nextIdx, activeExerciseId = step.exerciseId) },
+                send = {
+                    // The attachment the step uses (item pick, then default, then the exercise's own)
+                    // for the lifter the UI shows as it is sent (a lifter switch writes its lifter
+                    // there before it commits, under the same lock).
+                    sendAttachmentAndWeight(ex?.let { _uiStateFlow.value.accessoryFor(it, step) }) {
+                        setWeight(step.targetWeightLb, step.mode, step.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false)
+                    }
+                },
+                afterChange = {
+                    resetReps()
+                    ui.activeUser?.id?.let { uid ->
+                        scope.launch { refreshOverload(uid, step.exerciseId) }
+                    }
                 }
-                val ex = cur.exercises.firstOrNull { it.id == next.exerciseId }
-                if (ex != null) applyMotorAccessory(_uiStateFlow.value.accessoryFor(ex, next))
-                next
-            }
-            resetReps()
-            scope.launch {
-                if (wasEngaged) {
-                    disableWeightAndAwait()
-                    flushPendingMotorAccessory()
-                }
-                setWeight(step.targetWeightLb, step.mode, step.modifierPct, allowWhileEngaged = false)
-                ui.activeUser?.id?.let { uid ->
-                    refreshOverload(uid, step.exerciseId)
-                }
-            }
+            )
         } else if (ui.exercises.isNotEmpty()) {
             val curIdx = ui.exercises.indexOfFirst { it.id == ui.activeExercise?.id }.coerceAtLeast(0)
             val nextIdx = (curIdx + delta + ui.exercises.size) % ui.exercises.size
@@ -2503,9 +3800,122 @@ class SwonalRepository(
         }
     }
 
+    /**
+     * [send]s another step's or exercise's attachment and weight, then shows it ([change]) and runs
+     * [afterChange]; never under load. With the weight off this happens right away. With it on, the
+     * weight is turned off first, and this happens only once it reads off, while this is still the
+     * latest change request and [stillCurrent] holds (so rapid taps never land out of order). If it
+     * still reads on (or [send] is refused, or can't reach the motor), the screen doesn't change
+     * and the lifter is told.
+     */
+    private fun changeExerciseWhenWeightOff(
+        stillCurrent: (KioskUiState) -> Boolean = { true },
+        change: (KioskUiState) -> KioskUiState,
+        send: () -> MotorSend,
+        afterChange: () -> Unit
+    ) {
+        val request = exerciseChangeSeq.incrementAndGet()
+        var sendResult = MotorSend.SENT
+        val sendAndNote = {
+            sendResult = send()
+            sendResult == MotorSend.SENT
+        }
+        if (applyExerciseChange(request, stillCurrent, sendAndNote, change)) {
+            afterChange()
+            return
+        }
+        scope.launch {
+            disableWeightAndAwait()
+            sendResult = MotorSend.SENT
+            if (applyExerciseChange(request, stillCurrent, sendAndNote, change)) {
+                afterChange()
+            } else if (exerciseChangeSeq.get() == request && stillCurrent(_uiStateFlow.value) &&
+                !_uiStateFlow.value.authRequired
+            ) {
+                // Not superseded, so the weight still reads on (or the send was refused, or reached
+                // no motor). Not shown if the kiosk locked: that refuses the send too.
+                val msg = if (sendResult == MotorSend.NO_LINK) motorUnreachableMessage() else WEIGHT_ON_NOT_CHANGED
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
+            }
+        }
+    }
+
+    /**
+     * If the weight reads off, [request] is still the latest change request and [stillCurrent]
+     * holds, [send]s the attachment and weight of the step or exercise and then, unless the send
+     * was refused, applies [change] to the screen; returns whether it did. Checked, sent and applied
+     * in one block under the Auto-Complete guard's lock: a countdown that ran out for the previous
+     * step or exercise is not logged against the new one, and no frame the kiosk handles lands in
+     * between. The local daemon's own copy of its last frame isn't under that lock, and the daemon
+     * can engage on its own (a Smart Handle press), so [send] checks the weight again
+     * (`allowWhileEngaged = false`) and returns false if it refused (or no link carried it while
+     * there is a motor): the screen then keeps what it shows rather than show a step whose
+     * attachment wasn't sent. An attachment that went out without being shown (the weight was
+     * refused just after it, or the change no longer applied) is not left under load: the weight
+     * is turned off ([sendAttachmentAndWeight], and below).
+     */
+    private fun applyExerciseChange(
+        request: Long,
+        stillCurrent: (KioskUiState) -> Boolean = { true },
+        send: () -> Boolean,
+        change: (KioskUiState) -> KioskUiState
+    ): Boolean = synchronized(telemetryLock) {
+        if (exerciseChangeSeq.get() != request || isWeightCurrentlyEngaged()) return@synchronized false
+        if (!stillCurrent(_uiStateFlow.value)) return@synchronized false
+        if (!send()) {
+            restoreChangeDeclaration()
+            return@synchronized false
+        }
+        // update() may run the lambda more than once; `applied` holds the run that was committed.
+        var applied = false
+        _uiStateFlow.update {
+            applied = stillCurrent(it)
+            if (applied) change(it) else it
+        }
+        if (applied) {
+            appliedExerciseChangeSeq = request
+            lastAutoLoggedStepKey = null
+            loggedAwaitingAdvance = null
+            dropPendingAutoCompleteFire()
+            noteChangeAttachment()
+        } else {
+            // Sent, but no longer the change to show (the screen moved on meanwhile).
+            disableWeight()
+            restoreChangeDeclaration()
+        }
+        applied
+    }
+
+    /** Unit tests only: how many sets [logCompletedSetInternal] has counted as committed. */
+    internal fun committedSetCountForTest(): Long = committedSetSeq.get()
+
+    /** Unit tests only: run on the logging thread once a set is saved and broadcast, before the routine advances. */
+    @Volatile
+    internal var beforeLogSetAdvanceForTest: (() -> Unit)? = null
+
+    /** Unit tests only: run on the logging thread as a log that saved a set is about to finish. */
+    @Volatile
+    internal var beforeLogSetFinishForTest: (() -> Unit)? = null
+
+    /** The "Complete & Log Set" button. */
     fun logCompletedSet(repsOverride: Int? = null) {
         if (_uiStateFlow.value.authRequired) return
-        scope.launch { logCompletedSetInternal(repsOverride) }
+        // The set the lifter tapped on. A tap made just as another log (e.g. the Auto-Complete timer)
+        // logs this set must not log the next step as a second set: skipped if this set was logged
+        // (or asked about) by the time it runs. One made once a set shows as logged is for the next
+        // set: it waits for that log to finish instead of being dropped. Skipped quietly if the kiosk
+        // locked while it waited, but not while the lock is only being checked (authChecking): the
+        // kiosk is in use then (at startup, after a sync settings change), and that check can take
+        // seconds, so the tap would be lost.
+        val tap = tapSet()
+        scope.launch {
+            logCompletedSetInternal(
+                repsOverride,
+                guard = { ui, _ -> !ui.authRequired && isTapStillOpen(tap) },
+                waitIfBusy = true,
+                tellIfAwaitingAdvance = true
+            )
+        }
     }
 
     /** The set (see [setKeyOf]) and workout session that the open "No reps counted" prompt asks about. */
@@ -2513,6 +3923,29 @@ class SwonalRepository(
 
     @Volatile
     private var repConfirmTarget: RepConfirmTarget? = null
+
+    /** What a tap was for: its set ([setKeyOf]), and [committedSetSeq] and [repConfirmTarget] at the tap. */
+    private data class SetTap(val setKey: String, val committedSeq: Long, val prompt: RepConfirmTarget?)
+
+    /** Read under [telemetryLock], so it is what the screen showed: the logged step or the next one. */
+    private fun tapSet(setKey: String? = null): SetTap = synchronized(telemetryLock) {
+        SetTap(setKey ?: setKeyOf(_uiStateFlow.value), committedSetSeq.get(), repConfirmTarget)
+    }
+
+    /**
+     * Whether [tap]'s set is still neither logged nor asked about since the tap. Logged: a set
+     * committed since, unless that was the only one and another set (the lifter had moved on while
+     * it saved); Free Lift sets of one exercise share a key, so any one since counts. Asked about:
+     * a "No reps counted" prompt opened for it since (a second tap while the first was asking).
+     * Called under [telemetryLock].
+     */
+    private fun isTapStillOpen(tap: SetTap): Boolean {
+        val since = committedSetSeq.get() - tap.committedSeq
+        val notLogged = since == 0L || (since == 1L && lastCommittedSetKey != tap.setKey)
+        val prompt = repConfirmTarget
+        val notAsked = prompt === tap.prompt || prompt?.setKey != tap.setKey
+        return notLogged && notAsked
+    }
 
     /**
      * "No reps counted" prompt: log the entered count, but only for the set that opened the prompt.
@@ -2526,23 +3959,116 @@ class SwonalRepository(
             _effectsFlow.tryEmit(KioskEffect.ShowMessage(PROMPT_SET_CHANGED))
             return
         }
+        // As for the button: a set logged since this tap (e.g. by the Auto-Complete timer) is not
+        // logged twice; the kiosk says so. Skipped quietly if the kiosk locked while it waited (not
+        // while the lock is only being checked, as for the button).
+        val tap = tapSet(target.setKey)
         scope.launch {
-            logCompletedSetInternal(reps, expectedSetKey = target.setKey, expectedSessionId = target.sessionId)
+            logCompletedSetInternal(
+                reps,
+                guard = { ui, _ ->
+                    !ui.authRequired && isTapStillOpen(tap).also { open ->
+                        if (!open) _effectsFlow.tryEmit(KioskEffect.ShowMessage(PROMPT_SET_CHANGED))
+                    }
+                },
+                waitIfBusy = true,
+                tellIfAwaitingAdvance = true,
+                expectedSetKey = target.setKey,
+                expectedSessionId = target.sessionId
+            )
         }
     }
 
+    /**
+     * @param guard checked right after this call owns [logSetMutex] (so no other log can run
+     *   between the check and the log), with the UI state and telemetry the set will be logged
+     *   from, both read in the same [telemetryLock] block it runs in; `false` skips the log.
+     * @param waitIfBusy whether to wait (up to [LOG_SET_WAIT_MS]) for a log that is already
+     *   running, then check [guard]; if that log is still running after it, the kiosk says so.
+     * @param onBusy called instead when another log is already running and [waitIfBusy] is false.
+     * @param tellIfAwaitingAdvance whether to say why nothing is logged when the step shown is
+     *   already logged and waiting to advance ([loggedAwaitingAdvance]): the button does,
+     *   automatic logs skip it quietly.
+     * @param askIfNoneCounted with no [repsOverride] and nothing counted, whether to ask "No reps
+     *   counted" (the button does); otherwise nothing is logged.
+     * @param expectedSetKey if set, log only while this is still the set ([setKeyOf]) and the
+     *   workout ([expectedSessionId]) the reps belong to; otherwise say [setChangedMessage].
+     */
     private suspend fun logCompletedSetInternal(
         repsOverride: Int? = null,
+        guard: ((KioskUiState, TelemetryFrame) -> Boolean)? = null,
+        waitIfBusy: Boolean = false,
+        onBusy: (() -> Unit)? = null,
+        tellIfAwaitingAdvance: Boolean = false,
+        askIfNoneCounted: Boolean = true,
         expectedSetKey: String? = null,
         expectedSessionId: String? = null,
         setChangedMessage: String = PROMPT_SET_CHANGED
     ) {
-        if (!logSetInFlight.compareAndSet(false, true)) return
+        if (waitIfBusy) {
+            // A flag, not the result: the timeout can still fire once the block has returned.
+            var owned = false
+            withTimeoutOrNull(LOG_SET_WAIT_MS) {
+                logSetMutex.lock()
+                owned = true
+            }
+            if (!owned) {
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage(LOG_SET_BUSY))
+                return
+            }
+        } else if (!logSetMutex.tryLock()) {
+            onBusy?.invoke()
+            return
+        }
+        var committed = false
+        var counted = false
+        var loggedSetKey = ""
+        // Counts the saved set (see committedSetSeq) once. Called under telemetryLock, in the same
+        // block that makes it show as logged.
+        fun countCommitted() {
+            if (!committed || counted) return
+            counted = true
+            lastCommittedSetKey = loggedSetKey
+            committedSetSeq.incrementAndGet()
+        }
         // A tap on an attachment while the set is logged (the reads below suspend) wins over a
         // free-lift partner rotation's attachment (same exercise); a routine's next step still applies.
         val gateGeneration = motorAccessoryGate.generation
         try {
-            val ui = _uiStateFlow.value
+            // One snapshot for both the guard and the log, taken in the same telemetryLock block the
+            // guard runs in (the Auto-Complete guard takes it again; it is reentrant): frames, the
+            // timer, step and exercise changes and safety events all change under that lock, so
+            // nothing lands between what is checked and what is logged. The change requests made so
+            // far are counted with it: a step, exercise or workout change asked for after this (it
+            // may still be waiting for the weight to go off) is what the lifter wants instead of
+            // this set's advance.
+            var changeSeqAtLog = 0L
+            var awaitingAdvanceMessage: String? = null
+            val snapshot = synchronized(telemetryLock) {
+                val ui = _uiStateFlow.value
+                val telemetry = _telemetryFlow.value
+                changeSeqAtLog = exerciseChangeSeq.get()
+                if (guard == null || guard(ui, telemetry)) {
+                    awaitingAdvanceMessage = loggedAwaitingAdvance?.takeIf { it.isShownIn(ui) }?.message
+                    ui to telemetry
+                } else {
+                    null
+                }
+            }
+            val (ui, telemetry) = snapshot ?: return
+            // However this set is being logged (button, timer, release, voice), its countdown is done.
+            cancelAutoComplete()
+            // This step's set is already logged; it is waiting for the weight to go off (or the
+            // motor to be reachable) and Next. Held for the motor but a link is up again: only Next
+            // (with the weight off) is left to do.
+            val heldMessage = awaitingAdvanceMessage?.let {
+                val linkUp = (localDaemon.connected.value || canSendMotorViaServer()) && !motorBoardLinkLost()
+                if (it == SET_LOGGED_MOTOR_UNREACHABLE && linkUp) SET_LOGGED_WEIGHT_ON else it
+            }
+            if (heldMessage != null) {
+                if (tellIfAwaitingAdvance) _effectsFlow.tryEmit(KioskEffect.ShowMessage(heldMessage))
+                return
+            }
             val user = ui.activeUser ?: return
             val exercise = ui.activeExercise ?: run {
                 // Say why instead of silently doing nothing (never log against a substitute exercise).
@@ -2550,7 +4076,6 @@ class SwonalRepository(
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
                 return
             }
-            val telemetry = _telemetryFlow.value
             val step = ui.currentStep
             if (expectedSetKey != null &&
                 (setKeyOf(ui) != expectedSetKey ||
@@ -2566,6 +4091,8 @@ class SwonalRepository(
             val reps = when (val decision = SetRepsPolicy.decide(repsOverride, countedReps, step?.targetReps)) {
                 is SetRepsPolicy.Decision.Log -> decision.reps
                 is SetRepsPolicy.Decision.Confirm -> {
+                    // An automatic log (the Auto-Complete timer) with nothing held logs nothing, quietly.
+                    if (!askIfNoneCounted) return
                     // Nothing counted and no explicit count: never log a guessed rep count; ask instead.
                     // The prompt is modal and covers WEIGHT OFF, and the weight can still be on here
                     // (no rep counted yet, or a set already logged with the weight on), so release it
@@ -2582,6 +4109,10 @@ class SwonalRepository(
                     return
                 }
             }
+            // Where this set was logged; the routine advances from here, not from wherever the UI is now.
+            val loggedSteps = ui.routineSteps
+            val loggedIdx = ui.currentStepIdx
+            val loggedExerciseId = ui.activeExerciseId
 
             var sessionId = ui.sessionState.activeSessionId
             if (sessionId == null) {
@@ -2611,6 +4142,11 @@ class SwonalRepository(
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(err.message ?: "Failed to log set"))
                 return
             }
+            committed = true
+            loggedSetKey = setKeyOf(ui)
+            // Free Lift stays on this exercise, so a tap from now on is for its next set. A routine
+            // step counts once the routine has advanced from it (or holds it as logged), below.
+            if (loggedSteps.isEmpty()) synchronized(telemetryLock) { countCommitted() }
             // Logged (counted, entered or auto-logged): the next set starts at 0.
             resetSetReps()
 
@@ -2661,65 +4197,253 @@ class SwonalRepository(
                 }
             }
 
-            // Advance routine step if active. The advance is from the step this set was logged against
-            // (captured above, before the reads that suspend): if the lifter stepped by hand, started
-            // another routine or finished meanwhile, that stands and this advance does nothing.
+            // A Partner Work-In rotation sets the partner's weight inside logSet, but that is
+            // skipped while the weight is engaged (never change weight under load). Still owed?
+            // Compared with what setWeight sends for it: within the daemon's weight range, which the
+            // engine's rotation target (5-200 lb) can be outside.
+            val rotation = resp.partnerRotation
+            val rotationLoad = rotation?.let { weightCommandFor(it.targetWeightLb, telemetry.profileMode, telemetry.modifierPct) }
+            val rotationWeightOwed = rotationLoad != null &&
+                _telemetryFlow.value.targetWeightLb != rotationLoad.weightLb
+            // The owed weight is only for the lifter it was rotated to; someone may have picked
+            // another lifter since. Read the engine's session state, not the UI copy: logSet's
+            // rotation and the lifter picker (switchUser) both update it synchronously, while the
+            // UI copy follows through a collector and can still show the previous lifter right
+            // after the rotation, which would skip the owed weight for no reason.
+            val onRotatedLifter = {
+                rotation == null || localEngine.getSessionState().activeUserId == rotation.rotatedToUserId
+            }
+
+            // Advance routine step if active. The advance is from the step this set was logged
+            // against (captured above, before the reads that suspend).
+            val sessionLogged = sessionId
+            // The lifter may have stepped (Next/Prev), finished or switched while this set was
+            // saving or during the disengage wait. The set stays logged; just don't advance.
+            // Same routine run by identity: only starting a routine replaces the list, so this also
+            // catches a restart of the same routine. Not the UI's session id: a server
+            // session_state broadcast can overwrite it with the server's own value at any time.
+            val showsLoggedStep = { now: KioskUiState ->
+                now.routineSteps === loggedSteps &&
+                    now.currentStepIdx == loggedIdx &&
+                    now.activeExerciseId == loggedExerciseId
+            }
+            // Nor if they asked for another step, exercise or workout that is still waiting for the
+            // weight to go off (the screen only changes once it is).
+            val stillOnLoggedStep = { now: KioskUiState ->
+                showsLoggedStep(now) && exerciseChangeSeq.get() == changeSeqAtLog
+            }
+            // Not advancing while the logged step is still shown: don't log it again meanwhile.
+            // Unless a change has applied since the log: then the lifter came back to this step
+            // themselves (e.g. Next, then Prev, with the weight off), and it is theirs to log again.
+            fun holdLoggedStep(message: String = SET_LOGGED_WEIGHT_ON) {
+                synchronized(telemetryLock) {
+                    if (showsLoggedStep(_uiStateFlow.value) && appliedExerciseChangeSeq <= changeSeqAtLog) {
+                        loggedAwaitingAdvance = LoggedStep(loggedSteps, loggedIdx, loggedExerciseId, user.id, message)
+                    }
+                    // A tap from now on is told the step is held, or is for the step shown now.
+                    countCommitted()
+                }
+            }
+            beforeLogSetAdvanceForTest?.invoke()
             val updatedUi = _uiStateFlow.value
-            if (ui.routineSteps.isNotEmpty()) {
-                if (!updatedUi.isSameRoutineStepAs(ui)) return
-                val nextIdx = ui.currentStepIdx + 1
-                if (nextIdx < ui.routineSteps.size) {
-                    val nextStep = ui.routineSteps[nextIdx]
-                    val nextEx = updatedUi.exercises.firstOrNull { it.id == nextStep.exerciseId }
-                    // Resolve for whoever lifts next (the rotated partner, in Work-In). The partner's
-                    // weight was already set by the engine, so only a solo advance sets it here.
-                    // A new exercise: apply its attachment even if the lifter tapped one while the set
-                    // was being logged (that tap was for the set just finished).
-                    // Whoever the engine says lifts now, not effectiveUid: a switch back while the
-                    // history loaded makes that stale (an ordinary rotation still resolves for B).
-                    // Publishing the step and applying its attachment are one unit under
-                    // switchAccessoryLock, shared with stepRoutine and a lifter switch's commit. If the
-                    // lifter stepped by hand while the set was logged, that step stands and this
-                    // advance does nothing.
-                    val advanced = synchronized(switchAccessoryLock) {
-                        val cur = _uiStateFlow.value
-                        if (!cur.isSameRoutineStepAs(ui)) {
-                            false
-                        } else {
-                            _uiStateFlow.update {
-                                it.copy(currentStepIdx = nextIdx, activeExerciseId = nextStep.exerciseId)
-                            }
-                            if (nextEx != null) {
-                                val liftUid = localEngine.getSessionState().activeUserId.ifBlank { effectiveUid }
-                                applyMotorAccessory(_uiStateFlow.value.accessoryFor(nextEx, nextStep, liftUid))
-                            }
-                            true
+            if (loggedSteps.isEmpty()) {
+                // Free Lift: same exercise. A Work-In rotation can change the attachment through the
+                // next partner's default only, so a hand-picked one is kept; skip it if the lifter
+                // has moved on to another exercise meanwhile (selecting it already applied that
+                // one's attachment). The engine's own state says who lifts now (the UI's
+                // sessionState can lag a frame), so a switch back to the previous lifter meanwhile
+                // makes this result stale. The accessory gate holds it until the weight is confirmed
+                // off; it is declared like any attachment the kiosk owes for what it shows.
+                // Read, resolved and applied in one block under telemetryLock, so a step or exercise
+                // change can't land in between and have this put the old one's attachment under it.
+                if (rotation != null) synchronized(telemetryLock) {
+                    val nowUi = _uiStateFlow.value
+                    val ex = nowUi.activeExercise
+                    val stillTheirTurn = localEngine.getSessionState().activeUserId == effectiveUid
+                    if (nowUi.routineSteps.isEmpty() && ex != null && ex.id == exercise.id && stillTheirTurn) {
+                        nowUi.rotationAccessoryChange(ex, user.id, effectiveUid)?.let { change ->
+                            if (motorAccessoryGate.applyIfUnchangedSince(change, gateGeneration)) noteGateAttachment(change)
                         }
                     }
-                    if (!advanced) return
-                    if (resp.partnerRotation == null) {
-                        setWeight(nextStep.targetWeightLb, nextStep.mode, nextStep.modifierPct, allowWhileEngaged = false)
+                }
+                // The partner's weight can still be owed. Only while the kiosk is still on the set
+                // that was just logged: same exercise and session, still Free Lift, the lifter it
+                // was rotated to, and the load it was logged at. The user may have picked another
+                // exercise, a routine, a lifter, a weight or a mode at any point since (while the set
+                // was saving, or during the disengage wait); never put this exercise's partner
+                // weight on their new choice.
+                val stillOnLoggedSet = {
+                    val nowUi = _uiStateFlow.value
+                    val nowFrame = _telemetryFlow.value
+                    onRotatedLifter() &&
+                        nowUi.routineSteps.isEmpty() &&
+                        nowUi.activeExercise?.id == exercise.id &&
+                        nowUi.sessionState.activeSessionId == sessionLogged &&
+                        nowFrame.targetWeightLb == telemetry.targetWeightLb &&
+                        nowFrame.profileMode == telemetry.profileMode &&
+                        nowFrame.modifierPct == telemetry.modifierPct
+                }
+                if (rotation != null && rotationWeightOwed && stillOnLoggedSet()) {
+                    if (isWeightCurrentlyEngaged()) {
+                        disableWeightAndAwait()
+                        if (!stillOnLoggedSet()) return
+                    }
+                    if (isWeightCurrentlyEngaged()) {
+                        _effectsFlow.tryEmit(
+                            KioskEffect.ShowMessage("Set logged, but the weight is still on. Turn it off and check the partner's weight.")
+                        )
+                    } else {
+                        setWeight(rotation.targetWeightLb, telemetry.profileMode, telemetry.modifierPct, allowWhileEngaged = false)
+                    }
+                }
+            } else {
+                if (!stillOnLoggedStep(updatedUi)) {
+                    holdLoggedStep()
+                    return
+                }
+                val nextIdx = loggedIdx + 1
+                if (nextIdx < loggedSteps.size) {
+                    val nextStep = loggedSteps[nextIdx]
+                    val nextEx = updatedUi.exercises.firstOrNull { it.id == nextStep.exerciseId }
+                    // Each step's attachment is the routine item's pick, then the lifter's default,
+                    // then the exercise's own. The logged step's is the one the motor was given for
+                    // it (a pick made on it included). The next step's resolves for whoever the engine
+                    // says lifts now: the rotated partner, in Work-In (a switch back while the history
+                    // loaded makes effectiveUid stale).
+                    val loggedAttachment = synchronized(telemetryLock) { attachmentOwedFor(exercise, ui) }
+                    fun nextAttachment(): String? = nextEx?.let {
+                        val liftUid = localEngine.getSessionState().activeUserId.ifBlank { effectiveUid }
+                        _uiStateFlow.value.accessoryFor(it, nextStep, liftUid)
+                    }
+                    // Nor what the motor is to end up on for the logged step now: a lifter switch or a
+                    // default saved while the set was saved can have applied (or the gate still hold)
+                    // another attachment, declared as the step's own. The next step's must replace it,
+                    // never be shown on top of it.
+                    fun changesExercise(next: String?): Boolean = nextStep.exerciseId != exercise.id ||
+                        (next != null && synchronized(telemetryLock) {
+                            listOfNotNull(
+                                loggedAttachment,
+                                attachmentOwedFor(exercise, _uiStateFlow.value),
+                                motorAccessoryGate.pending
+                            ).any { !next.equals(it, ignoreCase = true) }
+                        })
+                    // The load for the next set: after a rotation the rotation decides it (as before);
+                    // otherwise the step's template. Compare what setWeight would actually send
+                    // (within the daemon's weight range).
+                    val changesLoad = if (rotation != null) {
+                        rotationWeightOwed
+                    } else {
+                        val next = weightCommandFor(nextStep.targetWeightLb, nextStep.mode, nextStep.modifierPct)
+                        val current = _telemetryFlow.value
+                        next.weightLb != current.targetWeightLb ||
+                            next.mode != current.profileMode ||
+                            next.modifierPct != current.modifierPct
+                    }
+                    // Safety invariant: never switch exercise, attachment or weight under load, and
+                    // never show the next step without them. The set may have been logged with the
+                    // weight still on (button or Auto-Complete timer), so turn it off first, and
+                    // advance only once it reads off (stepRoutine does the same).
+                    val needsWeightOff = changesExercise(nextAttachment()) || changesLoad
+                    if (needsWeightOff && isWeightCurrentlyEngaged()) {
+                        disableWeightAndAwait()
+                    }
+                    // The next step's attachment and weight, sent before it is shown. Not SENT if refused
+                    // (the weight reads on again, see applyExerciseChange for how, or the kiosk locked),
+                    // or if no link carried it while there is a motor (sendAttachmentAndWeight).
+                    // The next step's attachment applies after a partner rotation too, when it differs.
+                    // With nothing needing the weight off, that attachment is the logged step's own:
+                    // the weight isn't turned off if it comes on during the send.
+                    val sendNextStep = { nextAccessory: String?, changesAttachment: Boolean, needsOff: Boolean ->
+                        sendAttachmentAndWeight(
+                            nextAccessory?.takeIf { rotation == null || changesAttachment },
+                            disengageIfRefused = needsOff
+                        ) {
+                            when {
+                                rotation == null -> setWeight(
+                                    nextStep.targetWeightLb, nextStep.mode, nextStep.modifierPct,
+                                    allowWhileEngaged = false, owedIfLinkLost = false
+                                )
+                                rotationWeightOwed && onRotatedLifter() -> setWeight(
+                                    rotation.targetWeightLb, telemetry.profileMode, telemetry.modifierPct,
+                                    allowWhileEngaged = false, owedIfLinkLost = false
+                                )
+                                else -> MotorSend.SENT
+                            }
+                        }
+                    }
+                    // Only advance if still on the logged step (the user may have moved on, or asked
+                    // to, while we waited: Finish, Next, a free exercise). Checked, sent and advanced
+                    // in one block, under the lock the kiosk's telemetry frames and a lifter switch's
+                    // commit take (see applyExerciseChange for what that doesn't cover), and never
+                    // shown unless its attachment and weight were sent. update() may run the lambda
+                    // more than once; `advanced` holds the result of the run that was committed.
+                    var stillEngaged = false
+                    var refused = false
+                    var sendResult = MotorSend.SENT
+                    var advanced = false
+                    var needsOffAtSend = needsWeightOff
+                    synchronized(telemetryLock) {
+                        // Resolved again, for whoever lifts now: a lifter switched to while the set was
+                        // saved (or the weight turned off) may need another attachment, which must not
+                        // go out under load either.
+                        val nextAccessory = nextAttachment()
+                        val changesAttachment = changesExercise(nextAccessory)
+                        needsOffAtSend = changesAttachment || changesLoad
+                        stillEngaged = isWeightCurrentlyEngaged()
+                        if (!(needsOffAtSend && stillEngaged) && stillOnLoggedStep(_uiStateFlow.value)) {
+                            // Engaged but nothing to change (same exercise and load): nothing to send.
+                            // Nor anything to hold for if the weight comes on (or the link drops)
+                            // during the send: the step shown keeps its attachment and load either way.
+                            changeAttachmentSend = null
+                            changeWeightSeqAtStart = null
+                            if (!stillEngaged) sendResult = sendNextStep(nextAccessory, changesAttachment, needsOffAtSend)
+                            val sent = !stillEngaged && sendResult == MotorSend.SENT
+                            refused = needsOffAtSend && !sent
+                            if (!refused) {
+                                _uiStateFlow.update {
+                                    advanced = stillOnLoggedStep(it)
+                                    if (advanced) it.copy(currentStepIdx = nextIdx, activeExerciseId = nextStep.exerciseId) else it
+                                }
+                                if (advanced) {
+                                    loggedAwaitingAdvance = null
+                                    noteChangeAttachment()
+                                    // The next step shows: a tap from now on is for it.
+                                    countCommitted()
+                                } else if (needsOffAtSend) {
+                                    // Sent, but a step change was asked for meanwhile: don't leave
+                                    // the next step's attachment and load on under the step shown.
+                                    disableWeight()
+                                }
+                            }
+                        }
+                        // Held: the step shown keeps its declared attachment.
+                        if (!advanced) restoreChangeDeclaration()
+                    }
+                    if (!advanced) {
+                        // Couldn't confirm the weight is off, or reach the motor: the logged step
+                        // stays on screen and nothing more is sent to the motor (if only the weight
+                        // wasn't sent, the attachment went out just before, and the weight was turned
+                        // off again); Next applies the next step once it is off (or reachable). Not
+                        // told if the kiosk locked (that refuses the send too).
+                        val msg = if (refused && sendResult == MotorSend.NO_LINK) SET_LOGGED_MOTOR_UNREACHABLE else SET_LOGGED_WEIGHT_ON
+                        holdLoggedStep(msg)
+                        if ((refused || (needsOffAtSend && stillEngaged)) && stillOnLoggedStep(_uiStateFlow.value) &&
+                            !_uiStateFlow.value.authRequired
+                        ) {
+                            _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
+                        }
+                        return
                     }
                     refreshOverload(effectiveUid, nextStep.exerciseId)
                 } else {
                     finishWorkoutInternal(expectedStep = ui, expectedSessionId = sessionId)
                 }
-            } else if (resp.partnerRotation != null && updatedUi.routineSteps.isEmpty()) {
-                // Free-lift Work-In: same exercise, next partner. Only their default can change the
-                // attachment, so a hand-picked one is kept, and skip it if the lifter has moved on to
-                // another exercise meanwhile (selecting it already applied that one's attachment).
-                // The engine's own state says who lifts now (the UI's sessionState can lag a frame), so a
-                // switch back to the previous lifter meanwhile makes this result stale.
-                val ex = updatedUi.activeExercise
-                val stillTheirTurn = localEngine.getSessionState().activeUserId == effectiveUid
-                if (ex != null && ex.id == exercise.id && stillTheirTurn) {
-                    updatedUi.rotationAccessoryChange(ex, user.id, effectiveUid)?.let {
-                        motorAccessoryGate.applyIfUnchangedSince(it, gateGeneration)
-                    }
-                }
             }
         } finally {
-            logSetInFlight.set(false)
+            if (committed) beforeLogSetFinishForTest?.invoke()
+            // Not counted yet (the workout finished, or an error): counted now, with whatever shows.
+            synchronized(telemetryLock) { countCommitted() }
+            logSetMutex.unlock()
         }
     }
 
@@ -2735,23 +4459,35 @@ class SwonalRepository(
      */
     private suspend fun finishWorkoutInternal(expectedStep: KioskUiState? = null, expectedSessionId: String? = null) {
         // Leave the routine first, then complete its session. Checking the expected step, reading
-        // the session and leaving the routine are one unit under switchAccessoryLock (shared with
-        // stepRoutine, the set-log advance and a lifter switch's commit), so a step or routine start
-        // either lands before (and a set-log finish is dropped) or after (and stands): completing
-        // the old session below can no longer clear it. The free-lift attachment resolves for the
-        // lifter active at that moment.
-        val sessionId: String?
-        val prHits: List<PrHit>
-        synchronized(switchAccessoryLock) {
+        // the session and leaving the routine are one unit under telemetryLock (shared with step,
+        // exercise and workout changes, the set-log advance and a lifter switch's commit), so a step
+        // or routine start either lands before (and a set-log finish is dropped) or after (and
+        // stands): completing the old session below can no longer clear it. The free-lift
+        // attachment resolves for the lifter active at that moment.
+        var sessionId: String? = null
+        var prHits: List<PrHit> = emptyList()
+        val left = synchronized(telemetryLock) {
             val cur = _uiStateFlow.value
             if (expectedStep != null) {
-                if (!cur.isSameRoutineStepAs(expectedStep)) return
-                if (localEngine.getSessionState().activeSessionId != expectedSessionId) return
+                if (!cur.isSameRoutineStepAs(expectedStep)) return@synchronized false
+                if (localEngine.getSessionState().activeSessionId != expectedSessionId) return@synchronized false
             }
+            // Turning the weight off below would otherwise start a countdown (or, with the timer
+            // Off, the release auto-log) for reps left on the counter and log them into a new
+            // session. Both are held off until the routine is cleared and the reps left on the
+            // counter are handed to the finished workout (below), so only a new rep arms the countdown.
+            finishHolds++
             sessionId = expectedSessionId ?: cur.sessionState.activeSessionId
             prHits = cur.sessionPrHits
             val wasInRoutine = cur.routineSteps.isNotEmpty()
+            // What the step shown had (a pick made on it included), to tell whether leaving changes it.
+            val shownAttachment = cur.activeExercise?.let { attachmentOwedFor(it, cur) }
             lastAutoLoggedStepKey = null
+            loggedAwaitingAdvance = null
+            pendingAttachmentResend = null
+            lifterAttachmentPick = null
+            // Nor is a weight a refusal left owed for the workout's step (owedWeight).
+            bumpWeightIntent()
             // The engine's state too (the UI mirrors it), so nothing puts this session back as active.
             sessionId?.let { localEngine.clearActiveSessionIf(it) }
             _uiStateFlow.update {
@@ -2766,16 +4502,32 @@ class SwonalRepository(
             // Back to a free lift: drop the last routine item's pick (e.g. BAR) for the exercise's own.
             // Finishing a free-lift session keeps whatever attachment the lifter chose. The gate holds
             // it until resistance (disabled just below) is confirmed off.
-            if (wasInRoutine) {
-                _uiStateFlow.value.let { ui -> ui.activeExercise?.let { applyMotorAccessory(ui.accessoryFor(it)) } }
+            val freeLiftAttachment = if (wasInRoutine) {
+                _uiStateFlow.value.let { ui -> ui.activeExercise?.let { ui.accessoryFor(it) } }
+            } else {
+                null
             }
+            freeLiftAttachment?.let { applyMotorAccessory(it) }
+            // Out of the workout: no attachment is owed for it any more, unless leaving the routine
+            // changes it. That one is owed until it lands, so it is declared, like a change's.
+            declareAccessory(freeLiftAttachment?.takeUnless { it.equals(shownAttachment, ignoreCase = true) })
+            true
         }
-        disableWeight()
-        skipRestTimer()
-        val completed = if (sessionId != null) {
-            runCatching { localEngine.completeSession(sessionId) }.getOrNull()
-        } else {
-            null
+        if (!left) return
+        cancelAutoComplete()
+        val completed = try {
+            disableWeight()
+            skipRestTimer()
+            sessionId?.let { id -> runCatching { localEngine.completeSession(id) }.getOrNull() }
+        } finally {
+            // The routine is cleared now, so a later weight-off frame has no step to auto-log.
+            synchronized(telemetryLock) {
+                autoCompleteTimer.discardReps()
+                autoCompleteFired = null
+                autoCompleteTickSec = 0
+                finishHolds--
+            }
+            _uiStateFlow.update { it.copy(autoCompleteCountdown = null) }
         }
         resetSetReps()
         if (completed != null) {
@@ -3243,7 +4995,12 @@ class SwonalRepository(
 
     companion object {
         const val MAX_COACH_DELTA_LB = 20.0
+        /** safety_event reason for a button engage the daemon held (expect_accessory, see declareAccessory). */
+        const val ACCESSORY_PENDING = "ACCESSORY_PENDING"
         private const val PROMPT_SET_CHANGED = "The set changed while the rep prompt was open. Nothing was logged."
+        /** How long a tap waits for a set log that is already running (it may be waiting for the weight to go off). */
+        private const val LOG_SET_WAIT_MS = 10_000L
+        private const val LOG_SET_BUSY = "Still saving the last set. Nothing was logged; try again."
 
         /** Covers a slow framework shutdown; cleared early if the power action is aborted or fails. */
         const val POWER_ACTION_ENGAGE_BLOCK_MS = 60_000L
@@ -3254,6 +5011,30 @@ class SwonalRepository(
          * failure) or holds it until reboot. The daemon maintenance lock is held throughout anyway.
          */
         const val POWER_COMMAND_ENGAGE_BLOCK_MS = 180_000L
+
+        /**
+         * How long after a motor link was last seen a command it didn't carry still holds a step
+         * change ([motorLinkExpected]): longer than either link takes to notice a stall (2.5 s) and
+         * retry (backoff up to 4 s local, 8 s server), so a link that drops and comes back holds
+         * the step rather than show it without its setup. Only for a change that keeps the
+         * attachment the motor was last told of: once a motor has been seen this run, one to
+         * another attachment is held for as long as no link carries it (attachmentChangeUntold).
+         */
+        private const val MOTOR_LINK_GRACE_MS = 15_000L
+
+        /**
+         * After the daemon refused a load (require_disengaged), how long loads the kiosk sends by
+         * itself again wait at first (see noteLoadRefusal): longer than a frame or two, so the
+         * frame showing why (weight on, link_lost) is in before anything is tried again.
+         */
+        private const val LOAD_REFUSAL_BACKOFF_MS = 1_000L
+        private const val LOAD_REFUSAL_BACKOFF_MAX_MS = 30_000L
+        /** Refusals this close together are one change's (its attachment and weight): one backoff step. */
+        private const val LOAD_REFUSAL_BURST_MS = 500L
+        /** Refusals further apart than this start the backoff over. */
+        private const val LOAD_REFUSAL_STREAK_MS = 60_000L
+        /** At most one refused-load message this often (each of a change's sends is refused on its own). */
+        private const val LOAD_REFUSED_MESSAGE_GAP_MS = 3_000L
 
         fun findLibrespotDevice(devices: List<MusicDevice>): MusicDevice? {
             return devices.firstOrNull {
