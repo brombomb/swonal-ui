@@ -727,12 +727,22 @@ async def test_overlapping_switches_to_stock_both_wait_for_the_ble_teardown(monk
     assert order == ["listener stopped", "listener stopped", "release_port", "release_port"]
 
 
-@pytest.mark.parametrize("first", ["custom", "stock"])
+@pytest.mark.parametrize("first", ["custom", "custom_motor_fault", "stock"])
 async def test_crossing_stock_and_custom_switches_end_in_the_last_ones_state(monkeypatch, first):
     """A Switch to Custom and a Switch to Stock that cross run one after the other, so the BLE
-    listeners end as the later request left them: running after Custom, stopped after Stock."""
+    listeners end as the later request left them: running after Custom, stopped after Stock.
+    That includes a Custom switch whose motor re-init fails: it still restarts BLE and relaunches
+    the kiosk before it reports the fault, and only then does the Stock switch run."""
     order: list = []
     switcher, ble = _switcher_with_ble_listeners(monkeypatch, order)
+    if first == "custom_motor_fault":
+        switcher.motor_bridge.initialize = AsyncMock(
+            side_effect=motor_bridge_mod.DisengageNotConfirmedError("not confirmed")
+        )
+        first = "custom"
+        expected = ["error", "success"]
+    else:
+        expected = ["success", "success"]
     await ble.start()
     await asyncio.sleep(0)
     proc = _ok_subprocess()
@@ -746,7 +756,7 @@ async def test_crossing_stock_and_custom_switches_end_in_the_last_ones_state(mon
             await asyncio.sleep(0)
             b = asyncio.ensure_future(switches[last]())
             results = await asyncio.gather(a, b)
-        assert [r["status"] for r in results] == ["success", "success"]
+        assert [r["status"] for r in results] == expected
         live = [t for t in ble._tasks if not t.done()]
         if last == "custom":
             assert len(live) == 2 and sorted(ble._task_by_mac) == ["AA:AA", "BB:BB"]
