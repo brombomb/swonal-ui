@@ -65,6 +65,7 @@ import com.swonal.kiosk.ui.dialogs.CompanionQrDialog
 import com.swonal.kiosk.ui.dialogs.DiagnosticsDialog
 import com.swonal.kiosk.ui.dialogs.MusicPickerDialog
 import com.swonal.kiosk.ui.dialogs.PostWorkoutSummaryDialog
+import com.swonal.kiosk.ui.dialogs.AppearanceDialog
 import com.swonal.kiosk.ui.dialogs.ProfileStyleDialog
 import com.swonal.kiosk.ui.dialogs.RepCountDialog
 import com.swonal.kiosk.ui.dialogs.SafetyDisclaimerDialog
@@ -610,6 +611,7 @@ class MainActivity : AppCompatActivity() {
                 anchor = anchor,
                 palette = currentPalette,
                 onOpenProfiles = { showDialogOnce("profiles") { ProfileStyleDialog() } },
+                onOpenAppearance = { showDialogOnce("appearance") { AppearanceDialog() } },
                 onOpenMenu = { showDialogOnce("app_drawer") { AppDrawerDialog() } },
                 onOpenWebPath = { path, title ->
                     when (path) {
