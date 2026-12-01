@@ -51,19 +51,26 @@ export function loggedSetOutcome(body: unknown): LoggedSetOutcome {
   return { newPr: b.newPr === true, partnerRotation: b.partnerRotation != null };
 }
 
-/** Where `singleFlight` keeps the call in flight (a React ref fits). */
+/** Where `singleFlight` keeps the call in flight and the set it is for (a React ref fits). */
 export interface InFlightSlot<T> {
-  current: Promise<T> | null;
+  current: { key: string; promise: Promise<T> } | null;
+}
+
+/** The set a "complete set" is for: the set key plus the tracker generation when it was asked. */
+export function setLogKey(setKey: string, generation: number): string {
+  return `${setKey}#${generation}`;
 }
 
 /**
- * Runs `run` unless a call through the same `slot` is still in flight; then it returns that call's
- * promise instead. A second "complete set" (Send, Enter or voice) while the first one is logging
- * would otherwise post the same set again: the held count is only reset once the POST returns.
- * Both callers get what the one log did. The slot is free again once the call settles.
+ * Runs `run` unless a call for the same `key` is still in flight through `slot`; then it returns
+ * that call's promise instead. A second "complete set" (Send, Enter or voice) for a set that is
+ * still being logged would otherwise post it again: the held count is only reset once the POST
+ * returns. Both callers get what the one log did. A call for another key (the next set, once the
+ * first log reset the count) runs on its own, even while the earlier call finishes. Only the call
+ * that holds the slot frees it when it settles.
  */
-export function singleFlight<T>(slot: InFlightSlot<T>, run: () => T | Promise<T>): Promise<T> {
-  if (slot.current) return slot.current;
+export function singleFlight<T>(slot: InFlightSlot<T>, key: string, run: () => T | Promise<T>): Promise<T> {
+  if (slot.current && slot.current.key === key) return slot.current.promise;
   let started: Promise<T>;
   try {
     started = Promise.resolve(run());
@@ -71,9 +78,9 @@ export function singleFlight<T>(slot: InFlightSlot<T>, run: () => T | Promise<T>
     started = Promise.reject(err);
   }
   const tracked: Promise<T> = started.finally(() => {
-    if (slot.current === tracked) slot.current = null;
+    if (slot.current?.promise === tracked) slot.current = null;
   });
-  slot.current = tracked;
+  slot.current = { key, promise: tracked };
   return tracked;
 }
 

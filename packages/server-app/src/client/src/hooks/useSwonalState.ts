@@ -31,6 +31,7 @@ import { findMissingExerciseId } from '../utils/missingExercise';
 import {
   autoLogReps,
   decideRepsToLog,
+  InFlightSlot,
   isLoggedForCurrentSet,
   isRepConfirmForSet,
   isSameSetGeneration,
@@ -40,6 +41,7 @@ import {
   RepConfirmRequest,
   SetRepTracker,
   setKeyOf,
+  setLogKey,
   singleFlight,
   trackSetReps,
 } from '../utils/setReps';
@@ -1194,12 +1196,17 @@ export function useSwonalState() {
     ]
   );
 
-  // "Complete set" for the voice and coach actions: single-flight, so a second Send, Enter or voice
-  // command while the first is logging reports that log instead of posting the same set again.
-  const completeSetInFlightRef = useRef<Promise<LogSetResult> | null>(null);
+  // "Complete set" for the voice and coach actions: single-flight per set, so a second Send, Enter or
+  // voice command for a set that is still being logged reports that log instead of posting it again.
+  // Keyed by the set and its generation when asked: once the first log reset the count, a "complete
+  // set" for the next set logs that set, even while the first log is still finishing.
+  const completeSetInFlightRef = useRef<InFlightSlot<LogSetResult>['current']>(null);
   const completeSet = useCallback(
-    () => singleFlight(completeSetInFlightRef, () => logCompletedSet()),
-    [logCompletedSet]
+    () =>
+      singleFlight(completeSetInFlightRef, setLogKey(setKey, setRepTrackerRef.current.generation), () =>
+        logCompletedSet()
+      ),
+    [setKey, logCompletedSet]
   );
 
   /**

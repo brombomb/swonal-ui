@@ -12,11 +12,22 @@ import {
   SetRepTracker,
   setKeyOf,
   type InFlightSlot,
+  setLogKey,
   singleFlight,
   suggestedReps,
   trackSetReps,
 } from '../src/client/src/utils/setReps';
 import { executeCoachSuggestedAction, type VoiceActionHandlers } from '../src/client/src/utils/voiceCommands';
+
+function deferred<T>() {
+  let resolve: (v: T) => void = () => {};
+  let reject: (e: unknown) => void = () => {};
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
 
 describe('decideRepsToLog (issue #16)', () => {
   it('logs counted reps as-is', () => {
@@ -120,7 +131,7 @@ describe('voice "complete set"', () => {
     const h: VoiceActionHandlers = {
       ...handlers('logged').h,
       completeSet: () =>
-        singleFlight(slot, () => {
+        singleFlight(slot, 'u-alex:0:ex-bench#0', () => {
           logs += 1;
           return new Promise<LogSetResult>((resolve) => {
             finishLog = resolve;
@@ -134,6 +145,45 @@ describe('voice "complete set"', () => {
     expect(await first).toMatch(/set logged/i);
     expect(await second).toMatch(/set logged/i);
     expect(logs).toBe(1);
+  });
+
+  it('a "complete set" for the next set logs it, even while the previous log is still finishing', async () => {
+    // As in the hook: the slot is keyed by the set and the tracker generation when asked. The log
+    // resets the held count once its POST returns, then still reads the body, may complete the
+    // workout and refreshes history; the next set's reps can be counted meanwhile (Free Lift: same set key).
+    const key = setKeyOf({ userId: 'u-alex', stepIdx: 0, exerciseId: 'ex-bench' });
+    const tracker = new SetRepTracker();
+    const slot: InFlightSlot<LogSetResult> = { current: null };
+    const posted: number[] = [];
+    const firstPost = deferred<void>();
+    const firstTail = deferred<void>();
+    const log = async (): Promise<LogSetResult> => {
+      const first = posted.length === 0;
+      posted.push(tracker.setReps);
+      if (first) await firstPost.promise;
+      tracker.reset(); // the POST returned: the next set starts at 0
+      if (first) await firstTail.promise;
+      return 'logged';
+    };
+    const h: VoiceActionHandlers = {
+      ...handlers('logged').h,
+      completeSet: () => singleFlight(slot, setLogKey(key, tracker.generation), log),
+    };
+    for (const reps of [0, 3, 5, 0]) tracker.onFrame(reps, key); // 5 reps, then weight off (the V1 reads 0)
+    const first = say(h);
+    const repeat = say(h); // the same set again while its POST runs: shared
+    firstPost.resolve();
+    await new Promise((r) => setTimeout(r, 0));
+    // The first log's tail is still pending; the next set is lifted and completed.
+    for (const reps of [1, 2, 3, 0]) tracker.onFrame(reps, key);
+    expect(tracker.setReps).toBe(3);
+    const next = say(h);
+    expect(posted).toEqual([5, 3]);
+    expect(await next).toMatch(/set logged/i);
+    firstTail.resolve();
+    expect(await first).toMatch(/set logged/i);
+    expect(await repeat).toMatch(/set logged/i);
+    expect(posted).toEqual([5, 3]);
   });
 });
 
@@ -153,17 +203,7 @@ describe('a stored set whose response body is unreadable', () => {
 });
 
 describe('singleFlight', () => {
-  function deferred<T>() {
-    let resolve: (v: T) => void = () => {};
-    let reject: (e: unknown) => void = () => {};
-    const promise = new Promise<T>((res, rej) => {
-      resolve = res;
-      reject = rej;
-    });
-    return { promise, resolve, reject };
-  }
-
-  it('returns the pending call to a second caller and runs once', async () => {
+  it('returns the pending call to a second caller with the same key and runs once', async () => {
     const slot: InFlightSlot<string> = { current: null };
     const d = deferred<string>();
     let runs = 0;
@@ -171,8 +211,8 @@ describe('singleFlight', () => {
       runs += 1;
       return d.promise;
     };
-    const a = singleFlight(slot, run);
-    const b = singleFlight(slot, run);
+    const a = singleFlight(slot, 'set#1', run);
+    const b = singleFlight(slot, 'set#1', run);
     expect(b).toBe(a);
     expect(runs).toBe(1);
     d.resolve('logged');
@@ -180,30 +220,59 @@ describe('singleFlight', () => {
     expect(await b).toBe('logged');
   });
 
+  it('runs a call for another key on its own, and the older call does not free the newer slot', async () => {
+    const slot: InFlightSlot<string> = { current: null };
+    const older = deferred<string>();
+    const newer = deferred<string>();
+    let runs = 0;
+    const a = singleFlight(slot, 'set#1', () => {
+      runs += 1;
+      return older.promise;
+    });
+    const b = singleFlight(slot, 'set#2', () => {
+      runs += 1;
+      return newer.promise;
+    });
+    expect(b).not.toBe(a);
+    expect(runs).toBe(2);
+    older.resolve('first');
+    expect(await a).toBe('first');
+    // Still the newer call's slot: a repeat for set#2 shares it.
+    expect(singleFlight(slot, 'set#2', () => Promise.resolve('again'))).toBe(b);
+    newer.resolve('second');
+    expect(await b).toBe('second');
+    expect(slot.current).toBeNull();
+  });
+
   it('runs again once the call has settled, also after a failure', async () => {
     const slot: InFlightSlot<string> = { current: null };
     let runs = 0;
     await expect(
-      singleFlight(slot, () => {
+      singleFlight(slot, 'set#1', () => {
         runs += 1;
         return Promise.reject(new Error('offline'));
       })
     ).rejects.toThrow('offline');
     expect(slot.current).toBeNull();
     await expect(
-      singleFlight(slot, () => {
+      singleFlight(slot, 'set#1', () => {
         runs += 1;
         throw new Error('sync');
       })
     ).rejects.toThrow('sync');
     expect(slot.current).toBeNull();
     expect(
-      await singleFlight(slot, () => {
+      await singleFlight(slot, 'set#1', () => {
         runs += 1;
         return 'logged';
       })
     ).toBe('logged');
     expect(runs).toBe(3);
+  });
+
+  it('keys a set by its set key and generation', () => {
+    expect(setLogKey('u-alex:0:ex-bench', 2)).not.toBe(setLogKey('u-alex:0:ex-bench', 3));
+    expect(setLogKey('u-alex:0:ex-bench', 2)).not.toBe(setLogKey('u-alex:1:ex-row', 2));
   });
 });
 
