@@ -35,12 +35,12 @@ import {
   isLoggedForCurrentSet,
   isRepConfirmForSet,
   isRoutineStillCurrent,
-  isSameSetGeneration,
   isWorkoutEnded,
   loggedSetOutcome,
   LogSetResult,
   RepConfirmRequest,
   SetRepTracker,
+  setGenerationGuard,
   setKeyOf,
   setLogKey,
   singleFlight,
@@ -1024,6 +1024,10 @@ export function useSwonalState() {
       expectedGeneration?: number
     ): Promise<LogSetResult> => {
       if (!activeUser || !activeExercise) return 'not_logged';
+      // The set this log is for: the prompt's, or the current one now (taken before any await, and in
+      // the same tick as completeSet's single-flight key). If it ends while a request runs (e.g.
+      // another client logs it), this log applies nothing.
+      const isSameSet = setGenerationGuard(setRepTrackerRef.current, expectedGeneration);
       // The routine this set belongs to: if another starts (or this one moves on) while the set is
       // logged, its result mustn't advance or set the attachment and weight over the newer one.
       const routineSeq = workoutStartSeqRef.current;
@@ -1057,10 +1061,10 @@ export function useSwonalState() {
         });
         if (sResp.ok) {
           const sess = (await sResp.json()) as WorkoutSession;
-          // A prompt confirmation whose set ended while the session was created (e.g. a routine
-          // started): don't put this Free Lift session over the newer workout's on this client. The
-          // server's session_state broadcast stays the source of truth.
-          if (!isSameSetGeneration(expectedGeneration, setRepTrackerRef.current.generation)) {
+          // The set ended while the session was created (another client logged it, a routine
+          // started): log nothing, and don't put this Free Lift session over the newer workout's on
+          // this client. The server's session_state broadcast stays the source of truth.
+          if (!isSameSet()) {
             return 'set_changed';
           }
           sessionId = sess.id;
@@ -1070,7 +1074,7 @@ export function useSwonalState() {
       if (!sessionId) return 'not_logged';
       // Once more right before the write (after any Free Lift session request): narrows the window in
       // which the set can be logged elsewhere. Closing it fully needs the server to reject a duplicate.
-      if (!isSameSetGeneration(expectedGeneration, setRepTrackerRef.current.generation)) {
+      if (!isSameSet()) {
         return 'set_changed';
       }
 

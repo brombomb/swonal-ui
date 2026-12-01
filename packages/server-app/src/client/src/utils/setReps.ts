@@ -120,14 +120,19 @@ export function isRepConfirmForSet(
 }
 
 /**
- * Whether a log for the set with generation `expected` may still apply its results. A log from the
- * "No reps counted" prompt carries the generation of the set that opened it; any set boundary since
- * then (another client logged it, a workout started or ended, user/step/exercise changed) means its
- * results must not be applied, not even the Free Lift session its request created. A log without
- * an expected generation (a direct tap) always applies.
+ * The set a log is for, fixed when the log starts: the generation of the set that opened the "No
+ * reps counted" prompt, or, for any other log (a tap, voice, auto-log), the tracker's generation
+ * at that moment. Returns whether that set is still current. Any set boundary since then (another
+ * client logged it, a workout started or ended, user/step/exercise changed) means the log must not
+ * apply its results, not even the Free Lift session its request created. A Free Lift's own session
+ * appearing is not a boundary, so a normal first set still logs.
  */
-export function isSameSetGeneration(expected: number | undefined, current: number): boolean {
-  return expected === undefined || expected === current;
+export function setGenerationGuard(
+  tracker: { readonly generation: number },
+  expectedGeneration?: number
+): () => boolean {
+  const generation = expectedGeneration ?? tracker.generation;
+  return () => tracker.generation === generation;
 }
 
 /**

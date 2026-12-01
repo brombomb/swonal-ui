@@ -5,12 +5,12 @@ import {
   isLoggedForCurrentSet,
   isRepConfirmForSet,
   isRoutineStillCurrent,
-  isSameSetGeneration,
   isWorkoutEnded,
   loggedSetOutcome,
   type LogSetResult,
   parseEnteredReps,
   SetRepTracker,
+  setGenerationGuard,
   setKeyOf,
   type InFlightSlot,
   setLogKey,
@@ -466,21 +466,33 @@ describe('set generation', () => {
 });
 
 describe('a log applies its results only while its set is current', () => {
-  it('a direct tap (no expected generation) always applies', () => {
-    expect(isSameSetGeneration(undefined, 0)).toBe(true);
-    expect(isSameSetGeneration(undefined, 7)).toBe(true);
+  it('a log without an expected generation (tap, voice, auto-log) is for the set current when it starts', () => {
+    const tracker = new SetRepTracker();
+    tracker.onFrame(5, 'u-alex:0:ex-bench');
+    const isSameSet = setGenerationGuard(tracker);
+    expect(isSameSet()).toBe(true);
+    tracker.onFrame(6, 'u-alex:0:ex-bench'); // more reps in the same set
+    expect(isSameSet()).toBe(true);
+    // While its POST /sessions runs, another client logs this set: set_logged resets the tracker.
+    tracker.reset();
+    expect(isSameSet()).toBe(false); // so this client doesn't post the same set again
   });
 
-  it('a prompt confirmation applies while its set is current', () => {
-    expect(isSameSetGeneration(3, 3)).toBe(true);
+  it('a prompt confirmation is for the set that opened the prompt', () => {
+    const tracker = new SetRepTracker();
+    const opened = tracker.generation;
+    expect(setGenerationGuard(tracker, opened)()).toBe(true);
+    tracker.reset(); // e.g. a routine started, or the set was logged elsewhere, before the confirm
+    // Checked against the prompt's generation, not the one current when the confirmation started.
+    expect(setGenerationGuard(tracker, opened)()).toBe(false);
   });
 
   it('a prompt confirmation whose set ended meanwhile applies nothing (not even its Free Lift session)', () => {
     // E.g. a routine started while the confirmation's POST /sessions ran: its reset bumped the generation.
     const tracker = new SetRepTracker();
-    const expected = tracker.generation;
+    const isSameSet = setGenerationGuard(tracker, tracker.generation);
     tracker.reset();
-    expect(isSameSetGeneration(expected, tracker.generation)).toBe(false);
+    expect(isSameSet()).toBe(false);
   });
 });
 
