@@ -41,7 +41,41 @@ This software drives real motorized cables capable of **200 lb** of resistance. 
 
 ---
 
-## 3. Recurring CodeRabbit & Review Pitfalls (Check Before Pushing)
+## 3. Repository Skills (Read When Relevant)
+
+Not all AI agents auto-discover `.agents/skills/`. Before modifying an area below, read its `SKILL.md`:
+
+| Area | Skill File |
+| --- | --- |
+| Monorepo workflow, Tonal hardware safety, API 23, release checks | `.agents/skills/swonal-tonal-workflow/SKILL.md` |
+| `packages/tonal-daemon` FastAPI routes, WebSockets, SSE | `.agents/skills/fastapi/SKILL.md` |
+| `packages/server-app` Prisma queries & transactions | `.agents/skills/prisma-client-api/SKILL.md` |
+| `packages/server-app/src/client` React UI & performance | `.agents/skills/vercel-react-best-practices/SKILL.md` |
+| `packages/server-app` Vitest unit tests | `.agents/skills/vitest/SKILL.md` |
+
+---
+
+## 4. Android Kiosk Best Practices (Tonal V1 / 24" Vertical Screen / API 23)
+
+- **Lifecycle-aware collection:** Collect Flows inside `viewLifecycleOwner.lifecycleScope.launch { viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) { ... } }` (or `lifecycleScope` in `Activity`). Never use `GlobalScope` or leak `Activity`/`View` references across callbacks.
+- **30 Hz telemetry hot path:** Keep telemetry rendering allocation-free — cache and diff discrete labels/drawables instead of allocating new `Drawable`s or triggering `requestLayout()` every frame.
+- **Main-thread discipline:** Run all SQLite, disk, network, BLE GATT setup, and root shell I/O on `Dispatchers.IO`; post UI updates safely and check `isAdded` / `!isFinishing && !isDestroyed` before touching views or `FragmentManager`.
+- **Dialog & process-death safety:** Pass `DialogFragment` state via `Bundle` `arguments` (never unpersisted mutable fields), use `showDialogOnce(tag)` guarded by `!isStateSaved`, and ensure dialog windows feed `IdleActivityTracker.noteActivity()`.
+- **Touch & theme ergonomics:** Use generous touch targets (`>= 48dp`) suitable for a 24" vertical wall screen, and always use `SwonalThemeTokens` / `SwonalFonts` (avoid hardcoded dark-only colors that break light theme).
+
+---
+
+## 5. Security & Privacy Invariants
+
+- **Secrets at rest & in transit:** Store tokens, session cookies, API keys, and webhooks via `SwonalPreferences` (Android Keystore AES-256-GCM) — never in plaintext `SharedPreferences`, logs, or URL query strings. Always pass API/WebSocket tokens in HTTP headers.
+- **Network boundaries:** `tonal-daemon` must remain loopback-only (`127.0.0.1`); preserve `normalizeLoopbackDaemonUrl()`. Never expose unauthenticated motor-control endpoints to the LAN.
+- **Injection & root-command safety:** Use parameterized SQLite/Prisma queries only. Validate URLs, file paths, and inputs strictly — never interpolate untrusted strings into root (`su -c`) shell commands.
+- **PII scrubbing:** Strip local IPs, tokens, emails, webhooks, and lifter profile names from bug reports and exported diagnostic logs.
+- **Auth lock enforcement:** Enforce `authRequired` on all mutating UI, REST, and WebSocket actions — **except** emergency `WEIGHT OFF` (`disableWeight()`), which must always remain permitted.
+
+---
+
+## 6. Recurring CodeRabbit & Review Pitfalls (Check Before Pushing)
 
 These issues repeatedly show up in PR reviews — verify each one before opening a PR:
 
@@ -75,7 +109,7 @@ These issues repeatedly show up in PR reviews — verify each one before opening
 
 ---
 
-## 4. Verification Commands (Run Locally Before Opening a PR)
+## 7. Verification Commands (Run Locally Before Opening a PR)
 
 Run the checks for every package you touched:
 
