@@ -3,6 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { z } from 'zod';
+import { Exercise, Prisma } from '@prisma/client';
 import { AccessorySchema } from '../accessories';
 import { prisma } from '../db';
 import {
@@ -440,30 +441,48 @@ const PUBLIC_USER_SELECT = {
         return;
       }
       const allowed = serializeAllowedPositions({ allowedHeights, allowedRotations, allowedAngles });
-      const fields = explicitFieldsForCreate({
+      const given = {
         muscleGroup,
         muscleGroups,
         unilateral: unilateral ?? isUnilateral ?? false,
         place,
         sides,
         tracking,
-      });
-      const created = await prisma.exercise.upsert({
-        where: { name: rest.name },
-        create: {
-          ...rest,
-          ...allowed,
-          ...fields,
-          mediaUrl: rest.mediaUrl || null,
-        },
-        update: {
-          ...rest,
-          ...allowed,
-          ...fields,
-          mediaUrl: rest.mediaUrl || null,
-          deletedAt: null,
-        },
-      });
+      };
+      // A POST for a name that exists replaces that row (as before), except the newer fields: there it is
+      // an update, so a client that doesn't send them (an older one) keeps the stored values instead of
+      // resetting them to the defaults. The write only goes through while the stored list and sides it
+      // was worked out from are unchanged, and reads again otherwise.
+      let created: Exercise | null = null;
+      for (let attempt = 1; created === null; attempt++) {
+        if (attempt > 5) {
+          res.status(409).json({ error: 'The exercise kept changing during this update; try again.' });
+          return;
+        }
+        const existing = await prisma.exercise.findUnique({ where: { name: rest.name } });
+        if (!existing) {
+          try {
+            created = await prisma.exercise.create({
+              data: { ...rest, ...allowed, ...explicitFieldsForCreate(given), mediaUrl: rest.mediaUrl || null },
+            });
+          } catch (err) {
+            // Created by a concurrent request in between: update that one instead.
+            if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002')) throw err;
+          }
+          continue;
+        }
+        const { count } = await prisma.exercise.updateMany({
+          where: { id: existing.id, muscleGroups: existing.muscleGroups, sides: existing.sides },
+          data: {
+            ...rest,
+            ...allowed,
+            ...fieldsForUpdate(given, existing),
+            mediaUrl: rest.mediaUrl || null,
+            deletedAt: null,
+          },
+        });
+        if (count === 1) created = await prisma.exercise.findUniqueOrThrow({ where: { id: existing.id } });
+      }
       bridge.broadcastToClients({ type: 'exercises_updated' });
       res.status(201).json(toApiExerciseRow(created));
     } catch (err) {

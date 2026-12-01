@@ -125,6 +125,40 @@ describe('Exercise fields muscleGroups, place, sides, tracking', () => {
     expect((await send('POST', '/api/exercises', { name: name('no group') })).status).toBe(400);
   });
 
+  it('REST create for a name that exists keeps the newer fields an older client leaves out', async () => {
+    const exName = name('repost');
+    const first = await create({
+      name: exName,
+      muscleGroups: ['Back', 'Arms'],
+      place: 'off-tonal',
+      sides: 'alternating',
+      tracking: 'time',
+    });
+    ids.push(first.id);
+    // An older client repeating its POST: only the old fields.
+    const again = await send('POST', '/api/exercises', { name: exName, muscleGroup: 'Back', unilateral: true, notes: 'cue' });
+    expect(again.status).toBe(201);
+    expect(await again.json()).toMatchObject({ id: first.id, notes: 'cue' });
+    expect(await stored(first.id)).toEqual({
+      muscleGroup: 'Back',
+      muscleGroups: '["Back","Arms"]',
+      unilateral: true,
+      place: 'off-tonal',
+      sides: 'alternating',
+      tracking: 'time',
+    });
+    // The old fields it does send still apply, with the same rules as a PATCH.
+    await send('POST', '/api/exercises', { name: exName, muscleGroup: 'Arms', unilateral: false });
+    expect(await stored(first.id)).toMatchObject({
+      muscleGroup: 'Arms',
+      muscleGroups: '["Arms","Back"]',
+      unilateral: false,
+      sides: 'together',
+      place: 'off-tonal',
+      tracking: 'time',
+    });
+  });
+
   it('REST rejects unknown values', async () => {
     for (const bad of [{ place: 'gym' }, { sides: 'both' }, { tracking: 'sets' }]) {
       const res = await send('POST', '/api/exercises', { name: name(`bad-${Object.keys(bad)[0]}`), muscleGroup: 'Legs', ...bad });
