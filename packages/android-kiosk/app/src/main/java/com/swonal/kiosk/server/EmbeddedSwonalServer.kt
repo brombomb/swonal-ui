@@ -593,7 +593,7 @@ class EmbeddedSwonalServer(
                         return
                     }
                     val mod = obj["modifier_pct"]?.jsonPrimitive?.intOrNull?.coerceIn(0, 100)
-                    if (repo.setWeight(w, profile, mod, allowWhileEngaged = false) == MotorSend.REFUSED) {
+                    if (repo.setWeight(w, profile, mod, allowWhileEngaged = false, byLifter = true) == MotorSend.REFUSED) {
                         sendRefusal("set_weight")
                     }
                 }

@@ -6,6 +6,7 @@ import com.swonal.kiosk.db.collectSyncPushRequest
 import com.swonal.kiosk.db.markPushedClean
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.model.CoachSuggestedAction
+import com.swonal.kiosk.model.ExercisePref
 import com.swonal.kiosk.model.LOAD_REFUSED_ENGAGED
 import com.swonal.kiosk.model.LOAD_REFUSED_LINK_LOST
 import com.swonal.kiosk.model.QueuedWorkoutPayload
@@ -5492,5 +5493,181 @@ class StepChangeWeightOffTest {
         switchTo("Cal")
         delay(200)
         assertEquals(55.0, repo.owedWeightForTest(), "the kiosk's own weight was dropped as Bea's")
+    }
+
+    @Test
+    fun `a remembered weight loaded for a lifter while the board link is down doesn't go out for the next lifter`() = withRepo {
+        startRepo()
+        // Bea has 85 lb remembered in Free Lift on the exercise shown, so picking her loads it; Cal has nothing.
+        val exerciseId = shownExerciseId()
+        val bea = userId("Bea")
+        repo.localEngine.saveExercisePref(ExercisePref(bea, exerciseId, 85.0))
+        repo.localEngine.createUser("Cal")
+        repo.refreshAppState()
+        switchTo("Alex")
+        daemonReports(weightOn = false, linkLost = true)
+        switchTo("Bea")
+        awaitOwedWeight(85.0)
+        switchTo("Cal")
+        clearCommands()
+        // The link is back with the weight off: Bea's remembered weight doesn't go out for Cal.
+        streamFrames(weightOn = false, forMs = 1_500)
+        assertTrue(motorLog().none { it.startsWith("set_weight:85.0") }, "Bea's weight went out for Cal: ${motorLog()}")
+        assertNull(repo.owedWeightForTest())
+    }
+
+    @Test
+    fun `a server rotation's remembered partner weight owed after a refusal never goes out for another lifter`() = withRepo {
+        startRepo()
+        // A third lifter with no history, so picking him suggests no weight of his own.
+        repo.localEngine.createUser("Cal")
+        workInFreeLift()
+        daemonReports(weightOn = false)
+        val bea = userId("Bea")
+        val exerciseId = shownExerciseId()
+        repo.localEngine.saveExercisePref(ExercisePref(bea, exerciseId, 85.0))
+        repo.refreshAppState()
+        switchTo("Bea")
+        delay(300)
+        // The server rotated Work-In to Bea: her remembered Free Lift weight goes out, flagged, and
+        // the daemon refuses it (the weight came on), so it is owed: as Bea's.
+        refuseLoads.set("ENGAGED")
+        try {
+            repo.handleServerMessageForTest(WsInboundMessage.PartnerRotated(bea, 45.0, exerciseId))
+            awaitOwedWeight(85.0)
+        } finally {
+            refuseLoads.set(null)
+        }
+
+        // Cal is picked while the weight is on (a switch goes ahead under load), then it goes off.
+        daemonReports(weightOn = true)
+        switchTo("Cal")
+        clearCommands()
+        streamFrames(weightOn = false, forMs = 600)
+        assertTrue(motorLog().none { it.startsWith("set_weight:85.0") }, "Bea's weight went out for Cal: ${motorLog()}")
+        assertNull(repo.owedWeightForTest())
+    }
+
+    @Test
+    fun `switching to a lifter loads their remembered weight through the daemon`() = withRepo {
+        startRepo()
+        val bea = userId("Bea")
+        repo.localEngine.saveExercisePref(ExercisePref(bea, shownExerciseId(), 85.0))
+        repo.refreshAppState()
+        switchTo("Alex")
+        daemonReports(weightOn = false)
+        clearCommands()
+        switchTo("Bea")
+        withTimeoutOrNull(5_000) { while (motorLog().none { it.startsWith("set_weight:85.0") }) delay(20) }
+        assertTrue(motorLog().any { it.startsWith("set_weight:85.0") }, "Bea's remembered weight didn't go out: ${motorLog()}")
+    }
+
+    @Test
+    fun `a weight the incoming lifter sets while their switch refreshes isn't replaced by their remembered weight`() = withRepo {
+        startRepo()
+        // Bea has 85 lb remembered in Free Lift on the exercise shown.
+        val bea = userId("Bea")
+        repo.localEngine.saveExercisePref(ExercisePref(bea, shownExerciseId(), 85.0))
+        repo.refreshAppState()
+        switchTo("Alex")
+        daemonReports(weightOn = false)
+        clearCommands()
+        // Bea taps 55 lb as soon as she is shown, while the switch's refresh still runs.
+        repo.afterSwitchPublishedForTest = { repo.setWeight(55.0) }
+        try {
+            switchTo("Bea")
+            withTimeout(5_000) { while (motorLog().none { it.startsWith("set_weight:55.0") }) delay(20) }
+            delay(600) // the switch's refresh and its remembered load are done
+        } finally {
+            repo.afterSwitchPublishedForTest = null
+        }
+        assertTrue(motorLog().none { it.startsWith("set_weight:85.0") }, "Bea's 55 lb was replaced: ${motorLog()}")
+        assertEquals(55.0, repo.latestTelemetryFrame().targetWeightLb)
+    }
+
+    @Test
+    fun `a load the kiosk sends by itself while the switch refreshes doesn't stop the remembered weight`() = withRepo {
+        startRepo()
+        val bea = userId("Bea")
+        repo.localEngine.saveExercisePref(ExercisePref(bea, shownExerciseId(), 85.0))
+        repo.refreshAppState()
+        switchTo("Alex")
+        daemonReports(weightOn = false)
+        clearCommands()
+        // An automatic send (as an owed weight's delivery) while the refresh runs: not the lifter's.
+        repo.afterSwitchPublishedForTest = { repo.setWeight(60.0, allowWhileEngaged = false) }
+        try {
+            switchTo("Bea")
+            withTimeoutOrNull(5_000) { while (motorLog().none { it.startsWith("set_weight:85.0") }) delay(20) }
+        } finally {
+            repo.afterSwitchPublishedForTest = null
+        }
+        assertTrue(motorLog().any { it.startsWith("set_weight:85.0") }, "Bea's remembered weight didn't go out: ${motorLog()}")
+    }
+
+    @Test
+    fun `a weight the incoming lifter sets while their switch refreshes isn't replaced by their PR-based suggestion`() = withRepo {
+        startRepo()
+        // Bea has nothing remembered but a 100 lb PR on the exercise shown: picking her suggests 85 lb.
+        val bea = userId("Bea")
+        val exerciseId = shownExerciseId()
+        repo.localEngine.db.withDb { c ->
+            c.prepare(
+                "INSERT INTO personal_records(id, user_id, exercise_id, one_rep_max_est, max_weight_lb, updated_at, updated_at_ms) " +
+                    "VALUES ('pr-bea', ?, ?, 120.0, 100.0, 'x', 1)"
+            ).useStmt { st ->
+                st.bindText(1, bea)
+                st.bindText(2, exerciseId)
+                st.step()
+            }
+        }
+        repo.refreshAppState()
+        switchTo("Alex")
+        daemonReports(weightOn = false)
+        clearCommands()
+        repo.afterSwitchPublishedForTest = { repo.setWeight(55.0) }
+        try {
+            switchTo("Bea")
+            withTimeout(5_000) { while (motorLog().none { it.startsWith("set_weight:55.0") }) delay(20) }
+            delay(600) // the switch's refresh and its suggestion are done
+        } finally {
+            repo.afterSwitchPublishedForTest = null
+        }
+        assertTrue(motorLog().none { it.startsWith("set_weight:85.0") }, "Bea's 55 lb was replaced: ${motorLog()}")
+        assertEquals(55.0, repo.latestTelemetryFrame().targetWeightLb)
+    }
+
+    @Test
+    fun `launch restore whose weight-off frame went stale during its read waits for a fresh one`() = withRepo {
+        startRepo()
+        // Alex is the lifter shown (no switch: that would take the restore over).
+        assertEquals(userId("Alex"), repo.uiStateFlow.value.activeUser?.id)
+        // Alex last did Front Squat in Free Lift, at 70 lb.
+        val squat = repo.uiStateFlow.value.exercises.first { it.name == "Front Squat" }.id
+        repo.localEngine.saveExercisePref(ExercisePref(userId("Alex"), squat, 70.0))
+        repo.refreshAppState()
+        repo.launchRestoreRetryMs = 200L
+        val shownBefore = shownExerciseId()
+        clearCommands()
+        // The kiosk is ready (start), so the first live weight-off frame starts the restore. No frame
+        // comes while its read runs: by its end, that weight-off frame is stale.
+        val readDone = AtomicBoolean(false)
+        repo.beforeLatestExercisePrefReadForTest = {
+            Thread.sleep(MotorAccessoryGate.TELEMETRY_FRESH_MS + 300L)
+            readDone.set(true)
+        }
+        try {
+            freshOffFrame()
+            withTimeout(5_000) { while (!readDone.get()) delay(10) }
+            delay(300)
+        } finally {
+            repo.beforeLatestExercisePrefReadForTest = null
+        }
+        assertEquals(shownBefore, shownExerciseId(), "restored on a stale weight-off frame")
+        assertTrue(motorLog().none { it.startsWith("set_weight:70.0") }, "sent on a stale weight-off frame: ${motorLog()}")
+        // Fresh weight-off frames: it goes out then.
+        liveFrameShows("Front Squat")
+        withTimeoutOrNull(5_000) { while (motorLog().none { it.startsWith("set_weight:70.0") }) delay(20) }
+        assertTrue(motorLog().any { it.startsWith("set_weight:70.0!") }, "${motorLog()}")
     }
 }

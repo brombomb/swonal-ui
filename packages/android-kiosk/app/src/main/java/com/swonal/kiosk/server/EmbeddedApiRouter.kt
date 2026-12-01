@@ -609,7 +609,8 @@ class EmbeddedApiRouter(
                 repsCompleted = repsCompleted,
                 rpe = rpe,
                 restSeconds = restSeconds,
-                remote = true
+                remote = true,
+                rememberedPartnerWeightLb = repo.remoteFreeLiftPartnerWeightLb(sessionId, exerciseId)
             )
         }.getOrElse { err -> return server.jsonError(Status.CONFLICT, err.message ?: "Set not logged") }
         // logRemoteSet refreshed the kiosk's state already (before any Work-In switch it started).
