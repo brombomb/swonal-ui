@@ -237,6 +237,24 @@ describe('Exercise fields muscleGroups, place, sides, tracking', () => {
     expect(await stored(exId)).toMatchObject({ sides: 'one-side', unilateral: true });
   });
 
+  it('sync: a list whose entries are longer than muscleGroup allows is ignored', async () => {
+    const exId = id('long');
+    const exName = name('long');
+    // 61 characters would become muscleGroup, which a push only takes up to 60.
+    await push([
+      { id: exId, name: exName, muscleGroup: 'Back', muscleGroups: ['x'.repeat(61), 'Back'], updatedAtMs: 10_000 },
+    ]);
+    expect(await stored(exId)).toMatchObject({ muscleGroup: 'Back', muscleGroups: null });
+    const pulled = await pull(exId);
+    expect(pulled).toMatchObject({ muscleGroup: 'Back', muscleGroups: null });
+    // What a pull returns can be pushed back as is.
+    await push([{ ...pulled, updatedAtMs: later(1) }]);
+    await push([
+      { id: exId, name: exName, muscleGroup: 'Back', muscleGroups: ['y'.repeat(60), 'Back'], updatedAtMs: later(2) },
+    ]);
+    expect(await stored(exId)).toMatchObject({ muscleGroup: 'y'.repeat(60) });
+  });
+
   it('sync: a losing write changes none of the fields', async () => {
     const exId = id('lose');
     const exName = name('lose');

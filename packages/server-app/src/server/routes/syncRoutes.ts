@@ -55,9 +55,10 @@ const SyncExerciseSchema = z.object({
   notes: z.string().nullable().optional(),
   mediaUrl: z.string().nullable().optional(),
   // Catalog fields (optional: older peers omit them). Absent, null or invalid = keep the stored value
-  // on update, no value yet on create. muscleGroups also accepts the JSON text a kiosk stores.
+  // on update, no value yet on create. muscleGroups also accepts the JSON text a kiosk stores. Entries
+  // have muscleGroup's limit: the first one becomes muscleGroup, which a later push must still pass.
   muscleGroups: z
-    .preprocess(parseJsonListOrPassThrough, z.array(z.string().max(80)).max(12))
+    .preprocess(parseJsonListOrPassThrough, z.array(z.string().max(60)).max(12))
     .nullish()
     .catch(undefined),
   place: z.enum(PLACES).nullish().catch(undefined),
