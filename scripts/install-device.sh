@@ -589,6 +589,17 @@ EOF
     rm -rf /data/local/tmp/daemon-sync
   '"
 
+  # adb shell on the Tonal (Android 6) always exits 0, so a failed copy above can't stop the
+  # installer by itself. Check that the supervisor landed whole: without it, startup falls back
+  # to launching the daemon directly, with no restart after a crash.
+  LOCAL_SUPERVISOR_SIZE="$(wc -c < "${ROOT_DIR}/packages/tonal-daemon/supervise-daemon.sh" | tr -d ' ')"
+  REMOTE_SUPERVISOR_SIZE="$("${ADB[@]}" shell "su -c 'wc -c < /data/swonal/packages/tonal-daemon/supervise-daemon.sh'" 2>/dev/null | tr -d '\r' | grep -E '^ *[0-9]+ *$' | tr -d ' \n' || true)"
+  if [[ "${REMOTE_SUPERVISOR_SIZE}" != "${LOCAL_SUPERVISOR_SIZE}" ]]; then
+    echo "  [error] supervise-daemon.sh was not installed on the device (${REMOTE_SUPERVISOR_SIZE:-missing} bytes, expected ${LOCAL_SUPERVISOR_SIZE})." >&2
+    echo "          Check free space on /data (df /data), then re-run this installer." >&2
+    exit 1
+  fi
+
   LOCAL_REQ_HASH="$(file_sha256 "${ROOT_DIR}/packages/tonal-daemon/requirements-termux-py38.txt")"
   REMOTE_REQ_HASH="$("${ADB[@]}" shell "cat /data/swonal/.requirements-py38.sha256 2>/dev/null" | tr -d '\r\n')"
 
