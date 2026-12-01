@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.12.1](https://github.com/brombomb/swonal-ui/compare/v2.12.0...v2.12.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **daemon:** disengage and confirm before leaving FAULT or opening the motor link ([#94](https://github.com/brombomb/swonal-ui/issues/94)) ([aa45f21](https://github.com/brombomb/swonal-ui/commit/aa45f21ee725a4312135766d949a90271de50e8b))
+
 ## [2.12.0](https://github.com/brombomb/swonal-ui/compare/v2.11.0...v2.12.0) (2026-12-01)
 
 
