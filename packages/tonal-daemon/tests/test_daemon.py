@@ -3673,6 +3673,43 @@ async def test_cancelled_bring_up_keeps_the_lock_until_its_own_disengage_write_r
         await _stop_loop(bridge)
 
 
+async def test_cancelled_bring_up_keeps_the_lock_until_its_arm_sensor_write_returns(monkeypatch):
+    """The arm-sensor queries that finish a bring-up are worker-thread writes too. Cancelled
+    while one is in flight, the bring-up keeps _cmd_lock until it returns, sends no further
+    query, and ends in FAULT."""
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
+    calls = [0]
+    in_write = threading.Event()
+    release = threading.Event()
+    write_done = threading.Event()
+
+    def blocking_send_raw(*_args, **_kwargs):
+        calls[0] += 1
+        if calls[0] == 1:
+            in_write.set()
+            release.wait(3.0)
+            write_done.set()
+
+    ctrl.send_raw = blocking_send_raw
+    try:
+        init = asyncio.ensure_future(bridge.initialize())
+        assert await _wait_for(in_write.is_set)
+        init.cancel()
+        await asyncio.sleep(0.1)
+        assert not init.done()  # still waiting for the write
+        assert bridge._cmd_lock.locked()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await init
+        assert write_done.is_set()  # the lock was only released after the write returned
+        assert not bridge._cmd_lock.locked()
+        assert calls[0] == 1  # no further arm query after the cancellation
+        assert bridge.state == "FAULT"
+    finally:
+        release.set()
+        await _stop_loop(bridge)
+
+
 async def test_cancelled_bring_up_waits_for_its_weight_off_and_stays_in_fault(monkeypatch):
     """A bring-up cancelled while it waits for a WEIGHT OFF that went past its lock (e.g. daemon
     shutdown) keeps _cmd_lock until that write has finished and its result is recorded, then

@@ -1018,32 +1018,29 @@ class MotorBridge:
         if self.mock_mode or self._controller is None:
             return
         if hasattr(self._controller, "send_raw") and callable(self._controller.send_raw):
+            send_raw = self._controller.send_raw
+
+            async def send(*args: Any, **kwargs: Any) -> None:
+                # Each write runs in a worker thread. If the caller (a bring-up holding
+                # _cmd_lock) is cancelled, wait for the write in flight to return, then stop:
+                # CancelledError ends the sequence, so no further query is sent.
+                await _finish_even_if_cancelled(_invoke_controller(send_raw, *args, **kwargs))
+
             try:
                 msg_1005 = bytes.fromhex("a5 3a 00 00 66 00 01 00 02 00 01 00")
-                await _invoke_controller(self._controller.send_raw, 0x0000, b"", destination=1)
-                await _invoke_controller(
-                    self._controller.send_raw, 0x1005, msg_1005, destination=9
-                )
-                await _invoke_controller(self._controller.send_raw, 0x0001, b"", destination=1)
+                await send(0x0000, b"", destination=1)
+                await send(0x1005, msg_1005, destination=9)
+                await send(0x0001, b"", destination=1)
                 await asyncio.sleep(0.05)
-                await _invoke_controller(self._controller.send_raw, 0x0001, b"", destination=1)
+                await send(0x0001, b"", destination=1)
                 await asyncio.sleep(0.05)
-                await _invoke_controller(self._controller.send_raw, 0x0002, b"", destination=1)
-                await _invoke_controller(self._controller.send_raw, 0x0002, b"", destination=1)
-                await _invoke_controller(
-                    self._controller.send_raw, 0x1026, struct.pack("<H", 9), destination=9
-                )
-                await _invoke_controller(
-                    self._controller.send_raw, 0x1026, struct.pack("<H", 2), destination=2
-                )
+                await send(0x0002, b"", destination=1)
+                await send(0x0002, b"", destination=1)
+                await send(0x1026, struct.pack("<H", 9), destination=9)
+                await send(0x1026, struct.pack("<H", 2), destination=2)
                 # Enable automatic Smart Handle / Bar discovery & link on nRF52 Bobble hub (router src=2 & dest=9)
                 for ble_dest in (2, 9):
-                    await _invoke_controller(
-                        self._controller.send_raw,
-                        MSG_BLE_CONTROL,
-                        bytes([1, 1, 1, 1, 1, 1]),
-                        destination=ble_dest,
-                    )
+                    await send(MSG_BLE_CONTROL, bytes([1, 1, 1, 1, 1, 1]), destination=ble_dest)
             except Exception as exc:
                 logger.debug("Arm sensor query skipped: %s", exc)
 
