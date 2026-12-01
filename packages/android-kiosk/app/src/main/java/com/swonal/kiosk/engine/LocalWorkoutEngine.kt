@@ -872,6 +872,16 @@ class LocalWorkoutEngine(
             )
         )
 
+    /** Per-lifter "Auto-Adjust Weights" preference (default OFF). */
+    suspend fun getAutoAdjustWeights(userId: String): Boolean =
+        db.getSetting(autoAdjustSettingKey(userId)) == "true"
+
+    suspend fun setAutoAdjustWeights(userId: String, enabled: Boolean) {
+        db.setSetting(autoAdjustSettingKey(userId), if (enabled) "true" else "false")
+    }
+
+    private fun autoAdjustSettingKey(userId: String) = "$SETTING_AUTO_ADJUST_WEIGHTS_PREFIX$userId"
+
     /**
      * Progressive overload hint for the pill. [limits] is the daemon's weight range: at its top
      * there is nothing to add, so the hint isn't "ready", and below it the bump stops at the top.
@@ -1135,6 +1145,7 @@ class LocalWorkoutEngine(
 
     companion object {
         const val SETTING_ACTIVE_USER_ID = "active_user_id"
+        const val SETTING_AUTO_ADJUST_WEIGHTS_PREFIX = "auto_adjust_weights:"
         const val SETTING_AUTH_HASH = "auth_passcode_hash"
         const val SETTING_AUTH_TRUST_LOCALHOST = "auth_trust_localhost"
         const val SETTING_LOCAL_API_TOKEN = "local_api_token"

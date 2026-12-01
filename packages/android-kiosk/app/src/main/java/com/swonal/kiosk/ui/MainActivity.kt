@@ -1453,7 +1453,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         val overload = ui.overloadSuggestion
-        if (overload != null && overload.ready) {
+        // On AUTO routine steps Auto-Adjust Weights already handles progression and the older +5 lb hint
+        // could contradict it. Everywhere else (Free Lift, fixed-weight steps) Auto-Adjust doesn't apply.
+        val autoAdjustHandles = ui.autoAdjustWeights && step?.autoWeight == true
+        if (overload != null && overload.ready && !autoAdjustHandles) {
             binding.overloadReadyPill.visibility = View.VISIBLE
             val bump = Units.formatCompactWeight(overload.recommendedBumpLb, ui.activeUnit)
             binding.tvOverloadReady.text = "+$bump ${ui.activeUnit} Ready"

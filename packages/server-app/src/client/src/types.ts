@@ -50,6 +50,8 @@ export interface WorkoutBlockItem {
   targetWeightLb: number;
   /** HANDLES / BAR / ROPE for this item; null/absent = the lifter's default, else the exercise's own. */
   accessory?: AccessoryType | null;
+  /** Kiosk "AUTO" starting weight; the kiosk picks the lifter's first-time weight. */
+  autoWeight?: boolean;
 }
 
 export interface WorkoutBlock {
