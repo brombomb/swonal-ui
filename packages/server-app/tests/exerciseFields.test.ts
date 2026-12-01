@@ -159,6 +159,28 @@ describe('Exercise fields muscleGroups, place, sides, tracking', () => {
     });
   });
 
+  it('REST create for an existing name keeps unilateral and sides when it sends neither', async () => {
+    const ex = await create({ name: name('repost sides'), sides: 'alternating' });
+    ids.push(ex.id);
+    expect((await send('POST', '/api/exercises', { name: ex.name, muscleGroup: 'Legs', notes: 'cue' })).status).toBe(201);
+    expect(await stored(ex.id)).toMatchObject({ unilateral: true, sides: 'alternating' });
+  });
+
+  it('REST create racing a rename of that name never renames the row back', async () => {
+    const ex = await create({ name: name('race') });
+    ids.push(ex.id);
+    // POSTs for the old name overlapping a PATCH that renames the row: each either updated the row
+    // before the rename or, after it, creates a new row under the old name.
+    const renamed = name('race renamed');
+    const posts = Array.from({ length: 20 }, () => send('POST', '/api/exercises', { name: ex.name, muscleGroup: 'Legs' }));
+    const rename = send('PATCH', `/api/exercises/${ex.id}`, { name: renamed });
+    const results = await Promise.all([...posts.slice(0, 10), rename, ...posts.slice(10)]);
+    expect(results.map((r) => r.status).sort()).toEqual([...Array(20).fill(201), 200].sort());
+    expect((await prisma.exercise.findUniqueOrThrow({ where: { id: ex.id } })).name).toBe(renamed);
+    const again = await prisma.exercise.findUnique({ where: { name: ex.name } });
+    if (again) ids.push(again.id);
+  });
+
   it('REST rejects unknown values', async () => {
     for (const bad of [{ place: 'gym' }, { sides: 'both' }, { tracking: 'sets' }]) {
       const res = await send('POST', '/api/exercises', { name: name(`bad-${Object.keys(bad)[0]}`), muscleGroup: 'Legs', ...bad });

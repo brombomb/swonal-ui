@@ -449,10 +449,11 @@ const PUBLIC_USER_SELECT = {
         sides,
         tracking,
       };
-      // A POST for a name that exists replaces that row (as before), except the newer fields: there it is
-      // an update, so a client that doesn't send them (an older one) keeps the stored values instead of
-      // resetting them to the defaults. The write only goes through while the stored list and sides it
-      // was worked out from are unchanged, and reads again otherwise.
+      // A POST for a name that exists replaces that row (as before), except the newer fields and
+      // unilateral: there it is an update, so a client that doesn't send them (an older one) keeps the
+      // stored values instead of resetting them to the defaults. The write only goes through while the
+      // row still has that name and the stored list and sides it was worked out from, and reads again
+      // otherwise (a concurrent rename then sends it down the create path).
       let created: Exercise | null = null;
       for (let attempt = 1; created === null; attempt++) {
         if (attempt > 5) {
@@ -472,11 +473,16 @@ const PUBLIC_USER_SELECT = {
           continue;
         }
         const { count } = await prisma.exercise.updateMany({
-          where: { id: existing.id, muscleGroups: existing.muscleGroups, sides: existing.sides },
+          where: {
+            id: existing.id,
+            name: rest.name,
+            muscleGroups: existing.muscleGroups,
+            sides: existing.sides,
+          },
           data: {
             ...rest,
             ...allowed,
-            ...fieldsForUpdate(given, existing),
+            ...fieldsForUpdate({ ...given, unilateral: unilateral ?? isUnilateral }, existing),
             mediaUrl: rest.mediaUrl || null,
             deletedAt: null,
           },
