@@ -564,25 +564,28 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
         s.bindText(2, oldId)
         s.step()
     }
-    // The newer fields follow the newer row as a sync write would: an unset one there keeps the other row's
-    // value (unset = not known, as in a pull), and muscleGroup / unilateral move the stored list and sides
-    // along. Worked out here; the merge below writes them.
+    // The newer fields follow the newer row (the canonical one on a tie) as a sync write onto the other would:
+    // an unset field never replaces a known one in either direction (unset = not known, as in a pull), and the
+    // newer row's muscleGroup / unilateral move the other row's stored list and sides along. Worked out here;
+    // the merge below writes them.
     fun storedFieldsOf(id: String): Triple<Long, Pair<String, Boolean>, StoredExerciseFields>? =
         c.prepare("SELECT updated_at_ms, muscle_group, unilateral, muscle_groups, place, sides, tracking FROM exercises WHERE id = ?").useStmt { s ->
             s.bindText(1, id)
             if (s.step()) Triple(s.getLong(0), s.getText(1) to (s.getInt(2) != 0), readStoredExerciseFields(s, 3)) else null
         }
     val oldFields = storedFieldsOf(oldId)
-    val mergedFields = storedFieldsOf(newId)?.let { (canonicalStamp, _, canonical) ->
-        val (oldStamp, oldLegacy, old) = oldFields ?: return@let canonical
-        if (oldStamp <= canonicalStamp) return@let canonical
-        val groups = ExerciseFields.resolveMuscleGroupsWrite(oldLegacy.first, old.muscleGroups, canonical.muscleGroups)
-        val sides = ExerciseFields.resolveSidesWrite(old.sides, oldLegacy.second, canonical.sides)
+    val mergedFields = storedFieldsOf(newId)?.let { canonicalFields ->
+        if (oldFields == null) return@let canonicalFields.third
+        val (winner, loser) = if (oldFields.first > canonicalFields.first) oldFields to canonicalFields else canonicalFields to oldFields
+        val (_, winnerLegacy, w) = winner
+        val l = loser.third
+        val groups = ExerciseFields.resolveMuscleGroupsWrite(winnerLegacy.first, w.muscleGroups, l.muscleGroups)
+        val sides = ExerciseFields.resolveSidesWrite(w.sides, winnerLegacy.second, l.sides)
         StoredExerciseFields(
-            muscleGroups = groups.muscleGroups ?: canonical.muscleGroups,
-            place = old.place ?: canonical.place,
-            sides = sides.sides ?: canonical.sides,
-            tracking = old.tracking ?: canonical.tracking
+            muscleGroups = groups.muscleGroups ?: l.muscleGroups,
+            place = w.place ?: l.place,
+            sides = sides.sides ?: l.sides,
+            tracking = w.tracking ?: l.tracking
         )
     }
     // The canonical row may already be here (the insert below is then ignored): merge the old row into it,

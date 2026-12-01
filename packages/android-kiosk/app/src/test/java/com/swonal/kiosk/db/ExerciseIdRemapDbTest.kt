@@ -212,6 +212,24 @@ class ExerciseIdRemapDbTest {
             db3.close()
         }
 
+        // The canonical row is newer but has no value for some fields: the local row's values fill those,
+        // its muscleGroup ("Canonical") goes in front of the local list, and its unilateral (false) wins over
+        // the local alternating.
+        val db4 = SwonalDatabase(":memory:")
+        try {
+            db4.insertExercise("srv-1", "Seated Row", "Canonical", "canonical", updatedAtMs = 300, dirty = false)
+            db4.insertExercise("local-1", "Cable Row", "Local", "local edit", updatedAtMs = 200, dirty = true)
+            db4.setFields("srv-1", null, null, null, null)
+            db4.setFields("local-1", local[0], local[1], local[2], local[3])
+
+            db4.applyPulledSync(staleServerCopy())
+
+            assertEquals(listOf("[\"Canonical\",\"Back\",\"Biceps\"]", local[1], "together", local[3]), db4.fields("srv-1"))
+            assertNull(db4.row("local-1"))
+        } finally {
+            db4.close()
+        }
+
         // The canonical row is newer: its fields stay.
         val db2 = SwonalDatabase(":memory:")
         try {
