@@ -142,6 +142,9 @@ class MainActivity : AppCompatActivity() {
     private var lastObservedWeightEngaged: Boolean = false
     private var lastObservedAuthRequired: Boolean = false
 
+    private lateinit var erg: ErgIntervals
+    private var ergOwner: Triple<String?, String?, String>? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         volumeControlStream = AudioManager.STREAM_MUSIC
@@ -160,6 +163,8 @@ class MainActivity : AppCompatActivity() {
         screenSleepController = ScreenSleepController(this).also { it.attach() }
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         binding = ActivityKioskBinding.inflate(layoutInflater)
+        erg = ErgIntervals(this)
+        binding.ergHost.addView(erg)
         setContentView(binding.root)
 
         handleLaunchIntent(intent)
@@ -296,6 +301,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        erg.clear()
         super.onStop()
         app.repository.markUiHeartbeat(false)
         // Physical safety: disengage live resistance if user switches away from kiosk
@@ -1152,6 +1158,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderDiscreteUiState(ui: KioskUiState, telemetry: TelemetryFrame) {
+        val move = ui.activeExercise?.takeIf { isSkiErg(it.name) && !ui.authRequired && !ui.sessionState.partnerModeEnabled &&
+            ui.sessionState.activeSessionId != null && telemetry.profileMode.equals("standard", true) }
+        val owner = move?.let { Triple(ui.activeUser?.id, ui.sessionState.activeSessionId, it.id) }
+        if (owner != ergOwner) { erg.clear(); ergOwner = owner }
+        binding.ergHost.visibility = if (owner == null) View.GONE else View.VISIBLE
         // 1. Opaque Auth Lock Privacy Scrim + Dialog
         binding.authLockScrim.visibility = if (ui.authRequired) View.VISIBLE else View.GONE
         if (ui.authRequired) {
