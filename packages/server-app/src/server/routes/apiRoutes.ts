@@ -474,26 +474,6 @@ const PUBLIC_USER_SELECT = {
   router.patch('/exercises/:id', async (req, res, next) => {
     try {
       const parsed = ExerciseSchema.partial().parse(req.body);
-      const existing = await prisma.exercise.findFirst({
-        where: { id: req.params.id, deletedAt: null },
-      });
-      if (!existing) {
-        res.status(404).json({ error: 'Exercise not found' });
-        return;
-      }
-      // Validate the merged result so a partial update can't strand recommended* outside its set.
-      const positionError = allowedSetError({
-        recommendedHeight: parsed.recommendedHeight ?? existing.recommendedHeight,
-        recommendedRotation: parsed.recommendedRotation ?? existing.recommendedRotation,
-        recommendedAngle: parsed.recommendedAngle ?? existing.recommendedAngle,
-        allowedHeights: parsed.allowedHeights ?? parsePositionSet(existing.allowedHeights),
-        allowedRotations: parsed.allowedRotations ?? parsePositionSet(existing.allowedRotations),
-        allowedAngles: parsed.allowedAngles ?? parsePositionSet(existing.allowedAngles),
-      });
-      if (positionError) {
-        res.status(400).json({ error: positionError });
-        return;
-      }
       const {
         isUnilateral,
         unilateral,
@@ -506,17 +486,64 @@ const PUBLIC_USER_SELECT = {
         tracking,
         ...rest
       } = parsed;
-      const updated = await prisma.exercise.update({
-        where: { id: req.params.id },
-        data: {
-          ...rest,
-          ...serializeAllowedPositions({ allowedHeights, allowedRotations, allowedAngles }),
-          ...explicitFieldsForUpdate(
-            { muscleGroup: rest.muscleGroup, muscleGroups, unilateral: unilateral ?? isUnilateral, place, sides, tracking },
-            existing
-          ),
-        },
-      });
+      // The write stores the fields left out of the request from the row it read (all four newer fields
+      // explicit, sides/unilateral and muscleGroup/muscleGroups kept consistent). So it only goes through
+      // while the columns it read are unchanged; a PATCH committed in between makes it read again instead
+      // of storing older values over that change.
+      for (let attempt = 1; ; attempt++) {
+        const existing = await prisma.exercise.findFirst({
+          where: { id: req.params.id, deletedAt: null },
+        });
+        if (!existing) {
+          res.status(404).json({ error: 'Exercise not found' });
+          return;
+        }
+        // Validate the merged result so a partial update can't strand recommended* outside its set.
+        const positionError = allowedSetError({
+          recommendedHeight: parsed.recommendedHeight ?? existing.recommendedHeight,
+          recommendedRotation: parsed.recommendedRotation ?? existing.recommendedRotation,
+          recommendedAngle: parsed.recommendedAngle ?? existing.recommendedAngle,
+          allowedHeights: allowedHeights ?? parsePositionSet(existing.allowedHeights),
+          allowedRotations: allowedRotations ?? parsePositionSet(existing.allowedRotations),
+          allowedAngles: allowedAngles ?? parsePositionSet(existing.allowedAngles),
+        });
+        if (positionError) {
+          res.status(400).json({ error: positionError });
+          return;
+        }
+        const { count } = await prisma.exercise.updateMany({
+          where: {
+            id: existing.id,
+            deletedAt: null,
+            muscleGroup: existing.muscleGroup,
+            muscleGroups: existing.muscleGroups,
+            unilateral: existing.unilateral,
+            place: existing.place,
+            sides: existing.sides,
+            tracking: existing.tracking,
+            recommendedHeight: existing.recommendedHeight,
+            recommendedRotation: existing.recommendedRotation,
+            recommendedAngle: existing.recommendedAngle,
+            allowedHeights: existing.allowedHeights,
+            allowedRotations: existing.allowedRotations,
+            allowedAngles: existing.allowedAngles,
+          },
+          data: {
+            ...rest,
+            ...serializeAllowedPositions({ allowedHeights, allowedRotations, allowedAngles }),
+            ...explicitFieldsForUpdate(
+              { muscleGroup: rest.muscleGroup, muscleGroups, unilateral: unilateral ?? isUnilateral, place, sides, tracking },
+              existing
+            ),
+          },
+        });
+        if (count === 1) break;
+        if (attempt === 5) {
+          res.status(409).json({ error: 'The exercise kept changing during this update; try again.' });
+          return;
+        }
+      }
+      const updated = await prisma.exercise.findUniqueOrThrow({ where: { id: req.params.id } });
       bridge.broadcastToClients({ type: 'exercises_updated' });
       res.json(toApiExerciseRow(updated));
     } catch (err) {

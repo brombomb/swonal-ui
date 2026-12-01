@@ -144,6 +144,25 @@ describe('Exercise fields muscleGroups, place, sides, tracking', () => {
     expect(await patch(ex.id, { place: 'off-tonal', tracking: 'time' })).toMatchObject({ place: 'off-tonal', tracking: 'time' });
   });
 
+  it('REST update: a PATCH leaving a field out never reverts a concurrent PATCH of it', async () => {
+    const ex = await create({ name: name('concurrent') });
+    ids.push(ex.id);
+    const stampOf = async () => (await prisma.exercise.findUniqueOrThrow({ where: { id: ex.id } })).updatedAt.getTime();
+    const createdAt = await stampOf();
+    // Notes-only PATCHes overlapping one that sets place: each stores place from the row it read.
+    const notes = Array.from({ length: 20 }, (_, i) => send('PATCH', `/api/exercises/${ex.id}`, { notes: `cue ${i}` }));
+    const placed = send('PATCH', `/api/exercises/${ex.id}`, { place: 'off-tonal' });
+    const results = await Promise.all([...notes.slice(0, 10), placed, ...notes.slice(10)]);
+    expect(results.map((r) => r.status)).toEqual(Array(21).fill(200));
+    expect(await stored(ex.id)).toMatchObject({ place: 'off-tonal' });
+    // Still a stamped write (sync picks it up).
+    expect(await stampOf()).toBeGreaterThanOrEqual(createdAt);
+    await new Promise((r) => setTimeout(r, 5));
+    const before = await stampOf();
+    await patch(ex.id, { notes: 'last cue' });
+    expect(await stampOf()).toBeGreaterThan(before);
+  });
+
   it('REST update of a row without the fields stores all four', async () => {
     const row = await prisma.exercise.create({ data: { name: name('old row'), muscleGroup: 'Chest', unilateral: true } });
     ids.push(row.id);
