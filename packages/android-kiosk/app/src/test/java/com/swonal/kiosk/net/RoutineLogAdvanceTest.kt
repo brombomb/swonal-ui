@@ -6,6 +6,8 @@ import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.util.PlaintextTestCipher
+import fi.iki.elonen.NanoHTTPD
+import fi.iki.elonen.NanoWSD
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -18,6 +20,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.File
+import java.io.IOException
 import java.nio.file.Files
 import java.util.Collections
 import java.util.concurrent.CopyOnWriteArrayList
@@ -68,9 +71,37 @@ class RoutineLogAdvanceTest {
         }
     """.trimIndent()
 
-    private fun withRepo(body: suspend (repo: SwonalRepository) -> Unit) {
+    /**
+     * A mock local daemon whose telemetry shows the weight off: the "No reps counted" prompt opens
+     * only on live weight-off telemetry. It answers the keepalive ping with the frame, so the socket
+     * stays up.
+     */
+    private fun weightOffDaemon(): NanoWSD = object : NanoWSD("127.0.0.1", 0) {
+        override fun serveHttp(session: IHTTPSession): Response =
+            newFixedLengthResponse(Response.Status.OK, "application/json", """{"ok":true}""")
+
+        override fun openWebSocket(handshake: IHTTPSession): WebSocket = object : WebSocket(handshake) {
+            override fun onOpen() = send(WEIGHT_OFF_FRAME)
+            override fun onClose(code: WebSocketFrame.CloseCode?, reason: String?, initiatedByRemote: Boolean) = Unit
+            override fun onMessage(message: WebSocketFrame?) {
+                if (message?.textPayload?.contains("\"ping\"") == true) send(WEIGHT_OFF_FRAME)
+            }
+            override fun onPong(pong: WebSocketFrame?) = Unit
+            override fun onException(exception: IOException?) = Unit
+        }
+    }.also { it.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false) }
+
+    /** With [liveWeightOff], the local daemon is [weightOffDaemon] and connected before [body] runs. */
+    private fun withRepo(liveWeightOff: Boolean = false, body: suspend (repo: SwonalRepository) -> Unit) {
         val tempDir = Files.createTempDirectory("swonal-routine-log-test-").toFile()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val mockDaemon = if (liveWeightOff) weightOffDaemon() else null
+        val daemonUrl = mockDaemon?.let { "http://127.0.0.1:${it.listeningPort}" } ?: "http://127.0.0.1:9"
+        val localDaemon = LocalDaemonFailSafeClient(
+            daemonBaseUrlProvider = { daemonUrl },
+            scope = scope,
+            uiAliveCheck = { true }
+        )
         val prefsStore = MemoryPrefs()
         val context = object : android.content.ContextWrapper(null) {
             override fun getFilesDir(): File = tempDir
@@ -80,11 +111,7 @@ class RoutineLogAdvanceTest {
         val repo = SwonalRepository(
             prefs = SwonalPreferences(context),
             scope = scope,
-            localDaemonOverride = LocalDaemonFailSafeClient(
-                daemonBaseUrlProvider = { "http://127.0.0.1:9" },
-                scope = scope,
-                uiAliveCheck = { true }
-            ),
+            localDaemonOverride = localDaemon,
             localDbPath = ":memory:",
             seedCatalogJson = seedJson,
             secretCipherOverride = PlaintextTestCipher
@@ -93,10 +120,18 @@ class RoutineLogAdvanceTest {
             runBlocking {
                 repo.localEngine.initialize(seedJson, includeDemoUsersAndRoutines = false)
                 repo.refreshAppState()
+                if (mockDaemon != null) {
+                    localDaemon.start()
+                    withTimeout(15_000) {
+                        while (!localDaemon.connected.value || localDaemon.lastLocalTelemetry.value == null) delay(20)
+                    }
+                }
                 body(repo)
             }
         } finally {
+            localDaemon.stop()
             scope.cancel()
+            mockDaemon?.stop()
             tempDir.deleteRecursively()
         }
     }
@@ -200,7 +235,7 @@ class RoutineLogAdvanceTest {
         repo.localEngine.listSessions("u-alex").flatMap { s -> s.setLogs.map { it.repsCompleted } }
 
     @Test
-    fun `a tap made once a Free Lift set shows as logged asks about the next set`() = withRepo { repo ->
+    fun `a tap made once a Free Lift set shows as logged asks about the next set`() = withRepo(liveWeightOff = true) { repo ->
         assertTrue(repo.uiStateFlow.value.routineSteps.isEmpty() && repo.uiStateFlow.value.activeExercise != null)
         val effects = CopyOnWriteArrayList<KioskEffect>()
         val collector = CoroutineScope(Dispatchers.Unconfined).launch { repo.effectsFlow.collect { effects += it } }
@@ -213,15 +248,7 @@ class RoutineLogAdvanceTest {
             assertEquals(listOf(5), loggedReps(repo))
             repo.logCompletedSet() // nothing counted for the next set: asks
             pause.release()
-            // It asks rather than logging or being dropped. With no daemon in this test no live
-            // telemetry can show the weight off, so the prompt itself doesn't open; the kiosk says why.
-            withTimeout(15_000) {
-                while (effects.none {
-                        it is KioskEffect.ConfirmReps ||
-                            (it is KioskEffect.ShowMessage && it.message.contains("no motor telemetry"))
-                    }
-                ) delay(20)
-            }
+            withTimeout(15_000) { while (effects.none { it is KioskEffect.ConfirmReps }) delay(20) }
             assertEquals(listOf(5), loggedReps(repo))
         } finally {
             pause.release()
@@ -287,5 +314,9 @@ class RoutineLogAdvanceTest {
         } finally {
             pause.release()
         }
+    }
+
+    private companion object {
+        const val WEIGHT_OFF_FRAME = """{"type":"telemetry","weight_enabled":false,"rep_count":0}"""
     }
 }
