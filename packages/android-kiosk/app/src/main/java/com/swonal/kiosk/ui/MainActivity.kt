@@ -142,6 +142,12 @@ class MainActivity : AppCompatActivity() {
     private var lastObservedWeightEngaged: Boolean = false
     private var lastObservedAuthRequired: Boolean = false
 
+    private lateinit var studioLayout: StudioWorkoutLayout
+
+    internal fun refreshWorkoutTheme() {
+        renderDiscreteUiState(app.repository.uiStateFlow.value, app.repository.telemetryFlow.value)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         volumeControlStream = AudioManager.STREAM_MUSIC
@@ -160,6 +166,7 @@ class MainActivity : AppCompatActivity() {
         screenSleepController = ScreenSleepController(this).also { it.attach() }
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         binding = ActivityKioskBinding.inflate(layoutInflater)
+        studioLayout = StudioWorkoutLayout(binding)
         setContentView(binding.root)
 
         handleLaunchIntent(intent)
@@ -753,6 +760,31 @@ class MainActivity : AppCompatActivity() {
 
         // Set Control Deck
         binding.btnCompleteSet.setOnClickListener { repo.logCompletedSet() }
+        binding.studioSkipMovement.setOnClickListener {
+            val current = repo.uiStateFlow.value
+            val step = current.currentStep ?: return@setOnClickListener
+            if (repo.isWeightCurrentlyEngaged()) return@setOnClickListener
+            val next = (current.currentStepIdx + 1 until current.routineSteps.size).firstOrNull { i ->
+                val other = current.routineSteps[i]
+                other.blockIndex != step.blockIndex || other.itemIndex != step.itemIndex ||
+                    other.exerciseId != step.exerciseId
+            }
+            androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle("Skip ${current.activeExercise?.name ?: "movement"}?")
+                .setMessage(if (next == null) "This is the last movement. End the workout and keep your logged sets?"
+                    else "Move to the next movement and leave the remaining sets unlogged?")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton(if (next == null) "End workout" else "Skip movement") { _, _ ->
+                    val now = repo.uiStateFlow.value
+                    if (!now.isSameRoutineStepAs(current) || now.activeUser?.id != current.activeUser?.id ||
+                        now.sessionState.activeSessionId != current.sessionState.activeSessionId ||
+                        repo.isWeightCurrentlyEngaged()) return@setPositiveButton
+                    if (next == null) repo.finishWorkout() else {
+                        repo.stepRoutine(next - current.currentStepIdx)
+                        if (now.restSecondsRemaining > 0) repo.skipRestTimer()
+                    }
+                }.show()
+        }
         binding.btnFinishWorkout.setOnClickListener { repo.finishWorkout() }
         binding.btnModeStandard.setOnClickListener { repo.setDynamicMode("standard") }
         binding.btnModeEccentric.setOnClickListener { repo.setDynamicMode("eccentric") }
@@ -1408,6 +1440,8 @@ class MainActivity : AppCompatActivity() {
 
         // 14. Re-sync telemetry & VBT-coupled highlights (cheap due to diff caches)
         renderTelemetryHotPath(telemetry, ui)
+        studioLayout.render(ui.activeUser?.id, currentPalette, ui.currentStep != null,
+            telemetry.weightEnabled || app.repository.isWeightCurrentlyEngaged())
         renderVbtHotPath(app.repository.vbtFlow.value, ui)
     }
 
@@ -1531,6 +1565,7 @@ class MainActivity : AppCompatActivity() {
         lastArmDiagram = diagram
         lastArmDiagramArms = arms
         binding.armSetupDiagram.update(diagram)
+        binding.studioArmSummary.text = alignment?.badgeText ?: "Arm setup"
 
         val p = currentPalette
         val d = resources.displayMetrics.density

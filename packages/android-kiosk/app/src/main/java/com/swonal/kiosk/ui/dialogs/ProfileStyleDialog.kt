@@ -127,6 +127,21 @@ class ProfileStyleDialog : BaseSwonalDialog() {
         body.addView(makeDivider())
         body.addView(makeSectionLabel("Display & Units"))
 
+        if (cardUserId != null) {
+            val layoutPrefs = requireContext().getSharedPreferences("workout_layout", android.content.Context.MODE_PRIVATE)
+            val key = "studio/$cardUserId"
+            val (layoutRow, layoutValue) = makeToggleRow("Workout layout",
+                if (layoutPrefs.getBoolean(key, false)) "Studio" else "Classic", d)
+            layoutRow.setOnClickListener {
+                if (repo.uiStateFlow.value.activeUser?.id != cardUserId) return@setOnClickListener
+                val enabled = !layoutPrefs.getBoolean(key, false)
+                layoutPrefs.edit().putBoolean(key, enabled).apply()
+                layoutValue.text = if (enabled) "Studio" else "Classic"
+                (activity as? com.swonal.kiosk.ui.MainActivity)?.refreshWorkoutTheme()
+            }
+            body.addView(layoutRow)
+        }
+
         val (unitRow, unitValueTv) = makeToggleRow(
             "Units",
             localUnit,
