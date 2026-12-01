@@ -32,6 +32,17 @@ class WorkoutSkinTest {
         }
     }
 
+    @Test fun `tile order size and collapsed defaults survive export and invalid presets fail`() {
+        val skin = WorkoutSkin.starter.copy(tileOrder = listOf("next", "arms", "reps"),
+            tileScalePercent = mapOf("reps" to 150, "arms" to 75), minimizedTiles = setOf("arms"))
+        assertEquals(skin, WorkoutSkin.parse(skin.document()))
+        for (bad in listOf(skin.copy(tileOrder = listOf("next", "next")), skin.copy(tileOrder = listOf("weight")),
+            skin.copy(tileScalePercent = mapOf("record" to 151)), skin.copy(tileScalePercent = mapOf("arms" to 74)),
+            skin.copy(tileScalePercent = mapOf("unknown" to 100)), skin.copy(layout = "classic", repsSide = "left"))) {
+            assertThrows(IllegalArgumentException::class.java) { WorkoutSkin.parse(bad.document()) }
+        }
+    }
+
     @Test fun `reader enforces the file size before decode`() {
         val bytes = ByteArray(WorkoutSkin.maxBytes + 1)
         assertThrows(IllegalArgumentException::class.java) { WorkoutSkin.read(bytes.inputStream()) }

@@ -18,9 +18,12 @@ data class WorkoutSkin(
     val menuStartsOpen: Boolean = false,
     val deckOpacityPercent: Int? = null,
     val minimizedTiles: Set<String> = emptySet(),
-    val backdropImage: String? = null
+    val backdropImage: String? = null,
+    val tileOrder: List<String> = emptyList(),
+    val tileScalePercent: Map<String, Int> = emptyMap()
 ) {
     companion object {
+        private val tileIds = setOf("reps", "next", "record", "telemetry", "arms")
         val classic = WorkoutSkin(1, "classic", "Classic", 1, "classic")
         val minimalist = WorkoutSkin(1, "minimalist", "Minimalist", 1, "minimalist")
         val starter = WorkoutSkin(1, "my-skin", "My skin", 1, "minimalist", "#55CDBA", "dark", "right")
@@ -57,9 +60,16 @@ data class WorkoutSkin(
                 require(colorMode in setOf(null, "light", "dark", "system")) { "Choose light, dark, or system for colorMode." }
                 require(armGuide in setOf(null, "compact", "diagram")) { "Choose compact or diagram for armGuide." }
                 require(deckOpacityPercent == null || deckOpacityPercent in 40..100) { "Deck opacity must be 40 to 100 percent." }
-                require(minimizedTiles.all { it in setOf("reps", "record", "telemetry", "next") }) { "Unknown tile in minimizedTiles." }
-                require(layout == "minimalist" || (!menuStartsOpen && minimizedTiles.isEmpty())) {
-                    "Menu and minimized tile presets require the minimalist layout."
+                require(minimizedTiles.all { it in tileIds }) { "Unknown tile in minimizedTiles." }
+                require(tileOrder.all { it in tileIds } && tileOrder.distinct().size == tileOrder.size) {
+                    "List each supported tile at most once in tileOrder."
+                }
+                require(tileScalePercent.all { (key, percent) -> key in tileIds && percent in 75..150 }) {
+                    "Use a supported tile ID and a scale of 75 to 150 percent."
+                }
+                require(layout == "minimalist" ||
+                    (!menuStartsOpen && minimizedTiles.isEmpty() && tileOrder.isEmpty() && tileScalePercent.isEmpty())) {
+                    "Menu and tile presets require the minimalist layout."
                 }
                 require(repsSide == "left" || (layout == "minimalist" && repsSide == "right")) {
                     "repsSide can be left or, for the minimalist layout, right."

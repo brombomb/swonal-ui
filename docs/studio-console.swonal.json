@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "studio-console",
   "name": "Studio Console",
-  "version": 1,
+  "version": 2,
   "layout": "minimalist",
   "accent": "#55CDBA",
   "colorMode": "dark",
@@ -10,5 +10,7 @@
   "armGuide": "compact",
   "menuStartsOpen": false,
   "deckOpacityPercent": 65,
-  "minimizedTiles": ["telemetry"]
+  "minimizedTiles": ["telemetry"],
+  "tileOrder": ["record", "telemetry"],
+  "tileScalePercent": {"reps": 125, "next": 85}
 }

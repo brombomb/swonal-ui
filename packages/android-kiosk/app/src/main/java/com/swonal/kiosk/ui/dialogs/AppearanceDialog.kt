@@ -115,8 +115,12 @@ class AppearanceDialog : BaseSwonalDialog() {
             catch (_: ActivityNotFoundException) { edit("Paste skin JSON", "") }
         })
         val custom = selected.id != "classic" && selected.id != "minimalist"
-        val template = if (custom) selected else WorkoutSkin.starter.copy(
-            layout = selected.layout, repsSide = if (selected.layout == "classic") "left" else "right")
+        val template = when (selected.id) {
+            "classic" -> WorkoutSkin.starter.copy(layout = "classic", repsSide = "left")
+            "minimalist" -> WorkoutSkin.starter.copy(tileOrder = listOf("record", "telemetry"),
+                tileScalePercent = mapOf("reps" to 125), minimizedTiles = setOf("telemetry"))
+            else -> selected
+        }
         content.addView(makePillButton(if (custom) "Edit skin" else "Create skin") {
             edit("Skin template", if (custom && template.version < Int.MAX_VALUE)
                 template.copy(version = template.version + 1).document() else template.document())

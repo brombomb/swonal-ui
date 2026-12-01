@@ -9,11 +9,14 @@ import android.view.ViewConfiguration
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.Space
 import androidx.core.view.ViewCompat
 import com.swonal.kiosk.model.WorkoutSkin
 import com.swonal.kiosk.R
 import com.swonal.kiosk.databinding.ActivityKioskBinding
 import com.swonal.kiosk.theme.SwonalPalette
+import kotlin.math.ceil
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -33,6 +36,7 @@ internal class StudioWorkoutLayout(private val binding: ActivityKioskBinding) {
         Readout(view, dock.indexOfChild(view), view.layoutParams, cable, cable.layoutParams)
     }
     private val chips = mutableListOf<Tile>()
+    private var orderedTray: ScrollView? = null
     private var owner: String? = null
     private var activeSkin = WorkoutSkin.classic
     private var menuOpen = false
@@ -50,6 +54,8 @@ internal class StudioWorkoutLayout(private val binding: ActivityKioskBinding) {
         if (owner != selected || activeSkin != skin) {
             for (tile in chips) tile.detach()
             chips.clear()
+            orderedTray?.let { binding.mainColumn.removeView(it) }
+            orderedTray = null
             if (owner != null) {
                 for ((view, index, params) in readouts) {
                     val slot = view.parent as LinearLayout
@@ -85,6 +91,10 @@ internal class StudioWorkoutLayout(private val binding: ActivityKioskBinding) {
                 addTile(binding.prBadgePill, "record", "Personal record", R.drawable.ic_trophy)
                 addTile(binding.telemetryStrip, "telemetry", "Telemetry", R.drawable.ic_activity)
                 addTile(binding.upNextCard, "next", "Up next", R.drawable.ic_fast_forward)
+                if ("arms" in skin.tileOrder || "arms" in skin.tileScalePercent || "arms" in skin.minimizedTiles) {
+                    addTile(binding.btnArmSync, "arms", "Arm guide", R.drawable.ic_settings)
+                }
+                if (skin.tileOrder.isNotEmpty()) arrangeTiles(skin.tileOrder)
             }
             val compactArms = skin.armGuide == "compact" || (skin.armGuide == null && selected != null)
             binding.armSetupDiagram.visibility = if (compactArms) View.GONE else View.VISIBLE
@@ -103,11 +113,31 @@ internal class StudioWorkoutLayout(private val binding: ActivityKioskBinding) {
             tile.host.visibility = tile.content.visibility
             tile.icon.imageTintList = ColorStateList.valueOf(colors.accentInk)
         }
+        orderedTray?.let { tray ->
+            tray.visibility = if (chips.any { it.inTray && it.host.visibility == View.VISIBLE }) View.VISIBLE else View.GONE
+        }
     }
 
     private fun showMenu() {
         binding.studioMenuToggle.text = if (menuOpen) "Close menu" else "Menu"
         binding.secondarySetControls.visibility = if (owner == null || menuOpen) View.VISIBLE else View.GONE
+    }
+
+    private fun arrangeTiles(order: List<String>) {
+        val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
+        val tray = object : ScrollView(context) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val cap = resources.displayMetrics.heightPixels / 5
+                val height = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) cap
+                    else minOf(cap, MeasureSpec.getSize(heightMeasureSpec))
+                super.onMeasure(widthMeasureSpec, MeasureSpec.makeMeasureSpec(height, MeasureSpec.AT_MOST))
+            }
+        }
+        tray.addView(column)
+        for (key in order) chips.first { it.key == key }.moveTo(column)
+        binding.mainColumn.addView(tray, binding.mainColumn.indexOfChild(binding.setControlDeck),
+            LinearLayout.LayoutParams(-1, -2))
+        orderedTray = tray
     }
 
     private fun addTile(content: View, key: String, title: String, drawable: Int) {
@@ -116,8 +146,9 @@ internal class StudioWorkoutLayout(private val binding: ActivityKioskBinding) {
         val original = content.layoutParams as LinearLayout.LayoutParams
         parent.removeViewAt(index)
         val host = StudioTileGesture(context)
-        val body = FrameLayout(context)
-        body.addView(content, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+        val scale = (activeSkin.tileScalePercent[key] ?: 100) / 100f
+        val body = ScaledTileBody(context, scale)
+        body.surface.addView(content, FrameLayout.LayoutParams(-1, original.height.takeIf { it > 0 } ?: -2))
         host.addView(body, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
         val icon = ImageButton(context).apply {
             setImageResource(drawable)
@@ -128,7 +159,7 @@ internal class StudioWorkoutLayout(private val binding: ActivityKioskBinding) {
         }
         host.addView(icon, FrameLayout.LayoutParams(target, target, Gravity.CENTER))
         parent.addView(host, index, original)
-        val tile = Tile(content, host, icon, body, original)
+        val tile = Tile(key, content, host, icon, body, original, scale)
         chips.add(tile)
         val prefKey = if (activeSkin.id == WorkoutSkin.minimalist.id) "minimized/$owner/$key"
             else "skin-tile/$owner/${activeSkin.id}/$key"
@@ -145,28 +176,78 @@ internal class StudioWorkoutLayout(private val binding: ActivityKioskBinding) {
         }
     }
 
-    private inner class Tile(val content: View, val host: StudioTileGesture, val icon: ImageButton,
-                             val body: FrameLayout, val original: LinearLayout.LayoutParams) {
+    private inner class Tile(val key: String, val content: View, val host: StudioTileGesture, val icon: ImageButton,
+                             val body: FrameLayout, val original: LinearLayout.LayoutParams, scale: Float) {
+        private var marker: View? = null
+        val inTray get() = marker != null
+        private var expanded = LinearLayout.LayoutParams(original).apply {
+            if (width > 0) width = (width * scale).roundToInt()
+            if (height > 0) height = (height * scale).roundToInt()
+        }
+
+        fun moveTo(tray: LinearLayout) {
+            val source = host.parent as LinearLayout
+            val index = source.indexOfChild(host)
+            source.removeViewAt(index)
+            val anchor = Space(context).apply { visibility = View.GONE }
+            source.addView(anchor, index, LinearLayout.LayoutParams(0, 0))
+            marker = anchor
+            expanded = LinearLayout.LayoutParams(-1, -2)
+            tray.addView(host)
+            resize(icon.visibility == View.VISIBLE)
+        }
+
         fun resize(minimized: Boolean) {
-            host.layoutParams = if (minimized) LinearLayout.LayoutParams(original).apply {
+            host.layoutParams = if (minimized) LinearLayout.LayoutParams(expanded).apply {
                 width = target
                 height = target
                 weight = 0f
-            } else original
+            } else expanded
             body.visibility = if (minimized) View.GONE else View.VISIBLE
             icon.visibility = if (minimized) View.VISIBLE else View.GONE
         }
 
         fun detach() {
-            val parent = host.parent as LinearLayout
-            val index = parent.indexOfChild(host)
-            body.removeView(content)
-            parent.removeViewAt(index)
+            val anchor = marker ?: host
+            val parent = anchor.parent as LinearLayout
+            val index = parent.indexOfChild(anchor)
+            (content.parent as FrameLayout).removeView(content)
+            (host.parent as LinearLayout).removeView(host)
+            marker?.let { parent.removeView(it) }
             parent.addView(content, index, original)
         }
     }
 }
 
+
+/** Measure in the tile's logical coordinates so scaling changes its footprint as well as its drawing. */
+private class ScaledTileBody(context: Context, private val scale: Float) : FrameLayout(context) {
+    val surface = FrameLayout(context).apply {
+        pivotX = 0f
+        pivotY = 0f
+        scaleX = scale
+        scaleY = scale
+    }
+
+    init {
+        addView(surface, LayoutParams(-1, -2))
+    }
+
+    private fun logicalSpec(spec: Int) = MeasureSpec.makeMeasureSpec(
+        (MeasureSpec.getSize(spec) / scale).roundToInt(), MeasureSpec.getMode(spec))
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        super.onMeasure(logicalSpec(widthMeasureSpec), logicalSpec(heightMeasureSpec))
+        val logicalWidth = measuredWidth
+        val logicalHeight = measuredHeight
+        setMeasuredDimension(resolveSize(ceil(logicalWidth * scale).toInt(), widthMeasureSpec),
+            resolveSize(ceil(logicalHeight * scale).toInt(), heightMeasureSpec))
+    }
+
+    override fun onLayout(changed: Boolean, left: Int, top: Int, right: Int, bottom: Int) {
+        surface.layout(0, 0, surface.measuredWidth, surface.measuredHeight)
+    }
+}
 
 /** Keep a readable number beside the cable when the expanded deck leaves little vertical room. */
 private class ReadoutSlot(context: Context, private val normalCableWidth: Int) : LinearLayout(context) {
