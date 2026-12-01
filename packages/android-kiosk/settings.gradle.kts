@@ -17,3 +17,6 @@ dependencyResolutionManagement {
 
 rootProject.name = "swonal-kiosk"
 include(":app")
+if (providers.gradleProperty("includeTilePreview").orNull == "true") {
+    include(":tile-preview")
+}

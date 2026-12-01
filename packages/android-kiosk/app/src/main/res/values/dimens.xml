@@ -2,6 +2,7 @@
 <resources>
     <!-- Scaled for 1080x1920 @ 213dpi (811dp x 1442dp) matching 1080x1920 web canvas -->
     <dimen name="kiosk_root_padding">20dp</dimen>
+    <dimen name="workout_tile_rail_width">80dp</dimen>
     <dimen name="kiosk_card_radius">18dp</dimen>
     <dimen name="kiosk_pill_radius">12dp</dimen>
     <dimen name="kiosk_action_col_width">240dp</dimen>

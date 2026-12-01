@@ -21,7 +21,7 @@
         android:padding="@dimen/kiosk_root_padding">
 
         <!-- 1. TOP STATUS BAR -->
-        <LinearLayout
+        <com.swonal.kiosk.ui.WorkoutTilesLayout
             android:id="@+id/topStatusBar"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -139,6 +139,7 @@
             <!-- Quick Preferences / Settings Trigger -->
             <FrameLayout
                 android:id="@+id/btnQuickPrefs"
+                android:contentDescription="@string/workout_settings"
                 android:layout_width="40dp"
                 android:layout_height="40dp"
                 android:layout_marginStart="8dp"
@@ -179,7 +180,7 @@
                     android:textStyle="bold"
                     android:visibility="gone" />
             </LinearLayout>
-        </LinearLayout>
+        </com.swonal.kiosk.ui.WorkoutTilesLayout>
 
         <!-- 2. CONDITIONAL NOTIFICATION BANNERS -->
         <!-- Queued Workout Banner -->
@@ -359,7 +360,7 @@
         </LinearLayout>
 
         <!-- 3A. EXERCISE HEADER CARD -->
-        <LinearLayout
+        <com.swonal.kiosk.ui.WorkoutTilesLayout
             android:id="@+id/exerciseHeaderCard"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -585,7 +586,7 @@
                         android:textStyle="bold" />
                 </LinearLayout>
             </LinearLayout>
-        </LinearLayout>
+        </com.swonal.kiosk.ui.WorkoutTilesLayout>
 
         <!-- 3B. DOCKED STEPPER & FORM DEMO ROW (FIXED HEIGHT = ZERO LAYOUT JUMP) -->
         <LinearLayout
@@ -597,7 +598,7 @@
             android:orientation="horizontal"
             android:paddingHorizontal="4dp">
 
-            <LinearLayout
+            <com.swonal.kiosk.ui.WorkoutTilesLayout
                 android:id="@+id/btnPrevExercise"
                 android:layout_width="wrap_content"
                 android:layout_height="40dp"
@@ -621,17 +622,18 @@
                     android:text="Prev Exercise"
                     android:textSize="12sp"
                     android:textStyle="bold" />
-            </LinearLayout>
+            </com.swonal.kiosk.ui.WorkoutTilesLayout>
 
             <!-- Center Slot: Form Demo Card or Step Counter -->
             <FrameLayout
+                android:id="@+id/formDemoSlot"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
                 android:layout_marginHorizontal="12dp"
                 android:layout_weight="1">
 
                 <!-- Docked Form Demo PiP Card -->
-                <LinearLayout
+                <com.swonal.kiosk.ui.WorkoutTilesLayout
                     android:id="@+id/formDemoCard"
                     android:layout_width="match_parent"
                     android:layout_height="96dp"
@@ -699,7 +701,7 @@
                         android:focusable="true"
                         android:padding="5dp"
                         android:src="@drawable/ic_close" />
-                </LinearLayout>
+                </com.swonal.kiosk.ui.WorkoutTilesLayout>
 
                 <!-- Fallback centered step progress & inline Show Form Demo restore chip -->
                 <LinearLayout
@@ -721,7 +723,7 @@
                         android:textStyle="bold"
                         android:visibility="gone" />
 
-                    <TextView
+                    <com.swonal.kiosk.ui.WorkoutTilesRestoreText
                         android:id="@+id/btnRestoreFormDemo"
                         android:layout_width="wrap_content"
                         android:layout_height="32dp"
@@ -737,7 +739,7 @@
                 </LinearLayout>
             </FrameLayout>
 
-            <LinearLayout
+            <com.swonal.kiosk.ui.WorkoutTilesLayout
                 android:id="@+id/btnNextExercise"
                 android:layout_width="wrap_content"
                 android:layout_height="40dp"
@@ -761,7 +763,7 @@
                     android:layout_width="16dp"
                     android:layout_height="16dp"
                     android:src="@drawable/ic_chevron_right" />
-            </LinearLayout>
+            </com.swonal.kiosk.ui.WorkoutTilesLayout>
         </LinearLayout>
 
         <!-- 3C. CENTRAL LOAD STAGE (Dial + Flanking Cable Bars + Steppers + PR Row) -->
@@ -786,6 +788,7 @@
                     android:layout_height="@dimen/kiosk_cable_height" />
 
                 <FrameLayout
+                    android:id="@+id/loadDialFrame"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginHorizontal="16dp"
@@ -796,6 +799,21 @@
                         android:layout_width="@dimen/kiosk_dial_size"
                         android:layout_height="wrap_content"
                         android:layout_gravity="center" />
+
+                    <com.swonal.kiosk.ui.WorkoutTilesLayout
+                        android:id="@+id/loadTileHandle"
+                        android:layout_width="48dp"
+                        android:layout_height="48dp"
+                        android:layout_gravity="top|start"
+                        android:contentDescription="@string/workout_dial_handle"
+                        android:gravity="center">
+
+                        <ImageView
+                            android:layout_width="22dp"
+                            android:layout_height="22dp"
+                            android:importantForAccessibility="no"
+                            android:src="@drawable/ic_tile_grip" />
+                    </com.swonal.kiosk.ui.WorkoutTilesLayout>
 
                     <!-- Floating Rest Timer Overlay anchored at bottom of dial -->
                     <LinearLayout
@@ -883,7 +901,8 @@
             </LinearLayout>
 
             <!-- Direct Weight Stepper Strip (-5 / -1 / center info / +1 / +5) -->
-            <LinearLayout
+            <com.swonal.kiosk.ui.WorkoutTilesLayout
+                android:id="@+id/weightSteppers"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
@@ -952,11 +971,12 @@
                     android:text="+5"
                     android:textSize="22sp"
                     android:textStyle="bold" />
-            </LinearLayout>
+            </com.swonal.kiosk.ui.WorkoutTilesLayout>
 
             <!-- PR 1RM, PR Celebration & Progressive Overload Strip -->
-            <LinearLayout
-                android:layout_width="wrap_content"
+            <com.swonal.kiosk.ui.WorkoutTilesLayout
+                android:id="@+id/personalRecordsTile"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="10dp"
                 android:gravity="center"
@@ -1043,11 +1063,11 @@
                         android:textSize="12sp"
                         android:textStyle="bold" />
                 </LinearLayout>
-            </LinearLayout>
+            </com.swonal.kiosk.ui.WorkoutTilesLayout>
         </LinearLayout>
 
         <!-- 3D. CONDITIONAL LIVE SYMMETRY & VBT TELEMETRY STRIP -->
-        <LinearLayout
+        <com.swonal.kiosk.ui.WorkoutTilesLayout
             android:id="@+id/telemetryStrip"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -1059,10 +1079,10 @@
             android:visibility="gone">
 
             <!-- Left Column: Form Symmetry & Balance -->
-            <LinearLayout
+            <com.swonal.kiosk.ui.WorkoutTilesLayout
+                android:id="@+id/symmetryTile"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginEnd="14dp"
                 android:layout_weight="1"
                 android:orientation="vertical">
 
@@ -1139,19 +1159,21 @@
                     android:id="@+id/symmetrySliderView"
                     android:layout_width="match_parent"
                     android:layout_height="18dp" />
-            </LinearLayout>
+            </com.swonal.kiosk.ui.WorkoutTilesLayout>
 
             <View
                 android:id="@+id/telemetryDivider"
                 android:layout_width="1dp"
                 android:layout_height="match_parent"
+                android:layout_marginStart="14dp"
+                android:layout_marginEnd="14dp"
                 android:layout_marginVertical="2dp" />
 
             <!-- Right Column: Velocity & Fatigue (VBT) -->
-            <LinearLayout
+            <com.swonal.kiosk.ui.WorkoutTilesLayout
+                android:id="@+id/velocityTile"
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="14dp"
                 android:layout_weight="1"
                 android:orientation="vertical">
 
@@ -1255,8 +1277,8 @@
                     android:layout_width="match_parent"
                     android:layout_height="12dp"
                     android:layout_marginTop="6dp" />
-            </LinearLayout>
-        </LinearLayout>
+            </com.swonal.kiosk.ui.WorkoutTilesLayout>
+        </com.swonal.kiosk.ui.WorkoutTilesLayout>
 
         <!-- 3E. UNIFIED SET CONTROL DECK -->
         <LinearLayout
@@ -1275,7 +1297,8 @@
                 android:orientation="horizontal">
 
                 <!-- Completed Reps Counter -->
-                <LinearLayout
+                <com.swonal.kiosk.ui.WorkoutTilesLayout
+                    android:id="@+id/completedRepsTile"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:orientation="vertical">
@@ -1317,39 +1340,46 @@
                             android:textStyle="bold"
                             android:visibility="gone" />
                     </LinearLayout>
-                </LinearLayout>
+                </com.swonal.kiosk.ui.WorkoutTilesLayout>
 
-                <!-- Complete & Log Set CTA -->
-                <TextView
-                    android:id="@+id/btnCompleteSet"
+                <com.swonal.kiosk.ui.WorkoutTilesLayout
+                    android:id="@+id/setActionsTile"
                     android:layout_width="wrap_content"
-                    android:layout_height="52dp"
-                    android:layout_marginStart="18dp"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center"
-                    android:paddingHorizontal="22dp"
-                    android:text="Complete &amp; Log Set"
-                    android:textSize="14sp"
-                    android:textStyle="bold" />
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+                    <!-- Complete & Log Set CTA -->
+                    <TextView
+                        android:id="@+id/btnCompleteSet"
+                        android:layout_width="wrap_content"
+                        android:layout_height="52dp"
+                        android:layout_marginStart="18dp"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingHorizontal="22dp"
+                        android:text="Complete &amp; Log Set"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
 
-                <!-- Finish Workout (visible during active session) -->
-                <TextView
-                    android:id="@+id/btnFinishWorkout"
-                    android:layout_width="wrap_content"
-                    android:layout_height="52dp"
-                    android:layout_marginStart="8dp"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center"
-                    android:paddingHorizontal="14dp"
-                    android:text="Finish"
-                    android:textSize="13sp"
-                    android:textStyle="bold"
-                    android:visibility="gone" />
+                    <!-- Finish Workout (visible during active session) -->
+                    <TextView
+                        android:id="@+id/btnFinishWorkout"
+                        android:layout_width="wrap_content"
+                        android:layout_height="52dp"
+                        android:layout_marginStart="8dp"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:paddingHorizontal="14dp"
+                        android:text="Finish"
+                        android:textSize="13sp"
+                        android:textStyle="bold"
+                        android:visibility="gone" />
+                </com.swonal.kiosk.ui.WorkoutTilesLayout>
 
                 <!-- Up Next Preview Card -->
-                <LinearLayout
+                <com.swonal.kiosk.ui.WorkoutTilesLayout
                     android:id="@+id/upNextCard"
                     android:layout_width="0dp"
                     android:layout_height="wrap_content"
@@ -1387,7 +1417,7 @@
                         android:maxLines="1"
                         android:textSize="10.5sp"
                         android:visibility="gone" />
-                </LinearLayout>
+                </com.swonal.kiosk.ui.WorkoutTilesLayout>
             </LinearLayout>
 
             <!-- Divider -->
@@ -1398,162 +1428,174 @@
                 android:layout_marginTop="10dp"
                 android:layout_marginBottom="6dp" />
 
-            <!-- Fixed-height resistance mode helper text (always visible to prevent UI judder) -->
-            <TextView
-                android:id="@+id/tvModeDescription"
+            <com.swonal.kiosk.ui.WorkoutTilesLayout
+                android:id="@+id/modeDescriptionTile"
                 android:layout_width="match_parent"
-                android:layout_height="20dp"
-                android:layout_marginBottom="6dp"
-                android:ellipsize="end"
-                android:gravity="center"
-                android:maxLines="1"
-                android:text="Standard — Constant resistance through the full range of motion"
-                android:textSize="11.5sp" />
+                android:layout_height="wrap_content">
+                <!-- Fixed-height resistance mode helper text (always visible to prevent UI judder) -->
+                <TextView
+                    android:id="@+id/tvModeDescription"
+                    android:layout_width="match_parent"
+                    android:layout_height="20dp"
+                    android:layout_marginBottom="6dp"
+                    android:ellipsize="end"
+                    android:gravity="center"
+                    android:maxLines="1"
+                    android:text="Standard — Constant resistance through the full range of motion"
+                    android:textSize="11.5sp" />
+            </com.swonal.kiosk.ui.WorkoutTilesLayout>
 
-            <!-- 6 Dynamic Mode Pills -->
-            <LinearLayout
+            <com.swonal.kiosk.ui.WorkoutTilesLayout
+                android:id="@+id/resistanceModesTile"
                 android:layout_width="match_parent"
-                android:layout_height="44dp"
-                android:orientation="horizontal">
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+                <!-- 6 Dynamic Mode Pills -->
+                <LinearLayout
+                    android:id="@+id/modeButtons"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:orientation="horizontal">
 
-                <TextView
-                    android:id="@+id/btnModeStandard"
-                    android:layout_width="0dp"
-                    android:layout_height="match_parent"
-                    android:layout_marginEnd="8dp"
-                    android:layout_weight="1"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center"
-                    android:text="Standard"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
+                    <TextView
+                        android:id="@+id/btnModeStandard"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="Standard"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
 
-                <TextView
-                    android:id="@+id/btnModeSpotter"
-                    android:layout_width="0dp"
-                    android:layout_height="match_parent"
-                    android:layout_marginEnd="8dp"
-                    android:layout_weight="1"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center"
-                    android:text="Spotter"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
+                    <TextView
+                        android:id="@+id/btnModeSpotter"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="Spotter"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
 
-                <TextView
-                    android:id="@+id/btnModeBurnout"
-                    android:layout_width="0dp"
-                    android:layout_height="match_parent"
-                    android:layout_marginEnd="8dp"
-                    android:layout_weight="1"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center"
-                    android:text="Burnout"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
+                    <TextView
+                        android:id="@+id/btnModeBurnout"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="Burnout"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
 
-                <TextView
-                    android:id="@+id/btnModeEccentric"
-                    android:layout_width="0dp"
-                    android:layout_height="match_parent"
-                    android:layout_marginEnd="8dp"
-                    android:layout_weight="1"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center"
-                    android:text="Eccentric"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
+                    <TextView
+                        android:id="@+id/btnModeEccentric"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="Eccentric"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
 
-                <TextView
-                    android:id="@+id/btnModeChains"
-                    android:layout_width="0dp"
-                    android:layout_height="match_parent"
-                    android:layout_marginEnd="8dp"
-                    android:layout_weight="1"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center"
-                    android:text="Chains"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
+                    <TextView
+                        android:id="@+id/btnModeChains"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="Chains"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
 
-                <TextView
-                    android:id="@+id/btnModeSmartFlex"
-                    android:layout_width="0dp"
-                    android:layout_height="match_parent"
-                    android:layout_weight="1"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:gravity="center"
-                    android:text="Smart Flex"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
+                    <TextView
+                        android:id="@+id/btnModeSmartFlex"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
+                        android:layout_weight="1"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="Smart Flex"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
 
-            <!-- Dynamic Mode Modifier % / Extra Load Control Row (Eccentric / Chains / Smart Flex) -->
-            <LinearLayout
-                android:id="@+id/modifierControlRow"
-                android:layout_width="match_parent"
-                android:layout_height="34dp"
-                android:layout_marginTop="6dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:visibility="gone">
+                <!-- Dynamic Mode Modifier % / Extra Load Control Row (Eccentric / Chains / Smart Flex) -->
+                <LinearLayout
+                    android:id="@+id/modifierControlRow"
+                    android:layout_width="match_parent"
+                    android:layout_height="34dp"
+                    android:layout_marginTop="6dp"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:visibility="gone">
 
-                <TextView
-                    android:id="@+id/tvModifierModeLabel"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:letterSpacing="0.06"
-                    android:text="EXTRA LOAD"
-                    android:textSize="11sp"
-                    android:textStyle="bold" />
+                    <TextView
+                        android:id="@+id/tvModifierModeLabel"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:letterSpacing="0.06"
+                        android:text="EXTRA LOAD"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
 
-                <TextView
-                    android:id="@+id/btnModifierMinus"
-                    android:layout_width="48dp"
-                    android:layout_height="30dp"
-                    android:layout_marginEnd="8dp"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:fontFamily="monospace"
-                    android:gravity="center"
-                    android:text="-5%"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold" />
+                    <TextView
+                        android:id="@+id/btnModifierMinus"
+                        android:layout_width="48dp"
+                        android:layout_height="30dp"
+                        android:layout_marginEnd="8dp"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="monospace"
+                        android:gravity="center"
+                        android:text="-5%"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
 
-                <TextView
-                    android:id="@+id/tvModifierValue"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:fontFamily="monospace"
-                    android:gravity="center"
-                    android:minWidth="128dp"
-                    android:text="+25% (+11.5 LB)"
-                    android:textSize="12sp"
-                    android:textStyle="bold" />
+                    <TextView
+                        android:id="@+id/tvModifierValue"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:fontFamily="monospace"
+                        android:gravity="center"
+                        android:minWidth="128dp"
+                        android:text="+25% (+11.5 LB)"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
 
-                <TextView
-                    android:id="@+id/btnModifierPlus"
-                    android:layout_width="48dp"
-                    android:layout_height="30dp"
-                    android:layout_marginStart="8dp"
-                    android:clickable="true"
-                    android:focusable="true"
-                    android:fontFamily="monospace"
-                    android:gravity="center"
-                    android:text="+5%"
-                    android:textSize="11.5sp"
-                    android:textStyle="bold" />
-            </LinearLayout>
+                    <TextView
+                        android:id="@+id/btnModifierPlus"
+                        android:layout_width="48dp"
+                        android:layout_height="30dp"
+                        android:layout_marginStart="8dp"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:fontFamily="monospace"
+                        android:gravity="center"
+                        android:text="+5%"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+            </com.swonal.kiosk.ui.WorkoutTilesLayout>
 
             <!-- Conditional Inline AI Coach Bar -->
-            <LinearLayout
+            <com.swonal.kiosk.ui.WorkoutTilesLayout
                 android:id="@+id/inlineCoachRow"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -1619,11 +1661,11 @@
                         android:textSize="12sp"
                         android:textStyle="bold" />
                 </LinearLayout>
-            </LinearLayout>
+            </com.swonal.kiosk.ui.WorkoutTilesLayout>
         </LinearLayout>
 
         <!-- 4. PERSISTENT BOTTOM MUSIC DOCK (secondary-bar) -->
-        <LinearLayout
+        <com.swonal.kiosk.ui.WorkoutTilesLayout
             android:id="@+id/musicDock"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
@@ -2018,7 +2060,36 @@
                         android:textStyle="bold" />
                 </LinearLayout>
             </LinearLayout>
-        </LinearLayout>
+        </com.swonal.kiosk.ui.WorkoutTilesLayout>
+    </LinearLayout>
+
+    <LinearLayout
+        android:id="@+id/tileRail"
+        android:layout_width="@dimen/workout_tile_rail_width"
+        android:layout_height="wrap_content"
+        android:layout_gravity="left|center_vertical"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/tileRailEdit"
+            style="@style/WorkoutRailTab"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/workout_edit_tiles" />
+
+        <com.swonal.kiosk.ui.WorkoutTilesScrollView
+            android:id="@+id/tileRailScroll"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:scrollbars="vertical">
+
+            <LinearLayout
+                android:id="@+id/tileRestoreStrip"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical" />
+        </com.swonal.kiosk.ui.WorkoutTilesScrollView>
     </LinearLayout>
 
     <!-- Layer 2: Opaque Auth Lock Privacy Scrim (covers profiles/PRs/controls while locked) -->
