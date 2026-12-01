@@ -99,23 +99,32 @@ class EmbeddedApiRouter(
         else -> null
     }
 
-    /** JSON string array -> trimmed list (blanks dropped); absent/null -> null (field untouched on update). */
+    /**
+     * JSON string array -> trimmed list (blanks dropped); absent/null -> null (field untouched on update).
+     * Anything else, or an entry that is not a string, is a 400 (as server-app's REST).
+     */
     private fun parseStringList(el: JsonElement?): List<String>? = when (el) {
         null, JsonNull -> null
         is JsonArray -> {
             // Same limits as server-app's REST (12 groups of up to 40 characters), so a list made here
             // is never dropped by the server on push.
             require(el.size <= 12) { "muscleGroups takes at most 12 entries" }
-            el.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            el.map { item ->
+                require(item is JsonPrimitive && item.isString) { "muscleGroups must be an array of strings" }
+                item.content.trim()
+            }
+                .filter { it.isNotEmpty() }
                 .onEach { require(it.length <= 40) { "muscleGroups entries are at most 40 characters" } }
         }
         else -> throw IllegalArgumentException("muscleGroups must be an array of strings")
     }
 
-    /** An optional enum field (place, sides, tracking): absent/null -> null, unknown value -> 400. */
+    /** An optional enum field (place, sides, tracking): absent/null -> null; not a string or unknown -> 400. */
     private fun parseEnumField(b: JsonObject, key: String, allowed: List<String>): String? {
-        val v = (b[key] as? JsonPrimitive)?.contentOrNull ?: return null
-        if (v !in allowed) throw IllegalArgumentException("$key must be one of ${allowed.joinToString(", ")}")
+        val el = b[key]
+        if (el == null || el is JsonNull) return null
+        val v = (el as? JsonPrimitive)?.takeIf { it.isString }?.content
+        if (v == null || v !in allowed) throw IllegalArgumentException("$key must be one of ${allowed.joinToString(", ")}")
         return v
     }
 
