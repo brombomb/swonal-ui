@@ -47,18 +47,21 @@ class SuCommandTimeout(RuntimeError):
 class MotorPortStillHeld(RuntimeError):
     """Switch to Custom: Stock may still have the motor port (a Stock teardown timed out and
     another process still has the port open or that couldn't be checked, or a Stock launch or
-    teardown cut short earlier is still running), so the motor link was not opened."""
+    teardown cut short earlier is still running), so the motor was not brought up."""
 
 
 Unfinished = List[Tuple[str, "asyncio.Future[None]"]]
 
 
 async def _pipes_closed(proc: Any) -> None:
-    """Return once the su command's stdout and stderr pipes are closed at the other end."""
-    for stream in (proc.stdout, proc.stderr):
-        if stream is not None:
-            while await stream.read(65536):
-                pass
+    """Return once the su command's stdout and stderr pipes are closed at the other end. Both
+    are read at once, so a full pipe can't hold up the other."""
+
+    async def to_eof(stream: Any) -> None:
+        while await stream.read(65536):
+            pass
+
+    await asyncio.gather(*(to_eof(s) for s in (proc.stdout, proc.stderr) if s is not None))
 
 
 async def _stop_su_client(proc: Any, what: str, unfinished: Optional[Unfinished]) -> None:
@@ -68,10 +71,15 @@ async def _stop_su_client(proc: Any, what: str, unfinished: Optional[Unfinished]
         proc.kill()
     except ProcessLookupError:
         pass
-    try:
-        await asyncio.wait_for(proc.wait(), 5.0)
-    except asyncio.TimeoutError:
-        logger.warning("%s: killed, but it hasn't exited yet", what)
+    # Wait for its exit status, not proc.wait(): from Python 3.12 that also waits for the
+    # pipes, which the command su started may keep open.
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + 5.0
+    while proc.returncode is None:
+        if loop.time() >= deadline:
+            logger.warning("%s: killed, but it hasn't exited yet", what)
+            break
+        await asyncio.sleep(0.05)
     if unfinished is not None:
         unfinished.append((what, asyncio.ensure_future(_pipes_closed(proc))))
 
@@ -132,9 +140,10 @@ def _motor_port_holders(ports: List[str], proc_root: str, own_pid: int) -> List[
             if target in ports or target.startswith("/dev/ttyACM"):
                 try:
                     with open(os.path.join(proc_root, name, "cmdline"), "rb") as f:
-                        argv0 = f.read().split(b"\0", 1)[0].decode("utf-8", "replace").strip()
+                        first = f.read().split(b"\0", 1)[0].decode("utf-8", "replace").split()
                 except OSError:
-                    argv0 = ""
+                    first = []
+                argv0 = first[0] if first else ""
                 holders.append("%s (%s)" % (name, argv0) if argv0 else name)
                 break
     return holders
@@ -330,8 +339,8 @@ class ModeSwitcher:
                 running = await self._still_running()
             if running:
                 port_problem = (
-                    "the %s that was cut short is still running (its su was killed, the command "
-                    "it started was not), so Stock may still take the motor port"
+                    "the %s that was cut short is still running, so Stock may still take the "
+                    "motor port"
                     % " and the ".join(dict.fromkeys(running))
                 )
             elif teardown_timed_out:
@@ -342,7 +351,7 @@ class ModeSwitcher:
                     port_problem = "Stock teardown timed out and the motor port is %s" % holder
             if port_problem is not None:
                 held = MotorPortStillHeld(
-                    "%s: the motor link was not opened; switch to Custom Mode again (reboot the "
+                    "%s: the motor was not brought up; switch to Custom Mode again (reboot the "
                     "Tonal if this persists)" % port_problem
                 )
             else:

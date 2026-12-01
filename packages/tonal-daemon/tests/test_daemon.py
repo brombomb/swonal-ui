@@ -1,6 +1,7 @@
 """Unit and integration tests for packages/tonal-daemon."""
 
 import asyncio
+import subprocess
 import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -779,7 +780,7 @@ async def test_a_hung_su_command_times_out_and_the_next_switch_runs(monkeypatch)
         res = await asyncio.wait_for(switcher.switch_to_stock(), timeout=3.0)
     assert res["status"] == "error" and "did not finish within" in res["message"]
     hung.kill.assert_called_once()
-    hung.wait.assert_awaited()  # reaped
+    assert hung.returncode == -9  # reaped
     assert not switcher._transition_lock.locked()
     with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=_ok_subprocess())):
         res = await asyncio.wait_for(switcher.switch_to_stock(), timeout=3.0)
@@ -806,7 +807,7 @@ def _fake_proc(root, own_pid: int, holder: bool) -> int:
     process(
         service,
         ["/dev/ttyACM0"] if holder else ["/dev/null"],
-        b"com.riptlabs.mcb.service\0--some-arg\0",
+        b"com.riptlabs.mcb.service --rewritten-arg\0--some-arg\0",
     )
     (root / str(own_pid + 3)).mkdir()  # exited while listed: no fd dir
     (root / "self").mkdir()
@@ -826,6 +827,24 @@ def test_motor_port_holders_reads_the_fd_links(tmp_path):
     free.mkdir()
     _fake_proc(free, _os.getpid(), holder=False)
     assert mode_switcher_mod._motor_port_holders(["/dev/ttyACM0"], str(free), _os.getpid()) == []
+
+
+async def test_a_cut_short_command_is_tracked_until_its_pipes_close():
+    """A real subprocess: its direct child (as the su client) is killed and reaped at once, while
+    a background child it started (as the command Magisk runs) keeps the pipes open for 1 s. The
+    switch doesn't wait for that child; the recorded future completes when it exits."""
+    proc = await asyncio.create_subprocess_shell(
+        "(sleep 1) & exec sleep 100", stdout=subprocess.PIPE, stderr=subprocess.PIPE
+    )
+    unfinished: list = []
+    started = time.monotonic()
+    with pytest.raises(mode_switcher_mod.SuCommandTimeout):
+        await mode_switcher_mod._communicate_bounded(proc, "test command", 0.2, unfinished)
+    assert time.monotonic() - started < 0.8  # the killed client's exit, not the pipes
+    assert proc.returncode is not None
+    [(what, fut)] = unfinished
+    assert what == "test command" and not fut.done()  # the background child holds the pipes
+    await asyncio.wait_for(fut, 3.0)
 
 
 async def test_an_fd_link_that_cannot_be_read_leaves_the_motor_port_unchecked(
@@ -881,7 +900,7 @@ async def test_a_stock_launch_cut_short_keeps_the_motor_port_closed_until_it_has
                 with pytest.raises(asyncio.CancelledError):
                     await stock
         launch.kill.assert_called_once()
-        launch.wait.assert_awaited()  # reaped before the switch ended
+        assert launch.returncode == -9  # reaped before the switch ended
         assert not switcher._transition_lock.locked()
 
         with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=_ok_subprocess())), patch(
@@ -3299,6 +3318,11 @@ def _hung_subprocess(command_runs_on: bool = False) -> MagicMock:
     proc = MagicMock()
     proc.returncode = None
     proc.stdout, proc.stderr = asyncio.StreamReader(), asyncio.StreamReader()
+
+    def kill():
+        proc.returncode = -9
+
+    proc.kill = MagicMock(side_effect=kill)
     if not command_runs_on:
         proc.stdout.feed_eof()
         proc.stderr.feed_eof()
@@ -3307,7 +3331,6 @@ def _hung_subprocess(command_runs_on: bool = False) -> MagicMock:
         await asyncio.sleep(3600)
 
     proc.communicate = AsyncMock(side_effect=hang)
-    proc.kill = MagicMock()
     proc.wait = AsyncMock(return_value=-9)
     return proc
 
