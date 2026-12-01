@@ -167,13 +167,16 @@ val syncWebAssets by tasks.registering {
 // assets/catalog/exercises.json. Generated under build/ (never committed), so there is one copy in git.
 val catalogAssetsDir = layout.buildDirectory.dir("generated/catalogAssets")
 val syncCatalogAssets by tasks.registering {
-    val catalogFile = file("../../catalog/exercises.json")
-    inputs.file(catalogFile) // a missing catalog fails the build here
+    // exercises.json (the catalog) and legacy-seed.json (values older seeds wrote, for the reconcile).
+    val catalogFiles = listOf("exercises.json", "legacy-seed.json").map { file("../../catalog/$it") }
+    inputs.files(catalogFiles) // a missing file fails the build here
     outputs.dir(catalogAssetsDir)
     doLast {
-        val dest = catalogAssetsDir.get().file("catalog/exercises.json").asFile
-        dest.parentFile.mkdirs()
-        catalogFile.copyTo(dest, overwrite = true)
+        for (src in catalogFiles) {
+            val dest = catalogAssetsDir.get().file("catalog/${src.name}").asFile
+            dest.parentFile.mkdirs()
+            src.copyTo(dest, overwrite = true)
+        }
     }
 }
 android.sourceSets.getByName("main").assets.srcDir(catalogAssetsDir)

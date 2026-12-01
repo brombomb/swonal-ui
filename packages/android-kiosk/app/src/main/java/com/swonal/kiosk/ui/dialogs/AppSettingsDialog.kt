@@ -113,6 +113,12 @@ open class AppSettingsDialog : BaseSwonalDialog() {
 
         refreshChromeAndBody()
         observeLiveAdminTelemetry()
+        parentFragmentManager.setFragmentResultListener(
+            SafetyDisclaimerDialog.RESULT_KEY_SAFETY_DISMISSED,
+            viewLifecycleOwner
+        ) { _, _ ->
+            if (isAdded) dismissAllowingStateLoss()
+        }
         return rootView
     }
 
@@ -975,6 +981,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         renderEmbeddedCloudSyncCard()
         renderEmbeddedExerciseCatalogCard()
         renderEmbeddedBugReportCard()
+        renderSafetyDisclaimerCard()
     }
 
     private fun renderVersionUpdateCard() {
@@ -1831,6 +1838,48 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52))
         }
         card.addView(sendBtn)
+        bodyContainer.addView(card)
+    }
+
+    private fun renderSafetyDisclaimerCard() {
+        val p = palette
+        val card = createSurfaceCard()
+        val acceptedVersion = app.prefs.safetyDisclaimerAcceptedVersion
+        val statusLabel = if (app.prefs.hasAcceptedSafetyDisclaimer) {
+            "Acknowledged (v$acceptedVersion) · Provided \"AS IS\" under the MIT License"
+        } else {
+            "Not yet acknowledged · Provided \"AS IS\" under the MIT License"
+        }
+        card.addView(makeCardHeading(
+            "Safety & Liability Notice",
+            "Review Swonal's motorized resistance safety warning, hardware risk notice, and non-affiliation disclaimer"
+        ))
+        card.addView(TextView(requireContext()).apply {
+            text = statusLabel
+            textSize = 13f
+            setTextColor(p.textMuted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        })
+        card.addView(makePillButton("View Safety & Liability Notice") {
+            if (repo.isWeightCurrentlyEngaged()) {
+                Toast.makeText(
+                    requireContext(),
+                    "Disengage weight before viewing the Safety Notice",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@makePillButton
+            }
+            val fm = parentFragmentManager
+            if (!fm.isStateSaved && fm.findFragmentByTag("safety_disclaimer") == null) {
+                SafetyDisclaimerDialog.newInstance(requireAcceptance = false).show(fm, "safety_disclaimer")
+            }
+        }.apply {
+            textSize = 14.5f
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
+        })
         bodyContainer.addView(card)
     }
 

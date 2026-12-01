@@ -69,6 +69,7 @@ import com.swonal.kiosk.ui.dialogs.MusicPickerDialog
 import com.swonal.kiosk.ui.dialogs.PostWorkoutSummaryDialog
 import com.swonal.kiosk.ui.dialogs.ProfileStyleDialog
 import com.swonal.kiosk.ui.dialogs.RepCountDialog
+import com.swonal.kiosk.ui.dialogs.SafetyDisclaimerDialog
 import com.swonal.kiosk.ui.dialogs.SwocialDialog
 import com.swonal.kiosk.ui.dialogs.WeightKeypadDialog
 import com.swonal.kiosk.ui.dialogs.WorkoutLibraryDialog
@@ -142,6 +143,9 @@ class MainActivity : AppCompatActivity() {
 
     /** Startup release of a stale daemon maintenance lock; a power action waits for it before locking. */
     private var startupLockReleaseJob: kotlinx.coroutines.Job? = null
+    private var pendingAutoUpdateInfo: com.swonal.kiosk.net.AppUpdateInfo? = null
+    private var lastObservedWeightEngaged: Boolean = false
+    private var lastObservedAuthRequired: Boolean = false
 
     // Auto-Complete Set countdown on the Complete & Log Set button
     private var completeSetIdleBg: Drawable? = null
@@ -178,6 +182,12 @@ class MainActivity : AppCompatActivity() {
         syncDeviceVolumeSlider()
 
         app.repository.start()
+        supportFragmentManager.setFragmentResultListener(
+            SafetyDisclaimerDialog.RESULT_KEY_ACCEPTED,
+            this
+        ) { _, _ ->
+            maybeShowPendingAutoUpdate()
+        }
         observeStateFlows()
         renderBootMotorNotice()
         // The boot hook records its result after its root commands finish, which can be long after
@@ -227,6 +237,21 @@ class MainActivity : AppCompatActivity() {
             }
         }
         scheduleAutoUpdateCheck()
+        maybeShowSafetyDisclaimer()
+    }
+
+    private fun maybeShowSafetyDisclaimer() {
+        if (
+            !app.prefs.hasAcceptedSafetyDisclaimer &&
+            !app.repository.isWeightCurrentlyEngaged() &&
+            !app.repository.uiStateFlow.value.authRequired &&
+            !isFinishing &&
+            !isDestroyed
+        ) {
+            showDialogOnce("safety_disclaimer") {
+                SafetyDisclaimerDialog.newInstance(requireAcceptance = true)
+            }
+        }
     }
 
     private fun scheduleAutoUpdateCheck() {
@@ -234,18 +259,25 @@ class MainActivity : AppCompatActivity() {
             kotlinx.coroutines.delay(8_000L)
             val result = com.swonal.kiosk.net.AppUpdateManager.checkForUpdate()
             if (result is com.swonal.kiosk.net.UpdateCheckResult.UpdateAvailable) {
-                val info = result.info
-                if (
-                    com.swonal.kiosk.net.AppUpdateManager.dismissedVersionInSession != info.versionName &&
-                    !app.repository.isWeightCurrentlyEngaged() &&
-                    !app.repository.uiStateFlow.value.authRequired &&
-                    !isFinishing &&
-                    !isDestroyed
-                ) {
-                    showDialogOnce("app_update") {
-                        com.swonal.kiosk.ui.dialogs.UpdateDialog.newInstance(info)
-                    }
-                }
+                pendingAutoUpdateInfo = result.info
+                maybeShowPendingAutoUpdate()
+            }
+        }
+    }
+
+    private fun maybeShowPendingAutoUpdate() {
+        val info = pendingAutoUpdateInfo ?: return
+        if (
+            app.prefs.hasAcceptedSafetyDisclaimer &&
+            com.swonal.kiosk.net.AppUpdateManager.dismissedVersionInSession != info.versionName &&
+            !app.repository.isWeightCurrentlyEngaged() &&
+            !app.repository.uiStateFlow.value.authRequired &&
+            !isFinishing &&
+            !isDestroyed
+        ) {
+            pendingAutoUpdateInfo = null
+            showDialogOnce("app_update") {
+                com.swonal.kiosk.ui.dialogs.UpdateDialog.newInstance(info)
             }
         }
     }
@@ -906,6 +938,28 @@ class MainActivity : AppCompatActivity() {
                 launch {
                     repo.telemetryFlow.collect { frame ->
                         renderTelemetryHotPath(frame, repo.uiStateFlow.value)
+                        val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
+                        if (lastObservedWeightEngaged && !engagedNow) {
+                            if (!app.prefs.hasAcceptedSafetyDisclaimer) {
+                                maybeShowSafetyDisclaimer()
+                            }
+                            maybeShowPendingAutoUpdate()
+                        }
+                        lastObservedWeightEngaged = engagedNow
+                    }
+                }
+
+                // 1a. Local fail-safe telemetry disengagement re-check for safety disclaimer & pending updates
+                launch {
+                    repo.localDaemon.localTelemetry.collect { frame ->
+                        val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
+                        if (lastObservedWeightEngaged && !engagedNow) {
+                            if (!app.prefs.hasAcceptedSafetyDisclaimer) {
+                                maybeShowSafetyDisclaimer()
+                            }
+                            maybeShowPendingAutoUpdate()
+                        }
+                        lastObservedWeightEngaged = engagedNow
                     }
                 }
 
@@ -926,6 +980,13 @@ class MainActivity : AppCompatActivity() {
                 launch {
                     repo.uiStateFlow.collect { ui ->
                         renderDiscreteUiState(ui, repo.telemetryFlow.value)
+                        if (lastObservedAuthRequired && !ui.authRequired) {
+                            if (!app.prefs.hasAcceptedSafetyDisclaimer) {
+                                maybeShowSafetyDisclaimer()
+                            }
+                            maybeShowPendingAutoUpdate()
+                        }
+                        lastObservedAuthRequired = ui.authRequired
                     }
                 }
 

@@ -1,5 +1,7 @@
 package com.swonal.kiosk.engine
 
+import com.swonal.kiosk.db.BuiltInExerciseCatalog
+import com.swonal.kiosk.db.CatalogReconcileReport
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.model.Accessories
 import com.swonal.kiosk.model.AppStateResponse
@@ -61,13 +63,18 @@ class LocalWorkoutEngine(
     private data class LoginAttemptState(var failures: Int = 0, var lockedUntilMs: Long = 0L)
     private val loginAttempts = ConcurrentHashMap<String, LoginAttemptState>()
 
-    /** Seeds an empty install: built-in exercises from [builtInExercises] (the catalog), demo data from [seedJson]. */
+    /**
+     * Runs at every start: reconciles the built-in exercises with [catalog] (packages/catalog), then
+     * seeds demo data from [seedJson] into an empty install. Returns the reconcile report.
+     */
     suspend fun initialize(
         seedJson: String,
         includeDemoUsersAndRoutines: Boolean = true,
-        builtInExercises: List<Exercise>? = null
-    ) {
-        db.seedIfEmpty(seedJson, includeDemoUsersAndRoutines, builtInExercises)
+        catalog: BuiltInExerciseCatalog? = null,
+        /** Server sync configured: catalog writes are queued for the push. */
+        catalogInsertsDirty: Boolean = false
+    ): CatalogReconcileReport? {
+        val report = db.seedIfEmpty(seedJson, includeDemoUsersAndRoutines, catalog, catalogInsertsDirty)
         val users = db.listUsers()
         val firstUserId = users.firstOrNull()?.id.orEmpty()
         val partnerIds = users.take(2).map { it.id }
@@ -80,6 +87,7 @@ class LocalWorkoutEngine(
                 partnerUserIds = if (partnerUserIds.isNotEmpty()) partnerUserIds else listOfNotNull(savedActiveUser.takeIf { it.isNotBlank() })
             )
         }
+        return report
     }
 
     fun getSessionState(): SharedSessionState = synchronized(stateLock) { sessionState }
@@ -261,7 +269,11 @@ class LocalWorkoutEngine(
         mediaUrl: String? = null,
         allowedHeights: List<Int> = emptyList(),
         allowedRotations: List<Int> = emptyList(),
-        allowedAngles: List<Int> = emptyList()
+        allowedAngles: List<Int> = emptyList(),
+        muscleGroups: List<String>? = null,
+        place: String? = null,
+        sides: String? = null,
+        tracking: String? = null
     ): Exercise {
         val cleanMedia = sanitizeMediaUrl(mediaUrl)
         return db.createExercise(
@@ -276,7 +288,11 @@ class LocalWorkoutEngine(
             mediaUrl = cleanMedia,
             allowedHeights = allowedHeights,
             allowedRotations = allowedRotations,
-            allowedAngles = allowedAngles
+            allowedAngles = allowedAngles,
+            muscleGroups = muscleGroups,
+            place = place,
+            sides = sides,
+            tracking = tracking
         )
     }
 
@@ -296,7 +312,11 @@ class LocalWorkoutEngine(
         updateMediaUrl: Boolean = false,
         allowedHeights: List<Int>? = null,
         allowedRotations: List<Int>? = null,
-        allowedAngles: List<Int>? = null
+        allowedAngles: List<Int>? = null,
+        muscleGroups: List<String>? = null,
+        place: String? = null,
+        sides: String? = null,
+        tracking: String? = null
     ): Exercise? {
         val cleanMedia = if (updateMediaUrl) sanitizeMediaUrl(mediaUrl) else mediaUrl?.let { sanitizeMediaUrl(it) }
         return db.updateExercise(
@@ -314,7 +334,11 @@ class LocalWorkoutEngine(
             updateMediaUrl = updateMediaUrl,
             allowedHeights = allowedHeights,
             allowedRotations = allowedRotations,
-            allowedAngles = allowedAngles
+            allowedAngles = allowedAngles,
+            muscleGroups = muscleGroups,
+            place = place,
+            sides = sides,
+            tracking = tracking
         )
     }
 

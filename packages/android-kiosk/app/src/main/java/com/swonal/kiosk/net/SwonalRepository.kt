@@ -288,7 +288,9 @@ class SwonalRepository(
     private val seedCatalogJson: String? = null,
     secretCipherOverride: SecretCipher? = null,
     /** Built-in exercises: assets/catalog/exercises.json, copied from packages/catalog at build time. */
-    private val exerciseCatalogJson: String? = null
+    private val exerciseCatalogJson: String? = null,
+    /** Values older seeds wrote (assets/catalog/legacy-seed.json): lets the reconcile update old rows. */
+    private val exerciseLegacySeedJson: String? = null
 ) {
     private enum class TelemetrySource { NONE, SERVER, LOCAL }
 
@@ -1050,14 +1052,33 @@ class SwonalRepository(
     private suspend fun ensureLocalDatabaseReady() {
         if (localDbInitialized) return
         val seedJson = seedCatalogJson ?: "{}"
-        val builtInExercises = exerciseCatalogJson?.let { json ->
-            runCatching { ExerciseCatalog.parse(json).map { it.toExercise() } }
+        val catalog = exerciseCatalogJson?.let { json ->
+            runCatching { ExerciseCatalog.load(json, exerciseLegacySeedJson) }
                 .onFailure { t ->
                     runCatching { android.util.Log.e("SwonalRepo", "Exercise catalog unreadable: ${t.message}", t) }
                 }
                 .getOrNull()
         }
-        localEngine.initialize(seedJson, includeDemoUsersAndRoutines = true, builtInExercises = builtInExercises)
+        // Every start: brings the built-in exercises up to the bundled catalog (see ExerciseCatalogReconciler).
+        val report = localEngine.initialize(
+            seedJson,
+            includeDemoUsersAndRoutines = true,
+            catalog = catalog,
+            catalogInsertsDirty = hasRemoteSync()
+        )
+        report?.let { r ->
+            runCatching {
+                if (r.errors.isNotEmpty()) {
+                    android.util.Log.e("SwonalRepo", "Exercise catalog not applied: ${r.errors.joinToString("; ")}")
+                } else if (r.inserted + r.updated + r.linked > 0 || r.skipped.isNotEmpty()) {
+                    android.util.Log.i(
+                        "SwonalRepo",
+                        "Exercise catalog: ${r.inserted} added, ${r.updated} updated, ${r.linked} linked, " +
+                            "${r.newer} newer, skipped ${r.skipped}"
+                    )
+                }
+            }
+        }
         localDbInitialized = true
     }
 

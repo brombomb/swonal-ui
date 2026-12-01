@@ -24,7 +24,7 @@
 `swonal-ui` frees and modernizes the rooted **Tonal 1 (V1)** digital-weight home gym. It replaces proprietary cloud lock-in with a **Standalone-First, Offline-Resilient** architecture running natively on the Tonal tablet — with an **optional Home / Cloud Sync Server** for power users:
 
 > [!CAUTION]
-> **Motorized Fitness Hardware Safety Warning (Beta Software):** `swonal-ui` directly controls physical motor resistance up to 200 lb on third-party hardware and is provided **AS IS** with no warranty. Always start with light weight (5–15 lb), verify your physical handle buttons and on-screen **WEIGHT OFF** fail-safe before lifting heavy, and never leave weight engaged unattended. You assume all risk of injury or hardware damage.
+> **Safety, Bricking & Liability Disclaimer (Use at Your Own Risk):** `swonal-ui` is unofficial, experimental open-source software that directly controls physical motorized resistance up to 200 lb and requires rooting/modifying third-party hardware. It is provided **AS IS** with no warranty ([MIT License](LICENSE)). Rooting or flashing partitions can **permanently brick your device** and void manufacturer warranty/support. Always start with light weight (5–15 lb), verify your physical handle buttons and on-screen **WEIGHT OFF** fail-safe before lifting heavy, and never leave weight engaged unattended. `swonal-ui` is **not affiliated with or endorsed by Tonal Systems, Inc.** By installing or using this software, you assume all risk of personal injury, hardware damage, or data loss — see [DISCLAIMER.md](DISCLAIMER.md) for full details.
 
 - **100% Standalone On-Device Kiosk (`:53013` Embedded LAN Server)**: Runs directly on the 1080x1920 portrait wall display with zero external server required. Backed by an on-device bundled SQLite database (50 built-in exercises + SVG form diagrams), native **Routine Builder**, local progressive overload, CSV/JSON/SQLite backups, and an embedded `:53013` Companion Web & WebSocket server right on the Tonal tablet.
 - **Native 60fps Android Kiosk + In-App Auto-Updater**: Hardware-accelerated Canvas views rendered at 60fps, with automatic GitHub Releases update checks, human-readable **What's New** changelogs ([`CHANGELOG.md`](CHANGELOG.md)), and 1-tap silent root installation (blocked while weight is engaged for safety).
@@ -60,7 +60,7 @@
 
 ## Pre-Built Releases & Distribution
 
-Because Tonal V1 is a **single, standardized, fixed hardware platform** (MediaTek MT8173, portrait 1080x1920, Android 6.0 Marshmallow with Magisk root), pre-built binaries are distributed directly — **no Android build tools or complex toolchains required**:
+Because Tonal V1 is a **single, standardized, fixed hardware platform** (MediaTek MT8163/MT8173, portrait 1080x1920, Android 6.0 Marshmallow with Magisk root), pre-built binaries are distributed directly — **no Android build tools or complex toolchains required**:
 
 ### 1. Pre-Built Android Kiosk APK (100% Standalone Default)
 Download the latest `swonal-kiosk.apk` from [GitHub Releases](https://github.com/brombomb/swonal-ui/releases) and install via Wi-Fi ADB (or deploy all-in-one with `./scripts/install-device.sh --target <TONAL_IP>:5555`):

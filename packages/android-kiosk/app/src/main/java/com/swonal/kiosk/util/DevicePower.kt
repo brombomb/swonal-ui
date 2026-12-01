@@ -51,20 +51,37 @@ object DevicePower {
             // Android 6's `svc power reboot` can swallow a framework error and exit 0, so init's
             // reboot runs anyway if the framework hasn't taken the device down within 10 s.
             command = "sync; svc power reboot; sleep 10; reboot",
-            progressMessage = "Restarting Tonal…",
+            progressMessage = "Restarting Tonal… $STAND_CLEAR",
             failureVerb = "restart"
         ),
 
         /**
          * Power off through init (`sys.powerctl`), which syncs and unmounts first. Android 6's
-         * `svc power` has no `shutdown` subcommand. Turn it back on with the power button.
+         * `svc power` has no `shutdown` subcommand. On a V1 this turns off Android only: the cables
+         * didn't move, a tap on the screen boots it again, and the motor board stays powered (only the
+         * Tonal's power switch turns that off).
          */
         SHUT_DOWN(
             command = "sync; reboot -p",
-            progressMessage = "Shutting down Tonal… Press the power button to turn it back on.",
+            progressMessage = "Shutting down the screen… $SHUT_DOWN_NOTE",
             failureVerb = "shut down"
         )
     }
+
+    /**
+     * A Restart drops the motor board's USB link and the board re-initializes: on a V1 that pulled
+     * the cables in hard for about 10 s right after the Restart began, with the weight on or off.
+     * Shut Down didn't move them (it turns off Android only; see [Action.SHUT_DOWN]).
+     */
+    const val RETRACT_WARNING =
+        "Restart retracts the cables for about 10 s. Let go of the handles and stand clear."
+
+    /** Repeated in the Restart progress toast, just before the Tonal goes down. */
+    const val STAND_CLEAR = "Stand clear: the cables retract."
+
+    /** Shut Down progress toast: what it really turns off on a V1, and how to get it back. */
+    const val SHUT_DOWN_NOTE =
+        "Tap it to turn it back on. The motor stays powered: use the power switch to turn the Tonal fully off."
 
     /**
      * A working command never exits (the device goes down first), and one that fails quietly can

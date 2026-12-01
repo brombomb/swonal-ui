@@ -317,6 +317,33 @@ class EmbeddedSwonalServerTest {
             assertEquals(400, exerciseCall("PATCH", "/api/exercises/$notesId", """{"notes":"$tooLong"}""").first)
             assertEquals("Short.", storedNotes(notesId))
 
+            // 3e. muscleGroups must be strings, and place/sides/tracking strings from their lists: anything
+            //     else is a 400 that changes nothing (as server-app's REST); null or left out keeps the value.
+            fun storedField(id: String, field: String): String =
+                http.newCall(Request.Builder().url("$baseUrl/api/exercises").get().build()).execute().use { r ->
+                    SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonArray
+                        .single { it.jsonObject["id"]?.jsonPrimitive?.content == id }
+                        .jsonObject[field].toString()
+                }
+            assertEquals(200, exerciseCall("PATCH", "/api/exercises/$notesId", """{"muscleGroups":["Arms","Back"],"place":"off-tonal","sides":"alternating","tracking":"time"}""").first)
+            for (bad in listOf(
+                """{"muscleGroups":["Back",{}]}""",
+                """{"muscleGroups":["Back",7]}""",
+                """{"muscleGroups":["Back",null]}""",
+                """{"place":{}}""",
+                """{"sides":["together"]}""",
+                """{"tracking":7}""",
+                """{"place":true}"""
+            )) {
+                assertEquals(400, exerciseCall("PATCH", "/api/exercises/$notesId", bad).first, bad)
+            }
+            assertEquals(400, exerciseCall("POST", "/api/exercises", """{"name":"Bad Groups","muscleGroups":["Arms",{}]}""").first)
+            assertEquals(200, exerciseCall("PATCH", "/api/exercises/$notesId", """{"place":null,"notes":"Short."}""").first)
+            assertEquals("""["Arms","Back"]""", storedField(notesId, "muscleGroups"))
+            assertEquals("\"off-tonal\"", storedField(notesId, "place"))
+            assertEquals("\"alternating\"", storedField(notesId, "sides"))
+            assertEquals("\"time\"", storedField(notesId, "tracking"))
+
             // 4. Create session, log set, export CSV
             val sessId: String
             http.newCall(
