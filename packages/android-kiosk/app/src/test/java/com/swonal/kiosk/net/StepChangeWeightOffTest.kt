@@ -23,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
@@ -329,6 +330,15 @@ class StepChangeWeightOffTest {
         withTimeout(5_000) { while (messages.size < expected) delay(10) }
         delay(150) // room for a further (unexpected) message or motor command to show up
         return messages.toList()
+    }
+
+    /**
+     * The weight a refusal leaves owed. A step change's attachment and weight are refused in two
+     * replies: the message comes with the first, the weight is owed once the second is handled.
+     */
+    private suspend fun Harness.awaitOwedWeight(lb: Double) {
+        withTimeoutOrNull(5_000) { while (repo.owedWeightForTest() != lb) delay(10) }
+        assertEquals(lb, repo.owedWeightForTest())
     }
 
     private fun Harness.userId(name: String): String = repo.uiStateFlow.value.users.first { it.name == name }.id
@@ -1369,7 +1379,7 @@ class StepChangeWeightOffTest {
         assertEquals(true to "BAR", repo.localDaemon.accessoryDeclaration())
         assertEquals(listOf("expect:BAR", "set:BAR"), attachmentCommands())
         assertEquals("BAR", repo.pendingAttachmentResendForTest())
-        assertEquals(30.0, repo.owedWeightForTest())
+        awaitOwedWeight(30.0)
         assertEquals(listOf("set_accessory:BAR!", "set_weight:30.0!"), motorLog())
 
         // Nothing more while the weight is on.
@@ -1401,7 +1411,7 @@ class StepChangeWeightOffTest {
         assertOnStep(1, "Front Squat")
         assertEquals(true to "BAR", repo.localDaemon.accessoryDeclaration())
         assertEquals("BAR", repo.pendingAttachmentResendForTest())
-        assertEquals(30.0, repo.owedWeightForTest())
+        awaitOwedWeight(30.0)
 
         // While the daemon reports the link down (and the weight off) nothing is sent again, past
         // any backoff, and Next can't load another step either.
@@ -1634,7 +1644,7 @@ class StepChangeWeightOffTest {
         // The motor has the handles at 40, whatever that frame says: the bar and 30 are owed, and
         // the bar stays declared, so a button press is held until it lands.
         assertEquals("BAR", repo.pendingAttachmentResendForTest())
-        assertEquals(30.0, repo.owedWeightForTest())
+        awaitOwedWeight(30.0)
         assertEquals(true to "BAR", repo.localDaemon.accessoryDeclaration())
 
         // The next frame shows the handles the daemon took, with the weight on: the kiosk's own

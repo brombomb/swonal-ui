@@ -242,8 +242,11 @@ class LoadRefusalServerPathTest {
         waitUntil("the lifter told") { LOAD_REFUSED_WEIGHT_ON in messages }
         assertEquals(1, repo.uiStateFlow.value.currentStepIdx)
         assertEquals("Front Squat", repo.uiStateFlow.value.activeExercise?.name)
-        assertEquals("BAR", repo.pendingAttachmentResendForTest())
-        assertEquals(40.0, repo.owedWeightForTest())
+        // The attachment's and the weight's refusals are two replies: the message comes with the
+        // first, the weight is owed once the second is handled.
+        waitUntil("the bar and weight owed") {
+            repo.pendingAttachmentResendForTest() == "BAR" && repo.owedWeightForTest() == 40.0
+        }
         assertEquals("HANDLES", fake.accessory.get())
         assertEquals(30.0, fake.weightLb.get())
 
