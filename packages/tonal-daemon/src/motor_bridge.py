@@ -683,16 +683,24 @@ class MotorBridge:
                 return
             raise RuntimeError("Motor board link lost: reconnect failed (see log)")
 
+        # weight_enabled True here can mean "possibly on" (FAULT after a failed enable or
+        # disengage write on a link that stayed up). Then the first motor command is a disengage
+        # the board must confirm, as on a reconnect, before bring_up() reports IDLE_WEIGHT_OFF.
+        # If it isn't confirmed, FAULT and the flag stay, so the uncommanded-engage guard keeps
+        # retrying.
+        possibly_on = self.weight_enabled
         self.port = self._detect_port()
         logger.info("Connecting to physical Tonal motor on %s", self.port)
         try:
             if self._controller is None:
                 self._controller = self._make_controller(self.port)
-            await self.bring_up()
+            await self.bring_up(disable_first=possibly_on)
         except Exception as exc:
             logger.error("Failed to bind motor controller hardware: %s", exc)
             self.state = "FAULT"
             raise
+        if possibly_on:
+            self.weight_enabled = False  # confirmed off; no await since bring_up() said IDLE
 
     def _detect_port(self) -> str:
         """Configured serial port, else the first /dev/ttyACM* (the board re-enumerates on reset)."""
