@@ -572,12 +572,12 @@ EOF
   "${ADB[@]}" push "${CONFIG_SEED}" /data/local/tmp/daemon-sync/config.yaml.seed
   rm -f "${CONFIG_SEED}"
 
-  "${ADB[@]}" shell "su -c '
+  DAEMON_SYNC_OUT="$("${ADB[@]}" shell "su -c '
     mkdir -p /data/swonal/packages/tonal-daemon/src /data/swonal/packages/tonal-daemon/swolectl /data/adb/service.d
     cp -u /data/local/tmp/daemon-sync/pyproject.toml /data/swonal/packages/tonal-daemon/ 2>/dev/null || cp /data/local/tmp/daemon-sync/pyproject.toml /data/swonal/packages/tonal-daemon/
     cp -u /data/local/tmp/daemon-sync/requirements-termux-py38.txt /data/swonal/packages/tonal-daemon/ 2>/dev/null || cp /data/local/tmp/daemon-sync/requirements-termux-py38.txt /data/swonal/packages/tonal-daemon/
     cp -u /data/local/tmp/daemon-sync/start-daemon.sh /data/swonal/packages/tonal-daemon/ 2>/dev/null || cp /data/local/tmp/daemon-sync/start-daemon.sh /data/swonal/packages/tonal-daemon/
-    cp -u /data/local/tmp/daemon-sync/supervise-daemon.sh /data/swonal/packages/tonal-daemon/ 2>/dev/null || cp /data/local/tmp/daemon-sync/supervise-daemon.sh /data/swonal/packages/tonal-daemon/
+    cp /data/local/tmp/daemon-sync/supervise-daemon.sh /data/swonal/packages/tonal-daemon/supervise-daemon.sh
     cp -u -R /data/local/tmp/daemon-sync/src/* /data/swonal/packages/tonal-daemon/src/ 2>/dev/null || cp -R /data/local/tmp/daemon-sync/src/* /data/swonal/packages/tonal-daemon/src/
     cp -u -R /data/local/tmp/daemon-sync/swolectl/* /data/swonal/packages/tonal-daemon/swolectl/ 2>/dev/null || cp -R /data/local/tmp/daemon-sync/swolectl/* /data/swonal/packages/tonal-daemon/swolectl/
     cp /data/local/tmp/daemon-sync/start-daemon.sh /data/adb/service.d/98-swonal-daemon.sh
@@ -586,17 +586,22 @@ EOF
     chmod 0700 /data/adb/service.d/98-swonal-daemon.sh
     chmod -R go-w /data/swonal/packages/tonal-daemon
     chmod 0600 /data/swonal/packages/tonal-daemon/config.yaml
-    rm -rf /data/local/tmp/daemon-sync
-  '"
+    if cmp -s /data/local/tmp/daemon-sync/supervise-daemon.sh /data/swonal/packages/tonal-daemon/supervise-daemon.sh; then
+      rm -rf /data/local/tmp/daemon-sync
+    else
+      echo SWONAL_SUPERVISOR_COPY_FAILED
+    fi
+  '")"
+  DAEMON_SYNC_SHOWN="$(printf '%s' "${DAEMON_SYNC_OUT}" | tr -d '\r' | grep -v '^SWONAL_SUPERVISOR_COPY_FAILED$' || true)"
+  [[ -z "${DAEMON_SYNC_SHOWN}" ]] || printf '%s\n' "${DAEMON_SYNC_SHOWN}"
 
-  # adb shell on the Tonal (Android 6) always exits 0, so a failed copy above can't stop the
-  # installer by itself. Check that the supervisor landed whole: without it, startup falls back
-  # to launching the daemon directly, with no restart after a crash.
-  LOCAL_SUPERVISOR_SIZE="$(wc -c < "${ROOT_DIR}/packages/tonal-daemon/supervise-daemon.sh" | tr -d ' ')"
-  REMOTE_SUPERVISOR_SIZE="$("${ADB[@]}" shell "su -c 'wc -c < /data/swonal/packages/tonal-daemon/supervise-daemon.sh'" 2>/dev/null | tr -d '\r' | grep -E '^ *[0-9]+ *$' | tr -d ' \n' || true)"
-  if [[ "${REMOTE_SUPERVISOR_SIZE}" != "${LOCAL_SUPERVISOR_SIZE}" ]]; then
-    echo "  [error] supervise-daemon.sh was not installed on the device (${REMOTE_SUPERVISOR_SIZE:-missing} bytes, expected ${LOCAL_SUPERVISOR_SIZE})." >&2
-    echo "          Check free space on /data (df /data), then re-run this installer." >&2
+  # adb shell on the Tonal (Android 6) always exits 0, so the block above reports a supervisor
+  # that didn't land (copy failed, or what's installed isn't byte-identical to what was pushed) on
+  # its output, and keeps the staging copy. Without the supervisor, startup falls back to launching
+  # the daemon directly, with no restart after a crash.
+  if printf '%s' "${DAEMON_SYNC_OUT}" | grep -q 'SWONAL_SUPERVISOR_COPY_FAILED'; then
+    echo "  [error] supervise-daemon.sh was not installed on the device (copy failed or differs from the pushed file)." >&2
+    echo "          Check free space on /data (df /data), then re-run this installer. Staging kept in /data/local/tmp/daemon-sync." >&2
     exit 1
   fi
 
