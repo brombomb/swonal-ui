@@ -169,6 +169,29 @@ async def _invoke_controller(fn: Callable[..., Any], *args: Any, **kwargs: Any) 
     return result
 
 
+async def _finish_even_if_cancelled(awaitable: Any) -> Any:
+    """Await `awaitable` to the end, even if the caller is cancelled meanwhile, then re-raise
+    the cancellation. For controller calls running in a worker thread, which cancelling can't
+    stop: the caller keeps holding its lock until the thread has returned."""
+    fut = asyncio.ensure_future(awaitable)
+    cancelled = False
+    while True:
+        try:
+            result = await asyncio.shield(fut)
+            break
+        except asyncio.CancelledError:
+            if fut.cancelled():
+                raise
+            cancelled = True  # wait on; the next pass returns once it is done
+        except Exception:
+            if cancelled:
+                raise asyncio.CancelledError()
+            raise
+    if cancelled:
+        raise asyncio.CancelledError()
+    return result
+
+
 class MotorLoadRefused(ValueError):
     """A ``require_disengaged`` load (weight / mode / attachment) was refused.
 
@@ -933,15 +956,21 @@ class MotorBridge:
         )
         expected_fw = self.config.get("serial", {}).get("expected_firmware", "5.2.18.0")
 
+        # Both wait for the board's replies in a worker thread. If the bring-up is cancelled,
+        # wait for that thread before the lock is released: a later bring-up on the same
+        # controller must not interleave its handshake with this one (bounded by swolectl's
+        # per-step timeouts).
         if hasattr(self._controller, "get_board_info") and callable(self._controller.get_board_info):
-            board_info = await _invoke_controller(self._controller.get_board_info)
+            board_info = await _finish_even_if_cancelled(
+                _invoke_controller(self._controller.get_board_info)
+            )
             if board_info.board != expected_board or board_info.firmware != expected_fw:
                 self.state = "FAULT"
                 raise RuntimeError(
                     f"Firmware mismatch: Detected {board_info.board} {board_info.firmware}"
                 )
 
-        await _invoke_controller(self._controller.bring_up)
+        await _finish_even_if_cancelled(_invoke_controller(self._controller.bring_up))
 
     async def _bring_up_finish(self, publish_idle: bool = True) -> None:
         """Frame callback, arm-sensor queries, announced-firmware check, telemetry loop.
