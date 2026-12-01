@@ -75,6 +75,17 @@ export function isRepConfirmForSet(
 }
 
 /**
+ * Whether a log for the set with generation `expected` may still apply its results. A log from the
+ * "No reps counted" prompt carries the generation of the set that opened it; any set boundary since
+ * then (another client logged it, a workout started or ended, user/step/exercise changed) means its
+ * results must not be applied, not even the Free Lift session its request created. A log without
+ * an expected generation (a direct tap) always applies.
+ */
+export function isSameSetGeneration(expected: number | undefined, current: number): boolean {
+  return expected === undefined || expected === current;
+}
+
+/**
  * Whether a change of the shared session (a `session_state` broadcast) ends the current set: the
  * workout was completed (X → none) or replaced (X → Y), possibly by another client. A session
  * appearing (none → X) is how a Free Lift's first set gets its session, so it keeps the held count.

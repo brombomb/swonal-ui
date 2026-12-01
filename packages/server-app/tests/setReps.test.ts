@@ -4,6 +4,7 @@ import {
   decideRepsToLog,
   isLoggedForCurrentSet,
   isRepConfirmForSet,
+  isSameSetGeneration,
   isWorkoutEnded,
   type LogSetResult,
   parseEnteredReps,
@@ -364,6 +365,25 @@ describe('set generation', () => {
     expect(afterReset).not.toBe(start); // logged, reset, workout ended
     t.onFrame(0, row);
     expect(t.generation).not.toBe(afterReset); // step or exercise changed
+  });
+});
+
+describe('a log applies its results only while its set is current', () => {
+  it('a direct tap (no expected generation) always applies', () => {
+    expect(isSameSetGeneration(undefined, 0)).toBe(true);
+    expect(isSameSetGeneration(undefined, 7)).toBe(true);
+  });
+
+  it('a prompt confirmation applies while its set is current', () => {
+    expect(isSameSetGeneration(3, 3)).toBe(true);
+  });
+
+  it('a prompt confirmation whose set ended meanwhile applies nothing (not even its Free Lift session)', () => {
+    // E.g. a routine started while the confirmation's POST /sessions ran: its reset bumped the generation.
+    const tracker = new SetRepTracker();
+    const expected = tracker.generation;
+    tracker.reset();
+    expect(isSameSetGeneration(expected, tracker.generation)).toBe(false);
   });
 });
 

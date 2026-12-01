@@ -33,6 +33,7 @@ import {
   decideRepsToLog,
   isLoggedForCurrentSet,
   isRepConfirmForSet,
+  isSameSetGeneration,
   isWorkoutEnded,
   LogSetResult,
   RepConfirmRequest,
@@ -1052,6 +1053,12 @@ export function useSwonalState() {
         });
         if (sResp.ok) {
           const sess = (await sResp.json()) as WorkoutSession;
+          // A prompt confirmation whose set ended while the session was created (e.g. a routine
+          // started): don't put this Free Lift session over the newer workout's on this client. The
+          // server's session_state broadcast stays the source of truth.
+          if (!isSameSetGeneration(expectedGeneration, setRepTrackerRef.current.generation)) {
+            return 'set_changed';
+          }
           sessionId = sess.id;
           setSessionState((prev) => ({ ...prev, activeSessionId: sess.id }));
         }
@@ -1059,7 +1066,7 @@ export function useSwonalState() {
       if (!sessionId) return 'not_logged';
       // Once more right before the write (after any Free Lift session request): narrows the window in
       // which the set can be logged elsewhere. Closing it fully needs the server to reject a duplicate.
-      if (expectedGeneration !== undefined && setRepTrackerRef.current.generation !== expectedGeneration) {
+      if (!isSameSetGeneration(expectedGeneration, setRepTrackerRef.current.generation)) {
         return 'set_changed';
       }
 
