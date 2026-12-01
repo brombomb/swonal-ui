@@ -30,6 +30,7 @@ from src.motor_bridge import (
     DisengageNotConfirmedError,
     LinkLostDuringBringUpError,
     MotorBridge,
+    MotorLoadRefused,
 )
 
 logging.basicConfig(
@@ -330,7 +331,25 @@ async def get_health():
         "expected_accessory": motor.expected_accessory,
         "rep_count": motor.rep_count,
         "mock_mode": motor.mock_mode,
+        # Read-only copy of the configured safety range (safety.minimum/maximum_resistance_lb) so
+        # clients can show and clamp the same range the daemon enforces on set_weight.
+        "minimum_resistance_lb": motor.min_weight,
+        "maximum_resistance_lb": motor.max_weight,
     }
+
+
+def _requires_disengaged(data: dict) -> bool:
+    """Opt-in flag on set_weight / set_accessory: refuse unless the weight is off (app-initiated loads).
+
+    Only a JSON ``true`` counts, so older clients (no flag) keep today's behavior.
+    """
+    return data.get("require_disengaged") is True
+
+
+def _load_refused_reply(command: str, exc: MotorLoadRefused) -> str:
+    return json.dumps(
+        {"type": "error", "code": exc.code, "command": command, "message": str(exc)}
+    )
 
 
 @app.websocket("/ws")
@@ -361,7 +380,10 @@ async def websocket_endpoint(websocket: WebSocket):
                         weight_lb=float(data["weight_lb"]),
                         profile=data.get("profile", "standard"),
                         modifier_pct=int(data.get("modifier_pct", 0)),
+                        require_disengaged=_requires_disengaged(data),
                     )
+                except MotorLoadRefused as exc:
+                    await websocket.send_text(_load_refused_reply(msg_type, exc))
                 except (ValueError, KeyError) as exc:
                     await websocket.send_text(
                         json.dumps({"type": "error", "message": str(exc)})
@@ -389,7 +411,12 @@ async def websocket_endpoint(websocket: WebSocket):
                     )
             elif msg_type == "set_accessory":
                 try:
-                    await motor.set_accessory(str(data["accessory"]))
+                    await motor.set_accessory(
+                        str(data["accessory"]),
+                        require_disengaged=_requires_disengaged(data),
+                    )
+                except MotorLoadRefused as exc:
+                    await websocket.send_text(_load_refused_reply(msg_type, exc))
                 except (ValueError, KeyError) as exc:
                     await websocket.send_text(
                         json.dumps({"type": "error", "message": str(exc)})

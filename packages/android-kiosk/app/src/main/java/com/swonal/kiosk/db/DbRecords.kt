@@ -42,6 +42,7 @@ data class SeedPersonalRecordDto(
 
 @Serializable
 data class SeedCatalogDto(
+    /** Unused by the app: assets/seed/seed_catalog.json has none, built-ins come from ExerciseCatalog. */
     val exercises: List<Exercise> = emptyList(),
     val users: List<SeedUserDto> = emptyList(),
     val templates: List<SeedTemplateDto> = emptyList(),
@@ -98,7 +99,13 @@ data class StoredExerciseSyncRecord(
     // Rows read from the DB always carry lists, so pushes always send all three (even []).
     val allowedHeights: List<Int>? = null,
     val allowedRotations: List<Int>? = null,
-    val allowedAngles: List<Int>? = null
+    val allowedAngles: List<Int>? = null,
+    // Built-in catalog bookkeeping; null = absent (older peer) or none. Pull keeps the stored key
+    // (fill-only); rev and hash travel with a winning write of the same key.
+    val catalogKey: String? = null,
+    val catalogRev: Int? = null,
+    /** managedHash of the content the catalog last wrote to this row. */
+    val catalogHash: String? = null
 ) {
     fun toPublicExercise(): Exercise = Exercise(
         id = id,
@@ -113,7 +120,9 @@ data class StoredExerciseSyncRecord(
         mediaUrl = mediaUrl,
         allowedHeights = allowedHeights.orEmpty(),
         allowedRotations = allowedRotations.orEmpty(),
-        allowedAngles = allowedAngles.orEmpty()
+        allowedAngles = allowedAngles.orEmpty(),
+        catalogKey = catalogKey,
+        catalogRev = catalogRev
     )
 }
 

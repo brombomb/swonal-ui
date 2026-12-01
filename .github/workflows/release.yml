@@ -179,7 +179,8 @@ jobs:
           npm ci
           npx prisma generate
           npm run build
-          tar -czvf ../../swonal-server-bundle.tar.gz dist/ prisma/ package.json package-lock.json node_modules/.prisma
+          # dist/ already has the exercise catalog inlined; the source file ships as catalog/ too.
+          tar -czvf ../../swonal-server-bundle.tar.gz dist/ prisma/ package.json package-lock.json node_modules/.prisma -C .. catalog
 
       - name: Upload Server Artifact
         uses: actions/upload-artifact@v7

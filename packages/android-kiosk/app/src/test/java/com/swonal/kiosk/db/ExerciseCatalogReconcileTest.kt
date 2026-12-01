@@ -1,0 +1,565 @@
+package com.swonal.kiosk.db
+
+import androidx.sqlite.execSQL
+import com.swonal.kiosk.model.ArmPositionSets
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
+
+/** The kiosk's startup reconcile (same rules as server-app's exerciseCatalogReconcile.test.ts). */
+class ExerciseCatalogReconcileTest {
+
+    @TempDir
+    lateinit var tempDir: Path
+    private lateinit var db: SwonalDatabase
+
+    private val entries = ExerciseCatalogTest.catalog()
+    private val catalog = ExerciseCatalogTest.builtIn()
+    private fun entry(key: String) = entries.first { it.key == key }
+    private fun legacy(key: String) = catalog.legacy.first { it.key == key }
+    /** The pre-#25 values (rotation 2, no allowed sets) an older seed wrote, with media. */
+    private fun preArmScales(key: String) =
+        legacy(key).values.first { it.mediaUrl != null && it.allowedRotations.isEmpty() }
+
+    private data class Row(
+        val id: String,
+        val name: String,
+        val recommendedRotation: Int,
+        val allowedRotations: String,
+        val notes: String?,
+        val mediaUrl: String?,
+        val updatedAtMs: Long,
+        val deletedAtMs: Long?,
+        val dirty: Int,
+        val catalogKey: String?,
+        val catalogRev: Int?,
+        val catalogHash: String?
+    )
+
+    private fun rows(): List<Row> = runBlocking {
+        db.withDb { c ->
+            c.prepare(
+                "SELECT id, name, recommended_rotation, allowed_rotations, notes, media_url, updated_at_ms, deleted_at_ms, " +
+                    "dirty_sync, catalog_key, catalog_rev, catalog_hash FROM exercises ORDER BY id"
+            ).useStmt { s ->
+                val out = mutableListOf<Row>()
+                while (s.step()) {
+                    out += Row(
+                        s.getText(0), s.getText(1), s.getInt(2), s.getText(3), db.getNullableText(s, 4),
+                        db.getNullableText(s, 5), s.getLong(6), db.getNullableLong(s, 7), s.getInt(8),
+                        db.getNullableText(s, 9), db.getNullableLong(s, 10)?.toInt(), db.getNullableText(s, 11)
+                    )
+                }
+                out
+            }
+        }
+    }
+
+    private fun row(id: String) = rows().firstOrNull { it.id == id }
+
+    private fun run(
+        c: BuiltInExerciseCatalog = catalog,
+        dirty: Boolean = false
+    ): CatalogReconcileReport = runBlocking {
+        db.seedIfEmpty("{}", includeDemoUsersAndRoutines = false, catalog = c, catalogInsertsDirty = dirty)!!
+    }
+
+    private fun withEntry(key: String, patch: (CatalogExercise) -> CatalogExercise) =
+        ExerciseCatalogTest.builtIn(entries.map { if (it.key == key) patch(it) else it })
+
+    private fun insertLegacyRow(
+        v: LegacyExerciseValues,
+        id: String = java.util.UUID.randomUUID().toString(),
+        name: String = v.name,
+        notes: String? = v.notes,
+        mediaUrl: String? = v.mediaUrl,
+        deletedAtMs: Long? = null,
+        updatedAtMs: Long = 1_700_000_000_000L
+    ): String = runBlocking {
+        db.withTx { c ->
+            c.prepare(
+                """
+                INSERT INTO exercises(id, name, muscle_group, accessory, recommended_height, recommended_rotation,
+                    recommended_angle, unilateral, notes, media_url, updated_at_ms, deleted_at_ms, dirty_sync,
+                    allowed_heights, allowed_rotations, allowed_angles)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                """.trimIndent()
+            ).useStmt { s ->
+                s.bindText(1, id)
+                s.bindText(2, name)
+                s.bindText(3, v.muscleGroup)
+                s.bindText(4, v.accessory)
+                s.bindInt(5, v.recommendedHeight)
+                s.bindInt(6, v.recommendedRotation)
+                s.bindInt(7, v.recommendedAngle)
+                s.bindInt(8, if (v.unilateral) 1 else 0)
+                if (notes == null) s.bindNull(9) else s.bindText(9, notes)
+                if (mediaUrl == null) s.bindNull(10) else s.bindText(10, mediaUrl)
+                s.bindLong(11, updatedAtMs)
+                if (deletedAtMs == null) s.bindNull(12) else s.bindLong(12, deletedAtMs)
+                s.bindText(13, ArmPositionSets.toCsv(v.allowedHeights))
+                s.bindText(14, ArmPositionSets.toCsv(v.allowedRotations))
+                s.bindText(15, ArmPositionSets.toCsv(v.allowedAngles))
+                s.step()
+            }
+        }
+        id
+    }
+
+    private fun exec(sql: String) = runBlocking { db.withTx { c -> c.execSQL(sql) } }
+
+    @BeforeEach
+    fun open() {
+        db = SwonalDatabase(tempDir.resolve("reconcile.db").toFile().absolutePath)
+    }
+
+    @AfterEach
+    fun close() = db.close()
+
+    @Test
+    fun `managedHash matches the server-app vectors byte for byte`() {
+        fun hash(key: String) = entry(key).managed().managedHash()
+        assertEquals("5d5483db3ade4f3e912ca7118c8d5bf703ab76f46a8452aa96957b1dbd75c058", hash("bench-press"))
+        assertEquals("587a6f4cf51635925d56f36cd3f73054d500baf5874a6cda37e2f216e00cb76c", hash("cable-fly"))
+        assertEquals("a6e85ca5de43b203ca5bdbfe89396701b14f6ad10acce196ea50af64fefc6da4", hash("push-up"))
+        assertEquals("2fd9ee850ffb1a8492177930dc89894f2d23ee0dab208711f929f3b4125bdf22", hash("single-arm-chest-press"))
+        // JSON.stringify(['Café — “quoted” \\ "x"', [], '', '']) in server-app's test.
+        assertEquals(
+            "58bdc02873e5003fcf7df951857ba9107ae2acc9bb291f2ec608c8a42acba968",
+            CatalogHash.sha256OfJson(listOf("Café — “quoted” \\ \"x\"", emptyList<Int>(), "", ""))
+        )
+        // JSON.stringify escaping of control characters and lone surrogates.
+        assertEquals("[\"a\\nb\\t\\u0001\\ud800\",true,null,-3]", CatalogHash.stringify(listOf("a\nb\t\u0001\ud800", true, null, -3)))
+    }
+
+    @Test
+    fun `bundled catalog and legacy file pass validation, broken entries are reported`() {
+        assertEquals(emptyList<String>(), catalog.validate())
+        assertEquals(50, catalog.legacy.size)
+        assertTrue(withEntry("bench-press") { it.copy(allowedRotations = listOf(5, 6)) }.validate().any { "must include recommendedRotation" in it })
+        assertTrue(withEntry("bench-press") { it.copy(allowedRotations = listOf(5, 4)) }.validate().any { "sorted" in it })
+        assertTrue(withEntry("bench-press") { it.copy(rev = 0) }.validate().any { "rev" in it })
+        assertTrue(withEntry("bench-press") { it.copy(name = "Cable Fly") }.validate().any { "duplicate name" in it })
+    }
+
+    @Test
+    fun `fresh install gets every entry under its catalog id at epoch + 1 ms, and a second run writes nothing`() {
+        val report = run()
+        assertEquals(50, report.inserted)
+        assertEquals(emptyList<String>(), report.skipped)
+        for (e in entries) {
+            val r = row(e.id)
+            assertNotNull(r, e.key)
+            assertEquals(e.key, r!!.catalogKey)
+            assertEquals(e.rev, r.catalogRev)
+            assertEquals(e.managed().managedHash(), r.catalogHash)
+            assertEquals(CATALOG_INSERT_UPDATED_AT_MS, r.updatedAtMs)
+            assertEquals(0, r.dirty, "standalone: nothing queued")
+        }
+        val before = rows()
+        assertEquals(CatalogReconcileReport(), run())
+        assertEquals(before, rows())
+    }
+
+    @Test
+    fun `with server sync configured the catalog writes are queued for the push`() {
+        run(dirty = true)
+        assertTrue(rows().all { it.dirty == 1 })
+        val pushed = runBlocking { db.collectSyncPushRequest() }.exercises.first { it.id == entry("bench-press").id }
+        assertEquals("bench-press", pushed.catalogKey)
+        assertEquals(1, pushed.catalogRev)
+        assertEquals(entry("bench-press").managed().managedHash(), pushed.catalogHash)
+    }
+
+    @Test
+    fun `an older kiosk install is updated in place by its old ids, a renamed row is kept`() {
+        for (e in entries) insertLegacyRow(preArmScales(e.key), id = legacy(e.key).ids.single())
+        val benchOld = legacy("bench-press").ids.single()
+        exec("UPDATE exercises SET name = 'My Flat Bench', updated_at_ms = 7000 WHERE id = '$benchOld'")
+
+        val report = run(dirty = true)
+        assertEquals(0, report.inserted)
+        assertEquals(48, report.updated) // minus the renamed one and Push-Up (values never changed)
+        assertEquals(50, rows().size)
+        val fly = row(legacy("cable-fly").ids.single())!!
+        assertEquals(4, fly.recommendedRotation)
+        assertEquals("3,4", fly.allowedRotations)
+        assertEquals("cable-fly", fly.catalogKey)
+        assertEquals(1_700_000_000_001L, fly.updatedAtMs)
+        assertEquals(1, fly.dirty)
+        val bench = row(benchOld)!!
+        assertEquals("My Flat Bench", bench.name)
+        assertEquals(2, bench.recommendedRotation)
+        assertEquals("bench-press", bench.catalogKey)
+        assertNull(bench.catalogRev)
+        assertEquals(7000L, bench.updatedAtMs)
+        assertEquals(0, bench.dirty)
+        assertNull(row(entry("bench-press").id))
+        val pushUp = row(legacy("push-up").ids.single())!!
+        assertEquals(1_700_000_000_000L, pushUp.updatedAtMs, "already current: linked, not stamped")
+        assertEquals("push-up", pushUp.catalogKey)
+
+        val settled = rows()
+        run(dirty = true)
+        assertEquals(settled, rows())
+    }
+
+    @Test
+    fun `rows matched by name keep their ids, edited rows are only linked, deleted rows stay deleted`() {
+        val byName = insertLegacyRow(preArmScales("face-pull"))
+        val edited = insertLegacyRow(preArmScales("bench-press"), notes = "My own cue")
+        val deleted = insertLegacyRow(preArmScales("cable-fly"), deletedAtMs = 5_000L)
+        val report = run()
+        assertEquals(47, report.inserted)
+        assertEquals(1, report.updated)
+        assertEquals(4, row(byName)!!.recommendedRotation)
+        row(edited)!!.let {
+            assertEquals("My own cue", it.notes)
+            assertEquals(2, it.recommendedRotation)
+            assertEquals("bench-press", it.catalogKey)
+            assertNull(it.catalogHash)
+        }
+        row(deleted)!!.let {
+            assertEquals(5_000L, it.deletedAtMs)
+            assertEquals(preArmScales("cable-fly").recommendedRotation, it.recommendedRotation)
+            assertEquals("cable-fly", it.catalogKey)
+        }
+        assertNull(row(entry("cable-fly").id), "a deleted built-in is not added back")
+        assertEquals(50, rows().size)
+    }
+
+    @Test
+    fun `a renamed copy found by its old values is linked, two such copies are skipped`() {
+        val renamed = insertLegacyRow(preArmScales("bench-press"), name = "My Flat Press")
+        insertLegacyRow(preArmScales("cable-fly"), name = "Fly A")
+        insertLegacyRow(preArmScales("cable-fly"), name = "Fly B")
+        val report = run()
+        assertEquals("bench-press", row(renamed)!!.catalogKey)
+        assertEquals("My Flat Press", row(renamed)!!.name)
+        assertNull(row(entry("bench-press").id))
+        assertTrue(report.skipped.any { it.startsWith("cable-fly") })
+        assertTrue(rows().none { it.catalogKey == "cable-fly" })
+    }
+
+    @Test
+    fun `a row renamed to another move's name is not taken by that name when it belongs to another entry`() {
+        // Cable Fly's row (its catalog id) was renamed "Bench Press"; Face Pull's row (linked, own id)
+        // was renamed "Lat Pulldown". The real Bench Press and Lat Pulldown rows were renamed too.
+        val fly = insertLegacyRow(preArmScales("cable-fly"), id = entry("cable-fly").id, name = "Bench Press")
+        val face = insertLegacyRow(preArmScales("face-pull"), name = "Lat Pulldown")
+        exec("UPDATE exercises SET catalog_key = 'face-pull' WHERE id = '$face'")
+        val bench = insertLegacyRow(preArmScales("bench-press"), name = "My Flat Bench")
+        val lat = insertLegacyRow(preArmScales("lat-pulldown"), name = "My Pulldown")
+        val report = run()
+        assertEquals(emptyList<String>(), report.skipped)
+        assertEquals("cable-fly", row(fly)!!.catalogKey)
+        assertEquals("face-pull", row(face)!!.catalogKey)
+        assertEquals("bench-press", row(bench)!!.catalogKey)
+        assertEquals("lat-pulldown", row(lat)!!.catalogKey)
+        assertEquals(entries.size, rows().size)
+    }
+
+    @Test
+    fun `a bumped rev reaches untouched rows only, and an older file never downgrades`() {
+        run()
+        exec("UPDATE exercises SET notes = 'Edited on this box', updated_at_ms = 5000 WHERE id = '${entry("cable-fly").id}'")
+        val bumped = ExerciseCatalogTest.builtIn(entries.map {
+            if (it.key == "bench-press" || it.key == "cable-fly") it.copy(rev = 2, notes = it.notes + " (rev 2)") else it
+        })
+        assertEquals(1, run(bumped).updated)
+        row(entry("bench-press").id)!!.let {
+            assertEquals("Flat bench barbell press with Smart Bar. (rev 2)", it.notes)
+            assertEquals(2, it.catalogRev)
+            assertEquals(CATALOG_INSERT_UPDATED_AT_MS + 1, it.updatedAtMs)
+        }
+        assertEquals("Edited on this box", row(entry("cable-fly").id)!!.notes)
+
+        val afterV2 = rows()
+        val older = run(catalog)
+        assertEquals(1, older.newer)
+        assertEquals(0, older.updated)
+        assertEquals(afterV2, rows())
+    }
+
+    @Test
+    fun `a rename onto a name that a later entry renames away goes through in the same run`() {
+        run()
+        // The first entry takes Cable Fly's name; Cable Fly (later in the file) moves to a new one, and a
+        // new move takes Lat Pulldown's name while Lat Pulldown moves on too.
+        val first = entries.first()
+        val newMove = entry("cable-fly").copy(
+            id = "0f8e6a52-4c1d-5b7e-9a3f-2d5c8b1e7a90", key = "zz-chain-move", name = "Lat Pulldown"
+        )
+        val renamed = entries.map {
+            when (it.key) {
+                first.key -> it.copy(rev = 2, name = "Cable Fly")
+                "cable-fly" -> it.copy(rev = 2, name = "Cable Fly (chain test)")
+                "lat-pulldown" -> it.copy(rev = 2, name = "Lat Pulldown (chain test)")
+                else -> it
+            }
+        }.toMutableList().apply { add(1, newMove) } // before Lat Pulldown
+        val c = ExerciseCatalogTest.builtIn(renamed)
+        val report = run(c)
+        assertEquals(emptyList<String>(), report.skipped)
+        assertEquals(1, report.inserted)
+        assertEquals(3, report.updated)
+        assertEquals("Cable Fly", row(first.id)!!.name)
+        assertEquals("Cable Fly (chain test)", row(entry("cable-fly").id)!!.name)
+        assertEquals("Lat Pulldown", row(newMove.id)!!.name)
+        val settled = rows()
+        val again = run(c)
+        assertEquals(0, again.inserted + again.updated + again.linked)
+        assertEquals(settled, rows())
+    }
+
+    @Test
+    fun `on an old install a new move taking a name that a set-aside rename gives up is added in the same run`() {
+        for (e in entries) insertLegacyRow(preArmScales(e.key)) // own ids, no keys
+        // Bench Press moves to Cable Fly's name (set aside until Cable Fly moves on), and a new move takes
+        // the name "Bench Press". The old Bench Press row must not count as the user's own exercise.
+        val newMove = entry("bench-press").copy(id = "0f8e6a52-4c1d-5b7e-9a3f-2d5c8b1e7a91", key = "zz-new-bench")
+        val c = ExerciseCatalogTest.builtIn(
+            entries.map {
+                when (it.key) {
+                    "bench-press" -> it.copy(rev = 2, name = "Cable Fly")
+                    "cable-fly" -> it.copy(rev = 2, name = "Cable Fly (chain test)")
+                    else -> it
+                }
+            } + newMove
+        )
+        val report = run(c)
+        assertEquals(emptyList<String>(), report.skipped)
+        assertEquals(1, report.inserted)
+        row(newMove.id)!!.let {
+            assertEquals("Bench Press", it.name)
+            assertEquals("zz-new-bench", it.catalogKey)
+        }
+        assertEquals(1, rows().count { it.catalogKey == "bench-press" && it.name == "Cable Fly" })
+        val settled = rows()
+        val again = run(c)
+        assertEquals(0, again.inserted + again.updated + again.linked)
+        assertEquals(settled, rows())
+    }
+
+    @Test
+    fun `on an old install a new move earlier in the file waits for an original move to give up its name`() {
+        for (e in entries) insertLegacyRow(preArmScales(e.key)) // own ids, no keys
+        // A new "Bench Press" comes first in the file; the original moves to "Flat Bench Press".
+        val newMove = entry("bench-press").copy(id = "0f8e6a52-4c1d-5b7e-9a3f-2d5c8b1e7a92", key = "zz-new-bench")
+        val c = ExerciseCatalogTest.builtIn(
+            listOf(newMove) + entries.map { if (it.key == "bench-press") it.copy(rev = 2, name = "Flat Bench Press") else it }
+        )
+        val report = run(c)
+        assertEquals(emptyList<String>(), report.skipped)
+        assertEquals(1, report.inserted)
+        row(newMove.id)!!.let {
+            assertEquals("Bench Press", it.name)
+            assertEquals("zz-new-bench", it.catalogKey)
+        }
+        assertEquals(1, rows().count { it.catalogKey == "bench-press" && it.name == "Flat Bench Press" })
+        val settled = rows()
+        val again = run(c)
+        assertEquals(0, again.inserted + again.updated + again.linked)
+        assertEquals(settled, rows())
+    }
+
+    @Test
+    fun `a catalog rename onto the name of the user's own exercise is still skipped`() {
+        run()
+        val mine = insertLegacyRow(preArmScales("bench-press"), name = "My Own Move", notes = "mine")
+        val report = run(withEntry("bench-press") { it.copy(rev = 2, name = "My Own Move") })
+        assertEquals(0, report.updated)
+        assertEquals(
+            listOf("bench-press: renaming ${entry("bench-press").id} to \"My Own Move\" collides with $mine"),
+            report.skipped
+        )
+    }
+
+    @Test
+    fun `an edit equal to an old seed's values is kept once the catalog has written the row`() {
+        run()
+        val benchId = entry("bench-press").id
+        val old = preArmScales("bench-press")
+        exec(
+            "UPDATE exercises SET recommended_height = ${old.recommendedHeight}, recommended_rotation = ${old.recommendedRotation}, " +
+                "recommended_angle = ${old.recommendedAngle}, allowed_rotations = '', updated_at_ms = 5000 WHERE id = '$benchId'"
+        )
+        val before = rows()
+        val report = run(dirty = true)
+        assertEquals(0, report.updated)
+        assertEquals(before, rows())
+        assertEquals(2, row(benchId)!!.recommendedRotation)
+    }
+
+    @Test
+    fun `a renamed then deleted built-in is linked, stays deleted and is not added back`() {
+        val gone = insertLegacyRow(preArmScales("bench-press"), name = "My Flat Press", deletedAtMs = 5_000L)
+        assertEquals(49, run().inserted)
+        row(gone)!!.let {
+            assertEquals("bench-press", it.catalogKey)
+            assertEquals(5_000L, it.deletedAtMs)
+            assertEquals("My Flat Press", it.name)
+        }
+        assertNull(row(entry("bench-press").id))
+
+        // A live renamed copy wins over the deleted one.
+        exec("DELETE FROM exercises")
+        val dead = insertLegacyRow(preArmScales("bench-press"), name = "Old Press", deletedAtMs = 5_000L)
+        val alive = insertLegacyRow(preArmScales("bench-press"), name = "My Press")
+        run()
+        assertEquals("bench-press", row(alive)!!.catalogKey)
+        assertNull(row(dead)!!.catalogKey)
+    }
+
+    @Test
+    fun `a user exercise named like a newer move is left alone and the move skipped`() {
+        val newMove = entry("bench-press").copy(
+            id = "0f8e6a52-4c1d-5b7e-9a3f-2d5c8b1e7a90", key = "zz-sled-push", name = "Sled Push (test)"
+        )
+        val mine = insertLegacyRow(preArmScales("bench-press"), name = "Sled Push (test)", notes = "mine")
+        val report = run(ExerciseCatalogTest.builtIn(entries + newMove))
+        assertEquals(listOf("zz-sled-push: the name \"Sled Push (test)\" belongs to a user exercise ($mine)"), report.skipped)
+        assertNull(row(mine)!!.catalogKey)
+        assertNull(row(newMove.id))
+    }
+
+    @Test
+    fun `pull merge by key or name keeps a deleted local built-in deleted`() = runBlocking {
+        run()
+        val flyLocal = entry("cable-fly").id
+        val faceLocal = entry("face-pull").id
+        exec("UPDATE exercises SET deleted_at_ms = 6000, updated_at_ms = 6000 WHERE id IN ('$flyLocal', '$faceLocal')")
+        val bundle = db.exportRestoreBundle().exercises
+        // The server holds both under other ids with older stamps: Cable Fly under another name (key
+        // merge), Face Pull under its name (name merge). Neither is deleted there.
+        db.applyPulledSync(SyncPullResponse(exercises = listOf(
+            bundle.first { it.id == flyLocal }.copy(id = "server-fly", name = "Cable Crossover", deletedAtMs = null, updatedAtMs = 2_000),
+            bundle.first { it.id == faceLocal }.copy(id = "server-face", deletedAtMs = null, updatedAtMs = 2_000)
+        )))
+        for (id in listOf("server-fly", "server-face")) {
+            val r = row(id)!!
+            assertEquals(6_000L, r.deletedAtMs, "$id stays deleted")
+            assertNotNull(r.catalogKey)
+        }
+        assertNull(row(flyLocal))
+        assertNull(row(faceLocal))
+        assertTrue(db.listExercises().none { it.id == "server-fly" || it.id == "server-face" })
+    }
+
+    @Test
+    fun `an id remap keeps a dirty local row dirty, so its newer edit is kept and still pushed`() = runBlocking {
+        run()
+        val flyLocal = entry("cable-fly").id
+        val faceLocal = entry("face-pull").id
+        exec("UPDATE exercises SET notes = 'kiosk edit', updated_at_ms = 6000, dirty_sync = 1 WHERE id IN ('$flyLocal', '$faceLocal')")
+        val bundle = db.exportRestoreBundle().exercises
+        // First sync: the server holds both under other ids with older stamps, Cable Fly under another
+        // name (key merge), Face Pull under its name (name merge). The newer local edits win.
+        db.applyPulledSync(SyncPullResponse(exercises = listOf(
+            bundle.first { it.id == flyLocal }.copy(id = "server-fly", name = "Cable Crossover", notes = "server", updatedAtMs = 2_000),
+            bundle.first { it.id == faceLocal }.copy(id = "server-face", notes = "server", updatedAtMs = 2_000)
+        )), preferRemoteOnInitialImport = true)
+        for (id in listOf("server-fly", "server-face")) {
+            val r = row(id)!!
+            assertEquals("kiosk edit", r.notes, id)
+            assertEquals(1, r.dirty, id)
+        }
+        assertTrue(db.collectSyncPushRequest().exercises.map { it.id }.containsAll(listOf("server-fly", "server-face")))
+
+        // Push acknowledged with a remap: a row edited after the push was collected stays dirty, the
+        // other one is clean.
+        val benchLocal = entry("bench-press").id
+        val rowLocal = entry("bicep-curl").id
+        exec("UPDATE exercises SET dirty_sync = 0")
+        exec("UPDATE exercises SET dirty_sync = 1, updated_at_ms = 5000 WHERE id IN ('$benchLocal', '$rowLocal')")
+        val pushed = db.collectSyncPushRequest()
+        exec("UPDATE exercises SET notes = 'after the push', updated_at_ms = 7000 WHERE id = '$benchLocal'")
+        db.markPushedClean(pushed, mapOf(benchLocal to "server-bench", rowLocal to "server-curl"))
+        row("server-bench")!!.let {
+            assertEquals("after the push", it.notes)
+            assertEquals(1, it.dirty)
+        }
+        assertEquals(0, row("server-curl")!!.dirty)
+    }
+
+    @Test
+    fun `a reconcile that throws rolls back only its own writes, startup and demo seeding go on`() = runBlocking {
+        // Injected failure: inserting the 8th entry (Push-Up) aborts.
+        exec(
+            "CREATE TRIGGER fail_catalog BEFORE INSERT ON exercises WHEN NEW.catalog_key = 'push-up' " +
+                "BEGIN SELECT RAISE(ABORT, 'injected failure'); END;"
+        )
+        val report = db.seedIfEmpty(
+            java.io.File("src/main/assets/seed/seed_catalog.json").readText(),
+            includeDemoUsersAndRoutines = true,
+            catalog = catalog
+        )!!
+        // (The JVM test stub of android.database.SQLException drops the message; the device keeps it.)
+        assertTrue(report.errors.single().startsWith("reconcile failed"), report.errors.toString())
+        assertEquals(0, rows().size, "the 7 rows inserted before the failure were rolled back")
+        assertEquals(2, db.listUsers().size, "demo profiles still seeded")
+
+        exec("DROP TRIGGER fail_catalog")
+        assertEquals(50, run().inserted)
+    }
+
+    @Test
+    fun `an invalid catalog writes nothing`() {
+        val report = run(withEntry("bench-press") { it.copy(allowedRotations = listOf(5, 6)) })
+        assertTrue(report.errors.isNotEmpty())
+        assertEquals(0, rows().size)
+    }
+
+    @Test
+    fun `pull keeps the catalog key fill-only, rev and hash ride a winning write, merge by key`() = runBlocking {
+        run()
+        val benchId = entry("bench-press").id
+        val base = db.exportRestoreBundle().exercises.first { it.id == benchId }
+        val h = "b".repeat(64)
+        // A winning server write with a newer rev: rev and hash follow, the key cannot change.
+        db.applyPulledSync(SyncPullResponse(exercises = listOf(
+            base.copy(notes = "server", catalogKey = "someone-else", catalogRev = 2, catalogHash = h, updatedAtMs = 9_000)
+        )))
+        row(benchId)!!.let {
+            assertEquals("server", it.notes)
+            assertEquals("bench-press", it.catalogKey)
+            assertEquals(1, it.catalogRev, "another key's rev is ignored")
+        }
+        db.applyPulledSync(SyncPullResponse(exercises = listOf(
+            base.copy(catalogRev = 2, catalogHash = h, updatedAtMs = 10_000)
+        )))
+        row(benchId)!!.let {
+            assertEquals(2, it.catalogRev)
+            assertEquals(h, it.catalogHash)
+        }
+        // An older server omits the fields: all kept.
+        db.applyPulledSync(SyncPullResponse(exercises = listOf(
+            base.copy(catalogKey = null, catalogRev = null, catalogHash = null, updatedAtMs = 11_000)
+        )))
+        row(benchId)!!.let {
+            assertEquals("bench-press", it.catalogKey)
+            assertEquals(2, it.catalogRev)
+            assertEquals(h, it.catalogHash)
+        }
+
+        // The server holds Cable Fly under another id and a new name: merged into the local row by key.
+        val flyLocal = entry("cable-fly").id
+        val serverFly = db.exportRestoreBundle().exercises.first { it.id == flyLocal }
+            .copy(id = "server-fly-id", name = "Cable Crossover (renamed)", updatedAtMs = 12_000)
+        db.applyPulledSync(SyncPullResponse(exercises = listOf(serverFly)))
+        assertNull(row(flyLocal))
+        row("server-fly-id")!!.let {
+            assertEquals("Cable Crossover (renamed)", it.name)
+            assertEquals("cable-fly", it.catalogKey)
+        }
+        assertEquals(1, rows().count { it.catalogKey == "cable-fly" })
+    }
+}

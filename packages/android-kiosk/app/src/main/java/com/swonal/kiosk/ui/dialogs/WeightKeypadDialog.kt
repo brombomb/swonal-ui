@@ -83,7 +83,7 @@ class WeightKeypadDialog : BaseSwonalDialog() {
 
         // Valid range hint
         root.addView(TextView(requireContext()).apply {
-            text = if (isKg) "Valid range: 2.5 – 90.5 KG (0.5 KG steps)" else "Valid range: 5 – 200 LB"
+            text = "Valid range: " + ui.weightLimits.rangeLabel(activeUnit, " – ") + if (isKg) " (0.5 KG steps)" else ""
             textSize = 11f
             typeface = SwonalFonts.monoMedium(requireContext())
             gravity = Gravity.CENTER
@@ -111,6 +111,11 @@ class WeightKeypadDialog : BaseSwonalDialog() {
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
                         if (colIdx < 2) marginEnd = dp(8)
+                    }
+                    // Presets above the daemon's cap stay in the grid but can't be picked
+                    if (presetVal > ui.weightLimits.maxDisplay(activeUnit) + 1e-9) {
+                        isEnabled = false
+                        alpha = 0.35f
                     }
                 }
                 row.addView(btn)
@@ -189,7 +194,7 @@ class WeightKeypadDialog : BaseSwonalDialog() {
     }
 
     private fun applyAndClose(displayValue: Double) {
-        val lb = Units.parseDisplayWeightToLb(displayValue, activeUnit)
+        val lb = Units.parseDisplayWeightToLb(displayValue, activeUnit, repo.uiStateFlow.value.weightLimits)
         repo.setWeight(lb)
         dismiss()
     }

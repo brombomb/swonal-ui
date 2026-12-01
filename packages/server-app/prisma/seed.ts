@@ -1,86 +1,10 @@
 import { PrismaClient } from '@prisma/client';
-import { normalizeSyncedAllowedPositions } from '../src/server/utils/armPositions';
-
-interface SeedExercise {
-  name: string;
-  muscleGroup: string;
-  accessory: string;
-  recommendedHeight: number;
-  recommendedRotation: number;
-  recommendedAngle: number;
-  /** Acceptable positions; omitted/empty = only the recommended value counts. */
-  allowedHeights?: number[];
-  allowedRotations?: number[];
-  allowedAngles?: number[];
-  unilateral: boolean;
-  notes: string;
-}
-
-const SEED_EXERCISES: SeedExercise[] = [
-  // Chest
-  { name: 'Bench Press', muscleGroup: 'Chest', accessory: 'BAR', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: false, notes: 'Flat bench barbell press with Smart Bar.' },
-  { name: 'Incline Bench Press', muscleGroup: 'Chest', accessory: 'BAR', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: false, notes: 'Upper chest focus on 30-degree incline bench.' },
-  { name: 'Decline Bench Press', muscleGroup: 'Chest', accessory: 'HANDLES', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: false, notes: 'Lower pectoral press using Smart Handles.' },
-  { name: 'Cable Fly', muscleGroup: 'Chest', accessory: 'HANDLES', recommendedHeight: 4, recommendedRotation: 4, recommendedAngle: 3, allowedHeights: [3, 4, 5, 6], allowedRotations: [3, 4], unilateral: false, notes: 'Wide arm sweep keeping soft bend in elbows.' },
-  { name: 'Incline Cable Fly', muscleGroup: 'Chest', accessory: 'HANDLES', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [3, 4], unilateral: false, notes: 'Low-to-high fly targeting clavicular chest fibers.' },
-  { name: 'Decline Cable Fly', muscleGroup: 'Chest', accessory: 'HANDLES', recommendedHeight: 9, recommendedRotation: 4, recommendedAngle: 4, allowedRotations: [3, 4], unilateral: false, notes: 'High-to-low cable crossover.' },
-  { name: 'Single-Arm Chest Press', muscleGroup: 'Chest', accessory: 'HANDLES', recommendedHeight: 4, recommendedRotation: 4, recommendedAngle: 3, allowedHeights: [3, 4, 5, 6], allowedRotations: [4, 5], unilateral: true, notes: 'Anti-rotation unilateral standing press.' },
-  { name: 'Push-Up', muscleGroup: 'Chest', accessory: 'BODYWEIGHT', recommendedHeight: 1, recommendedRotation: 1, recommendedAngle: 1, unilateral: false, notes: 'Bodyweight warmup and chest finisher.' },
-
-  // Back
-  { name: 'Lat Pulldown', muscleGroup: 'Back', accessory: 'BAR', recommendedHeight: 9, recommendedRotation: 4, recommendedAngle: 4, allowedRotations: [4, 5], unilateral: false, notes: 'Kneeling or seated wide-grip lat pulldown.' },
-  { name: 'Neutral-Grip Lat Pulldown', muscleGroup: 'Back', accessory: 'HANDLES', recommendedHeight: 9, recommendedRotation: 4, recommendedAngle: 4, allowedRotations: [4, 5], unilateral: false, notes: 'Palms facing inward for deep lat stretch.' },
-  { name: 'Seated Cable Row', muscleGroup: 'Back', accessory: 'HANDLES', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: false, notes: 'Pull handles toward lower ribcage with braced core.' },
-  { name: 'Single-Arm Low Row', muscleGroup: 'Back', accessory: 'HANDLES', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: true, notes: 'Unilateral row emphasizing scapular retraction.' },
-  { name: 'Bent-Over Barbell Row', muscleGroup: 'Back', accessory: 'BAR', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: false, notes: 'Hinge at hips 45 degrees and row bar to navel.' },
-  { name: 'Face Pull', muscleGroup: 'Back', accessory: 'ROPE', recommendedHeight: 9, recommendedRotation: 4, recommendedAngle: 4, allowedRotations: [4, 5], unilateral: false, notes: 'External rotation rear-delt and upper-back health.' },
-  { name: 'Straight-Arm Pulldown', muscleGroup: 'Back', accessory: 'ROPE', recommendedHeight: 9, recommendedRotation: 4, recommendedAngle: 4, allowedRotations: [4, 5], unilateral: false, notes: 'Lock elbows slightly and sweep rope to thighs.' },
-  { name: 'Standing Reverse Fly', muscleGroup: 'Back', accessory: 'HANDLES', recommendedHeight: 4, recommendedRotation: 4, recommendedAngle: 3, allowedHeights: [3, 4, 5, 6], allowedRotations: [3, 4], unilateral: false, notes: 'Cross cables for rear deltoid and rhomboid activation.' },
-  { name: 'Single-Arm Lat Pulldown', muscleGroup: 'Back', accessory: 'HANDLES', recommendedHeight: 9, recommendedRotation: 4, recommendedAngle: 4, allowedRotations: [4, 5], unilateral: true, notes: 'Unilateral overhead pull.' },
-
-  // Shoulders
-  { name: 'Standing Overhead Press', muscleGroup: 'Shoulders', accessory: 'BAR', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: false, notes: 'Strict vertical barbell press overhead.' },
-  { name: 'Seated Overhead Press', muscleGroup: 'Shoulders', accessory: 'HANDLES', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: false, notes: 'Seated dual-handle shoulder press.' },
-  { name: 'Lateral Raise', muscleGroup: 'Shoulders', accessory: 'HANDLES', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: false, notes: 'Raise handles to shoulder height with controlled eccentric.' },
-  { name: 'Single-Arm Cable Lateral Raise', muscleGroup: 'Shoulders', accessory: 'HANDLES', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: true, notes: 'Cross-body constant tension lateral raise.' },
-  { name: 'Front Raise', muscleGroup: 'Shoulders', accessory: 'BAR', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: false, notes: 'Raise Smart Bar to eye level.' },
-  { name: 'Arnold Press', muscleGroup: 'Shoulders', accessory: 'HANDLES', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: false, notes: 'Rotational shoulder press.' },
-  { name: 'Upright Row', muscleGroup: 'Shoulders', accessory: 'BAR', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: false, notes: 'Lead with elbows to upper chest height.' },
-  { name: 'Cable Shrug', muscleGroup: 'Shoulders', accessory: 'HANDLES', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: false, notes: 'Upper trapezius elevation with 1-sec hold.' },
-
-  // Arms
-  { name: 'Bicep Curl', muscleGroup: 'Arms', accessory: 'HANDLES', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: false, notes: 'Supinated cable curls keeping elbows pinned.' },
-  { name: 'Barbell Bicep Curl', muscleGroup: 'Arms', accessory: 'BAR', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: false, notes: 'Constant-tension Smart Bar curl.' },
-  { name: 'Hammer Curl', muscleGroup: 'Arms', accessory: 'ROPE', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: false, notes: 'Neutral-grip rope curl targeting brachialis.' },
-  { name: 'Single-Arm Concentration Curl', muscleGroup: 'Arms', accessory: 'HANDLES', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: true, notes: 'Strict unilateral bicep peak isolation.' },
-  { name: 'Overhead Bicep Curl', muscleGroup: 'Arms', accessory: 'HANDLES', recommendedHeight: 9, recommendedRotation: 4, recommendedAngle: 4, allowedRotations: [4, 5], unilateral: false, notes: 'High-pulley double-bicep pose curl.' },
-  { name: 'Tricep Extension', muscleGroup: 'Arms', accessory: 'ROPE', recommendedHeight: 9, recommendedRotation: 4, recommendedAngle: 4, allowedRotations: [4, 5], unilateral: false, notes: 'Split rope at bottom for full tricep lockout.' },
-  { name: 'Overhead Tricep Extension', muscleGroup: 'Arms', accessory: 'ROPE', recommendedHeight: 9, recommendedRotation: 4, recommendedAngle: 4, allowedRotations: [4, 5], unilateral: false, notes: 'Long-head tricep stretch overhead.' },
-  { name: 'Single-Arm Tricep Kickback', muscleGroup: 'Arms', accessory: 'HANDLES', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: true, notes: 'Hinged unilateral tricep extension.' },
-  { name: 'Close-Grip Bench Press', muscleGroup: 'Arms', accessory: 'BAR', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: false, notes: 'Heavy compound tricep and inner chest press.' },
-
-  // Legs
-  { name: 'Goblet Squat', muscleGroup: 'Legs', accessory: 'BAR', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: false, notes: 'Front-racked Smart Bar squat.' },
-  { name: 'Barbell Front Squat', muscleGroup: 'Legs', accessory: 'BAR', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: false, notes: 'Quad-dominant front squat with upright torso.' },
-  { name: 'Resisted Split Squat', muscleGroup: 'Legs', accessory: 'HANDLES', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: true, notes: 'Staggered stance quad and glute builder.' },
-  { name: 'Bulgarian Split Squat', muscleGroup: 'Legs', accessory: 'HANDLES', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: true, notes: 'Rear foot elevated on bench.' },
-  { name: 'Alternating Reverse Lunge', muscleGroup: 'Legs', accessory: 'HANDLES', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: true, notes: 'Knee-friendly backward stepping lunge.' },
-  { name: 'Lateral Lunge', muscleGroup: 'Legs', accessory: 'HANDLES', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: true, notes: 'Frontal plane hip mobility and adductor strength.' },
-  { name: 'Standing Calf Raise', muscleGroup: 'Legs', accessory: 'BAR', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: false, notes: 'Full plantarflexion pause at top.' },
-
-  // Legs / Posterior
-  { name: 'Romanian Deadlift', muscleGroup: 'Legs / Posterior', accessory: 'BAR', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: false, notes: 'Hip hinge keeping bar close to shins.' },
-  { name: 'Sumo Deadlift', muscleGroup: 'Legs / Posterior', accessory: 'BAR', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: false, notes: 'Wide stance posterior chain pull.' },
-  { name: 'Barbell Hip Thrust', muscleGroup: 'Legs / Posterior', accessory: 'BAR', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: false, notes: 'Back supported on bench for maximal glute drive.' },
-  { name: 'Single-Leg RDL', muscleGroup: 'Legs / Posterior', accessory: 'HANDLES', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: true, notes: 'Unilateral hamstring and balance hinge.' },
-  { name: 'Cable Pull-Through', muscleGroup: 'Legs / Posterior', accessory: 'ROPE', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: false, notes: 'Explosive hip extension with rope between legs.' },
-
-  // Core
-  { name: 'Pallof Press', muscleGroup: 'Core', accessory: 'HANDLES', recommendedHeight: 4, recommendedRotation: 4, recommendedAngle: 3, allowedHeights: [3, 4, 5, 6], allowedRotations: [4, 5], unilateral: true, notes: 'Anti-rotation core stability press.' },
-  { name: 'Standing Woodchopper', muscleGroup: 'Core', accessory: 'HANDLES', recommendedHeight: 9, recommendedRotation: 4, recommendedAngle: 4, allowedRotations: [4, 5], unilateral: true, notes: 'Diagonal oblique rotation across torso.' },
-  { name: 'Kneeling Cable Crunch', muscleGroup: 'Core', accessory: 'ROPE', recommendedHeight: 9, recommendedRotation: 4, recommendedAngle: 4, allowedRotations: [4, 5], unilateral: false, notes: 'Flex spine rather than hips under load.' },
-  { name: 'Rotational Lift', muscleGroup: 'Core', accessory: 'HANDLES', recommendedHeight: 1, recommendedRotation: 4, recommendedAngle: 1, allowedRotations: [4, 5], unilateral: true, notes: 'Low-to-high athletic rotational core drive.' },
-];
+import {
+  CATALOG_EXERCISES,
+  CatalogExercise,
+  LEGACY_SEED,
+  reconcileExerciseCatalog,
+} from '../src/server/services/exerciseCatalog';
 
 export const DEFAULT_USERS = {
   USER_ONE_ID: '11111111-1111-4111-8111-111111111111',
@@ -89,55 +13,33 @@ export const DEFAULT_USERS = {
   TAYLOR_ID: '22222222-2222-4222-8222-222222222222',
 };
 
-export function resolveExerciseMediaUrl(name: string, muscleGroup: string): string {
-  const n = name.toLowerCase();
-  if (n.includes('lat pulldown') || n.includes('straight-arm pulldown')) return '/media/lat-pulldown.svg';
-  if (n.includes('row') || n.includes('face pull') || n.includes('reverse fly')) return '/media/row.svg';
-  if (n.includes('curl')) return '/media/curl.svg';
-  if (n.includes('tricep') || n.includes('close-grip')) return '/media/tricep.svg';
-  if (n.includes('squat') || n.includes('lunge') || n.includes('calf')) return '/media/squat.svg';
-  if (n.includes('deadlift') || n.includes('rdl') || n.includes('hip thrust') || n.includes('pull-through')) {
-    return '/media/deadlift.svg';
-  }
-  if (n.includes('overhead press') || n.includes('lateral raise') || n.includes('front raise') || n.includes('arnold') || n.includes('shrug')) {
-    return '/media/shoulder-press.svg';
-  }
-  if (muscleGroup === 'Core') return '/media/core.svg';
-  if (muscleGroup === 'Chest') return '/media/chest-press.svg';
-  return '/media/row.svg';
-}
-
-export async function seedDatabase(prisma: PrismaClient): Promise<void> {
-  console.log(`Seeding ${SEED_EXERCISES.length} Tonal exercises...`);
+/** `entries`: the catalog to apply (tests pass a changed one). */
+export async function seedDatabase(
+  prisma: PrismaClient,
+  entries: readonly CatalogExercise[] = CATALOG_EXERCISES
+): Promise<void> {
+  // Built-in exercises: the catalog reconcile (packages/catalog), the same one the server runs at
+  // every start. It inserts missing moves and updates untouched ones, and leaves rows the owner
+  // edited, renamed or deleted alone; existing rows keep their ids.
+  await reconcileExerciseCatalog(prisma, { entries });
+  // Demo data below refers to built-ins by their original seed names (soft-deleted rows included, as
+  // before). Each one resolves to the row the reconcile keeps for that move, renamed by the owner or
+  // by the catalog: catalog id, then catalogKey (live row first, then the newest, like the reconcile),
+  // then the name. A move's current catalog name wins over another move's old name.
+  const rows = await prisma.exercise.findMany({
+    select: { id: true, name: true, catalogKey: true, deletedAt: true, updatedAt: true },
+    orderBy: [{ deletedAt: { sort: 'asc', nulls: 'first' } }, { updatedAt: 'desc' }],
+  });
   const exerciseMap = new Map<string, string>();
-
-  for (const seedEx of SEED_EXERCISES) {
-    const { allowedHeights, allowedRotations, allowedAngles, ...ex } = seedEx;
-    const mediaUrl = resolveExerciseMediaUrl(ex.name, ex.muscleGroup);
-    // Seed sets are ours, but normalise like sync: drop out-of-range values, add recommended*.
-    const allowed = normalizeSyncedAllowedPositions({
-      ...ex,
-      allowedHeights: allowedHeights ?? [],
-      allowedRotations: allowedRotations ?? [],
-      allowedAngles: allowedAngles ?? [],
-    });
-    const record = await prisma.exercise.upsert({
-      where: { name: ex.name },
-      update: {
-        muscleGroup: ex.muscleGroup,
-        accessory: ex.accessory,
-        recommendedHeight: ex.recommendedHeight,
-        recommendedRotation: ex.recommendedRotation,
-        recommendedAngle: ex.recommendedAngle,
-        ...allowed,
-        unilateral: ex.unilateral,
-        notes: ex.notes,
-        mediaUrl,
-      },
-      create: { ...ex, ...allowed, mediaUrl },
-    });
-    exerciseMap.set(ex.name, record.id);
+  for (const ex of rows) exerciseMap.set(ex.name, ex.id);
+  const builtIns = entries.flatMap((e) => {
+    const row = rows.find((r) => r.id === e.id) ?? rows.find((r) => r.catalogKey === e.key);
+    return row ? [{ e, id: row.id }] : [];
+  });
+  for (const { e, id } of builtIns) {
+    for (const v of LEGACY_SEED.find((l) => l.key === e.key)?.values ?? []) exerciseMap.set(v.name, id);
   }
+  for (const { e, id } of builtIns) exerciseMap.set(e.name, id);
 
   // Upsert Household Profiles: Alex & Taylor
   const alex = await prisma.user.upsert({

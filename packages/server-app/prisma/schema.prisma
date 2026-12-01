@@ -89,10 +89,19 @@ model Exercise {
   unilateral         Boolean          @default(false)
   notes               String?
   mediaUrl            String?
+  // Built-in catalog bookkeeping (packages/catalog/exercises.json); null key = the user's own exercise.
+  catalogKey          String?
+  catalogRev          Int?
+  catalogHash         String? // managedHash of the content the catalog last wrote (synced with the row)
+  // Server-only delta-pull marker: when the catalog reconcile last wrote this row. updatedAt keeps
+  // the last-writer-wins stamp (epoch + 1 ms / + 1 ms), so a later real edit still wins sync.
+  catalogAppliedAt    DateTime?
   updatedAt           DateTime         @default(now()) @updatedAt
   deletedAt           DateTime?
   setLogs             SetLog[]
   personalRecords     PersonalRecord[]
+
+  @@index([catalogKey])
 }
 
 model WorkoutTemplate {

@@ -8,6 +8,11 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.swonal.kiosk.model.Accessories
+import kotlinx.coroutines.launch
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalThemeTokens
@@ -31,6 +36,8 @@ class ProfileStyleDialog : BaseSwonalDialog() {
         var localUnit = ui.activeUnit
         var localDark = p.isDark
         var localDemoPip = ui.showDemoPip
+        val localAccessory = ui.preferredAccessory
+        val cardUserId = ui.activeUser?.id
         var localTelemetry = ui.telemetryDisplayMode
 
         val root = createCardRoot(20)
@@ -144,6 +151,35 @@ class ProfileStyleDialog : BaseSwonalDialog() {
         }
         body.addView(demoRow)
 
+        val (accRow, accValueTv) = makeToggleRow(
+            "Default Accessory",
+            Accessories.defaultLabel(localAccessory),
+            d
+        )
+        accessoryRow = AccessoryRow(cardUserId, accValueTv, localAccessory)
+        accRow.setOnClickListener {
+            val row = accessoryRow ?: return@setOnClickListener
+            row.value = Accessories.cycle(row.value)
+            accValueTv.text = Accessories.defaultLabel(row.value)
+            // Saved for the profile this card shows (refused if another lifter is active now). Once
+            // the latest tap's save is done, show what is actually saved, whatever the order the
+            // saves finished in, so the next tap cycles on from the saved value. While a save runs
+            // the row keeps its optimistic label; otherwise it follows the saved value (see
+            // [syncAccessoryRow]), so a row drawn while an earlier save ran still catches up.
+            val request = ++row.latestRequest
+            row.saving++
+            repo.setPreferredAccessory(cardUserId, row.value) { _ ->
+                accValueTv.post {
+                    row.saving--
+                    if (request == row.latestRequest) {
+                        row.value = cardUserId?.let { repo.uiStateFlow.value.preferredAccessories[it] }
+                        accValueTv.text = Accessories.defaultLabel(row.value)
+                    }
+                }
+            }
+        }
+        body.addView(accRow)
+
         val (vbtRow, vbtValueTv) = makeToggleRow(
             "VBT & Symmetry",
             localTelemetry.label,
@@ -164,6 +200,17 @@ class ProfileStyleDialog : BaseSwonalDialog() {
             addView(body)
         })
         return root
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        // Keeps the Default Accessory label on the saved value, e.g. when an edit made in the
+        // previous opening of this dialog finishes saving after it was reopened.
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                repo.uiStateFlow.collect { syncAccessoryRow(it) }
+            }
+        }
     }
 
     private fun makeToggleRow(
@@ -199,5 +246,24 @@ class ProfileStyleDialog : BaseSwonalDialog() {
             addView(valueTv)
         }.also { PressFeedback.attachSingle(it) }
         return row to valueTv
+    }
+
+    /** The Default Accessory row on screen: its profile, label, shown value and saves in flight. */
+    private class AccessoryRow(val userId: String?, val label: TextView, var value: String?) {
+        var latestRequest = 0
+        var saving = 0
+    }
+
+    private var accessoryRow: AccessoryRow? = null
+
+    /** Shows the saved default for the row's profile, unless the row's own save is still running. */
+    private fun syncAccessoryRow(st: com.swonal.kiosk.net.KioskUiState) {
+        val row = accessoryRow ?: return
+        if (row.saving > 0) return
+        val saved = row.userId?.let { st.preferredAccessories[it] }
+        if (saved != row.value) {
+            row.value = saved
+            row.label.text = com.swonal.kiosk.model.Accessories.defaultLabel(saved)
+        }
     }
 }

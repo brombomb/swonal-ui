@@ -11,88 +11,211 @@ Complete Guide to Rooting Tonal V1 (`tonal-freedom`), Blocking OTA Updates, and 
 
 # **Prerequisites**
 
-* **A Linux or macOS Laptop** (Ubuntu/Debian works cleanly with `mtkclient` and `udev` rules).  
-* **Micro-USB Data Cable** (verify it passes data, not just power) \+ **Security (tamper-resistant) Torx bit** for the 4 front-panel screws: a **T15** security Torx bit seated snugly on the V1 this was written on (tonal-freedom's guide calls it "#4"; if T15 is loose, try the neighbouring sizes before forcing anything). Use a hand driver, not a power drill, so you don't strip them.  
-* **Files downloaded to your laptop:**  
-  * `mtkclient` repository  
-  * `sedwardsnowden-hub/tonal-freedom` repository scripts  
-  * **Magisk v27.0 APK** (`Magisk-v27.0.apk`)  
-  * **Termux APK** (Android 5/6 legacy compatible build — bundled in `packages/device-assets/` and auto-installed by `scripts/install-device.sh`)  
-  * **Swonal Native Kiosk APK** (`swonal-kiosk.apk` from [GitHub Releases](https://github.com/brombomb/swonal-ui/releases) — includes built-in GeckoView browser engine & `:3000` embedded Companion server; Firefox/Bromite are no longer required)
+* **A Linux or macOS Laptop** (Ubuntu/Debian works cleanly with `mtkclient` and `udev` rules; on macOS Apple Silicon/Intel, use Homebrew `python@3.12` + `libusb` + `--serialport DETECT` as shown in Step 2 below).
+* **Micro-USB Data Cable** (verify it passes data, not just power) + **Security (tamper-resistant) Torx bit** for the 4 front-panel screws: a **T15** security Torx bit seated snugly on the V1s this was written on (tonal-freedom's guide calls it "#4"; if T15 is loose, try the neighbouring sizes before forcing anything). Use a hand driver, not a power drill, so you don't strip them.
+* **Files downloaded to your laptop:**
+  * `mtkclient` repository
+  * **Either** `sedwardsnowden-hub/tonal-freedom` (for Linux/Raspberry Pi boot patching) **or** any Android phone/tablet + `scripts/patch-tonal-boot.py` from this repo (for macOS/Windows without Linux)
+  * **Magisk v27.0 APK** (`Magisk-v27.0.apk`)
+  * **Termux APK** (Android 5/6 legacy compatible build — bundled in `packages/device-assets/` and auto-downloaded/installed by `scripts/install-device.sh`)
+  * **Swonal Native Kiosk APK** (`swonal-kiosk.apk` from [GitHub Releases](https://github.com/brombomb/swonal-ui/releases) — includes built-in GeckoView browser engine & `:53013` embedded Companion server; Firefox/Bromite are no longer required)
 
 # **Phase 1: Dump Partitions & Root with `mtkclient` (`tonal-freedom`)**
 
 ## **1\. Open the Front Panel & Expose the MediaTek Service Port**
 
-The Android board is mounted on the back of the screen, and the whole front panel (screen included) is a door hinged on its left side. It is held shut by 4 security Torx screws hidden behind the right arm. [tonal-freedom's guide, Step 1](https://github.com/sedwardsnowden-hub/tonal-freedom/blob/main/GUIDE.md#step-1-getting-inside) has photos of the arm position and the open door.
+The Android board is mounted on the back of the screen, and the whole front panel (screen included) is a door hinged on its left side. It is held shut by **4 security Torx screws** hidden inside the black bezel edge behind the right arm.
 
-* **Move the right arm out of the way while the Tonal is on**, as tonal-freedom's guide does (the arms are locked in place when it's off). Rotate the **right** arm all the way inward, toward the centre, then lift it upward. This uncovers **4 screws** behind the inner lip of the screen on the right-hand side.
+* **Move the right arm out of the way while the Tonal is on** (the arms are locked in place when it's off). Rotate the **right** arm all the way inward toward the center, then lift it upward (parallel or above horizontal) until it clears the right screen edge.
+
+![Right arm rotated inward and lifted to expose the right screen bezel](docs/hardware/right-arm-rotated-torx-access.jpg)
+
 * **Then turn off the Tonal power switch and unplug the AC power cable from the wall** (Safety Warning 1).
-* Remove the 4 screws with the T15 security Torx bit. Go slowly and keep the bit fully seated. Keep the screws together; you will put them back before switching on for BROM.
-* Swing the front panel open from right to left, like a cabinet door. It needs almost no force. Support it as it opens: the screen and board ride on it.
-* The **MediaTek (Android) board** is on the inside of the door, upper left. Its **micro-USB port** is at the board's bottom-left corner (silkscreen `USB`); on the V1 this was written on it was empty. **If yours already has a cable in it, stop here:** don't unplug it, close the panel, and open an issue. Wait for instructions for your board before continuing. **Touch only this board and its port.** The lower compartment holds the motor drive and power electronics: **high voltage, hands off.**
-* Plug the micro-USB cable into the board and route it out of the cabinet so the door closes without pinching it (tonal-freedom routes it through the holes in the top-left corner; Kapton tape keeps it in place). If your board needs the Tonal switched on for BROM (Safety Warning 3), close the door and **put all 4 screws back** before plugging the AC cord back in, and leave the power switch off for now.
+* Look inside the **black inner bezel lip** on the right side of the screen (to the left of the silver vertical rail and its larger silver hex/socket bolts — do **not** unscrew the rail bolts). Remove the **4 recessed T15 security Torx screws** carefully with a hand driver, keeping the bit squarely seated so you don't strip them. Keep the screws together; you will put them back before switching on for BROM.
+
+![Close-up of the recessed black bezel security Torx screw next to the silver arm rail](docs/hardware/torx-screw-location.jpg)
+
+* Swing the front panel open from right to left like a cabinet door. It needs almost no force. Support it as it opens: the screen and Android board ride on it.
+* The **MediaTek (Android) board** (`Hercules-MB-008`) is on the inside of the door behind the screen. Its **micro-USB port** is at the board's **bottom-left corner** (silkscreen `USB`); on Tonal V1 units inspected so far it is empty. **If yours already has a cable in it, stop here:** don't unplug it, close the panel, and open an issue. Wait for instructions for your board before continuing. **Touch only this board and its port.** The lower/right compartment inside the cabinet holds the motor drive and power electronics: **high voltage, hands off.**
+* Plug a **micro-USB data cable** into the `USB` port at the bottom-left of the board and route it neatly out of the cabinet without pinching it or pulling on the fragile black `Hercules_Camera` ribbon cable:
+  1. Give the micro-USB plug a gentle downward/left stress-relief loop and tape the cable flat against the back panel up along the left side of the board toward the top-left hinge corner.
+  2. Feed the USB-A end through the **rectangular cutout above the left hinge** at the top inside corner of the cabinet so it clears the hinge and door frame cleanly when closed.
+  3. Close the front door with the USB-A plug exiting behind the left wall bracket/arm, and **reinstall all 4 Torx screws** before plugging the AC cord back in (keep the power switch off for now).
+
+| Interior board & cable taping | Top-left exit above hinge | Exterior closed-door routing |
+|:---:|:---:|:---:|
+| ![Micro-USB plugged into Hercules-MB-008 board and taped cleanly](docs/hardware/usb-routing-interior.jpg) | ![Top-left cutout above the cabinet hinge where the cable exits](docs/hardware/usb-routing-top-exit.jpg) | ![USB-A end routed outside with the front panel closed](docs/hardware/usb-routing-exterior.jpg) |
 
 ## **2\. Install `mtkclient` on Your Laptop**
 
-```
+### Linux (Ubuntu / Debian / Raspberry Pi)
+
+```bash
 git clone https://github.com/bkerler/mtkclient.git
 cd mtkclient
 pip install -r requirements.txt
 ```
 
+### macOS (Apple Silicon / Intel)
+
+1. Install **Python 3.12**, **`libusb`**, and **`android-platform-tools`** (`adb`) via Homebrew:
+
+```bash
+brew install python@3.12 libusb android-platform-tools
+```
+
+2. Clone `mtkclient` into a Python 3.12 virtual environment and **uninstall `mfusepy`**:
+
+```bash
+git clone https://github.com/bkerler/mtkclient.git
+cd mtkclient
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+# mfusepy raises OSError at import time if macFUSE isn't installed (mtkclient only catches ImportError).
+# Uninstalling it avoids installing macFUSE or lowering Apple Silicon security settings.
+pip uninstall -y mfusepy
+```
+
+3. **Export `DYLD_LIBRARY_PATH` when running `mtk.py`** (or save a small wrapper script `mtk.sh` so Homebrew's `libusb` dylib is always found):
+
+```bash
+cat > mtk.sh <<'EOF'
+#!/usr/bin/env bash
+export DYLD_LIBRARY_PATH="$(brew --prefix libusb)/lib:${DYLD_LIBRARY_PATH:-}"
+exec "$(dirname "$0")/.venv/bin/python" "$(dirname "$0")/mtk.py" "$@"
+EOF
+chmod +x mtk.sh
+```
+
+4. **Quit virtualization apps** (VMware Fusion, Parallels, VirtualBox) before connecting the Tonal — their USB arbiters can silently hijack `0e8d:2000` (MediaTek Preloader).
+5. **Use Serial Mode on macOS (`--serialport DETECT` *after* the subcommand):** macOS's `AppleUSBCDC` kernel driver claims MediaTek Preloader (`0e8d:2000`) and prevents raw `libusb` kernel-driver detachment (`Handshake failed`). Pass `--serialport DETECT` **after** the `mtk.py` subcommand (never before it, because `mtk.py`'s subparsers share `parents=[base]` and overwrite flags placed before the subcommand back to `None`):
+
+```bash
+./mtk.sh printgpt --serialport DETECT
+```
+
+6. **If macOS hits `Sync error` right after `Port - Handshake successful.`:** `pyserial` on macOS has two small timing/buffer issues with MediaTek Preloader (`Port.echo(0xFD)` passes `maxtimeout=0` which `seriallib.py` clamps to 20 ms, and stale RX bytes / unbound `_reset_input_buffer` trip the next read). If you hit `Sync error`, apply these two small fixes inside your `mtkclient` clone:
+   - In `mtkclient/Library/Connection/seriallib.py` inside `usbread()`, change `if timeout == 0 and maxtimeout != 0: timeout = maxtimeout / 1000` to `if timeout == 0: timeout = (maxtimeout / 1000) if maxtimeout != 0 else 0.5`.
+   - In `mtkclient/Library/Port.py` inside `run_serial_handshake()`, drain `self.cdc.device.read(self.cdc.device.in_waiting)` after the `0x05 -> 0xFA` handshake instead of relying on `_reset_input_buffer`, and treat two `0xA0` echoes as `Device detected (already handshaken)`.
+
 ## **3\. Enter BROM Mode & Back Up Your Stock Partitions**
 
-* Start `mtkclient` in read-all/backup mode on your laptop so it waits for the device:
+*(On macOS, substitute `./mtk.sh ... --serialport DETECT` for `python3 mtk.py ...`, and `shasum -a 256` for `sha256sum` below.)*
 
-```
+* Start `mtkclient` in read-all/backup mode on your laptop so it waits for the device (`--serialport DETECT` goes at the end on macOS):
+
+```bash
 mkdir -p ~/tonal-backup
 python3 mtk.py rl ~/tonal-backup
+# macOS example: ./mtk.sh rl ~/tonal-backup --skip userdata --serialport DETECT
 ```
 
-* Plug the micro-USB cable from your laptop into the Tonal's MediaTek board (following the `tonal-freedom` BROM pin/button sequence if your board revision doesn't auto-enter BROM on USB plug).  
-* **If nothing happens on USB power alone** (common on Tonal V1): with `mtkclient` still waiting, **switch the Tonal on** (Safety Warning 3). `mtkclient` catches BROM within a few seconds (on Linux, `lsusb` shows `0e8d:2000 MediaTek MT65xx Preloader`) and the Tonal's screen stays dark. If no device appears, switch it off, wait about 10 seconds and switch it on again. `device not accepting address, error -71` in `dmesg` means a poor USB connection: reseat the cable or try another USB port. Switch the Tonal off when the command finishes: every `mtkclient` command needs its own *start command → switch on → switch off* cycle.  
-* Wait for the full partition dump to finish. **It is slow:** about 30 GB, mostly `userdata` (~25 GiB), at roughly 3 MB/s, so plan for 2.5–3 hours. To get the small partitions safe first, you can dump everything except `userdata` (`python3 mtk.py rl ~/tonal-backup --skip userdata`, ~4 GB, ~25 min), then `userdata` on its own straight to an external drive (`python3 mtk.py r userdata /media/<drive>/userdata.bin`).  
-* **Verification:**  
-  1. Run `ls -lh ~/tonal-backup/boot.bin` and verify `boot.bin` exists and is 16MB. Better, save the partition table (`python3 mtk.py printgpt > ~/tonal-backup-gpt.txt`) and check that **every** file's size equals its partition's `Length` exactly.  
-  2. Record checksums (`cd ~/tonal-backup && sha256sum -- *.bin > SHA256SUMS`), copy the entire `~/tonal-backup` folder (plus `userdata.bin`) to a second safe drive, and run `sha256sum -c SHA256SUMS` on the copy before continuing.  
-  3. Prove reads are repeatable: read `boot` once more to a different path (`python3 mtk.py r boot ~/boot-check.bin`) and confirm its SHA-256 matches `boot.bin`.  
-* **`userdata` is encrypted** (Android full-disk encryption), so `userdata.bin` looks like random data with no filesystem signature. That is expected. Its key lives in the crypto footer in the `metadata` partition: keep `metadata.bin` with it, and only ever restore the two together, to the same Tonal.  
+* Plug the micro-USB cable from your laptop into the Tonal's MediaTek board (following the `tonal-freedom` BROM pin/button sequence if your board revision doesn't auto-enter BROM on USB plug).
+* **If nothing happens on USB power alone** (standard on Tonal V1 `MT8163` / `hwcode 0x8163`, `SBC/SLA/DAA: False`): with `mtkclient` still waiting, **switch the Tonal on** (Safety Warning 3). `mtkclient` catches Preloader/BROM within a few seconds (Linux `lsusb` shows `0e8d:2000 MediaTek MT65xx Preloader`; macOS shows `/dev/cu.usbmodem*`) and the Tonal's screen stays dark. If no device appears, switch it off, wait about 10 seconds and switch it on again. `device not accepting address, error -71` in `dmesg` means a poor USB connection: reseat the cable or try another USB port. Switch the Tonal off when the command finishes: every `mtkclient` command needs its own *start command → switch on → switch off* cycle.
+* Wait for the full partition dump to finish. **It is slow:** about 30 GB, mostly `userdata` (~25 GiB), at roughly 3 MB/s, so plan for 2.5–3 hours. To get the small partitions safe first, you can dump everything except `userdata` (`python3 mtk.py rl ~/tonal-backup --skip userdata`, 22 partitions + GPT, ~4 GB, ~25 min), then `userdata` on its own straight to an external drive (`python3 mtk.py r userdata /media/<drive>/userdata.bin`).
+* **Verification:**
+  1. Verify `boot.bin` exists and is **exactly** `16777216` bytes (`16 MiB`) using `wc -c < ~/tonal-backup/boot.bin` (don't rely on rounded `ls -lh` output). Better, save the partition table (`python3 mtk.py printgpt > ~/tonal-backup/gpt.txt`) and check that **every** `.bin` file's byte size matches `Length * 512` (or `Length` if printed in bytes) in the GPT.
+  2. Record checksums in a subshell so your terminal stays inside `mtkclient` (`(cd ~/tonal-backup && sha256sum -- *.bin > SHA256SUMS)`, or `(cd ~/tonal-backup && shasum -a 256 -- *.bin > SHA256SUMS)` on macOS), copy the entire `~/tonal-backup` folder (plus `userdata.bin`) to a second safe drive or NAS, and verify the copy in a subshell (`(cd /path/to/backup-copy && sha256sum -c SHA256SUMS)`, or `(cd /path/to/backup-copy && shasum -a 256 -c SHA256SUMS)` on macOS) before continuing. If you dumped `userdata.bin` separately to an external drive, record and verify its SHA-256 (`sha256sum /media/<drive>/userdata.bin > /media/<drive>/userdata.sha256`) as well.
+  3. Prove reads are repeatable: read `boot` once more to a different path (`python3 mtk.py r boot ~/boot-check.bin`) and confirm its SHA-256 matches `boot.bin`.
+* **`userdata` is encrypted** (Android full-disk encryption), so `userdata.bin` looks like random data with no filesystem signature. That is expected. Its key lives in the crypto footer in the `metadata` partition: keep `metadata.bin` with it, and only ever restore the two together, to the same Tonal.
 * **Optional:** the eMMC boot areas (MediaTek preloader) are not part of `rl`. Read them with `mkdir -p ~/tonal-boot-areas` and then `python3 mtk.py rf ~/tonal-boot-areas/boot1.bin --parttype boot1` (and the same with `boot2`). Keep them, but **never write them back**.
 
 ## **4\. Patch `boot.bin` with Magisk v27.0**
 
-* Copy `~/tonal-backup/boot.bin` to a working copy (`cp ~/tonal-backup/boot.bin ~/boot-to-patch.img`) — never touch your original backup.  
-* Patch `boot-to-patch.img` using the `tonal-freedom` patching routine or on an Android device with Magisk v27.0 installed ("Select and Patch a File"), which outputs `magisk_patched.img`.  
-* **Patching on a Raspberry Pi 5:** its default kernel uses 16 KB memory pages and Magisk's tools crash (`Segmentation fault ./magiskboot unpack`). Add `kernel=kernel8.img` under `[all]` in `/boot/firmware/config.txt`, reboot, and check `getconf PAGESIZE` prints `4096` before patching.  
-* Re-connect in BROM mode (the same way as for the backup) and flash the patched boot image to the `boot` partition:
+> [!NOTE]
+> This repository intentionally does **not** distribute pre-patched `boot.img` binaries: stock `boot.bin` contains copyrighted Tonal/MediaTek kernel code, varies across OTA builds, and any pre-patched ADB boot image would either expose ADB without authentication or embed someone else's `~/.android/adbkey.pub`. Instead, patch your own dumped `boot.bin` in ~2 minutes using the reproducible steps below.
 
-```
-python3 mtk.py w boot ~/magisk_patched.img
+* Copy `~/tonal-backup/boot.bin` to a working copy (`cp ~/tonal-backup/boot.bin ~/boot-to-patch.img`) — never touch your original backup.
+
+### Option A (Linux / Raspberry Pi 5 with `tonal-freedom`)
+
+* Patch `~/boot-to-patch.img` using the `tonal-freedom` `patcher.sh` routine, which outputs a Magisk-patched boot image (for example, `~/magisk_patched.img`).
+* **Patching on a Raspberry Pi 5:** its default kernel uses 16 KB memory pages and Magisk's tools crash (`Segmentation fault ./magiskboot unpack`). Add `kernel=kernel8.img` under `[all]` in `/boot/firmware/config.txt`, reboot, and check `getconf PAGESIZE` prints `4096` before patching.
+* **Recommended next step for Tonal V1 Android 6.0 `user` builds:** pass the `patcher.sh` output image through **Option B, step 2** below (`scripts/patch-tonal-boot.py --input ~/magisk_patched.img --output ~/magisk_patched_adb.img`) so your image includes the Magisk v27 `u:r:magisk:s0` ADB/kiosk-unlock rules before flashing. (If you instead flash `patcher.sh`'s output directly, pass that file's path to `mtk.py w boot` and use the manual fallback in Step 5 if `bypass_kiosk` fails.)
+
+### Option B (macOS / Windows / Any Host Using an Android Phone or Tablet + `scripts/patch-tonal-boot.py`)
+
+If you are on **macOS (Apple Silicon)** or don't have a Linux host for `patcher.sh`, use any spare Android phone or tablet to run Magisk v27.0's patcher, then run `scripts/patch-tonal-boot.py` on your laptop to inject persistent ADB + kiosk unlock:
+
+1. **Create a temporary Magisk-patched image on any Android phone/tablet:**
+   - Enable **USB Debugging** on the helper Android device.
+   - **Samsung Galaxy phones/tablets:** if **USB Debugging** or APK sideloading is blocked/grayed out, temporarily turn off **Settings → Security and privacy → Auto Blocker** (you can turn it back on as soon as you're done).
+   - Check whether **Magisk** is already installed on the helper device before installing it. **This procedure requires Magisk v27.0:** if the helper already has a *different* Magisk version installed, use another helper device instead of overwriting it; if it already runs v27.0, keep it and skip uninstalling it afterward:
+     ```bash
+     # Only install Magisk v27.0 if com.topjohnwu.magisk is not already present (grep avoids Android 6 exit-0 quirks):
+     adb shell pm path com.topjohnwu.magisk | grep -q '^package:' || adb install Magisk-v27.0.apk
+     adb push ~/boot-to-patch.img /sdcard/Download/boot-to-patch.img
+     ```
+   - Open **Magisk** on the helper device → tap **Install** (next to Magisk) → **Select and Patch a File** → choose `boot-to-patch.img` → tap **LET'S GO**.
+   - Pull the exact newly created `magisk_patched-27000_*.img` back to your laptop, then delete **only** the two files created by this procedure (and only uninstall Magisk if you installed it specifically for this step):
+     ```bash
+     adb shell ls -t /sdcard/Download/magisk_patched-*.img
+     PATCHED_IMG="magisk_patched-27000_xxxxx.img"   # replace with the newest filename shown above
+     adb pull "/sdcard/Download/${PATCHED_IMG}" ~/magisk_patched_plain.img
+     adb shell rm -f /sdcard/Download/boot-to-patch.img "/sdcard/Download/${PATCHED_IMG}"
+     # Only run this if you installed Magisk temporarily on the helper device:
+     adb uninstall com.topjohnwu.magisk
+     ```
+2. **Inject ADB authorization, kiosk unlock, and shell `su` pre-grant with `scripts/patch-tonal-boot.py`:**
+   - **Why a plain Magisk-patched boot image is not enough on Tonal V1:** flashing `magisk_patched_plain.img` by itself boots straight back into the locked stock Tonal login UI with no Magisk app icon and `unauthorized`/disabled ADB, because:
+     1. Stock `default.prop` ships with `ro.adb.secure=1`, `ro.debuggable=0`, and `persist.sys.usb.config=mtp`.
+     2. `com.tonal.tonallauncher` is Device Owner holding Android **LockTask** mode (`LOCKED`), which hides the "Allow USB debugging?" dialog and blocks launching `com.topjohnwu.magisk` (`Error 5`).
+     3. Tonal's Android 6.0 `user`-build `sbin/adbd` authenticates strictly against `/data/misc/adb/adb_keys` on full-disk-encrypted `/data` (which isn't mounted when `adbd` first starts), and requires a trailing newline (`\n`), `0644` `system:shell`, and `restorecon` (`u:object_r:adb_keys_file:s0`) after `sys.boot_completed=1`, followed by an `adbd` restart.
+     4. Magisk v27's root domain is **`u:r:magisk:s0`** (not legacy `u:r:su:s0`), so pre-granting ADB shell `uid 2000` requires `exec u:r:magisk:s0`.
+   - Ensure your computer has an ADB key (`adb start-server` creates `~/.android/adbkey.pub` if missing), then run the zero-dependency Python script **from your `swonal-ui` checkout** (not from inside `mtkclient`):
+     ```bash
+     cd /path/to/swonal-ui
+     python3 scripts/patch-tonal-boot.py \
+       --input ~/magisk_patched_plain.img \
+       --output ~/magisk_patched_adb.img
+     ```
+   - The script keeps `ro.adb.secure=1`, `ro.secure=1`, and SELinux `Enforcing` (so ADB still requires your embedded host RSA key — unauthenticated LAN hosts cannot connect), enables `ro.debuggable=1` + `persist.sys.usb.config=mtp,adb`, embeds your public key at `/adb_keys` and `overlay.d/adb_keys` (with trailing `\n`), injects `overlay.d/init.tonal_adb.rc` (clearing `/data/system/{device_policies,device_owner,device_owner_2,profile_owner}.xml` on `post-fs-data`, syncing + `restorecon`'ing `adb_keys` on `boot_completed=1`, pre-granting `uid 2000` once via `INSERT OR IGNORE` unless `--no-pregrant-shell-su` is passed, and restarting `adbd`), repacks the MediaTek `ROOTFS` ramdisk, updates the Android boot SHA-1, and self-verifies the output image before returning.
+
+### Flash `magisk_patched_adb.img` to `boot`
+
+* Switch back to your `mtkclient` directory, re-connect in BROM mode (the same way as for the backup), and flash your patched boot image to the `boot` partition:
+
+```bash
+cd /path/to/mtkclient
+python3 mtk.py w boot ~/magisk_patched_adb.img
+# macOS example: ./mtk.sh w boot ~/magisk_patched_adb.img --serialport DETECT
 ```
 
-* **If the patched boot fails** (boot loop or black screen), restore your original the same way: enter BROM and run `python3 mtk.py w boot ~/tonal-backup/boot.bin`. `w` looks `boot` up in the partition table and writes only within that partition; BROM lives in the chip's ROM, so a failed or interrupted write can simply be repeated. Consider rehearsing this once **before** flashing the patch: write your original `boot.bin` back (identical bytes), read it back with `python3 mtk.py r boot ~/boot-check.bin`, and confirm the SHA-256 still matches. That proves the restore path works on your unit.  
+* **If the patched boot fails** (boot loop or black screen), restore your original the same way: enter BROM and run `python3 mtk.py w boot ~/tonal-backup/boot.bin`. `w` looks `boot` up in the partition table and writes only within that partition; BROM lives in the chip's ROM, so a failed or interrupted write can simply be repeated. Consider rehearsing this once **before** flashing the patch: write your original `boot.bin` back (identical bytes), read it back with `python3 mtk.py r boot ~/boot-check.bin`, and confirm the SHA-256 still matches. That proves the restore path works on your unit.
 * **Do not run `python3 mtk.py wl ~/tonal-backup` on the backup folder as-is.** `wl` writes each file to the partition named after it, and the folder also holds `gpt.bin` / `gpt_backup.bin` (written at address 0, over the partition table) and other non-partition files. For a multi-partition restore, copy only the images you mean to restore into a new folder, and never include the boot areas.
 
 ## **5\. Boot Up, Unlock Kiosk Mode & Enable Persistent ADB**
 
-* **Leave the micro-USB cable plugged into the board**, routed out of the closed panel: the steps below use USB again. If you used the AC-on flow (Safety Warning 3), the panel is already closed with all 4 screws in. If the panel is still open, close it with all 4 screws and the cable routed out before plugging the AC cord back in. Then flip the power switch on: with no `mtkclient` command waiting, the Tonal boots normally.  
-* Once booted, connect the routed-out cable to your laptop and run the `tonal-freedom` post-root unlock script (or via `adb shell`) to install the **Magisk v27.0 APK**, strip Tonal's device-owner kiosk lock, and enable **ADB over Wi-Fi** on port `5555` (commands below).  
-* **If the Tonal still boots into the normal Tonal app:** on at least one Tonal V1 (Android 6.0 user build) the patch's `bypass_kiosk` service never starts (`dmesg` shows `cannot setexeccon('u:r:su:s0')`), so there is no kiosk bypass and no automatic ADB key. Magisk itself is installed; finish by hand:
-  1. Switch the Tonal off and on once more. On the second boot Android shows **"Allow USB debugging?"** for your computer: tick **Always allow from this computer** and tap OK.
-  2. `adb install Magisk-v27.0.apk`, open Magisk on the Tonal and accept its "additional setup" (it reboots).
+* **Leave the micro-USB cable plugged into the board**, routed out of the closed panel: the steps below use USB again. If you used the AC-on flow (Safety Warning 3), the panel is already closed with all 4 screws in. If the panel is still open, close it with all 4 screws and the cable routed out before plugging the AC cord back in. Then flip the power switch on: with no `mtkclient` command waiting, the Tonal boots normally.
+* Once booted, connect the routed-out cable to your laptop and confirm ADB is authorized (`adb devices` shows `device`, not `unauthorized`).
+* **Finish Magisk v27.0 first-time setup:** install the Magisk APK and launch it once on the Tonal screen (if using `patch-tonal-boot.py`, `device_owner*.xml` was cleared on boot so LockTask won't block it):
+  ```bash
+  adb install -r Magisk-v27.0.apk
+  adb shell am start -n com.topjohnwu.magisk/.ui.MainActivity
+  ```
+  Tap **OK** on Magisk's **"Requires Additional Setup"** dialog when prompted — the Tonal will automatically reboot once to finalize `/data/adb` binaries.
+* After the reboot, verify persistent root works over ADB:
+  ```bash
+  adb shell "su -c id"
+  # Expect: uid=0(root) gid=0(root) context=u:r:magisk:s0
+  ```
+  *(Note: Android 6.0 `adb shell` always exits `0` on the host even if the inner command fails, so always read the printed `uid=0(root)` line rather than relying solely on the shell return code.)*
+* **Fallback if booting with a plain patch that still has the stock Kiosk LockTask or unapproved ADB key:**
+  1. Switch the Tonal off and on once more. On the second boot Android shows **"Allow USB debugging?"** for your computer: tick **Always allow from this computer** and tap **OK**.
+  2. `adb install Magisk-v27.0.apk`, open Magisk on the Tonal and accept **"Requires Additional Setup"** (it reboots).
   3. Run `adb shell su -c id` and grant the prompt on the Tonal. If the prompt ignores taps, the Tonal app's overlay is triggering Magisk's tapjacking protection: turn off *Magisk → Settings → Superuser → Tapjacking protection*, grant, then turn it back on. If `su` is refused instantly, an earlier timed-out prompt saved a *deny*: switch **Shell** on in Magisk's Superuser tab.
-* **Approve your computer's ADB key over USB before switching to Wi-Fi.** Restarting `adbd` (which `adb tcpip 5555` also does) can leave even already-approved computers stuck as `unauthorized` until the next reboot. With the key approved and saved, restart `adbd` as root from a small script started with `nohup`, so the restart isn't cut off when `stop adbd` ends your shell (Magisk can end background work when the `su` session closes; if a plain `stop adbd && start adbd` is cut off after `stop`, ADB stays off until a reboot):
+* **Switch ADB to Wi-Fi safely:** Restarting `adbd` (`adb tcpip 5555` or `stop adbd && start adbd`) directly inside a USB shell cuts off the shell mid-command and can leave ADB off or `unauthorized` until reboot. Run it detached with `nohup`:
 
-```
-adb install Magisk-v27.0.apk
+```bash
 printf 'setprop service.adb.tcp.port 5555\nstop adbd\nsleep 2\nstart adbd\n' > wifi-adb.sh
 adb push wifi-adb.sh /data/local/tmp/wifi-adb.sh
+rm -f wifi-adb.sh
 adb shell "su -c 'nohup sh /data/local/tmp/wifi-adb.sh >/dev/null 2>&1 &'"
 ```
 
-* **Verification:** Unplug the USB cable from your laptop (it can stay in the board, routed out, for later USB access) and run `adb connect <TONAL_LAN_IP>:5555` followed by `adb shell "su -c id"`. Confirm it returns `uid=0(root)`.
-* **Why Wi-Fi ADB doesn't survive a reboot by itself:** the V1's `/data` is encrypted (`ro.crypto.state=encrypted`), and `adbd` starts before it is unlocked. Early in each boot `adbd` therefore sees neither your saved keys (you may see the "Allow USB debugging?" prompt again) nor `persist.*` properties, so `setprop persist.adb.tcp.port 5555` has no effect. Restarting `adbd` once boot has completed fixes both; the Phase 3 installer's boot script does exactly that.
+* **Verification:** Unplug the USB cable from your laptop (it can stay in the board, routed out, for later USB access) and run `adb connect <TONAL_LAN_IP>:5555` followed by `adb shell "su -c id"`. Confirm it prints `uid=0(root)`.
+* **Why Wi-Fi ADB doesn't survive a reboot by itself:** the V1's `/data` is encrypted (`ro.crypto.state=encrypted`), and `adbd` starts before it is unlocked. Early in each boot `adbd` therefore sees neither your saved keys (you may see the "Allow USB debugging?" prompt again) nor `persist.*` properties, so `setprop persist.adb.tcp.port 5555` has no effect. Restarting `adbd` once boot has completed fixes both; `scripts/patch-tonal-boot.py` and the Phase 3 installer's boot script (`00-swonal-adbd.sh`) handle this automatically.
 
 # **Phase 2: Freeze Tonal OTA Updates & Verify Motor Firmware**
 
@@ -143,21 +266,45 @@ adb shell "cat /sys/bus/usb/devices/*/product"      # e.g. 500-0104_004 = part 5
 adb shell "su -c 'ls /data/data/com.riptlabs.mcb.service/app_tonal-clientlogs-stream-firehose-cache/KinesisRecorder/'"
 ```
 
-The stock motor service logs `MCB Device: <part>_rev<rev>  FW: <version>` at every start into that cache (base64-encoded JSON lines). It also contains your Tonal username and device serial numbers, so don't paste it anywhere public. Listening on `/dev/ttyACM0` instead only shows the firmware while the board is *unpaired*: the version announcement stops once the stock service (or the daemon) has paired with it. Reported so far: board `500-0104_rev004` with firmware `5.2.18.0` on two V1s.
+The stock motor service logs `MCB Device: <part>_rev<rev>  FW: <version>` at every start into that cache (base64-encoded JSON lines). It also contains your Tonal username and device serial numbers, so don't paste it anywhere public. Listening on `/dev/ttyACM0` instead only shows the firmware while the board is *unpaired*: the version announcement stops once the stock service (or the daemon) has paired with it. Reported so far: boards `500-0104_rev004` and `500-0104_rev006` with firmware `5.2.18.0`.
 
 # **Phase 3: Automated On-Device Swonal Installation (Recommended)**
 
-Once Wi-Fi ADB (`:5555`) is active from Phase 1/2, you do **not** need a separate home server or manual Magisk scripts. Run the automated installer from your laptop:
+Once Wi-Fi ADB (`:5555`) is active from Phase 1/2, you do **not** need a separate home server or manual Magisk scripts.
+
+**On a fresh Tonal (Termux not yet installed/bootstrapped):** `scripts/install-device.sh` does not pause after Step 1 for Termux's first-run bootstrap extraction, and its Termux steps (`librespot` fallback / Python 3.8 dependencies) require `/data/data/com.termux/files` to exist first. Run these 3 commands from your `swonal-ui` checkout:
 
 ```bash
-./scripts/install-device.sh --target <TONAL_LAN_IP>:5555 --kiosk-apk /path/to/swonal-kiosk-vX.Y.Z.apk
+# 1. Install Swonal Kiosk + Termux APKs first (skipping Termux-dependent steps):
+./scripts/install-device.sh \
+  --target <TONAL_LAN_IP>:5555 \
+  --kiosk-apk /path/to/swonal-kiosk-vX.Y.Z.apk \
+  --skip-librespot --skip-daemon
+
+# 2. Launch Termux once on the Tonal and wait ~10-15s for its initial bootstrap prompt to appear:
+adb -s <TONAL_LAN_IP>:5555 shell am start -n com.termux/.app.TermuxActivity
+
+# 3. Run the remaining steps (librespot, Python 3.8 deps, tonal-daemon, and Kiosk launch):
+./scripts/install-device.sh \
+  --target <TONAL_LAN_IP>:5555 \
+  --kiosk-apk /path/to/swonal-kiosk-vX.Y.Z.apk \
+  --skip-apks
 ```
 
-*(Alternatively, copy the downloaded APK to `packages/device-assets/swonal-kiosk.apk` for automatic discovery without `--kiosk-apk`.)*
+*(If Termux is already installed and bootstrapped on your Tonal, run a single pass without `--skip-librespot --skip-daemon`: `./scripts/install-device.sh --target <TONAL_LAN_IP>:5555 --kiosk-apk /path/to/swonal-kiosk-vX.Y.Z.apk`. Alternatively, copy the downloaded APK to `packages/device-assets/swonal-kiosk.apk` for automatic discovery without `--kiosk-apk`.)*
 
-This automatically installs **Termux**, **Swonal Native Kiosk APK** (Standalone-First mode with embedded SQLite, `:53013` LAN Companion Web UI, and GeckoView ESR), **`librespot-aarch64`** (`99-swonal-librespot.sh`), and **`tonal-daemon`** (`98-swonal-daemon.sh`). Optionally pass `--server-url http://<SERVER_IP>:3000` only if pairing an external sync server.
+This automatically installs **Termux** (Android 5/6 legacy build), **Swonal Native Kiosk APK** (Standalone-First mode with embedded SQLite, `:53013` LAN Companion Web UI, and GeckoView ESR), **`librespot-aarch64`** (`99-swonal-librespot.sh`), and **`tonal-daemon`** (`98-swonal-daemon.sh`), and runs cleanly on macOS and Android 6.0 (handling `shasum`/`mktemp`/AppleDouble-free `tar`, preserving Termux's `3003` `inet` group during `su`, clearing expired Termux Android 5/6 `game.list`/`science.list` apt sources, propagating true remote exit codes, and detaching daemon/ADB restarts). Optionally pass `--server-url http://<SERVER_IP>:3000` only if pairing an external sync server.
 
-The installer also grants the Swonal Kiosk **permanent root in Magisk** (no prompt). The kiosk uses it to hand the motor between Swonal and the stock app and for its in-app updater. On every boot the kiosk hands the motor to the daemon only if the daemon is installed and **Application Settings → Admin & System → Take over motor on boot** is on (the default); otherwise it leaves stock Tonal alone and shows a notice. To go back to stock later, follow *Going back to stock Tonal by hand* in [SECURITY.md](SECURITY.md) (setting off, daemon boot scripts removed, `pm enable com.riptlabs.mcb.service`, then reboot). Termux doesn't need a tap on the screen to finish its first-run setup: `adb shell am start -n com.termux/.app.TermuxActivity` starts it remotely.
+The installer also grants the Swonal Kiosk **permanent root in Magisk** (no prompt). The kiosk uses it to hand the motor between Swonal and the stock app and for its in-app updater. On every boot the kiosk hands the motor to the daemon only if the daemon is installed and **Application Settings → Admin & System → Take over motor on boot** is on (the default); otherwise it leaves stock Tonal alone and shows a notice. To go back to stock later, follow *Going back to stock Tonal by hand* in [SECURITY.md](SECURITY.md) (setting off, daemon boot scripts removed, `pm enable com.riptlabs.mcb.service`, then reboot).
+
+### Post-Install Hardening (Optional — Recommended Once Setup Is Complete)
+
+* **ADB over Wi-Fi (`:5555`)** is convenient while installing or developing, and `scripts/patch-tonal-boot.py` keeps `ro.adb.secure=1` + SELinux `Enforcing` so only hosts matching `/data/misc/adb/adb_keys` can connect. Once your Tonal is up and running standalone (Swonal's in-app updater does not need ADB), you can turn off persistent Wi-Fi ADB and/or revoke ADB shell root:
+  * **Disable Wi-Fi ADB (`:5555`)** (USB ADB still works via the routed cable): remove the `service.adb.tcp.port` / `persist.adb.tcp.port` lines from `/data/adb/service.d/00-swonal-adbd.sh` and `/data/adb/post-fs-data.d/00-swonal-adbd.sh` (keep the `/dev/ttyACM0` and `com.riptlabs.mcb.service` isolation lines), clear the stored property before rebooting, then reboot and verify port `5555` no longer accepts connections while USB ADB still works:
+    ```bash
+    adb shell "su -c 'setprop persist.adb.tcp.port \"\"'"
+    ```
+  * **Revoke ADB Shell (`uid 2000`) root:** open **Magisk → Superuser** on the Tonal and toggle **Shell** off (or revoke it). Because `patch-tonal-boot.py` records one-time initialization in `/data/adb/.tonal_shell_su_init`, both toggling off and revoking persist across reboots (or pass `--no-pregrant-shell-su` when patching).
 
 ---
 
