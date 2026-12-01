@@ -142,6 +142,8 @@ class MainActivity : AppCompatActivity() {
     private var lastObservedWeightEngaged: Boolean = false
     private var lastObservedAuthRequired: Boolean = false
 
+    private lateinit var workoutCoach: WorkoutVoiceCoach
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         volumeControlStream = AudioManager.STREAM_MUSIC
@@ -160,6 +162,8 @@ class MainActivity : AppCompatActivity() {
         screenSleepController = ScreenSleepController(this).also { it.attach() }
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         binding = ActivityKioskBinding.inflate(layoutInflater)
+        workoutCoach = WorkoutVoiceCoach(this, app.repository) { binding.liveCoach.text = it }
+        binding.liveCoach.setOnClickListener { stopInlineVoiceControl(); workoutCoach.open() }
         setContentView(binding.root)
 
         handleLaunchIntent(intent)
@@ -296,6 +300,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        workoutCoach.stop()
         super.onStop()
         app.repository.markUiHeartbeat(false)
         // Physical safety: disengage live resistance if user switches away from kiosk
@@ -353,6 +358,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startInlineVoiceControl() {
+        if (workoutCoach.active) { workoutCoach.open(); return }
         val recognizer = offlineVoiceRecognizer
             ?: com.swonal.kiosk.audio.OfflineVoiceRecognizer(applicationContext, app.tlsConfig).also {
                 offlineVoiceRecognizer = it
@@ -765,6 +771,7 @@ class MainActivity : AppCompatActivity() {
 
         // Voice Coach
         binding.btnOpenCoachModal.setOnClickListener {
+            if (workoutCoach.active) { workoutCoach.open(); return@setOnClickListener }
             showDialogOnce("coach") { CoachPromptDialog() }
         }
         binding.btnVoiceControl.setOnClickListener {
@@ -966,6 +973,8 @@ class MainActivity : AppCompatActivity() {
                 // 3. Discrete UI / Session / Music / Theme State
                 launch {
                     repo.uiStateFlow.collect { ui ->
+                        workoutCoach.update(ui)
+                        binding.liveCoach.visibility = if (ui.sessionState.activeSessionId != null && !ui.authRequired && !ui.sessionState.partnerModeEnabled) View.VISIBLE else View.GONE
                         renderDiscreteUiState(ui, repo.telemetryFlow.value)
                         if (lastObservedAuthRequired && !ui.authRequired) {
                             if (!app.prefs.hasAcceptedSafetyDisclaimer) {
@@ -1032,6 +1041,7 @@ class MainActivity : AppCompatActivity() {
 
     /** 30Hz hot path: updates custom Canvas views directly; skips all unchanged Drawables & text! */
     private fun renderTelemetryHotPath(frame: TelemetryFrame, ui: KioskUiState) {
+        workoutCoach.resistance(frame.weightEnabled || app.repository.isWeightCurrentlyEngaged())
         val unit = ui.activeUnit
         binding.loadDialView.updateTelemetry(
             enabled = frame.weightEnabled,
