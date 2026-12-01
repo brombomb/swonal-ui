@@ -1,5 +1,7 @@
 package com.swonal.kiosk.ui.dialogs
 
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.LayoutInflater
@@ -68,6 +70,24 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
         })
 
         // Compute KPIs (preferring server-computed volumeLb when present)
+        val pulse = TextView(requireContext()).apply {
+            setTextColor(p.accentInk)
+            visibility = View.GONE
+            content.addView(this)
+        }
+        lifecycleScope.launch {
+            if (repo.uiStateFlow.value.activeUser?.id != session.userId) return@launch
+            val hr = repo.localDb.getHeartRateSummary(session.id, session.userId) ?: return@launch
+            if (!isAdded || repo.uiStateFlow.value.activeUser?.id != session.userId) return@launch
+            pulse.text = buildString {
+                append("Heart rate · ${hr.averageBpm} BPM average · ${hr.peakBpm} peak")
+                append("\nMeasured ${hr.monitoredMs / 1000}s")
+                if (hr.zones != null) hr.zoneMs.forEachIndexed { index, ms ->
+                    append(" · Z${index + 1} ${ms / 1000}s")
+                }
+            }
+            pulse.visibility = View.VISIBLE
+        }
         val totalSets = session.setLogs.size
         val totalReps = session.setLogs.sumOf { it.repsCompleted }
         val totalVolLb = if (session.totalVolume > 0) {
