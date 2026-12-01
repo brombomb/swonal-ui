@@ -2,6 +2,19 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.12.0](https://github.com/brombomb/swonal-ui/compare/v2.11.0...v2.12.0) (2026-12-01)
+
+
+### New Features
+
+* **catalog:** 95 more built-in exercises ([#116](https://github.com/brombomb/swonal-ui/issues/116)) ([8790311](https://github.com/brombomb/swonal-ui/commit/8790311d4d1d22181abe8eb07d50d2bf02df3f12))
+* **kiosk:** optional per-profile Auto-Complete Set timer ([#58](https://github.com/brombomb/swonal-ui/issues/58)) ([ce73900](https://github.com/brombomb/swonal-ui/commit/ce739009c223e168d2eccb271bbb96f9e8db818b))
+
+
+### Bug Fixes
+
+* **daemon:** reconnect follow-ups from [#21](https://github.com/brombomb/swonal-ui/issues/21)'s last review round ([#87](https://github.com/brombomb/swonal-ui/issues/87)) ([fb89927](https://github.com/brombomb/swonal-ui/commit/fb89927a52ba61fc63aa46db1e6d2d42f773196a))
+
 ## [2.11.0](https://github.com/brombomb/swonal-ui/compare/v2.10.0...v2.11.0) (2026-12-01)
 
 
