@@ -572,30 +572,38 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
     expect(await db.exercise.findUniqueOrThrow({ where: { id: entry('push-up').id } })).toMatchObject({ place: 'tonal' });
   });
 
-  it('fills in newer fields an older peer dropped, locally and without a new stamp', async () => {
+  it('a row whose newer fields an older peer dropped counts as untouched, and they stay unset', async () => {
     // A newer engine wrote Push-Up (off-Tonal) and its hash; a previous-version peer synced the row
-    // back without the fields it doesn't know, then this engine was upgraded. The same row could also
-    // carry an owner's change to one of those fields made on the newer engine, so the fill must not
-    // win sync there: no stamp, no catalogAppliedAt.
-    await insertPart2Row('push-up', { catalogRev: 2, catalogHash: targetHash('push-up'), updatedAt: new Date(7_000) });
-    expect(await run()).toMatchObject({ updated: 0, linked: 1 });
-    const after = await db.exercise.findUniqueOrThrow({ where: { id: entry('push-up').id } });
-    expect(after).toMatchObject({
-      place: 'off-tonal',
-      sides: 'together',
-      tracking: 'reps',
-      muscleGroups: '["Chest"]',
+    // back without the fields it doesn't know, then this engine was upgraded. The row is judged with
+    // the entry's values in those fields, but they are never stored: the same row could carry an owner's
+    // change to one of them, made on a newer engine that still holds it, and a stored guess would reach
+    // that engine with the next stamped write.
+    const before = await insertPart2Row('push-up', {
       catalogRev: 2,
       catalogHash: targetHash('push-up'),
-      catalogAppliedAt: null,
+      updatedAt: new Date(7_000),
     });
-    expect(after.updatedAt.getTime()).toBe(7_000);
+    expect(await run()).toMatchObject({ updated: 0, linked: 0 });
+    expect(await db.exercise.findUniqueOrThrow({ where: { id: before.id } })).toEqual(before);
+  });
+
+  it('a dropped-fields row whose demo media is filled: stamped, the dropped fields stay unset', async () => {
+    await insertPart2Row('push-up', {
+      catalogRev: 2,
+      catalogHash: targetHash('push-up'),
+      mediaUrl: null,
+      updatedAt: new Date(7_000),
+    });
+    expect(await run()).toMatchObject({ updated: 1 });
+    const after = await db.exercise.findUniqueOrThrow({ where: { id: entry('push-up').id } });
+    expect(after).toMatchObject({ mediaUrl: entry('push-up').mediaUrl, place: null, sides: null, tracking: null, muscleGroups: null });
+    expect(after.updatedAt.getTime()).toBe(7_001);
     const settled = await snapshot();
     expect(await run()).toMatchObject({ updated: 0, linked: 0 });
     expect(await snapshot()).toBe(settled);
   });
 
-  it('a dropped-fields row that holds an older rev is filled in, then moved to the current rev', async () => {
+  it('a dropped-fields row that holds an older rev is moved to the current rev, the dropped fields stay unset', async () => {
     const v1 = { ...entry('push-up'), rev: 1, notes: 'Old push-up cue.' };
     await insertPart2Row('push-up', {
       notes: v1.notes,
@@ -604,11 +612,59 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
       updatedAt: new Date(7_000),
     });
     expect(await run()).toMatchObject({ updated: 1 });
-    expect(await db.exercise.findUniqueOrThrow({ where: { id: entry('push-up').id } })).toMatchObject({
+    const after = await db.exercise.findUniqueOrThrow({ where: { id: entry('push-up').id } });
+    expect(after).toMatchObject({
       notes: entry('push-up').notes,
-      place: 'off-tonal',
+      place: null,
+      sides: null,
+      tracking: null,
+      muscleGroups: null,
       catalogRev: 2,
+      catalogHash: targetHash('push-up'),
     });
+    expect(after.updatedAt.getTime()).toBe(7_001);
+    const settled = await snapshot();
+    expect(await run()).toMatchObject({ updated: 0, linked: 0 });
+    expect(await snapshot()).toBe(settled);
+  });
+
+  it('a row with only some newer fields dropped keeps the ones it holds and leaves the rest unset', async () => {
+    await insertPart2Row('alternating-reverse-lunge', {
+      catalogRev: 1,
+      catalogHash: managedHash({ ...managedFieldsFromEntry(entry('alternating-reverse-lunge')), notes: 'Old cue.' }),
+      notes: 'Old cue.',
+      sides: 'alternating',
+      unilateral: true,
+      updatedAt: new Date(7_000),
+    });
+    expect(await run()).toMatchObject({ updated: 1 });
+    expect(await db.exercise.findUniqueOrThrow({ where: { id: entry('alternating-reverse-lunge').id } })).toMatchObject({
+      notes: entry('alternating-reverse-lunge').notes,
+      sides: 'alternating',
+      place: null,
+      tracking: null,
+      muscleGroups: null,
+      catalogHash: targetHash('alternating-reverse-lunge'),
+    });
+  });
+
+  it('a dropped field the catalog changes is written; the ones it keeps stay unset', async () => {
+    // Push-Up as a newer engine's rev 1 wrote it (on-Tonal, its hash), the fields then dropped by an
+    // older peer. Rev 2 makes it off-Tonal: that is the catalog's change, so it is stored.
+    const v1 = { ...entry('push-up'), rev: 1, place: 'tonal' as const };
+    await insertPart2Row('push-up', { catalogRev: 1, catalogHash: managedHash(managedFieldsFromEntry(v1)), updatedAt: new Date(7_000) });
+    expect(await run()).toMatchObject({ updated: 1 });
+    expect(await db.exercise.findUniqueOrThrow({ where: { id: entry('push-up').id } })).toMatchObject({
+      place: 'off-tonal',
+      sides: null,
+      tracking: null,
+      muscleGroups: null,
+      catalogRev: 2,
+      catalogHash: targetHash('push-up'),
+    });
+    const settled = await snapshot();
+    expect(await run()).toMatchObject({ updated: 0, linked: 0 });
+    expect(await snapshot()).toBe(settled);
   });
 
   it('keeps an owner’s change to a newer field, also back to its default', async () => {

@@ -30,7 +30,10 @@ runs in one transaction, and a catalog that fails validation writes nothing.
    their id. A row with no value yet for `muscleGroups`, `place`, `sides` and `tracking` (written by
    an older version) also counts as untouched when its `catalogHash` is the previous version's hash
    of its values, or the current hash once the entry's values fill the missing fields (an older
-   peer synced the catalog's content but dropped those fields).
+   peer synced the catalog's content but dropped those fields). A dropped field (empty on a row the
+   current hash vouches for) stays empty when the row is updated, unless the entry changes it: the
+   value the row was judged with is a guess, and a synced guess could overwrite an owner's value that
+   another engine still holds.
 5. **Edited or renamed by the user**: content left alone; only `catalogKey` is filled in.
 6. **Newer rev already applied** (`catalogRev` greater than the file's): left alone, never downgraded.
 

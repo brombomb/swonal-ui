@@ -274,11 +274,10 @@ function holdsCatalogContent(row: ExerciseRow, rowFields: ManagedExerciseFields)
 }
 
 /**
- * For a row whose newer fields are partly or wholly unset: the target's values for those fields, when
- * with them in place the row's hash equals its catalogHash (an older peer synced the catalog's content
- * and hash but dropped the fields it doesn't know). Null otherwise. The reconcile fills them in
- * locally, without a new stamp: an older peer may also have dropped an owner's change to one of these
- * fields, so this must never overwrite another engine's value.
+ * For a row whose newer fields are partly or wholly unset: the row's values with the target's in those
+ * fields, when that makes the row's hash equal its catalogHash (an older peer synced the catalog's
+ * content and hash but dropped the fields it doesn't know). Null otherwise. Only used to judge the
+ * row: these values are never stored (see keepDroppedFieldsUnset).
  */
 function droppedFieldsFill(row: ExerciseRow, rowFields: ManagedExerciseFields, target: ManagedExerciseFields) {
   if (row.catalogHash === null || managedHash(rowFields) === row.catalogHash) return null;
@@ -292,14 +291,38 @@ function droppedFieldsFill(row: ExerciseRow, rowFields: ManagedExerciseFields, t
     ...(unset.tracking ? { tracking: target.tracking } : {}),
   };
   if (managedHash(filled) !== row.catalogHash) return null;
+  return filled;
+}
+
+/**
+ * The content write for an untouched row, minus the newer fields an older peer dropped that the catalog
+ * isn't changing. A row the current hash formula vouches for, with one of these fields unset, lost it on
+ * the way through an older peer (a newer engine wrote that hash, and every writer on this version stores
+ * all four). The value the row was judged with (the entry's, or the default) is a guess, and a stamped
+ * write would send it to every engine, including a newer one that still holds an owner's change to it.
+ * Left unset, sync sends null and the receiver keeps its own value. A field the catalog does change is
+ * written: that is the catalog's own update of a row it judged untouched.
+ */
+function keepDroppedFieldsUnset(
+  content: ReturnType<typeof contentData>,
+  row: ExerciseRow,
+  rowFields: ManagedExerciseFields,
+  target: ManagedExerciseFields
+) {
+  if (row.catalogHash === null || managedHash(rowFields) !== row.catalogHash) return content;
+  const unset = unsetFields(row);
+  const { muscleGroups, place, sides, tracking, ...rest } = content;
+  const keep = (field: 'place' | 'sides' | 'tracking') => unset[field] && rowFields[field] === target[field];
+  const keepGroups =
+    unset.muscleGroups &&
+    rowFields.muscleGroups.length === target.muscleGroups.length &&
+    rowFields.muscleGroups.every((g, i) => g === target.muscleGroups[i]);
   return {
-    fields: filled,
-    data: {
-      ...(unset.muscleGroups ? { muscleGroups: serializeMuscleGroups(target.muscleGroups) } : {}),
-      ...(unset.place ? { place: target.place } : {}),
-      ...(unset.sides ? { sides: target.sides } : {}),
-      ...(unset.tracking ? { tracking: target.tracking } : {}),
-    },
+    ...rest,
+    ...(keepGroups ? {} : { muscleGroups }),
+    ...(keep('place') ? {} : { place }),
+    ...(keep('sides') ? {} : { sides }),
+    ...(keep('tracking') ? {} : { tracking }),
   };
 }
 
@@ -586,17 +609,10 @@ export async function reconcileExerciseCatalog(
           continue;
         }
 
-        let rowFields = managedFieldsFromRow(row);
-        // Newer fields an older peer dropped: filled in locally (no stamp, not pushed), then the row is
-        // judged as usual.
-        let filledLocally = false;
-        const fill = renamed ? null : droppedFieldsFill(row, rowFields, target);
-        if (fill) {
-          await write(row, { ...fill.data, updatedAt: row.updatedAt });
-          rowFields = fill.fields;
-          filledLocally = true;
-          result.linked += 1;
-        }
+        // Newer fields an older peer dropped: the row is judged with the entry's values in them, but they
+        // stay unset (see droppedFieldsFill).
+        const fill = renamed ? null : droppedFieldsFill(row, managedFieldsFromRow(row), target);
+        const rowFields = fill ?? managedFieldsFromRow(row);
         const rowHash = managedHash(rowFields);
         const mediaFill =
           row.mediaUrl !== entry.mediaUrl && followsCatalogMedia(row.mediaUrl) ? { mediaUrl: entry.mediaUrl } : {};
@@ -615,7 +631,7 @@ export async function reconcileExerciseCatalog(
             row.catalogHash !== targetHash
           ) {
             await write(row, { ...bookkeeping, updatedAt: row.updatedAt });
-            if (!filledLocally) result.linked += 1;
+            result.linked += 1;
           }
         } else if (
           holdsCatalogContent(row, rowFields) ||
@@ -626,8 +642,9 @@ export async function reconcileExerciseCatalog(
           //    wrote, an old seed's values. Once the catalog has written a row, a user edit that
           //    happens to equal an old seed's values is still an edit.
           const r = row;
+          const content = keepDroppedFieldsUnset(contentData(target), row, rowFields, target);
           const update = async () => {
-            await write(r, { ...contentData(target), ...mediaFill, ...bookkeeping, ...stamp(r) });
+            await write(r, { ...content, ...mediaFill, ...bookkeeping, ...stamp(r) });
             result.updated += 1;
           };
           const holder = byName.get(target.name);

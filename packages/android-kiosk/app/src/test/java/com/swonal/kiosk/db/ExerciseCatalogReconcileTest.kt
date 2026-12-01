@@ -658,30 +658,41 @@ class ExerciseCatalogReconcileTest {
     }
 
     @Test
-    fun `newer fields an older peer dropped are filled in locally, without a stamp or the push queue`() {
+    fun `rows whose newer fields an older peer dropped count as untouched, and the fields stay unset`() {
         run()
-        val pushUp = entry("push-up").id
-        // The same row could carry an owner's change to one of these fields made on a newer engine and
-        // dropped by the older peer, so the fill must never win sync.
+        // The same row could carry an owner's change to one of these fields, made on a newer engine that
+        // still holds it, so the values the rows are judged with are never stored.
         exec("UPDATE exercises SET muscle_groups = NULL, place = NULL, sides = NULL, tracking = NULL, updated_at_ms = 5000")
-        val report = run(dirty = true)
-        assertEquals(0, report.updated)
-        assertEquals(2, report.linked, "only Push-Up and the lunge differ from the defaults")
-        row(pushUp)!!.let {
-            assertEquals("off-tonal", it.place)
-            assertEquals("[\"Chest\"]", it.muscleGroups)
-            assertEquals(5000L, it.updatedAtMs)
-            assertEquals(0, it.dirty)
+        val before = rows()
+        assertEquals(CatalogReconcileReport(), run(dirty = true))
+        assertEquals(before, rows())
+    }
+
+    @Test
+    fun `a dropped-fields row whose demo media is filled is stamped, and the dropped fields stay unset`() {
+        run()
+        val pushUp = entry("push-up")
+        exec(
+            "UPDATE exercises SET muscle_groups = NULL, place = NULL, sides = NULL, tracking = NULL, media_url = NULL, " +
+                "updated_at_ms = 5000 WHERE id = '${pushUp.id}'"
+        )
+        assertEquals(1, run(dirty = true).updated)
+        row(pushUp.id)!!.let {
+            assertEquals(pushUp.mediaUrl, it.mediaUrl)
+            assertNull(it.place)
+            assertNull(it.sides)
+            assertNull(it.tracking)
+            assertNull(it.muscleGroups)
+            assertEquals(5001L, it.updatedAtMs)
+            assertEquals(1, it.dirty)
         }
-        assertEquals("alternating", row(entry("alternating-reverse-lunge").id)!!.sides)
-        assertNull(row(entry("bench-press").id)!!.place)
         val settled = rows()
         assertEquals(CatalogReconcileReport(), run(dirty = true))
         assertEquals(settled, rows())
     }
 
     @Test
-    fun `a dropped-fields row holding an older rev is filled in, then moved to the current rev`() {
+    fun `a dropped-fields row holding an older rev is moved to the current rev, the dropped fields stay unset`() {
         run()
         val pushUp = entry("push-up")
         val v1 = pushUp.copy(rev = 1, notes = "Old push-up cue.")
@@ -691,10 +702,62 @@ class ExerciseCatalogReconcileTest {
         )
         assertEquals(1, run(dirty = true).updated)
         row(pushUp.id)!!.let {
-            assertEquals("off-tonal", it.place)
+            assertEquals(pushUp.notes, it.notes)
+            assertNull(it.place)
+            assertNull(it.sides)
+            assertNull(it.tracking)
+            assertNull(it.muscleGroups)
             assertEquals(2, it.catalogRev)
+            assertEquals(pushUp.managed().managedHash(), it.catalogHash)
             assertEquals(5001L, it.updatedAtMs)
         }
+        val settled = rows()
+        assertEquals(CatalogReconcileReport(), run(dirty = true))
+        assertEquals(settled, rows())
+    }
+
+    @Test
+    fun `a row with only some newer fields dropped keeps the ones it holds and leaves the rest unset`() {
+        run()
+        val lunge = entry("alternating-reverse-lunge")
+        val old = lunge.copy(rev = 1, notes = "Old cue.")
+        exec(
+            "UPDATE exercises SET muscle_groups = NULL, place = NULL, tracking = NULL, notes = 'Old cue.', " +
+                "catalog_rev = 1, catalog_hash = '${old.managed().managedHash()}', updated_at_ms = 5000 WHERE id = '${lunge.id}'"
+        )
+        assertEquals(1, run(dirty = true).updated)
+        row(lunge.id)!!.let {
+            assertEquals(lunge.notes, it.notes)
+            assertEquals("alternating", it.sides)
+            assertNull(it.place)
+            assertNull(it.tracking)
+            assertNull(it.muscleGroups)
+            assertEquals(lunge.managed().managedHash(), it.catalogHash)
+        }
+    }
+
+    @Test
+    fun `a dropped field the catalog changes is written, the ones it keeps stay unset`() {
+        run()
+        // Push-Up as a newer engine's rev 1 wrote it (on-Tonal), the fields then dropped by an older peer.
+        // Rev 2 makes it off-Tonal: the catalog's own change, so it is stored.
+        val pushUp = entry("push-up")
+        val v1 = pushUp.copy(rev = 1, place = "tonal")
+        exec(
+            "UPDATE exercises SET muscle_groups = NULL, place = NULL, sides = NULL, tracking = NULL, " +
+                "catalog_rev = 1, catalog_hash = '${v1.managed().managedHash()}', updated_at_ms = 5000 WHERE id = '${pushUp.id}'"
+        )
+        assertEquals(1, run(dirty = true).updated)
+        row(pushUp.id)!!.let {
+            assertEquals("off-tonal", it.place)
+            assertNull(it.sides)
+            assertNull(it.tracking)
+            assertNull(it.muscleGroups)
+            assertEquals(2, it.catalogRev)
+        }
+        val settled = rows()
+        assertEquals(CatalogReconcileReport(), run(dirty = true))
+        assertEquals(settled, rows())
     }
 
     @Test
