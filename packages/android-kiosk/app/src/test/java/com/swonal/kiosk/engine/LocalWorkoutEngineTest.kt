@@ -899,6 +899,23 @@ class LocalWorkoutEngineTest {
     }
 
     @Test
+    fun `auto-adjust weights preference is per lifter and defaults off`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val state = engine.getAppState(daemonConnected = true)
+        val alex = state.users[0]
+        val taylor = state.users[1]
+        assertFalse(engine.getAutoAdjustWeights(alex.id))
+        assertFalse(engine.getAutoAdjustWeights(taylor.id))
+
+        engine.setAutoAdjustWeights(alex.id, true)
+        assertTrue(engine.getAutoAdjustWeights(alex.id))
+        assertFalse(engine.getAutoAdjustWeights(taylor.id))
+
+        engine.setAutoAdjustWeights(alex.id, false)
+        assertFalse(engine.getAutoAdjustWeights(alex.id))
+    }
+
+    @Test
     fun `a remote log saves the set and returns the rotation due without rotating, weighting or resetting`() = runBlocking {
         engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
         val state = engine.getAppState(daemonConnected = true)

@@ -4,8 +4,9 @@ import com.swonal.kiosk.model.ExercisePref
 import com.swonal.kiosk.model.ExerciseSettingsPolicy
 
 /**
- * Every lifter's remembered settings, in memory: the Free Lift row per exercise and the attachment each lifter
- * last used per exercise ([ExerciseSettingsPolicy.rememberedAccessories]).
+ * Every lifter's remembered settings, in memory: the Free Lift row per exercise, the AUTO weight row per
+ * exercise and rep goal ([ExercisePref.routineScope], Auto-Adjust Weights) and the attachment each lifter last
+ * used per exercise ([ExerciseSettingsPolicy.rememberedAccessories]).
  *
  * The repository's loads (an exercise pick, a lifter switch, the launch restore, a Work-In partner) read it
  * synchronously, under the repository's telemetry lock, where they send the motor its settings and cannot wait
@@ -25,6 +26,9 @@ class RememberedSettingsCache {
     private val attachments = HashMap<String, String>()
     private val freeLiftNotedAt = HashMap<String, Long>()
     private val attachmentNotedAt = HashMap<String, Long>()
+    /** AUTO weight rows, by lifter, exercise and rep-goal scope ([routineKey]). */
+    private val routineAuto = HashMap<String, ExercisePref>()
+    private val routineAutoNotedAt = HashMap<String, Long>()
     /** Per lifter: the version and exercise of their newest Free Lift note. */
     private val newestFreeLiftNote = HashMap<String, Pair<Long, String>>()
     /** Keys (scope and lifter/exercise) whose last save failed ([markUnsaved]): the database row is older than the note. */
@@ -33,6 +37,10 @@ class RememberedSettingsCache {
     private fun unsavedKey(userId: String, exerciseId: String, scope: String) = scope + "|" + key(userId, exerciseId)
 
     private fun key(userId: String, exerciseId: String) = ExerciseSettingsPolicy.rememberedAccessoryKey(userId, exerciseId)
+
+    private fun routineKey(userId: String, exerciseId: String, scope: String) = key(userId, exerciseId) + "|" + scope
+
+    private fun isRoutineScope(scope: String) = scope.startsWith(ExercisePref.routineScope(0).dropLast(1))
 
     /** The version now: read before a reload's database read, and handed to [reload]. */
     fun version(): Long = version
@@ -52,6 +60,14 @@ class RememberedSettingsCache {
                 freeLiftNotedAt[k] = v
                 newestFreeLiftNote[lift.lifterId] = v to lift.exerciseId
                 changed = true
+            }
+        }
+        lift.autoStepOutcome()?.pref?.let { pref ->
+            if (order.isCurrent(lift.lifterId, lift.exerciseId, pref.scope, lift.liftId, lift.logged)) {
+                order.record(lift.lifterId, lift.exerciseId, pref.scope, lift.liftId, lift.logged)
+                val k = routineKey(lift.lifterId, lift.exerciseId, pref.scope)
+                routineAuto[k] = pref
+                routineAutoNotedAt[k] = ++version
             }
         }
         lift.attachmentPref()?.let { pref ->
@@ -89,6 +105,10 @@ class RememberedSettingsCache {
     /** [userId]'s remembered Free Lift settings on [exerciseId], or null. */
     fun freeLift(userId: String, exerciseId: String): ExercisePref? = freeLift[key(userId, exerciseId)]
 
+    /** [userId]'s remembered AUTO weight row on [exerciseId] at rep goal [targetReps], or null. */
+    fun routineAuto(userId: String, exerciseId: String, targetReps: Int): ExercisePref? =
+        routineAuto[routineKey(userId, exerciseId, ExercisePref.routineScope(targetReps))]
+
     /** Each lifter's remembered attachment per exercise, for [KioskUiState.rememberedAccessories]. */
     fun attachments(): Map<String, String> = HashMap(attachments)
 
@@ -117,6 +137,15 @@ class RememberedSettingsCache {
         for ((k, v) in freeLiftNotedAt) {
             if (v > versionAtRead || ExercisePref.SCOPE_FREE_LIFT + "|" + k in unsaved) freeLift[k]?.let { loadedFree[k] = it }
         }
+        val loadedRoutine = HashMap<String, ExercisePref>()
+        for (p in prefs) if (isRoutineScope(p.scope)) loadedRoutine[routineKey(p.userId, p.exerciseId, p.scope)] = p
+        for ((k, v) in routineAutoNotedAt) {
+            routineAuto[k]?.let { p ->
+                if (v > versionAtRead || unsavedKey(p.userId, p.exerciseId, p.scope) in unsaved) loadedRoutine[k] = p
+            }
+        }
+        routineAuto.clear()
+        routineAuto.putAll(loadedRoutine)
         val mergedAttachments = HashMap(loadedAttachments)
         for ((k, v) in attachmentNotedAt) {
             if (v > versionAtRead || ExercisePref.SCOPE_ATTACHMENT + "|" + k in unsaved) attachments[k]?.let { mergedAttachments[k] = it }

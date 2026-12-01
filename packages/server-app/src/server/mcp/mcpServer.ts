@@ -22,6 +22,8 @@ export const WorkoutItemSchema = z.object({
       z.enum(['HANDLES', 'BAR', 'ROPE']).nullish()
     )
     .catch(null),
+  // Kiosk "AUTO" starting weight (Auto-Adjust Weights); kept so web edits don't turn AUTO steps into fixed weights.
+  autoWeight: z.boolean().optional().catch(undefined),
 });
 
 export const WorkoutBlockSchema = z.object({

@@ -67,6 +67,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     private var latestVersionTv: TextView? = null
     // Live value of the active profile's Auto-Complete Set timer row (Tab 0)
     private var liveAutoCompleteTimerTv: TextView? = null
+    private var liveAutoAdjustTv: TextView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -183,6 +184,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         }
     }
 
+    private fun autoAdjustLabel(on: Boolean) = if (on) "On" else "Off"
+
     private fun observeLiveAdminTelemetry() {
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -192,6 +195,11 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                         updateLiveDiagCard(st)
                         liveAutoCompleteTimerTv?.let { tv ->
                             val label = AutoCompleteSetTimer.label(st.autoCompleteTimerSec)
+                            if (tv.text.toString() != label) tv.text = label
+                        }
+                        // Follows the stored value too, e.g. back to it after a save that failed
+                        liveAutoAdjustTv?.let { tv ->
+                            val label = autoAdjustLabel(st.autoAdjustWeights)
                             if (tv.text.toString() != label) tv.text = label
                         }
                         syncAccessoryRow(st)
@@ -270,6 +278,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         liveSyncStatusTv = null
         latestVersionTv = null
         liveAutoCompleteTimerTv = null
+        liveAutoAdjustTv = null
         bodyContainer.removeAllViews()
         when (activeTab) {
             0 -> renderProfilesTab()
@@ -294,7 +303,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         val prefsCard = createSurfaceCard()
         prefsCard.addView(makeCardHeading(
             "Personal Preferences — ${activeUser?.name ?: "Active Lifter"}",
-            "Units, theme, form demo video, default accessory, VBT/symmetry telemetry, auto-complete set timer, and accent color"
+            "Units, theme, form demo video, default accessory, VBT/symmetry telemetry, auto-complete set timer, auto-adjust weights, and accent color"
         ))
 
         // Toggle rows: Theme, Units, Form Demo Video, VBT & Symmetry
@@ -393,6 +402,19 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 marginEnd = dp(4)
             }
         })
+        val (autoAdjRow, autoAdjValTv) = makeLargeToggleRow(
+            "Auto-Adjust Weights",
+            autoAdjustLabel(ui.autoAdjustWeights)
+        )
+        liveAutoAdjustTv = autoAdjValTv
+        autoAdjRow.setOnClickListener {
+            // The shown lifter's current value: the repository publishes a tap at once and the stored value
+            // again if the save fails, so the next tap always flips what is on screen
+            val enabled = !repo.uiStateFlow.value.autoAdjustWeights
+            repo.setAutoAdjustWeights(enabled)
+            autoAdjValTv.text = autoAdjustLabel(repo.uiStateFlow.value.autoAdjustWeights)
+        }
+        prefsCard.addView(autoAdjRow)
 
         // Accent Color Swatches
         prefsCard.addView(makeSectionLabel("Accent Color"))
