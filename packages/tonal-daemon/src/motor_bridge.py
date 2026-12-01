@@ -880,6 +880,10 @@ class MotorBridge:
         except Exception as exc:
             logger.error("Failed to bind motor controller hardware: %s", exc)
             self.state = "FAULT"
+            if possibly_on and self._hardware_reports_engaged():
+                # Not confirmed off and the board still reads the latch on: possibly on, even if
+                # a WEIGHT OFF's write returned meanwhile (that cleared weight_enabled).
+                self.weight_enabled = True
             raise
         except asyncio.CancelledError:
             # E.g. daemon shutdown during the bring-up. Every WEIGHT OFF sent past the lock has
@@ -1389,6 +1393,13 @@ class MotorBridge:
                 "state": self.state,
             }
 
+    def _toggle_turns_off(self) -> bool:
+        """A toggle turns the weight off while it is on, and in FAULT (where enables are refused
+        anyway) while the board reads its latch on: a WEIGHT OFF whose write returned clears
+        weight_enabled, but that is no latch reading, so a second press must not be taken for an
+        engage request."""
+        return self.weight_enabled or (self.state == "FAULT" and self._hardware_reports_engaged())
+
     async def toggle_resistance(self, from_button: bool = False) -> bool:
         """Toggle weight ON/OFF and return resulting enabled state.
 
@@ -1400,16 +1411,16 @@ class MotorBridge:
         """
         if self._link_lost and not self.mock_mode:  # refuse now, don't queue behind a reconnect
             raise RuntimeError("Cannot toggle resistance: motor board link lost (reconnecting)")
-        if self.weight_enabled and self._can_preempt_bring_up():
+        if self._toggle_turns_off() and self._can_preempt_bring_up():
             # A toggle that turns the weight off is a WEIGHT OFF: don't queue it behind the
             # bring-up, where it would find the weight already off and engage it instead.
             await self._disengage_during_bring_up()
             return self.weight_enabled
-        if from_button and not self.weight_enabled:
+        if from_button and not self._toggle_turns_off():
             self._check_button_engage_allowed()
         epoch = self._off_epoch
         async with self._cmd_lock:
-            if self.weight_enabled:
+            if self._toggle_turns_off():
                 await self._disable_resistance_unlocked()
             else:
                 if from_button:
