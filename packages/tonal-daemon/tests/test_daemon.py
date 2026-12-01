@@ -3069,7 +3069,13 @@ async def test_reinit_from_fault_stays_in_fault_unless_board_reports_off(monkeyp
             ctrl.disable_resistance = disable_eio
         else:
             ctrl.disable_takes_effect = False
-            ctrl.sends_samples = False  # nothing new arrives after the disengage
+            # The stream stops, and the last sample it left says off: a retained sample, not
+            # the board's answer to the disengage. The re-init must not accept it.
+            with ctrl._sample_lock:
+                ctrl.sends_samples = False
+                ctrl.telemetry = SimpleNamespace(
+                    **dict(vars(ctrl.telemetry), device_enabled=False, applied_resistance_lb=0.0)
+                )
         mark = len(log)
         with pytest.raises((OSError, RuntimeError)):
             await bridge.initialize()
