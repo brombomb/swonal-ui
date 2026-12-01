@@ -11,6 +11,7 @@ import pytest
 from src.ble_handles import BLEHandleManager
 import src.main as daemon_main
 from src.mode_switcher import ModeSwitcher
+import src.mode_switcher as mode_switcher_mod
 from src.motor_bridge import (
     ANGLE_FOLDED,
     MSG_ARM_POSITION,
@@ -753,6 +754,44 @@ async def test_crossing_stock_and_custom_switches_end_in_the_last_ones_state(mon
             assert live == [] and ble._task_by_mac == {}
             # Stock released the port only after both listeners had stopped.
             assert order == ["listener stopped", "listener stopped", "release_port"]
+    finally:
+        await ble.disconnect_all()
+
+
+async def test_a_hung_su_command_times_out_and_the_next_switch_runs(monkeypatch):
+    """A switch holds the transition lock, so a hung su must not block every later switch: it is
+    killed after SU_COMMAND_TIMEOUT_SEC, the switch reports the error, and the next one runs."""
+    monkeypatch.setattr(mode_switcher_mod, "SU_COMMAND_TIMEOUT_SEC", 0.2)
+    order: list = []
+    switcher, ble = _switcher_with_ble_listeners(monkeypatch, order)
+    hung = _hung_subprocess()
+    with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=hung)):
+        res = await asyncio.wait_for(switcher.switch_to_stock(), timeout=3.0)
+    assert res["status"] == "error" and "did not finish within" in res["message"]
+    hung.kill.assert_called_once()
+    hung.wait.assert_awaited()  # reaped
+    assert not switcher._transition_lock.locked()
+    with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=_ok_subprocess())):
+        res = await asyncio.wait_for(switcher.switch_to_stock(), timeout=3.0)
+    assert res["status"] == "success"
+
+
+async def test_a_hung_stock_teardown_does_not_stop_the_switch_to_custom(monkeypatch):
+    """The Stock teardown's result was never checked: a hung one is killed after the timeout and
+    the switch goes on to bring the motor and the kiosk back up."""
+    monkeypatch.setattr(mode_switcher_mod, "SU_COMMAND_TIMEOUT_SEC", 0.2)
+    order: list = []
+    switcher, ble = _switcher_with_ble_listeners(monkeypatch, order)
+    hung = _hung_subprocess()
+    try:
+        with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=hung)), patch(
+            "asyncio.create_subprocess_exec", AsyncMock(return_value=_ok_subprocess())
+        ) as launch:
+            res = await asyncio.wait_for(switcher.switch_to_custom(), timeout=5.0)
+        assert res["status"] == "success"
+        hung.kill.assert_called_once()
+        switcher.motor_bridge.initialize.assert_awaited_once()
+        assert launch.call_count == 1
     finally:
         await ble.disconnect_all()
 
@@ -3052,11 +3091,27 @@ async def test_reinit_from_fault_stays_in_fault_unless_board_reports_off(monkeyp
         await _stop_loop(bridge)
 
 
+def _hung_subprocess() -> MagicMock:
+    """A subprocess whose communicate() never returns (e.g. a hung su), until it is killed."""
+    proc = MagicMock()
+    proc.returncode = None
+
+    async def hang():
+        await asyncio.sleep(3600)
+
+    proc.communicate = AsyncMock(side_effect=hang)
+    proc.kill = MagicMock()
+    proc.wait = AsyncMock(return_value=-9)
+    return proc
+
+
 def _kiosk_launch_mock(launch: str) -> AsyncMock:
-    """create_subprocess_exec for the kiosk relaunch: it works ("ok"), exits 1 ("exit_1"), or
-    can't be spawned at all ("raises")."""
+    """create_subprocess_exec for the kiosk relaunch: it works ("ok"), exits 1 ("exit_1"), can't
+    be spawned at all ("raises"), or never finishes ("hangs"; patch SU_COMMAND_TIMEOUT_SEC)."""
     if launch == "raises":
         return AsyncMock(side_effect=FileNotFoundError(2, "No such file or directory", "su"))
+    if launch == "hangs":
+        return AsyncMock(return_value=_hung_subprocess())
     launch_proc = MagicMock()
     launch_proc.returncode = 0 if launch == "ok" else 1
     launch_proc.communicate = AsyncMock(return_value=(b"", b"Error: Activity not started"))
@@ -3071,12 +3126,15 @@ def _assert_relaunch_reported(message: str, launch: str) -> None:
         assert "kiosk relaunch failed" in message
         if launch == "exit_1":
             assert "Activity not started" in message
+        elif launch == "hangs":
+            assert "did not finish within" in message
         else:
             assert "No such file or directory" in message
 
 
-@pytest.mark.parametrize("launch", ["ok", "exit_1", "raises"])
+@pytest.mark.parametrize("launch", ["ok", "exit_1", "raises", "hangs"])
 async def test_switch_to_custom_from_fault_reports_the_failed_disengage(monkeypatch, launch):
+    monkeypatch.setattr(mode_switcher_mod, "SU_COMMAND_TIMEOUT_SEC", 0.2)
     bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "disengage_failed")
     ctrl.disable_takes_effect = False
     ble = BLEHandleManager(make_test_config(mock_mode=False), lambda _: None, mock_mode=True)
@@ -3099,13 +3157,14 @@ async def test_switch_to_custom_from_fault_reports_the_failed_disengage(monkeypa
         await _stop_loop(bridge)
 
 
-@pytest.mark.parametrize("launch", ["ok", "exit_1", "raises"])
+@pytest.mark.parametrize("launch", ["ok", "exit_1", "raises", "hangs"])
 async def test_switch_to_custom_finishes_the_handoff_when_the_link_is_lost_during_bring_up(
     monkeypatch, launch
 ):
     """Stock is already stopped when initialize() runs. If the motor link is lost during that
     bring-up (FAULT, the telemetry loop reconnects with a disengage first), BLE still starts and
     the kiosk is still relaunched before the error is reported."""
+    monkeypatch.setattr(mode_switcher_mod, "SU_COMMAND_TIMEOUT_SEC", 0.2)
     monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
     log: list = []
     ctrl = LinkFakeController("ctrl", log)

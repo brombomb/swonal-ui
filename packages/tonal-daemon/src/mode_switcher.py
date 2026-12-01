@@ -7,7 +7,7 @@ import logging
 import shlex
 import subprocess
 from urllib.parse import urlparse
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple
 
 from src.motor_bridge import DisengageNotConfirmedError, LinkLostDuringBringUpError
 
@@ -16,6 +16,36 @@ logger = logging.getLogger("tonal-daemon.switcher")
 STOCK_APP_PACKAGE = "com.tonal.apps.machineclient2.beta"
 LAUNCHER_PACKAGE = "com.tonal.tonallauncher"
 SWONAL_KIOSK_COMPONENT = "com.swonal.kiosk/.ui.MainActivity"
+
+# Each su command of a switch must finish within this, or it is killed. A switch holds the
+# transition lock, so one hung `su`/`am`/`monkey` would otherwise block every later switch until
+# the daemon restarts. The stock-app teardown takes about 12 s on a Tonal V1; the kiosk bounds
+# its boot su calls at 30 s too.
+SU_COMMAND_TIMEOUT_SEC = 30.0
+
+
+class SuCommandTimeout(RuntimeError):
+    """A switch's su command didn't finish within SU_COMMAND_TIMEOUT_SEC (it was killed)."""
+
+
+async def _communicate_bounded(proc: Any, what: str) -> Tuple[bytes, bytes]:
+    """proc.communicate() bounded by SU_COMMAND_TIMEOUT_SEC. On timeout the process is killed
+    and reaped, and SuCommandTimeout is raised. (Killing the su client may not stop a command
+    Magisk already started.)"""
+    try:
+        return await asyncio.wait_for(proc.communicate(), SU_COMMAND_TIMEOUT_SEC)
+    except asyncio.TimeoutError:
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+        try:
+            await asyncio.wait_for(proc.wait(), 5.0)
+        except asyncio.TimeoutError:
+            logger.warning("%s: killed after the timeout, but it hasn't exited yet", what)
+        raise SuCommandTimeout(
+            "%s did not finish within %.0f s (killed)" % (what, SU_COMMAND_TIMEOUT_SEC)
+        ) from None
 
 
 def _one_transition_at_a_time(method: Any) -> Any:
@@ -88,7 +118,7 @@ class ModeSwitcher:
             process = await asyncio.create_subprocess_shell(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE
             )
-            stdout, stderr = await process.communicate()
+            stdout, stderr = await _communicate_bounded(process, "Stock app launch")
             if process.returncode != 0:
                 err_msg = stderr.decode().strip() or f"su exited with {process.returncode}"
                 return {"status": "error", "message": err_msg}
@@ -133,7 +163,12 @@ class ModeSwitcher:
             proc = await asyncio.create_subprocess_shell(
                 cmd_stop, stdout=subprocess.PIPE, stderr=subprocess.PIPE
             )
-            await proc.communicate()
+            try:
+                await _communicate_bounded(proc, "Stock app teardown")
+            except SuCommandTimeout as exc:
+                # As with a teardown command that fails: go on. The motor bring-up and the kiosk
+                # relaunch below report their own errors.
+                logger.warning("%s; continuing the switch", exc)
 
             # 2. Wait for system USB lock release
             await asyncio.sleep(1.0)
@@ -163,7 +198,7 @@ class ModeSwitcher:
                 proc_launch = await asyncio.create_subprocess_exec(
                     "su", "-c", inner_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE
                 )
-                _out, launch_err = await proc_launch.communicate()
+                _out, launch_err = await _communicate_bounded(proc_launch, "am start")
             except Exception as exc:
                 if held is None:
                     raise
