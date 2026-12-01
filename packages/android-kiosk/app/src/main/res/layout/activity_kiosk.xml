@@ -1552,6 +1552,8 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
+            <LinearLayout android:id="@+id/ergHost" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" />
+
             <!-- Conditional Inline AI Coach Bar -->
             <LinearLayout
                 android:id="@+id/inlineCoachRow"
