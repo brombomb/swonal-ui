@@ -1312,7 +1312,12 @@ async def test_failed_enable_and_failed_failsafe_disengage_leave_the_guard_retry
         assert bridge.state == "FAULT" and bridge.weight_enabled is True
         assert ctrl.telemetry.device_enabled is True and bridge._link_lost is False
         bridge.update_heartbeat()  # a kiosk keeps the watchdog fed
-        assert await _wait_for(lambda: ctrl.telemetry.device_enabled is False, timeout=3.0)
+        # Both the board's latch and the bridge's bookkeeping: the fake publishes the latch off
+        # in the executor thread before _disable_resistance_unlocked() resumes.
+        assert await _wait_for(
+            lambda: ctrl.telemetry.device_enabled is False and bridge.weight_enabled is False,
+            timeout=3.0,
+        )
         writes = [what for _name, what in log if what != "bring_up"]
         assert writes[-3:] == ["enable_resistance", "disable_resistance", "disable_resistance"]
         assert any(e.get("reason") == "UNCOMMANDED_HARDWARE_ENGAGE" for e in events)
