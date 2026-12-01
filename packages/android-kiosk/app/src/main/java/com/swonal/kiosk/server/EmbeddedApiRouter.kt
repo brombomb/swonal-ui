@@ -108,7 +108,7 @@ class EmbeddedApiRouter(
         is JsonArray -> {
             // Same limits as server-app's REST (12 groups of up to 40 characters), so a list made here
             // is never dropped by the server on push.
-            require(el.size <= 12) { "muscleGroups takes at most 12 entries" }
+            require(el.size <= ExerciseFields.MAX_MUSCLE_GROUPS) { "muscleGroups takes at most ${ExerciseFields.MAX_MUSCLE_GROUPS} entries" }
             el.map { item ->
                 require(item is JsonPrimitive && item.isString) { "muscleGroups must be an array of strings" }
                 item.content.trim()

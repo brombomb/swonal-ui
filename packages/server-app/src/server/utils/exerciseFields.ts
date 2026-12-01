@@ -24,6 +24,8 @@ export type Sides = (typeof SIDES)[number];
 export type Tracking = (typeof TRACKING)[number];
 
 export const DEFAULT_PLACE: Place = 'tonal';
+/** At most this many muscle groups per exercise (REST, sync and the resolver below). */
+export const MAX_MUSCLE_GROUPS = 12;
 export const DEFAULT_TRACKING: Tracking = 'reps';
 
 /** The stored form of the four fields (Prisma row columns). */
@@ -52,7 +54,7 @@ export function cleanMuscleGroups(groups: readonly unknown[]): string[] {
 /** REST input: blanks are dropped; a list with nothing left counts as omitted. */
 export const MuscleGroupListSchema = z
   .array(z.string().max(40))
-  .max(12)
+  .max(MAX_MUSCLE_GROUPS)
   .transform((list) => cleanMuscleGroups(list));
 
 export function parseMuscleGroups(raw: string | null | undefined): string[] {
@@ -124,7 +126,8 @@ export function resolveSidesWrite(
 /**
  * Keeps muscleGroup = muscleGroups[0] on a write. A non-empty list sets both. A writer that sends only
  * muscleGroup (older peers) moves that group to the front of a stored list, or leaves an unset list
- * unset (it follows muscleGroup). Returns {} when the write touches neither.
+ * unset (it follows muscleGroup). A full list drops its last group to stay within MAX_MUSCLE_GROUPS,
+ * so the result always passes sync. Returns {} when the write touches neither.
  */
 export function resolveMuscleGroupsWrite(
   input: { muscleGroup?: string; muscleGroups?: readonly string[] | null },
@@ -140,7 +143,7 @@ export function resolveMuscleGroupsWrite(
   if (storedList.length === 0 || storedList[0] === group) return { muscleGroup: group };
   return {
     muscleGroup: group,
-    muscleGroups: serializeMuscleGroups([group, ...storedList.filter((g) => g !== group)]),
+    muscleGroups: serializeMuscleGroups([group, ...storedList.filter((g) => g !== group)].slice(0, MAX_MUSCLE_GROUPS)),
   };
 }
 

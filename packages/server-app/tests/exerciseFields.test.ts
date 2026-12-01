@@ -144,6 +144,23 @@ describe('Exercise fields muscleGroups, place, sides, tracking', () => {
     expect(await patch(ex.id, { place: 'off-tonal', tracking: 'time' })).toMatchObject({ place: 'off-tonal', tracking: 'time' });
   });
 
+  it('a new main group on a full list drops the last group, so the list still passes sync', async () => {
+    const twelve = Array.from({ length: 12 }, (_, i) => `Group ${i + 1}`);
+    const ex = await create({ name: name('full list'), muscleGroups: twelve });
+    ids.push(ex.id);
+    expect(await patch(ex.id, { muscleGroup: 'New Main' })).toMatchObject({
+      muscleGroup: 'New Main',
+      muscleGroups: ['New Main', ...twelve.slice(0, 11)],
+    });
+    // The same from an older peer over sync (muscleGroup alone).
+    await push([{ id: ex.id, name: ex.name, muscleGroup: 'Older Main', updatedAtMs: later(30) }]);
+    const pulled = await pull(ex.id);
+    expect(pulled?.muscleGroups).toEqual(['Older Main', 'New Main', ...twelve.slice(0, 10)]);
+    // What pull returns is accepted by push: a list change rides along with it.
+    await push([{ ...pulled, muscleGroups: [...pulled!.muscleGroups!].reverse(), updatedAtMs: later(31) }]);
+    expect((await stored(ex.id)).muscleGroup).toBe('Group 10');
+  });
+
   it('REST update: a PATCH leaving a field out never reverts a concurrent PATCH of it', async () => {
     const ex = await create({ name: name('concurrent') });
     ids.push(ex.id);

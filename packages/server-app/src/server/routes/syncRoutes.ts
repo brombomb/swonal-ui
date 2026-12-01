@@ -11,6 +11,7 @@ import { normalizeSyncedAllowedPositions, parsePositionSet } from '../utils/armP
 import {
   parseMuscleGroups,
   PLACES,
+  MAX_MUSCLE_GROUPS,
   resolveMuscleGroupsWrite,
   resolveSidesWrite,
   SIDES,
@@ -58,7 +59,7 @@ const SyncExerciseSchema = z.object({
   // on update, no value yet on create. muscleGroups also accepts the JSON text a kiosk stores. Entries
   // have muscleGroup's limit: the first one becomes muscleGroup, which a later push must still pass.
   muscleGroups: z
-    .preprocess(parseJsonListOrPassThrough, z.array(z.string().max(60)).max(12))
+    .preprocess(parseJsonListOrPassThrough, z.array(z.string().max(60)).max(MAX_MUSCLE_GROUPS))
     .nullish()
     .catch(undefined),
   place: z.enum(PLACES).nullish().catch(undefined),

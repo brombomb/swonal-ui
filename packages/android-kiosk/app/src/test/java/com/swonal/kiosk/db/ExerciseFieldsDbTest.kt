@@ -100,6 +100,11 @@ class ExerciseFieldsDbTest {
             db.updateExercise(rich.id, sides = "one-side", unilateral = false)
             assertEquals(listOf("one-side", 1), stored(db, rich.id).let { listOf(it[2], it[5]) })
 
+            // A new main group on a full list drops the last group (the server's sync takes at most 12).
+            val twelve = (1..12).map { "Group $it" }
+            db.updateExercise(rich.id, muscleGroups = twelve)
+            assertEquals(listOf("New Main") + twelve.take(11), db.updateExercise(rich.id, muscleGroup = "New Main")!!.muscleGroups)
+
             // An unset row gets its effective values on any update.
             exec(db, "UPDATE exercises SET muscle_groups = NULL, place = NULL, sides = NULL, tracking = NULL, unilateral = 1 WHERE id = '${plain.id}'")
             db.updateExercise(plain.id, notes = "cue")

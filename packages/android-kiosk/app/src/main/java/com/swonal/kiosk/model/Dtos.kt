@@ -160,6 +160,9 @@ object ExerciseFields {
     const val TRACKING_TIME = "time"
 
     val PLACES = listOf(PLACE_TONAL, PLACE_OFF_TONAL)
+
+    /** At most this many muscle groups per exercise (REST and the resolver below; server-app's sync limit). */
+    const val MAX_MUSCLE_GROUPS = 12
     val SIDES = listOf(SIDES_TOGETHER, SIDES_ALTERNATING, SIDES_ONE_SIDE)
     val TRACKINGS = listOf(TRACKING_REPS, TRACKING_TIME)
 
@@ -201,7 +204,8 @@ object ExerciseFields {
 
     /**
      * Keeps muscleGroup = muscleGroups[0] on a write. A non-empty list sets both. A writer that sends only
-     * [muscleGroup] moves it to the front of a stored list, or leaves an unset list unset.
+     * [muscleGroup] moves it to the front of a stored list, or leaves an unset list unset. A full list
+     * drops its last group to stay within [MAX_MUSCLE_GROUPS], so the result always passes sync.
      */
     fun resolveMuscleGroupsWrite(muscleGroup: String?, muscleGroups: List<String>?, storedList: List<String>?): MuscleGroupsWrite {
         val list = cleanMuscleGroups(muscleGroups)
@@ -209,7 +213,7 @@ object ExerciseFields {
         val group = muscleGroup?.trim()?.takeIf { it.isNotEmpty() } ?: return MuscleGroupsWrite(null, null)
         val stored = cleanMuscleGroups(storedList)
         if (stored.isEmpty() || stored.first() == group) return MuscleGroupsWrite(group, null)
-        return MuscleGroupsWrite(group, listOf(group) + stored.filter { it != group })
+        return MuscleGroupsWrite(group, (listOf(group) + stored.filter { it != group }).take(MAX_MUSCLE_GROUPS))
     }
 
     /** Encoded muscle_groups column (JSON array of strings). */
