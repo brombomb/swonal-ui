@@ -786,22 +786,47 @@ async def test_a_hung_su_command_times_out_and_the_next_switch_runs(monkeypatch)
     assert res["status"] == "success"
 
 
-async def test_a_hung_stock_teardown_does_not_stop_the_switch_to_custom(monkeypatch):
-    """The Stock teardown's result was never checked: a hung one is killed after the timeout and
-    the switch goes on to bring the motor and the kiosk back up."""
+@pytest.mark.parametrize("stock_service", ["stopped", "still_running"])
+async def test_a_hung_stock_teardown_does_not_stop_the_switch_to_custom(monkeypatch, stock_service):
+    """A hung Stock teardown is killed after STOCK_TEARDOWN_TIMEOUT_SEC. If the stock motor
+    service has stopped anyway, the switch goes on as before. If it still runs (it may still hold
+    the serial port), the motor link is not opened, but BLE and the kiosk still come back and
+    the switch reports why."""
     monkeypatch.setattr(mode_switcher_mod, "SU_COMMAND_TIMEOUT_SEC", 0.2)
+    monkeypatch.setattr(mode_switcher_mod, "STOCK_TEARDOWN_TIMEOUT_SEC", 0.3)
     order: list = []
     switcher, ble = _switcher_with_ble_listeners(monkeypatch, order)
+    ble_start = AsyncMock(wraps=ble.start)
+    monkeypatch.setattr(ble, "start", ble_start)
     hung = _hung_subprocess()
+    pidof = MagicMock()
+    pidof.returncode = 0 if stock_service == "still_running" else 1
+    pidof.communicate = AsyncMock(
+        return_value=(b"1234\n" if stock_service == "still_running" else b"", b"")
+    )
+    launches: list = []
+
+    async def exec_(*args, **_kwargs):
+        if "pidof" in args[2]:
+            return pidof
+        launches.append(args[2])
+        return _ok_subprocess()
+
     try:
         with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=hung)), patch(
-            "asyncio.create_subprocess_exec", AsyncMock(return_value=_ok_subprocess())
-        ) as launch:
+            "asyncio.create_subprocess_exec", AsyncMock(side_effect=exec_)
+        ):
             res = await asyncio.wait_for(switcher.switch_to_custom(), timeout=5.0)
-        assert res["status"] == "success"
         hung.kill.assert_called_once()
-        switcher.motor_bridge.initialize.assert_awaited_once()
-        assert launch.call_count == 1
+        assert ble_start.await_count == 1
+        assert len(launches) == 1  # the kiosk is back on screen either way
+        if stock_service == "stopped":
+            assert res["status"] == "success"
+            switcher.motor_bridge.initialize.assert_awaited_once()
+        else:
+            assert res["status"] == "error"
+            assert "com.riptlabs.mcb.service is still running" in res["message"]
+            switcher.motor_bridge.initialize.assert_not_awaited()
     finally:
         await ble.disconnect_all()
 

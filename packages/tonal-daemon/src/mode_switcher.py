@@ -15,6 +15,7 @@ logger = logging.getLogger("tonal-daemon.switcher")
 
 STOCK_APP_PACKAGE = "com.tonal.apps.machineclient2.beta"
 LAUNCHER_PACKAGE = "com.tonal.tonallauncher"
+MCB_SERVICE_PACKAGE = "com.riptlabs.mcb.service"  # the stock motor service; holds /dev/ttyACM0
 SWONAL_KIOSK_COMPONENT = "com.swonal.kiosk/.ui.MainActivity"
 
 # Each su command of a switch must finish within this, or it is killed. A switch holds the
@@ -22,18 +23,30 @@ SWONAL_KIOSK_COMPONENT = "com.swonal.kiosk/.ui.MainActivity"
 # the daemon restarts. The stock-app teardown takes about 12 s on a Tonal V1; the kiosk bounds
 # its boot su calls at 30 s too.
 SU_COMMAND_TIMEOUT_SEC = 30.0
+# The stock-app teardown on Switch to Custom gets longer: if it is cut short, Stock may still hold
+# the serial port (measured: about 12 s).
+STOCK_TEARDOWN_TIMEOUT_SEC = 90.0
 
 
 class SuCommandTimeout(RuntimeError):
-    """A switch's su command didn't finish within SU_COMMAND_TIMEOUT_SEC (it was killed)."""
+    """A switch's su command didn't finish within its time limit (it was killed)."""
 
 
-async def _communicate_bounded(proc: Any, what: str) -> Tuple[bytes, bytes]:
-    """proc.communicate() bounded by SU_COMMAND_TIMEOUT_SEC. On timeout the process is killed
-    and reaped, and SuCommandTimeout is raised. (Killing the su client may not stop a command
-    Magisk already started.)"""
+class StockMotorServiceStillRunning(RuntimeError):
+    """Switch to Custom: the Stock teardown timed out and the stock motor service still runs, so
+    the motor link was not opened."""
+
+
+async def _communicate_bounded(
+    proc: Any, what: str, timeout: Optional[float] = None
+) -> Tuple[bytes, bytes]:
+    """proc.communicate() bounded by `timeout` (default SU_COMMAND_TIMEOUT_SEC). On timeout the
+    process is killed and reaped, and SuCommandTimeout is raised. (Killing the su client may not
+    stop a command Magisk already started.)"""
+    if timeout is None:
+        timeout = SU_COMMAND_TIMEOUT_SEC
     try:
-        return await asyncio.wait_for(proc.communicate(), SU_COMMAND_TIMEOUT_SEC)
+        return await asyncio.wait_for(proc.communicate(), timeout)
     except asyncio.TimeoutError:
         try:
             proc.kill()
@@ -43,9 +56,22 @@ async def _communicate_bounded(proc: Any, what: str) -> Tuple[bytes, bytes]:
             await asyncio.wait_for(proc.wait(), 5.0)
         except asyncio.TimeoutError:
             logger.warning("%s: killed after the timeout, but it hasn't exited yet", what)
-        raise SuCommandTimeout(
-            "%s did not finish within %.0f s (killed)" % (what, SU_COMMAND_TIMEOUT_SEC)
-        ) from None
+        raise SuCommandTimeout("%s did not finish within %.0f s (killed)" % (what, timeout)) from None
+
+
+async def _stock_motor_service_running() -> bool:
+    """True if the stock motor service still has a process, or if that can't be checked."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "su", "-c", "pidof %s" % MCB_SERVICE_PACKAGE,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        out, _err = await _communicate_bounded(proc, "pidof %s" % MCB_SERVICE_PACKAGE)
+    except Exception as exc:
+        logger.warning("Could not check for %s (%s): assuming it still runs", MCB_SERVICE_PACKAGE, exc)
+        return True
+    # pidof exits 1 and prints nothing when there is no such process.
+    return proc.returncode == 0 and bool(out.strip())
 
 
 def _one_transition_at_a_time(method: Any) -> Any:
@@ -163,12 +189,13 @@ class ModeSwitcher:
             proc = await asyncio.create_subprocess_shell(
                 cmd_stop, stdout=subprocess.PIPE, stderr=subprocess.PIPE
             )
+            teardown_timed_out = False
             try:
-                await _communicate_bounded(proc, "Stock app teardown")
+                await _communicate_bounded(proc, "Stock app teardown", STOCK_TEARDOWN_TIMEOUT_SEC)
             except SuCommandTimeout as exc:
-                # As with a teardown command that fails: go on. The motor bring-up and the kiosk
-                # relaunch below report their own errors.
+                # As with a teardown command that fails: go on, but see step 3.
                 logger.warning("%s; continuing the switch", exc)
+                teardown_timed_out = True
 
             # 2. Wait for system USB lock release
             await asyncio.sleep(1.0)
@@ -177,11 +204,20 @@ class ModeSwitcher:
             #    still up and the motor held in FAULT), or the link was lost during the bring-up
             #    (FAULT; the telemetry loop reconnects, disengage first): finish the handoff so the
             #    kiosk is back on screen (it can retry), then report the error.
+            #    After a teardown that timed out, don't open the port while the stock motor
+            #    service may still be using it (the serial lock is only advisory): skip the motor,
+            #    still restart BLE and the kiosk, and report it.
             held: Optional[RuntimeError] = None
-            try:
-                await self.motor_bridge.initialize()
-            except (DisengageNotConfirmedError, LinkLostDuringBringUpError) as exc:
-                held = exc
+            if teardown_timed_out and await _stock_motor_service_running():
+                held = StockMotorServiceStillRunning(
+                    "Stock teardown timed out and %s is still running: the motor link was not "
+                    "opened; switch to Custom Mode again" % MCB_SERVICE_PACKAGE
+                )
+            else:
+                try:
+                    await self.motor_bridge.initialize()
+                except (DisengageNotConfirmedError, LinkLostDuringBringUpError) as exc:
+                    held = exc
 
             # 4. Re-establish BLE background listeners
             await self.ble_manager.start()
@@ -214,9 +250,9 @@ class ModeSwitcher:
             if held is not None:
                 if relaunch_failed is not None:
                     # Stock is already stopped, so neither interface is on screen: say so as well.
-                    logger.error("Motor held in FAULT (%s) and %s", held, relaunch_failed)
+                    logger.error("Motor not ready (%s) and %s", held, relaunch_failed)
                     return {"status": "error", "message": "%s; %s" % (held, relaunch_failed)}
-                logger.error("Custom mode is up, but the motor is held in FAULT: %s", held)
+                logger.error("Custom mode is up, but the motor is not ready: %s", held)
                 return {"status": "error", "message": str(held)}
             return {"status": "success", "mode": "CUSTOM"}
         except Exception as exc:
