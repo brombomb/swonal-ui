@@ -65,7 +65,9 @@ async def _communicate_bounded(
 
 
 def _motor_port_holders(ports: List[str], proc_root: str, own_pid: int) -> List[str]:
-    """The other processes that have one of `ports` (or any /dev/ttyACM*) open, as "pid (cmdline)".
+    """The other processes that have one of `ports` (or any /dev/ttyACM*) open, as "pid (name)".
+    The name is the first word of the process's command line only: its arguments can hold
+    anything, and the result goes back in the HTTP error.
 
     Reads the fd links under `proc_root`, as root can for every process (the daemon runs as root).
     A process or fd that vanishes while it is read (ENOENT, ESRCH), or an fd link that can't be
@@ -93,10 +95,10 @@ def _motor_port_holders(ports: List[str], proc_root: str, own_pid: int) -> List[
             if target in ports or target.startswith("/dev/ttyACM"):
                 try:
                     with open(os.path.join(proc_root, name, "cmdline"), "rb") as f:
-                        cmdline = f.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+                        argv0 = f.read().split(b"\0", 1)[0].decode("utf-8", "replace").strip()
                 except OSError:
-                    cmdline = ""
-                holders.append("%s (%s)" % (name, cmdline) if cmdline else name)
+                    argv0 = ""
+                holders.append("%s (%s)" % (name, argv0) if argv0 else name)
                 break
     return holders
 

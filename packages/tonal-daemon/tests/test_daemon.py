@@ -806,7 +806,7 @@ def _fake_proc(root, own_pid: int, holder: bool) -> int:
     process(
         service,
         ["/dev/ttyACM0"] if holder else ["/dev/null"],
-        b"com.riptlabs.mcb.service\0",
+        b"com.riptlabs.mcb.service\0--some-arg\0",
     )
     (root / str(own_pid + 3)).mkdir()  # exited while listed: no fd dir
     (root / "self").mkdir()
@@ -814,6 +814,8 @@ def _fake_proc(root, own_pid: int, holder: bool) -> int:
 
 
 def test_motor_port_holders_reads_the_fd_links(tmp_path):
+    """Holders are named by pid and the first word of their command line only (its arguments can
+    hold anything, and the result goes back in the HTTP error)."""
     import os as _os
 
     service = _fake_proc(tmp_path, _os.getpid(), holder=True)
