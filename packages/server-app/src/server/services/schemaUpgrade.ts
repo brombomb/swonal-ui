@@ -35,9 +35,15 @@ export async function ensureExerciseColumns(
     await client.$executeRawUnsafe(`ALTER TABLE "Exercise" ADD COLUMN "${name}" ${sqlType}`);
     added.push(name);
   }
-  if (added.includes('catalogKey')) {
-    await client.$executeRawUnsafe('CREATE INDEX IF NOT EXISTS "Exercise_catalogKey_idx" ON "Exercise"("catalogKey")');
-  }
   if (added.length > 0) log(`[schema] added Exercise columns: ${added.join(', ')}`);
+  // Whenever it is missing, not only when catalogKey was just added: a start interrupted between the
+  // column and its index would otherwise never get the index.
+  const index = await client.$queryRawUnsafe<Array<{ name: string }>>(
+    `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'Exercise_catalogKey_idx'`
+  );
+  if (index.length === 0) {
+    await client.$executeRawUnsafe('CREATE INDEX "Exercise_catalogKey_idx" ON "Exercise"("catalogKey")');
+    log('[schema] added index Exercise_catalogKey_idx');
+  }
   return added;
 }

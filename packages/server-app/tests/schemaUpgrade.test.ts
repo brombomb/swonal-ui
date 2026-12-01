@@ -62,6 +62,24 @@ describe('Exercise columns added at startup (no prisma db push)', () => {
     ).not.toThrow();
   });
 
+  it('adds the catalogKey index when only the column made it (an interrupted start)', async () => {
+    await db.$executeRawUnsafe('DROP INDEX "Exercise_catalogKey_idx"');
+    expect(await ensureExerciseColumns(db)).toEqual([]);
+    const index = await db.$queryRawUnsafe<Array<{ name: string }>>(
+      `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'Exercise_catalogKey_idx'`
+    );
+    expect(index).toHaveLength(1);
+  });
+
+  it('still leaves nothing for `prisma db push` to change', () => {
+    expect(() =>
+      execSync(`npx prisma migrate diff --from-url "${url}" --to-schema-datamodel prisma/schema.prisma --exit-code`, {
+        cwd: SERVER_DIR,
+        stdio: 'pipe',
+      })
+    ).not.toThrow();
+  });
+
   it('the catalog then applies on the upgraded table', async () => {
     const result = await reconcileExerciseCatalog(db, { log: { log: () => {}, warn: () => {} } });
     expect(result).toMatchObject({ inserted: 50, errors: [] });
