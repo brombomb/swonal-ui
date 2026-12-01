@@ -14,6 +14,7 @@ import {
   SWONAL_CATALOG_NAMESPACE,
   validateCatalog,
 } from '../src/server/services/exerciseCatalog';
+import { ACCESSORIES } from '../src/server/accessories';
 import { allowedSetError, ARM_POSITION_RANGES, parsePositionSet } from '../src/server/utils/armPositions';
 
 // RFC 9562 UUIDv5 (SHA-1). The kiosk test computes the same ids with MessageDigest.
@@ -52,7 +53,6 @@ const FIELDS: Record<keyof CatalogExercise, 'string' | 'number' | 'boolean' | 'n
   notes: 'string',
   mediaUrl: 'string',
 };
-const ACCESSORIES = ['HANDLES', 'BAR', 'ROPE', 'BODYWEIGHT'];
 const AXES = [
   ['height', 'recommendedHeight', 'allowedHeights'],
   ['rotation', 'recommendedRotation', 'allowedRotations'],
@@ -67,7 +67,7 @@ describe('Exercise catalog (packages/catalog/exercises.json)', () => {
   });
 
   it('every entry has exactly the known fields with the right types', () => {
-    expect(RAW.exercises.length).toBe(50);
+    expect(RAW.exercises.length).toBe(145);
     for (const entry of RAW.exercises) {
       expect(Object.keys(entry).sort(), String(entry.key)).toEqual(Object.keys(FIELDS).sort());
       for (const [field, type] of Object.entries(FIELDS)) {
@@ -110,7 +110,8 @@ describe('Exercise catalog (packages/catalog/exercises.json)', () => {
 
   it('accessory and arm positions are valid; allowed sets contain the recommended value', () => {
     for (const e of CATALOG_EXERCISES) {
-      expect(ACCESSORIES, e.key).toContain(e.accessory);
+      // Any accessory the app accepts (ankle straps since #31).
+      expect(ACCESSORIES as readonly string[], e.key).toContain(e.accessory);
       for (const [axis, recommended, allowed] of AXES) {
         const { min, max } = ARM_POSITION_RANGES[axis];
         expect(e[recommended], `${e.key}.${recommended}`).toBeGreaterThanOrEqual(min);
@@ -131,6 +132,19 @@ describe('Exercise catalog (packages/catalog/exercises.json)', () => {
 
   it('passes the runtime validation the startup reconcile runs', () => {
     expect(validateCatalog(CATALOG_EXERCISES, LEGACY_SEED)).toEqual([]);
+  });
+
+  it('lists the original 50 first; the newer moves after them are not in legacy-seed.json', () => {
+    const legacyKeys = new Set(LEGACY_SEED.map((l) => l.key));
+    expect(legacyKeys.size).toBe(50);
+    expect(CATALOG_EXERCISES.slice(0, 50).every((e) => legacyKeys.has(e.key))).toBe(true);
+    const newer = CATALOG_EXERCISES.slice(50);
+    expect(newer).toHaveLength(95);
+    for (const e of newer) expect(legacyKeys.has(e.key), e.key).toBe(false);
+    // A newer move's name is no older seed's name either, so it can never adopt an old seed's row by name.
+    const oldNames = new Set(LEGACY_SEED.flatMap((l) => l.values.map((v) => v.name.toLowerCase())));
+    for (const e of newer) expect(oldNames.has(e.name.toLowerCase()), e.key).toBe(false);
+    expect(newer.filter((e) => e.accessory === 'ANKLE_STRAPS').map((e) => e.key)).toHaveLength(5);
   });
 
   it('managedHash: the cross-engine vectors the kiosk test asserts too', () => {

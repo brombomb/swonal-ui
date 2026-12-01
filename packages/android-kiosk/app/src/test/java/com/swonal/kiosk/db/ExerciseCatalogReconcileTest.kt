@@ -25,6 +25,10 @@ class ExerciseCatalogReconcileTest {
     private val catalog = ExerciseCatalogTest.builtIn()
     private fun entry(key: String) = entries.first { it.key == key }
     private fun legacy(key: String) = catalog.legacy.first { it.key == key }
+    /** The original 50 (the moves older seeds wrote, legacy-seed.json) and the moves added after them. */
+    private val originals = entries.filter { e -> catalog.legacy.any { it.key == e.key } }
+    private val newer = entries.filter { it !in originals }
+    private val originalCatalog = ExerciseCatalogTest.builtIn(originals)
     /** The pre-#25 values (rotation 2, no allowed sets) an older seed wrote, with media. */
     private fun preArmScales(key: String) =
         legacy(key).values.first { it.mediaUrl != null && it.allowedRotations.isEmpty() }
@@ -180,7 +184,7 @@ class ExerciseCatalogReconcileTest {
     @Test
     fun `fresh install gets every entry under its catalog id at epoch + 1 ms, and a second run writes nothing`() {
         val report = run()
-        assertEquals(50, report.inserted)
+        assertEquals(entries.size, report.inserted)
         assertEquals(emptyList<String>(), report.skipped)
         for (e in entries) {
             val r = row(e.id)
@@ -208,14 +212,14 @@ class ExerciseCatalogReconcileTest {
 
     @Test
     fun `an older kiosk install is updated in place by its old ids, a renamed row is kept`() {
-        for (e in entries) insertLegacyRow(preArmScales(e.key), id = legacy(e.key).ids.single())
+        for (e in originals) insertLegacyRow(preArmScales(e.key), id = legacy(e.key).ids.single())
         val benchOld = legacy("bench-press").ids.single()
         exec("UPDATE exercises SET name = 'My Flat Bench', updated_at_ms = 7000 WHERE id = '$benchOld'")
 
         val report = run(dirty = true)
-        assertEquals(0, report.inserted)
+        assertEquals(newer.size, report.inserted)
         assertEquals(49, report.updated) // minus the renamed one (Push-Up gets its newer place field)
-        assertEquals(50, rows().size)
+        assertEquals(entries.size, rows().size)
         val fly = row(legacy("cable-fly").ids.single())!!
         assertEquals(4, fly.recommendedRotation)
         assertEquals("3,4", fly.allowedRotations)
@@ -250,7 +254,7 @@ class ExerciseCatalogReconcileTest {
         val edited = insertLegacyRow(preArmScales("bench-press"), notes = "My own cue")
         val deleted = insertLegacyRow(preArmScales("cable-fly"), deletedAtMs = 5_000L)
         val report = run()
-        assertEquals(47, report.inserted)
+        assertEquals(entries.size - 3, report.inserted)
         assertEquals(1, report.updated)
         assertEquals(4, row(byName)!!.recommendedRotation)
         row(edited)!!.let {
@@ -265,7 +269,7 @@ class ExerciseCatalogReconcileTest {
             assertEquals("cable-fly", it.catalogKey)
         }
         assertNull(row(entry("cable-fly").id), "a deleted built-in is not added back")
-        assertEquals(50, rows().size)
+        assertEquals(entries.size, rows().size)
     }
 
     @Test
@@ -354,7 +358,7 @@ class ExerciseCatalogReconcileTest {
 
     @Test
     fun `on an old install a new move taking a name that a set-aside rename gives up is added in the same run`() {
-        for (e in entries) insertLegacyRow(preArmScales(e.key)) // own ids, no keys
+        for (e in originals) insertLegacyRow(preArmScales(e.key)) // own ids, no keys
         // Bench Press moves to Cable Fly's name (set aside until Cable Fly moves on), and a new move takes
         // the name "Bench Press". The old Bench Press row must not count as the user's own exercise.
         val newMove = entry("bench-press").copy(id = "0f8e6a52-4c1d-5b7e-9a3f-2d5c8b1e7a91", key = "zz-new-bench")
@@ -369,7 +373,7 @@ class ExerciseCatalogReconcileTest {
         )
         val report = run(c)
         assertEquals(emptyList<String>(), report.skipped)
-        assertEquals(1, report.inserted)
+        assertEquals(newer.size + 1, report.inserted) // the test move and the newer moves
         row(newMove.id)!!.let {
             assertEquals("Bench Press", it.name)
             assertEquals("zz-new-bench", it.catalogKey)
@@ -383,7 +387,7 @@ class ExerciseCatalogReconcileTest {
 
     @Test
     fun `on an old install a new move earlier in the file waits for an original move to give up its name`() {
-        for (e in entries) insertLegacyRow(preArmScales(e.key)) // own ids, no keys
+        for (e in originals) insertLegacyRow(preArmScales(e.key)) // own ids, no keys
         // A new "Bench Press" comes first in the file; the original moves to "Flat Bench Press".
         val newMove = entry("bench-press").copy(id = "0f8e6a52-4c1d-5b7e-9a3f-2d5c8b1e7a92", key = "zz-new-bench")
         val c = ExerciseCatalogTest.builtIn(
@@ -391,7 +395,7 @@ class ExerciseCatalogReconcileTest {
         )
         val report = run(c)
         assertEquals(emptyList<String>(), report.skipped)
-        assertEquals(1, report.inserted)
+        assertEquals(newer.size + 1, report.inserted) // the test move and the newer moves
         row(newMove.id)!!.let {
             assertEquals("Bench Press", it.name)
             assertEquals("zz-new-bench", it.catalogKey)
@@ -434,7 +438,7 @@ class ExerciseCatalogReconcileTest {
     @Test
     fun `a renamed then deleted built-in is linked, stays deleted and is not added back`() {
         val gone = insertLegacyRow(preArmScales("bench-press"), name = "My Flat Press", deletedAtMs = 5_000L)
-        assertEquals(49, run().inserted)
+        assertEquals(entries.size - 1, run().inserted)
         row(gone)!!.let {
             assertEquals("bench-press", it.catalogKey)
             assertEquals(5_000L, it.deletedAtMs)
@@ -461,6 +465,47 @@ class ExerciseCatalogReconcileTest {
         assertEquals(listOf("zz-sled-push: the name \"Sled Push (test)\" belongs to a user exercise ($mine)"), report.skipped)
         assertNull(row(mine)!!.catalogKey)
         assertNull(row(newMove.id))
+    }
+
+    @Test
+    fun `an install with only the original 50 gets exactly the newer moves added, nothing else changes, rerun silent`() {
+        run(originalCatalog) // the catalog before this version held exactly these 50 entries
+        val mine = insertLegacyRow(preArmScales("bench-press"), name = "My Garage Sled Push", notes = "mine")
+        val before = rows()
+        val report = run()
+        assertEquals(95, newer.size)
+        assertEquals(CatalogReconcileReport(inserted = newer.size), report)
+        val after = rows().associateBy { it.id }
+        for (r in before) assertEquals(r, after[r.id], r.name)
+        assertNull(row(mine)!!.catalogKey)
+        for (e in newer) {
+            val r = row(e.id)
+            assertNotNull(r, e.key)
+            assertEquals(e.name, r!!.name)
+            assertEquals(e.key, r.catalogKey)
+            assertEquals(1, r.catalogRev)
+            assertEquals(e.managed().managedHash(), r.catalogHash)
+            assertEquals(CATALOG_INSERT_UPDATED_AT_MS, r.updatedAtMs)
+        }
+        assertEquals(entries.size + 1, rows().size)
+        val settled = rows()
+        assertEquals(CatalogReconcileReport(), run())
+        assertEquals(settled, rows())
+    }
+
+    @Test
+    fun `a user's own exercise named like one of the newer moves stays theirs, only that move is skipped`() {
+        run(originalCatalog)
+        val mine = insertLegacyRow(preArmScales("bench-press"), name = "Skull Crusher", notes = "My EZ-bar version")
+        val mineBefore = row(mine)
+        val report = run()
+        assertEquals(newer.size - 1, report.inserted)
+        assertEquals(listOf("skull-crusher: the name \"Skull Crusher\" belongs to a user exercise ($mine)"), report.skipped)
+        assertEquals(mineBefore, row(mine))
+        assertNull(row(entry("skull-crusher").id))
+        val again = run()
+        assertEquals(0, again.inserted + again.updated + again.linked)
+        assertEquals(mineBefore, row(mine))
     }
 
     @Test
@@ -540,7 +585,7 @@ class ExerciseCatalogReconcileTest {
         assertEquals(2, db.listUsers().size, "demo profiles still seeded")
 
         exec("DROP TRIGGER fail_catalog")
-        assertEquals(50, run().inserted)
+        assertEquals(entries.size, run().inserted)
     }
 
     @Test
@@ -607,11 +652,11 @@ class ExerciseCatalogReconcileTest {
 
     @Test
     fun `an install upgraded from the previous version - 48 linked, Push-Up and the lunge updated, rerun silent`() {
-        run()
-        for (e in entries) asPart2(e.key)
+        run(originalCatalog) // the previous version's catalog held only the original 50
+        for (e in originals) asPart2(e.key)
         exec("UPDATE exercises SET updated_at_ms = 5000")
         val report = run(dirty = true)
-        assertEquals(0, report.inserted)
+        assertEquals(newer.size, report.inserted)
         assertEquals(2, report.updated)
         assertEquals(48, report.linked)
         assertEquals(emptyList<String>(), report.skipped)
