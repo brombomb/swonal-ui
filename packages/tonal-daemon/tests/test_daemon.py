@@ -1625,12 +1625,87 @@ async def test_failed_enable_and_failed_failsafe_disengage_leave_the_guard_retry
         assert bridge.state == "FAULT" and bridge.weight_enabled is True
         assert ctrl.telemetry.device_enabled is True and bridge._link_lost is False
         bridge.update_heartbeat()  # a kiosk keeps the watchdog fed
-        assert await _wait_for(lambda: ctrl.telemetry.device_enabled is False, timeout=3.0)
+        # Both the board's latch and the bridge's bookkeeping: the fake publishes the latch off
+        # in the executor thread before _disable_resistance_unlocked() resumes.
+        assert await _wait_for(
+            lambda: ctrl.telemetry.device_enabled is False and bridge.weight_enabled is False,
+            timeout=3.0,
+        )
         writes = [what for _name, what in log if what != "bring_up"]
         assert writes[-3:] == ["enable_resistance", "disable_resistance", "disable_resistance"]
         assert any(e.get("reason") == "UNCOMMANDED_HARDWARE_ENGAGE" for e in events)
         assert bridge.weight_enabled is False
         assert bridge.state == "FAULT"  # only a confirmed re-init clears FAULT
+    finally:
+        bridge._loop_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await bridge._loop_task
+
+
+@pytest.mark.parametrize("board", ["confirms_off", "latch_stays_on"])
+async def test_switch_to_custom_after_a_failed_enable_disengages_first(monkeypatch, board):
+    """FAULT with weight_enabled True after a failed enable and a failed fail-safe disengage, on a
+    link that stays up. Switch to Custom Mode re-inits that live link: it must disengage and see
+    the board report off before IDLE_WEIGHT_OFF. If the board doesn't, FAULT and the "possibly
+    on" flag stay, so the uncommanded-engage guard keeps retrying."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    real_enable, real_disable = ctrl.enable_resistance, ctrl.disable_resistance
+
+    def enable_eio_once():
+        ctrl.enable_resistance = real_enable
+        real_enable()  # reached the board: its latch reads on
+        raise OSError(5, "write failed: [Errno 5] I/O error")
+
+    def disable_eio_once():  # the fail-safe disengage right after it fails too; the link stays up
+        ctrl.disable_resistance = real_disable
+        ctrl._write("disable_resistance")
+        raise OSError(5, "write failed: [Errno 5] I/O error")
+
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    # Keep the guard out of the switch, so only the re-init can turn the weight off.
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)
+    await bridge.initialize()
+    try:
+        ctrl.enable_resistance = enable_eio_once
+        ctrl.disable_resistance = disable_eio_once
+        with pytest.raises(OSError):
+            await bridge.enable_resistance()
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+        assert ctrl.telemetry.device_enabled is True and bridge._link_lost is False
+        if board == "latch_stays_on":
+            ctrl.disable_takes_effect = False
+        ble = BLEHandleManager(make_test_config(mock_mode=False), lambda _: None, mock_mode=True)
+        switcher = ModeSwitcher(bridge, ble, "http://192.168.1.50:3000")
+        proc = MagicMock()
+        proc.returncode = 0
+        proc.communicate = AsyncMock(return_value=(b"", b""))
+        mark = len(log)
+        with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=proc)), patch(
+            "asyncio.create_subprocess_exec", AsyncMock(return_value=proc)
+        ):
+            res = await switcher.switch_to_custom()
+        writes = [what for _name, what in log[mark:] if what != "bring_up"]
+        assert writes[:1] == ["disable_resistance"]  # the re-init disengages first
+        if board == "confirms_off":
+            assert res["status"] == "success"
+            assert bridge.state == "IDLE_WEIGHT_OFF"
+            assert bridge.weight_enabled is False
+            assert ctrl.telemetry.device_enabled is False
+            return
+        assert res["status"] == "error" and "resistance off" in res["message"]
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True  # still possibly on
+        # The guard keeps retrying the disengage while the board reports its latch on.
+        monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 0.5)
+        bridge.update_heartbeat()
+        retries = len(log)
+        assert await _wait_for(
+            lambda: ("ctrl", "disable_resistance") in log[retries:], timeout=4.0
+        ), "the uncommanded-engage guard stopped retrying"
+        assert bridge.state == "FAULT"
     finally:
         bridge._loop_task.cancel()
         with pytest.raises(asyncio.CancelledError):
