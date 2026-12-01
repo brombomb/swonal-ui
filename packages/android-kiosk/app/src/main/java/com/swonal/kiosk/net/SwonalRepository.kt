@@ -1654,8 +1654,10 @@ class SwonalRepository(
     fun isWeightConfirmedOff(): Boolean {
         val ui = _uiStateFlow.value
         val localLive = localDaemon.connected.value && localDaemon.lastLocalTelemetry.value != null
-        val serverLive = ui.wsConnected && ui.daemonConnected &&
-            System.currentTimeMillis() - lastServerTelemetryAtMs < TELEMETRY_LIVE_MS
+        // Same clock as the stamp (monotonicNowMs); 0 means no live server frame since the last daemon_status.
+        val serverAtMs = lastServerTelemetryAtMs
+        val serverLive = ui.wsConnected && ui.daemonConnected && serverAtMs > 0L &&
+            (monotonicNowMs() - serverAtMs) in 0L until TELEMETRY_LIVE_MS
         return (localLive || serverLive) && !isWeightCurrentlyEngaged()
     }
 

@@ -130,14 +130,22 @@ class RepCountPromptRepositoryTest {
         awaitTrue("weight-off telemetry") { daemon.connected.value && daemon.lastLocalTelemetry.value != null }
     }
 
-    /** A repository on [repoScope]; its effects and logged sets are collected on [scope]. */
-    private fun newRepo(repoScope: CoroutineScope, daemon: LocalDaemonFailSafeClient): SwonalRepository {
+    /**
+     * A repository on [repoScope]; its effects and logged sets are collected on [scope]. With
+     * [serverUrl], it is in server sync with that server.
+     */
+    private fun newRepo(repoScope: CoroutineScope, daemon: LocalDaemonFailSafeClient, serverUrl: String? = null): SwonalRepository {
         val tempDir = Files.createTempDirectory("swonal-rep-prompt-test-").toFile()
         val prefs = SwonalPreferences(testContext(tempDir))
         prefs.localDaemonUrl = "http://127.0.0.1:${mockDaemon.listeningPort}"
+        if (serverUrl != null) {
+            prefs.syncMode = SyncMode.SERVER_SYNC
+            prefs.syncServerUrl = serverUrl
+        }
         val r = SwonalRepository(
             prefs = prefs,
             scope = repoScope,
+            apiClientOverride = serverUrl?.let { url -> SwonalApiClient(baseUrlProvider = { url }) },
             localDaemonOverride = daemon,
             localDbPath = ":memory:",
             seedCatalogJson = SEED,
@@ -192,6 +200,142 @@ class RepCountPromptRepositoryTest {
         assertTrue(disableCalls.get() >= 1, "release attempted")
         assertTrue(effects.none { it is KioskEffect.ConfirmReps }, "prompt opened without weight-off telemetry")
         assertTrue(loggedReps.isEmpty())
+    }
+
+    @Test
+    fun `server telemetry alone confirms the release`() {
+        // The local daemon socket is down; the server's link is up and relays weight-off frames.
+        FakeServer().use { server ->
+            val daemon = deadLocalDaemon()
+            try {
+                val r = newRepo(scope, daemon, server.baseUrl)
+                r.start()
+                awaitLiveServerTelemetry(r, server)
+                assertFalse(daemon.connected.value, "the local daemon socket must be down")
+                r.logCompletedSet()
+                awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
+                assertTrue(effects.none { it is KioskEffect.ShowMessage && it.message.contains("no motor telemetry") })
+            } finally {
+                daemon.stop()
+            }
+        }
+    }
+
+    @Test
+    fun `stale server telemetry does not`() {
+        FakeServer().use { server ->
+            val daemon = deadLocalDaemon()
+            try {
+                val r = newRepo(scope, daemon, server.baseUrl)
+                r.start()
+                awaitLiveServerTelemetry(r, server)
+                // The server stops relaying telemetry but keeps its link up (it answers pings).
+                server.streamTelemetry.set(false)
+                Thread.sleep(3_000L) // past TELEMETRY_LIVE_MS (2.5 s)
+                assertTrue(r.uiStateFlow.value.wsConnected, "the server link dropped, so this tests nothing")
+                assertTrue(r.uiStateFlow.value.daemonConnected)
+                r.logCompletedSet()
+                awaitTrue("message about the missing telemetry") {
+                    effects.any { it is KioskEffect.ShowMessage && it.message.contains("no motor telemetry") }
+                }
+                assertTrue(effects.none { it is KioskEffect.ConfirmReps }, "prompt opened on stale server telemetry")
+            } finally {
+                daemon.stop()
+            }
+        }
+    }
+
+    /**
+     * Waits until [r]'s server link is up, says the daemon is connected, and has handled a full
+     * telemetry frame from [server] since then.
+     */
+    private fun awaitLiveServerTelemetry(r: SwonalRepository, server: FakeServer) {
+        awaitTrue("server frames on the kiosk") { r.uiStateFlow.value.wsConnected && r.telemetryFlow.value.targetWeightLb >= 100.0 }
+        // The kiosk's refreshAppState() on connect can overwrite the daemon_status sent on open (it
+        // reads daemonConnected before a suspending read and writes it back after), so say it again.
+        // A daemon_status clears the telemetry stamp; frames sent after it stamp it again.
+        val seq = server.announceDaemon()
+        awaitTrue("daemon connected and a frame after it handled") {
+            r.uiStateFlow.value.daemonConnected && r.telemetryFlow.value.targetWeightLb >= 100.0 + seq + 2
+        }
+    }
+
+    /** A local daemon client pointed at a port nothing listens on: its socket never connects. */
+    private fun deadLocalDaemon(): LocalDaemonFailSafeClient {
+        val port = java.net.ServerSocket(0).use { it.localPort }
+        return LocalDaemonFailSafeClient(daemonBaseUrlProvider = { "http://127.0.0.1:$port" }, scope = scope, uiAliveCheck = { true })
+    }
+
+    /**
+     * A fake Swonal server. Its `/ws` link says the daemon is connected and answers the kiosk's pings
+     * (so the link stays up), and while [streamTelemetry] is set it relays a weight-off telemetry
+     * frame every 40 ms, as the real server does. Each frame's target weight is 100 + its sequence
+     * number, so a test can tell which frames the kiosk has handled. Anything else gets 404.
+     */
+    private class FakeServer : AutoCloseable {
+        val streamTelemetry = AtomicBoolean(true)
+        private val seq = AtomicInteger(0)
+        private val sockets = CopyOnWriteArrayList<okhttp3.WebSocket>()
+        private val running = AtomicBoolean(true)
+        private val server = okhttp3.mockwebserver.MockWebServer()
+        /** Held while frames or a daemon_status are sent, so [announceDaemon] knows which frames came before it. */
+        private val sendLock = Any()
+        private val ticker = Thread {
+            while (running.get()) {
+                if (streamTelemetry.get()) {
+                    synchronized(sendLock) {
+                        val n = seq.incrementAndGet()
+                        val frame = """{"type":"telemetry","weight_enabled":false,"rep_count":0,"target_weight_lb":${100 + n}}"""
+                        sockets.forEach { it.send(frame) }
+                    }
+                }
+                Thread.sleep(40)
+            }
+        }.apply { isDaemon = true }
+
+        init {
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                    if (!request.getHeader("Upgrade").equals("websocket", ignoreCase = true) ||
+                        request.path?.substringBefore('?') != "/ws"
+                    ) {
+                        return okhttp3.mockwebserver.MockResponse().setResponseCode(404)
+                    }
+                    return okhttp3.mockwebserver.MockResponse().withWebSocketUpgrade(object : okhttp3.WebSocketListener() {
+                        override fun onOpen(webSocket: okhttp3.WebSocket, response: okhttp3.Response) {
+                            webSocket.send(DAEMON_CONNECTED)
+                            sockets += webSocket
+                        }
+                        override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
+                            if (text.contains("\"ping\"")) webSocket.send("""{"type":"pong"}""")
+                        }
+                        override fun onClosed(webSocket: okhttp3.WebSocket, code: Int, reason: String) { sockets -= webSocket }
+                        override fun onFailure(webSocket: okhttp3.WebSocket, t: Throwable, response: okhttp3.Response?) { sockets -= webSocket }
+                    })
+                }
+            }
+            server.start()
+            ticker.start()
+        }
+
+        val baseUrl: String get() = "http://127.0.0.1:${server.port}"
+
+        /** Sends daemon_status (connected) again; returns the sequence number of the last frame before it. */
+        fun announceDaemon(): Int = synchronized(sendLock) {
+            sockets.forEach { it.send(DAEMON_CONNECTED) }
+            seq.get()
+        }
+
+        override fun close() {
+            running.set(false)
+            ticker.join(2_000)
+            sockets.forEach { runCatching { it.close(1000, "done") } }
+            runCatching { server.shutdown() }
+        }
+
+        private companion object {
+            const val DAEMON_CONNECTED = """{"type":"daemon_status","connected":true}"""
+        }
     }
 
     @Test
