@@ -18,7 +18,11 @@ import {
   suggestedReps,
   trackSetReps,
 } from '../src/client/src/utils/setReps';
-import { executeCoachSuggestedAction, type VoiceActionHandlers } from '../src/client/src/utils/voiceCommands';
+import {
+  COMPLETE_SET_UNCONFIRMED_REPLY,
+  executeCoachSuggestedAction,
+  type VoiceActionHandlers,
+} from '../src/client/src/utils/voiceCommands';
 
 function deferred<T>() {
   let resolve: (v: T) => void = () => {};
@@ -122,6 +126,13 @@ describe('voice "complete set"', () => {
     for (const r of ['not_logged', 'set_changed', new Error('offline')] as const) {
       expect(await say(handlers(r).h)).not.toMatch(/set logged/i);
     }
+  });
+
+  it('a request that failed without an answer says the set may be stored, not that it failed', async () => {
+    // The write may have committed before the connection dropped: a retry could log it twice.
+    expect(await say(handlers(new Error('Failed to fetch')).h)).toBe(COMPLETE_SET_UNCONFIRMED_REPLY);
+    // A definite refusal (HTTP error) still says it was not logged.
+    expect(await say(handlers('not_logged').h)).toMatch(/could not log the set/i);
   });
 
   it('a second "complete set" while the first is logging posts nothing and says what the first log did', async () => {

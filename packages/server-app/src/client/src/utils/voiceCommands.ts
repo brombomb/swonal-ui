@@ -287,6 +287,14 @@ export function completeSetReply(result: LogSetResult): string {
 }
 
 /**
+ * What the coach says when "complete set" failed without an answer (the request threw, e.g. the
+ * connection dropped): the set may have been stored before that, so a retry could log it twice.
+ * A definite refusal (an HTTP error) still says "Could not log the set."
+ */
+export const COMPLETE_SET_UNCONFIRMED_REPLY =
+  "Couldn't confirm the set was logged. Check your history before logging it again.";
+
+/**
  * Executes a CoachSuggestedAction immediately against UI state and returns a crisp spoken confirmation string.
  */
 export function executeCoachSuggestedAction(
@@ -348,9 +356,10 @@ export function executeCoachSuggestedAction(
       try {
         result = Promise.resolve(handlers.completeSet());
       } catch {
+        // Thrown before any request was made: nothing was logged.
         result = Promise.resolve('not_logged');
       }
-      return result.then(completeSetReply, () => completeSetReply('not_logged'));
+      return result.then(completeSetReply, () => COMPLETE_SET_UNCONFIRMED_REPLY);
     }
     case 'set_weight_enabled': {
       const enable = Boolean(action.enabled);
