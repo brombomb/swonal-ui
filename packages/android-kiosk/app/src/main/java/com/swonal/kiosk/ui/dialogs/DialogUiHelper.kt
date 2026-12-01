@@ -57,9 +57,10 @@ abstract class BaseSwonalDialog : DialogFragment() {
     protected val palette: SwonalPalette
         get() {
             val st = repo.uiStateFlow.value
+            val skin = app.workoutSkins.selected(st.activeUser?.id)
             return SwonalThemeTokens.resolve(
-                st.activeThemeMode,
-                st.activeAccentHex,
+                skin.colorMode ?: st.activeThemeMode,
+                skin.accent ?: st.activeAccentHex,
                 SwonalThemeTokens.isSystemNight(requireContext())
             )
         }

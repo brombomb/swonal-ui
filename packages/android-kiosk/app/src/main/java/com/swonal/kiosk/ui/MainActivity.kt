@@ -67,6 +67,7 @@ import com.swonal.kiosk.ui.dialogs.CompanionQrDialog
 import com.swonal.kiosk.ui.dialogs.DiagnosticsDialog
 import com.swonal.kiosk.ui.dialogs.MusicPickerDialog
 import com.swonal.kiosk.ui.dialogs.PostWorkoutSummaryDialog
+import com.swonal.kiosk.ui.dialogs.AppearanceDialog
 import com.swonal.kiosk.ui.dialogs.ProfileStyleDialog
 import com.swonal.kiosk.ui.dialogs.RepCountDialog
 import com.swonal.kiosk.ui.dialogs.SafetyDisclaimerDialog
@@ -147,6 +148,12 @@ class MainActivity : AppCompatActivity() {
     private var lastObservedWeightEngaged: Boolean = false
     private var lastObservedAuthRequired: Boolean = false
 
+    private lateinit var studioLayout: StudioWorkoutLayout
+
+    internal fun refreshWorkoutTheme() {
+        renderDiscreteUiState(app.repository.uiStateFlow.value, app.repository.telemetryFlow.value)
+    }
+
     // Auto-Complete Set countdown on the Complete & Log Set button
     private var completeSetIdleBg: Drawable? = null
     private var completeSetCountdownBg: LayerDrawable? = null
@@ -171,6 +178,7 @@ class MainActivity : AppCompatActivity() {
         screenSleepController = ScreenSleepController(this).also { it.attach() }
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         binding = ActivityKioskBinding.inflate(layoutInflater)
+        studioLayout = StudioWorkoutLayout(binding)
         setContentView(binding.root)
 
         handleLaunchIntent(intent)
@@ -614,6 +622,7 @@ class MainActivity : AppCompatActivity() {
                 anchor = anchor,
                 palette = currentPalette,
                 onOpenProfiles = { showDialogOnce("profiles") { ProfileStyleDialog() } },
+                onOpenAppearance = { showDialogOnce("appearance") { AppearanceDialog() } },
                 onOpenMenu = { showDialogOnce("app_drawer") { AppDrawerDialog() } },
                 onOpenWebPath = { path, title ->
                     when (path) {
@@ -764,6 +773,32 @@ class MainActivity : AppCompatActivity() {
 
         // Set Control Deck
         binding.btnCompleteSet.setOnClickListener { repo.logCompletedSet() }
+        binding.studioSkipMovement.setOnClickListener {
+            val current = repo.uiStateFlow.value
+            val step = current.currentStep ?: return@setOnClickListener
+            if (repo.isWeightCurrentlyEngaged()) return@setOnClickListener
+            val next = (current.currentStepIdx + 1 until current.routineSteps.size).firstOrNull { i ->
+                val other = current.routineSteps[i]
+                other.blockIndex != step.blockIndex || other.itemIndex != step.itemIndex ||
+                    other.exerciseId != step.exerciseId
+            }
+            androidx.appcompat.app.AlertDialog.Builder(this)
+                .setTitle("Skip ${current.activeExercise?.name ?: "movement"}?")
+                .setMessage(if (next == null) "This is the last movement. End the workout and keep your logged sets?"
+                    else "Move to the next movement and leave the remaining sets unlogged?")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton(if (next == null) "End workout" else "Skip movement") { _, _ ->
+                    val now = repo.uiStateFlow.value
+                    if (!now.isSameRoutineStepAs(current) || now.activeUser?.id != current.activeUser?.id ||
+                        now.sessionState.activeSessionId != current.sessionState.activeSessionId ||
+                        repo.isWeightCurrentlyEngaged()) return@setPositiveButton
+                    if (next == null) repo.finishWorkout() else {
+                        repo.stepRoutine(next - current.currentStepIdx)
+                        if (now.restSecondsRemaining > 0) repo.skipRestTimer()
+                    }
+                }.show()
+        }
+
         binding.btnCancelAutoComplete.setOnClickListener { repo.cancelAutoComplete() }
         binding.btnFinishWorkout.setOnClickListener { repo.finishWorkout() }
         binding.btnModeStandard.setOnClickListener { repo.setDynamicMode("standard") }
@@ -1232,10 +1267,13 @@ class MainActivity : AppCompatActivity() {
 
         // 2. Theme & Accent Palette (honors "dark" | "light" | "system")
         val sysNight = SwonalThemeTokens.isSystemNight(this)
-        val paletteKey = "${ui.activeThemeMode}|${ui.activeAccentHex}|$sysNight"
+        val skin = app.workoutSkins.selected(ui.activeUser?.id)
+        val mode = skin.colorMode ?: ui.activeThemeMode
+        val accent = skin.accent ?: ui.activeAccentHex
+        val paletteKey = "${skin.id}|${skin.version}|$mode|$accent|$sysNight"
         if (paletteKey != lastPaletteKey) {
             lastPaletteKey = paletteKey
-            currentPalette = SwonalThemeTokens.resolve(ui.activeThemeMode, ui.activeAccentHex, sysNight)
+            currentPalette = SwonalThemeTokens.resolve(mode, accent, sysNight)
             resetHotPathCaches()
             applyPaletteToAllViews(currentPalette)
         }
@@ -1481,6 +1519,8 @@ class MainActivity : AppCompatActivity() {
 
         // 14. Re-sync telemetry & VBT-coupled highlights (cheap due to diff caches)
         renderTelemetryHotPath(telemetry, ui)
+        studioLayout.render(ui.activeUser?.id, skin, currentPalette, ui.currentStep != null,
+            telemetry.weightEnabled || app.repository.isWeightCurrentlyEngaged())
         renderVbtHotPath(app.repository.vbtFlow.value, ui)
     }
 
@@ -1604,6 +1644,7 @@ class MainActivity : AppCompatActivity() {
         lastArmDiagram = diagram
         lastArmDiagramArms = arms
         binding.armSetupDiagram.update(diagram)
+        binding.studioArmSummary.text = alignment?.badgeText ?: "Arm setup"
 
         val p = currentPalette
         val d = resources.displayMetrics.density
@@ -1783,7 +1824,7 @@ class MainActivity : AppCompatActivity() {
         val d = resources.displayMetrics.density
         binding.rootContainer.setBackgroundColor(p.bgCanvas)
         binding.authLockScrim.setBackgroundColor(p.bgCanvas)
-        binding.backdropView.applyPalette(p)
+        binding.backdropView.applyPalette(p, app.workoutSkins.selected(app.repository.uiStateFlow.value.activeUser?.id).backdropImage)
         binding.loadDialView.applyPalette(p)
         binding.leftCableBar.applyPalette(p)
         binding.rightCableBar.applyPalette(p)

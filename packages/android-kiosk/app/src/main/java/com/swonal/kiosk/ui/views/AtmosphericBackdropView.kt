@@ -42,7 +42,14 @@ class AtmosphericBackdropView @JvmOverloads constructor(
     private var restPulse = 0f
     private var restAnimator: ValueAnimator? = null
 
-    fun applyPalette(newPalette: SwonalPalette) {
+    private var artwork: Bitmap? = null
+    private var artworkKey: String? = null
+
+    fun applyPalette(newPalette: SwonalPalette, image: String? = null) {
+        if (image != artworkKey) {
+            artwork = image?.let { com.swonal.kiosk.theme.WorkoutSkins.decodeBackdrop(it) }
+            artworkKey = image
+        }
         palette = newPalette
         rebuildCache(width, height)
         invalidate()
@@ -179,6 +186,13 @@ class AtmosphericBackdropView @JvmOverloads constructor(
         }
         c.drawRect(0f, 0f, wf, hf, bottomBloomPaint)
 
+        artwork?.let { image ->
+            val scale = max(wf / image.width, hf / image.height)
+            val dx = (wf - image.width * scale) / 2f
+            val dy = (hf - image.height * scale) / 2f
+            val target = android.graphics.RectF(dx, dy, wf - dx, hf - dy)
+            c.drawBitmap(image, null, target, Paint(Paint.FILTER_BITMAP_FLAG).apply { alpha = 85 })
+        }
         cachedBackdrop = bmp
     }
 

@@ -29,6 +29,7 @@ object KioskPopups {
         anchor: View,
         palette: SwonalPalette,
         onOpenProfiles: () -> Unit,
+        onOpenAppearance: () -> Unit,
         onOpenMenu: () -> Unit,
         onOpenWebPath: (path: String, title: String) -> Unit,
         onCheckUpdates: () -> Unit,
@@ -108,6 +109,9 @@ object KioskPopups {
 
         addIconRow("User Prefs", com.swonal.kiosk.R.drawable.ic_users) {
             onOpenProfiles()
+        }
+        addIconRow("Appearance", com.swonal.kiosk.R.drawable.ic_sparkles) {
+            onOpenAppearance()
         }
         addIconRow("Menu & Stock Tonal", com.swonal.kiosk.R.drawable.ic_apps) {
             onOpenMenu()
