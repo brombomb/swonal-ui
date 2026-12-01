@@ -820,6 +820,12 @@ class MotorBridge:
             # reply nor /health reads idle, and the uncommanded-engage guard treats a latch that
             # reads on as uncommanded.
             self.state = "FAULT"
+            if self._hardware_reports_engaged():
+                # The board reads its latch on (e.g. it latched on by itself while the daemon
+                # recorded the weight off): count the weight as on until this bring-up confirms
+                # it off, as its failure paths do. A button press meanwhile is then a WEIGHT OFF
+                # (toggle_resistance()), not an engage request.
+                self.weight_enabled = True
         self._bring_up_offs = []
         self._bring_up_active = True  # from here WEIGHT OFF doesn't wait for _cmd_lock
         # Only an engagement the daemon commanded is left to this bring-up's own disengage. A

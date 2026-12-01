@@ -3691,6 +3691,53 @@ async def test_guard_keeps_watching_an_uncommanded_latch_during_a_reinit_handsha
         await _stop_loop(bridge)
 
 
+@pytest.mark.parametrize("press", ["attachment_declared", "no_declaration", "handshake_fails"])
+async def test_reinit_that_finds_the_latch_on_counts_the_weight_on_from_its_start(
+    monkeypatch, press
+):
+    """A re-init of a link the daemon recorded as off, whose board reads its latch on, counts the
+    weight as on (weight_enabled True, FAULT) from before its first await until it has confirmed
+    off. A handle-button press during its handshake is then a WEIGHT OFF, sent at once, even while
+    an app's declared attachment would refuse an engage. A failed handshake leaves the weight
+    counted as on."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_DISENGAGE_CONFIRM_SEC", 0.5)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the press and re-init act
+    await bridge.initialize()
+    try:
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+        ctrl._new_sample(device_enabled=True)  # the board latched on by itself
+        if press == "handshake_fails":
+            def handshake_fails():
+                raise RuntimeError("bring-up handshake timed out")
+
+            ctrl.bring_up = handshake_fails
+            with pytest.raises(RuntimeError, match="handshake timed out"):
+                await bridge.initialize()
+            assert bridge.state == "FAULT" and bridge.weight_enabled is True
+            return
+        if press == "attachment_declared":
+            bridge.expected_accessory = "BAR"  # an app's next step; the active one is HANDLES
+        _slow_handshake(ctrl, 1.0)
+        mark = len(log)
+        init = asyncio.ensure_future(bridge.initialize())
+        await asyncio.sleep(0.1)
+        assert not init.done()  # in the handshake
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+        assert await asyncio.wait_for(bridge.toggle_resistance(from_button=True), 0.5) is False
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"]
+        assert not init.done()
+        await init
+        assert ctrl.telemetry.device_enabled is False
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+        assert "enable_resistance" not in _motor_writes(log, "ctrl", mark)
+    finally:
+        await _stop_loop(bridge)
+
+
 async def test_weight_off_during_a_reinit_from_weight_on_does_not_publish_idle(monkeypatch):
     """A WEIGHT OFF that goes past the lock of a re-init that started with the weight on returns
     as soon as its write did. The board may still report the latch on: until the re-init has
