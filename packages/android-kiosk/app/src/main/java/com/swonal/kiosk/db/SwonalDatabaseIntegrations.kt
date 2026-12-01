@@ -583,6 +583,10 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
             allowed_rotations = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.allowed_rotations ELSE exercises.allowed_rotations END,
             allowed_angles = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.allowed_angles ELSE exercises.allowed_angles END,
             deleted_at_ms = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.deleted_at_ms ELSE exercises.deleted_at_ms END,
+            muscle_groups = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.muscle_groups ELSE exercises.muscle_groups END,
+            place = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.place ELSE exercises.place END,
+            sides = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.sides ELSE exercises.sides END,
+            tracking = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.tracking ELSE exercises.tracking END,
             updated_at_ms = MAX(o.updated_at_ms, exercises.updated_at_ms),
             dirty_sync = MAX(o.dirty_sync, exercises.dirty_sync)
         FROM exercises AS o

@@ -157,6 +157,60 @@ class ExerciseIdRemapDbTest {
         }
     }
 
+    /** muscle_groups, place, sides and tracking as stored for [id] (null = unset). */
+    private fun SwonalDatabase.fields(id: String): List<String?> = runBlocking {
+        withDb { c ->
+            c.prepare("SELECT muscle_groups, place, sides, tracking FROM exercises WHERE id = ?").useStmt { s ->
+                s.bindText(1, id)
+                check(s.step())
+                (0..3).map { if (s.isNull(it)) null else s.getText(it) }
+            }
+        }
+    }
+
+    private fun SwonalDatabase.setFields(id: String, muscleGroups: String?, place: String?, sides: String?, tracking: String?) {
+        fun q(v: String?) = v?.let { "'$it'" } ?: "NULL"
+        exec("UPDATE exercises SET muscle_groups = ${q(muscleGroups)}, place = ${q(place)}, sides = ${q(sides)}, tracking = ${q(tracking)} WHERE id = '$id'")
+    }
+
+    @Test
+    fun `pull - canonical row exists - muscleGroups, place, sides and tracking follow the newer row`() = runBlocking {
+        val canonical = listOf("[\"Back\"]", "tonal", "together", "reps")
+        val local = listOf("[\"Back\",\"Biceps\"]", "off-tonal", "alternating", "time")
+
+        // The local row is newer: its fields win, including a cleared (unset) place.
+        val db = SwonalDatabase(":memory:")
+        try {
+            db.insertExercise("srv-1", "Seated Row", "Canonical", "canonical", updatedAtMs = 100, dirty = false)
+            db.insertExercise("local-1", "Cable Row", "Local", "local edit", updatedAtMs = 300, dirty = true)
+            db.setFields("srv-1", canonical[0], canonical[1], canonical[2], canonical[3])
+            db.setFields("local-1", local[0], null, local[2], local[3])
+
+            db.applyPulledSync(staleServerCopy())
+
+            assertEquals(listOf(local[0], null, local[2], local[3]), db.fields("srv-1"))
+            assertNull(db.row("local-1"))
+        } finally {
+            db.close()
+        }
+
+        // The canonical row is newer: its fields stay.
+        val db2 = SwonalDatabase(":memory:")
+        try {
+            db2.insertExercise("srv-1", "Seated Row", "Canonical", "canonical", updatedAtMs = 300, dirty = false)
+            db2.insertExercise("local-1", "Cable Row", "Local", "local edit", updatedAtMs = 200, dirty = true)
+            db2.setFields("srv-1", canonical[0], canonical[1], canonical[2], canonical[3])
+            db2.setFields("local-1", local[0], local[1], local[2], local[3])
+
+            db2.applyPulledSync(staleServerCopy())
+
+            assertEquals(canonical, db2.fields("srv-1"))
+            assertNull(db2.row("local-1"))
+        } finally {
+            db2.close()
+        }
+    }
+
     // --- markPushedClean path: the server maps the pushed local id to a canonical id already held here. ---
 
     @Test
