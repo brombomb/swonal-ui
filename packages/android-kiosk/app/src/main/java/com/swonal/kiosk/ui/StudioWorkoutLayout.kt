@@ -23,8 +23,13 @@ internal class StudioWorkoutLayout(private val binding: ActivityKioskBinding) {
     private val density = context.resources.displayMetrics.density
     private val target = (48 * density).roundToInt()
     private val dock = binding.workoutReps.parent as LinearLayout
-    private val readouts = listOf(binding.workoutReps, binding.upNextCard).map { view ->
-        Triple(view, dock.indexOfChild(view), view.layoutParams)
+    private data class Readout(
+        val view: View, val index: Int, val params: android.view.ViewGroup.LayoutParams,
+        val cable: View, val cableParams: android.view.ViewGroup.LayoutParams
+    )
+    private val readouts = listOf(binding.workoutReps to binding.leftCableBar,
+        binding.upNextCard to binding.rightCableBar).map { (view, cable) ->
+        Readout(view, dock.indexOfChild(view), view.layoutParams, cable, cable.layoutParams)
     }
     private val chips = mutableListOf<Tile>()
     private var owner: String? = null
@@ -43,10 +48,13 @@ internal class StudioWorkoutLayout(private val binding: ActivityKioskBinding) {
             for (tile in chips) tile.detach()
             chips.clear()
             if (owner != null) {
-                for ((view, index, params) in readouts) {
+                for ((view, index, params, cable, cableParams) in readouts) {
                     val slot = view.parent as LinearLayout
+                    val slotIndex = binding.dialRow.indexOfChild(slot)
                     slot.removeView(view)
+                    slot.removeView(cable)
                     binding.dialRow.removeView(slot)
+                    binding.dialRow.addView(cable, slotIndex, cableParams)
                     dock.addView(view, index, params)
                 }
             }
@@ -54,11 +62,16 @@ internal class StudioWorkoutLayout(private val binding: ActivityKioskBinding) {
             menuOpen = false
             if (selected != null) {
                 // Give reps and the next set equal space on either side of the central load dial.
-                for ((view, _, _) in readouts) {
+                for ((view, _, _, cable, cableParams) in readouts) {
                     dock.removeView(view)
-                    val index = if (view === binding.workoutReps) 0 else binding.dialRow.childCount
-                    val slot = LinearLayout(context).apply { gravity = Gravity.CENTER }
-                    slot.addView(view, LinearLayout.LayoutParams(-2, -2))
+                    val index = binding.dialRow.indexOfChild(cable)
+                    binding.dialRow.removeViewAt(index)
+                    val slot = LinearLayout(context).apply {
+                        orientation = LinearLayout.VERTICAL
+                        gravity = Gravity.CENTER
+                    }
+                    slot.addView(cable, LinearLayout.LayoutParams(cableParams.width, (180 * density).roundToInt()))
+                    slot.addView(view, LinearLayout.LayoutParams(-1, -2))
                     binding.dialRow.addView(slot, index, LinearLayout.LayoutParams(0, -2, 1f))
                 }
                 addTile(binding.workoutReps, "reps", "Reps", R.drawable.ic_rotate_cw)
