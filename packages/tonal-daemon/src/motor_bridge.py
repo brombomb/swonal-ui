@@ -792,11 +792,15 @@ class MotorBridge:
                         disengage_error = exc
                         self.weight_enabled = True  # not confirmed off: counts as possibly on
                         self.state = "FAULT"
-                await self._bring_up_finish()
-                if disengage_error is not None:
-                    # _bring_up_finish() just set IDLE_WEIGHT_OFF. Put FAULT back before the
-                    # drain below can wait on a WEIGHT OFF still in flight: meanwhile /health and
-                    # the uncommanded-engage guard must not take this bring-up for idle.
+                # IDLE_WEIGHT_OFF is only published at the end, once the drain below has found no
+                # failed WEIGHT OFF and the checks after it pass. A WEIGHT OFF that fails during
+                # the bring-up sets FAULT, and nothing here overwrites it.
+                await self._bring_up_finish(publish_idle=False)
+                if possibly_on:
+                    # Not shown off yet: FAULT while the drain below may wait on a WEIGHT OFF
+                    # still in flight, so /health and the uncommanded-engage guard never take
+                    # this bring-up for idle. (A bring-up that started idle with the weight off
+                    # keeps that state.)
                     self.state = "FAULT"
             finally:
                 # Before anything is committed or the lock is released: no more WEIGHT OFF past
@@ -838,9 +842,7 @@ class MotorBridge:
             logger.critical("Motor bring-up from %s: WEIGHT OFF sent meanwhile FAILED: %s", was_state, off_error)
             disengage_error = off_error
         if disengage_error is not None:
-            # FAULT again: for a failed WEIGHT OFF, _bring_up_finish() set IDLE_WEIGHT_OFF before
-            # the drain (the failed write set FAULT itself, but don't rely on that).
-            self.state = "FAULT"
+            self.state = "FAULT"  # already, unless the bring-up started idle: keep it explicit
             self.weight_enabled = True  # not confirmed off (a WEIGHT OFF meanwhile proves nothing)
             logger.critical(
                 "Staying in FAULT with the weight counted as possibly on; enables are refused. "
@@ -861,6 +863,7 @@ class MotorBridge:
             raise DisengageNotConfirmedError(
                 "Motor board latch not reported off (read-only: no disengage can be sent)"
             )
+        self.state = "IDLE_WEIGHT_OFF"
         if possibly_on:
             self._mark_disengaged()
             if checked:
@@ -940,8 +943,11 @@ class MotorBridge:
 
         await _invoke_controller(self._controller.bring_up)
 
-    async def _bring_up_finish(self) -> None:
-        """Frame callback, arm-sensor queries, announced-firmware check, telemetry loop."""
+    async def _bring_up_finish(self, publish_idle: bool = True) -> None:
+        """Frame callback, arm-sensor queries, announced-firmware check, telemetry loop.
+
+        With publish_idle False the state is left to the caller, which publishes IDLE_WEIGHT_OFF
+        only once the whole bring-up has succeeded."""
         expected_fw = self.config.get("serial", {}).get("expected_firmware", "5.2.18.0")
         if (
             self._frame_callback_ctrl is not self._controller
@@ -962,7 +968,8 @@ class MotorBridge:
                     f"Firmware mismatch: Detected {detected_fw} (expected {expected_fw})"
                 )
 
-        self.state = "IDLE_WEIGHT_OFF"
+        if publish_idle:
+            self.state = "IDLE_WEIGHT_OFF"
         if self._loop_task is None or self._loop_task.done():
             self._loop_task = asyncio.create_task(self._hardware_telemetry_loop())
 

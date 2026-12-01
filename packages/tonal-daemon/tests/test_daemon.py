@@ -3146,8 +3146,8 @@ async def test_reinit_whose_confirmation_failed_stays_in_fault_while_a_weight_of
     real_finish = bridge._bring_up_finish
     finished = asyncio.Event()
 
-    async def finish_then_mark():
-        await real_finish()
+    async def finish_then_mark(*args, **kwargs):
+        await real_finish(*args, **kwargs)
         finished.set()
 
     bridge._bring_up_finish = finish_then_mark
@@ -3169,6 +3169,83 @@ async def test_reinit_whose_confirmation_failed_stays_in_fault_while_a_weight_of
         assert bridge.weight_enabled is True
     finally:
         release.set()
+        await _stop_loop(bridge)
+
+
+@pytest.mark.parametrize("case", ["off_fails_during_finish", "off_pending_after_weight_on"])
+async def test_reinit_publishes_idle_only_after_the_weight_offs_drain(monkeypatch, case):
+    """IDLE_WEIGHT_OFF is published at the end of a bring-up, not while it still waits for the
+    WEIGHT OFFs sent past its lock. A WEIGHT OFF that failed during the arm-sensor queries keeps
+    FAULT, and a re-init that started with the weight possibly on reads FAULT until the drain
+    and the checks after it are done."""
+    if case == "off_fails_during_finish":
+        monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+        log: list = []
+        ctrl = LinkFakeController("ctrl", log)
+        bridge = MotorBridge(
+            make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl
+        )
+        await bridge.initialize()  # idle, weight off
+    else:
+        bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
+    real_disable = ctrl.disable_resistance
+    in_poll = threading.Event()
+    go_on = threading.Event()
+    release_off = threading.Event()
+
+    def send_raw(*_args, **_kwargs):  # the arm-sensor queries in _bring_up_finish()
+        if not in_poll.is_set():
+            in_poll.set()
+            go_on.wait(3.0)
+
+    def disable_eio():
+        ctrl.disable_resistance = real_disable
+        ctrl._write("disable_resistance")
+        raise OSError(5, "write failed: [Errno 5] I/O error")
+
+    def slow_disable():  # still writing when the bring-up reaches the drain
+        ctrl.disable_resistance = real_disable
+        release_off.wait(3.0)
+        real_disable()
+
+    ctrl.send_raw = send_raw
+    states_at_drain: list = []
+    real_drain = bridge._end_bring_up_offs
+
+    async def record_then_drain():
+        states_at_drain.append(bridge.state)
+        return await real_drain()
+
+    bridge._end_bring_up_offs = record_then_drain
+    try:
+        init = asyncio.ensure_future(bridge.initialize())
+        assert await _wait_for(in_poll.is_set)
+        if case == "off_fails_during_finish":
+            ctrl.disable_resistance = disable_eio
+            with pytest.raises(OSError):
+                await bridge.disable_resistance()
+            assert bridge.state == "FAULT"
+            go_on.set()
+            with pytest.raises(motor_bridge_mod.DisengageNotConfirmedError):
+                await init
+            assert states_at_drain == ["FAULT"]
+            assert bridge.state == "FAULT" and bridge.weight_enabled is True
+        else:
+            ctrl.disable_resistance = slow_disable
+            off = asyncio.ensure_future(bridge.disable_resistance())
+            await asyncio.sleep(0.05)
+            go_on.set()
+            assert await _wait_for(lambda: states_at_drain)
+            await asyncio.sleep(0.05)
+            assert not init.done()  # waiting for the WEIGHT OFF
+            assert states_at_drain == ["FAULT"] and bridge.state == "FAULT"
+            release_off.set()
+            await off
+            await init
+            assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+    finally:
+        go_on.set()
+        release_off.set()
         await _stop_loop(bridge)
 
 
@@ -3196,8 +3273,8 @@ async def test_cancelled_bring_up_waits_for_its_weight_off_and_stays_in_fault(mo
     real_finish = bridge._bring_up_finish
     finished = asyncio.Event()
 
-    async def finish_then_mark():
-        await real_finish()
+    async def finish_then_mark(*args, **kwargs):
+        await real_finish(*args, **kwargs)
         finished.set()
 
     bridge._bring_up_finish = finish_then_mark
