@@ -841,13 +841,21 @@ class SwonalDatabase(
             if (s.step()) readExerciseFromRow(s) to readStoredExerciseFields(s, 15) else null
         } ?: return@withTx null
 
-        // The given fields win; unset ones are stored with their effective value (all four explicit),
-        // keeping muscle_group = muscle_groups[0] and unilateral = sides != together.
+        // The given fields win, keeping muscle_group = muscle_groups[0] and unilateral = sides != together.
+        // A field the request leaves out keeps its stored value, also when that is unset: an unset field
+        // may have been dropped by an older peer while another engine still holds its value, and storing
+        // the default here would send it there with this edit's newer stamp.
         val groups = ExerciseFields.resolveMuscleGroupsWrite(muscleGroup, muscleGroups, stored.muscleGroups)
         val nextGroup = groups.muscleGroup ?: existing.muscleGroup
         val sidesWrite = ExerciseFields.resolveSidesWrite(sides, unilateral, stored.sides)
         val nextUnilateral = sidesWrite.unilateral ?: existing.unilateral
         val nextSides = sidesWrite.sides ?: ExerciseFields.effectiveSides(stored.sides, nextUnilateral)
+        val nextStored = StoredExerciseFields(
+            muscleGroups = groups.muscleGroups ?: stored.muscleGroups,
+            place = ExerciseFields.placeOrNull(place) ?: stored.place,
+            sides = sidesWrite.sides ?: stored.sides,
+            tracking = ExerciseFields.trackingOrNull(tracking) ?: stored.tracking
+        )
         val next = normalizeAllowedSets(existing.copy(
             name = name ?: existing.name,
             muscleGroup = nextGroup,
@@ -888,7 +896,10 @@ class SwonalDatabase(
             bindNullableText(s, 9, next.mediaUrl)
             s.bindLong(10, nowMs)
             bindAllowedSets(s, 11, next)
-            bindExerciseFields(s, 14, next)
+            bindNullableText(s, 14, nextStored.muscleGroups?.let { ExerciseFields.encodeMuscleGroups(it) })
+            bindNullableText(s, 15, nextStored.place)
+            bindNullableText(s, 16, nextStored.sides)
+            bindNullableText(s, 17, nextStored.tracking)
             s.bindText(18, exerciseId)
             s.step()
         }

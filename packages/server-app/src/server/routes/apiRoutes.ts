@@ -39,7 +39,7 @@ import {
 } from '../utils/armPositions';
 import {
   explicitFieldsForCreate,
-  explicitFieldsForUpdate,
+  fieldsForUpdate,
   MuscleGroupListSchema,
   PLACES,
   SIDES,
@@ -486,10 +486,10 @@ const PUBLIC_USER_SELECT = {
         tracking,
         ...rest
       } = parsed;
-      // The write stores the fields left out of the request from the row it read (all four newer fields
-      // explicit, sides/unilateral and muscleGroup/muscleGroups kept consistent). So it only goes through
-      // while the columns it read are unchanged; a PATCH committed in between makes it read again instead
-      // of storing older values over that change.
+      // The write is worked out from the row it read (a muscleGroup alone moves to the front of the stored
+      // list, unilateral alone keeps a one-sided sides, the positions are checked merged). So it only goes
+      // through while the columns it read are unchanged; a PATCH committed in between makes it read again
+      // instead of writing over that change with values derived from older ones.
       for (let attempt = 1; ; attempt++) {
         const existing = await prisma.exercise.findFirst({
           where: { id: req.params.id, deletedAt: null },
@@ -531,7 +531,7 @@ const PUBLIC_USER_SELECT = {
           data: {
             ...rest,
             ...serializeAllowedPositions({ allowedHeights, allowedRotations, allowedAngles }),
-            ...explicitFieldsForUpdate(
+            ...fieldsForUpdate(
               { muscleGroup: rest.muscleGroup, muscleGroups, unilateral: unilateral ?? isUnilateral, place, sides, tracking },
               existing
             ),

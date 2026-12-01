@@ -304,8 +304,8 @@ function droppedFieldsFill(row: ExerciseRow, rowFields: ManagedExerciseFields, t
 /**
  * The content write for an untouched row, minus the newer fields an older peer dropped that the catalog
  * isn't changing. A row the current hash formula vouches for, with one of these fields unset, lost it on
- * the way through an older peer (a newer engine wrote that hash, and every writer on this version stores
- * all four). The value the row was judged with (the entry's, or the default) is a guess, and a stamped
+ * the way through an older peer (a newer engine wrote that hash; creates on this version store all four,
+ * and no write clears one). The value the row was judged with (the entry's, or the default) is a guess, and a stamped
  * write would send it to every engine, including a newer one that still holds an owner's change to it.
  * Left unset, sync sends null and the receiver keeps its own value. A field the catalog does change is
  * written: that is the catalog's own update of a row it judged untouched.

@@ -12,8 +12,8 @@ import { StoredAllowedPositions, toApiExercise } from './armPositions';
  * - place: null means "tonal".
  * - sides: null means one-side when unilateral, else together. unilateral is always sides !== together.
  * - tracking: null means "reps".
- * Every writer on this version stores all four, so a null tells the catalog reconcile that an older
- * writer left the field out (see exerciseCatalog.ts).
+ * Creates on this version store all four; an update stores what it changes, and an unset field stays
+ * unset until a writer sets it (see fieldsForUpdate and exerciseCatalog.ts).
  */
 export const PLACES = ['tonal', 'off-tonal'] as const;
 export const SIDES = ['together', 'alternating', 'one-side'] as const;
@@ -170,10 +170,12 @@ export function explicitFieldsForCreate(input: {
 }
 
 /**
- * An update on this version: the given fields win, and an unset field is filled with its effective
- * value, so the row then holds all four explicitly (it was written by a writer that knows them).
+ * An update on this version: the given fields, plus what they imply for muscleGroup / unilateral (and a
+ * stored list or sides moved along with them). A field the request leaves out keeps its stored value,
+ * also when that is unset: an unset field may have been dropped by an older peer while another engine
+ * still holds its value, and storing the default here would send it there with this edit's newer stamp.
  */
-export function explicitFieldsForUpdate(
+export function fieldsForUpdate(
   input: {
     muscleGroup?: string;
     muscleGroups?: readonly string[] | null;
@@ -184,19 +186,11 @@ export function explicitFieldsForUpdate(
   },
   stored: StoredExerciseFields
 ) {
-  const groups = resolveMuscleGroupsWrite(input, stored);
-  const muscleGroup = groups.muscleGroup ?? stored.muscleGroup;
-  const sidesWrite = resolveSidesWrite(input, stored);
-  const unilateral = sidesWrite.unilateral ?? stored.unilateral;
-  const sides = sidesWrite.sides ?? effectiveSides({ sides: stored.sides, unilateral });
   return {
-    muscleGroup,
-    muscleGroups:
-      groups.muscleGroups ?? serializeMuscleGroups(effectiveMuscleGroups({ muscleGroup, muscleGroups: stored.muscleGroups })),
-    place: input.place ?? effectivePlace(stored),
-    sides,
-    unilateral: sides !== 'together',
-    tracking: input.tracking ?? effectiveTracking(stored),
+    ...resolveMuscleGroupsWrite(input, stored),
+    ...resolveSidesWrite(input, stored),
+    ...(input.place ? { place: input.place } : {}),
+    ...(input.tracking ? { tracking: input.tracking } : {}),
   };
 }
 

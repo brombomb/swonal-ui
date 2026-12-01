@@ -76,7 +76,7 @@ class ExerciseFieldsDbTest {
     }
 
     @Test
-    fun `create and update store all four explicitly and keep muscleGroup and unilateral consistent`() = runBlocking {
+    fun `create stores all four, update what it changes, and both keep muscleGroup and unilateral consistent`() = runBlocking {
         val db = SwonalDatabase(":memory:")
         try {
             val plain = db.createExercise(name = "Plain", muscleGroup = "Back")
@@ -105,10 +105,17 @@ class ExerciseFieldsDbTest {
             db.updateExercise(rich.id, muscleGroups = twelve)
             assertEquals(listOf("New Main") + twelve.take(11), db.updateExercise(rich.id, muscleGroup = "New Main")!!.muscleGroups)
 
-            // An unset row gets its effective values on any update.
+            // An unset field stays unset on an update that leaves it out (an older peer may have dropped it
+            // while another engine still holds it); the response still has the effective values.
             exec(db, "UPDATE exercises SET muscle_groups = NULL, place = NULL, sides = NULL, tracking = NULL, unilateral = 1 WHERE id = '${plain.id}'")
-            db.updateExercise(plain.id, notes = "cue")
-            assertEquals(listOf("[\"Back\"]", "tonal", "one-side", "reps", "Back", 1), stored(db, plain.id))
+            db.updateExercise(plain.id, notes = "cue")!!.let {
+                assertEquals(listOf("Back"), it.muscleGroups)
+                assertEquals("one-side", it.sides)
+            }
+            assertEquals(listOf(null, null, null, null, "Back", 1), stored(db, plain.id))
+            db.updateExercise(plain.id, muscleGroup = "Arms", unilateral = false, tracking = "time")
+            assertEquals(listOf(null, null, null, "time", "Arms", 0), stored(db, plain.id))
+            assertEquals("together", db.getExerciseById(plain.id)!!.sides)
         } finally {
             db.close()
         }

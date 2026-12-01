@@ -180,12 +180,29 @@ describe('Exercise fields muscleGroups, place, sides, tracking', () => {
     expect(await stampOf()).toBeGreaterThan(before);
   });
 
-  it('REST update of a row without the fields stores all four', async () => {
+  it('REST update of a row without the fields stores only what it changes', async () => {
+    // An unset field may have been dropped by an older peer while another engine still holds it: the
+    // default must not be stored and sent there with this edit's newer stamp.
     const row = await prisma.exercise.create({ data: { name: name('old row'), muscleGroup: 'Chest', unilateral: true } });
     ids.push(row.id);
     const res = await patch(row.id, { notes: 'cue' });
     expect(res).toMatchObject({ muscleGroups: ['Chest'], place: 'tonal', sides: 'one-side', tracking: 'reps' });
-    expect(await stored(row.id)).toMatchObject({ muscleGroups: '["Chest"]', place: 'tonal', sides: 'one-side', tracking: 'reps' });
+    expect(await stored(row.id)).toMatchObject({ muscleGroups: null, place: null, sides: null, tracking: null });
+    expect(await pull(row.id)).toMatchObject({ notes: 'cue', muscleGroups: null, place: null, sides: null, tracking: null });
+    // Only-old-field writes keep an unset list and sides unset; the given ones are stored.
+    expect(await patch(row.id, { muscleGroup: 'Back', unilateral: false, tracking: 'time' })).toMatchObject({
+      muscleGroups: ['Back'],
+      sides: 'together',
+      tracking: 'time',
+    });
+    expect(await stored(row.id)).toMatchObject({
+      muscleGroup: 'Back',
+      muscleGroups: null,
+      unilateral: false,
+      place: null,
+      sides: null,
+      tracking: 'time',
+    });
   });
 
   it('GET /api/exercises and /api/state return effective values for rows without them', async () => {

@@ -147,8 +147,9 @@ data class Exercise(
  * server-app's utils/exerciseFields.ts.
  *
  * Each is stored nullable: NULL means "no value yet" (a row written before these fields existed, or
- * by an older peer that doesn't send them); reads use the effective value. Every writer on this
- * version stores all four, so a NULL tells the catalog reconcile that an older writer left it out.
+ * by an older peer that doesn't send them); reads use the effective value. Creates on this version
+ * store all four and no write clears one; an update stores only what it changes, so an unset field
+ * is never filled with a guess (see SwonalDatabase.updateExercise).
  */
 object ExerciseFields {
     const val PLACE_TONAL = "tonal"
