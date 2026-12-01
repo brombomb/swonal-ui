@@ -2,6 +2,19 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.11.0](https://github.com/brombomb/swonal-ui/compare/v2.10.0...v2.11.0) (2026-12-01)
+
+
+### New Features
+
+* muscle groups, sides, place and tracking for exercises (part 3 of 3 for [#30](https://github.com/brombomb/swonal-ui/issues/30)) ([#111](https://github.com/brombomb/swonal-ui/issues/111)) ([53b312d](https://github.com/brombomb/swonal-ui/commit/53b312d951423976d43095c41f734786aa5eb776))
+
+
+### Bug Fixes
+
+* **android-kiosk:** warn that Restart retracts the cables; say what Shut Down really turns off ([#113](https://github.com/brombomb/swonal-ui/issues/113)) ([fe1b60f](https://github.com/brombomb/swonal-ui/commit/fe1b60f537dfe84b2b765527b05c7249ca9cde33))
+* **kiosk:** reconnect to the daemon after a handshake fails fast ([#112](https://github.com/brombomb/swonal-ui/issues/112)) ([5977577](https://github.com/brombomb/swonal-ui/commit/59775776d4db08deef4cdfb4e187991a4e48b635))
+
 ## [2.10.0](https://github.com/brombomb/swonal-ui/compare/v2.9.0...v2.10.0) (2026-12-01)
 
 
