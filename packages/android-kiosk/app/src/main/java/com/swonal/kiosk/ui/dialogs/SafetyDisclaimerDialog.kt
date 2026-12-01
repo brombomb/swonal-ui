@@ -16,21 +16,20 @@ import kotlinx.coroutines.launch
 /**
  * First-launch Safety & Liability Acknowledgment dialog (also viewable read-only from Settings).
  *
- * Hardware safety invariant: if weight becomes engaged while this dialog is visible (for example,
- * via a physical Smart Handle or Smart Bar button), the dialog dismisses itself immediately so
- * the on-screen WEIGHT OFF dial is never obstructed.
+ * Hardware safety invariant: if weight is engaged or becomes engaged while this dialog is visible
+ * (on either UI telemetry or direct local daemon telemetry, e.g. via a physical Smart Handle or
+ * Smart Bar button), the dialog dismisses itself immediately without recording acceptance so the
+ * on-screen WEIGHT OFF dial is never obstructed.
  */
 class SafetyDisclaimerDialog : BaseSwonalDialog() {
 
     override val maxDialogWidthDp: Int = 580
 
-    private var requireAcceptance: Boolean = true
+    private val requireAcceptance: Boolean
+        get() = arguments?.getBoolean(ARG_REQUIRE_ACCEPTANCE, true) ?: true
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        requireAcceptance = arguments?.getBoolean(ARG_REQUIRE_ACCEPTANCE, true) ?: true
-        isCancelable = !requireAcceptance
-    }
+    override val cancelableOnOutside: Boolean
+        get() = !requireAcceptance
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -101,6 +100,7 @@ class SafetyDisclaimerDialog : BaseSwonalDialog() {
             makeAccentButton("I Understand & Accept") {
                 app.prefs.safetyDisclaimerAcceptedVersion =
                     SwonalPreferences.CURRENT_SAFETY_DISCLAIMER_VERSION
+                parentFragmentManager.setFragmentResult(RESULT_KEY_ACCEPTED, Bundle.EMPTY)
                 dismiss()
             }
         } else {
@@ -119,20 +119,46 @@ class SafetyDisclaimerDialog : BaseSwonalDialog() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
-        // Hardware safety invariant: never obstruct emergency WEIGHT OFF if weight engages.
+        if (dismissIfWeightEngaged()) return
+
+        // Hardware safety invariant: observe both UI telemetry and direct local daemon telemetry
+        // so emergency WEIGHT OFF is never obstructed even if server telemetry lags behind local.
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                repo.telemetryFlow.collect { frame ->
-                    if (frame.weightEnabled && isAdded) {
-                        dismissAllowingStateLoss()
+                launch {
+                    repo.telemetryFlow.collect { frame ->
+                        if (frame.weightEnabled || repo.isWeightCurrentlyEngaged()) {
+                            dismissIfWeightEngaged(force = true)
+                        }
+                    }
+                }
+                launch {
+                    repo.localDaemon.localTelemetry.collect { frame ->
+                        if (frame.weightEnabled || repo.isWeightCurrentlyEngaged()) {
+                            dismissIfWeightEngaged(force = true)
+                        }
                     }
                 }
             }
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        dismissIfWeightEngaged()
+    }
+
+    private fun dismissIfWeightEngaged(force: Boolean = false): Boolean {
+        if (!force && !repo.isWeightCurrentlyEngaged()) return false
+        if (isAdded) {
+            dismissAllowingStateLoss()
+        }
+        return true
+    }
+
     companion object {
         private const val ARG_REQUIRE_ACCEPTANCE = "require_acceptance"
+        const val RESULT_KEY_ACCEPTED = "safety_disclaimer_accepted"
 
         private val SECTIONS: List<Pair<String, String>> = listOf(
             "Provided \"AS IS\" — Use at Your Own Risk" to

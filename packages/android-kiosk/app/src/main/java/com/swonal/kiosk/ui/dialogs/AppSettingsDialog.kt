@@ -1822,6 +1822,14 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             ).apply { bottomMargin = dp(12) }
         })
         card.addView(makePillButton("View Safety & Liability Notice") {
+            if (repo.isWeightCurrentlyEngaged()) {
+                Toast.makeText(
+                    requireContext(),
+                    "Disengage weight before viewing the Safety Notice",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@makePillButton
+            }
             val fm = parentFragmentManager
             if (!fm.isStateSaved && fm.findFragmentByTag("safety_disclaimer") == null) {
                 SafetyDisclaimerDialog.newInstance(requireAcceptance = false).show(fm, "safety_disclaimer")
