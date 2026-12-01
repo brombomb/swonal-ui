@@ -2761,8 +2761,31 @@ async def test_reinit_from_fault_stays_in_fault_unless_board_reports_off(monkeyp
         await _stop_loop(bridge)
 
 
-@pytest.mark.parametrize("launch_ok", [True, False])
-async def test_switch_to_custom_from_fault_reports_the_failed_disengage(monkeypatch, launch_ok):
+def _kiosk_launch_mock(launch: str) -> AsyncMock:
+    """create_subprocess_exec for the kiosk relaunch: it works ("ok"), exits 1 ("exit_1"), or
+    can't be spawned at all ("raises")."""
+    if launch == "raises":
+        return AsyncMock(side_effect=FileNotFoundError(2, "No such file or directory", "su"))
+    launch_proc = MagicMock()
+    launch_proc.returncode = 0 if launch == "ok" else 1
+    launch_proc.communicate = AsyncMock(return_value=(b"", b"Error: Activity not started"))
+    return AsyncMock(return_value=launch_proc)
+
+
+def _assert_relaunch_reported(message: str, launch: str) -> None:
+    if launch == "ok":
+        assert "relaunch" not in message
+    else:
+        # Stock is already stopped: say the kiosk didn't come back too, not only the motor.
+        assert "kiosk relaunch failed" in message
+        if launch == "exit_1":
+            assert "Activity not started" in message
+        else:
+            assert "No such file or directory" in message
+
+
+@pytest.mark.parametrize("launch", ["ok", "exit_1", "raises"])
+async def test_switch_to_custom_from_fault_reports_the_failed_disengage(monkeypatch, launch):
     bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "disengage_failed")
     ctrl.disable_takes_effect = False
     ble = BLEHandleManager(make_test_config(mock_mode=False), lambda _: None, mock_mode=True)
@@ -2770,25 +2793,57 @@ async def test_switch_to_custom_from_fault_reports_the_failed_disengage(monkeypa
     proc = MagicMock()
     proc.returncode = 0
     proc.communicate = AsyncMock(return_value=(b"", b""))
-    launch_proc = MagicMock()
-    launch_proc.returncode = 0 if launch_ok else 1
-    launch_proc.communicate = AsyncMock(return_value=(b"", b"Error: Activity not started"))
     try:
         with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=proc)), patch(
-            "asyncio.create_subprocess_exec", AsyncMock(return_value=launch_proc)
-        ) as launch:
+            "asyncio.create_subprocess_exec", _kiosk_launch_mock(launch)
+        ) as launch_exec:
             res = await switcher.switch_to_custom()
         assert res["status"] == "error"  # route_mode_custom answers 500 with this message
         assert "resistance off" in res["message"]
-        assert launch.call_count == 1  # the kiosk is still put back on screen
-        if launch_ok:
-            assert "relaunch" not in res["message"]
-        else:
-            # Stock is already stopped: say the kiosk didn't come back too, not only the motor.
-            assert "kiosk relaunch failed" in res["message"]
-            assert "Activity not started" in res["message"]
+        assert launch_exec.call_count == 1  # the kiosk is still put back on screen
+        _assert_relaunch_reported(res["message"], launch)
         assert bridge.state == "FAULT"
         assert bridge.weight_enabled is True
+    finally:
+        await _stop_loop(bridge)
+
+
+@pytest.mark.parametrize("launch", ["ok", "exit_1", "raises"])
+async def test_switch_to_custom_finishes_the_handoff_when_the_link_is_lost_during_bring_up(
+    monkeypatch, launch
+):
+    """Stock is already stopped when initialize() runs. If the motor link is lost during that
+    bring-up (FAULT, the telemetry loop reconnects with a disengage first), BLE still starts and
+    the kiosk is still relaunched before the error is reported."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    await bridge.initialize()
+
+    def send_raw(*_args, **_kwargs):  # the arm-sensor queries: the reader stops meanwhile
+        ctrl._stop.set()
+        ctrl._thread.join(timeout=1.0)
+
+    ctrl.send_raw = send_raw
+    ble = MagicMock()
+    ble.start = AsyncMock()
+    switcher = ModeSwitcher(bridge, ble, "http://192.168.1.50:3000")
+    proc = MagicMock()
+    proc.returncode = 0
+    proc.communicate = AsyncMock(return_value=(b"", b""))
+    try:
+        with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=proc)), patch(
+            "asyncio.create_subprocess_exec", _kiosk_launch_mock(launch)
+        ) as launch_exec:
+            res = await switcher.switch_to_custom()
+        assert res["status"] == "error"
+        assert "link lost during bring-up" in res["message"]
+        assert ble.start.await_count == 1
+        assert launch_exec.call_count == 1  # the kiosk is put back on screen
+        _assert_relaunch_reported(res["message"], launch)
+        assert bridge.state == "FAULT"
+        assert bridge._link_lost is True  # left to the reconnect
     finally:
         await _stop_loop(bridge)
 
