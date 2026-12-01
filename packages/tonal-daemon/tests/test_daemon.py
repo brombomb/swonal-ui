@@ -3002,6 +3002,57 @@ async def test_failed_weight_off_during_a_reinit_keeps_fault(monkeypatch):
         await _stop_loop(bridge)
 
 
+async def test_reinit_whose_confirmation_failed_stays_in_fault_while_a_weight_off_drains(
+    monkeypatch,
+):
+    """When the re-init's own confirmation fails, the bridge is in FAULT from then on, also while
+    the bring-up waits for a WEIGHT OFF that went past its lock: not IDLE_WEIGHT_OFF with the
+    weight counted on, which /health would show as idle and the uncommanded-engage guard would
+    take for a commanded engagement."""
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "disengage_failed")
+    ctrl.disable_takes_effect = False  # the re-init's confirmation fails
+    real_disable = ctrl.disable_resistance
+    calls = [0]
+    slow_off_sent = threading.Event()
+    release = threading.Event()
+
+    def disable():
+        calls[0] += 1
+        if calls[0] == 2:  # the WEIGHT OFF sent during the re-init: still writing at the drain
+            slow_off_sent.set()
+            release.wait(3.0)
+        real_disable()
+
+    ctrl.disable_resistance = disable
+    real_finish = bridge._bring_up_finish
+    finished = asyncio.Event()
+
+    async def finish_then_mark():
+        await real_finish()
+        finished.set()
+
+    bridge._bring_up_finish = finish_then_mark
+    try:
+        init = asyncio.ensure_future(bridge.initialize())
+        assert await _wait_for(lambda: calls[0] == 1)  # its disengage is out; confirmation waits
+        off = asyncio.ensure_future(bridge.disable_resistance())
+        assert await _wait_for(slow_off_sent.is_set)
+        await asyncio.wait_for(finished.wait(), timeout=3.0)
+        await asyncio.sleep(0.05)  # the bring-up is now waiting for the WEIGHT OFF
+        assert not init.done() and not off.done()
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
+        release.set()
+        await off
+        with pytest.raises(motor_bridge_mod.DisengageNotConfirmedError):
+            await init
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
+    finally:
+        release.set()
+        await _stop_loop(bridge)
+
+
 async def test_reinit_that_finds_the_link_lost_after_the_lock_reconnects(monkeypatch):
     """Link loss declared while re-init waited for _cmd_lock: reconnect (new link, disengage
     first) instead of bringing up the dead handle."""

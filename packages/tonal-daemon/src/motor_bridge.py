@@ -793,6 +793,11 @@ class MotorBridge:
                         self.weight_enabled = True  # not confirmed off: counts as possibly on
                         self.state = "FAULT"
                 await self._bring_up_finish()
+                if disengage_error is not None:
+                    # _bring_up_finish() just set IDLE_WEIGHT_OFF. Put FAULT back before the
+                    # drain below can wait on a WEIGHT OFF still in flight: meanwhile /health and
+                    # the uncommanded-engage guard must not take this bring-up for idle.
+                    self.state = "FAULT"
             finally:
                 # Before anything is committed or the lock is released: no more WEIGHT OFF past
                 # the lock, and every one already sent has finished.
@@ -824,7 +829,8 @@ class MotorBridge:
             logger.critical("Motor bring-up from %s: WEIGHT OFF sent meanwhile FAILED: %s", was_state, off_error)
             disengage_error = off_error
         if disengage_error is not None:
-            # _bring_up_finish() just set IDLE_WEIGHT_OFF (no await since): put FAULT back.
+            # FAULT again: for a failed WEIGHT OFF, _bring_up_finish() set IDLE_WEIGHT_OFF before
+            # the drain (the failed write set FAULT itself, but don't rely on that).
             self.state = "FAULT"
             self.weight_enabled = True  # not confirmed off (a WEIGHT OFF meanwhile proves nothing)
             logger.critical(
