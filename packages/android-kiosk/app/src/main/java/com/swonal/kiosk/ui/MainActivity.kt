@@ -67,6 +67,7 @@ import com.swonal.kiosk.ui.dialogs.MusicPickerDialog
 import com.swonal.kiosk.ui.dialogs.PostWorkoutSummaryDialog
 import com.swonal.kiosk.ui.dialogs.ProfileStyleDialog
 import com.swonal.kiosk.ui.dialogs.RepCountDialog
+import com.swonal.kiosk.ui.dialogs.SafetyDisclaimerDialog
 import com.swonal.kiosk.ui.dialogs.SwocialDialog
 import com.swonal.kiosk.ui.dialogs.WeightKeypadDialog
 import com.swonal.kiosk.ui.dialogs.WorkoutLibraryDialog
@@ -216,6 +217,21 @@ class MainActivity : AppCompatActivity() {
             }
         }
         scheduleAutoUpdateCheck()
+        maybeShowSafetyDisclaimer()
+    }
+
+    private fun maybeShowSafetyDisclaimer() {
+        if (
+            !app.prefs.hasAcceptedSafetyDisclaimer &&
+            !app.repository.isWeightCurrentlyEngaged() &&
+            !app.repository.uiStateFlow.value.authRequired &&
+            !isFinishing &&
+            !isDestroyed
+        ) {
+            showDialogOnce("safety_disclaimer") {
+                SafetyDisclaimerDialog.newInstance(requireAcceptance = true)
+            }
+        }
     }
 
     private fun scheduleAutoUpdateCheck() {
@@ -225,6 +241,7 @@ class MainActivity : AppCompatActivity() {
             if (result is com.swonal.kiosk.net.UpdateCheckResult.UpdateAvailable) {
                 val info = result.info
                 if (
+                    app.prefs.hasAcceptedSafetyDisclaimer &&
                     com.swonal.kiosk.net.AppUpdateManager.dismissedVersionInSession != info.versionName &&
                     !app.repository.isWeightCurrentlyEngaged() &&
                     !app.repository.uiStateFlow.value.authRequired &&
