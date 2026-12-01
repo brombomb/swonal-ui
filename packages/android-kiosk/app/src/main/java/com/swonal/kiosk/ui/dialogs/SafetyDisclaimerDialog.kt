@@ -96,6 +96,30 @@ class SafetyDisclaimerDialog : BaseSwonalDialog() {
             (layoutParams as? LinearLayout.LayoutParams)?.bottomMargin = dp(16)
         })
 
+        val btnRow = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        // Always-reachable emergency WEIGHT OFF control: works even when motor telemetry is
+        // stale, disconnected, or unknown, and never records disclaimer acceptance.
+        val weightOffBtn = makePillButton("WEIGHT OFF") {
+            repo.disableWeight()
+            dismissForSafety()
+        }.apply {
+            textSize = 14f
+            typeface = SwonalFonts.interExtraBold(requireContext())
+            setTextColor(p.criticalText)
+            background = p.criticalBannerDrawable(d, 12f, interactive = true)
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                marginEnd = dp(10)
+            }
+        }
+        btnRow.addView(weightOffBtn)
+
         val actionBtn = if (requireAcceptance) {
             makeAccentButton("I Understand & Accept") {
                 app.prefs.safetyDisclaimerAcceptedVersion =
@@ -107,12 +131,10 @@ class SafetyDisclaimerDialog : BaseSwonalDialog() {
             makePillButton("Close") { dismiss() }
         }.apply {
             textSize = 15f
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(48)
-            )
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1.6f)
         }
-        root.addView(actionBtn)
+        btnRow.addView(actionBtn)
+        root.addView(btnRow)
 
         return root
     }
@@ -150,15 +172,21 @@ class SafetyDisclaimerDialog : BaseSwonalDialog() {
 
     private fun dismissIfWeightEngaged(force: Boolean = false): Boolean {
         if (!force && !repo.isWeightCurrentlyEngaged()) return false
+        dismissForSafety()
+        return true
+    }
+
+    private fun dismissForSafety() {
         if (isAdded) {
+            parentFragmentManager.setFragmentResult(RESULT_KEY_SAFETY_DISMISSED, Bundle.EMPTY)
             dismissAllowingStateLoss()
         }
-        return true
     }
 
     companion object {
         private const val ARG_REQUIRE_ACCEPTANCE = "require_acceptance"
         const val RESULT_KEY_ACCEPTED = "safety_disclaimer_accepted"
+        const val RESULT_KEY_SAFETY_DISMISSED = "safety_disclaimer_safety_dismissed"
 
         private val SECTIONS: List<Pair<String, String>> = listOf(
             "Provided \"AS IS\" — Use at Your Own Risk" to

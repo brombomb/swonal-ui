@@ -926,19 +926,25 @@ class MainActivity : AppCompatActivity() {
                     repo.telemetryFlow.collect { frame ->
                         renderTelemetryHotPath(frame, repo.uiStateFlow.value)
                         val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
-                        if (lastObservedWeightEngaged && !engagedNow && !app.prefs.hasAcceptedSafetyDisclaimer) {
-                            maybeShowSafetyDisclaimer()
+                        if (lastObservedWeightEngaged && !engagedNow) {
+                            if (!app.prefs.hasAcceptedSafetyDisclaimer) {
+                                maybeShowSafetyDisclaimer()
+                            }
+                            maybeShowPendingAutoUpdate()
                         }
                         lastObservedWeightEngaged = engagedNow
                     }
                 }
 
-                // 1a. Local fail-safe telemetry disengagement re-check for unaccepted safety disclaimer
+                // 1a. Local fail-safe telemetry disengagement re-check for safety disclaimer & pending updates
                 launch {
                     repo.localDaemon.localTelemetry.collect { frame ->
                         val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
-                        if (lastObservedWeightEngaged && !engagedNow && !app.prefs.hasAcceptedSafetyDisclaimer) {
-                            maybeShowSafetyDisclaimer()
+                        if (lastObservedWeightEngaged && !engagedNow) {
+                            if (!app.prefs.hasAcceptedSafetyDisclaimer) {
+                                maybeShowSafetyDisclaimer()
+                            }
+                            maybeShowPendingAutoUpdate()
                         }
                         lastObservedWeightEngaged = engagedNow
                     }
@@ -961,8 +967,11 @@ class MainActivity : AppCompatActivity() {
                 launch {
                     repo.uiStateFlow.collect { ui ->
                         renderDiscreteUiState(ui, repo.telemetryFlow.value)
-                        if (lastObservedAuthRequired && !ui.authRequired && !app.prefs.hasAcceptedSafetyDisclaimer) {
-                            maybeShowSafetyDisclaimer()
+                        if (lastObservedAuthRequired && !ui.authRequired) {
+                            if (!app.prefs.hasAcceptedSafetyDisclaimer) {
+                                maybeShowSafetyDisclaimer()
+                            }
+                            maybeShowPendingAutoUpdate()
                         }
                         lastObservedAuthRequired = ui.authRequired
                     }

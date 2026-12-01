@@ -110,6 +110,12 @@ open class AppSettingsDialog : BaseSwonalDialog() {
 
         refreshChromeAndBody()
         observeLiveAdminTelemetry()
+        parentFragmentManager.setFragmentResultListener(
+            SafetyDisclaimerDialog.RESULT_KEY_SAFETY_DISMISSED,
+            viewLifecycleOwner
+        ) { _, _ ->
+            if (isAdded) dismissAllowingStateLoss()
+        }
         return rootView
     }
 
