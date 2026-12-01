@@ -11,7 +11,11 @@ import subprocess
 from urllib.parse import urlparse
 from typing import Any, Dict, List, Optional, Tuple
 
-from src.motor_bridge import DisengageNotConfirmedError, LinkLostDuringBringUpError
+from src.motor_bridge import (
+    DisengageNotConfirmedError,
+    LinkLostDuringBringUpError,
+    _finish_even_if_cancelled,
+)
 
 logger = logging.getLogger("tonal-daemon.switcher")
 
@@ -31,6 +35,9 @@ STOCK_TEARDOWN_TIMEOUT_SEC = 90.0
 # take: it lists every process's open files.
 PROC_ROOT = "/proc"
 PORT_HOLDER_SCAN_TIMEOUT_SEC = 10.0
+# How long Switch to Custom waits for a Stock launch or teardown that was cut short earlier (its
+# su client killed) to finish, before it leaves the motor port closed.
+UNFINISHED_COMMAND_WAIT_SEC = 10.0
 
 
 class SuCommandTimeout(RuntimeError):
@@ -38,30 +45,60 @@ class SuCommandTimeout(RuntimeError):
 
 
 class MotorPortStillHeld(RuntimeError):
-    """Switch to Custom: the Stock teardown timed out and another process still has the motor
-    port open (or that couldn't be checked), so the motor link was not opened."""
+    """Switch to Custom: Stock may still have the motor port (a Stock teardown timed out and
+    another process still has the port open or that couldn't be checked, or a Stock launch or
+    teardown cut short earlier is still running), so the motor link was not opened."""
+
+
+Unfinished = List[Tuple[str, "asyncio.Future[None]"]]
+
+
+async def _pipes_closed(proc: Any) -> None:
+    """Return once the su command's stdout and stderr pipes are closed at the other end."""
+    for stream in (proc.stdout, proc.stderr):
+        if stream is not None:
+            while await stream.read(65536):
+                pass
+
+
+async def _stop_su_client(proc: Any, what: str, unfinished: Optional[Unfinished]) -> None:
+    """Kill and reap the su client of a command cut short. Its command may run on (see
+    _communicate_bounded()): with `unfinished`, record a future that completes once it has."""
+    try:
+        proc.kill()
+    except ProcessLookupError:
+        pass
+    try:
+        await asyncio.wait_for(proc.wait(), 5.0)
+    except asyncio.TimeoutError:
+        logger.warning("%s: killed, but it hasn't exited yet", what)
+    if unfinished is not None:
+        unfinished.append((what, asyncio.ensure_future(_pipes_closed(proc))))
 
 
 async def _communicate_bounded(
-    proc: Any, what: str, timeout: Optional[float] = None
+    proc: Any, what: str, timeout: Optional[float] = None, unfinished: Optional[Unfinished] = None
 ) -> Tuple[bytes, bytes]:
     """proc.communicate() bounded by `timeout` (default SU_COMMAND_TIMEOUT_SEC). On timeout the
-    process is killed and reaped, and SuCommandTimeout is raised. (Killing the su client may not
-    stop a command Magisk already started.)"""
+    su client is killed and reaped, and SuCommandTimeout is raised. If the caller is cancelled
+    (e.g. daemon shutdown), the su client is killed and reaped before the cancellation goes on,
+    so the switch keeps the transition lock until then.
+
+    Killing the su client doesn't stop the command it started: Magisk's su runs that from its
+    own daemon and hands it the client's stdin/stdout/stderr when they aren't a terminal, so the
+    command keeps our pipes open until it (and whatever it started with them) has exited. With
+    `unfinished`, a cut-short command is recorded there with a future that completes once both
+    pipes are closed, so a later switch can tell whether it is still running."""
     if timeout is None:
         timeout = SU_COMMAND_TIMEOUT_SEC
     try:
         return await asyncio.wait_for(proc.communicate(), timeout)
     except asyncio.TimeoutError:
-        try:
-            proc.kill()
-        except ProcessLookupError:
-            pass
-        try:
-            await asyncio.wait_for(proc.wait(), 5.0)
-        except asyncio.TimeoutError:
-            logger.warning("%s: killed after the timeout, but it hasn't exited yet", what)
+        await _stop_su_client(proc, what, unfinished)
         raise SuCommandTimeout("%s did not finish within %.0f s (killed)" % (what, timeout)) from None
+    except asyncio.CancelledError:
+        await _finish_even_if_cancelled(_stop_su_client(proc, what, unfinished))
+        raise
 
 
 def _motor_port_holders(ports: List[str], proc_root: str, own_pid: int) -> List[str]:
@@ -145,6 +182,26 @@ class ModeSwitcher:
         # brought up before the kiosk) only holds if the other can't interleave with it, and the
         # last request decides the final state. Neither transition calls the other.
         self._transition_lock = asyncio.Lock()
+        # Stock launches and teardowns cut short (timed out, or cancelled) whose command may still
+        # be running, each with a future that completes once it has (see _communicate_bounded()).
+        self._unfinished: Unfinished = []
+
+    async def _still_running(self) -> List[str]:
+        """The Stock launches and teardowns cut short whose command is still running, after
+        waiting up to UNFINISHED_COMMAND_WAIT_SEC for them. Finished ones are forgotten; one whose
+        pipes couldn't be read to the end counts as still running."""
+        pending = [fut for _what, fut in self._unfinished if not fut.done()]
+        if pending:
+            await asyncio.wait(pending, timeout=UNFINISHED_COMMAND_WAIT_SEC)
+        kept: Unfinished = []
+        for what, fut in self._unfinished:
+            if fut.done() and not fut.cancelled() and fut.exception() is None:
+                continue
+            if fut.done():
+                logger.warning("Could not tell whether the %s cut short has finished", what)
+            kept.append((what, fut))
+        self._unfinished = kept
+        return [what for what, _fut in kept]
 
     @_one_transition_at_a_time
     async def switch_to_stock(self) -> Dict[str, Any]:
@@ -192,7 +249,9 @@ class ModeSwitcher:
             process = await asyncio.create_subprocess_shell(
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE
             )
-            stdout, stderr = await _communicate_bounded(process, "Stock app launch")
+            stdout, stderr = await _communicate_bounded(
+                process, "Stock app launch", unfinished=self._unfinished
+            )
             if process.returncode != 0:
                 err_msg = stderr.decode().strip() or f"su exited with {process.returncode}"
                 return {"status": "error", "message": err_msg}
@@ -221,6 +280,11 @@ class ModeSwitcher:
                     "detail": "Simulated transition to Custom swonal-ui mode",
                 }
 
+            # 0. A Stock launch or teardown cut short earlier may still be running. It has to be
+            #    over before this teardown runs, or it can undo it (e.g. a late `monkey` brings
+            #    Stock back, and with it the stock motor service): give it a moment.
+            earlier = await self._still_running()
+
             # 1. Release LockTaskMode (kiosk pinning) via Tonal launcher broadcast and stop stock processes
             cmd_stop = (
                 "su -c '"
@@ -239,7 +303,9 @@ class ModeSwitcher:
             )
             teardown_timed_out = False
             try:
-                await _communicate_bounded(proc, "Stock app teardown", STOCK_TEARDOWN_TIMEOUT_SEC)
+                await _communicate_bounded(
+                    proc, "Stock app teardown", STOCK_TEARDOWN_TIMEOUT_SEC, self._unfinished
+                )
             except SuCommandTimeout as exc:
                 # As with a teardown command that fails: go on, but see step 3.
                 logger.warning("%s; continuing the switch", exc)
@@ -252,19 +318,32 @@ class ModeSwitcher:
             #    still up and the motor held in FAULT), or the link was lost during the bring-up
             #    (FAULT; the telemetry loop reconnects, disengage first): finish the handoff so the
             #    kiosk is back on screen (it can retry), then report the error.
-            #    After a teardown that timed out, don't open the port while another process (the
-            #    stock motor service) may still have it open (the serial lock is only advisory):
-            #    skip the motor, still restart BLE and the kiosk, and report it.
+            #    Don't open the port while Stock may still have it (the serial lock is only
+            #    advisory): while a Stock launch or teardown cut short is still running, or after
+            #    a teardown that timed out while another process (the stock motor service) still
+            #    has the port open or that can't be checked. Skip the motor, still restart BLE
+            #    and the kiosk, and report it.
             held: Optional[RuntimeError] = None
             port_problem: Optional[str] = None
-            if teardown_timed_out:
-                port_problem = await _motor_port_still_held(
+            running = earlier
+            if teardown_timed_out and not running:
+                running = await self._still_running()
+            if running:
+                port_problem = (
+                    "the %s that was cut short is still running (its su was killed, the command "
+                    "it started was not), so Stock may still take the motor port"
+                    % " and the ".join(dict.fromkeys(running))
+                )
+            elif teardown_timed_out:
+                holder = await _motor_port_still_held(
                     [getattr(self.motor_bridge, "_configured_port", "/dev/ttyACM0")]
                 )
+                if holder is not None:
+                    port_problem = "Stock teardown timed out and the motor port is %s" % holder
             if port_problem is not None:
                 held = MotorPortStillHeld(
-                    "Stock teardown timed out and the motor port is %s: the motor link was not "
-                    "opened; switch to Custom Mode again" % port_problem
+                    "%s: the motor link was not opened; switch to Custom Mode again (reboot the "
+                    "Tonal if this persists)" % port_problem
                 )
             else:
                 try:

@@ -852,16 +852,108 @@ async def test_an_fd_link_that_cannot_be_read_leaves_the_motor_port_unchecked(
     assert problem is not None and "could not check whether it is free" in problem
 
 
-@pytest.mark.parametrize("port", ["free", "held", "check_fails"])
+@pytest.mark.parametrize("cut", ["timed_out", "cancelled"])
+async def test_a_stock_launch_cut_short_keeps_the_motor_port_closed_until_it_has_finished(
+    monkeypatch, cut
+):
+    """Killing a timed-out (or cancelled) Stock launch's su client doesn't stop the command it
+    started, which can still start Stock. A cancelled launch's su client is killed and reaped
+    before the switch ends too. While that command still holds its pipes, Switch to Custom runs
+    the teardown, BLE and the kiosk as usual but leaves the motor port closed and says why. Once
+    the command has finished, the next Switch to Custom opens it."""
+    monkeypatch.setattr(mode_switcher_mod, "SU_COMMAND_TIMEOUT_SEC", 0.2)
+    monkeypatch.setattr(mode_switcher_mod, "UNFINISHED_COMMAND_WAIT_SEC", 0.2)
+    order: list = []
+    switcher, ble = _switcher_with_ble_listeners(monkeypatch, order)
+    ble_start = AsyncMock(wraps=ble.start)
+    monkeypatch.setattr(ble, "start", ble_start)
+    launch = _hung_subprocess(command_runs_on=True)
+    try:
+        with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=launch)):
+            if cut == "timed_out":
+                res = await asyncio.wait_for(switcher.switch_to_stock(), timeout=3.0)
+                assert res["status"] == "error" and "did not finish within" in res["message"]
+            else:
+                stock = asyncio.ensure_future(switcher.switch_to_stock())
+                assert await _wait_for(lambda: launch.communicate.called)
+                await asyncio.sleep(0.02)  # waiting in communicate()
+                stock.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await stock
+        launch.kill.assert_called_once()
+        launch.wait.assert_awaited()  # reaped before the switch ended
+        assert not switcher._transition_lock.locked()
+
+        with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=_ok_subprocess())), patch(
+            "asyncio.create_subprocess_exec", AsyncMock(return_value=_ok_subprocess())
+        ) as kiosk:
+            res = await asyncio.wait_for(switcher.switch_to_custom(), timeout=5.0)
+        assert res["status"] == "error"
+        assert "Stock app launch that was cut short is still running" in res["message"]
+        switcher.motor_bridge.initialize.assert_not_awaited()
+        assert ble_start.await_count == 1
+        assert kiosk.call_count == 1  # the kiosk is back on screen
+
+        launch.stdout.feed_eof()  # the command su started has exited
+        launch.stderr.feed_eof()
+        with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=_ok_subprocess())), patch(
+            "asyncio.create_subprocess_exec", AsyncMock(return_value=_ok_subprocess())
+        ):
+            res = await asyncio.wait_for(switcher.switch_to_custom(), timeout=5.0)
+        assert res["status"] == "success"
+        switcher.motor_bridge.initialize.assert_awaited_once()
+    finally:
+        await ble.disconnect_all()
+
+
+async def test_a_stock_launch_cut_short_that_ends_during_the_teardown_still_keeps_the_port_closed(
+    monkeypatch,
+):
+    """The command of a Stock launch cut short has to be over before Switch to Custom's teardown
+    runs: if it ends during the teardown, its last step (`monkey`) may have started Stock again
+    after the teardown stopped it, so the motor port stays closed for this switch."""
+    monkeypatch.setattr(mode_switcher_mod, "SU_COMMAND_TIMEOUT_SEC", 0.2)
+    monkeypatch.setattr(mode_switcher_mod, "UNFINISHED_COMMAND_WAIT_SEC", 0.2)
+    order: list = []
+    switcher, ble = _switcher_with_ble_listeners(monkeypatch, order)
+    launch = _hung_subprocess(command_runs_on=True)
+    try:
+        with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=launch)):
+            res = await asyncio.wait_for(switcher.switch_to_stock(), timeout=3.0)
+        assert res["status"] == "error"
+
+        teardown = _ok_subprocess()
+
+        async def teardown_runs():
+            launch.stdout.feed_eof()  # the stale launch ends while the teardown runs
+            launch.stderr.feed_eof()
+            await asyncio.sleep(0.05)
+            return (b"", b"")
+
+        teardown.communicate = AsyncMock(side_effect=teardown_runs)
+        with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=teardown)), patch(
+            "asyncio.create_subprocess_exec", AsyncMock(return_value=_ok_subprocess())
+        ):
+            res = await asyncio.wait_for(switcher.switch_to_custom(), timeout=5.0)
+        assert res["status"] == "error"
+        assert "Stock app launch that was cut short is still running" in res["message"]
+        switcher.motor_bridge.initialize.assert_not_awaited()
+    finally:
+        await ble.disconnect_all()
+
+
+@pytest.mark.parametrize("port", ["free", "held", "check_fails", "teardown_runs_on"])
 async def test_a_hung_stock_teardown_does_not_stop_the_switch_to_custom(monkeypatch, tmp_path, port):
-    """A hung Stock teardown is killed after STOCK_TEARDOWN_TIMEOUT_SEC. If no other process has
-    the motor port open, the switch goes on as before. If one does (the stock motor service), or
-    that can't be checked, the motor link is not opened, but BLE and the kiosk still come back
-    and the switch reports why."""
+    """A hung Stock teardown is killed after STOCK_TEARDOWN_TIMEOUT_SEC. If its command has
+    finished and no other process has the motor port open, the switch goes on as before. If one
+    does (the stock motor service), or that can't be checked, or the command the killed su
+    started is still running (Stock may not be stopped yet), the motor link is not opened, but
+    BLE and the kiosk still come back and the switch reports why."""
     import os as _os
 
     monkeypatch.setattr(mode_switcher_mod, "SU_COMMAND_TIMEOUT_SEC", 0.2)
     monkeypatch.setattr(mode_switcher_mod, "STOCK_TEARDOWN_TIMEOUT_SEC", 0.3)
+    monkeypatch.setattr(mode_switcher_mod, "UNFINISHED_COMMAND_WAIT_SEC", 0.2)
     service = None
     if port == "check_fails":
         monkeypatch.setattr(mode_switcher_mod, "PROC_ROOT", str(tmp_path / "no-proc-here"))
@@ -872,7 +964,7 @@ async def test_a_hung_stock_teardown_does_not_stop_the_switch_to_custom(monkeypa
     switcher, ble = _switcher_with_ble_listeners(monkeypatch, order)
     ble_start = AsyncMock(wraps=ble.start)
     monkeypatch.setattr(ble, "start", ble_start)
-    hung = _hung_subprocess()
+    hung = _hung_subprocess(command_runs_on=(port == "teardown_runs_on"))
     try:
         with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=hung)), patch(
             "asyncio.create_subprocess_exec", AsyncMock(return_value=_ok_subprocess())
@@ -889,6 +981,8 @@ async def test_a_hung_stock_teardown_does_not_stop_the_switch_to_custom(monkeypa
         switcher.motor_bridge.initialize.assert_not_awaited()
         if port == "held":
             assert f"still held by pid {service} (com.riptlabs.mcb.service)" in res["message"]
+        elif port == "teardown_runs_on":
+            assert "Stock app teardown that was cut short is still running" in res["message"]
         else:
             assert "could not check whether it is free" in res["message"]
     finally:
@@ -3196,10 +3290,18 @@ async def test_reinit_from_fault_stays_in_fault_unless_board_reports_off(monkeyp
         await _stop_loop(bridge)
 
 
-def _hung_subprocess() -> MagicMock:
-    """A subprocess whose communicate() never returns (e.g. a hung su), until it is killed."""
+def _hung_subprocess(command_runs_on: bool = False) -> MagicMock:
+    """A subprocess whose communicate() never returns (e.g. a hung su), until it is killed.
+
+    Its stdout/stderr are real stream readers. They are at EOF unless `command_runs_on`: then
+    the command su started still holds them after the su client is killed (as with Magisk) until
+    the test calls feed_eof() on both."""
     proc = MagicMock()
     proc.returncode = None
+    proc.stdout, proc.stderr = asyncio.StreamReader(), asyncio.StreamReader()
+    if not command_runs_on:
+        proc.stdout.feed_eof()
+        proc.stderr.feed_eof()
 
     async def hang():
         await asyncio.sleep(3600)
