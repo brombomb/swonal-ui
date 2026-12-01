@@ -3402,6 +3402,44 @@ async def test_cancelled_bring_up_keeps_the_lock_until_the_handshake_thread_retu
         await _stop_loop(bridge)
 
 
+async def test_cancelled_bring_up_keeps_the_lock_until_its_own_disengage_write_returns(
+    monkeypatch,
+):
+    """The bring-up's own disengage runs in a worker thread too. Cancelled while that write is
+    in flight, the bring-up keeps _cmd_lock until the write has returned, then ends in FAULT
+    with the weight counted as possibly on."""
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
+    real_disable = ctrl.disable_resistance
+    in_write = threading.Event()
+    release = threading.Event()
+    write_done = threading.Event()
+
+    def blocking_disable():
+        in_write.set()
+        release.wait(3.0)
+        real_disable()
+        write_done.set()
+
+    ctrl.disable_resistance = blocking_disable
+    try:
+        init = asyncio.ensure_future(bridge.initialize())
+        assert await _wait_for(in_write.is_set)
+        init.cancel()
+        await asyncio.sleep(0.1)
+        assert not init.done()  # still waiting for the write
+        assert bridge._cmd_lock.locked()
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await init
+        assert write_done.is_set()  # the lock was only released after the write returned
+        assert not bridge._cmd_lock.locked()
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is True
+    finally:
+        release.set()
+        await _stop_loop(bridge)
+
+
 async def test_cancelled_bring_up_waits_for_its_weight_off_and_stays_in_fault(monkeypatch):
     """A bring-up cancelled while it waits for a WEIGHT OFF that went past its lock (e.g. daemon
     shutdown) keeps _cmd_lock until that write has finished and its result is recorded, then

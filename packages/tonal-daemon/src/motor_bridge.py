@@ -1828,10 +1828,12 @@ class MotorBridge:
         ctrl = self._controller
         tap = self._latch_tap_for(ctrl)
         try:
+            # The write runs in a worker thread: if the caller is cancelled, keep its lock until
+            # the write has returned. The confirmation wait below stays cancellable.
             if hasattr(ctrl, "disable_resistance") and callable(ctrl.disable_resistance):
-                await _invoke_controller(ctrl.disable_resistance)
+                await _finish_even_if_cancelled(_invoke_controller(ctrl.disable_resistance))
             elif hasattr(ctrl, "disable_power") and callable(ctrl.disable_power):
-                await _invoke_controller(ctrl.disable_power)
+                await _finish_even_if_cancelled(_invoke_controller(ctrl.disable_power))
         except Exception as exc:
             if self._motor_commands_allowed():
                 raise
