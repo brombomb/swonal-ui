@@ -142,6 +142,9 @@ class MainActivity : AppCompatActivity() {
     private var lastObservedWeightEngaged: Boolean = false
     private var lastObservedAuthRequired: Boolean = false
 
+    private lateinit var smartView: WorkoutSmartView
+    private var smartOwner: Pair<String, String>? = null
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         volumeControlStream = AudioManager.STREAM_MUSIC
@@ -160,6 +163,9 @@ class MainActivity : AppCompatActivity() {
         screenSleepController = ScreenSleepController(this).also { it.attach() }
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         binding = ActivityKioskBinding.inflate(layoutInflater)
+        smartView = WorkoutSmartView(this)
+        binding.smartViewHost.addView(smartView)
+        binding.replayLastRep.setOnClickListener { smartView.replay() }
         setContentView(binding.root)
 
         handleLaunchIntent(intent)
@@ -296,6 +302,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        smartView.reset()
         super.onStop()
         app.repository.markUiHeartbeat(false)
         // Physical safety: disengage live resistance if user switches away from kiosk
@@ -1032,6 +1039,8 @@ class MainActivity : AppCompatActivity() {
 
     /** 30Hz hot path: updates custom Canvas views directly; skips all unchanged Drawables & text! */
     private fun renderTelemetryHotPath(frame: TelemetryFrame, ui: KioskUiState) {
+        smartView.telemetry(frame.weightEnabled, frame.repCount)
+        binding.replayLastRep.isEnabled = !frame.weightEnabled
         val unit = ui.activeUnit
         binding.loadDialView.updateTelemetry(
             enabled = frame.weightEnabled,
@@ -1152,6 +1161,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderDiscreteUiState(ui: KioskUiState, telemetry: TelemetryFrame) {
+        val session = ui.sessionState.activeSessionId
+        val owner = ui.activeUser?.id
+        val scope = if (!ui.authRequired && !ui.sessionState.partnerModeEnabled && owner != null && session != null) owner to session else null
+        if (scope != smartOwner) { smartView.reset(); smartOwner = scope }
+        binding.smartViewHost.visibility = if (scope == null) View.GONE else View.VISIBLE
+        binding.replayLastRep.visibility = binding.smartViewHost.visibility
         // 1. Opaque Auth Lock Privacy Scrim + Dialog
         binding.authLockScrim.visibility = if (ui.authRequired) View.VISIBLE else View.GONE
         if (ui.authRequired) {

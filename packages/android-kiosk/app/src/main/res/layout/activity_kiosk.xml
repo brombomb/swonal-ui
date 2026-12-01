@@ -1552,6 +1552,9 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
+            <LinearLayout android:id="@+id/smartViewHost" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" />
+            <Button android:id="@+id/replayLastRep" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Replay last rep" />
+
             <!-- Conditional Inline AI Coach Bar -->
             <LinearLayout
                 android:id="@+id/inlineCoachRow"
