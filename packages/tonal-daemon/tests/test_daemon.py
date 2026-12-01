@@ -606,6 +606,34 @@ async def test_ble_handle_clicks_and_long_press():
     assert events[0]["action"] == "emergency_stop"
 
 
+async def test_ble_start_again_keeps_one_listener_per_accessory(monkeypatch):
+    """switch_to_custom() starts BLE on every call, also when it reports a motor error and is
+    retried while the listeners still run: start() adds no second listener for an accessory
+    whose listener is alive. After disconnect_all() (Stock mode) it starts them again."""
+    cfg = make_test_config(mock_mode=False)
+    cfg["bluetooth"] = {"handle_left_mac": "AA:AA", "bar_control_mac": "BB:BB"}
+    manager = BLEHandleManager(cfg, lambda _: None, mock_mode=False)
+    started: list = []
+
+    async def listen(mac):
+        started.append(mac)
+        while True:
+            await asyncio.sleep(1.0)
+
+    monkeypatch.setattr(manager, "_connect_and_listen", listen)
+    await manager.start()
+    await asyncio.sleep(0)
+    await manager.start()  # e.g. Switch to Custom Mode retried after a motor error
+    await asyncio.sleep(0)
+    assert sorted(started) == ["AA:AA", "BB:BB"]
+    assert len([t for t in manager._tasks if not t.done()]) == 2
+    await manager.disconnect_all()
+    await manager.start()
+    await asyncio.sleep(0)
+    assert sorted(started) == ["AA:AA", "AA:AA", "BB:BB", "BB:BB"]
+    await manager.disconnect_all()
+
+
 @pytest.mark.asyncio
 async def test_mode_switcher_mock_and_hardware_transitions():
     # Mock mode transition
