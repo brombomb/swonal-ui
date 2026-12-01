@@ -76,10 +76,7 @@ internal class StudioWorkoutLayout(private val binding: ActivityKioskBinding) {
                     dock.removeView(view)
                     val index = binding.dialRow.indexOfChild(cable)
                     binding.dialRow.removeViewAt(index)
-                    val slot = LinearLayout(context).apply {
-                        orientation = LinearLayout.VERTICAL
-                        gravity = Gravity.CENTER
-                    }
+                    val slot = ReadoutSlot(context, cableParams.width)
                     slot.addView(cable, LinearLayout.LayoutParams(cableParams.width, (180 * density).roundToInt()))
                     slot.addView(view, LinearLayout.LayoutParams(-1, -2))
                     binding.dialRow.addView(slot, index, LinearLayout.LayoutParams(0, -2, 1f))
@@ -170,6 +167,24 @@ internal class StudioWorkoutLayout(private val binding: ActivityKioskBinding) {
     }
 }
 
+
+/** Keep a readable number beside the cable when the expanded deck leaves little vertical room. */
+private class ReadoutSlot(context: Context, private val normalCableWidth: Int) : LinearLayout(context) {
+    private val density = resources.displayMetrics.density
+
+    init {
+        orientation = VERTICAL
+        gravity = Gravity.CENTER
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val short = MeasureSpec.getMode(heightMeasureSpec) != MeasureSpec.UNSPECIFIED &&
+            MeasureSpec.getSize(heightMeasureSpec) < (270 * density).roundToInt()
+        orientation = if (short) HORIZONTAL else VERTICAL
+        getChildAt(0).layoutParams.width = if (short) (48 * density).roundToInt() else normalCableWidth
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+}
 
 /** Swipe recognition lives on the panel and leaves vertical scroll and child clicks intact. */
 internal class StudioTileGesture(
