@@ -768,6 +768,25 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a workout start that can't reach the motor leaves no empty session behind`() = withRepo {
+        startRepo()
+        startRoutine()
+        val sessionBefore = repo.localEngine.getSessionState().activeSessionId
+        val sessionsBefore = repo.localEngine.listSessions(userId("Alex")).map { it.id }
+        dropLink()
+        assertEquals(
+            listOf(MOTOR_UNREACHABLE_NOT_CHANGED),
+            messagesFrom(1) {
+                repo.startWorkoutTemplate(WorkoutTemplate(id = "", userId = userId("Alex"), name = "Arms", blocks = armsBlocks()))
+            }
+        )
+        assertEquals("Mixed", repo.uiStateFlow.value.activeTemplateName)
+        assertEquals(sessionBefore, repo.localEngine.getSessionState().activeSessionId)
+        // The start made a session before its send failed; it's gone, not left open in History.
+        assertEquals(sessionsBefore, repo.localEngine.listSessions(userId("Alex")).map { it.id })
+    }
+
+    @Test
     fun `a held step keeps its own target weight when its weight reached no link`() = withRepo {
         startRepo()
         startRoutine()

@@ -406,6 +406,9 @@ class LocalWorkoutEngine(
         return sess
     }
 
+    /** Drops a session a workout start made but never used (no sets, not synced). No event. */
+    suspend fun discardUnusedSession(sessionId: String) = db.discardUnusedSession(sessionId)
+
     suspend fun logSet(
         sessionId: String,
         userId: String? = null,

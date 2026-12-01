@@ -3695,14 +3695,17 @@ class SwonalRepository(
     /**
      * A workout start that didn't apply had already made session [createdId] (and its lifter) the
      * engine's active ones: restores the session and lifter of [before], unless something else has
-     * made another session active since.
+     * made another session active since. Either way the unused session is removed while it is
+     * still empty and unsynced, so it doesn't show in History or sync as an empty workout.
      */
     private suspend fun restoreActiveSession(before: SharedSessionState, createdId: String) {
-        if (localEngine.getSessionState().activeSessionId != createdId) return
-        localEngine.setActiveSession(before.activeSessionId)
-        if (before.activeUserId.isNotBlank() && before.activeUserId != localEngine.getSessionState().activeUserId) {
-            runCatching { localEngine.setActiveUser(before.activeUserId) }
+        if (localEngine.getSessionState().activeSessionId == createdId) {
+            localEngine.setActiveSession(before.activeSessionId)
+            if (before.activeUserId.isNotBlank() && before.activeUserId != localEngine.getSessionState().activeUserId) {
+                runCatching { localEngine.setActiveUser(before.activeUserId) }
+            }
         }
+        runCatching { localEngine.discardUnusedSession(createdId) }
     }
 
     fun selectFreeExercise(exercise: Exercise) {
