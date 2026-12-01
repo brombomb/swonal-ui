@@ -1552,6 +1552,9 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
+            <Button android:id="@+id/heartRate" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:text="Heart rate" />
+
             <!-- Conditional Inline AI Coach Bar -->
             <LinearLayout
                 android:id="@+id/inlineCoachRow"

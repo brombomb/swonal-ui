@@ -20,6 +20,7 @@ import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.model.User
 import com.swonal.kiosk.model.WorkoutBlock
+import com.swonal.kiosk.heartrate.HeartRateSummary
 import com.swonal.kiosk.model.WorkoutSession
 import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.util.CryptoCompat
@@ -49,7 +50,8 @@ class LocalWorkoutEngine(
     private val daemonSetWeight: (weightLb: Double, profile: String, modifierPct: Int) -> Unit = { _, _, _ -> },
     private val daemonResetReps: () -> Unit = {},
     private val onSessionEvent: (eventType: String, payload: JsonObject) -> Unit = { _, _ -> },
-    private val onSessionCompletedHook: (session: WorkoutSession) -> Unit = {}
+    private val onSessionCompletedHook: (session: WorkoutSession) -> Unit = {},
+    private val heartRateForSession: (String) -> Pair<String, HeartRateSummary>? = { null }
 ) {
     private val stateLock = Any()
 
@@ -507,8 +509,8 @@ class LocalWorkoutEngine(
     }
 
     suspend fun completeSession(sessionId: String): WorkoutSession? {
-        val completed = db.markSessionCompleted(sessionId) ?: return null
-        // Only if it is still the active one: completing an old session never clears a newer one.
+        val completed = db.markSessionCompleted(sessionId, heartRateForSession(sessionId)) ?: return null
+        // Completing an old session must not clear a newer one.
         clearActiveSessionIf(sessionId)
         onSessionEvent(
             "workout_completed",

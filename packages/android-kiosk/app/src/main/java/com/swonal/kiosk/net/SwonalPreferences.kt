@@ -46,6 +46,12 @@ enum class TelemetryDisplayMode(val wireValue: String, val label: String) {
  * sensitive credentials (`apiToken`, `sessionCookie`, DB secrets) at rest.
  */
 class SwonalPreferences(context: Context) {
+    private val heartRateDrafts = context.getSharedPreferences("workout_hr_drafts", Context.MODE_PRIVATE)
+    internal var heartRateDraft: String?
+        get() = heartRateDrafts.getString("sessions", null)
+        set(value) { heartRateDrafts.edit().putString("sessions", value).apply() }
+
+
     private val prefs: SharedPreferences =
         context.getSharedPreferences("swonal_kiosk_prefs", Context.MODE_PRIVATE)
 

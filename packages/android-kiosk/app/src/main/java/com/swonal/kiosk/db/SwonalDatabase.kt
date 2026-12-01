@@ -20,6 +20,7 @@ import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.UnknownExerciseException
 import com.swonal.kiosk.model.User
 import com.swonal.kiosk.model.WorkoutBlock
+import com.swonal.kiosk.heartrate.HeartRateSummary
 import com.swonal.kiosk.model.WorkoutSession
 import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.util.IsoTime
@@ -177,6 +178,14 @@ class SwonalDatabase(
                 total_volume REAL NOT NULL DEFAULT 0.0,
                 updated_at_ms INTEGER NOT NULL,
                 dirty_sync INTEGER NOT NULL DEFAULT 0
+            );
+            """.trimIndent()
+        )
+        c.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS workout_heart_rate (
+                session_id TEXT PRIMARY KEY REFERENCES workout_sessions(id) ON DELETE CASCADE,
+                summary_json TEXT NOT NULL
             );
             """.trimIndent()
         )
@@ -1433,7 +1442,25 @@ class SwonalDatabase(
         DbLoggedSetOutcome(setLog, isNewPr, newTotalVolume)
     }
 
-    suspend fun markSessionCompleted(sessionId: String): WorkoutSession? = withTx { c ->
+    suspend fun getHeartRateSummary(sessionId: String, userId: String): HeartRateSummary? = withDb { c ->
+        c.prepare(
+            """
+            SELECT hr.summary_json FROM workout_heart_rate hr
+            JOIN workout_sessions ws ON ws.id = hr.session_id
+            WHERE ws.id = ? AND ws.user_id = ? AND ws.completed_at IS NOT NULL
+            """.trimIndent()
+        ).useStmt { s ->
+            s.bindText(1, sessionId)
+            s.bindText(2, userId)
+            if (s.step()) runCatching { SwonalJson.decodeFromString<HeartRateSummary>(s.getText(0)) }.getOrNull()
+            else null
+        }
+    }
+
+    suspend fun markSessionCompleted(
+        sessionId: String,
+        heartRate: Pair<String, HeartRateSummary>? = null
+    ): WorkoutSession? = withTx { c ->
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
         c.prepare(
@@ -1469,6 +1496,13 @@ class SwonalDatabase(
                 null
             }
         } ?: return@withTx null
+        if (heartRate != null && heartRate.first == row.userId) {
+            c.prepare("INSERT OR IGNORE INTO workout_heart_rate(session_id, summary_json) VALUES (?, ?)").useStmt { s ->
+                s.bindText(1, sessionId)
+                s.bindText(2, SwonalJson.encodeToString(heartRate.second))
+                s.step()
+            }
+        }
         row.copy(setLogs = listSetLogsForSessionUnlocked(c, sessionId))
     }
 

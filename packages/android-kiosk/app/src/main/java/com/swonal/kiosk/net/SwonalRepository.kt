@@ -6,6 +6,8 @@ import com.swonal.kiosk.db.ExerciseCatalog
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.countDirtySyncRows
 import com.swonal.kiosk.engine.LocalAiCoachEngine
+import com.swonal.kiosk.heartrate.HeartRateRecorder
+import com.swonal.kiosk.heartrate.HeartRateZones
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.integrations.LocalHomeAssistantClient
 import com.swonal.kiosk.model.*
@@ -289,7 +291,28 @@ class SwonalRepository(
     @Volatile
     var sessionEventListener: ((String, JsonObject) -> Unit)? = null
 
+    private val heartRateRecorder = HeartRateRecorder(
+        saved = prefs.heartRateDraft?.let { draft ->
+            runCatching { kotlinx.serialization.json.Json.decodeFromString<Map<String, com.swonal.kiosk.heartrate.HeartRateCheckpoint>>(draft) }.getOrNull()
+        }.orEmpty(),
+        persist = { prefs.heartRateDraft = kotlinx.serialization.json.Json.encodeToString(it) }
+    )
+
+    fun recordHeartRate(userId: String, zones: HeartRateZones?, bpm: Int, elapsedMs: Long) {
+        val ui = _uiStateFlow.value
+        val session = localEngine.getSessionState()
+        val sessionId = session.activeSessionId
+        if (ui.authRequired || session.partnerModeEnabled || session.activeUserId != userId || sessionId == null) {
+            heartRateRecorder.pause()
+            return
+        }
+        heartRateRecorder.record(sessionId, userId, zones, bpm, elapsedMs)
+    }
+
+    fun pauseHeartRate() = heartRateRecorder.pause()
+
     val localEngine: LocalWorkoutEngine = LocalWorkoutEngine(
+        heartRateForSession = heartRateRecorder::snapshot,
         db = localDb,
         daemonSetWeight = { w, p, m -> setWeight(w, p, m, allowWhileEngaged = false) },
         daemonResetReps = { resetReps() },
