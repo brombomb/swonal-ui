@@ -3162,7 +3162,8 @@ async def test_switch_to_custom_from_fault_reports_the_failed_disengage(monkeypa
         with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=proc)), patch(
             "asyncio.create_subprocess_exec", _kiosk_launch_mock(launch)
         ) as launch_exec:
-            res = await switcher.switch_to_custom()
+            # Bounded, so a hung relaunch fails the test instead of waiting an hour.
+            res = await asyncio.wait_for(switcher.switch_to_custom(), timeout=10.0)
         assert res["status"] == "error"  # route_mode_custom answers 500 with this message
         assert "resistance off" in res["message"]
         assert launch_exec.call_count == 1  # the kiosk is still put back on screen
@@ -3202,7 +3203,8 @@ async def test_switch_to_custom_finishes_the_handoff_when_the_link_is_lost_durin
         with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=proc)), patch(
             "asyncio.create_subprocess_exec", _kiosk_launch_mock(launch)
         ) as launch_exec:
-            res = await switcher.switch_to_custom()
+            # Bounded, so a hung relaunch fails the test instead of waiting an hour.
+            res = await asyncio.wait_for(switcher.switch_to_custom(), timeout=10.0)
         assert res["status"] == "error"
         assert "link lost during bring-up" in res["message"]
         assert ble.start.await_count == 1
