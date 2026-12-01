@@ -1593,6 +1593,50 @@ async def test_enable_that_raises_after_a_possible_send_counts_weight_as_on(monk
             await bridge._loop_task
 
 
+async def test_failed_enable_and_failed_failsafe_disengage_leave_the_guard_retrying(monkeypatch):
+    """A failed enable write that reached the board (latch on) is followed by a fail-safe disengage
+    that fails too, on a link that stays up. weight_enabled True in FAULT only means "possibly
+    on", so the uncommanded-engage guard still retries the disengage while the board reports its
+    latch on, instead of taking it as commanded. FAULT stays."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    real_enable, real_disable = ctrl.enable_resistance, ctrl.disable_resistance
+
+    def enable_eio_once():
+        ctrl.enable_resistance = real_enable
+        real_enable()  # reached the board: its latch reads on
+        raise OSError(5, "write failed: [Errno 5] I/O error")
+
+    def disable_eio_once():  # the fail-safe disengage right after it fails too; the link stays up
+        ctrl.disable_resistance = real_disable
+        ctrl._write("disable_resistance")
+        raise OSError(5, "write failed: [Errno 5] I/O error")
+
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    await bridge.initialize()
+    try:
+        ctrl.enable_resistance = enable_eio_once
+        ctrl.disable_resistance = disable_eio_once
+        with pytest.raises(OSError):
+            await bridge.enable_resistance()
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+        assert ctrl.telemetry.device_enabled is True and bridge._link_lost is False
+        bridge.update_heartbeat()  # a kiosk keeps the watchdog fed
+        assert await _wait_for(lambda: ctrl.telemetry.device_enabled is False, timeout=3.0)
+        writes = [what for _name, what in log if what != "bring_up"]
+        assert writes[-3:] == ["enable_resistance", "disable_resistance", "disable_resistance"]
+        assert any(e.get("reason") == "UNCOMMANDED_HARDWARE_ENGAGE" for e in events)
+        assert bridge.weight_enabled is False
+        assert bridge.state == "FAULT"  # only a confirmed re-init clears FAULT
+    finally:
+        bridge._loop_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await bridge._loop_task
+
+
 @pytest.mark.parametrize("board", ["latch_still_on", "no_new_sample"])
 async def test_reconnect_waits_for_board_to_report_resistance_off(monkeypatch, board):
     """The outage only ends once a telemetry sample received after the reconnect disengage
