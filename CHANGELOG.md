@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.12.2](https://github.com/brombomb/swonal-ui/compare/v2.12.1...v2.12.2) (2026-12-01)
+
+
+### Bug Fixes
+
+* **kiosk,server-app:** rep-prompt follow-ups from [#56](https://github.com/brombomb/swonal-ui/issues/56)'s last review round ([#95](https://github.com/brombomb/swonal-ui/issues/95)) ([93db818](https://github.com/brombomb/swonal-ui/commit/93db8181337e57bc163cce60dc7ad396fc8fd1ea))
+
 ## [2.12.1](https://github.com/brombomb/swonal-ui/compare/v2.12.0...v2.12.1) (2026-12-01)
 
 
