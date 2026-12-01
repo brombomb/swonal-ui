@@ -274,24 +274,31 @@ function holdsCatalogContent(row: ExerciseRow, rowFields: ManagedExerciseFields)
 }
 
 /**
- * For a row whose newer fields are partly or wholly unset: the row's values with the target's in those
- * fields, when that makes the row's hash equal its catalogHash (an older peer synced the catalog's
- * content and hash but dropped the fields it doesn't know). Null otherwise. Only used to judge the
- * row: these values are never stored (see keepDroppedFieldsUnset).
+ * For a row whose newer fields are partly or wholly unset: the row's values with the ones those fields
+ * held, when the row's catalogHash proves them (an older peer synced the catalog's content and hash but
+ * dropped the fields it doesn't know). Null otherwise. Each unset field is tried with the entry's value
+ * first, then every other value it can take (the muscle group list: the entry's, or [muscleGroup]), so a
+ * revision that changes a field away from the value the hash was made with is still recognised. Only
+ * used to judge the row: these values are never stored (see keepDroppedFieldsUnset).
  */
 function droppedFieldsFill(row: ExerciseRow, rowFields: ManagedExerciseFields, target: ManagedExerciseFields) {
   if (row.catalogHash === null || managedHash(rowFields) === row.catalogHash) return null;
   const unset = unsetFields(row);
   if (!unset.muscleGroups && !unset.place && !unset.sides && !unset.tracking) return null;
-  const filled: ManagedExerciseFields = {
-    ...rowFields,
-    ...(unset.muscleGroups ? { muscleGroups: target.muscleGroups } : {}),
-    ...(unset.place ? { place: target.place } : {}),
-    ...(unset.sides ? { sides: target.sides } : {}),
-    ...(unset.tracking ? { tracking: target.tracking } : {}),
-  };
-  if (managedHash(filled) !== row.catalogHash) return null;
-  return filled;
+  const options = <T>(isUnset: boolean, current: T, preferred: T, all: readonly T[]): T[] =>
+    isUnset ? [...new Set([preferred, ...all])] : [current];
+  const groupOptions = unset.muscleGroups ? [target.muscleGroups, [rowFields.muscleGroup]] : [rowFields.muscleGroups];
+  for (const muscleGroups of groupOptions) {
+    for (const place of options(unset.place, rowFields.place, target.place, PLACES)) {
+      for (const sides of options(unset.sides, rowFields.sides, target.sides, SIDES)) {
+        for (const tracking of options(unset.tracking, rowFields.tracking, target.tracking, TRACKING)) {
+          const filled: ManagedExerciseFields = { ...rowFields, muscleGroups, place, sides, tracking };
+          if (managedHash(filled) === row.catalogHash) return filled;
+        }
+      }
+    }
+  }
+  return null;
 }
 
 /**

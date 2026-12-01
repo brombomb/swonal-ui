@@ -761,6 +761,31 @@ class ExerciseCatalogReconcileTest {
     }
 
     @Test
+    fun `a dropped field is recognised by its hash when the new rev changes it back to the default`() {
+        run()
+        // Push-Up as rev 2 wrote it (off-Tonal), the fields then dropped by an older peer. A rev 3 that makes
+        // it on-Tonal again and changes its notes still applies: the hash proves the row held off-Tonal.
+        val pushUp = entry("push-up")
+        exec("UPDATE exercises SET muscle_groups = NULL, place = NULL, sides = NULL, tracking = NULL, updated_at_ms = 5000 WHERE id = '${pushUp.id}'")
+        val rev3 = withEntry("push-up") { it.copy(rev = 3, place = "tonal", notes = "New push-up cue.") }
+        val report = run(rev3, dirty = true)
+        assertEquals(1, report.updated)
+        assertEquals(emptyList<String>(), report.skipped)
+        row(pushUp.id)!!.let {
+            assertEquals("New push-up cue.", it.notes)
+            assertEquals("tonal", it.place)
+            assertNull(it.sides)
+            assertNull(it.tracking)
+            assertNull(it.muscleGroups)
+            assertEquals(3, it.catalogRev)
+            assertEquals(5001L, it.updatedAtMs)
+        }
+        val settled = rows()
+        assertEquals(CatalogReconcileReport(), run(rev3, dirty = true))
+        assertEquals(settled, rows())
+    }
+
+    @Test
     fun `a user edit of a newer field is kept`() = runBlocking {
         run()
         val pushUp = entry("push-up").id

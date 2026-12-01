@@ -667,6 +667,28 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
     expect(await snapshot()).toBe(settled);
   });
 
+  it('a dropped field is recognised by its hash when the new rev changes it back to the default', async () => {
+    // Push-Up as rev 2 wrote it (off-Tonal), the fields then dropped by an older peer. A rev 3 that makes
+    // it on-Tonal again and changes its notes still applies: the hash proves the row held off-Tonal.
+    await insertPart2Row('push-up', { catalogRev: 2, catalogHash: targetHash('push-up'), updatedAt: new Date(7_000) });
+    const rev3 = withEntry('push-up', { rev: 3, place: 'tonal', notes: 'New push-up cue.' });
+    expect(await run(rev3)).toMatchObject({ updated: 1, skipped: [] });
+    const after = await db.exercise.findUniqueOrThrow({ where: { id: entry('push-up').id } });
+    expect(after).toMatchObject({
+      notes: 'New push-up cue.',
+      place: 'tonal',
+      sides: null,
+      tracking: null,
+      muscleGroups: null,
+      catalogRev: 3,
+      catalogHash: managedHash(managedFieldsFromEntry(rev3.find((e) => e.key === 'push-up')!)),
+    });
+    expect(after.updatedAt.getTime()).toBe(7_001);
+    const settled = await snapshot();
+    expect(await run(rev3)).toMatchObject({ updated: 0, linked: 0 });
+    expect(await snapshot()).toBe(settled);
+  });
+
   it('keeps an owner’s change to a newer field, also back to its default', async () => {
     await run();
     const pushUpId = entry('push-up').id;

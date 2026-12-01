@@ -133,24 +133,33 @@ internal fun SwonalDatabase.reconcileExerciseCatalogUnlocked(
     }
 
     /**
-     * For a row whose newer fields are partly or wholly unset: the row with the target's values in
-     * those fields, when that makes its hash equal its catalog_hash (an older peer synced the catalog's
-     * content and hash but dropped the fields it doesn't know). Null otherwise. Only used to judge the
-     * row: these values are never stored (see [keepDroppedFieldsUnset]; same rule as server-app's
-     * droppedFieldsFill).
+     * For a row whose newer fields are partly or wholly unset: the row with the values those fields held,
+     * when its catalog_hash proves them (an older peer synced the catalog's content and hash but dropped
+     * the fields it doesn't know). Null otherwise. Each unset field is tried with the entry's value first,
+     * then every other value it can take (the muscle group list: the entry's, or [muscleGroup]), so a
+     * revision that changes a field away from the value the hash was made with is still recognised. Only
+     * used to judge the row: these values are never stored (see [keepDroppedFieldsUnset]; same rule as
+     * server-app's droppedFieldsFill).
      */
     fun droppedFieldsFill(row: CatalogRowState, rowFields: ManagedExercise, target: ManagedExercise): ManagedExercise? {
         val hash = row.catalogHash ?: return null
         if (rowFields.managedHash() == hash) return null
         val st = row.stored
         if (!st.anyUnset) return null
-        val filled = rowFields.copy(
-            muscleGroups = if (st.muscleGroups == null) target.muscleGroups else rowFields.muscleGroups,
-            place = if (st.place == null) target.place else rowFields.place,
-            sides = if (st.sides == null) target.sides else rowFields.sides,
-            tracking = if (st.tracking == null) target.tracking else rowFields.tracking
-        )
-        return filled.takeIf { it.managedHash() == hash }
+        fun <T> options(unset: Boolean, current: T, preferred: T, all: List<T>): List<T> =
+            if (unset) (listOf(preferred) + all).distinct() else listOf(current)
+        val groupOptions = if (st.muscleGroups == null) listOf(target.muscleGroups, listOf(rowFields.muscleGroup)) else listOf(rowFields.muscleGroups)
+        for (muscleGroups in groupOptions) {
+            for (place in options(st.place == null, rowFields.place, target.place, ExerciseFields.PLACES)) {
+                for (sides in options(st.sides == null, rowFields.sides, target.sides, ExerciseFields.SIDES)) {
+                    for (tracking in options(st.tracking == null, rowFields.tracking, target.tracking, ExerciseFields.TRACKINGS)) {
+                        val filled = rowFields.copy(muscleGroups = muscleGroups, place = place, sides = sides, tracking = tracking)
+                        if (filled.managedHash() == hash) return filled
+                    }
+                }
+            }
+        }
+        return null
     }
 
     /**
