@@ -1972,7 +1972,8 @@ def _scripted_latch_wait(monkeypatch, script):
     that sleep: ("at", t) moves the clock to t, ("off",) / ("on",) delivers one motor telemetry
     frame with that latch at the current clock. ("stored", "off") only stores the frame in
     `telemetry`, and ("tap",) then calls the tap for it, like swolectl's _handle() does in two
-    steps. A sleep with no entry advances the clock 20 ms.
+    steps. A sleep with no entry advances the clock 20 ms. "baseline": "off" stores a frame in
+    `telemetry` before the wait and passes it as the sample read right after the write.
     Returns the coroutine; the clock starts at 0.0.
     """
     clock = [0.0]
@@ -1980,6 +1981,9 @@ def _scripted_latch_wait(monkeypatch, script):
         motor_bridge_mod, "time", SimpleNamespace(monotonic=lambda: clock[0], time=time.time)
     )
     ctrl = SimpleNamespace(telemetry=None)
+    baseline = None
+    if "baseline" in script:
+        baseline = ctrl.telemetry = SimpleNamespace(device_enabled=(script["baseline"] == "on"))
     tap = motor_bridge_mod._LatchSampleTap(ctrl)
     tap.start()
 
@@ -2010,7 +2014,7 @@ def _scripted_latch_wait(monkeypatch, script):
     run(script.get("before", []))
     monkeypatch.setattr(motor_bridge_mod.asyncio, "sleep", fake_sleep)
     bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0))
-    return bridge._wait_for_board_resistance_off(ctrl, None, tap), clock
+    return bridge._wait_for_board_resistance_off(ctrl, baseline, tap), clock
 
 
 async def test_settle_window_is_measured_from_frame_receipt_times(monkeypatch):
@@ -2043,6 +2047,24 @@ async def test_settle_window_does_not_count_a_polled_frame_again_when_the_tap_ta
             "before": [("stored", "off")],
             # Then the tap gets frame 1, and off frame 2 arrives 0.3 s later. Telemetry stops.
             0: [("tap",), ("at", 0.3), ("off",)],
+        },
+    )
+    with pytest.raises(RuntimeError, match="did not report resistance off"):
+        await wait
+
+
+async def test_settle_window_does_not_count_the_baseline_frame_when_its_callback_comes_late(
+    monkeypatch,
+):
+    """The frame read from `telemetry` right after the write is the baseline: it says nothing
+    about the write. swolectl stores a frame before it calls the tap, so the baseline's callback
+    can arrive after the capture started. It must not count: two fresh off frames 0.26 s apart
+    are not three samples, and with telemetry stopping after them there is no confirmation."""
+    wait, _clock = _scripted_latch_wait(
+        monkeypatch,
+        {
+            "baseline": "off",  # stored before the capture started, its callback still pending
+            0: [("tap",), ("at", 0.1), ("off",), ("at", 0.36), ("off",)],
         },
     )
     with pytest.raises(RuntimeError, match="did not report resistance off"):

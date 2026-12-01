@@ -324,7 +324,9 @@ class _LatchSampleTap:
             if not self._capturing:
                 return
             sample = getattr(self._controller, "telemetry", None)
-            self._samples.append((time.monotonic(), getattr(sample, "device_enabled", None)))
+            self._samples.append(
+                (time.monotonic(), getattr(sample, "device_enabled", None), sample)
+            )
 
     def start(self) -> None:
         """Capture from now on, dropping anything seen before."""
@@ -338,7 +340,8 @@ class _LatchSampleTap:
             self._samples = []
 
     def drain(self) -> list:
-        """(received_at, latch) of the frames received since the last drain, oldest first."""
+        """(received_at, latch, sample) of the frames received since the last drain, oldest
+        first. `sample` is the MotorTelemetry object the callback read."""
         with self._lock:
             samples, self._samples = self._samples, []
         return samples
@@ -1901,7 +1904,14 @@ class MotorBridge:
                 last = sample
                 # No receipt time without the tap: the poll time is the closest bound we have.
                 polled = [(now, getattr(sample, "device_enabled", None))]
-            tapped = tap.drain() if tap is not None else []
+            # The baseline (`before`, read right after the write) says nothing about the write.
+            # swolectl stores a frame before it calls the tap, so the baseline's own callback can
+            # still arrive after the capture started: drop it.
+            tapped = (
+                [(t, latch) for t, latch, s in tap.drain() if before is None or s is not before]
+                if tap is not None
+                else []
+            )
             if tapped and not tap_live:
                 tap_live = True
                 # The frames polled so far can come again in this first tapped batch (swolectl
