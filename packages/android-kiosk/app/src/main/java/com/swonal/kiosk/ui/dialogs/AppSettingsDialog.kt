@@ -863,6 +863,11 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(46))
         })
         bodyContainer.addView(haCard)
+        haCard.addView(makePillButton("Configure room styles") {
+            if (parentFragmentManager.findFragmentByTag("room_presets") == null) {
+                RoomPresetsDialog().show(parentFragmentManager, "room_presets")
+            }
+        })
 
         // 4. LAN Security Passcode Lock Card
         val secCard = createSurfaceCard()

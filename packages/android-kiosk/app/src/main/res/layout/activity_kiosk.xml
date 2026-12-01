@@ -1841,6 +1841,18 @@
                 </LinearLayout>
             </LinearLayout>
 
+            <TextView
+                android:id="@+id/btnRoomPresets"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:gravity="center"
+                android:text="Room styles"
+                android:textSize="13sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+
             <!-- Row 2: Tonal Device Hardware Volume (Spotify speaker & volume hidden for now) -->
             <LinearLayout
                 android:layout_width="match_parent"

@@ -59,6 +59,22 @@ class LocalHomeAssistantClient(
         return runCatching { SwonalJson.decodeFromString<StoredHaConfig>(raw) }.getOrDefault(StoredHaConfig())
     }
 
+    suspend fun loadRoomPresets(): RoomPresetConfig {
+        val raw = db.getSetting("ha_room_presets_json") ?: return RoomPresetConfig()
+        return runCatching {
+            val saved = SwonalJson.decodeFromString<RoomPresetConfig>(raw)
+            RoomPresets.parse(saved.presets.joinToString("\n") { "${it.label} = ${it.entityId}" }, saved.stopEntityId, saved.selectedEntityId)
+        }.getOrDefault(RoomPresetConfig())
+    }
+
+    suspend fun saveRoomPresets(config: RoomPresetConfig) {
+        val checked = RoomPresets.parse(config.presets.joinToString("\n") { "${it.label} = ${it.entityId}" }, config.stopEntityId, config.selectedEntityId)
+        db.setSetting("ha_room_presets_json", SwonalJson.encodeToString(checked))
+    }
+
+    suspend fun activateRoomPreset(entityId: String): Boolean =
+        RoomPresets.activate(entityId, ::callHaService)
+
     suspend fun updateConfig(
         webhookUrl: String? = null,
         webhookToken: String? = null,

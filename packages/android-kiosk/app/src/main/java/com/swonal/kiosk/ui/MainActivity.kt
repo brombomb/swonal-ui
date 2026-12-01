@@ -64,6 +64,7 @@ import com.swonal.kiosk.ui.dialogs.CoachPromptDialog
 import com.swonal.kiosk.ui.dialogs.CompanionQrDialog
 import com.swonal.kiosk.ui.dialogs.DiagnosticsDialog
 import com.swonal.kiosk.ui.dialogs.MusicPickerDialog
+import com.swonal.kiosk.ui.dialogs.RoomPresetsDialog
 import com.swonal.kiosk.ui.dialogs.PostWorkoutSummaryDialog
 import com.swonal.kiosk.ui.dialogs.ProfileStyleDialog
 import com.swonal.kiosk.ui.dialogs.RepCountDialog
@@ -334,6 +335,13 @@ class MainActivity : AppCompatActivity() {
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) applyImmersiveFullscreen()
+        if (hasFocus && ::binding.isInitialized && ::app.isInitialized) {
+            lifecycleScope.launch {
+                binding.btnRoomPresets.visibility = if (app.repository.localHaClient.loadRoomPresets().presets.isEmpty()) View.GONE else View.VISIBLE
+                binding.btnRoomPresets.setTextColor(currentPalette.textPrimary)
+                binding.btnRoomPresets.background = currentPalette.elevatedPillDrawable(resources.displayMetrics.density, 12f, currentPalette.borderTopHighlight, interactive = true)
+            }
+        }
     }
 
     private fun toggleInlineVoiceControl() {
@@ -776,6 +784,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Music Dock
+        binding.btnRoomPresets.setOnClickListener {
+            showDialogOnce("room_presets") { RoomPresetsDialog() }
+        }
         binding.btnDismissMusicError.setOnClickListener { repo.clearMusicError() }
         binding.btnMusicPrev.setOnClickListener { repo.musicPrevious() }
         binding.btnMusicPlayPause.setOnClickListener { repo.toggleMusicPlayPause() }
@@ -896,6 +907,7 @@ class MainActivity : AppCompatActivity() {
             binding.btnMusicNext,
             binding.btnMuteChimes,
             binding.btnMusicPicker,
+            binding.btnRoomPresets,
             binding.btnSelectSpeaker
         )
     }
