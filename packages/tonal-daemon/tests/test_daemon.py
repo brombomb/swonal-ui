@@ -786,9 +786,11 @@ async def test_a_hung_su_command_times_out_and_the_next_switch_runs(monkeypatch)
     assert res["status"] == "success"
 
 
-def _fake_proc(root, own_pid: int, holder: bool) -> None:
+def _fake_proc(root, own_pid: int, holder: bool) -> int:
     """A /proc tree: our own process and an idle one have the motor port open or nothing, a
-    third (the stock motor service) has it open if `holder`, and one has no fd dir (vanished)."""
+    third (the stock motor service) has it open if `holder`, and one has no fd dir (vanished).
+    Returns the third one's pid. The other pids are derived from `own_pid`, so they never collide
+    with it."""
     import os as _os
 
     def process(pid, links, cmdline=b""):
@@ -798,19 +800,25 @@ def _fake_proc(root, own_pid: int, holder: bool) -> None:
             _os.symlink(target, fd / str(i))
         (root / str(pid) / "cmdline").write_bytes(cmdline)
 
+    service = own_pid + 2
     process(own_pid, ["/dev/ttyACM0", "socket:[1]"])  # the daemon itself: never counted
-    process(100, ["/dev/null", "pipe:[2]"])
-    process(4321, ["/dev/ttyACM0"] if holder else ["/dev/null"], b"com.riptlabs.mcb.service\0")
-    (root / "200").mkdir()  # exited while listed: no fd dir
+    process(own_pid + 1, ["/dev/null", "pipe:[2]"])
+    process(
+        service,
+        ["/dev/ttyACM0"] if holder else ["/dev/null"],
+        b"com.riptlabs.mcb.service\0",
+    )
+    (root / str(own_pid + 3)).mkdir()  # exited while listed: no fd dir
     (root / "self").mkdir()
+    return service
 
 
 def test_motor_port_holders_reads_the_fd_links(tmp_path):
     import os as _os
 
-    _fake_proc(tmp_path, _os.getpid(), holder=True)
+    service = _fake_proc(tmp_path, _os.getpid(), holder=True)
     assert mode_switcher_mod._motor_port_holders(["/dev/ttyACM0"], str(tmp_path), _os.getpid()) == [
-        "4321 (com.riptlabs.mcb.service)"
+        f"{service} (com.riptlabs.mcb.service)"
     ]
     free = tmp_path / "free"
     free.mkdir()
@@ -828,10 +836,11 @@ async def test_a_hung_stock_teardown_does_not_stop_the_switch_to_custom(monkeypa
 
     monkeypatch.setattr(mode_switcher_mod, "SU_COMMAND_TIMEOUT_SEC", 0.2)
     monkeypatch.setattr(mode_switcher_mod, "STOCK_TEARDOWN_TIMEOUT_SEC", 0.3)
+    service = None
     if port == "check_fails":
         monkeypatch.setattr(mode_switcher_mod, "PROC_ROOT", str(tmp_path / "no-proc-here"))
     else:
-        _fake_proc(tmp_path, _os.getpid(), holder=(port == "held"))
+        service = _fake_proc(tmp_path, _os.getpid(), holder=(port == "held"))
         monkeypatch.setattr(mode_switcher_mod, "PROC_ROOT", str(tmp_path))
     order: list = []
     switcher, ble = _switcher_with_ble_listeners(monkeypatch, order)
@@ -853,7 +862,7 @@ async def test_a_hung_stock_teardown_does_not_stop_the_switch_to_custom(monkeypa
         assert res["status"] == "error"
         switcher.motor_bridge.initialize.assert_not_awaited()
         if port == "held":
-            assert "still held by pid 4321 (com.riptlabs.mcb.service)" in res["message"]
+            assert f"still held by pid {service} (com.riptlabs.mcb.service)" in res["message"]
         else:
             assert "could not check whether it is free" in res["message"]
     finally:
