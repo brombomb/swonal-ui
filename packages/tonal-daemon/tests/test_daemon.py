@@ -786,47 +786,76 @@ async def test_a_hung_su_command_times_out_and_the_next_switch_runs(monkeypatch)
     assert res["status"] == "success"
 
 
-@pytest.mark.parametrize("stock_service", ["stopped", "still_running"])
-async def test_a_hung_stock_teardown_does_not_stop_the_switch_to_custom(monkeypatch, stock_service):
-    """A hung Stock teardown is killed after STOCK_TEARDOWN_TIMEOUT_SEC. If the stock motor
-    service has stopped anyway, the switch goes on as before. If it still runs (it may still hold
-    the serial port), the motor link is not opened, but BLE and the kiosk still come back and
-    the switch reports why."""
+def _fake_proc(root, own_pid: int, holder: bool) -> None:
+    """A /proc tree: our own process and an idle one have the motor port open or nothing, a
+    third (the stock motor service) has it open if `holder`, and one has no fd dir (vanished)."""
+    import os as _os
+
+    def process(pid, links, cmdline=b""):
+        fd = root / str(pid) / "fd"
+        fd.mkdir(parents=True)
+        for i, target in enumerate(links):
+            _os.symlink(target, fd / str(i))
+        (root / str(pid) / "cmdline").write_bytes(cmdline)
+
+    process(own_pid, ["/dev/ttyACM0", "socket:[1]"])  # the daemon itself: never counted
+    process(100, ["/dev/null", "pipe:[2]"])
+    process(4321, ["/dev/ttyACM0"] if holder else ["/dev/null"], b"com.riptlabs.mcb.service\0")
+    (root / "200").mkdir()  # exited while listed: no fd dir
+    (root / "self").mkdir()
+
+
+def test_motor_port_holders_reads_the_fd_links(tmp_path):
+    import os as _os
+
+    _fake_proc(tmp_path, _os.getpid(), holder=True)
+    assert mode_switcher_mod._motor_port_holders(["/dev/ttyACM0"], str(tmp_path), _os.getpid()) == [
+        "4321 (com.riptlabs.mcb.service)"
+    ]
+    free = tmp_path / "free"
+    free.mkdir()
+    _fake_proc(free, _os.getpid(), holder=False)
+    assert mode_switcher_mod._motor_port_holders(["/dev/ttyACM0"], str(free), _os.getpid()) == []
+
+
+@pytest.mark.parametrize("port", ["free", "held", "check_fails"])
+async def test_a_hung_stock_teardown_does_not_stop_the_switch_to_custom(monkeypatch, tmp_path, port):
+    """A hung Stock teardown is killed after STOCK_TEARDOWN_TIMEOUT_SEC. If no other process has
+    the motor port open, the switch goes on as before. If one does (the stock motor service), or
+    that can't be checked, the motor link is not opened, but BLE and the kiosk still come back
+    and the switch reports why."""
+    import os as _os
+
     monkeypatch.setattr(mode_switcher_mod, "SU_COMMAND_TIMEOUT_SEC", 0.2)
     monkeypatch.setattr(mode_switcher_mod, "STOCK_TEARDOWN_TIMEOUT_SEC", 0.3)
+    if port == "check_fails":
+        monkeypatch.setattr(mode_switcher_mod, "PROC_ROOT", str(tmp_path / "no-proc-here"))
+    else:
+        _fake_proc(tmp_path, _os.getpid(), holder=(port == "held"))
+        monkeypatch.setattr(mode_switcher_mod, "PROC_ROOT", str(tmp_path))
     order: list = []
     switcher, ble = _switcher_with_ble_listeners(monkeypatch, order)
     ble_start = AsyncMock(wraps=ble.start)
     monkeypatch.setattr(ble, "start", ble_start)
     hung = _hung_subprocess()
-    pidof = MagicMock()
-    pidof.returncode = 0 if stock_service == "still_running" else 1
-    pidof.communicate = AsyncMock(
-        return_value=(b"1234\n" if stock_service == "still_running" else b"", b"")
-    )
-    launches: list = []
-
-    async def exec_(*args, **_kwargs):
-        if "pidof" in args[2]:
-            return pidof
-        launches.append(args[2])
-        return _ok_subprocess()
-
     try:
         with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=hung)), patch(
-            "asyncio.create_subprocess_exec", AsyncMock(side_effect=exec_)
-        ):
+            "asyncio.create_subprocess_exec", AsyncMock(return_value=_ok_subprocess())
+        ) as launch:
             res = await asyncio.wait_for(switcher.switch_to_custom(), timeout=5.0)
         hung.kill.assert_called_once()
         assert ble_start.await_count == 1
-        assert len(launches) == 1  # the kiosk is back on screen either way
-        if stock_service == "stopped":
+        assert launch.call_count == 1  # the kiosk is back on screen either way
+        if port == "free":
             assert res["status"] == "success"
             switcher.motor_bridge.initialize.assert_awaited_once()
+            return
+        assert res["status"] == "error"
+        switcher.motor_bridge.initialize.assert_not_awaited()
+        if port == "held":
+            assert "still held by pid 4321 (com.riptlabs.mcb.service)" in res["message"]
         else:
-            assert res["status"] == "error"
-            assert "com.riptlabs.mcb.service is still running" in res["message"]
-            switcher.motor_bridge.initialize.assert_not_awaited()
+            assert "could not check whether it is free" in res["message"]
     finally:
         await ble.disconnect_all()
 

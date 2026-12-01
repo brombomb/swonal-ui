@@ -2,12 +2,14 @@
 from __future__ import annotations
 
 import asyncio
+import errno
 import functools
 import logging
+import os
 import shlex
 import subprocess
 from urllib.parse import urlparse
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from src.motor_bridge import DisengageNotConfirmedError, LinkLostDuringBringUpError
 
@@ -15,7 +17,6 @@ logger = logging.getLogger("tonal-daemon.switcher")
 
 STOCK_APP_PACKAGE = "com.tonal.apps.machineclient2.beta"
 LAUNCHER_PACKAGE = "com.tonal.tonallauncher"
-MCB_SERVICE_PACKAGE = "com.riptlabs.mcb.service"  # the stock motor service; holds /dev/ttyACM0
 SWONAL_KIOSK_COMPONENT = "com.swonal.kiosk/.ui.MainActivity"
 
 # Each su command of a switch must finish within this, or it is killed. A switch holds the
@@ -26,15 +27,19 @@ SU_COMMAND_TIMEOUT_SEC = 30.0
 # The stock-app teardown on Switch to Custom gets longer: if it is cut short, Stock may still hold
 # the serial port (measured: about 12 s).
 STOCK_TEARDOWN_TIMEOUT_SEC = 90.0
+# Where the motor-port holder check looks (a test points it at a fake tree), and how long it may
+# take: it lists every process's open files.
+PROC_ROOT = "/proc"
+PORT_HOLDER_SCAN_TIMEOUT_SEC = 10.0
 
 
 class SuCommandTimeout(RuntimeError):
     """A switch's su command didn't finish within its time limit (it was killed)."""
 
 
-class StockMotorServiceStillRunning(RuntimeError):
-    """Switch to Custom: the Stock teardown timed out and the stock motor service still runs, so
-    the motor link was not opened."""
+class MotorPortStillHeld(RuntimeError):
+    """Switch to Custom: the Stock teardown timed out and another process still has the motor
+    port open (or that couldn't be checked), so the motor link was not opened."""
 
 
 async def _communicate_bounded(
@@ -59,19 +64,60 @@ async def _communicate_bounded(
         raise SuCommandTimeout("%s did not finish within %.0f s (killed)" % (what, timeout)) from None
 
 
-async def _stock_motor_service_running() -> bool:
-    """True if the stock motor service still has a process, or if that can't be checked."""
+def _motor_port_holders(ports: List[str], proc_root: str, own_pid: int) -> List[str]:
+    """The other processes that have one of `ports` (or any /dev/ttyACM*) open, as "pid (cmdline)".
+
+    Reads the fd links under `proc_root`, as root can for every process (the daemon runs as root).
+    A process or fd that vanishes while it is read (ENOENT, ESRCH), or an fd link that can't be
+    read (EACCES), is skipped. Anything else raises: the caller then can't tell, and treats the
+    port as held."""
+    vanished = (errno.ENOENT, errno.ESRCH)
+    holders: List[str] = []
+    for name in os.listdir(proc_root):
+        if not name.isdigit() or int(name) == own_pid:
+            continue
+        fd_dir = os.path.join(proc_root, name, "fd")
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError as exc:
+            if exc.errno in vanished:
+                continue
+            raise
+        for fd in fds:
+            try:
+                target = os.readlink(os.path.join(fd_dir, fd))
+            except OSError as exc:
+                if exc.errno in vanished or exc.errno == errno.EACCES:
+                    continue
+                raise
+            if target in ports or target.startswith("/dev/ttyACM"):
+                try:
+                    with open(os.path.join(proc_root, name, "cmdline"), "rb") as f:
+                        cmdline = f.read().replace(b"\0", b" ").decode("utf-8", "replace").strip()
+                except OSError:
+                    cmdline = ""
+                holders.append("%s (%s)" % (name, cmdline) if cmdline else name)
+                break
+    return holders
+
+
+async def _motor_port_still_held(ports: List[str]) -> Optional[str]:
+    """None if no other process has the motor port open; otherwise what holds it, or why that
+    couldn't be checked (then it counts as held)."""
+    loop = asyncio.get_running_loop()
     try:
-        proc = await asyncio.create_subprocess_exec(
-            "su", "-c", "pidof %s" % MCB_SERVICE_PACKAGE,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        holders = await asyncio.wait_for(
+            loop.run_in_executor(
+                None, _motor_port_holders, ports, PROC_ROOT, os.getpid()
+            ),
+            PORT_HOLDER_SCAN_TIMEOUT_SEC,
         )
-        out, _err = await _communicate_bounded(proc, "pidof %s" % MCB_SERVICE_PACKAGE)
     except Exception as exc:
-        logger.warning("Could not check for %s (%s): assuming it still runs", MCB_SERVICE_PACKAGE, exc)
-        return True
-    # pidof exits 1 and prints nothing when there is no such process.
-    return proc.returncode == 0 and bool(out.strip())
+        logger.warning("Could not check who has the motor port open (%s): treating it as held", exc)
+        return "could not check whether it is free (%s)" % (exc or type(exc).__name__)
+    if holders:
+        return "still held by pid %s" % ", ".join(holders)
+    return None
 
 
 def _one_transition_at_a_time(method: Any) -> Any:
@@ -204,14 +250,19 @@ class ModeSwitcher:
             #    still up and the motor held in FAULT), or the link was lost during the bring-up
             #    (FAULT; the telemetry loop reconnects, disengage first): finish the handoff so the
             #    kiosk is back on screen (it can retry), then report the error.
-            #    After a teardown that timed out, don't open the port while the stock motor
-            #    service may still be using it (the serial lock is only advisory): skip the motor,
-            #    still restart BLE and the kiosk, and report it.
+            #    After a teardown that timed out, don't open the port while another process (the
+            #    stock motor service) may still have it open (the serial lock is only advisory):
+            #    skip the motor, still restart BLE and the kiosk, and report it.
             held: Optional[RuntimeError] = None
-            if teardown_timed_out and await _stock_motor_service_running():
-                held = StockMotorServiceStillRunning(
-                    "Stock teardown timed out and %s is still running: the motor link was not "
-                    "opened; switch to Custom Mode again" % MCB_SERVICE_PACKAGE
+            port_problem: Optional[str] = None
+            if teardown_timed_out:
+                port_problem = await _motor_port_still_held(
+                    [getattr(self.motor_bridge, "_configured_port", "/dev/ttyACM0")]
+                )
+            if port_problem is not None:
+                held = MotorPortStillHeld(
+                    "Stock teardown timed out and the motor port is %s: the motor link was not "
+                    "opened; switch to Custom Mode again" % port_problem
                 )
             else:
                 try:
