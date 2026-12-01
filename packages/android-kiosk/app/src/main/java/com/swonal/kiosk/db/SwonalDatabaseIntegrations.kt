@@ -564,6 +564,27 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
         s.bindText(2, oldId)
         s.step()
     }
+    // The newer fields follow the newer row as a sync write would: an unset one there keeps the other row's
+    // value (unset = not known, as in a pull), and muscleGroup / unilateral move the stored list and sides
+    // along. Worked out here; the merge below writes them.
+    fun storedFieldsOf(id: String): Triple<Long, Pair<String, Boolean>, StoredExerciseFields>? =
+        c.prepare("SELECT updated_at_ms, muscle_group, unilateral, muscle_groups, place, sides, tracking FROM exercises WHERE id = ?").useStmt { s ->
+            s.bindText(1, id)
+            if (s.step()) Triple(s.getLong(0), s.getText(1) to (s.getInt(2) != 0), readStoredExerciseFields(s, 3)) else null
+        }
+    val oldFields = storedFieldsOf(oldId)
+    val mergedFields = storedFieldsOf(newId)?.let { (canonicalStamp, _, canonical) ->
+        val (oldStamp, oldLegacy, old) = oldFields ?: return@let canonical
+        if (oldStamp <= canonicalStamp) return@let canonical
+        val groups = ExerciseFields.resolveMuscleGroupsWrite(oldLegacy.first, old.muscleGroups, canonical.muscleGroups)
+        val sides = ExerciseFields.resolveSidesWrite(old.sides, oldLegacy.second, canonical.sides)
+        StoredExerciseFields(
+            muscleGroups = groups.muscleGroups ?: canonical.muscleGroups,
+            place = old.place ?: canonical.place,
+            sides = sides.sides ?: canonical.sides,
+            tracking = old.tracking ?: canonical.tracking
+        )
+    }
     // The canonical row may already be here (the insert below is then ignored): merge the old row into it,
     // last writer wins on updated_at_ms, so a newer local edit or deletion isn't lost, and the result stays
     // dirty if either row was. No-op when the canonical row is absent.
@@ -583,10 +604,7 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
             allowed_rotations = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.allowed_rotations ELSE exercises.allowed_rotations END,
             allowed_angles = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.allowed_angles ELSE exercises.allowed_angles END,
             deleted_at_ms = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.deleted_at_ms ELSE exercises.deleted_at_ms END,
-            muscle_groups = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.muscle_groups ELSE exercises.muscle_groups END,
-            place = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.place ELSE exercises.place END,
-            sides = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.sides ELSE exercises.sides END,
-            tracking = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.tracking ELSE exercises.tracking END,
+            muscle_groups = ?, place = ?, sides = ?, tracking = ?,
             updated_at_ms = MAX(o.updated_at_ms, exercises.updated_at_ms),
             dirty_sync = MAX(o.dirty_sync, exercises.dirty_sync)
         FROM exercises AS o
@@ -595,8 +613,12 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
     ).useStmt { s ->
         // The old row's name was set aside above; the canonical row takes the real one if the old row wins.
         s.bindText(1, existingOld.name)
-        s.bindText(2, newId)
-        s.bindText(3, oldId)
+        bindNullableText(s, 2, mergedFields?.muscleGroups?.let { ExerciseFields.encodeMuscleGroups(it) })
+        bindNullableText(s, 3, mergedFields?.place)
+        bindNullableText(s, 4, mergedFields?.sides)
+        bindNullableText(s, 5, mergedFields?.tracking)
+        s.bindText(6, newId)
+        s.bindText(7, oldId)
         s.step()
     }
     c.prepare(

@@ -178,7 +178,7 @@ class ExerciseIdRemapDbTest {
         val canonical = listOf("[\"Back\"]", "tonal", "together", "reps")
         val local = listOf("[\"Back\",\"Biceps\"]", "off-tonal", "alternating", "time")
 
-        // The local row is newer: its fields win, including a cleared (unset) place.
+        // The local row is newer: its fields win; one it has no value for (place) keeps the canonical's.
         val db = SwonalDatabase(":memory:")
         try {
             db.insertExercise("srv-1", "Seated Row", "Canonical", "canonical", updatedAtMs = 100, dirty = false)
@@ -188,10 +188,28 @@ class ExerciseIdRemapDbTest {
 
             db.applyPulledSync(staleServerCopy())
 
-            assertEquals(listOf(local[0], null, local[2], local[3]), db.fields("srv-1"))
+            assertEquals(listOf(local[0], canonical[1], local[2], local[3]), db.fields("srv-1"))
             assertNull(db.row("local-1"))
         } finally {
             db.close()
+        }
+
+        // A newer local row written before these fields existed (all unset) keeps the canonical's values,
+        // with its muscleGroup moved to the front of the list and its unilateral applied to sides.
+        val db3 = SwonalDatabase(":memory:")
+        try {
+            db3.insertExercise("srv-1", "Seated Row", "Canonical", "canonical", updatedAtMs = 100, dirty = false)
+            db3.insertExercise("local-1", "Cable Row", "Local", "local edit", updatedAtMs = 300, dirty = true)
+            db3.setFields("srv-1", "[\"Back\",\"Biceps\"]", "off-tonal", "alternating", "time")
+            db3.setFields("local-1", null, null, null, null)
+
+            db3.applyPulledSync(staleServerCopy())
+
+            // muscleGroup "Local" goes in front; unilateral false turns alternating into together.
+            assertEquals(listOf("[\"Local\",\"Back\",\"Biceps\"]", "off-tonal", "together", "time"), db3.fields("srv-1"))
+            assertNull(db3.row("local-1"))
+        } finally {
+            db3.close()
         }
 
         // The canonical row is newer: its fields stay.
