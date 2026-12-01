@@ -168,6 +168,8 @@ class ExerciseCatalogReconcileTest {
         assertTrue(withEntry("bench-press") { it.copy(muscleGroups = emptyList()) }.validate().any { "muscleGroups is empty" in it })
         assertTrue(withEntry("bench-press") { it.copy(muscleGroups = listOf("Chest", " ")) }.validate().any { "blank value" in it })
         assertTrue(withEntry("bench-press") { it.copy(muscleGroups = listOf("Chest", "Chest")) }.validate().any { "duplicate" in it })
+        assertTrue(withEntry("bench-press") { it.copy(muscleGroups = listOf("Chest", " Back ")) }.validate().any { "spaces around it" in it })
+        assertTrue(withEntry("bench-press") { it.copy(muscleGroup = " Chest", muscleGroups = listOf(" Chest")) }.validate().any { "spaces around it" in it })
         assertTrue(withEntry("bench-press") { it.copy(muscleGroups = listOf("Arms", "Chest")) }.validate().any { "muscleGroups[0]" in it })
         assertTrue(withEntry("bench-press") { it.copy(place = "gym") }.validate().any { "place gym" in it })
         assertTrue(withEntry("bench-press") { it.copy(sides = "both") }.validate().any { "sides both" in it })

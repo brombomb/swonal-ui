@@ -297,7 +297,12 @@ class BuiltInExerciseCatalog(
             if (e.name.isBlank()) errors += "$at: name is blank"
             if (e.muscleGroup.isBlank()) errors += "$at: muscleGroup is blank"
             if (e.muscleGroups.isEmpty()) errors += "$at: muscleGroups is empty"
-            if (e.muscleGroups.any { it.isBlank() }) errors += "$at: muscleGroups has a blank value"
+            if (e.muscleGroups.any { it.isBlank() }) {
+                errors += "$at: muscleGroups has a blank value"
+            } else if (e.muscleGroups.any { it != it.trim() }) {
+                // Stored trimmed (encodeMuscleGroups), so an untrimmed value would hash differently from its row.
+                errors += "$at: muscleGroups has a value with spaces around it"
+            }
             if (e.muscleGroups.toSet().size != e.muscleGroups.size) errors += "$at: muscleGroups has a duplicate"
             if (e.muscleGroups.isNotEmpty() && e.muscleGroups[0] != e.muscleGroup) errors += "$at: muscleGroup must be muscleGroups[0]"
             if (e.place !in ExerciseFields.PLACES) errors += "$at: place ${e.place} is not one of ${ExerciseFields.PLACES.joinToString(", ")}"

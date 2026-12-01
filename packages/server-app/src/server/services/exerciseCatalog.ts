@@ -118,6 +118,8 @@ export function validateCatalog(
     const groups = Array.isArray(e.muscleGroups) ? e.muscleGroups : [];
     if (groups.length === 0) errors.push(`${at}: muscleGroups is empty`);
     if (groups.some((g) => typeof g !== 'string' || g.trim() === '')) errors.push(`${at}: muscleGroups has a blank value`);
+    // Stored trimmed (serializeMuscleGroups), so an untrimmed value would hash differently from its row.
+    else if (groups.some((g) => g !== g.trim())) errors.push(`${at}: muscleGroups has a value with spaces around it`);
     if (new Set(groups).size !== groups.length) errors.push(`${at}: muscleGroups has a duplicate`);
     if (groups.length > 0 && groups[0] !== e.muscleGroup) errors.push(`${at}: muscleGroup must be muscleGroups[0]`);
     if (!(PLACES as readonly string[]).includes(e.place)) errors.push(`${at}: place ${e.place} is not one of ${PLACES.join(', ')}`);
