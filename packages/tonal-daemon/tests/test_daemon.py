@@ -3555,6 +3555,65 @@ async def test_latch_on_during_an_idle_reinit_is_disengaged_by_the_guard(monkeyp
         await _stop_loop(bridge)
 
 
+async def test_guard_is_back_on_after_a_possibly_on_bring_up_whose_handshake_failed(monkeypatch):
+    """A bring-up that may find the weight on leaves the latch to its own disengage. If its
+    handshake fails before that disengage is sent, the guard must not stay stood down: in FAULT
+    it disengages the latch that still reads on."""
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
+    bridge._last_enable_cmd_ts = 0.0  # the enable was long ago: no settle time hides the guard
+
+    def handshake_fails():
+        raise RuntimeError("bring-up handshake timed out")
+
+    ctrl.bring_up = handshake_fails
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    try:
+        mark = len(log)
+        with pytest.raises(RuntimeError, match="handshake timed out"):
+            await bridge.initialize()
+        assert bridge.state == "FAULT" and ctrl.telemetry.device_enabled is True
+        bridge.update_heartbeat()
+        assert await _wait_for(
+            lambda: "disable_resistance" in _motor_writes(log, "ctrl", mark), timeout=3.0
+        ), "the guard stayed stood down after the failed bring-up"
+        assert any(e.get("reason") == "UNCOMMANDED_HARDWARE_ENGAGE" for e in events)
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_guard_watches_the_arm_queries_after_a_confirmed_bring_up_disengage(monkeypatch):
+    """Once a possibly-on bring-up has confirmed its disengage, the latch is the guard's again for
+    the rest of the bring-up: a latch that comes on during the arm-sensor queries is disengaged
+    before the bring-up ends."""
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
+    bridge._last_enable_cmd_ts = 0.0
+    calls = [0]
+
+    def slow_send_raw(*_args, **_kwargs):  # the first arm query: the board latches on meanwhile
+        calls[0] += 1
+        if calls[0] == 1:
+            ctrl._new_sample(device_enabled=True)
+            time.sleep(1.5)
+
+    ctrl.send_raw = slow_send_raw
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+    try:
+        mark = len(log)
+        init = asyncio.ensure_future(bridge.initialize())
+        assert await _wait_for(
+            lambda: _motor_writes(log, "ctrl", mark).count("disable_resistance") >= 2, timeout=1.4
+        ), "the guard waited for the bring-up to end"
+        assert not init.done()  # still in the arm queries
+        assert any(e.get("reason") == "UNCOMMANDED_HARDWARE_ENGAGE" for e in events)
+        await init
+        assert ctrl.telemetry.device_enabled is False
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+    finally:
+        await _stop_loop(bridge)
+
+
 @pytest.mark.parametrize("board", ["confirms_off", "latch_stays_on"])
 async def test_reinit_from_weight_on_raises_no_uncommanded_engage_alarm(monkeypatch, board):
     """A re-init that starts with the weight on reads FAULT while its handshake runs, with the
