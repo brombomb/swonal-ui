@@ -4262,6 +4262,49 @@ async def test_reinit_from_weight_on_raises_no_uncommanded_engage_alarm(monkeypa
         await _stop_loop(bridge)
 
 
+def _held_handshake(ctrl, fails: bool = False):
+    """Make the fake's bring_up() stay in its handshake until the test sets `release` (then
+    raise, if `fails`). Returns the threading Events (entered, release)."""
+    entered, release = threading.Event(), threading.Event()
+    real_bring_up = ctrl.bring_up
+
+    def bring_up():
+        real_bring_up()
+        entered.set()
+        if not release.wait(10.0):
+            raise RuntimeError("test never released the handshake")
+        if fails:
+            raise RuntimeError("bring-up handshake timed out")
+
+    ctrl.bring_up = bring_up
+    return entered, release
+
+
+async def test_a_reinit_that_fails_unconfirmed_counts_the_weight_on_after_a_weight_off(monkeypatch):
+    """A re-init from weight on that fails before its own disengage is confirmed still counts the
+    weight on (FAULT, weight_enabled True), even when a WEIGHT OFF sent during the handshake
+    cleared weight_enabled as its write returned and the board then gives no reading: a
+    returned write is no latch reading."""
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
+    entered, release = _held_handshake(ctrl, fails=True)
+    init = asyncio.ensure_future(bridge.initialize())
+    try:
+        assert await _wait_for(entered.is_set)
+        await asyncio.wait_for(bridge.disable_resistance(), 1.0)  # WEIGHT OFF, past the lock
+        assert bridge.weight_enabled is False  # its write returned
+        with ctrl._sample_lock:  # and the board gives no reading
+            ctrl.sends_samples = False
+            ctrl.telemetry = None
+        release.set()
+        with pytest.raises(RuntimeError, match="handshake timed out"):
+            await init
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+    finally:
+        release.set()
+        await asyncio.wait({init}, timeout=5.0)
+        await _stop_loop(bridge)
+
+
 @pytest.mark.parametrize("board", ["latch_stays_on", "latch_drops"])
 async def test_a_weight_off_during_a_reinit_from_weight_on_hands_the_latch_back_to_the_guard(
     monkeypatch, board

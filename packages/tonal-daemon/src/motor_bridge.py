@@ -810,6 +810,7 @@ class MotorBridge:
         disengage_error: Optional[BaseException] = None
         off_error: Optional[BaseException] = None
         checked = True  # False: read-only, no disengage could be sent
+        confirmed_off = False  # this bring-up's own disengage was confirmed by the board
         # The guard's own test of a commanded engagement (see _check_uncommanded_engage()), taken
         # before FAULT below would turn it into an uncommanded one.
         was_commanded_on = self.weight_enabled and was_state != "FAULT"
@@ -840,6 +841,7 @@ class MotorBridge:
                 if possibly_on:
                     try:
                         checked = await self._send_disengage_after_reconnect()
+                        confirmed_off = checked
                     except Exception as exc:
                         # Logged here too: if the rest of the bring-up then fails, only that is
                         # raised.
@@ -880,9 +882,10 @@ class MotorBridge:
         except Exception as exc:
             logger.error("Failed to bind motor controller hardware: %s", exc)
             self.state = "FAULT"
-            if possibly_on and self._hardware_reports_engaged():
-                # Not confirmed off and the board still reads the latch on: possibly on, even if
-                # a WEIGHT OFF's write returned meanwhile (that cleared weight_enabled).
+            if possibly_on and (not confirmed_off or self._hardware_reports_engaged()):
+                # Not confirmed off by this bring-up, or the board reads the latch on again
+                # since: possibly on, even if a WEIGHT OFF's write returned meanwhile (that
+                # cleared weight_enabled, but a returned write is no latch reading).
                 self.weight_enabled = True
             raise
         except asyncio.CancelledError:
