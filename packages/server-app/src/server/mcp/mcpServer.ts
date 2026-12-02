@@ -7,22 +7,53 @@ import { toApiExerciseRow } from '../utils/exerciseFields';
 import { QueuedWorkoutPayload, sessionCoordinator } from '../services/sessionState';
 import { assertExercisesExist } from '../services/exerciseValidation';
 
-export const WorkoutItemSchema = z.object({
-  exerciseId: z.string().uuid(),
-  sets: z.number().int().min(1).max(20),
-  targetReps: z.number().int().min(1).max(100),
-  mode: z.enum(['standard', 'eccentric', 'chains', 'spotter', 'burnout', 'smart_flex']).default('standard'),
-  modifierPct: z.number().int().min(0).max(100).default(0),
-  targetWeightLb: z.number().positive(),
-  // Per-item attachment; null/absent = the lifter's default, else the exercise's own. Case and
-  // surrounding spaces are ignored (" rope " -> ROPE), as in normalizeAccessory; unknown values are dropped.
-  accessory: z
-    .preprocess(
-      (v) => (typeof v === 'string' ? v.trim().toUpperCase() : v),
-      z.enum(['HANDLES', 'BAR', 'ROPE']).nullish()
-    )
-    .catch(null),
-});
+const EXPERIMENTAL_MODES = new Set<string>([
+  'bell_eccentric',
+  'reverse_chains_eccentric',
+  'chains_eccentric',
+  'quadratic_eccentric',
+  'perturbation',
+  'reverse_chains',
+  'eccentric_reduction',
+]);
+
+export const WorkoutItemSchema = z
+  .object({
+    exerciseId: z.string().uuid(),
+    sets: z.number().int().min(1).max(20),
+    targetReps: z.number().int().min(1).max(100),
+    mode: z
+      .enum([
+        'standard',
+        'eccentric',
+        'chains',
+        'spotter',
+        'burnout',
+        'smart_flex',
+        'bell_eccentric',
+        'reverse_chains_eccentric',
+        'chains_eccentric',
+        'quadratic_eccentric',
+        'perturbation',
+        'reverse_chains',
+        'eccentric_reduction',
+      ])
+      .default('standard'),
+    modifierPct: z.number().int().min(0).max(100).optional(),
+    targetWeightLb: z.number().positive(),
+    // Per-item attachment; null/absent = the lifter's default, else the exercise's own. Case and
+    // surrounding spaces are ignored (" rope " -> ROPE), as in normalizeAccessory; unknown values are dropped.
+    accessory: z
+      .preprocess(
+        (v) => (typeof v === 'string' ? v.trim().toUpperCase() : v),
+        z.enum(['HANDLES', 'BAR', 'ROPE']).nullish()
+      )
+      .catch(null),
+  })
+  .transform((item) => ({
+    ...item,
+    modifierPct: item.modifierPct ?? (EXPERIMENTAL_MODES.has(item.mode) ? 25 : 0),
+  }));
 
 export const WorkoutBlockSchema = z.object({
   blockType: z.enum(['WARMUP', 'STRAIGHT_SET', 'SUPERSET', 'CIRCUIT']),

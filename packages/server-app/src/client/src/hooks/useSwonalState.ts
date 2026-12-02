@@ -3,6 +3,7 @@ import {
   AccessoryType,
   DynamicMode,
   Exercise,
+  modeSupportsModifier,
   MusicDevice,
   MusicPlaybackState,
   MusicPlaylist,
@@ -215,6 +216,8 @@ export function useSwonalState() {
 
   const [telemetry, setTelemetry] = useState<TelemetryFrame>(DEFAULT_TELEMETRY);
   const [daemonConnected, setDaemonConnected] = useState(false);
+  const [experimentalModesEnabled, setExperimentalModesEnabledState] = useState(false);
+  const experimentalModesSeqRef = useRef(0);
   const [wsConnected, setWsConnected] = useState(false);
   const [safetyEvent, setSafetyEvent] = useState<SafetyEvent | null>(null);
   const [lastPrBanner, setLastPrBanner] = useState<string | null>(null);
@@ -499,6 +502,7 @@ export function useSwonalState() {
   }, []);
 
   const refreshBootstrap = useCallback(async () => {
+    const expSeqBefore = experimentalModesSeqRef.current;
     const resp = await fetch('/api/state');
     if (!resp.ok) return;
     const data = (await resp.json()) as {
@@ -507,6 +511,7 @@ export function useSwonalState() {
       templates: WorkoutTemplate[];
       sessionState: SharedSessionState;
       daemonConnected: boolean;
+      experimentalModesEnabled?: boolean;
     };
     setUsers(data.users);
     setExercises(data.exercises);
@@ -515,6 +520,9 @@ export function useSwonalState() {
     applySharedSessionId(data.sessionState?.activeSessionId);
     setSessionState(data.sessionState);
     setDaemonConnected(data.daemonConnected);
+    if (experimentalModesSeqRef.current === expSeqBefore) {
+      setExperimentalModesEnabledState(Boolean(data.experimentalModesEnabled));
+    }
 
     if (!selectedExerciseId && data.exercises.length > 0) {
       const bench = data.exercises.find((e) => e.name === 'Bench Press') ?? data.exercises[0];
@@ -769,6 +777,13 @@ export function useSwonalState() {
               timestamp: Date.now(),
             });
             soundEngine.playSafetyCutout(activeProviderIdRef.current, activeUserIdRef.current);
+          } else if (msg.type === 'experimental_modes_updated') {
+            if (typeof msg.enabled === 'boolean') {
+              experimentalModesSeqRef.current += 1;
+              setExperimentalModesEnabledState(msg.enabled);
+            } else {
+              void refreshBootstrapRef.current();
+            }
           } else if (
             msg.type === 'users_updated' ||
             msg.type === 'user_updated' ||
@@ -827,15 +842,18 @@ export function useSwonalState() {
   const setWeight = useCallback(
     (weightLb: number, profile: DynamicMode = telemetry.profile_mode, modifierPct = telemetry.modifier_pct) => {
       const clamped = Math.min(200, Math.max(5, Math.round(weightLb * 2) / 2));
-      const multiplier = 1 + (profile === 'eccentric' || profile === 'chains' ? modifierPct / 100 : 0);
+      const supportsMod = modeSupportsModifier(profile);
+      const maxMod = profile === 'chains' ? 100 : 60;
+      const effMod = supportsMod ? Math.max(0, Math.min(maxMod, Math.round(modifierPct))) : 0;
+      const multiplier = 1 + effMod / 100;
       const safeTarget =
-        clamped * multiplier > 200 ? Math.floor((200 / multiplier) * 2) / 2 : clamped;
+        clamped * multiplier > 200 ? Math.max(5, Math.floor((200 / multiplier) * 2) / 2) : clamped;
 
       sendWs({
         type: 'set_weight',
         weight_lb: safeTarget,
         profile,
-        modifier_pct: profile === 'standard' || profile === 'spotter' || profile === 'burnout' ? 0 : modifierPct,
+        modifier_pct: effMod,
       });
     },
     [sendWs, telemetry.profile_mode, telemetry.modifier_pct]
@@ -856,7 +874,7 @@ export function useSwonalState() {
 
   const setWeightMode = useCallback(
     (mode: DynamicMode, modifierPct?: number) => {
-      const defaultPct = mode === 'eccentric' || mode === 'chains' ? 25 : 0;
+      const defaultPct = modeSupportsModifier(mode) ? 25 : 0;
       setWeight(telemetry.target_weight_lb, mode, modifierPct ?? defaultPct);
     },
     [setWeight, telemetry.target_weight_lb]
@@ -1642,6 +1660,21 @@ export function useSwonalState() {
     };
   }, [webPlayerEnabled, activeProviderId, musicState.isConnected, activeUser?.id, refreshMusic]);
 
+  const setExperimentalModesEnabled = useCallback(async (enabled: boolean) => {
+    const reqSeq = ++experimentalModesSeqRef.current;
+    const resp = await fetch('/api/admin/experimental-modes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    });
+    if (!resp.ok) {
+      throw new Error('Failed to update experimental modes setting');
+    }
+    if (experimentalModesSeqRef.current === reqSeq) {
+      setExperimentalModesEnabledState(enabled);
+    }
+  }, []);
+
   return {
     users,
     activeUser,
@@ -1731,5 +1764,7 @@ export function useSwonalState() {
     refreshBootstrap,
     refreshUserHistory,
     subscribeLiveTelemetry,
+    experimentalModesEnabled,
+    setExperimentalModesEnabled,
   };
 }

@@ -91,6 +91,7 @@ data class KioskUiState(
     val telemetryDisplayMode: TelemetryDisplayMode = TelemetryDisplayMode.ALWAYS,
     val soundMuted: Boolean = false,
     val developerMode: Boolean = false,
+    val experimentalModesEnabled: Boolean = false,
     val musicProviders: List<MusicProviderInfo> = emptyList(),
     val musicState: MusicPlaybackState = MusicPlaybackState(),
     val musicDevices: List<MusicDevice> = emptyList(),
@@ -578,6 +579,7 @@ class SwonalRepository(
             telemetryDisplayMode = prefs.telemetryDisplayMode,
             soundMuted = prefs.soundMuted,
             developerMode = prefs.developerMode,
+            experimentalModesEnabled = prefs.experimentalModesEnabled,
             users = initialCachedUsers,
             exercises = initialCachedExercises,
             // Not a selection: [KioskUiState.activeExercise] already shows the first exercise while
@@ -740,6 +742,13 @@ class SwonalRepository(
      * [LOG_SET_WAIT_MS]); the automatic logs (release, Auto-Complete timer) skip when it is held.
      */
     private val logSetMutex = Mutex()
+    private val experimentalSyncMutex = Mutex()
+    private val experimentalSyncPending = AtomicBoolean(prefs.experimentalModesSyncPending)
+
+    private fun setExperimentalSyncPending(pending: Boolean) {
+        experimentalSyncPending.set(pending)
+        prefs.experimentalModesSyncPending = pending
+    }
     /**
      * Bumped (under [telemetryLock]) each time a saved set shows as logged, with
      * [lastCommittedSetKey] the set ([setKeyOf]) it was, so a waiting tap can tell whether its own
@@ -844,6 +853,9 @@ class SwonalRepository(
                     if (connected) {
                         val health = localDaemon.fetchDirectHealth()
                         if (health != null) applyDaemonHealth(health)
+                        if (prefs.experimentalModesEnabled || experimentalSyncPending.get()) {
+                            syncExperimentalModesToDaemon(reportFailure = false)
+                        }
                     }
                 }
             }
@@ -2267,6 +2279,13 @@ class SwonalRepository(
      */
     private fun engageHandoff(held: String?, ws: WebSocket?): MotorAccessoryGate.Handoff {
         if (ws == null) return MotorAccessoryGate.Handoff.NOT_SENT
+        if (experimentalSyncPending.get() && !prefs.experimentalModesEnabled) {
+            _effectsFlow.tryEmit(
+                KioskEffect.ShowMessage("Confirming experimental modes off with motor daemon — try again in a moment.")
+            )
+            scope.launch { syncExperimentalModesToDaemon(reportFailure = true) }
+            return MotorAccessoryGate.Handoff.NOT_SENT
+        }
         val viaLocal = ws === localDaemon.currentSocket()
         if (held != null) {
             if (!sendAccessoryOn(ws, viaLocal, held, requireDisengaged = false)) return MotorAccessoryGate.Handoff.NOT_SENT
@@ -2656,6 +2675,12 @@ class SwonalRepository(
         // Never send outside the daemon's range: it would refuse, after the optimistic update
         // below already showed the refused weight.
         val command = weightCommandFor(weightLb, profileMode, modifierPct)
+        if (Units.isExperimentalMode(command.mode) && !prefs.experimentalModesEnabled) {
+            _effectsFlow.tryEmit(
+                KioskEffect.ShowMessage("Experimental resistance modes are disabled. Opt in under Admin & System settings.")
+            )
+            return MotorSend.REFUSED
+        }
         // It becomes the newest weight once a socket takes it, or it is owed (weightIntentSeq): one
         // an earlier refusal left owed no longer applies then. Until then that one still does.
         val requireDisengaged = !allowWhileEngaged
@@ -2693,10 +2718,69 @@ class SwonalRepository(
         setWeight(nextLb, current.profileMode, current.modifierPct, allowWhileEngaged = true)
     }
 
+    fun setExperimentalModesEnabled(enabled: Boolean): Boolean {
+        if (_uiStateFlow.value.authRequired) return false
+        val wasEnabled = prefs.experimentalModesEnabled
+        prefs.experimentalModesEnabled = enabled
+        _uiStateFlow.update { it.copy(experimentalModesEnabled = enabled) }
+        if (enabled || wasEnabled) {
+            setExperimentalSyncPending(true)
+        }
+        emitRawLocalBroadcast(
+            SwonalJson.encodeToString(
+                buildJsonObject {
+                    put("type", "experimental_modes_updated")
+                    put("enabled", enabled)
+                }
+            )
+        )
+        scope.launch {
+            syncExperimentalModesToDaemon(reportFailure = true)
+        }
+        return true
+    }
+
+    private suspend fun syncExperimentalModesToDaemon(reportFailure: Boolean) {
+        experimentalSyncMutex.withLock {
+            while (true) {
+                val desired = prefs.experimentalModesEnabled
+                val ok = localDaemon.setExperimentalModesDirect(desired)
+                if (!ok) {
+                    setExperimentalSyncPending(true)
+                    if (reportFailure) {
+                        _effectsFlow.tryEmit(
+                            KioskEffect.ShowMessage(
+                                "Could not sync experimental modes to motor daemon; will retry on reconnect."
+                            )
+                        )
+                    }
+                    return
+                }
+                if (!desired) {
+                    val current = _telemetryFlow.value
+                    if (Units.isExperimentalMode(current.profileMode) && !isWeightCurrentlyEngaged()) {
+                        setWeight(current.targetWeightLb, "standard", 0, allowWhileEngaged = false)
+                    }
+                }
+                // Re-check in case another toggle arrived while our HTTP call was in flight
+                if (prefs.experimentalModesEnabled == desired) {
+                    setExperimentalSyncPending(false)
+                    return
+                }
+            }
+        }
+    }
+
     fun setDynamicMode(mode: String) {
         if (_uiStateFlow.value.authRequired) return
         val current = _telemetryFlow.value
         val norm = mode.lowercase(Locale.US)
+        if (Units.isExperimentalMode(norm) && !prefs.experimentalModesEnabled) {
+            _effectsFlow.tryEmit(
+                KioskEffect.ShowMessage("Experimental resistance modes are disabled. Opt in under Admin & System settings.")
+            )
+            return
+        }
         val targetPct = if (current.profileMode.equals(norm, ignoreCase = true) && current.modifierPct > 0) {
             Units.clampModifierPctForMode(norm, current.modifierPct)
         } else {
@@ -2709,7 +2793,7 @@ class SwonalRepository(
         if (_uiStateFlow.value.authRequired || deltaPct == 0) return
         val current = _telemetryFlow.value
         val norm = current.profileMode.lowercase(Locale.US)
-        if (norm !in setOf("eccentric", "chains", "smart_flex")) return
+        if (!Units.modeSupportsModifier(norm)) return
         val bounded = Units.clampModifierPctForMode(norm, current.modifierPct + deltaPct)
         if (bounded == current.modifierPct) return
         if (deltaPct < 0 && bounded > current.modifierPct) return
@@ -2721,7 +2805,7 @@ class SwonalRepository(
         if (_uiStateFlow.value.authRequired) return
         val current = _telemetryFlow.value
         val norm = current.profileMode.lowercase(Locale.US)
-        if (norm !in setOf("eccentric", "chains", "smart_flex")) return
+        if (!Units.modeSupportsModifier(norm)) return
         val bounded = Units.clampModifierPctForMode(norm, pct)
         setWeight(current.targetWeightLb, norm, bounded, allowWhileEngaged = true)
     }
