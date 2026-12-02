@@ -829,22 +829,39 @@ def test_motor_port_holders_reads_the_fd_links(tmp_path):
     assert mode_switcher_mod._motor_port_holders(["/dev/ttyACM0"], str(free), _os.getpid()) == []
 
 
-async def test_a_cut_short_command_is_tracked_until_its_pipes_close():
+async def test_a_cut_short_command_is_tracked_until_its_pipes_close(tmp_path):
     """A real subprocess: its direct child (as the su client) is killed and reaped at once, while
-    a background child it started (as the command Magisk runs) keeps the pipes open for 2 s. The
-    switch doesn't wait for that child; the recorded future completes when it exits."""
+    a background child it started (as the command Magisk runs) keeps the pipes open until the
+    test releases it. The cleanup returns while that child still waits; the recorded future
+    completes once it has exited."""
+    import shlex
+
+    release = tmp_path / "release"
     proc = await asyncio.create_subprocess_shell(
-        "(sleep 2) & exec sleep 100", stdout=subprocess.PIPE, stderr=subprocess.PIPE
+        "(while [ ! -e %s ]; do sleep 0.05; done) & exec sleep 100" % shlex.quote(str(release)),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
     )
     unfinished: list = []
-    started = time.monotonic()
-    with pytest.raises(mode_switcher_mod.SuCommandTimeout):
-        await mode_switcher_mod._communicate_bounded(proc, "test command", 0.2, unfinished)
-    assert time.monotonic() - started < 1.5  # the killed client's exit, not the pipes
-    assert proc.returncode is not None
-    [(what, fut)] = unfinished
-    assert what == "test command" and not fut.done()  # the background child holds the pipes
-    await asyncio.wait_for(fut, 4.0)
+    cleanup = asyncio.ensure_future(
+        mode_switcher_mod._communicate_bounded(proc, "test command", 0.2, unfinished)
+    )
+    try:
+        # Returns on the killed client's exit, not on the pipes, which stay open until released.
+        await asyncio.wait({cleanup}, timeout=10.0)
+        assert cleanup.done()
+        with pytest.raises(mode_switcher_mod.SuCommandTimeout):
+            cleanup.result()
+        assert proc.returncode is not None
+        [(what, fut)] = unfinished
+        assert what == "test command" and not fut.done()  # the background child holds the pipes
+        release.touch()
+        await asyncio.wait_for(fut, 10.0)
+    finally:
+        release.touch()
+        await asyncio.wait({cleanup}, timeout=5.0)
+        if proc.returncode is None:
+            proc.kill()
 
 
 async def test_an_fd_link_that_cannot_be_read_leaves_the_motor_port_unchecked(
