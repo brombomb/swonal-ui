@@ -426,8 +426,8 @@ class MotorBridge:
         self._bring_up_active = False
         # True from the start of a bring-up that will send its own disengage to end an engagement
         # the daemon commanded (e.g. a re-init from ACTIVE_WEIGHT_ON) until that disengage has
-        # been confirmed or has failed: meanwhile the uncommanded-engage guard leaves the latch
-        # to it.
+        # been confirmed or has failed, or a WEIGHT OFF has been sent meanwhile: until then the
+        # uncommanded-engage guard leaves the latch to it.
         self._bring_up_disengaging = False
         self._bring_up_offs: list = []
         self._off_epoch = 0
@@ -1328,8 +1328,13 @@ class MotorBridge:
         concurrent writes (its _write_lock), and a disengage waits for no reply, so it doesn't
         disturb the handshake. The bring-up waits for this write before releasing the lock, and
         a failure keeps it in FAULT. Bumping _off_epoch refuses enables queued before this.
+
+        It also ends a commanded engagement that the bring-up was going to disengage itself: the
+        weight was asked off, so a latch that still reads on after this is the guard's again
+        (as outside a bring-up), not left to the bring-up's own disengage after the handshake.
         """
         self._off_epoch += 1
+        self._bring_up_disengaging = False
         off = asyncio.ensure_future(self._disable_resistance_unlocked())
         self._bring_up_offs.append(off)
         # Shielded: if the caller gives up (e.g. a closed request), the write still completes

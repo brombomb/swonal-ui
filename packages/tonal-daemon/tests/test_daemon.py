@@ -3991,6 +3991,52 @@ async def test_reinit_from_weight_on_raises_no_uncommanded_engage_alarm(monkeypa
         await _stop_loop(bridge)
 
 
+@pytest.mark.parametrize("board", ["latch_stays_on", "latch_drops"])
+async def test_a_weight_off_during_a_reinit_from_weight_on_hands_the_latch_back_to_the_guard(
+    monkeypatch, board
+):
+    """A re-init from ACTIVE_WEIGHT_ON leaves the lifter's latch to its own disengage. A WEIGHT
+    OFF during its handshake ends that engagement as a commanded one: if the latch still reads
+    on after it, the guard retries the disengage within its grace time instead of waiting for
+    the handshake to end. If the board drops the latch, nothing more happens (no false alarm)."""
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
+    bridge._last_enable_cmd_ts = 0.0  # the enable was long ago: no settle time hides the guard
+    if board == "latch_stays_on":
+        ctrl.disable_takes_effect = False
+    _slow_handshake(ctrl, 2.5)  # much longer than the guard's 0.5 s grace
+    events: list = []
+    bridge.register_telemetry_callback(lambda ev: events.append(ev))
+
+    def alarms():
+        return [e for e in events if e.get("reason") == "UNCOMMANDED_HARDWARE_ENGAGE"]
+
+    try:
+        mark = len(log)
+        init = asyncio.ensure_future(bridge.initialize())
+        await asyncio.sleep(0.3)  # in the handshake; the guard leaves the latch to the bring-up
+        assert _motor_writes(log, "ctrl", mark) == []
+        await asyncio.wait_for(bridge.disable_resistance(), 1.0)  # WEIGHT OFF, past the lock
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"]
+        if board == "latch_stays_on":
+            assert await _wait_for(
+                lambda: _motor_writes(log, "ctrl", mark).count("disable_resistance") >= 2,
+                timeout=1.5,
+            ), "the guard stayed stood down after the WEIGHT OFF"
+            assert not init.done()  # still in the handshake
+            assert alarms()
+            with pytest.raises(motor_bridge_mod.DisengageNotConfirmedError):
+                await init
+            return
+        await asyncio.sleep(1.0)
+        assert not init.done()
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"]
+        await init
+        assert not alarms()
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+    finally:
+        await _stop_loop(bridge)
+
+
 @pytest.mark.parametrize("start", ["recorded_off", "fault"])
 async def test_guard_keeps_watching_an_uncommanded_latch_during_a_reinit_handshake(
     monkeypatch, start
