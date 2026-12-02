@@ -53,7 +53,7 @@ class SuCommandTimeout(RuntimeError):
 class EarlierCommandStillRunning(RuntimeError):
     """Switch to Stock: a Stock teardown or kiosk launch of an earlier Switch to Custom was cut
     short and is still running, so it could stop Stock again or bring the kiosk over it. The
-    switch stopped after sending WEIGHT OFF, before releasing anything; it can be retried."""
+    switch stopped after its WEIGHT OFF, before releasing anything; it can be retried."""
 
 
 class MotorPortStillHeld(RuntimeError):
@@ -226,8 +226,11 @@ def _weight_off_sent(bridge: Any) -> Optional[str]:
         return None
     reports_engaged = getattr(bridge, "_hardware_reports_engaged", None)
     if callable(reports_engaged) and reports_engaged():
-        return "WEIGHT OFF was sent, but the board's latest reading still shows the weight on"
-    return "WEIGHT OFF was sent, but the board hasn't confirmed it yet"
+        return (
+            "WEIGHT OFF was sent but not yet confirmed (the board's latest reading still shows "
+            "the weight on)"
+        )
+    return "WEIGHT OFF was sent but not yet confirmed by the board"
 
 
 def _one_transition_at_a_time(method: Any) -> Any:
@@ -279,16 +282,23 @@ class ModeSwitcher:
         """Zero load, release serial/BLE locks, and launch Stock Tonal app."""
         logger.info("Executing Mode Transition: CUSTOM -> STOCK TONAL APP")
 
+        # The last WEIGHT OFF failure zero_load() let pass (weight recorded off), for the
+        # refusal's wording only.
+        off_failed: Optional[Exception] = None
+
         async def zero_load() -> None:
             # Safely zero load and disable power stage.
             # If the serial FD is already stale/disconnected (Errno 5 I/O error) and weight is
             # not engaged, log and proceed to release_port() so Stock handoff isn't bricked.
             # "Not engaged" includes the board's own latch reading (_weight_possibly_on()).
+            nonlocal off_failed
             try:
                 await self.motor_bridge.disable_resistance()
+                off_failed = None
             except Exception as disable_exc:
                 if _weight_possibly_on(self.motor_bridge):
                     raise
+                off_failed = disable_exc
                 logger.warning(
                     "Ignoring disable_resistance error while weight is already off: %s",
                     disable_exc,
@@ -313,7 +323,13 @@ class ModeSwitcher:
                 # possibly on, zero_load() raises and the switch reports that failure instead.
                 await zero_load()
             if earlier:
-                sent = _weight_off_sent(self.motor_bridge)
+                if off_failed is not None:
+                    sent: Optional[str] = (
+                        "WEIGHT OFF could not be sent (%s), with the weight recorded off"
+                        % off_failed
+                    )
+                else:
+                    sent = _weight_off_sent(self.motor_bridge)
                 raise EarlierCommandStillRunning(
                     "%s still running and could undo the switch to Stock Mode, so the switch "
                     "stopped before releasing anything%s: switch to Stock Mode again in a "

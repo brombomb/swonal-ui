@@ -1333,10 +1333,13 @@ async def test_a_custom_switch_that_leaves_the_port_closed_turns_a_live_controll
             assert bridge.weight_enabled is False
             assert ctrl.telemetry.device_enabled is False
             assert "may be on" not in res["message"]
-            assert "WEIGHT OFF was sent, but the board hasn't confirmed it yet" in res["message"]
+            assert "WEIGHT OFF was sent but not yet confirmed by the board" in res["message"]
         elif off == "latch_stays_on":
             assert ctrl.telemetry.device_enabled is True
-            assert "the board's latest reading still shows the weight on" in res["message"]
+            assert (
+                "not yet confirmed (the board's latest reading still shows the weight on)"
+                in res["message"]
+            )
         else:
             assert bridge.state == "FAULT"
             assert bridge.weight_enabled is (off == "fails")
@@ -1363,7 +1366,8 @@ async def test_a_switch_to_stock_refused_for_an_earlier_command_says_only_what_i
     ble = MagicMock()
     ble.disconnect_all = AsyncMock()
     switcher = ModeSwitcher(bridge, ble, "http://192.168.1.50:3000")
-    teardown_runs = asyncio.get_running_loop().create_future()  # a cut-short teardown, still running
+    # A cut-short teardown, still running.
+    teardown_runs = asyncio.get_running_loop().create_future()
     switcher._unfinished.append((mode_switcher_mod.STOCK_TEARDOWN, teardown_runs))
     try:
         mark = len(log)
@@ -1376,14 +1380,50 @@ async def test_a_switch_to_stock_refused_for_an_earlier_command_says_only_what_i
         stock_launch.assert_not_called()
         ble.disconnect_all.assert_not_awaited()
         assert _motor_writes(log, "ctrl", mark) == ["disable_resistance", "disable_resistance"]
-        assert "weight off" not in res["message"]
+        assert "turning the weight off" not in res["message"]
+        assert "weight is off" not in res["message"]
         if board == "latch_stays_on":
-            assert "the board's latest reading still shows the weight on" in res["message"]
+            assert (
+                "not yet confirmed (the board's latest reading still shows the weight on)"
+                in res["message"]
+            )
         else:
-            assert "WEIGHT OFF was sent, but the board hasn't confirmed it yet" in res["message"]
+            assert "WEIGHT OFF was sent but not yet confirmed by the board" in res["message"]
     finally:
         teardown_runs.set_result(None)
         await _stop_loop(bridge)
+
+
+async def test_a_switch_to_stock_refused_after_a_weight_off_that_failed_says_it_was_not_sent(
+    monkeypatch,
+):
+    """A WEIGHT OFF that fails while the weight is recorded off (e.g. the link is lost) lets
+    Switch to Stock go on. If it then stops for an earlier command still running, its error says
+    the WEIGHT OFF could not be sent, not that it was."""
+    monkeypatch.setattr(mode_switcher_mod, "UNFINISHED_COMMAND_WAIT_SEC", 0.2)
+    order: list = []
+    switcher, ble = _switcher_with_ble_listeners(monkeypatch, order)
+    motor = switcher.motor_bridge
+    motor._controller = object()  # a motor link is still open (here: lost)
+    motor.disable_resistance = AsyncMock(
+        side_effect=RuntimeError("Motor board link lost: cannot send disengage")
+    )
+    # A cut-short teardown, still running.
+    teardown_runs = asyncio.get_running_loop().create_future()
+    switcher._unfinished.append((mode_switcher_mod.STOCK_TEARDOWN, teardown_runs))
+    try:
+        with patch(
+            "asyncio.create_subprocess_shell", AsyncMock(return_value=_ok_subprocess())
+        ) as stock_launch:
+            res = await asyncio.wait_for(switcher.switch_to_stock(), timeout=5.0)
+        assert res["status"] == "error"
+        assert "still running" in res["message"]
+        stock_launch.assert_not_called()
+        assert "WEIGHT OFF could not be sent (Motor board link lost" in res["message"]
+        assert "was sent" not in res["message"]
+    finally:
+        teardown_runs.set_result(None)
+        await ble.disconnect_all()
 
 
 async def test_switch_to_stock_stops_when_its_weight_off_fails_and_the_board_reads_the_latch_on(
