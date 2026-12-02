@@ -787,6 +787,77 @@ async def test_a_hung_su_command_times_out_and_the_next_switch_runs(monkeypatch)
     assert res["status"] == "success"
 
 
+async def _wait_for_as_in_python_3_8_6_to_3_11(aw, timeout):
+    """asyncio.wait_for() as from Python 3.8.6 until 3.12 (simplified): cancelled while the
+    awaited future has just completed, it returns that result instead of raising."""
+    loop = asyncio.get_running_loop()
+    fut = asyncio.ensure_future(aw)
+    waiter = loop.create_future()
+
+    def release(_fut=None):
+        if not waiter.done():
+            waiter.set_result(None)
+
+    handle = loop.call_later(timeout, release)
+    fut.add_done_callback(release)
+    try:
+        try:
+            await waiter
+        except asyncio.CancelledError:
+            if fut.done():
+                return fut.result()
+            fut.remove_done_callback(release)
+            fut.cancel()
+            await asyncio.wait({fut})
+            raise
+        if fut.done():
+            return fut.result()
+        fut.remove_done_callback(release)
+        fut.cancel()
+        await asyncio.wait({fut})
+        raise asyncio.TimeoutError()
+    finally:
+        handle.cancel()
+
+
+async def test_a_switch_cancelled_as_its_su_command_finishes_is_still_cancelled(monkeypatch):
+    """A Switch to Custom cancelled (e.g. daemon shutdown) in the same loop step as its Stock
+    teardown finishes stays cancelled: it doesn't go on to bring the motor up. Run with the
+    asyncio.wait_for() of Python 3.8.6 to 3.11, which returned the result then."""
+    monkeypatch.setattr(asyncio, "wait_for", _wait_for_as_in_python_3_8_6_to_3_11)
+    order: list = []
+    switcher, ble = _switcher_with_ble_listeners(monkeypatch, order)
+    finish = asyncio.Event()
+
+    async def communicate():
+        await finish.wait()
+        return (b"", b"")
+
+    teardown = MagicMock()
+    teardown.returncode = 0
+    teardown.stdout, teardown.stderr = asyncio.StreamReader(), asyncio.StreamReader()
+    teardown.stdout.feed_eof()
+    teardown.stderr.feed_eof()
+    teardown.kill = MagicMock(side_effect=ProcessLookupError)  # it has exited
+    teardown.communicate = AsyncMock(side_effect=communicate)
+    try:
+        with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=teardown)), patch(
+            "asyncio.create_subprocess_exec", AsyncMock(return_value=_ok_subprocess())
+        ):
+            custom = asyncio.ensure_future(switcher.switch_to_custom())
+            assert await _wait_for(lambda: teardown.communicate.called)
+            await asyncio.sleep(0.02)  # waiting for the teardown
+            finish.set()  # the teardown finishes ...
+            custom.cancel()  # ... in the loop step the switch is cancelled
+            await asyncio.wait({custom}, timeout=5.0)
+        assert custom.cancelled()
+        switcher.motor_bridge.initialize.assert_not_awaited()
+        assert not switcher._transition_lock.locked()
+    finally:
+        await _let_cut_short_commands_finish(switcher)
+        await ble.disconnect_all()
+
+
 def _fake_proc(root, own_pid: int, holder: bool) -> int:
     """A /proc tree: our own process and an idle one have the motor port open or nothing, a
     third (the stock motor service) has it open if `holder`, and one has no fd dir (vanished).

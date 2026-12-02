@@ -111,16 +111,34 @@ async def _communicate_bounded(
     pipes are closed, so a later switch can tell whether it is still running."""
     if timeout is None:
         timeout = SU_COMMAND_TIMEOUT_SEC
+    # Not asyncio.wait_for(): from Python 3.8.6 until 3.12 it returns the result instead of
+    # raising when the caller is cancelled just as the command finishes, and a cancelled switch
+    # would go on. asyncio.wait() always raises the caller's cancellation.
+    comm = asyncio.ensure_future(proc.communicate())
     try:
-        return await asyncio.wait_for(proc.communicate(), timeout)
-    except asyncio.TimeoutError:
-        # Shielded as below: a cancellation while the client is reaped must not skip recording
-        # the command, or a later switch would take it as finished.
-        await _finish_even_if_cancelled(_stop_su_client(proc, what, unfinished))
-        raise SuCommandTimeout("%s did not finish within %.0f s (killed)" % (what, timeout)) from None
+        await asyncio.wait({comm}, timeout=timeout)
     except asyncio.CancelledError:
-        await _finish_even_if_cancelled(_stop_su_client(proc, what, unfinished))
+        # Shielded: the switch keeps the transition lock until the command is recorded.
+        await _finish_even_if_cancelled(_stop_waiting(comm, proc, what, unfinished))
         raise
+    if comm.done():
+        return comm.result()
+    # Shielded as above: a cancellation while the client is reaped must not skip recording the
+    # command, or a later switch would take it as finished.
+    await _finish_even_if_cancelled(_stop_waiting(comm, proc, what, unfinished))
+    raise SuCommandTimeout("%s did not finish within %.0f s (killed)" % (what, timeout))
+
+
+async def _stop_waiting(
+    comm: "asyncio.Future[Any]", proc: Any, what: str, unfinished: Optional[Unfinished]
+) -> None:
+    """Stop waiting for a su command: cancel its communicate() and let it unwind (its pipe
+    readers let go, so _pipes_closed() can read on), then stop the su client."""
+    comm.cancel()
+    await asyncio.wait({comm})
+    if not comm.cancelled():
+        comm.exception()  # finished meanwhile: retrieved, so nothing is logged as unhandled
+    await _stop_su_client(proc, what, unfinished)
 
 
 def _motor_port_holders(ports: List[str], proc_root: str, own_pid: int) -> List[str]:
