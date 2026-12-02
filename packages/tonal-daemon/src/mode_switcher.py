@@ -190,6 +190,20 @@ def _cut_short(whats: List[str]) -> str:
     return "the %s that were cut short are" % " and the ".join(names)
 
 
+def _weight_possibly_on(bridge: Any) -> bool:
+    """The bridge counts the weight as possibly on: weight_enabled, or FAULT while the board's
+    newest sample reads its latch on. A disengage write that fails sets FAULT, and
+    weight_enabled alone misses a latch the board set by itself (see toggle_resistance())."""
+    if getattr(bridge, "weight_enabled", False):
+        return True
+    reports_engaged = getattr(bridge, "_hardware_reports_engaged", None)
+    return (
+        getattr(bridge, "state", None) == "FAULT"
+        and callable(reports_engaged)
+        and bool(reports_engaged())
+    )
+
+
 def _one_transition_at_a_time(method: Any) -> Any:
     """Run a mode transition under the switcher's transition lock."""
 
@@ -243,10 +257,11 @@ class ModeSwitcher:
             # Safely zero load and disable power stage.
             # If the serial FD is already stale/disconnected (Errno 5 I/O error) and weight is
             # not engaged, log and proceed to release_port() so Stock handoff isn't bricked.
+            # "Not engaged" includes the board's own latch reading (_weight_possibly_on()).
             try:
                 await self.motor_bridge.disable_resistance()
             except Exception as disable_exc:
-                if getattr(self.motor_bridge, "weight_enabled", False):
+                if _weight_possibly_on(self.motor_bridge):
                     raise
                 logger.warning(
                     "Ignoring disable_resistance error while weight is already off: %s",
@@ -399,17 +414,26 @@ class ModeSwitcher:
             if port_problem is not None:
                 # No bring-up, so none of its disengage either. A controller still open (Switch
                 # to Custom while already in Custom, or after a bring-up that failed) keeps its
-                # link and state: send it a WEIGHT OFF instead, so this error leaves the weight
-                # off, or says it may not be. With no controller open (after Stock) this only
-                # clears the record.
-                try:
-                    await self.motor_bridge.disable_resistance()
-                except Exception as off_exc:
-                    logger.error("WEIGHT OFF before reporting the motor port failed: %s", off_exc)
-                    if getattr(self.motor_bridge, "weight_enabled", False):
-                        port_problem += "; WEIGHT OFF failed too (%s), so the weight may be on" % (
-                            off_exc
+                # link and state: send it a WEIGHT OFF instead, or say that the weight may be on
+                # if that fails. With no controller open (after Stock) this only clears the
+                # record. A read-only link gets none, as with the automatic cutoffs: it would
+                # only be refused, and put the bridge in FAULT.
+                read_only = getattr(self.motor_bridge, "_read_only_link", None)
+                if callable(read_only) and read_only():
+                    if _weight_possibly_on(self.motor_bridge):
+                        port_problem += (
+                            "; the motor link is read-only, so no WEIGHT OFF could be sent and "
+                            "the weight may be on"
                         )
+                else:
+                    try:
+                        await self.motor_bridge.disable_resistance()
+                    except Exception as off_exc:
+                        logger.error("WEIGHT OFF before reporting the port failed: %s", off_exc)
+                        if _weight_possibly_on(self.motor_bridge):
+                            port_problem += (
+                                "; WEIGHT OFF failed too (%s), so the weight may be on" % off_exc
+                            )
                 held = MotorPortStillHeld(
                     "%s: the motor was not (re)initialized; switch to Custom Mode again "
                     "(reboot the Tonal if this persists)" % port_problem

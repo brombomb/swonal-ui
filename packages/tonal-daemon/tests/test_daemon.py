@@ -1209,20 +1209,31 @@ async def test_a_switch_to_stock_refused_after_its_wait_turns_the_weight_off_aga
         await ble.disconnect_all()
 
 
-@pytest.mark.parametrize("off", ["works", "fails"])
+@pytest.mark.parametrize("off", ["works", "fails", "fails_with_the_latch_on_unrecorded"])
 async def test_a_custom_switch_that_leaves_the_port_closed_turns_a_live_controllers_weight_off(
     monkeypatch, off
 ):
     """Switch to Custom while already in Custom, with the weight on: if this switch leaves the
     motor port closed (here a Stock teardown cut short still runs), there is no re-init and so
     none of its disengage, and the controller already open stays live. The switch sends it a
-    WEIGHT OFF instead, so the error leaves the weight off, or says it may be on."""
+    WEIGHT OFF instead, or says the weight may be on if that fails, also when only the board's
+    latch reads on (it latched on by itself while the daemon recorded the weight off)."""
     monkeypatch.setattr(mode_switcher_mod, "SU_COMMAND_TIMEOUT_SEC", 0.2)
     monkeypatch.setattr(mode_switcher_mod, "STOCK_TEARDOWN_TIMEOUT_SEC", 0.3)
     monkeypatch.setattr(mode_switcher_mod, "UNFINISHED_COMMAND_WAIT_SEC", 0.2)
-    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
+    if off == "fails_with_the_latch_on_unrecorded":
+        monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+        log: list = []
+        ctrl = LinkFakeController("ctrl", log)
+        bridge = MotorBridge(
+            make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl
+        )
+        await bridge.initialize()
+        ctrl._new_sample(device_enabled=True)  # the board latched on by itself
+    else:
+        bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
     monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the switch acts
-    if off == "fails":
+    if off != "works":
 
         def disable_eio():
             ctrl._write("disable_resistance")
@@ -1246,9 +1257,90 @@ async def test_a_custom_switch_that_leaves_the_port_closed_turns_a_live_controll
             assert ctrl.telemetry.device_enabled is False
             assert "may be on" not in res["message"]
         else:
-            assert bridge.weight_enabled is True and bridge.state == "FAULT"
+            assert bridge.state == "FAULT"
+            assert bridge.weight_enabled is (off == "fails")
             assert "WEIGHT OFF failed too" in res["message"]
             assert "the weight may be on" in res["message"]
+    finally:
+        await _let_cut_short_commands_finish(switcher, hung)
+        await _stop_loop(bridge)
+
+
+async def test_switch_to_stock_stops_when_its_weight_off_fails_and_the_board_reads_the_latch_on(
+    monkeypatch,
+):
+    """Switch to Stock goes on past a failed WEIGHT OFF only while the weight is off. The daemon's
+    record (weight_enabled) misses a latch the board set by itself: with the write failed (FAULT)
+    and the board's newest sample reading on, the switch stops before BLE or the motor port is
+    released, and the error doesn't say the weight is off."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the switch acts
+    await bridge.initialize()
+    ble = MagicMock()
+    ble.disconnect_all = AsyncMock()
+    switcher = ModeSwitcher(bridge, ble, "http://192.168.1.50:3000")
+    try:
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+        ctrl._new_sample(device_enabled=True)  # the board latched on by itself
+
+        def disable_eio():
+            ctrl._write("disable_resistance")
+            raise OSError(5, "write failed: [Errno 5] I/O error")
+
+        ctrl.disable_resistance = disable_eio
+        with patch(
+            "asyncio.create_subprocess_shell", AsyncMock(return_value=_ok_subprocess())
+        ) as stock_launch:
+            res = await asyncio.wait_for(switcher.switch_to_stock(), timeout=5.0)
+        assert res["status"] == "error"
+        assert "weight off" not in res["message"]
+        stock_launch.assert_not_called()
+        ble.disconnect_all.assert_not_awaited()
+        assert bridge._controller is ctrl and bridge.state == "FAULT"  # the port is still ours
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_a_custom_switch_that_leaves_the_port_closed_sends_nothing_on_a_read_only_link(
+    monkeypatch,
+):
+    """On a read-only link (swolectl refuses every motor command, disable included) the
+    port-closed path of Switch to Custom sends no WEIGHT OFF, as the automatic cutoffs don't: it
+    would only be refused and put an idle bridge in FAULT."""
+    monkeypatch.setattr(mode_switcher_mod, "SU_COMMAND_TIMEOUT_SEC", 0.2)
+    monkeypatch.setattr(mode_switcher_mod, "STOCK_TEARDOWN_TIMEOUT_SEC", 0.3)
+    monkeypatch.setattr(mode_switcher_mod, "UNFINISHED_COMMAND_WAIT_SEC", 0.2)
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    cfg = make_test_config(mock_mode=False, watchdog_timeout_sec=60.0)
+    cfg["safety"]["allow_motor_commands"] = False
+    refused: list = []
+
+    def disable_refused():
+        refused.append("disable_resistance")
+        raise RuntimeError("motor commands are disabled by SafetyPolicy")
+
+    ctrl.disable_resistance = disable_refused
+    bridge = MotorBridge(cfg, controller=ctrl)
+    await bridge.initialize()
+    ble = BLEHandleManager(make_test_config(mock_mode=False), lambda _: None, mock_mode=True)
+    switcher = ModeSwitcher(bridge, ble, "http://192.168.1.50:3000")
+    hung = _hung_subprocess(command_runs_on=True)
+    try:
+        assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+        refused.clear()  # the startup bring-up's own attempt
+        with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=hung)), patch(
+            "asyncio.create_subprocess_exec", AsyncMock(return_value=_ok_subprocess())
+        ):
+            res = await asyncio.wait_for(switcher.switch_to_custom(), timeout=5.0)
+        assert res["status"] == "error"
+        assert "Stock app teardown that was cut short is still running" in res["message"]
+        assert refused == []
+        assert bridge.state == "IDLE_WEIGHT_OFF"
     finally:
         await _let_cut_short_commands_finish(switcher, hung)
         await _stop_loop(bridge)
