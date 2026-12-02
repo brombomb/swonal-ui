@@ -1170,19 +1170,25 @@ class MotorBridge:
                             intensity_percent=intensity,
                             allow_experimental=self.experimental_modes_enabled,
                         )
-                        await _invoke_controller(self._controller.configure_resistance, profile_obj)
+                        await _finish_even_if_cancelled(
+                            _invoke_controller(self._controller.configure_resistance, profile_obj)
+                        )
                     except ImportError:
-                        await _invoke_controller(
-                            self._controller.configure_resistance, self.target_weight_lb
+                        await _finish_even_if_cancelled(
+                            _invoke_controller(
+                                self._controller.configure_resistance, self.target_weight_lb
+                            )
                         )
                 elif hasattr(self._controller, "set_profile") and callable(self._controller.set_profile):
-                    await _invoke_controller(
-                        self._controller.set_profile,
-                        weight_lb=self.target_weight_lb,
-                        mode=self.profile_mode,
-                        modifier_pct=self.modifier_pct,
+                    await _finish_even_if_cancelled(
+                        _invoke_controller(
+                            self._controller.set_profile,
+                            weight_lb=self.target_weight_lb,
+                            mode=self.profile_mode,
+                            modifier_pct=self.modifier_pct,
+                        )
                     )
-            except BaseException:
+            except Exception:
                 self.target_weight_lb, self.profile_mode, self.modifier_pct = previous_state
                 raise
 
