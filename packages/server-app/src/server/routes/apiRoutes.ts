@@ -54,7 +54,7 @@ export interface DaemonCommandSender {
   sendToDaemon: (msg: Record<string, unknown>) => boolean;
   broadcastToClients: (msg: Record<string, unknown>) => void;
   isDaemonConnected: () => boolean;
-  syncExperimentalModesToDaemon?: (enabled: boolean) => Promise<void> | void;
+  syncExperimentalModesToDaemon?: (enabled: boolean) => Promise<boolean> | boolean;
 }
 
 const CreateUserSchema = z.object({
@@ -1235,8 +1235,17 @@ const PUBLIC_USER_SELECT = {
   router.post('/admin/experimental-modes', async (req, res, next) => {
     try {
       const parsed = z.object({ enabled: z.boolean() }).parse(req.body);
+      const syncOk = bridge.syncExperimentalModesToDaemon
+        ? await bridge.syncExperimentalModesToDaemon(parsed.enabled)
+        : true;
+      if (!syncOk) {
+        return res.status(502).json({
+          ok: false,
+          enabled: getExperimentalModesEnabled(),
+          error: 'Motor daemon did not accept the experimental modes update',
+        });
+      }
       const enabled = setExperimentalModesEnabled(parsed.enabled);
-      await bridge.syncExperimentalModesToDaemon?.(enabled);
       bridge.broadcastToClients({ type: 'experimental_modes_updated', enabled });
       res.json({ ok: true, enabled });
     } catch (err) {

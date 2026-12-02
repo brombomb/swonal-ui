@@ -356,15 +356,25 @@ export async function createSwonalServer(
       const ws = new WebSocket(daemonWsUrl);
       daemonWs = ws;
 
-      const syncExperimentalModesToDaemon = async (enabled: boolean) => {
+      const syncExperimentalModesToDaemon = async (enabled: boolean): Promise<boolean> => {
         try {
-          await fetch(`${daemonHttpUrl}/api/motor/experimental-modes`, {
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          const daemonToken = (process.env.DAEMON_API_TOKEN ?? '').trim();
+          if (daemonToken) headers.Authorization = `Bearer ${daemonToken}`;
+          const resp = await fetch(`${daemonHttpUrl}/api/motor/experimental-modes`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers,
             body: JSON.stringify({ enabled }),
+            signal: AbortSignal.timeout(2000),
           });
-        } catch {
-          // Best-effort sync; daemon may be offline or on a remote tablet
+          if (!resp.ok) {
+            console.warn(`[daemon] experimental-modes sync failed with HTTP ${resp.status}`);
+            return false;
+          }
+          return true;
+        } catch (err) {
+          console.warn('[daemon] experimental-modes sync failed:', err instanceof Error ? err.message : err);
+          return false;
         }
       };
 
@@ -677,17 +687,26 @@ export async function createSwonalServer(
       sendToDaemon,
       broadcastToClients,
       isDaemonConnected: () => daemonConnected,
-      syncExperimentalModesToDaemon: async (enabled: boolean) => {
-        if (!daemonConnected) return;
+      syncExperimentalModesToDaemon: async (enabled: boolean): Promise<boolean> => {
+        if (!daemonConnected) return true;
         try {
-          await fetch(`${daemonHttpUrl}/api/motor/experimental-modes`, {
+          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+          const daemonToken = (process.env.DAEMON_API_TOKEN ?? '').trim();
+          if (daemonToken) headers.Authorization = `Bearer ${daemonToken}`;
+          const resp = await fetch(`${daemonHttpUrl}/api/motor/experimental-modes`, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers,
             body: JSON.stringify({ enabled }),
             signal: AbortSignal.timeout(2000),
           });
-        } catch {
-          // Best-effort sync; daemon may be offline
+          if (!resp.ok) {
+            console.warn(`[daemon] experimental-modes sync rejected with HTTP ${resp.status}`);
+            return false;
+          }
+          return true;
+        } catch (err) {
+          console.warn('[daemon] experimental-modes sync error:', err instanceof Error ? err.message : err);
+          return false;
         }
       },
     })

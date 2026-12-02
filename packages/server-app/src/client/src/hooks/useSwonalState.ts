@@ -3,6 +3,7 @@ import {
   AccessoryType,
   DynamicMode,
   Exercise,
+  modeSupportsModifier,
   MusicDevice,
   MusicPlaybackState,
   MusicPlaylist,
@@ -836,15 +837,18 @@ export function useSwonalState() {
   const setWeight = useCallback(
     (weightLb: number, profile: DynamicMode = telemetry.profile_mode, modifierPct = telemetry.modifier_pct) => {
       const clamped = Math.min(200, Math.max(5, Math.round(weightLb * 2) / 2));
-      const multiplier = 1 + (profile === 'eccentric' || profile === 'chains' ? modifierPct / 100 : 0);
+      const supportsMod = modeSupportsModifier(profile);
+      const maxMod = profile === 'chains' ? 100 : 60;
+      const effMod = supportsMod ? Math.max(0, Math.min(maxMod, Math.round(modifierPct))) : 0;
+      const multiplier = 1 + effMod / 100;
       const safeTarget =
-        clamped * multiplier > 200 ? Math.floor((200 / multiplier) * 2) / 2 : clamped;
+        clamped * multiplier > 200 ? Math.max(5, Math.floor((200 / multiplier) * 2) / 2) : clamped;
 
       sendWs({
         type: 'set_weight',
         weight_lb: safeTarget,
         profile,
-        modifier_pct: profile === 'standard' || profile === 'spotter' || profile === 'burnout' ? 0 : modifierPct,
+        modifier_pct: effMod,
       });
     },
     [sendWs, telemetry.profile_mode, telemetry.modifier_pct]
@@ -865,7 +869,7 @@ export function useSwonalState() {
 
   const setWeightMode = useCallback(
     (mode: DynamicMode, modifierPct?: number) => {
-      const defaultPct = mode === 'eccentric' || mode === 'chains' ? 25 : 0;
+      const defaultPct = modeSupportsModifier(mode) ? 25 : 0;
       setWeight(telemetry.target_weight_lb, mode, modifierPct ?? defaultPct);
     },
     [setWeight, telemetry.target_weight_lb]

@@ -667,7 +667,6 @@ class EmbeddedApiRouter(
                 val enabled = b["enabled"]?.jsonPrimitive?.booleanOrNull
                     ?: throw IllegalArgumentException("enabled boolean is required")
                 repo.setExperimentalModesEnabled(enabled)
-                server.broadcastWsEvent("experimental_modes_updated")
                 return jsonOk(SwonalJson.encodeToString(buildJsonObject {
                     put("ok", true)
                     put("enabled", enabled)

@@ -1137,7 +1137,15 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         )
         toggleRow.setOnClickListener {
             if (!enabled) {
-                android.app.AlertDialog.Builder(requireContext())
+                if (repo.isWeightCurrentlyEngaged()) {
+                    Toast.makeText(
+                        requireContext(),
+                        "Disengage weight before enabling experimental resistance modes",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@setOnClickListener
+                }
+                val confirmDialog = android.app.AlertDialog.Builder(requireContext())
                     .setTitle("Enable Experimental Resistance Modes?")
                     .setMessage(
                         "You are opting into 7 unverified Tonal V1 firmware ROM curve modes:\n\n" +
@@ -1163,7 +1171,34 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                             Toast.LENGTH_SHORT
                         ).show()
                     }
-                    .show()
+                    .create()
+
+                // Safety invariant: observe BOTH telemetry streams while confirmation is open;
+                // if weight engages, dismiss BOTH the confirmation and parent AppSettingsDialog
+                // so the main WEIGHT OFF dial is immediately unobstructed.
+                val safetyWatchJob = viewLifecycleOwner.lifecycleScope.launch {
+                    fun unwindForSafety() {
+                        if (confirmDialog.isShowing) confirmDialog.dismiss()
+                        if (isAdded) dismissAllowingStateLoss()
+                    }
+                    launch {
+                        repo.telemetryFlow.collect { frame ->
+                            if (frame.weightEnabled) unwindForSafety()
+                        }
+                    }
+                    launch {
+                        repo.localDaemon.localTelemetry.collect { frame ->
+                            if (frame.weightEnabled) unwindForSafety()
+                        }
+                    }
+                }
+                confirmDialog.setOnDismissListener { safetyWatchJob.cancel() }
+                if (repo.isWeightCurrentlyEngaged()) {
+                    safetyWatchJob.cancel()
+                    if (isAdded) dismissAllowingStateLoss()
+                    return@setOnClickListener
+                }
+                confirmDialog.show()
             } else {
                 enabled = false
                 repo.setExperimentalModesEnabled(false)

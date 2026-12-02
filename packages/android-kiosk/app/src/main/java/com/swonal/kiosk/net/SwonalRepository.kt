@@ -742,6 +742,8 @@ class SwonalRepository(
      * [LOG_SET_WAIT_MS]); the automatic logs (release, Auto-Complete timer) skip when it is held.
      */
     private val logSetMutex = Mutex()
+    private val experimentalSyncMutex = Mutex()
+    private val experimentalSyncPending = AtomicBoolean(false)
     /**
      * Bumped (under [telemetryLock]) each time a saved set shows as logged, with
      * [lastCommittedSetKey] the set ([setKeyOf]) it was, so a waiting tap can tell whether its own
@@ -846,7 +848,7 @@ class SwonalRepository(
                     if (connected) {
                         val health = localDaemon.fetchDirectHealth()
                         if (health != null) applyDaemonHealth(health)
-                        localDaemon.setExperimentalModesDirect(prefs.experimentalModesEnabled)
+                        syncExperimentalModesToDaemon(reportFailure = false)
                     }
                 }
             }
@@ -2659,6 +2661,12 @@ class SwonalRepository(
         // Never send outside the daemon's range: it would refuse, after the optimistic update
         // below already showed the refused weight.
         val command = weightCommandFor(weightLb, profileMode, modifierPct)
+        if (Units.isExperimentalMode(command.mode) && !prefs.experimentalModesEnabled) {
+            _effectsFlow.tryEmit(
+                KioskEffect.ShowMessage("Experimental resistance modes are disabled. Opt in under Admin & System settings.")
+            )
+            return MotorSend.REFUSED
+        }
         // It becomes the newest weight once a socket takes it, or it is owed (weightIntentSeq): one
         // an earlier refusal left owed no longer applies then. Until then that one still does.
         val requireDisengaged = !allowWhileEngaged
@@ -2699,12 +2707,46 @@ class SwonalRepository(
     fun setExperimentalModesEnabled(enabled: Boolean) {
         prefs.experimentalModesEnabled = enabled
         _uiStateFlow.update { it.copy(experimentalModesEnabled = enabled) }
+        experimentalSyncPending.set(true)
+        emitRawLocalBroadcast(
+            SwonalJson.encodeToString(
+                buildJsonObject {
+                    put("type", "experimental_modes_updated")
+                    put("enabled", enabled)
+                }
+            )
+        )
         scope.launch {
-            localDaemon.setExperimentalModesDirect(enabled)
-            if (!enabled) {
-                val current = _telemetryFlow.value
-                if (Units.isExperimentalMode(current.profileMode) && !isWeightCurrentlyEngaged()) {
-                    setWeight(current.targetWeightLb, "standard", 0, allowWhileEngaged = false)
+            syncExperimentalModesToDaemon(reportFailure = true)
+        }
+    }
+
+    private suspend fun syncExperimentalModesToDaemon(reportFailure: Boolean) {
+        experimentalSyncMutex.withLock {
+            while (true) {
+                val desired = prefs.experimentalModesEnabled
+                val ok = localDaemon.setExperimentalModesDirect(desired)
+                if (!ok) {
+                    experimentalSyncPending.set(true)
+                    if (reportFailure) {
+                        _effectsFlow.tryEmit(
+                            KioskEffect.ShowMessage(
+                                "Could not sync experimental modes to motor daemon; will retry on reconnect."
+                            )
+                        )
+                    }
+                    return
+                }
+                if (!desired) {
+                    val current = _telemetryFlow.value
+                    if (Units.isExperimentalMode(current.profileMode) && !isWeightCurrentlyEngaged()) {
+                        setWeight(current.targetWeightLb, "standard", 0, allowWhileEngaged = false)
+                    }
+                }
+                // Re-check in case another toggle arrived while our HTTP call was in flight
+                if (prefs.experimentalModesEnabled == desired) {
+                    experimentalSyncPending.set(false)
+                    return
                 }
             }
         }

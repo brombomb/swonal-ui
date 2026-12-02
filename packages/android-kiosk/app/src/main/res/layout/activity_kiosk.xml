@@ -1511,7 +1511,7 @@
             <HorizontalScrollView
                 android:id="@+id/experimentalModesRow"
                 android:layout_width="match_parent"
-                android:layout_height="38dp"
+                android:layout_height="48dp"
                 android:layout_marginTop="6dp"
                 android:scrollbars="none"
                 android:visibility="gone">

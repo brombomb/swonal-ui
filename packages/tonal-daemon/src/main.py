@@ -59,7 +59,7 @@ class MaintenanceLockRequest(BaseModel):
 
 
 class ExperimentalModesRequest(BaseModel):
-    enabled: bool = True
+    enabled: bool
 
 
 class MockBleEventRequest(BaseModel):

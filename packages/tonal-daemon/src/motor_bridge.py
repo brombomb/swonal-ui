@@ -1231,6 +1231,10 @@ class MotorBridge:
             raise RuntimeError("Cannot enable resistance: Motor controller in FAULT state")
         if self.state == "STOCK_MODE":
             raise RuntimeError("Cannot enable resistance while in STOCK_MODE")
+        # If experimental modes were disabled while a lift was in progress, ensure the motor
+        # never re-engages with a stale experimental profile (even if configured_profile is cached).
+        if not self.experimental_modes_enabled and self.profile_mode in EXPERIMENTAL_PROFILES:
+            await self._set_target_weight_unlocked(self.target_weight_lb, "standard", 0)
         self._last_enable_cmd_ts = time.monotonic()
         if self._controller and not self.mock_mode:
             if getattr(self._controller, "configured_profile", None) is None:
