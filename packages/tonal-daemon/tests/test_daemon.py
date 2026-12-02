@@ -916,7 +916,7 @@ async def test_a_stock_launch_cut_short_keeps_the_motor_port_closed_until_it_has
     ble_start = AsyncMock(wraps=ble.start)
     monkeypatch.setattr(ble, "start", ble_start)
     launch = _hung_subprocess(
-        command_runs_on=True, exits_after=0.3 if cut == "cancelled_while_reaping" else 0.0
+        command_runs_on=True, exits_after=1.0 if cut == "cancelled_while_reaping" else 0.0
     )
     try:
         with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=launch)):
@@ -1095,6 +1095,52 @@ async def test_a_custom_switch_command_cut_short_holds_the_switch_to_stock_until
         assert res["status"] == "success"
         assert stock_launch.call_count == 1
         assert order[-1] == "release_port"
+    finally:
+        await _let_cut_short_commands_finish(switcher, hung)
+        await ble.disconnect_all()
+
+
+async def test_a_switch_to_stock_that_waited_for_an_earlier_command_zeroes_the_weight_again(
+    monkeypatch,
+):
+    """Switch to Stock waits for a cut-short command after it has zeroed the weight, while the
+    kiosk is still up, so the weight could be turned on meanwhile. When the command finishes
+    during the wait, the weight is zeroed again before BLE and the motor port are released."""
+    monkeypatch.setattr(mode_switcher_mod, "SU_COMMAND_TIMEOUT_SEC", 0.2)
+    monkeypatch.setattr(mode_switcher_mod, "STOCK_TEARDOWN_TIMEOUT_SEC", 0.3)
+    monkeypatch.setattr(mode_switcher_mod, "UNFINISHED_COMMAND_WAIT_SEC", 0.2)
+    order: list = []
+    switcher, ble = _switcher_with_ble_listeners(monkeypatch, order)
+    hung = _hung_subprocess(command_runs_on=True)
+    try:
+        with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=hung)), patch(
+            "asyncio.create_subprocess_exec", AsyncMock(return_value=_ok_subprocess())
+        ):
+            res = await asyncio.wait_for(switcher.switch_to_custom(), timeout=5.0)
+        assert res["status"] == "error"  # the teardown is still running
+
+        monkeypatch.setattr(mode_switcher_mod, "UNFINISHED_COMMAND_WAIT_SEC", 3.0)
+        switcher.motor_bridge.disable_resistance = AsyncMock(
+            side_effect=lambda: order.append("weight off")
+        )
+
+        def teardown_finishes():
+            order.append("teardown finished")
+            hung.stdout.feed_eof()
+            hung.stderr.feed_eof()
+
+        asyncio.get_running_loop().call_later(0.2, teardown_finishes)
+        with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=_ok_subprocess())):
+            res = await asyncio.wait_for(switcher.switch_to_stock(), timeout=5.0)
+        assert res["status"] == "success"
+        assert order == [
+            "weight off",
+            "teardown finished",
+            "weight off",
+            "listener stopped",
+            "listener stopped",
+            "release_port",
+        ]
     finally:
         await _let_cut_short_commands_finish(switcher, hung)
         await ble.disconnect_all()

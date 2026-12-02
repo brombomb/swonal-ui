@@ -182,6 +182,14 @@ async def _motor_port_still_held(ports: List[str]) -> Optional[str]:
     return None
 
 
+def _cut_short(whats: List[str]) -> str:
+    """'the X that was cut short is' / 'the X and the Y that were cut short are'."""
+    names = list(dict.fromkeys(whats))
+    if len(names) == 1:
+        return "the %s that was cut short is" % names[0]
+    return "the %s that were cut short are" % " and the ".join(names)
+
+
 def _one_transition_at_a_time(method: Any) -> Any:
     """Run a mode transition under the switcher's transition lock."""
 
@@ -230,10 +238,11 @@ class ModeSwitcher:
     async def switch_to_stock(self) -> Dict[str, Any]:
         """Zero load, release serial/BLE locks, and launch Stock Tonal app."""
         logger.info("Executing Mode Transition: CUSTOM -> STOCK TONAL APP")
-        try:
-            # 1. Safely zero load and disable power stage.
-            #    If the serial FD is already stale/disconnected (Errno 5 I/O error) and weight is
-            #    not engaged, log and proceed to release_port() so Stock handoff isn't bricked.
+
+        async def zero_load() -> None:
+            # Safely zero load and disable power stage.
+            # If the serial FD is already stale/disconnected (Errno 5 I/O error) and weight is
+            # not engaged, log and proceed to release_port() so Stock handoff isn't bricked.
             try:
                 await self.motor_bridge.disable_resistance()
             except Exception as disable_exc:
@@ -244,20 +253,29 @@ class ModeSwitcher:
                     disable_exc,
                 )
 
+        try:
+            # 1. Zero load.
+            await zero_load()
+
             # 1b. A Stock teardown or kiosk launch of an earlier Switch to Custom that was cut
             #     short may still be running: a late `am force-stop` would stop the Stock app
             #     launched below, a late `am start` bring the kiosk over it. Give it a moment;
             #     if it still runs, stop here, before BLE or the motor port is released, so
             #     Custom stays as it was (with the weight off) and the switch can be retried.
-            earlier = await self._still_running((STOCK_TEARDOWN, KIOSK_LAUNCH))
+            undoers = (STOCK_TEARDOWN, KIOSK_LAUNCH)
+            waits = any(what in undoers and not fut.done() for what, fut in self._unfinished)
+            earlier = await self._still_running(undoers)
             if earlier:
                 raise EarlierCommandStillRunning(
-                    "the %s that was cut short is still running and could undo the switch to "
-                    "Stock Mode, so the switch stopped after turning the weight off (nothing was "
-                    "released): switch to Stock Mode again in a moment (reboot the Tonal if this "
-                    "persists)"
-                    % " and the ".join(dict.fromkeys(earlier))
+                    "%s still running and could undo the switch to Stock Mode, so the switch "
+                    "stopped after turning the weight off (nothing was released): switch to "
+                    "Stock Mode again in a moment (reboot the Tonal if this persists)"
+                    % _cut_short(earlier)
                 )
+            if waits:
+                # The weight could have been turned on while this waited (the kiosk is still
+                # up): zero it again, so the release below follows a disengage as before.
+                await zero_load()
 
             # 2. Shut down BLE observers
             await self.ble_manager.disconnect_all()
@@ -367,10 +385,8 @@ class ModeSwitcher:
             if teardown_timed_out and not running:
                 running = await self._still_running((STOCK_LAUNCH, STOCK_TEARDOWN))
             if running:
-                port_problem = (
-                    "the %s that was cut short is still running, so Stock may still take the "
-                    "motor port"
-                    % " and the ".join(dict.fromkeys(running))
+                port_problem = "%s still running, so Stock may still take the motor port" % (
+                    _cut_short(running)
                 )
             elif teardown_timed_out:
                 holder = await _motor_port_still_held(
