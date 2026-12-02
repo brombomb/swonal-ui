@@ -666,7 +666,9 @@ class EmbeddedApiRouter(
                 val b = parseJsonBody(session)
                 val enabled = b["enabled"]?.jsonPrimitive?.booleanOrNull
                     ?: throw IllegalArgumentException("enabled boolean is required")
-                repo.setExperimentalModesEnabled(enabled)
+                if (!repo.setExperimentalModesEnabled(enabled)) {
+                    return server.jsonError(Status.FORBIDDEN, "Kiosk is locked")
+                }
                 return jsonOk(SwonalJson.encodeToString(buildJsonObject {
                     put("ok", true)
                     put("enabled", enabled)

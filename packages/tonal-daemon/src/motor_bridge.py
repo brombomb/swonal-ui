@@ -385,6 +385,7 @@ class MotorBridge:
         self.bar_tilt_dwell_ms = float(safety_cfg.get("bar_tilt_dwell_ms", 250.0))
         self.inactivity_cutoff_sec = float(safety_cfg.get("inactivity_cutoff_sec", 45.0))
         self.experimental_modes_enabled = bool(safety_cfg.get("experimental_modes_enabled", False))
+        self._pending_experimental_revert = False
         self.watchdog_timeout_sec = float(
             config.get("daemon", {}).get("watchdog_timeout_sec", 5.0)
         )
@@ -1231,10 +1232,16 @@ class MotorBridge:
             raise RuntimeError("Cannot enable resistance: Motor controller in FAULT state")
         if self.state == "STOCK_MODE":
             raise RuntimeError("Cannot enable resistance while in STOCK_MODE")
-        # If experimental modes were disabled while a lift was in progress, ensure the motor
-        # never re-engages with a stale experimental profile (even if configured_profile is cached).
-        if not self.experimental_modes_enabled and self.profile_mode in EXPERIMENTAL_PROFILES:
+        # If experimental modes were disabled while a lift was in progress (or an earlier revert
+        # write failed), ensure the motor never re-engages with a stale experimental profile.
+        # Never mutate the profile if weight is already engaged (e.g., repeated enable_weight).
+        if not self.experimental_modes_enabled and (
+            self.profile_mode in EXPERIMENTAL_PROFILES or self._pending_experimental_revert
+        ):
+            if self.weight_enabled or self._hardware_reports_engaged():
+                return
             await self._set_target_weight_unlocked(self.target_weight_lb, "standard", 0)
+            self._pending_experimental_revert = False
         self._last_enable_cmd_ts = time.monotonic()
         if self._controller and not self.mock_mode:
             if getattr(self._controller, "configured_profile", None) is None:
@@ -1454,18 +1461,28 @@ class MotorBridge:
         """Enable or disable experimental unverified Tonal V1 firmware ROM curve modes.
 
         When disabling while an experimental mode is selected and weight is disengaged,
-        automatically reverts the active profile back to ``standard``.
+        automatically reverts the active profile back to ``standard``. If weight is engaged
+        or the revert write fails, marks ``_pending_experimental_revert`` so the next enable
+        must successfully configure ``standard`` before engaging.
         """
         async with self._cmd_lock:
             self.experimental_modes_enabled = bool(enabled)
-            if (
-                not self.experimental_modes_enabled
-                and self.profile_mode in EXPERIMENTAL_PROFILES
-                and not self.weight_enabled
-                and not self._hardware_reports_engaged()
-                and not (self._link_lost and not self.mock_mode)
-            ):
-                await self._set_target_weight_unlocked(self.target_weight_lb, "standard", 0)
+            if self.experimental_modes_enabled:
+                self._pending_experimental_revert = False
+            else:
+                configured = getattr(self._controller, "configured_profile", None)
+                configured_is_exp = bool(
+                    configured is not None and (getattr(configured, "flags", 0) & 0x1F) in {1, 2, 3, 5, 6, 7, 8}
+                )
+                if self.profile_mode in EXPERIMENTAL_PROFILES or configured_is_exp:
+                    self._pending_experimental_revert = True
+                    if (
+                        not self.weight_enabled
+                        and not self._hardware_reports_engaged()
+                        and not (self._link_lost and not self.mock_mode)
+                    ):
+                        await self._set_target_weight_unlocked(self.target_weight_lb, "standard", 0)
+                        self._pending_experimental_revert = False
             return {
                 "status": "ok",
                 "experimental_modes_enabled": self.experimental_modes_enabled,

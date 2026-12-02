@@ -1162,14 +1162,15 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                     )
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("I Understand — Enable") { _, _ ->
-                        enabled = true
-                        repo.setExperimentalModesEnabled(true)
-                        valueTv.text = statusText(true)
-                        Toast.makeText(
-                            requireContext(),
-                            "Experimental resistance modes enabled",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        if (repo.setExperimentalModesEnabled(true)) {
+                            enabled = true
+                            valueTv.text = statusText(true)
+                            Toast.makeText(
+                                requireContext(),
+                                "Experimental resistance modes enabled",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
                     }
                     .create()
 

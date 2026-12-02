@@ -848,7 +848,9 @@ class SwonalRepository(
                     if (connected) {
                         val health = localDaemon.fetchDirectHealth()
                         if (health != null) applyDaemonHealth(health)
-                        syncExperimentalModesToDaemon(reportFailure = false)
+                        if (prefs.experimentalModesEnabled || experimentalSyncPending.get()) {
+                            syncExperimentalModesToDaemon(reportFailure = false)
+                        }
                     }
                 }
             }
@@ -2272,6 +2274,13 @@ class SwonalRepository(
      */
     private fun engageHandoff(held: String?, ws: WebSocket?): MotorAccessoryGate.Handoff {
         if (ws == null) return MotorAccessoryGate.Handoff.NOT_SENT
+        if (experimentalSyncPending.get() && !prefs.experimentalModesEnabled) {
+            _effectsFlow.tryEmit(
+                KioskEffect.ShowMessage("Confirming experimental modes off with motor daemon — try again in a moment.")
+            )
+            scope.launch { syncExperimentalModesToDaemon(reportFailure = true) }
+            return MotorAccessoryGate.Handoff.NOT_SENT
+        }
         val viaLocal = ws === localDaemon.currentSocket()
         if (held != null) {
             if (!sendAccessoryOn(ws, viaLocal, held, requireDisengaged = false)) return MotorAccessoryGate.Handoff.NOT_SENT
@@ -2704,10 +2713,14 @@ class SwonalRepository(
         setWeight(nextLb, current.profileMode, current.modifierPct, allowWhileEngaged = true)
     }
 
-    fun setExperimentalModesEnabled(enabled: Boolean) {
+    fun setExperimentalModesEnabled(enabled: Boolean): Boolean {
+        if (_uiStateFlow.value.authRequired) return false
+        val wasEnabled = prefs.experimentalModesEnabled
         prefs.experimentalModesEnabled = enabled
         _uiStateFlow.update { it.copy(experimentalModesEnabled = enabled) }
-        experimentalSyncPending.set(true)
+        if (enabled || wasEnabled) {
+            experimentalSyncPending.set(true)
+        }
         emitRawLocalBroadcast(
             SwonalJson.encodeToString(
                 buildJsonObject {
@@ -2719,6 +2732,7 @@ class SwonalRepository(
         scope.launch {
             syncExperimentalModesToDaemon(reportFailure = true)
         }
+        return true
     }
 
     private suspend fun syncExperimentalModesToDaemon(reportFailure: Boolean) {

@@ -44,7 +44,11 @@ import { createSyncRouter } from './routes/syncRoutes';
 import { startScheduledBackupLoop } from './services/backupService';
 import { getServerConfig } from './config';
 import { isRequestAuthenticated } from './services/authService';
-import { getEffectivePublicBaseUrl, getExperimentalModesEnabled } from './services/runtimeSettings';
+import {
+  getEffectivePublicBaseUrl,
+  getExperimentalModesEnabled,
+  setExperimentalModesEnabled,
+} from './services/runtimeSettings';
 import { sessionCoordinator } from './services/sessionState';
 import { homeAssistantBus } from './integrations/homeAssistantBus';
 
@@ -350,39 +354,70 @@ export async function createSwonalServer(
   sessionCoordinator.on('state_changed', onStateChanged);
   sessionCoordinator.on('workout_queued', onWorkoutQueued);
 
+  let experimentalModesQueue: Promise<unknown> = Promise.resolve();
+
+  const postExperimentalModesToDaemon = async (enabled: boolean): Promise<boolean> => {
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const daemonToken = (process.env.DAEMON_API_TOKEN ?? '').trim();
+      if (daemonToken) headers.Authorization = `Bearer ${daemonToken}`;
+      const resp = await fetch(`${daemonHttpUrl}/api/motor/experimental-modes`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ enabled }),
+        signal: AbortSignal.timeout(2000),
+      });
+      if (!resp.ok) {
+        console.warn(`[daemon] experimental-modes sync failed with HTTP ${resp.status}`);
+        return false;
+      }
+      return true;
+    } catch (err) {
+      console.warn('[daemon] experimental-modes sync failed:', err instanceof Error ? err.message : err);
+      return false;
+    }
+  };
+
+  const enqueueExperimentalModesOp = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = experimentalModesQueue.then(fn, fn);
+    experimentalModesQueue = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  };
+
+  const updateExperimentalModes = (enabled: boolean): Promise<{ ok: boolean; enabled: boolean }> =>
+    enqueueExperimentalModesOp(async () => {
+      if (daemonConnected) {
+        const synced = await postExperimentalModesToDaemon(enabled);
+        if (!synced) {
+          return { ok: false, enabled: getExperimentalModesEnabled() };
+        }
+      }
+      const saved = setExperimentalModesEnabled(enabled);
+      broadcastToClients({ type: 'experimental_modes_updated', enabled: saved });
+      return { ok: true, enabled: saved };
+    });
+
+  const syncPersistedExperimentalModesOnReconnect = (): void => {
+    void enqueueExperimentalModesOp(async () => {
+      if (!daemonConnected) return;
+      await postExperimentalModesToDaemon(getExperimentalModesEnabled());
+    });
+  };
+
   const connectToDaemon = () => {
     if (closing || !connectDaemonWs) return;
     try {
       const ws = new WebSocket(daemonWsUrl);
       daemonWs = ws;
 
-      const syncExperimentalModesToDaemon = async (enabled: boolean): Promise<boolean> => {
-        try {
-          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-          const daemonToken = (process.env.DAEMON_API_TOKEN ?? '').trim();
-          if (daemonToken) headers.Authorization = `Bearer ${daemonToken}`;
-          const resp = await fetch(`${daemonHttpUrl}/api/motor/experimental-modes`, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({ enabled }),
-            signal: AbortSignal.timeout(2000),
-          });
-          if (!resp.ok) {
-            console.warn(`[daemon] experimental-modes sync failed with HTTP ${resp.status}`);
-            return false;
-          }
-          return true;
-        } catch (err) {
-          console.warn('[daemon] experimental-modes sync failed:', err instanceof Error ? err.message : err);
-          return false;
-        }
-      };
-
       ws.on('open', () => {
         daemonConnected = true;
         broadcastToClients({ type: 'daemon_status', connected: true });
         ws.send(JSON.stringify({ type: 'ping' }));
-        void syncExperimentalModesToDaemon(getExperimentalModesEnabled());
+        syncPersistedExperimentalModesOnReconnect();
       });
 
       ws.on('message', (raw) => {
@@ -687,28 +722,7 @@ export async function createSwonalServer(
       sendToDaemon,
       broadcastToClients,
       isDaemonConnected: () => daemonConnected,
-      syncExperimentalModesToDaemon: async (enabled: boolean): Promise<boolean> => {
-        if (!daemonConnected) return true;
-        try {
-          const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-          const daemonToken = (process.env.DAEMON_API_TOKEN ?? '').trim();
-          if (daemonToken) headers.Authorization = `Bearer ${daemonToken}`;
-          const resp = await fetch(`${daemonHttpUrl}/api/motor/experimental-modes`, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify({ enabled }),
-            signal: AbortSignal.timeout(2000),
-          });
-          if (!resp.ok) {
-            console.warn(`[daemon] experimental-modes sync rejected with HTTP ${resp.status}`);
-            return false;
-          }
-          return true;
-        } catch (err) {
-          console.warn('[daemon] experimental-modes sync error:', err instanceof Error ? err.message : err);
-          return false;
-        }
-      },
+      updateExperimentalModes,
     })
   );
   app.use('/api/music', createMusicRouter(broadcastToClients));
