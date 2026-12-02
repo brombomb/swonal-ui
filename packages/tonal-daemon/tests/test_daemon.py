@@ -871,6 +871,17 @@ async def test_an_fd_link_that_cannot_be_read_leaves_the_motor_port_unchecked(
     assert problem is not None and "could not check whether it is free" in problem
 
 
+async def _let_cut_short_commands_finish(switcher, *procs) -> None:
+    """Test cleanup: the commands the killed su clients of `procs` started exit (both pipes at
+    EOF), and the switcher's pipe tasks for them complete, so none is left pending."""
+    for proc in procs:
+        proc.stdout.feed_eof()
+        proc.stderr.feed_eof()
+    futs = [fut for _what, fut in switcher._unfinished]
+    if futs:
+        await asyncio.wait(futs, timeout=1.0)
+
+
 @pytest.mark.parametrize("cut", ["timed_out", "cancelled", "cancelled_while_reaping"])
 async def test_a_stock_launch_cut_short_keeps_the_motor_port_closed_until_it_has_finished(
     monkeypatch, cut
@@ -931,6 +942,7 @@ async def test_a_stock_launch_cut_short_keeps_the_motor_port_closed_until_it_has
         assert res["status"] == "success"
         switcher.motor_bridge.initialize.assert_awaited_once()
     finally:
+        await _let_cut_short_commands_finish(switcher, launch)
         await ble.disconnect_all()
 
 
@@ -967,6 +979,7 @@ async def test_a_stock_launch_cut_short_that_ends_during_the_teardown_still_keep
         assert "Stock app launch that was cut short is still running" in res["message"]
         switcher.motor_bridge.initialize.assert_not_awaited()
     finally:
+        await _let_cut_short_commands_finish(switcher, launch)
         await ble.disconnect_all()
 
 
@@ -1014,6 +1027,94 @@ async def test_a_hung_stock_teardown_does_not_stop_the_switch_to_custom(monkeypa
         else:
             assert "could not check whether it is free" in res["message"]
     finally:
+        await _let_cut_short_commands_finish(switcher, hung)
+        await ble.disconnect_all()
+
+
+@pytest.mark.parametrize("cut", ["teardown", "kiosk_launch"])
+async def test_a_custom_switch_command_cut_short_holds_the_switch_to_stock_until_it_has_finished(
+    monkeypatch, cut
+):
+    """A Stock teardown or kiosk launch of a Switch to Custom that was cut short can still run
+    after it: a late `am force-stop` would stop the Stock app a later Switch to Stock launched, a
+    late `am start` would bring the kiosk over it. While that command still holds its pipes,
+    Switch to Stock turns the weight off, then stops with an error before BLE or the motor port
+    is released and without launching Stock. Once it has finished, the next one goes through."""
+    monkeypatch.setattr(mode_switcher_mod, "SU_COMMAND_TIMEOUT_SEC", 0.2)
+    monkeypatch.setattr(mode_switcher_mod, "STOCK_TEARDOWN_TIMEOUT_SEC", 0.3)
+    monkeypatch.setattr(mode_switcher_mod, "UNFINISHED_COMMAND_WAIT_SEC", 0.2)
+    order: list = []
+    switcher, ble = _switcher_with_ble_listeners(monkeypatch, order)
+    hung = _hung_subprocess(command_runs_on=True)
+    teardown = hung if cut == "teardown" else _ok_subprocess()
+    kiosk = hung if cut == "kiosk_launch" else _ok_subprocess()
+    try:
+        with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=teardown)), patch(
+            "asyncio.create_subprocess_exec", AsyncMock(return_value=kiosk)
+        ):
+            res = await asyncio.wait_for(switcher.switch_to_custom(), timeout=5.0)
+        assert res["status"] == "error"
+        hung.kill.assert_called_once()
+        assert len([t for t in ble._tasks if not t.done()]) == 2
+
+        with patch(
+            "asyncio.create_subprocess_shell", AsyncMock(return_value=_ok_subprocess())
+        ) as stock_launch:
+            res = await asyncio.wait_for(switcher.switch_to_stock(), timeout=3.0)
+        assert res["status"] == "error"
+        what = "Stock app teardown" if cut == "teardown" else "kiosk launch"
+        assert f"the {what} that was cut short is still running" in res["message"]
+        switcher.motor_bridge.disable_resistance.assert_awaited_once()  # the weight is off
+        stock_launch.assert_not_called()
+        assert "release_port" not in order
+        assert len([t for t in ble._tasks if not t.done()]) == 2  # BLE is still up
+
+        hung.stdout.feed_eof()  # the command su started has exited
+        hung.stderr.feed_eof()
+        with patch(
+            "asyncio.create_subprocess_shell", AsyncMock(return_value=_ok_subprocess())
+        ) as stock_launch:
+            res = await asyncio.wait_for(switcher.switch_to_stock(), timeout=3.0)
+        assert res["status"] == "success"
+        assert stock_launch.call_count == 1
+        assert order[-1] == "release_port"
+    finally:
+        await _let_cut_short_commands_finish(switcher, hung)
+        await ble.disconnect_all()
+
+
+@pytest.mark.parametrize("cut", ["kiosk_launch", "stock_launch"])
+async def test_a_command_cut_short_holds_only_the_switch_it_could_undo(monkeypatch, cut):
+    """A kiosk launch cut short can't take the motor port, so the next Switch to Custom still
+    brings the motor up. A Stock launch cut short only starts Stock, so the next Switch to Stock
+    still goes through."""
+    monkeypatch.setattr(mode_switcher_mod, "SU_COMMAND_TIMEOUT_SEC", 0.2)
+    monkeypatch.setattr(mode_switcher_mod, "UNFINISHED_COMMAND_WAIT_SEC", 0.2)
+    order: list = []
+    switcher, ble = _switcher_with_ble_listeners(monkeypatch, order)
+    hung = _hung_subprocess(command_runs_on=True)
+    again = switcher.switch_to_custom if cut == "kiosk_launch" else switcher.switch_to_stock
+    try:
+        if cut == "kiosk_launch":
+            with patch(
+                "asyncio.create_subprocess_shell", AsyncMock(return_value=_ok_subprocess())
+            ), patch("asyncio.create_subprocess_exec", AsyncMock(return_value=hung)):
+                res = await asyncio.wait_for(switcher.switch_to_custom(), timeout=5.0)
+        else:
+            with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=hung)):
+                res = await asyncio.wait_for(switcher.switch_to_stock(), timeout=3.0)
+        assert res["status"] == "error" and "did not finish within" in res["message"]
+        assert len(switcher._unfinished) == 1  # tracked, still running
+
+        with patch(
+            "asyncio.create_subprocess_shell", AsyncMock(return_value=_ok_subprocess())
+        ), patch("asyncio.create_subprocess_exec", AsyncMock(return_value=_ok_subprocess())):
+            res = await asyncio.wait_for(again(), timeout=5.0)
+        assert res["status"] == "success"
+        if cut == "kiosk_launch":
+            assert switcher.motor_bridge.initialize.await_count == 2
+    finally:
+        await _let_cut_short_commands_finish(switcher, hung)
         await ble.disconnect_all()
 
 

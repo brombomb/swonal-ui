@@ -35,13 +35,25 @@ STOCK_TEARDOWN_TIMEOUT_SEC = 90.0
 # take: it lists every process's open files.
 PROC_ROOT = "/proc"
 PORT_HOLDER_SCAN_TIMEOUT_SEC = 10.0
-# How long Switch to Custom waits for a Stock launch or teardown that was cut short earlier (its
-# su client killed) to finish, before it leaves the motor port closed.
+# How long a switch waits for a command of an earlier switch that was cut short (its su client
+# killed) and could undo this one, before Switch to Custom leaves the motor port closed or
+# Switch to Stock refuses.
 UNFINISHED_COMMAND_WAIT_SEC = 10.0
+
+# The su commands of a switch, as named in its records and errors.
+STOCK_LAUNCH = "Stock app launch"
+STOCK_TEARDOWN = "Stock app teardown"
+KIOSK_LAUNCH = "kiosk launch"
 
 
 class SuCommandTimeout(RuntimeError):
     """A switch's su command didn't finish within its time limit (it was killed)."""
+
+
+class EarlierCommandStillRunning(RuntimeError):
+    """Switch to Stock: a Stock teardown or kiosk launch of an earlier Switch to Custom was cut
+    short and is still running, so it could stop Stock again or bring the kiosk over it. The
+    switch stopped after zeroing the weight; it can be retried."""
 
 
 class MotorPortStillHeld(RuntimeError):
@@ -193,15 +205,15 @@ class ModeSwitcher:
         # brought up before the kiosk) only holds if the other can't interleave with it, and the
         # last request decides the final state. Neither transition calls the other.
         self._transition_lock = asyncio.Lock()
-        # Stock launches and teardowns cut short (timed out, or cancelled) whose command may still
-        # be running, each with a future that completes once it has (see _communicate_bounded()).
+        # Su commands of a switch cut short (timed out, or cancelled) whose command may still be
+        # running, each with a future that completes once it has (see _communicate_bounded()).
         self._unfinished: Unfinished = []
 
-    async def _still_running(self) -> List[str]:
-        """The Stock launches and teardowns cut short whose command is still running, after
-        waiting up to UNFINISHED_COMMAND_WAIT_SEC for them. Finished ones are forgotten; one whose
-        pipes couldn't be read to the end counts as still running."""
-        pending = [fut for _what, fut in self._unfinished if not fut.done()]
+    async def _still_running(self, whats: Tuple[str, ...]) -> List[str]:
+        """Those of the commands named `whats` that were cut short and are still running, after
+        waiting up to UNFINISHED_COMMAND_WAIT_SEC for them. Finished ones (of any name) are
+        forgotten; one whose pipes couldn't be read to the end counts as still running."""
+        pending = [fut for what, fut in self._unfinished if what in whats and not fut.done()]
         if pending:
             await asyncio.wait(pending, timeout=UNFINISHED_COMMAND_WAIT_SEC)
         kept: Unfinished = []
@@ -212,7 +224,7 @@ class ModeSwitcher:
                 logger.warning("Could not tell whether the %s cut short has finished", what)
             kept.append((what, fut))
         self._unfinished = kept
-        return [what for what, _fut in kept]
+        return [what for what, _fut in kept if what in whats]
 
     @_one_transition_at_a_time
     async def switch_to_stock(self) -> Dict[str, Any]:
@@ -230,6 +242,21 @@ class ModeSwitcher:
                 logger.warning(
                     "Ignoring disable_resistance error while weight is already off: %s",
                     disable_exc,
+                )
+
+            # 1b. A Stock teardown or kiosk launch of an earlier Switch to Custom that was cut
+            #     short may still be running: a late `am force-stop` would stop the Stock app
+            #     launched below, a late `am start` bring the kiosk over it. Give it a moment;
+            #     if it still runs, stop here, before BLE or the motor port is released, so
+            #     Custom stays as it was (with the weight off) and the switch can be retried.
+            earlier = await self._still_running((STOCK_TEARDOWN, KIOSK_LAUNCH))
+            if earlier:
+                raise EarlierCommandStillRunning(
+                    "the %s that was cut short is still running and could undo the switch to "
+                    "Stock Mode, so the switch stopped after turning the weight off (nothing was "
+                    "released): switch to Stock Mode again in a moment (reboot the Tonal if this "
+                    "persists)"
+                    % " and the ".join(dict.fromkeys(earlier))
                 )
 
             # 2. Shut down BLE observers
@@ -261,7 +288,7 @@ class ModeSwitcher:
                 cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE
             )
             stdout, stderr = await _communicate_bounded(
-                process, "Stock app launch", unfinished=self._unfinished
+                process, STOCK_LAUNCH, unfinished=self._unfinished
             )
             if process.returncode != 0:
                 err_msg = stderr.decode().strip() or f"su exited with {process.returncode}"
@@ -294,7 +321,7 @@ class ModeSwitcher:
             # 0. A Stock launch or teardown cut short earlier may still be running. It has to be
             #    over before this teardown runs, or it can undo it (e.g. a late `monkey` brings
             #    Stock back, and with it the stock motor service): give it a moment.
-            earlier = await self._still_running()
+            earlier = await self._still_running((STOCK_LAUNCH, STOCK_TEARDOWN))
 
             # 1. Release LockTaskMode (kiosk pinning) via Tonal launcher broadcast and stop stock processes
             cmd_stop = (
@@ -315,7 +342,7 @@ class ModeSwitcher:
             teardown_timed_out = False
             try:
                 await _communicate_bounded(
-                    proc, "Stock app teardown", STOCK_TEARDOWN_TIMEOUT_SEC, self._unfinished
+                    proc, STOCK_TEARDOWN, STOCK_TEARDOWN_TIMEOUT_SEC, self._unfinished
                 )
             except SuCommandTimeout as exc:
                 # As with a teardown command that fails: go on, but see step 3.
@@ -338,7 +365,7 @@ class ModeSwitcher:
             port_problem: Optional[str] = None
             running = earlier
             if teardown_timed_out and not running:
-                running = await self._still_running()
+                running = await self._still_running((STOCK_LAUNCH, STOCK_TEARDOWN))
             if running:
                 port_problem = (
                     "the %s that was cut short is still running, so Stock may still take the "
@@ -377,7 +404,11 @@ class ModeSwitcher:
                 proc_launch = await asyncio.create_subprocess_exec(
                     "su", "-c", inner_cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE
                 )
-                _out, launch_err = await _communicate_bounded(proc_launch, "am start")
+                # Tracked: if it is cut short, its `am start` can still bring the kiosk up
+                # later, so the next Switch to Stock waits for it.
+                _out, launch_err = await _communicate_bounded(
+                    proc_launch, KIOSK_LAUNCH, unfinished=self._unfinished
+                )
             except Exception as exc:
                 if held is None:
                     raise
