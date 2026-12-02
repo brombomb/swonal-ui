@@ -4286,6 +4286,84 @@ def _held_handshake(ctrl, fails: bool = False):
     return entered, release
 
 
+async def _settle(task) -> None:
+    """Test cleanup: wait for `task` and retrieve its outcome, so nothing is logged as unhandled."""
+    await asyncio.wait({task}, timeout=5.0)
+    if task.done() and not task.cancelled():
+        task.exception()
+
+
+async def test_a_reinit_that_fails_after_a_failed_weight_off_counts_the_weight_on(monkeypatch):
+    """A re-init of an idle link with the weight off (no disengage of its own) whose handshake
+    fails after a WEIGHT OFF sent meanwhile failed (the board had latched on by itself) counts the
+    weight on, even with no latch reading left: as the bring-up's success path does."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl)
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the test acts
+    await bridge.initialize()
+    assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
+    entered, release = _held_handshake(ctrl, fails=True)
+    init = asyncio.ensure_future(bridge.initialize())
+    try:
+        assert await _wait_for(entered.is_set)
+        ctrl._new_sample(device_enabled=True)  # the board latched on by itself
+
+        def disable_eio():
+            ctrl._write("disable_resistance")
+            raise OSError(5, "write failed: [Errno 5] I/O error")
+
+        ctrl.disable_resistance = disable_eio
+        with pytest.raises(OSError):
+            await asyncio.wait_for(bridge.disable_resistance(), 1.0)  # WEIGHT OFF, past the lock
+        with ctrl._sample_lock:  # and the board gives no reading
+            ctrl.sends_samples = False
+            ctrl.telemetry = None
+        release.set()
+        with pytest.raises(RuntimeError, match="handshake timed out"):
+            await init
+        assert bridge.state == "FAULT" and bridge.weight_enabled is True
+    finally:
+        release.set()
+        await _settle(init)
+        await _stop_loop(bridge)
+
+
+async def test_a_failed_bring_up_from_stock_with_no_latch_reading_keeps_the_weight_off(monkeypatch):
+    """A Switch to Custom bring-up (from STOCK_MODE, weight recorded off) whose handshake fails
+    with no latch reading leaves the weight recorded off, as before: only a bring-up that started
+    with the weight counted on, or a WEIGHT OFF that failed, or a latch reading on, counts it on.
+    Otherwise every failed bring-up from Stock would block Switch to Stock until a WEIGHT OFF
+    write got through, also on a link whose writes fail."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    fresh = LinkFakeController("fresh", log)
+
+    def handshake_fails():
+        raise RuntimeError("bring-up handshake timed out")
+
+    fresh.bring_up = handshake_fails
+    with fresh._sample_lock:
+        fresh.sends_samples = False
+        fresh.telemetry = None
+    bridge = MotorBridge(
+        make_test_config(mock_mode=False, watchdog_timeout_sec=60.0),
+        controller=ctrl,
+        controller_factory=lambda _port: fresh,
+    )
+    await bridge.initialize()
+    try:
+        await bridge.release_port()
+        assert bridge.state == "STOCK_MODE" and bridge.weight_enabled is False
+        with pytest.raises(RuntimeError, match="handshake timed out"):
+            await bridge.initialize()
+        assert bridge.state == "FAULT" and bridge.weight_enabled is False
+    finally:
+        await _stop_loop(bridge)
+
+
 async def test_a_reinit_that_fails_unconfirmed_counts_the_weight_on_after_a_weight_off(monkeypatch):
     """A re-init from weight on that fails before its own disengage is confirmed still counts the
     weight on (FAULT, weight_enabled True), even when a WEIGHT OFF sent during the handshake
@@ -4307,7 +4385,7 @@ async def test_a_reinit_that_fails_unconfirmed_counts_the_weight_on_after_a_weig
         assert bridge.state == "FAULT" and bridge.weight_enabled is True
     finally:
         release.set()
-        await asyncio.wait({init}, timeout=5.0)
+        await _settle(init)
         await _stop_loop(bridge)
 
 
@@ -4359,7 +4437,7 @@ async def test_a_weight_off_during_a_reinit_from_weight_on_hands_the_latch_back_
         assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
     finally:
         release.set()
-        await asyncio.wait({init}, timeout=5.0)
+        await _settle(init)
         await _stop_loop(bridge)
 
 

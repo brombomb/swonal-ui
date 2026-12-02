@@ -827,6 +827,9 @@ class MotorBridge:
                 # it off, as its failure paths do. A button press meanwhile is then a WEIGHT OFF
                 # (toggle_resistance()), not an engage request.
                 self.weight_enabled = True
+        # Whether the weight counted as on when this bring-up started: if it fails before it
+        # has confirmed the weight off, it is counted on again (see the failure branch below).
+        counted_on = self.weight_enabled
         self._bring_up_offs = []
         self._bring_up_active = True  # from here WEIGHT OFF doesn't wait for _cmd_lock
         # Only an engagement the daemon commanded is left to this bring-up's own disengage. A
@@ -882,10 +885,16 @@ class MotorBridge:
         except Exception as exc:
             logger.error("Failed to bind motor controller hardware: %s", exc)
             self.state = "FAULT"
-            if possibly_on and (not confirmed_off or self._hardware_reports_engaged()):
-                # Not confirmed off by this bring-up, or the board reads the latch on again
-                # since: possibly on, even if a WEIGHT OFF's write returned meanwhile (that
-                # cleared weight_enabled, but a returned write is no latch reading).
+            if off_error is not None or (
+                possibly_on
+                and ((counted_on and not confirmed_off) or self._hardware_reports_engaged())
+            ):
+                # Possibly on: a WEIGHT OFF sent meanwhile failed; or the weight counted as on
+                # when this bring-up started and it didn't confirm it off (a WEIGHT OFF whose
+                # write returned meanwhile cleared weight_enabled, but a returned write is no
+                # latch reading); or the board reads the latch on. A bring-up that started with
+                # the weight recorded off (e.g. from Stock) and found no latch on keeps it off,
+                # as before.
                 self.weight_enabled = True
             raise
         except asyncio.CancelledError:
