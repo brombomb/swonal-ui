@@ -102,7 +102,9 @@ async def _communicate_bounded(
     try:
         return await asyncio.wait_for(proc.communicate(), timeout)
     except asyncio.TimeoutError:
-        await _stop_su_client(proc, what, unfinished)
+        # Shielded as below: a cancellation while the client is reaped must not skip recording
+        # the command, or a later switch would take it as finished.
+        await _finish_even_if_cancelled(_stop_su_client(proc, what, unfinished))
         raise SuCommandTimeout("%s did not finish within %.0f s (killed)" % (what, timeout)) from None
     except asyncio.CancelledError:
         await _finish_even_if_cancelled(_stop_su_client(proc, what, unfinished))

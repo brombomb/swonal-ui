@@ -871,22 +871,25 @@ async def test_an_fd_link_that_cannot_be_read_leaves_the_motor_port_unchecked(
     assert problem is not None and "could not check whether it is free" in problem
 
 
-@pytest.mark.parametrize("cut", ["timed_out", "cancelled"])
+@pytest.mark.parametrize("cut", ["timed_out", "cancelled", "cancelled_while_reaping"])
 async def test_a_stock_launch_cut_short_keeps_the_motor_port_closed_until_it_has_finished(
     monkeypatch, cut
 ):
     """Killing a timed-out (or cancelled) Stock launch's su client doesn't stop the command it
     started, which can still start Stock. A cancelled launch's su client is killed and reaped
-    before the switch ends too. While that command still holds its pipes, Switch to Custom runs
-    the teardown, BLE and the kiosk as usual but leaves the motor port closed and says why. Once
-    the command has finished, the next Switch to Custom opens it."""
+    before the switch ends too, also when the cancellation comes while a timed-out one is being
+    reaped. While that command still holds its pipes, Switch to Custom runs the teardown, BLE
+    and the kiosk as usual but leaves the motor port closed and says why. Once the command has
+    finished, the next Switch to Custom opens it."""
     monkeypatch.setattr(mode_switcher_mod, "SU_COMMAND_TIMEOUT_SEC", 0.2)
     monkeypatch.setattr(mode_switcher_mod, "UNFINISHED_COMMAND_WAIT_SEC", 0.2)
     order: list = []
     switcher, ble = _switcher_with_ble_listeners(monkeypatch, order)
     ble_start = AsyncMock(wraps=ble.start)
     monkeypatch.setattr(ble, "start", ble_start)
-    launch = _hung_subprocess(command_runs_on=True)
+    launch = _hung_subprocess(
+        command_runs_on=True, exits_after=0.3 if cut == "cancelled_while_reaping" else 0.0
+    )
     try:
         with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=launch)):
             if cut == "timed_out":
@@ -894,8 +897,14 @@ async def test_a_stock_launch_cut_short_keeps_the_motor_port_closed_until_it_has
                 assert res["status"] == "error" and "did not finish within" in res["message"]
             else:
                 stock = asyncio.ensure_future(switcher.switch_to_stock())
-                assert await _wait_for(lambda: launch.communicate.called)
-                await asyncio.sleep(0.02)  # waiting in communicate()
+                if cut == "cancelled":
+                    assert await _wait_for(lambda: launch.communicate.called)
+                    await asyncio.sleep(0.02)  # waiting in communicate()
+                else:
+                    # Timed out: the su client is killed, and the switch waits for it to exit.
+                    assert await _wait_for(lambda: launch.kill.called)
+                    await asyncio.sleep(0.05)
+                    assert launch.returncode is None
                 stock.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await stock
@@ -3309,8 +3318,9 @@ async def test_reinit_from_fault_stays_in_fault_unless_board_reports_off(monkeyp
         await _stop_loop(bridge)
 
 
-def _hung_subprocess(command_runs_on: bool = False) -> MagicMock:
+def _hung_subprocess(command_runs_on: bool = False, exits_after: float = 0.0) -> MagicMock:
     """A subprocess whose communicate() never returns (e.g. a hung su), until it is killed.
+    Killed, it exits at once, or `exits_after` seconds later.
 
     Its stdout/stderr are real stream readers. They are at EOF unless `command_runs_on`: then
     the command su started still holds them after the su client is killed (as with Magisk) until
@@ -3319,8 +3329,14 @@ def _hung_subprocess(command_runs_on: bool = False) -> MagicMock:
     proc.returncode = None
     proc.stdout, proc.stderr = asyncio.StreamReader(), asyncio.StreamReader()
 
-    def kill():
+    def exited():
         proc.returncode = -9
+
+    def kill():
+        if exits_after:
+            asyncio.get_running_loop().call_later(exits_after, exited)
+        else:
+            exited()
 
     proc.kill = MagicMock(side_effect=kill)
     if not command_runs_on:
