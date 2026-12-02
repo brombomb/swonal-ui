@@ -265,6 +265,12 @@ class ModeSwitcher:
             undoers = (STOCK_TEARDOWN, KIOSK_LAUNCH)
             waits = any(what in undoers and not fut.done() for what, fut in self._unfinished)
             earlier = await self._still_running(undoers)
+            if waits:
+                # The weight could have been turned on while this waited (the kiosk is still
+                # up): zero it again, whether the switch goes on (the release below then
+                # follows a disengage, as before) or stops. If that fails with the weight
+                # possibly on, zero_load() raises and the switch reports that failure instead.
+                await zero_load()
             if earlier:
                 raise EarlierCommandStillRunning(
                     "%s still running and could undo the switch to Stock Mode, so the switch "
@@ -272,10 +278,6 @@ class ModeSwitcher:
                     "Stock Mode again in a moment (reboot the Tonal if this persists)"
                     % _cut_short(earlier)
                 )
-            if waits:
-                # The weight could have been turned on while this waited (the kiosk is still
-                # up): zero it again, so the release below follows a disengage as before.
-                await zero_load()
 
             # 2. Shut down BLE observers
             await self.ble_manager.disconnect_all()

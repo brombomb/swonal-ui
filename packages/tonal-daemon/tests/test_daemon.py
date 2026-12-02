@@ -1074,6 +1074,7 @@ async def test_a_custom_switch_command_cut_short_holds_the_switch_to_stock_until
         hung.kill.assert_called_once()
         assert len([t for t in ble._tasks if not t.done()]) == 2
 
+        switcher.motor_bridge.disable_resistance.reset_mock()
         with patch(
             "asyncio.create_subprocess_shell", AsyncMock(return_value=_ok_subprocess())
         ) as stock_launch:
@@ -1081,7 +1082,8 @@ async def test_a_custom_switch_command_cut_short_holds_the_switch_to_stock_until
         assert res["status"] == "error"
         what = "Stock app teardown" if cut == "teardown" else "kiosk launch"
         assert f"the {what} that was cut short is still running" in res["message"]
-        switcher.motor_bridge.disable_resistance.assert_awaited_once()  # the weight is off
+        # The weight is off: zeroed first, and again after the wait.
+        assert switcher.motor_bridge.disable_resistance.await_count == 2
         stock_launch.assert_not_called()
         assert "release_port" not in order
         assert len([t for t in ble._tasks if not t.done()]) == 2  # BLE is still up
@@ -1141,6 +1143,67 @@ async def test_a_switch_to_stock_that_waited_for_an_earlier_command_zeroes_the_w
             "listener stopped",
             "release_port",
         ]
+    finally:
+        await _let_cut_short_commands_finish(switcher, hung)
+        await ble.disconnect_all()
+
+
+@pytest.mark.parametrize("second_off", ["works", "fails"])
+async def test_a_switch_to_stock_refused_after_its_wait_turns_the_weight_off_again_first(
+    monkeypatch, second_off
+):
+    """The weight can be turned on while Switch to Stock waits for a cut-short command (the kiosk
+    is still up). If the command is still running at the end of the wait, the switch zeroes the
+    weight again before it refuses, so its "turned the weight off" holds. If that disengage fails
+    with the weight on, it reports that failure instead, and never says the weight is off."""
+    monkeypatch.setattr(mode_switcher_mod, "SU_COMMAND_TIMEOUT_SEC", 0.2)
+    monkeypatch.setattr(mode_switcher_mod, "STOCK_TEARDOWN_TIMEOUT_SEC", 0.3)
+    monkeypatch.setattr(mode_switcher_mod, "UNFINISHED_COMMAND_WAIT_SEC", 0.2)
+    order: list = []
+    switcher, ble = _switcher_with_ble_listeners(monkeypatch, order)
+    motor = switcher.motor_bridge
+    hung = _hung_subprocess(command_runs_on=True)
+    try:
+        with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=hung)), patch(
+            "asyncio.create_subprocess_exec", AsyncMock(return_value=_ok_subprocess())
+        ):
+            res = await asyncio.wait_for(switcher.switch_to_custom(), timeout=5.0)
+        assert res["status"] == "error"  # the teardown is still running
+
+        monkeypatch.setattr(mode_switcher_mod, "UNFINISHED_COMMAND_WAIT_SEC", 0.5)
+        offs = [0]
+
+        async def disable_resistance():
+            offs[0] += 1
+            if offs[0] == 2 and second_off == "fails":
+                order.append("weight off failed")
+                raise RuntimeError("disengage write failed")
+            motor.weight_enabled = False
+            order.append("weight off")
+
+        motor.disable_resistance = disable_resistance
+
+        def weight_on():  # e.g. an enable from the kiosk during the wait
+            motor.weight_enabled = True
+            order.append("weight on")
+
+        asyncio.get_running_loop().call_later(0.2, weight_on)
+        with patch(
+            "asyncio.create_subprocess_shell", AsyncMock(return_value=_ok_subprocess())
+        ) as stock_launch:
+            res = await asyncio.wait_for(switcher.switch_to_stock(), timeout=5.0)
+        assert res["status"] == "error"
+        stock_launch.assert_not_called()
+        assert "release_port" not in order
+        if second_off == "works":
+            assert order == ["weight off", "weight on", "weight off"]
+            assert "still running" in res["message"]
+            assert "after turning the weight off" in res["message"]
+            assert motor.weight_enabled is False
+        else:
+            assert order == ["weight off", "weight on", "weight off failed"]
+            assert "disengage write failed" in res["message"]
+            assert "weight off" not in res["message"]
     finally:
         await _let_cut_short_commands_finish(switcher, hung)
         await ble.disconnect_all()
