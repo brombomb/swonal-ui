@@ -1131,55 +1131,60 @@ class MotorBridge:
                 f"({self.min_weight}-{self.max_weight}lb)"
             )
 
+        previous_state = (self.target_weight_lb, self.profile_mode, self.modifier_pct)
         self.target_weight_lb = round(float(weight_lb), 1)
         self.profile_mode = profile
         self.modifier_pct = int(effective_mod if profile in MODIFIER_PROFILES else modifier_pct)
         self.last_interaction = time.monotonic()
 
         if self._controller and not self.mock_mode:
-            if hasattr(self._controller, "configure_resistance") and callable(
-                self._controller.configure_resistance
-            ):
-                try:
-                    from swolectl.messages import ResistanceMode, ResistanceProfile
+            try:
+                if hasattr(self._controller, "configure_resistance") and callable(
+                    self._controller.configure_resistance
+                ):
+                    try:
+                        from swolectl.messages import ResistanceMode, ResistanceProfile
 
-                    mode_map = {
-                        "standard": ResistanceMode.BASIC,
-                        "eccentric": ResistanceMode.ECCENTRIC,
-                        "chains": ResistanceMode.CHAINS,
-                        "spotter": ResistanceMode.SPOTTER,
-                        "burnout": ResistanceMode.DROP_SET,
-                        "smart_flex": ResistanceMode.SMART_FLEX,
-                        "bell_eccentric": ResistanceMode.BELL_ECCENTRIC,
-                        "reverse_chains_eccentric": ResistanceMode.REVERSE_CHAINS_ECCENTRIC,
-                        "chains_eccentric": ResistanceMode.CHAINS_ECCENTRIC,
-                        "quadratic_eccentric": ResistanceMode.QUADRATIC_ECCENTRIC,
-                        "perturbation": ResistanceMode.PERTURBATION,
-                        "reverse_chains": ResistanceMode.REVERSE_CHAINS,
-                        "eccentric_reduction": ResistanceMode.ECCENTRIC_REDUCTION,
-                    }
-                    sw_mode = mode_map.get(self.profile_mode, ResistanceMode.BASIC)
-                    intensity = float(self.modifier_pct)
-                    if sw_mode is not ResistanceMode.CHAINS:
-                        intensity = min(60.0, intensity)
-                    profile_obj = ResistanceProfile.for_mode(
-                        self.target_weight_lb,
-                        sw_mode,
-                        intensity_percent=intensity,
-                        allow_experimental=self.experimental_modes_enabled,
-                    )
-                    await _invoke_controller(self._controller.configure_resistance, profile_obj)
-                except ImportError:
+                        mode_map = {
+                            "standard": ResistanceMode.BASIC,
+                            "eccentric": ResistanceMode.ECCENTRIC,
+                            "chains": ResistanceMode.CHAINS,
+                            "spotter": ResistanceMode.SPOTTER,
+                            "burnout": ResistanceMode.DROP_SET,
+                            "smart_flex": ResistanceMode.SMART_FLEX,
+                            "bell_eccentric": ResistanceMode.BELL_ECCENTRIC,
+                            "reverse_chains_eccentric": ResistanceMode.REVERSE_CHAINS_ECCENTRIC,
+                            "chains_eccentric": ResistanceMode.CHAINS_ECCENTRIC,
+                            "quadratic_eccentric": ResistanceMode.QUADRATIC_ECCENTRIC,
+                            "perturbation": ResistanceMode.PERTURBATION,
+                            "reverse_chains": ResistanceMode.REVERSE_CHAINS,
+                            "eccentric_reduction": ResistanceMode.ECCENTRIC_REDUCTION,
+                        }
+                        sw_mode = mode_map.get(self.profile_mode, ResistanceMode.BASIC)
+                        intensity = float(self.modifier_pct)
+                        if sw_mode is not ResistanceMode.CHAINS:
+                            intensity = min(60.0, intensity)
+                        profile_obj = ResistanceProfile.for_mode(
+                            self.target_weight_lb,
+                            sw_mode,
+                            intensity_percent=intensity,
+                            allow_experimental=self.experimental_modes_enabled,
+                        )
+                        await _invoke_controller(self._controller.configure_resistance, profile_obj)
+                    except ImportError:
+                        await _invoke_controller(
+                            self._controller.configure_resistance, self.target_weight_lb
+                        )
+                elif hasattr(self._controller, "set_profile") and callable(self._controller.set_profile):
                     await _invoke_controller(
-                        self._controller.configure_resistance, self.target_weight_lb
+                        self._controller.set_profile,
+                        weight_lb=self.target_weight_lb,
+                        mode=self.profile_mode,
+                        modifier_pct=self.modifier_pct,
                     )
-            elif hasattr(self._controller, "set_profile") and callable(self._controller.set_profile):
-                await _invoke_controller(
-                    self._controller.set_profile,
-                    weight_lb=self.target_weight_lb,
-                    mode=self.profile_mode,
-                    modifier_pct=self.modifier_pct,
-                )
+            except BaseException:
+                self.target_weight_lb, self.profile_mode, self.modifier_pct = previous_state
+                raise
 
     def _check_disengaged_for_load(self) -> None:
         """Raise MotorLoadRefused unless a ``require_disengaged`` load may go to the motor now."""

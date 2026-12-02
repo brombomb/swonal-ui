@@ -217,6 +217,7 @@ export function useSwonalState() {
   const [telemetry, setTelemetry] = useState<TelemetryFrame>(DEFAULT_TELEMETRY);
   const [daemonConnected, setDaemonConnected] = useState(false);
   const [experimentalModesEnabled, setExperimentalModesEnabledState] = useState(false);
+  const experimentalModesSeqRef = useRef(0);
   const [wsConnected, setWsConnected] = useState(false);
   const [safetyEvent, setSafetyEvent] = useState<SafetyEvent | null>(null);
   const [lastPrBanner, setLastPrBanner] = useState<string | null>(null);
@@ -501,6 +502,7 @@ export function useSwonalState() {
   }, []);
 
   const refreshBootstrap = useCallback(async () => {
+    const expSeqBefore = experimentalModesSeqRef.current;
     const resp = await fetch('/api/state');
     if (!resp.ok) return;
     const data = (await resp.json()) as {
@@ -518,7 +520,9 @@ export function useSwonalState() {
     applySharedSessionId(data.sessionState?.activeSessionId);
     setSessionState(data.sessionState);
     setDaemonConnected(data.daemonConnected);
-    setExperimentalModesEnabledState(Boolean(data.experimentalModesEnabled));
+    if (experimentalModesSeqRef.current === expSeqBefore) {
+      setExperimentalModesEnabledState(Boolean(data.experimentalModesEnabled));
+    }
 
     if (!selectedExerciseId && data.exercises.length > 0) {
       const bench = data.exercises.find((e) => e.name === 'Bench Press') ?? data.exercises[0];
@@ -775,6 +779,7 @@ export function useSwonalState() {
             soundEngine.playSafetyCutout(activeProviderIdRef.current, activeUserIdRef.current);
           } else if (msg.type === 'experimental_modes_updated') {
             if (typeof msg.enabled === 'boolean') {
+              experimentalModesSeqRef.current += 1;
               setExperimentalModesEnabledState(msg.enabled);
             } else {
               void refreshBootstrapRef.current();
@@ -1656,6 +1661,7 @@ export function useSwonalState() {
   }, [webPlayerEnabled, activeProviderId, musicState.isConnected, activeUser?.id, refreshMusic]);
 
   const setExperimentalModesEnabled = useCallback(async (enabled: boolean) => {
+    const reqSeq = ++experimentalModesSeqRef.current;
     const resp = await fetch('/api/admin/experimental-modes', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -1664,7 +1670,9 @@ export function useSwonalState() {
     if (!resp.ok) {
       throw new Error('Failed to update experimental modes setting');
     }
-    setExperimentalModesEnabledState(enabled);
+    if (experimentalModesSeqRef.current === reqSeq) {
+      setExperimentalModesEnabledState(enabled);
+    }
   }, []);
 
   return {

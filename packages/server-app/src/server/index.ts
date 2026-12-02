@@ -356,11 +356,24 @@ export async function createSwonalServer(
 
   let experimentalModesQueue: Promise<unknown> = Promise.resolve();
 
+  const canSendDaemonBearerToken = (urlStr: string): boolean => {
+    try {
+      const u = new URL(urlStr);
+      if (u.protocol === 'https:') return true;
+      const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+      return host === '127.0.0.1' || host === 'localhost' || host === '::1';
+    } catch {
+      return false;
+    }
+  };
+
   const postExperimentalModesToDaemon = async (enabled: boolean): Promise<boolean> => {
     try {
       const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       const daemonToken = (process.env.DAEMON_API_TOKEN ?? '').trim();
-      if (daemonToken) headers.Authorization = `Bearer ${daemonToken}`;
+      if (daemonToken && canSendDaemonBearerToken(daemonHttpUrl)) {
+        headers.Authorization = `Bearer ${daemonToken}`;
+      }
       const resp = await fetch(`${daemonHttpUrl}/api/motor/experimental-modes`, {
         method: 'POST',
         headers,

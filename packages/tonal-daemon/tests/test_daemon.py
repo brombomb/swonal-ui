@@ -5747,10 +5747,11 @@ async def test_motor_bridge_opt_out_while_engaged_reverts_before_reengage():
     assert disabled_count == 1
 
 
-def test_daemon_experimental_modes_endpoint_requires_enabled_field():
+def test_daemon_experimental_modes_endpoint_requires_enabled_field(monkeypatch):
     from fastapi.testclient import TestClient
     import src.main as daemon_main
 
+    monkeypatch.setenv("MOCK_TONAL", "true")
     with TestClient(daemon_main.app) as client:
         resp = client.post("/api/motor/experimental-modes", json={})
         assert resp.status_code == 422
