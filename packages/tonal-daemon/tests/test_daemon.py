@@ -1209,6 +1209,51 @@ async def test_a_switch_to_stock_refused_after_its_wait_turns_the_weight_off_aga
         await ble.disconnect_all()
 
 
+@pytest.mark.parametrize("off", ["works", "fails"])
+async def test_a_custom_switch_that_leaves_the_port_closed_turns_a_live_controllers_weight_off(
+    monkeypatch, off
+):
+    """Switch to Custom while already in Custom, with the weight on: if this switch leaves the
+    motor port closed (here a Stock teardown cut short still runs), there is no re-init and so
+    none of its disengage, and the controller already open stays live. The switch sends it a
+    WEIGHT OFF instead, so the error leaves the weight off, or says it may be on."""
+    monkeypatch.setattr(mode_switcher_mod, "SU_COMMAND_TIMEOUT_SEC", 0.2)
+    monkeypatch.setattr(mode_switcher_mod, "STOCK_TEARDOWN_TIMEOUT_SEC", 0.3)
+    monkeypatch.setattr(mode_switcher_mod, "UNFINISHED_COMMAND_WAIT_SEC", 0.2)
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the switch acts
+    if off == "fails":
+
+        def disable_eio():
+            ctrl._write("disable_resistance")
+            raise OSError(5, "write failed: [Errno 5] I/O error")
+
+        ctrl.disable_resistance = disable_eio
+    ble = BLEHandleManager(make_test_config(mock_mode=False), lambda _: None, mock_mode=True)
+    switcher = ModeSwitcher(bridge, ble, "http://192.168.1.50:3000")
+    hung = _hung_subprocess(command_runs_on=True)
+    try:
+        mark = len(log)
+        with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=hung)), patch(
+            "asyncio.create_subprocess_exec", AsyncMock(return_value=_ok_subprocess())
+        ):
+            res = await asyncio.wait_for(switcher.switch_to_custom(), timeout=5.0)
+        assert res["status"] == "error"
+        assert "Stock app teardown that was cut short is still running" in res["message"]
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"]
+        if off == "works":
+            assert bridge.weight_enabled is False
+            assert ctrl.telemetry.device_enabled is False
+            assert "may be on" not in res["message"]
+        else:
+            assert bridge.weight_enabled is True and bridge.state == "FAULT"
+            assert "WEIGHT OFF failed too" in res["message"]
+            assert "the weight may be on" in res["message"]
+    finally:
+        await _let_cut_short_commands_finish(switcher, hung)
+        await _stop_loop(bridge)
+
+
 @pytest.mark.parametrize("cut", ["kiosk_launch", "stock_launch"])
 async def test_a_command_cut_short_holds_only_the_switch_it_could_undo(monkeypatch, cut):
     """A kiosk launch cut short can't take the motor port, so the next Switch to Custom still

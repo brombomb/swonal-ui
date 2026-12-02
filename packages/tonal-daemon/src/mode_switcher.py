@@ -59,7 +59,7 @@ class EarlierCommandStillRunning(RuntimeError):
 class MotorPortStillHeld(RuntimeError):
     """Switch to Custom: Stock may still have the motor port (a Stock teardown timed out and
     another process still has the port open or that couldn't be checked, or a Stock launch or
-    teardown cut short earlier is still running), so the motor was not brought up."""
+    teardown cut short earlier is still running), so the motor was not (re)initialized."""
 
 
 Unfinished = List[Tuple[str, "asyncio.Future[None]"]]
@@ -397,9 +397,22 @@ class ModeSwitcher:
                 if holder is not None:
                     port_problem = "Stock teardown timed out and the motor port is %s" % holder
             if port_problem is not None:
+                # No bring-up, so none of its disengage either. A controller still open (Switch
+                # to Custom while already in Custom, or after a bring-up that failed) keeps its
+                # link and state: send it a WEIGHT OFF instead, so this error leaves the weight
+                # off, or says it may not be. With no controller open (after Stock) this only
+                # clears the record.
+                try:
+                    await self.motor_bridge.disable_resistance()
+                except Exception as off_exc:
+                    logger.error("WEIGHT OFF before reporting the motor port failed: %s", off_exc)
+                    if getattr(self.motor_bridge, "weight_enabled", False):
+                        port_problem += "; WEIGHT OFF failed too (%s), so the weight may be on" % (
+                            off_exc
+                        )
                 held = MotorPortStillHeld(
-                    "%s: the motor was not brought up; switch to Custom Mode again (reboot the "
-                    "Tonal if this persists)" % port_problem
+                    "%s: the motor was not (re)initialized; switch to Custom Mode again "
+                    "(reboot the Tonal if this persists)" % port_problem
                 )
             else:
                 try:
