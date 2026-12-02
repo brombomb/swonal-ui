@@ -1240,8 +1240,8 @@ class MotorBridge:
         # If experimental modes were disabled while a lift was in progress (or an earlier revert
         # write failed), ensure the motor never re-engages with a stale experimental profile.
         # Never mutate the profile if weight is already engaged (e.g., repeated enable_weight).
-        if not self.experimental_modes_enabled and (
-            self.profile_mode in EXPERIMENTAL_PROFILES or self._pending_experimental_revert
+        if (not self.experimental_modes_enabled and self.profile_mode in EXPERIMENTAL_PROFILES) or (
+            self._pending_experimental_revert
         ):
             if self.weight_enabled or self._hardware_reports_engaged():
                 return
@@ -1473,7 +1473,8 @@ class MotorBridge:
         async with self._cmd_lock:
             self.experimental_modes_enabled = bool(enabled)
             if self.experimental_modes_enabled:
-                self._pending_experimental_revert = False
+                if self.profile_mode in EXPERIMENTAL_PROFILES:
+                    self._pending_experimental_revert = False
             else:
                 configured = getattr(self._controller, "configured_profile", None)
                 configured_is_exp = bool(

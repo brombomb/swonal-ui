@@ -743,7 +743,12 @@ class SwonalRepository(
      */
     private val logSetMutex = Mutex()
     private val experimentalSyncMutex = Mutex()
-    private val experimentalSyncPending = AtomicBoolean(false)
+    private val experimentalSyncPending = AtomicBoolean(prefs.experimentalModesSyncPending)
+
+    private fun setExperimentalSyncPending(pending: Boolean) {
+        experimentalSyncPending.set(pending)
+        prefs.experimentalModesSyncPending = pending
+    }
     /**
      * Bumped (under [telemetryLock]) each time a saved set shows as logged, with
      * [lastCommittedSetKey] the set ([setKeyOf]) it was, so a waiting tap can tell whether its own
@@ -2719,7 +2724,7 @@ class SwonalRepository(
         prefs.experimentalModesEnabled = enabled
         _uiStateFlow.update { it.copy(experimentalModesEnabled = enabled) }
         if (enabled || wasEnabled) {
-            experimentalSyncPending.set(true)
+            setExperimentalSyncPending(true)
         }
         emitRawLocalBroadcast(
             SwonalJson.encodeToString(
@@ -2741,7 +2746,7 @@ class SwonalRepository(
                 val desired = prefs.experimentalModesEnabled
                 val ok = localDaemon.setExperimentalModesDirect(desired)
                 if (!ok) {
-                    experimentalSyncPending.set(true)
+                    setExperimentalSyncPending(true)
                     if (reportFailure) {
                         _effectsFlow.tryEmit(
                             KioskEffect.ShowMessage(
@@ -2759,7 +2764,7 @@ class SwonalRepository(
                 }
                 // Re-check in case another toggle arrived while our HTTP call was in flight
                 if (prefs.experimentalModesEnabled == desired) {
-                    experimentalSyncPending.set(false)
+                    setExperimentalSyncPending(false)
                     return
                 }
             }

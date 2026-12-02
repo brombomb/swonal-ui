@@ -153,6 +153,12 @@ class SwonalPreferences(context: Context) {
             prefs.edit().putBoolean(KEY_EXPERIMENTAL_MODES_ENABLED, value).apply()
         }
 
+    var experimentalModesSyncPending: Boolean
+        get() = prefs.getBoolean(KEY_EXPERIMENTAL_MODES_SYNC_PENDING, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_EXPERIMENTAL_MODES_SYNC_PENDING, value).apply()
+        }
+
     var lastKnownAuthEnabled: Boolean
         get() = prefs.getBoolean(KEY_AUTH_ENABLED, false)
         set(value) {
@@ -375,6 +381,7 @@ class SwonalPreferences(context: Context) {
         private const val KEY_BOOT_MOTOR_NOTICE_DISMISSED = "boot_motor_notice_dismissed"
         private const val KEY_SAFETY_DISCLAIMER_VERSION = "safety_disclaimer_accepted_version"
         private const val KEY_EXPERIMENTAL_MODES_ENABLED = "experimental_modes_enabled"
+        private const val KEY_EXPERIMENTAL_MODES_SYNC_PENDING = "experimental_modes_sync_pending"
 
         fun normalizeBaseUrl(raw: String, fallback: String = DEFAULT_SERVER_URL): String {
             val trimmed = raw.trim().removeSuffix("/")
