@@ -209,17 +209,13 @@ def _cut_short(whats: List[str]) -> str:
 
 
 def _weight_possibly_on(bridge: Any) -> bool:
-    """The bridge counts the weight as possibly on: weight_enabled, or FAULT while the board's
-    newest sample reads its latch on. A disengage write that fails sets FAULT, and
-    weight_enabled alone misses a latch the board set by itself (see toggle_resistance())."""
+    """The weight may be on: weight_enabled, or the board's newest sample reads its latch on,
+    whatever the bridge's state. weight_enabled alone misses a latch the board set by itself
+    (e.g. a handle button the firmware handles)."""
     if getattr(bridge, "weight_enabled", False):
         return True
     reports_engaged = getattr(bridge, "_hardware_reports_engaged", None)
-    return (
-        getattr(bridge, "state", None) == "FAULT"
-        and callable(reports_engaged)
-        and bool(reports_engaged())
-    )
+    return callable(reports_engaged) and bool(reports_engaged())
 
 
 def _one_transition_at_a_time(method: Any) -> Any:

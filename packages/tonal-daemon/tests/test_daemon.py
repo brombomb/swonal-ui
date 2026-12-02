@@ -1375,12 +1375,14 @@ async def test_switch_to_stock_stops_when_its_weight_off_fails_and_the_board_rea
         await _stop_loop(bridge)
 
 
+@pytest.mark.parametrize("latch", ["off", "on"])
 async def test_a_custom_switch_that_leaves_the_port_closed_sends_nothing_on_a_read_only_link(
-    monkeypatch,
+    monkeypatch, latch
 ):
     """On a read-only link (swolectl refuses every motor command, disable included) the
     port-closed path of Switch to Custom sends no WEIGHT OFF, as the automatic cutoffs don't: it
-    would only be refused and put an idle bridge in FAULT."""
+    would only be refused and put an idle bridge in FAULT. If the board reads its latch on, the
+    error says the weight may be on, also while the bridge still records it idle and off."""
     monkeypatch.setattr(mode_switcher_mod, "SU_COMMAND_TIMEOUT_SEC", 0.2)
     monkeypatch.setattr(mode_switcher_mod, "STOCK_TEARDOWN_TIMEOUT_SEC", 0.3)
     monkeypatch.setattr(mode_switcher_mod, "UNFINISHED_COMMAND_WAIT_SEC", 0.2)
@@ -1397,6 +1399,7 @@ async def test_a_custom_switch_that_leaves_the_port_closed_sends_nothing_on_a_re
 
     ctrl.disable_resistance = disable_refused
     bridge = MotorBridge(cfg, controller=ctrl)
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the switch acts
     await bridge.initialize()
     ble = BLEHandleManager(make_test_config(mock_mode=False), lambda _: None, mock_mode=True)
     switcher = ModeSwitcher(bridge, ble, "http://192.168.1.50:3000")
@@ -1404,6 +1407,8 @@ async def test_a_custom_switch_that_leaves_the_port_closed_sends_nothing_on_a_re
     try:
         assert bridge.state == "IDLE_WEIGHT_OFF" and bridge.weight_enabled is False
         refused.clear()  # the startup bring-up's own attempt
+        if latch == "on":
+            ctrl._new_sample(device_enabled=True)  # the board latched on by itself
         with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=hung)), patch(
             "asyncio.create_subprocess_exec", AsyncMock(return_value=_ok_subprocess())
         ):
@@ -1412,6 +1417,7 @@ async def test_a_custom_switch_that_leaves_the_port_closed_sends_nothing_on_a_re
         assert "Stock app teardown that was cut short is still running" in res["message"]
         assert refused == []
         assert bridge.state == "IDLE_WEIGHT_OFF"
+        assert ("the weight may be on" in res["message"]) is (latch == "on")
     finally:
         await _let_cut_short_commands_finish(switcher, hung)
         await _stop_loop(bridge)
