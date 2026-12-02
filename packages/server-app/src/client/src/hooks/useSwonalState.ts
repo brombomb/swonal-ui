@@ -215,6 +215,7 @@ export function useSwonalState() {
 
   const [telemetry, setTelemetry] = useState<TelemetryFrame>(DEFAULT_TELEMETRY);
   const [daemonConnected, setDaemonConnected] = useState(false);
+  const [experimentalModesEnabled, setExperimentalModesEnabledState] = useState(false);
   const [wsConnected, setWsConnected] = useState(false);
   const [safetyEvent, setSafetyEvent] = useState<SafetyEvent | null>(null);
   const [lastPrBanner, setLastPrBanner] = useState<string | null>(null);
@@ -507,6 +508,7 @@ export function useSwonalState() {
       templates: WorkoutTemplate[];
       sessionState: SharedSessionState;
       daemonConnected: boolean;
+      experimentalModesEnabled?: boolean;
     };
     setUsers(data.users);
     setExercises(data.exercises);
@@ -515,6 +517,7 @@ export function useSwonalState() {
     applySharedSessionId(data.sessionState?.activeSessionId);
     setSessionState(data.sessionState);
     setDaemonConnected(data.daemonConnected);
+    setExperimentalModesEnabledState(Boolean(data.experimentalModesEnabled));
 
     if (!selectedExerciseId && data.exercises.length > 0) {
       const bench = data.exercises.find((e) => e.name === 'Bench Press') ?? data.exercises[0];
@@ -769,6 +772,12 @@ export function useSwonalState() {
               timestamp: Date.now(),
             });
             soundEngine.playSafetyCutout(activeProviderIdRef.current, activeUserIdRef.current);
+          } else if (msg.type === 'experimental_modes_updated') {
+            if (typeof msg.enabled === 'boolean') {
+              setExperimentalModesEnabledState(msg.enabled);
+            } else {
+              void refreshBootstrapRef.current();
+            }
           } else if (
             msg.type === 'users_updated' ||
             msg.type === 'user_updated' ||
@@ -1642,6 +1651,18 @@ export function useSwonalState() {
     };
   }, [webPlayerEnabled, activeProviderId, musicState.isConnected, activeUser?.id, refreshMusic]);
 
+  const setExperimentalModesEnabled = useCallback(async (enabled: boolean) => {
+    const resp = await fetch('/api/admin/experimental-modes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    });
+    if (!resp.ok) {
+      throw new Error('Failed to update experimental modes setting');
+    }
+    setExperimentalModesEnabledState(enabled);
+  }, []);
+
   return {
     users,
     activeUser,
@@ -1731,5 +1752,7 @@ export function useSwonalState() {
     refreshBootstrap,
     refreshUserHistory,
     subscribeLiveTelemetry,
+    experimentalModesEnabled,
+    setExperimentalModesEnabled,
   };
 }

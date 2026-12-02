@@ -44,7 +44,7 @@ import { createSyncRouter } from './routes/syncRoutes';
 import { startScheduledBackupLoop } from './services/backupService';
 import { getServerConfig } from './config';
 import { isRequestAuthenticated } from './services/authService';
-import { getEffectivePublicBaseUrl } from './services/runtimeSettings';
+import { getEffectivePublicBaseUrl, getExperimentalModesEnabled } from './services/runtimeSettings';
 import { sessionCoordinator } from './services/sessionState';
 import { homeAssistantBus } from './integrations/homeAssistantBus';
 
@@ -356,10 +356,23 @@ export async function createSwonalServer(
       const ws = new WebSocket(daemonWsUrl);
       daemonWs = ws;
 
+      const syncExperimentalModesToDaemon = async (enabled: boolean) => {
+        try {
+          await fetch(`${daemonHttpUrl}/api/motor/experimental-modes`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled }),
+          });
+        } catch {
+          // Best-effort sync; daemon may be offline or on a remote tablet
+        }
+      };
+
       ws.on('open', () => {
         daemonConnected = true;
         broadcastToClients({ type: 'daemon_status', connected: true });
         ws.send(JSON.stringify({ type: 'ping' }));
+        void syncExperimentalModesToDaemon(getExperimentalModesEnabled());
       });
 
       ws.on('message', (raw) => {
@@ -478,8 +491,27 @@ export async function createSwonalServer(
             }
             if (msg.profile !== undefined) {
               const p = String(msg.profile).trim().toUpperCase();
-              if (!['STANDARD', 'ECCENTRIC', 'CHAINS', 'SPOTTER', 'BURNOUT', 'SMART_FLEX'].includes(p)) {
+              const standardProfiles = ['STANDARD', 'ECCENTRIC', 'CHAINS', 'SPOTTER', 'BURNOUT', 'SMART_FLEX'];
+              const experimentalProfiles = [
+                'BELL_ECCENTRIC',
+                'REVERSE_CHAINS_ECCENTRIC',
+                'CHAINS_ECCENTRIC',
+                'QUADRATIC_ECCENTRIC',
+                'PERTURBATION',
+                'REVERSE_CHAINS',
+                'ECCENTRIC_REDUCTION',
+              ];
+              if (!standardProfiles.includes(p) && !experimentalProfiles.includes(p)) {
                 client.send(JSON.stringify({ type: 'error', message: `Invalid weight profile: ${msg.profile}` }));
+                return;
+              }
+              if (experimentalProfiles.includes(p) && !getExperimentalModesEnabled()) {
+                client.send(
+                  JSON.stringify({
+                    type: 'error',
+                    message: 'Experimental resistance modes are disabled; opt in from Admin settings first',
+                  })
+                );
                 return;
               }
               msg.profile = p.toLowerCase();
@@ -645,6 +677,19 @@ export async function createSwonalServer(
       sendToDaemon,
       broadcastToClients,
       isDaemonConnected: () => daemonConnected,
+      syncExperimentalModesToDaemon: async (enabled: boolean) => {
+        if (!daemonConnected) return;
+        try {
+          await fetch(`${daemonHttpUrl}/api/motor/experimental-modes`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled }),
+            signal: AbortSignal.timeout(2000),
+          });
+        } catch {
+          // Best-effort sync; daemon may be offline
+        }
+      },
     })
   );
   app.use('/api/music', createMusicRouter(broadcastToClients));

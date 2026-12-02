@@ -91,6 +91,7 @@ data class KioskUiState(
     val telemetryDisplayMode: TelemetryDisplayMode = TelemetryDisplayMode.ALWAYS,
     val soundMuted: Boolean = false,
     val developerMode: Boolean = false,
+    val experimentalModesEnabled: Boolean = false,
     val musicProviders: List<MusicProviderInfo> = emptyList(),
     val musicState: MusicPlaybackState = MusicPlaybackState(),
     val musicDevices: List<MusicDevice> = emptyList(),
@@ -578,6 +579,7 @@ class SwonalRepository(
             telemetryDisplayMode = prefs.telemetryDisplayMode,
             soundMuted = prefs.soundMuted,
             developerMode = prefs.developerMode,
+            experimentalModesEnabled = prefs.experimentalModesEnabled,
             users = initialCachedUsers,
             exercises = initialCachedExercises,
             // Not a selection: [KioskUiState.activeExercise] already shows the first exercise while
@@ -844,6 +846,7 @@ class SwonalRepository(
                     if (connected) {
                         val health = localDaemon.fetchDirectHealth()
                         if (health != null) applyDaemonHealth(health)
+                        localDaemon.setExperimentalModesDirect(prefs.experimentalModesEnabled)
                     }
                 }
             }
@@ -2693,10 +2696,30 @@ class SwonalRepository(
         setWeight(nextLb, current.profileMode, current.modifierPct, allowWhileEngaged = true)
     }
 
+    fun setExperimentalModesEnabled(enabled: Boolean) {
+        prefs.experimentalModesEnabled = enabled
+        _uiStateFlow.update { it.copy(experimentalModesEnabled = enabled) }
+        scope.launch {
+            localDaemon.setExperimentalModesDirect(enabled)
+            if (!enabled) {
+                val current = _telemetryFlow.value
+                if (Units.isExperimentalMode(current.profileMode) && !isWeightCurrentlyEngaged()) {
+                    setWeight(current.targetWeightLb, "standard", 0, allowWhileEngaged = false)
+                }
+            }
+        }
+    }
+
     fun setDynamicMode(mode: String) {
         if (_uiStateFlow.value.authRequired) return
         val current = _telemetryFlow.value
         val norm = mode.lowercase(Locale.US)
+        if (Units.isExperimentalMode(norm) && !prefs.experimentalModesEnabled) {
+            _effectsFlow.tryEmit(
+                KioskEffect.ShowMessage("Experimental resistance modes are disabled. Opt in under Admin & System settings.")
+            )
+            return
+        }
         val targetPct = if (current.profileMode.equals(norm, ignoreCase = true) && current.modifierPct > 0) {
             Units.clampModifierPctForMode(norm, current.modifierPct)
         } else {
@@ -2709,7 +2732,7 @@ class SwonalRepository(
         if (_uiStateFlow.value.authRequired || deltaPct == 0) return
         val current = _telemetryFlow.value
         val norm = current.profileMode.lowercase(Locale.US)
-        if (norm !in setOf("eccentric", "chains", "smart_flex")) return
+        if (!Units.modeSupportsModifier(norm)) return
         val bounded = Units.clampModifierPctForMode(norm, current.modifierPct + deltaPct)
         if (bounded == current.modifierPct) return
         if (deltaPct < 0 && bounded > current.modifierPct) return
@@ -2721,7 +2744,7 @@ class SwonalRepository(
         if (_uiStateFlow.value.authRequired) return
         val current = _telemetryFlow.value
         val norm = current.profileMode.lowercase(Locale.US)
-        if (norm !in setOf("eccentric", "chains", "smart_flex")) return
+        if (!Units.modeSupportsModifier(norm)) return
         val bounded = Units.clampModifierPctForMode(norm, pct)
         setWeight(current.targetWeightLb, norm, bounded, allowWhileEngaged = true)
     }

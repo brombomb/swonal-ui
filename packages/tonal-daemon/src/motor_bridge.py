@@ -26,7 +26,18 @@ logger = logging.getLogger("tonal-daemon.motor")
 # What the kiosk/companion says is attached; the Tonal does not detect attachments. It only
 # changes behaviour in one place: the bar-tilt cutout runs with BAR and nothing else.
 VALID_ACCESSORIES = {"HANDLES", "BAR", "ROPE", "ANKLE_STRAPS", "BODYWEIGHT"}
-VALID_PROFILES = {"standard", "eccentric", "chains", "spotter", "burnout", "smart_flex"}
+STANDARD_PROFILES = {"standard", "eccentric", "chains", "spotter", "burnout", "smart_flex"}
+EXPERIMENTAL_PROFILES = {
+    "bell_eccentric",
+    "reverse_chains_eccentric",
+    "chains_eccentric",
+    "quadratic_eccentric",
+    "perturbation",
+    "reverse_chains",
+    "eccentric_reduction",
+}
+MODIFIER_PROFILES = {"eccentric", "chains", "smart_flex"} | EXPERIMENTAL_PROFILES
+VALID_PROFILES = STANDARD_PROFILES | EXPERIMENTAL_PROFILES
 
 MSG_CART_POSITION = 0x1020
 MSG_COLUMN_ROTATION = 0x1021
@@ -373,6 +384,7 @@ class MotorBridge:
         self.bar_tilt_threshold = float(safety_cfg.get("bar_tilt_threshold_delta", 35.0))
         self.bar_tilt_dwell_ms = float(safety_cfg.get("bar_tilt_dwell_ms", 250.0))
         self.inactivity_cutoff_sec = float(safety_cfg.get("inactivity_cutoff_sec", 45.0))
+        self.experimental_modes_enabled = bool(safety_cfg.get("experimental_modes_enabled", False))
         self.watchdog_timeout_sec = float(
             config.get("daemon", {}).get("watchdog_timeout_sec", 5.0)
         )
@@ -1094,13 +1106,22 @@ class MotorBridge:
             raise ValueError("Cannot change resistance: motor board link lost (reconnecting)")
         if profile not in VALID_PROFILES:
             raise ValueError(f"Unsupported resistance profile: {profile}")
+        if profile in EXPERIMENTAL_PROFILES and not self.experimental_modes_enabled:
+            raise ValueError(
+                f"Experimental resistance mode '{profile}' is disabled; opt in from Admin & System settings first"
+            )
         if modifier_pct < 0 or modifier_pct > 100:
             raise ValueError(f"Modifier percentage out of bounds: {modifier_pct}")
         if not math.isfinite(weight_lb):
             raise ValueError(f"Non-finite resistance requested: {weight_lb}")
 
+        effective_mod = (
+            min(60, modifier_pct)
+            if (profile in ("eccentric", "smart_flex") or profile in EXPERIMENTAL_PROFILES)
+            else modifier_pct
+        )
         multiplier = 1.0 + (
-            modifier_pct / 100.0 if profile in ("eccentric", "chains", "smart_flex") else 0.0
+            effective_mod / 100.0 if profile in MODIFIER_PROFILES else 0.0
         )
         total_load = weight_lb * multiplier
         if not math.isfinite(total_load) or total_load > self.max_weight or weight_lb < self.min_weight:
@@ -1111,7 +1132,7 @@ class MotorBridge:
 
         self.target_weight_lb = round(float(weight_lb), 1)
         self.profile_mode = profile
-        self.modifier_pct = int(modifier_pct)
+        self.modifier_pct = int(effective_mod if profile in MODIFIER_PROFILES else modifier_pct)
         self.last_interaction = time.monotonic()
 
         if self._controller and not self.mock_mode:
@@ -1128,15 +1149,23 @@ class MotorBridge:
                         "spotter": ResistanceMode.SPOTTER,
                         "burnout": ResistanceMode.DROP_SET,
                         "smart_flex": ResistanceMode.SMART_FLEX,
+                        "bell_eccentric": ResistanceMode.BELL_ECCENTRIC,
+                        "reverse_chains_eccentric": ResistanceMode.REVERSE_CHAINS_ECCENTRIC,
+                        "chains_eccentric": ResistanceMode.CHAINS_ECCENTRIC,
+                        "quadratic_eccentric": ResistanceMode.QUADRATIC_ECCENTRIC,
+                        "perturbation": ResistanceMode.PERTURBATION,
+                        "reverse_chains": ResistanceMode.REVERSE_CHAINS,
+                        "eccentric_reduction": ResistanceMode.ECCENTRIC_REDUCTION,
                     }
                     sw_mode = mode_map.get(self.profile_mode, ResistanceMode.BASIC)
                     intensity = float(self.modifier_pct)
-                    if sw_mode in (ResistanceMode.ECCENTRIC, ResistanceMode.SMART_FLEX):
+                    if sw_mode is not ResistanceMode.CHAINS:
                         intensity = min(60.0, intensity)
                     profile_obj = ResistanceProfile.for_mode(
                         self.target_weight_lb,
                         sw_mode,
                         intensity_percent=intensity,
+                        allow_experimental=self.experimental_modes_enabled,
                     )
                     await _invoke_controller(self._controller.configure_resistance, profile_obj)
                 except ImportError:
@@ -1416,6 +1445,28 @@ class MotorBridge:
         weight_enabled, but that is no latch reading, so a second press must not be taken for an
         engage request."""
         return self.weight_enabled or (self.state == "FAULT" and self._hardware_reports_engaged())
+
+    async def set_experimental_modes_enabled(self, enabled: bool) -> dict:
+        """Enable or disable experimental unverified Tonal V1 firmware ROM curve modes.
+
+        When disabling while an experimental mode is selected and weight is disengaged,
+        automatically reverts the active profile back to ``standard``.
+        """
+        async with self._cmd_lock:
+            self.experimental_modes_enabled = bool(enabled)
+            if (
+                not self.experimental_modes_enabled
+                and self.profile_mode in EXPERIMENTAL_PROFILES
+                and not self.weight_enabled
+                and not self._hardware_reports_engaged()
+                and not (self._link_lost and not self.mock_mode)
+            ):
+                await self._set_target_weight_unlocked(self.target_weight_lb, "standard", 0)
+            return {
+                "status": "ok",
+                "experimental_modes_enabled": self.experimental_modes_enabled,
+                "profile_mode": self.profile_mode,
+            }
 
     async def toggle_resistance(self, from_button: bool = False) -> bool:
         """Toggle weight ON/OFF and return resulting enabled state.

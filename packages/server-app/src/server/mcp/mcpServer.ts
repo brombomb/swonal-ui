@@ -11,7 +11,23 @@ export const WorkoutItemSchema = z.object({
   exerciseId: z.string().uuid(),
   sets: z.number().int().min(1).max(20),
   targetReps: z.number().int().min(1).max(100),
-  mode: z.enum(['standard', 'eccentric', 'chains', 'spotter', 'burnout', 'smart_flex']).default('standard'),
+  mode: z
+    .enum([
+      'standard',
+      'eccentric',
+      'chains',
+      'spotter',
+      'burnout',
+      'smart_flex',
+      'bell_eccentric',
+      'reverse_chains_eccentric',
+      'chains_eccentric',
+      'quadratic_eccentric',
+      'perturbation',
+      'reverse_chains',
+      'eccentric_reduction',
+    ])
+    .default('standard'),
   modifierPct: z.number().int().min(0).max(100).default(0),
   targetWeightLb: z.number().positive(),
   // Per-item attachment; null/absent = the lifter's default, else the exercise's own. Case and

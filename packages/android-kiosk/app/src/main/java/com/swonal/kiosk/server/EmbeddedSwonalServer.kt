@@ -588,6 +588,12 @@ class EmbeddedSwonalServer(
                         runCatching { send("""{"type":"error","message":"Invalid weight profile"}""") }
                         return
                     }
+                    if (profile != null && com.swonal.kiosk.model.Units.isExperimentalMode(profile) && !repo.prefs.experimentalModesEnabled) {
+                        runCatching {
+                            send("""{"type":"error","message":"Experimental resistance modes are disabled; opt in from Admin settings first"}""")
+                        }
+                        return
+                    }
                     val mod = obj["modifier_pct"]?.jsonPrimitive?.intOrNull?.coerceIn(0, 100)
                     repo.setWeight(w, profile, mod, allowWhileEngaged = false)
                 }
@@ -638,7 +644,21 @@ class EmbeddedSwonalServer(
         const val SESSION_TTL_MS = 30L * 24 * 60 * 60 * 1000L
         const val COOKIE_NAME = "swonal_session"
 
-        private val VALID_WEIGHT_PROFILES = setOf("STANDARD", "ECCENTRIC", "CHAINS", "SPOTTER", "BURNOUT", "SMART_FLEX")
+        private val VALID_WEIGHT_PROFILES = setOf(
+            "STANDARD",
+            "ECCENTRIC",
+            "CHAINS",
+            "SPOTTER",
+            "BURNOUT",
+            "SMART_FLEX",
+            "BELL_ECCENTRIC",
+            "REVERSE_CHAINS_ECCENTRIC",
+            "CHAINS_ECCENTRIC",
+            "QUADRATIC_ECCENTRIC",
+            "PERTURBATION",
+            "REVERSE_CHAINS",
+            "ECCENTRIC_REDUCTION"
+        )
 
         private val SAFE_SINGLE_FILE = Regex("^[A-Za-z0-9._-]+$")
         private val LAN_V4_10 = Regex("^10\\.\\d+\\.\\d+\\.\\d+$")

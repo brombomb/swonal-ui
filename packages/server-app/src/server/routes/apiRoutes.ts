@@ -18,8 +18,10 @@ import { aiCoachService } from '../services/aiCoach';
 import {
   getDemoPipEnabled,
   getEffectivePublicBaseUrl,
+  getExperimentalModesEnabled,
   getPublicUrlOverride,
   setDemoPipEnabled,
+  setExperimentalModesEnabled,
   setPublicUrlOverride,
 } from '../services/runtimeSettings';
 import { homeAssistantBus } from '../integrations/homeAssistantBus';
@@ -52,6 +54,7 @@ export interface DaemonCommandSender {
   sendToDaemon: (msg: Record<string, unknown>) => boolean;
   broadcastToClients: (msg: Record<string, unknown>) => void;
   isDaemonConnected: () => boolean;
+  syncExperimentalModesToDaemon?: (enabled: boolean) => Promise<void> | void;
 }
 
 const CreateUserSchema = z.object({
@@ -104,7 +107,23 @@ const LogSetSchema = z.object({
   userId: z.string().uuid().optional(),
   exerciseId: z.string().uuid(),
   setNumber: z.number().int().min(1),
-  mode: z.enum(['standard', 'eccentric', 'chains', 'spotter', 'burnout', 'smart_flex']).default('standard'),
+  mode: z
+    .enum([
+      'standard',
+      'eccentric',
+      'chains',
+      'spotter',
+      'burnout',
+      'smart_flex',
+      'bell_eccentric',
+      'reverse_chains_eccentric',
+      'chains_eccentric',
+      'quadratic_eccentric',
+      'perturbation',
+      'reverse_chains',
+      'eccentric_reduction',
+    ])
+    .default('standard'),
   modifierPct: z.number().int().min(0).max(100).default(0),
   weightLb: z.number().min(MIN_WEIGHT_LB).max(MAX_WEIGHT_LB),
   repsCompleted: z.number().int().min(0).max(500),
@@ -210,6 +229,7 @@ const PUBLIC_USER_SELECT = {
       res.json({
         sessionState: sessionCoordinator.getState(),
         daemonConnected: bridge.isDaemonConnected(),
+        experimentalModesEnabled: getExperimentalModesEnabled(),
         users,
         exercises,
         templates: templates.map((t) => ({
@@ -1202,6 +1222,23 @@ const PUBLIC_USER_SELECT = {
           })),
         })),
       });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Experimental Tonal V1 Firmware ROM Modes opt-in
+  router.get('/admin/experimental-modes', (_req, res) => {
+    res.json({ enabled: getExperimentalModesEnabled() });
+  });
+
+  router.post('/admin/experimental-modes', async (req, res, next) => {
+    try {
+      const parsed = z.object({ enabled: z.boolean() }).parse(req.body);
+      const enabled = setExperimentalModesEnabled(parsed.enabled);
+      await bridge.syncExperimentalModesToDaemon?.(enabled);
+      bridge.broadcastToClients({ type: 'experimental_modes_updated', enabled });
+      res.json({ ok: true, enabled });
     } catch (err) {
       next(err);
     }
