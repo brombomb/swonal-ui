@@ -1269,7 +1269,7 @@ async def test_a_switch_to_stock_refused_after_its_wait_turns_the_weight_off_aga
         if second_off == "works":
             assert order == ["weight off", "weight on", "weight off"]
             assert "still running" in res["message"]
-            assert "after turning the weight off" in res["message"]
+            assert "stopped before releasing anything" in res["message"]
             assert motor.weight_enabled is False
         else:
             assert order == ["weight off", "weight on", "weight off failed"]
@@ -1280,15 +1280,19 @@ async def test_a_switch_to_stock_refused_after_its_wait_turns_the_weight_off_aga
         await ble.disconnect_all()
 
 
-@pytest.mark.parametrize("off", ["works", "fails", "fails_with_the_latch_on_unrecorded"])
+@pytest.mark.parametrize(
+    "off", ["works", "latch_stays_on", "fails", "fails_with_the_latch_on_unrecorded"]
+)
 async def test_a_custom_switch_that_leaves_the_port_closed_turns_a_live_controllers_weight_off(
     monkeypatch, off
 ):
     """Switch to Custom while already in Custom, with the weight on: if this switch leaves the
     motor port closed (here a Stock teardown cut short still runs), there is no re-init and so
     none of its disengage, and the controller already open stays live. The switch sends it a
-    WEIGHT OFF instead, or says the weight may be on if that fails, also when only the board's
-    latch reads on (it latched on by itself while the daemon recorded the weight off)."""
+    WEIGHT OFF instead, and says the board hasn't confirmed it, or that its latest reading still
+    shows the weight on (the write returned, the latch didn't drop). If the write fails, it says
+    the weight may be on, also when only the board's latch reads on (it latched on by itself
+    while the daemon recorded the weight off)."""
     monkeypatch.setattr(mode_switcher_mod, "SU_COMMAND_TIMEOUT_SEC", 0.2)
     monkeypatch.setattr(mode_switcher_mod, "STOCK_TEARDOWN_TIMEOUT_SEC", 0.3)
     monkeypatch.setattr(mode_switcher_mod, "UNFINISHED_COMMAND_WAIT_SEC", 0.2)
@@ -1304,7 +1308,9 @@ async def test_a_custom_switch_that_leaves_the_port_closed_turns_a_live_controll
     else:
         bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
     monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the switch acts
-    if off != "works":
+    if off == "latch_stays_on":
+        ctrl.disable_takes_effect = False
+    elif off != "works":
 
         def disable_eio():
             ctrl._write("disable_resistance")
@@ -1327,6 +1333,10 @@ async def test_a_custom_switch_that_leaves_the_port_closed_turns_a_live_controll
             assert bridge.weight_enabled is False
             assert ctrl.telemetry.device_enabled is False
             assert "may be on" not in res["message"]
+            assert "WEIGHT OFF was sent, but the board hasn't confirmed it yet" in res["message"]
+        elif off == "latch_stays_on":
+            assert ctrl.telemetry.device_enabled is True
+            assert "the board's latest reading still shows the weight on" in res["message"]
         else:
             assert bridge.state == "FAULT"
             assert bridge.weight_enabled is (off == "fails")
@@ -1334,6 +1344,45 @@ async def test_a_custom_switch_that_leaves_the_port_closed_turns_a_live_controll
             assert "the weight may be on" in res["message"]
     finally:
         await _let_cut_short_commands_finish(switcher, hung)
+        await _stop_loop(bridge)
+
+
+@pytest.mark.parametrize("board", ["latch_drops", "latch_stays_on"])
+async def test_a_switch_to_stock_refused_for_an_earlier_command_says_only_what_it_knows(
+    monkeypatch, board
+):
+    """Switch to Stock refused because an earlier command is still running has sent WEIGHT OFF,
+    but a returned write is no proof the board disengaged and it waits for no reading after it:
+    the error says WEIGHT OFF was sent and not confirmed, or that the board's latest reading
+    still shows the weight on, and never that the weight is off."""
+    monkeypatch.setattr(mode_switcher_mod, "UNFINISHED_COMMAND_WAIT_SEC", 0.2)
+    bridge, ctrl, log = await _bridge_with_weight_possibly_on(monkeypatch, "weight_on")
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the switch acts
+    if board == "latch_stays_on":
+        ctrl.disable_takes_effect = False
+    ble = MagicMock()
+    ble.disconnect_all = AsyncMock()
+    switcher = ModeSwitcher(bridge, ble, "http://192.168.1.50:3000")
+    teardown_runs = asyncio.get_running_loop().create_future()  # a cut-short teardown, still running
+    switcher._unfinished.append((mode_switcher_mod.STOCK_TEARDOWN, teardown_runs))
+    try:
+        mark = len(log)
+        with patch(
+            "asyncio.create_subprocess_shell", AsyncMock(return_value=_ok_subprocess())
+        ) as stock_launch:
+            res = await asyncio.wait_for(switcher.switch_to_stock(), timeout=5.0)
+        assert res["status"] == "error"
+        assert "Stock app teardown that was cut short is still running" in res["message"]
+        stock_launch.assert_not_called()
+        ble.disconnect_all.assert_not_awaited()
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance", "disable_resistance"]
+        assert "weight off" not in res["message"]
+        if board == "latch_stays_on":
+            assert "the board's latest reading still shows the weight on" in res["message"]
+        else:
+            assert "WEIGHT OFF was sent, but the board hasn't confirmed it yet" in res["message"]
+    finally:
+        teardown_runs.set_result(None)
         await _stop_loop(bridge)
 
 

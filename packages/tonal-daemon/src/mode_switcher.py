@@ -53,7 +53,7 @@ class SuCommandTimeout(RuntimeError):
 class EarlierCommandStillRunning(RuntimeError):
     """Switch to Stock: a Stock teardown or kiosk launch of an earlier Switch to Custom was cut
     short and is still running, so it could stop Stock again or bring the kiosk over it. The
-    switch stopped after zeroing the weight; it can be retried."""
+    switch stopped after sending WEIGHT OFF, before releasing anything; it can be retried."""
 
 
 class MotorPortStillHeld(RuntimeError):
@@ -218,6 +218,18 @@ def _weight_possibly_on(bridge: Any) -> bool:
     return callable(reports_engaged) and bool(reports_engaged())
 
 
+def _weight_off_sent(bridge: Any) -> Optional[str]:
+    """What a switch can say right after its WEIGHT OFF returned, without waiting for the board:
+    a returned write is no proof that it disengaged, and no sample since has been waited for.
+    None when no motor link is open (nothing was written)."""
+    if getattr(bridge, "_controller", None) is None:
+        return None
+    reports_engaged = getattr(bridge, "_hardware_reports_engaged", None)
+    if callable(reports_engaged) and reports_engaged():
+        return "WEIGHT OFF was sent, but the board's latest reading still shows the weight on"
+    return "WEIGHT OFF was sent, but the board hasn't confirmed it yet"
+
+
 def _one_transition_at_a_time(method: Any) -> Any:
     """Run a mode transition under the switcher's transition lock."""
 
@@ -290,7 +302,7 @@ class ModeSwitcher:
             #     short may still be running: a late `am force-stop` would stop the Stock app
             #     launched below, a late `am start` bring the kiosk over it. Give it a moment;
             #     if it still runs, stop here, before BLE or the motor port is released, so
-            #     Custom stays as it was (with the weight off) and the switch can be retried.
+            #     Custom stays as it was (WEIGHT OFF sent) and the switch can be retried.
             undoers = (STOCK_TEARDOWN, KIOSK_LAUNCH)
             waits = any(what in undoers and not fut.done() for what, fut in self._unfinished)
             earlier = await self._still_running(undoers)
@@ -301,11 +313,12 @@ class ModeSwitcher:
                 # possibly on, zero_load() raises and the switch reports that failure instead.
                 await zero_load()
             if earlier:
+                sent = _weight_off_sent(self.motor_bridge)
                 raise EarlierCommandStillRunning(
                     "%s still running and could undo the switch to Stock Mode, so the switch "
-                    "stopped after turning the weight off (nothing was released): switch to "
-                    "Stock Mode again in a moment (reboot the Tonal if this persists)"
-                    % _cut_short(earlier)
+                    "stopped before releasing anything%s: switch to Stock Mode again in a "
+                    "moment (reboot the Tonal if this persists)"
+                    % (_cut_short(earlier), " (%s)" % sent if sent else "")
                 )
 
             # 2. Shut down BLE observers
@@ -448,6 +461,10 @@ class ModeSwitcher:
                             port_problem += (
                                 "; WEIGHT OFF failed too (%s), so the weight may be on" % off_exc
                             )
+                    else:
+                        sent = _weight_off_sent(self.motor_bridge)
+                        if sent:  # a motor link is still open
+                            port_problem += "; " + sent
                 held = MotorPortStillHeld(
                     "%s: the motor was not (re)initialized; switch to Custom Mode again "
                     "(reboot the Tonal if this persists)" % port_problem
