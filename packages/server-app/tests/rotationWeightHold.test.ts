@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { RotationScope, ROTATION_REFUSAL_MATCH_MS, RotationWeightHold } from '../src/server/services/rotationWeight';
+import {
+  RotationScope,
+  ROTATION_BASELINE_SETTLE_MS,
+  ROTATION_REFUSAL_MATCH_MS,
+  RotationWeightHold,
+} from '../src/server/services/rotationWeight';
 
 // The server's own Work-In rotation weight: a daemon refusal of it holds it, and the first daemon frame reading
 // the weight off (link up) resends it, unless something newer came since.
@@ -70,8 +75,12 @@ describe('RotationWeightHold', () => {
       (c) => {
         c.scope.sessionId = 's2';
       },
-      // Someone set a weight the server can't see (the daemon's HTTP API): the frame shows it.
-      (c) => c.hold.onDaemonTelemetry({ ...on, target_weight_lb: 60 }, 1_100, c.send),
+      // Someone set a weight the server can't see (the kiosk's own link, the daemon's HTTP API) after the
+      // rotation was refused under 55: a frame past the settle window shows it.
+      (c) => {
+        c.hold.onDaemonTelemetry(on, 1_100, c.send);
+        c.hold.onDaemonTelemetry({ ...on, target_weight_lb: 60 }, 1_050 + ROTATION_BASELINE_SETTLE_MS + 1, c.send);
+      },
     ];
     for (const change of cases) {
       const c = setup();
@@ -79,7 +88,8 @@ describe('RotationWeightHold', () => {
       c.hold.sentRotation(rotation, 1_000, B);
       expect(c.hold.onDaemonError(engaged, 1_050)).toBe(true);
       change(c);
-      c.hold.onDaemonTelemetry(off, 1_200, c.send);
+      c.hold.onDaemonTelemetry({ ...off, target_weight_lb: 60 }, 1_400, c.send);
+      c.hold.onDaemonTelemetry(off, 1_450, c.send);
       expect(c.sent).toEqual([]);
     }
     const c = setup();
@@ -89,6 +99,43 @@ describe('RotationWeightHold', () => {
     c.hold.sentRotation(newer, 1_100, B);
     c.hold.onDaemonTelemetry(off, 1_200, c.send);
     expect(c.sent).toEqual([]);
+  });
+
+  it('keeps a held weight when the first frames after the refusal show a weight set before the rotation', () => {
+    // Lifter A's +/- reached the daemon (applied under load, unflagged) just before the rotation weight, which it
+    // refused; no frame had shown A's 60 yet, so the last one read 55.
+    const { hold, sent, send } = setup();
+    hold.onDaemonTelemetry(on, 900, send);
+    hold.sentRotation(rotation, 1_000, B);
+    expect(hold.onDaemonError(engaged, 1_010)).toBe(true);
+    // A frame built before the refusal, then the first one after it: both within the settle window.
+    hold.onDaemonTelemetry({ ...on, target_weight_lb: 60 }, 1_020, send);
+    hold.onDaemonTelemetry({ ...on, target_weight_lb: 60 }, 1_050, send);
+    expect(hold.isHolding()).toBe(true);
+    hold.onDaemonTelemetry({ ...on, target_weight_lb: 60 }, 1_500, send);
+    expect(hold.isHolding()).toBe(true);
+    hold.onDaemonTelemetry({ ...off, target_weight_lb: 60 }, 1_600, send);
+    expect(sent).toEqual([rotation]);
+  });
+
+  it('compares with the frame before the refusal when no frame comes within the settle window', () => {
+    // Telemetry stalled past the window: a different target may have been set after the refusal, so it wins.
+    const changed = setup();
+    changed.hold.onDaemonTelemetry(on, 900, changed.send);
+    changed.hold.sentRotation(rotation, 1_000, B);
+    expect(changed.hold.onDaemonError(engaged, 1_010)).toBe(true);
+    changed.hold.onDaemonTelemetry({ ...on, target_weight_lb: 60 }, 2_000, changed.send);
+    expect(changed.hold.isHolding()).toBe(false);
+    changed.hold.onDaemonTelemetry({ ...off, target_weight_lb: 60 }, 2_100, changed.send);
+    expect(changed.sent).toEqual([]);
+    // The same stall with the target unchanged keeps it, and it goes out on weight-off.
+    const same = setup();
+    same.hold.onDaemonTelemetry(on, 900, same.send);
+    same.hold.sentRotation(rotation, 1_000, B);
+    expect(same.hold.onDaemonError(engaged, 1_010)).toBe(true);
+    same.hold.onDaemonTelemetry(on, 2_000, same.send);
+    same.hold.onDaemonTelemetry(off, 2_100, same.send);
+    expect(same.sent).toEqual([rotation]);
   });
 
   it("drops a held weight for a newer rotation that couldn't be sent, and matches no refusal to the older one", () => {

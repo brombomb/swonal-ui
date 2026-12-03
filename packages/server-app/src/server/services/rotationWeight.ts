@@ -3,6 +3,13 @@ import { sessionCoordinator } from './sessionState';
 /** How long after the server sent its rotation weight a daemon refusal of a set_weight counts as its answer. */
 export const ROTATION_REFUSAL_MATCH_MS = 5000;
 
+/**
+ * How long after the refusal a frame's target weight still counts as the one the rotation was refused under. A
+ * frame that arrives right after the refusal can carry a weight set before the rotation (a kiosk +/- the daemon
+ * applied before the rotation weight reached it, but no frame had shown yet), which is not newer than the rotation.
+ */
+export const ROTATION_BASELINE_SETTLE_MS = 250;
+
 /** Who and what a rotation weight is for: it is resent only while these are still the active ones. */
 export interface RotationScope {
   userId: string | null;
@@ -18,14 +25,24 @@ interface SentRotation {
 interface HeldRotation {
   msg: Record<string, unknown>;
   scope: RotationScope;
-  /** The daemon's target weight when the refusal came; a frame with another one means someone set a weight since. */
+  /**
+   * The daemon's target weight the rotation was refused under: any frame within [ROTATION_BASELINE_SETTLE_MS] of
+   * the refusal sets it. If none came in that window (telemetry stalled), it is the last frame's before the
+   * refusal, so a weight set during the stall wins. A later frame with another target means someone set a weight
+   * since.
+   */
   targetAtHoldLb: number | undefined;
+  /** The last frame's target before the refusal: the baseline if no frame comes within the settle window. */
+  targetBeforeHoldLb: number | undefined;
+  /** When the refusal came (the server's clock). */
+  heldAtMs: number;
 }
 
 /**
  * The server's own Work-In rotation weight (flagged require_disengaged), held when the daemon refuses it and
  * resent once the weight is off. One slot: a newer rotation drops it as soon as it begins, and any other set_weight sent to the
- * daemon, a frame showing another target weight, or the daemon socket closing drops it. The active lifter and session
+ * daemon, a frame showing another target weight (more than [ROTATION_BASELINE_SETTLE_MS] after the refusal), or the
+ * daemon socket closing drops it. The active lifter and session
  * are checked only on a frame reading the weight off with the link up: it is resent then only if they are still the
  * ones it rotated to, and dropped otherwise. The daemon's
  * refusal names no request, so it counts as the rotation's only while the rotation weight is the last set_weight
@@ -118,7 +135,15 @@ export class RotationWeightHold {
     const last = this.lastSent;
     if (!last || nowMs - last.atMs < 0 || nowMs - last.atMs > ROTATION_REFUSAL_MATCH_MS) return false;
     this.lastSent = null;
-    this.held = { msg: last.msg, scope: last.scope, targetAtHoldLb: this.lastTargetLb };
+    // The last frame may be older than a weight the daemon applied before the rotation weight reached it, so the
+    // baseline is taken from the frames right after the refusal when there are any.
+    this.held = {
+      msg: last.msg,
+      scope: last.scope,
+      targetAtHoldLb: undefined,
+      targetBeforeHoldLb: this.lastTargetLb,
+      heldAtMs: nowMs,
+    };
     return true;
   }
 
@@ -135,9 +160,18 @@ export class RotationWeightHold {
     this.lastTargetLb = target;
     const held = this.held;
     if (!held) return;
-    if (held.targetAtHoldLb !== undefined && target !== undefined && target !== held.targetAtHoldLb) {
-      this.held = null;
-      return;
+    if (target !== undefined) {
+      const sinceRefusalMs = nowMs - held.heldAtMs;
+      if (sinceRefusalMs >= 0 && sinceRefusalMs <= ROTATION_BASELINE_SETTLE_MS) {
+        held.targetAtHoldLb = target;
+      } else {
+        // No frame came within the settle window: compare with the frame before the refusal.
+        if (held.targetAtHoldLb === undefined) held.targetAtHoldLb = held.targetBeforeHoldLb;
+        if (held.targetAtHoldLb !== undefined && target !== held.targetAtHoldLb) {
+          this.held = null;
+          return;
+        }
+      }
     }
     if (frame.weight_enabled === true || frame.link_lost === true) return;
     const scope = this.scopeNow();
