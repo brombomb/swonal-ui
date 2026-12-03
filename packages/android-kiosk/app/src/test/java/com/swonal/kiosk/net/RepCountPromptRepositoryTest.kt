@@ -44,6 +44,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The "No reps counted" prompt (upstream issue #16) as SwonalRepository drives it: with nothing counted,
@@ -1116,6 +1117,87 @@ class RepCountPromptRepositoryTest {
             }
         } finally {
             r.beforePutBackUiForTest = null
+            r.sessionMirrorForTest = null
+            daemon.stop()
+        }
+    }
+
+    @Test
+    fun `an activation racing a client's failed finish waits until its put-back has written the kiosk's copy`() {
+        val daemon = newLocalDaemon(scope)
+        val r = newRepo(scope, daemon)
+        try {
+            r.start()
+            connectWeightOff(daemon)
+            r.logCompletedSet(5) // first set: creates the session
+            awaitTrue("first set logged") { loggedReps == listOf(5) }
+            val sessionId = r.uiStateFlow.value.sessionState.activeSessionId!!
+
+            // The engine-to-kiosk session mirror is held once armed, so the kiosk's copy shows exactly
+            // what the put-back wrote until the mirror is released.
+            val armed = AtomicBoolean(false)
+            val release = CountDownLatch(1)
+            r.sessionMirrorForTest = { apply ->
+                if (armed.get()) release.await(5, TimeUnit.SECONDS)
+                apply()
+            }
+            r.afterRemoteFinishCommitForTest = {
+                armed.set(true)
+                r.localDb.withTx {
+                    it.execSQL(
+                        "CREATE TRIGGER IF NOT EXISTS fail_complete BEFORE UPDATE ON workout_sessions " +
+                            "BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END"
+                    )
+                }
+            }
+            // Inside the put-back's engine-locked step (the engine has the old session back, so it is
+            // kept): an activation starts on another thread, as the kiosk's own start does without
+            // telemetryLock. It must wait on the engine's state lock until the kiosk's copy is written.
+            var activation: Thread? = null
+            val hookRan = AtomicBoolean(false)
+            val activationBlockedThroughHook = AtomicBoolean(false)
+            val uiWhenActivationReturned = AtomicReference<String?>(null)
+            r.insidePutBackLockedForTest = {
+                if (hookRan.compareAndSet(false, true)) {
+                    val t = Thread {
+                        r.localEngine.setActiveSession("S2", "ex-2")
+                        uiWhenActivationReturned.set(r.uiStateFlow.value.sessionState.activeSessionId)
+                    }
+                    activation = t
+                    t.start()
+                    Thread.sleep(300)
+                    // Still waiting on the engine's state lock when the put-back goes on to its UI write.
+                    activationBlockedThroughHook.set(t.isAlive)
+                }
+            }
+            var thrown: Throwable? = null
+            awaitTrue("the complete route went ahead") {
+                val result = try {
+                    runBlocking { r.completeSessionUnlessLoaded(sessionId) }
+                } catch (e: Exception) {
+                    thrown = e
+                    null
+                }
+                result !is SwonalRepository.RemoteFinish.Refused
+            }
+            assertTrue(thrown != null, "the failed write did not reach the route")
+            assertTrue(hookRan.get(), "the put-back did not reach its engine-locked UI write")
+            val t = activation!!
+            t.join(5_000)
+            assertFalse(t.isAlive, "the activation never returned")
+            assertTrue(activationBlockedThroughHook.get(), "the activation did not wait for the put-back's lock")
+            // The put-back's write (the old session, which the engine had when it decided) was in place
+            // before the activation returned; the held mirror has not replaced it since.
+            assertEquals(sessionId, uiWhenActivationReturned.get(), "the activation returned before the put-back's UI write")
+            assertEquals("S2", r.localEngine.getSessionState().activeSessionId)
+
+            armed.set(false)
+            release.countDown()
+            awaitTrue("the mirror shows the newer session") {
+                r.uiStateFlow.value.sessionState.activeSessionId == "S2"
+            }
+        } finally {
+            r.insidePutBackLockedForTest = null
             r.sessionMirrorForTest = null
             daemon.stop()
         }

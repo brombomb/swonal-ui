@@ -5613,6 +5613,7 @@ class SwonalRepository(
                 val active = engineNow.activeSessionId
                 // Another session is active in the engine: the mirror brings it, never show this one over it.
                 if (active != null && active != sessionId) return@withSessionStateLocked
+                insidePutBackLockedForTest?.invoke()
                 _uiStateFlow.update {
                     when {
                         it.sessionState.activeSessionId != null -> it
@@ -5650,6 +5651,15 @@ class SwonalRepository(
      */
     @Volatile
     internal var beforePutBackUiForTest: (() -> Unit)? = null
+
+    /**
+     * Unit tests only: runs in a failed [completeSessionUnlessLoaded]'s put-back after the engine's
+     * session state has been read and this session kept, right before the kiosk's copy is written.
+     * Runs under telemetryLock AND the engine's state lock, so a session activation on another
+     * thread waits until the put-back's UI write is done.
+     */
+    @Volatile
+    internal var insidePutBackLockedForTest: (() -> Unit)? = null
 
     /** Unit tests only: runs in [completeSessionUnlessLoaded] after its commit, before the engine completes the session. */
     @Volatile
