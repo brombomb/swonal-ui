@@ -23,8 +23,6 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.swonal.kiosk.SwonalApp
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalThemeTokens
-import org.mozilla.geckoview.GeckoRuntime
-import org.mozilla.geckoview.GeckoRuntimeSettings
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoSessionSettings
 import org.mozilla.geckoview.GeckoView
@@ -40,59 +38,8 @@ class SwonalWebActivity : AppCompatActivity() {
         const val EXTRA_URL = "extra_url"
         const val EXTRA_TITLE = "extra_title"
 
-        @Volatile
-        private var sharedRuntime: GeckoRuntime? = null
-
         fun warmup(appContext: Context) {
-            if (sharedRuntime != null) return
-            android.os.Handler(android.os.Looper.getMainLooper()).post {
-                try {
-                    getOrCreateRuntime(appContext.applicationContext, isDark = true)
-                } catch (e: Exception) {
-                    android.util.Log.w("SwonalWeb", "Gecko runtime warmup ignored: ${e.message}")
-                }
-            }
-        }
-
-        private fun getOrCreateRuntime(appContext: Context, isDark: Boolean): GeckoRuntime {
-            val existing = sharedRuntime
-            if (existing != null) {
-                existing.settings.preferredColorScheme = if (isDark) {
-                    GeckoRuntimeSettings.COLOR_SCHEME_DARK
-                } else {
-                    GeckoRuntimeSettings.COLOR_SCHEME_LIGHT
-                }
-                return existing
-            }
-            synchronized(this) {
-                sharedRuntime?.let { return it }
-
-                // Safe fallback configuration for MediaTek MT8173 / Mali-T860 on Android 6.0 (API 23)
-                // Disabling isolated GPU process avoids SIGSEGV in GeckoChildProcessServices$gpu on legacy GLES drivers
-                val configFile = java.io.File(appContext.filesDir, "geckoview-config.yaml")
-                runCatching {
-                    configFile.writeText(
-                        """
-                        prefs:
-                          layers.gpu-process.enabled: false
-                          gfx.webrender.software: true
-                          media.rdd-process.enabled: false
-                        """.trimIndent()
-                    )
-                }
-
-                val settings = GeckoRuntimeSettings.Builder()
-                    .preferredColorScheme(
-                        if (isDark) GeckoRuntimeSettings.COLOR_SCHEME_DARK
-                        else GeckoRuntimeSettings.COLOR_SCHEME_LIGHT
-                    )
-                    .consoleOutput(false)
-                    .configFilePath(configFile.absolutePath)
-                    .build()
-                return GeckoRuntime.create(appContext.applicationContext, settings).also {
-                    sharedRuntime = it
-                }
-            }
+            SwonalGeckoRuntime.warmup(appContext)
         }
     }
 
@@ -237,7 +184,7 @@ class SwonalWebActivity : AppCompatActivity() {
         root.addView(viewContainer)
         setContentView(root)
 
-        val runtime = getOrCreateRuntime(applicationContext, palette.isDark)
+        val runtime = SwonalGeckoRuntime.getOrCreate(applicationContext, palette.isDark)
         val session = GeckoSession().apply {
             settings.useTrackingProtection = false
             settings.displayMode = GeckoSessionSettings.DISPLAY_MODE_STANDALONE

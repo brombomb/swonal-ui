@@ -24,6 +24,8 @@ class SwonalApp : Application(), ImageLoaderFactory {
         private set
     lateinit var librespotAudioBridge: LibrespotAudioBridge
         private set
+    lateinit var youTubeMusicController: com.swonal.kiosk.music.YouTubeMusicController
+        private set
     var embeddedServer: com.swonal.kiosk.server.EmbeddedSwonalServer? = null
         private set
     var embeddedHttpsServer: com.swonal.kiosk.server.EmbeddedSwonalServer? = null
@@ -47,6 +49,7 @@ class SwonalApp : Application(), ImageLoaderFactory {
         librespotAudioBridge = LibrespotAudioBridge().apply {
             start()
         }
+        youTubeMusicController = com.swonal.kiosk.music.YouTubeMusicController(applicationContext)
         val localDbFile = getDatabasePath("swonal_local.db")
         fun readAsset(path: String): String? = runCatching {
             assets.open(path).bufferedReader().use { it.readText() }
