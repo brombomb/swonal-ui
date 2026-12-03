@@ -5168,7 +5168,8 @@ class SwonalRepository(
      *
      * It never touches the motor's weight state on its own: no disengage, no advance, no exercise
      * change. Only when it is the set shown (that session, exercise and lifter, and in a routine
-     * the step's [setNumber]) is that set used up: its held reps reset, the Auto-Complete countdown cancelled, a waiting tap told it was
+     * the step's [setNumber]), with no step or exercise change applied since the log began, is
+     * that set used up: its held reps reset, the Auto-Complete countdown cancelled, a waiting tap told it was
      * logged ([countCommittedSet]), and a routine step held as logged ([SET_LOGGED_REMOTE]) until
      * the lifter taps Next. A Work-In rotation that is due then goes through [switchUser], like a
      * profile tap (a newer one wins), with the partner's weight owed until the weight is off
@@ -5200,8 +5201,9 @@ class SwonalRepository(
         if (!owned) return Result.failure(IllegalStateException(LOG_SET_BUSY))
         val lifterId = userId?.takeIf { it.isNotBlank() } ?: localEngine.getSessionState().activeUserId
         var shown = false
-        // The step shown is still the set that was logged: not one the lifter came back to by hand
-        // (Next, then Prev) while it saved, whose live reps are a new set of theirs.
+        // The set shown is still the one shown when the log began: not a routine step the lifter
+        // came back to by hand (Next, then Prev), nor a Free Lift exercise they picked, while it
+        // saved, whose live reps are a new set of theirs.
         var consumed = false
         var frameAtLog = _telemetryFlow.value
         var switchSeqAtLog = 0L
@@ -5225,7 +5227,7 @@ class SwonalRepository(
             synchronized(telemetryLock) {
                 val ui = _uiStateFlow.value
                 shown = ui.showsSet(sessionId, exerciseId, lifterId, setNumber)
-                consumed = shown && (ui.routineSteps.isEmpty() || appliedExerciseChangeSeq <= changeSeqAtLog)
+                consumed = shown && appliedExerciseChangeSeq <= changeSeqAtLog
                 stepsAtLog = ui.routineSteps
                 idxAtLog = ui.currentStepIdx
                 if (shown) {
@@ -5252,8 +5254,8 @@ class SwonalRepository(
         // publishes the next lifter: a refresh read before that switch and applied after it would
         // put the previous lifter back on screen.
         refreshAppState()
-        // Only for the set the step still shows as logged ([consumed]): not one the lifter came back
-        // to by hand (Next, then Prev) while it saved, whose live reps are a new set of theirs.
+        // Only for the set still shown as logged ([consumed]): not one the lifter came back to or
+        // picked while it saved, whose live reps are a new set of theirs.
         val rotation = resp.partnerRotation?.takeIf { consumed }
         if (rotation != null) beforeRemoteRotationForTest?.invoke()
         val rotated = rotation != null && switchUser(

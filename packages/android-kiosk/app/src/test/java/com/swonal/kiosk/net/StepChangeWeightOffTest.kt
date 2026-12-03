@@ -3396,6 +3396,51 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a phone's Free Lift set saved while the lifter picks that exercise leaves the new set's reps alone`() = withRepo {
+        startRepo()
+        val sessionId = repo.localEngine.createSession(userId("Alex"), null).id
+        repo.refreshAppState()
+        showFreeLift("Bench Press")
+        val squat = repo.uiStateFlow.value.exercises.first { it.name == "Front Squat" }
+        // The phone logs Front Squat while the kiosk shows Bench Press.
+        val result = repo.logRemoteSet(sessionId, squat.id, userId("Alex"), setNumber = 1) { lifterId ->
+            // While it saves, the lifter picks Front Squat on the kiosk (its reset reaches the
+            // daemon first) and starts a set there.
+            repo.selectFreeExercise(squat)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.activeExercise?.name != "Front Squat") delay(20) }
+            withTimeout(5_000) { while ("reset_reps" !in commandTypes()) delay(20) }
+            (0..3).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+            withTimeout(5_000) { while (repo.setRepCountFlow.value != 3) delay(20) }
+            clearCommands()
+            repo.localEngine.logSet(sessionId, lifterId, squat.id, setNumber = 1, weightLb = 30.0, repsCompleted = 8, remote = true)
+        }
+        assertTrue(result.isSuccess, "$result")
+        delay(300) // room for a reset to go out
+        assertEquals(1, setsLogged(), "the phone's set is still saved")
+        assertEquals("Front Squat", repo.uiStateFlow.value.activeExercise?.name)
+        assertEquals(3, repo.setRepCountFlow.value, "the picked exercise's reps are the lifter's new set")
+        assertTrue("reset_reps" !in commandTypes(), "${commandTypes()}")
+    }
+
+    @Test
+    fun `a phone's Free Lift set of the exercise shown uses up its reps`() = withRepo {
+        startRepo()
+        val sessionId = repo.localEngine.createSession(userId("Alex"), null).id
+        repo.refreshAppState()
+        showFreeLift("Front Squat")
+        (0..3).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+        withTimeout(5_000) { while (repo.setRepCountFlow.value != 3) delay(20) }
+        val squat = shownExerciseId()
+        val result = repo.logRemoteSet(sessionId, squat, userId("Alex"), setNumber = 1) { lifterId ->
+            repo.localEngine.logSet(sessionId, lifterId, squat, setNumber = 1, weightLb = 30.0, repsCompleted = 3, remote = true)
+        }
+        assertTrue(result.isSuccess, "$result")
+        assertEquals(1, setsLogged())
+        assertEquals(0, repo.setRepCountFlow.value, "the logged set's reps are used up")
+        withTimeout(5_000) { while ("reset_reps" !in commandTypes()) delay(20) }
+    }
+
+    @Test
     fun `a phone's Work-In set saved while the lifter steps away and back doesn't switch the lifter`() = withRepo {
         repo.localEngine.setPartnerMode(true, listOf(userId("Alex"), userId("Bea")))
         repo.refreshAppState()
