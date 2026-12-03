@@ -3605,4 +3605,38 @@ class StepChangeWeightOffTest {
         assertTrue(motorLog().none { it.startsWith("set_weight:40.0") }, "Bea's weight went out for Cal: ${motorLog()}")
         assertNull(repo.owedWeightForTest())
     }
+
+    @Test
+    fun `a kiosk weight sent just after a Work-In partner's stays owed when another lifter is picked`() = withRepo {
+        startRepo()
+        // A third lifter with no history, so picking him suggests no weight of his own.
+        repo.localEngine.createUser("Cal")
+        workInFreeLift()
+        daemonReports(weightOn = false)
+        repo.setWeight(40.0)
+        delay(200)
+        // Alex logs on the kiosk: the engine rotates to Bea and sends her weight. Before the log
+        // scopes it to Bea, another weight the kiosk makes by itself goes out (say a Coach delta);
+        // the daemon refuses both (the weight came on), so that newer one is owed. It is nobody's
+        // partner weight.
+        repo.afterLifterWeightSendForTest = {
+            repo.afterLifterWeightSendForTest = null
+            repo.setWeight(55.0, allowWhileEngaged = false)
+        }
+        refuseLoads.set("ENGAGED")
+        try {
+            repo.logCompletedSet(8)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+            awaitOwedWeight(55.0)
+        } finally {
+            repo.afterLifterWeightSendForTest = null
+            refuseLoads.set(null)
+        }
+
+        // Cal is picked: the owed weight was never Bea's, so it isn't dropped as hers.
+        daemonReports(weightOn = true)
+        switchTo("Cal")
+        delay(200)
+        assertEquals(55.0, repo.owedWeightForTest(), "the kiosk's own weight was dropped as Bea's")
+    }
 }
