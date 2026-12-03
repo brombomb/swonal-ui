@@ -25,6 +25,7 @@ import com.swonal.kiosk.model.WorkoutSession
 import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.util.CryptoCompat
 import com.swonal.kiosk.util.IsoTime
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -184,13 +185,21 @@ class LocalWorkoutEngine(
      * under [activeUserPersistMutex], so the last save to finish follows the last change and the
      * saved lifter ends up matching the engine whatever order concurrent saves finish in (a remote
      * start racing another one, or a lifter switch). Takes stateLock only for the read: never call
-     * it under telemetryLock. Throws if the write fails: a caller finishing a lifter change that
-     * is already published catches it, since only the lifter restored at the next launch is lost.
+     * it under telemetryLock. Never throws for a failed write (only cancellation): every caller runs
+     * it after the lifter change is already published, and only the lifter restored at the next
+     * launch is lost, so the rest of that change (a switch's handover, a Work-In log's partner
+     * weight and rep reset) must still run. The next lifter change saves again.
      */
     suspend fun persistCurrentActiveUser() = activeUserPersistMutex.withLock {
-        beforePersistActiveUserForTest?.invoke()
-        val id = getSessionState().activeUserId
-        if (id.isNotBlank()) db.setSetting(SETTING_ACTIVE_USER_ID, id)
+        try {
+            beforePersistActiveUserForTest?.invoke()
+            val id = getSessionState().activeUserId
+            if (id.isNotBlank()) db.setSetting(SETTING_ACTIVE_USER_ID, id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            runCatching { android.util.Log.w("LocalWorkoutEngine", "Active lifter not saved: ${t.message}", t) }
+        }
     }
 
     fun setPartnerMode(enabled: Boolean, partnerUserIds: List<String>? = null): SharedSessionState {

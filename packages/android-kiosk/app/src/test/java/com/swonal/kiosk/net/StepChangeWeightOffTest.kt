@@ -4085,6 +4085,27 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a kiosk Work-In log whose saved-lifter write fails still sends the partner's weight`() = withRepo {
+        startRepo()
+        workInFreeLift()
+        daemonReports(weightOn = false)
+        repo.setWeight(40.0)
+        delay(200)
+        clearCommands()
+        // Alex logs on the kiosk: the engine rotates to Bea, then saving her as the lifter for the
+        // next launch fails. Only that save is lost: her weight still goes out.
+        repo.localEngine.beforePersistActiveUserForTest = { throw java.io.IOException("disk full") }
+        try {
+            repo.logCompletedSet(8)
+            withTimeout(5_000) { while (motorLog().none { it.startsWith("set_weight:") }) delay(10) }
+        } finally {
+            repo.localEngine.beforePersistActiveUserForTest = null
+        }
+        assertEquals(userId("Bea"), repo.localEngine.getSessionState().activeUserId)
+        assertTrue(motorLog().any { it.startsWith("set_weight:") }, "Bea's weight never went out: ${motorLog()}")
+    }
+
+    @Test
     fun `a kiosk weight sent just after a Work-In partner's stays owed when another lifter is picked`() = withRepo {
         startRepo()
         // A third lifter with no history, so picking him suggests no weight of his own.
