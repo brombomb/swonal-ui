@@ -2,6 +2,8 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.db.collectSyncPushRequest
+import com.swonal.kiosk.db.markPushedClean
 import com.swonal.kiosk.model.CoachSuggestedAction
 import com.swonal.kiosk.model.LOAD_REFUSED_ENGAGED
 import com.swonal.kiosk.model.LOAD_REFUSED_LINK_LOST
@@ -2809,6 +2811,67 @@ class StepChangeWeightOffTest {
             assertEquals(sessionId, repo.localEngine.getSessionState().activeSessionId, "the session switched")
             assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId, "the lifter switched")
             assertTrue(repo.localEngine.listSessions(userId("Bea")).isEmpty(), "the empty session stayed")
+        }
+    }
+
+    @Test
+    fun `a sync push while a refused phone start's session is checked never exports it or keeps it`() = withRepo {
+        startRepo()
+        startRoutine()
+        val tplId = armsTemplate()
+        withEmbeddedServer { port ->
+            freshOffFrame()
+            assertFalse(repo.loadBlockedNow())
+            // A full sync cycle (push collected, then marked clean) lands after the session is
+            // saved and before the second check, which the weight coming on then refuses.
+            var pushedIds: List<String>? = null
+            repo.afterWorkoutSessionCreatedForTest = {
+                repo.afterWorkoutSessionCreatedForTest = null
+                val push = repo.localEngine.db.collectSyncPushRequest()
+                pushedIds = push.sessions.filter { it.userId == userId("Bea") }.map { it.id }
+                repo.localEngine.db.markPushedClean(push)
+                daemonReports(weightOn = true)
+            }
+            try {
+                val (code, text) = postSession(port, """{"userId":"${userId("Bea")}","templateId":"$tplId"}""")
+                assertEquals(409, code, text)
+                assertTrue(REMOTE_START_WEIGHT_ON in text, text)
+            } finally {
+                repo.afterWorkoutSessionCreatedForTest = null
+            }
+            assertEquals(emptyList<String>(), pushedIds, "the prepared session was exported")
+            assertTrue(repo.localEngine.listSessions(userId("Bea")).isEmpty(), "the empty session stayed")
+        }
+    }
+
+    @Test
+    fun `a phone start accepted after a sync push in its check window is still queued for sync`() = withRepo {
+        startRepo()
+        startRoutine()
+        val tplId = armsTemplate()
+        withEmbeddedServer { port ->
+            freshOffFrame()
+            assertFalse(repo.loadBlockedNow())
+            var pushedIds: List<String>? = null
+            repo.afterWorkoutSessionCreatedForTest = {
+                repo.afterWorkoutSessionCreatedForTest = null
+                val push = repo.localEngine.db.collectSyncPushRequest()
+                pushedIds = push.sessions.filter { it.userId == userId("Bea") }.map { it.id }
+                repo.localEngine.db.markPushedClean(push)
+            }
+            try {
+                val (code, text) = postSession(port, """{"userId":"${userId("Bea")}","templateId":"$tplId"}""")
+                assertEquals(201, code, text)
+            } finally {
+                repo.afterWorkoutSessionCreatedForTest = null
+            }
+            assertEquals(emptyList<String>(), pushedIds, "exported before it applied")
+            val created = repo.localEngine.getSessionState().activeSessionId
+            assertEquals(listOf(created), repo.localEngine.listSessions(userId("Bea")).map { it.id })
+            assertTrue(
+                repo.localEngine.db.collectSyncPushRequest().sessions.any { it.id == created },
+                "the started session isn't queued for sync"
+            )
         }
     }
 

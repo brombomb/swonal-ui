@@ -1164,7 +1164,12 @@ class SwonalDatabase(
 
     // --- Sessions, Set Logs, PRs & Overload ---
 
-    suspend fun createSession(userId: String, templateId: String?): WorkoutSession = withTx { c ->
+    /**
+     * Saves a new, empty session for [userId]. [dirty] false saves it as not needing sync, for a
+     * prepared session (a start that may still be refused): a sync push never exports it until
+     * [markSessionDirty] marks it once the start applies, and [discardPreparedSession] can drop it.
+     */
+    suspend fun createSession(userId: String, templateId: String?, dirty: Boolean = true): WorkoutSession = withTx { c ->
         val id = UUID.randomUUID().toString()
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
@@ -1182,7 +1187,7 @@ class SwonalDatabase(
         c.prepare(
             """
             INSERT INTO workout_sessions(id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, dirty_sync)
-            VALUES (?, ?, ?, ?, NULL, 0.0, ?, 1)
+            VALUES (?, ?, ?, ?, NULL, 0.0, ?, ?)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, id)
@@ -1190,6 +1195,7 @@ class SwonalDatabase(
             bindNullableText(s, 3, effectiveTemplateId)
             s.bindText(4, nowIso)
             s.bindLong(5, nowMs)
+            s.bindLong(6, if (dirty) 1L else 0L)
             s.step()
         }
         WorkoutSession(
@@ -1447,6 +1453,37 @@ class SwonalDatabase(
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, sessionId)
+            s.bindText(2, sessionId)
+            s.step()
+        }
+        Unit
+    }
+
+    /**
+     * Removes a prepared session [sessionId] (saved with `createSession(dirty = false)`) whose start
+     * was refused, if it is still not marked for sync and holds no sets. Such a row was never
+     * exported, so it is gone from History and from sync alike. Once [markSessionDirty] marked it,
+     * or a set reached it, it is left as it is.
+     */
+    suspend fun discardPreparedSession(sessionId: String) = withTx { c ->
+        c.prepare(
+            """
+            DELETE FROM workout_sessions
+            WHERE id = ? AND dirty_sync = 0
+              AND NOT EXISTS (SELECT 1 FROM set_logs WHERE session_id = ?)
+            """.trimIndent()
+        ).useStmt { s ->
+            s.bindText(1, sessionId)
+            s.bindText(2, sessionId)
+            s.step()
+        }
+        Unit
+    }
+
+    /** Marks session [sessionId] for the next sync push (a prepared session once its start applied). */
+    suspend fun markSessionDirty(sessionId: String) = withTx { c ->
+        c.prepare("UPDATE workout_sessions SET dirty_sync = 1, updated_at_ms = ? WHERE id = ?").useStmt { s ->
+            s.bindLong(1, System.currentTimeMillis())
             s.bindText(2, sessionId)
             s.step()
         }

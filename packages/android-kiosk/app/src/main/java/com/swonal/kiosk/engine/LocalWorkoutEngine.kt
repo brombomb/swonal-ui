@@ -477,11 +477,13 @@ class LocalWorkoutEngine(
     /**
      * [createSession] for a start checked once its session exists (another client's): saves the
      * session and loads its lifter, but makes neither active, so a start refused at that check is
-     * never shown or broadcast. [activatePreparedSession] makes them active; [persistActiveUser]
-     * then saves the active lifter as the one restored on the next launch.
+     * never shown or broadcast. The session is saved as not needing sync, so a sync push that runs
+     * before the check never exports it. [activatePreparedSession] makes them active;
+     * [persistActiveUser] then marks the session for sync and saves the active lifter as the one
+     * restored on the next launch. A refused start drops it with [discardPreparedSession].
      */
     suspend fun prepareSession(userId: String, templateId: String? = null): PreparedSession =
-        PreparedSession(db.createSession(userId, templateId), db.getUserById(userId))
+        PreparedSession(db.createSession(userId, templateId, dirty = false), db.getUserById(userId))
 
     /**
      * Makes [prepared]'s session and lifter active in one publish, as [createSession] does with
@@ -497,14 +499,22 @@ class LocalWorkoutEngine(
         }
 
     /**
-     * Saves the active lifter for the next launch after [prepared] was activated, as [setActiveUser]
-     * does. Writes the engine's current lifter ([persistCurrentActiveUser]), not [prepared]'s: a
-     * newer start or switch may already have replaced it, and its save must not be undone by this
-     * one finishing later. Nothing is saved for a start with no lifter.
+     * After [prepared] was activated: marks its session for sync ([prepareSession] saved it as not
+     * needing sync), then saves the active lifter for the next launch, as [setActiveUser] does.
+     * Writes the engine's current lifter ([persistCurrentActiveUser]), not [prepared]'s: a newer
+     * start or switch may already have replaced it, and its save must not be undone by this one
+     * finishing later. No lifter is saved for a start with no lifter.
      */
     suspend fun persistActiveUser(prepared: PreparedSession) {
+        db.markSessionDirty(prepared.session.id)
         if (prepared.user != null) persistCurrentActiveUser()
     }
+
+    /**
+     * Drops a session [prepareSession] saved whose start was refused (never activated): it was
+     * never marked for sync, so no push exported it. No event.
+     */
+    suspend fun discardPreparedSession(sessionId: String) = db.discardPreparedSession(sessionId)
 
     /** Drops a session a workout start made but never used (no sets, not synced). No event. */
     suspend fun discardUnusedSession(sessionId: String) = db.discardUnusedSession(sessionId)
