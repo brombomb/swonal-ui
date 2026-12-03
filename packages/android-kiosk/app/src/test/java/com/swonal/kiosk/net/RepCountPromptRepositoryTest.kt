@@ -687,7 +687,7 @@ class RepCountPromptRepositoryTest {
         assertEquals(3, repo.setRepCountFlow.value)
         // The weight-on frame closed the prompt already; that the finish closes one is checked in
         // `the kiosk's own finish closes an open prompt`.
-        assertTrue(effects.any { it is KioskEffect.DismissRepPrompt }, "a weight-on frame left the prompt open")
+        awaitTrue("a weight-on frame closed the prompt") { effects.any { it is KioskEffect.DismissRepPrompt } }
 
         // The finish leaves the session before completing it (#31), so the engine's completion hook sees
         // a session that is no longer active; the finish itself must still end the set.
@@ -733,7 +733,7 @@ class RepCountPromptRepositoryTest {
             assertEquals(3, r.setRepCountFlow.value)
             // The weight-on frame closed the prompt already; that the route closes one is checked in
             // `a client's complete route closes an open prompt`.
-            assertTrue(effects.any { it is KioskEffect.DismissRepPrompt }, "a weight-on frame left the prompt open")
+            awaitTrue("a weight-on frame closed the prompt") { effects.any { it is KioskEffect.DismissRepPrompt } }
 
             // A phone's POST /api/sessions/{id}/complete (EmbeddedApiRouter): the route leaves the
             // session before the engine completes it, so the engine's hook sees it as not active. The
