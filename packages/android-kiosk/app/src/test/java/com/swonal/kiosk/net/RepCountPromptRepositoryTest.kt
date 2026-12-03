@@ -1089,8 +1089,8 @@ class RepCountPromptRepositoryTest {
                     )
                 }
             }
-            // After the engine has the old session back, another session is activated (as the kiosk's
-            // own start does, without telemetryLock) before the kiosk's copy is put back.
+            // After the engine has the old session back, another session is activated (as a Free Lift
+            // first set's new session is, without telemetryLock) before the kiosk's copy is put back.
             r.beforePutBackUiForTest = { r.localEngine.setActiveSession("S2", "ex-2") }
             var thrown: Throwable? = null
             awaitTrue("the complete route went ahead") {
@@ -1151,8 +1151,9 @@ class RepCountPromptRepositoryTest {
                 }
             }
             // Inside the put-back's engine-locked step (the engine has the old session back, so it is
-            // kept): an activation starts on another thread, as the kiosk's own start does without
-            // telemetryLock. It must wait on the engine's state lock until the kiosk's copy is written.
+            // kept): an activation starts on another thread, as a Free Lift first set's new session
+            // does without telemetryLock. It must wait on the engine's state lock until the kiosk's
+            // copy is written.
             var activation: Thread? = null
             val hookRan = AtomicBoolean(false)
             val activationBlockedThroughHook = AtomicBoolean(false)

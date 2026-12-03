@@ -4276,59 +4276,74 @@ class SwonalRepository(
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(WEIGHT_ON_NOT_CHANGED))
                 return@launch
             }
-            val before = localEngine.getSessionState()
-            val session = runCatching { localEngine.createSession(uid, templateId) }.getOrNull()
-            afterWorkoutSessionCreatedForTest?.invoke()
-            // The routine may belong to a lifter who isn't active yet; their default must be loaded
-            // before the first step resolves its attachment.
-            loadPreferredAccessories(listOf(uid))
+            // Saved, but neither it nor its lifter is made active (or listed, or queued for sync)
+            // until the start applies: applyExerciseChange activates them in its locked step, just
+            // before the routine is shown. Until then the screen, the session mirror and a set
+            // logged meanwhile all keep the workout and lifter shown.
+            val prepared = runCatching { localEngine.prepareSession(uid, templateId) }.getOrNull()
             val step0 = steps[0]
-            val ex0 = _uiStateFlow.value.exercises.firstOrNull { it.id == step0.exerciseId }
             var sendResult = MotorSend.SENT
-            // Sending the first step's attachment and weight and then publishing the routine are one
-            // unit under telemetryLock (applyExerciseChange), shared with step changes, a lifter
-            // switch's commit and a finish, so a set-log finish of the previous routine either lands
-            // first or sees this one and stands down. The attachment is the one the step uses for
-            // the routine's lifter: the item's pick, then their default, then the exercise's own.
-            val applied = applyExerciseChange(
-                request,
-                send = send@{
-                    // Under telemetryLock with applyExerciseChange's weight check: a remote start's
-                    // stale check there too (before anything is sent, so nothing needs undoing).
-                    if (remoteBlocked()) return@send false
-                    val accessory = ex0?.let { _uiStateFlow.value.accessoryFor(it, step0, uid) }
-                    // A remote start never turns the weight off, also not for a weight refused after
-                    // its attachment went out: that weight stays owed.
-                    sendResult = sendAttachmentAndWeight(accessory, disengageIfRefused = disengage) {
-                        setWeight(step0.targetWeightLb, step0.mode, step0.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false)
-                    }
-                    sendResult == MotorSend.SENT
-                }
-            ) {
-                it.copy(
-                    activeTemplateName = templateName,
-                    routineSteps = steps,
-                    currentStepIdx = 0,
-                    activeExerciseId = step0.exerciseId,
-                    sessionPrHits = emptyList(),
-                    sessionState = if (session != null) {
-                        it.sessionState.copy(activeUserId = uid, activeSessionId = session.id)
-                    } else it.sessionState.copy(activeUserId = uid)
+            val applied = try {
+                afterWorkoutSessionCreatedForTest?.invoke()
+                // The routine may belong to a lifter who isn't active yet; their default must be loaded
+                // before the first step resolves its attachment.
+                loadPreferredAccessories(listOf(uid))
+                val ex0 = _uiStateFlow.value.exercises.firstOrNull { it.id == step0.exerciseId }
+                // Sending the first step's attachment and weight and then publishing the routine are one
+                // unit under telemetryLock (applyExerciseChange), shared with step changes, a lifter
+                // switch's commit and a finish, so a set-log finish of the previous routine either lands
+                // first or sees this one and stands down. The attachment is the one the step uses for
+                // the routine's lifter: the item's pick, then their default, then the exercise's own.
+                applyExerciseChange(
+                    request,
+                    send = send@{
+                        // Under telemetryLock with applyExerciseChange's weight check: a remote start's
+                        // stale check there too (before anything is sent, so nothing needs undoing).
+                        if (remoteBlocked()) return@send false
+                        val accessory = ex0?.let { _uiStateFlow.value.accessoryFor(it, step0, uid) }
+                        // A remote start never turns the weight off, also not for a weight refused after
+                        // its attachment went out: that weight stays owed.
+                        sendResult = sendAttachmentAndWeight(accessory, disengageIfRefused = disengage) {
+                            setWeight(step0.targetWeightLb, step0.mode, step0.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false)
+                        }
+                        sendResult == MotorSend.SENT
+                    },
+                    change = {
+                        it.copy(
+                            activeTemplateName = templateName,
+                            routineSteps = steps,
+                            currentStepIdx = 0,
+                            activeExerciseId = step0.exerciseId,
+                            sessionPrHits = emptyList(),
+                            sessionState = if (prepared != null) {
+                                it.sessionState.copy(activeUserId = uid, activeSessionId = prepared.session.id)
+                            } else it.sessionState.copy(activeUserId = uid)
+                        )
+                    },
+                    beforeApply = { prepared?.let { localEngine.activatePreparedSession(it) } }
                 )
+            } catch (e: CancellationException) {
+                // Cancelled before it applied (the repository stopping): don't leave the hidden row.
+                prepared?.let { p ->
+                    withContext(NonCancellable) { runCatching { localEngine.discardPreparedSession(p.session.id) } }
+                }
+                throw e
             }
             if (!applied) {
-                // Superseded while the session was being created (that request applies itself), or
+                // Superseded while the session was being prepared (that request applies itself), or
                 // the weight came back on meanwhile (up to its attachment or weight send), or the
-                // motor couldn't be reached, or the kiosk locked (no message then). createSession
-                // made the new, empty session and its lifter the active ones: put back what was
-                // active, so the sets of the workout still shown aren't logged into it.
-                if (session != null) restoreActiveSession(before, session.id)
+                // motor couldn't be reached, or the kiosk locked (no message then). Its session was
+                // never made active, so there is nothing to put back: just drop it.
+                if (prepared != null) runCatching { localEngine.discardPreparedSession(prepared.session.id) }
                 if (exerciseChangeSeq.get() == request && !_uiStateFlow.value.authRequired) {
                     val msg = if (sendResult == MotorSend.NO_LINK) motorUnreachableMessage() else WEIGHT_ON_NOT_CHANGED
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
                 }
                 return@launch
             }
+            // Active and shown: mark its session for sync (and History) and save the lifter for the
+            // next launch, outside every lock. A failed save leaves the start in effect.
+            prepared?.let { p -> saveAfterPublish("Workout start not fully saved") { localEngine.persistActiveUser(p) } }
             onStarted?.invoke()
             resetReps()
             refreshOverload(uid, step0.exerciseId)
@@ -4338,26 +4353,11 @@ class SwonalRepository(
 
     /**
      * Unit tests only: runs in a workout start (the kiosk's own, or another client's
-     * [createSessionUnlessLoaded]) just after its session is saved, before it applies.
+     * [createSessionUnlessLoaded]) just after its session is prepared (saved, not active), before
+     * it applies.
      */
     @Volatile
     internal var afterWorkoutSessionCreatedForTest: (suspend () -> Unit)? = null
-
-    /**
-     * A workout start that didn't apply had already made session [createdId] (and its lifter) the
-     * engine's active ones: restores the session and lifter of [before], unless something else has
-     * made another session active since. Either way the unused session is removed while it is
-     * still empty and unsynced, so it doesn't show in History or sync as an empty workout.
-     */
-    private suspend fun restoreActiveSession(before: SharedSessionState, createdId: String) {
-        if (localEngine.getSessionState().activeSessionId == createdId) {
-            localEngine.setActiveSession(before.activeSessionId)
-            if (before.activeUserId.isNotBlank() && before.activeUserId != localEngine.getSessionState().activeUserId) {
-                runCatching { localEngine.setActiveUser(before.activeUserId) }
-            }
-        }
-        runCatching { localEngine.discardUnusedSession(createdId) }
-    }
 
     fun selectFreeExercise(exercise: Exercise) {
         val ui = _uiStateFlow.value
@@ -4483,12 +4483,20 @@ class SwonalRepository(
      * attachment wasn't sent. An attachment that went out without being shown (the weight was
      * refused just after it, or the change no longer applied) is not left under load: the weight
      * is turned off ([sendAttachmentAndWeight], and below).
+     *
+     * [beforeApply] runs under the same lock once [send] succeeded, just before [change] is
+     * published: a workout start makes its prepared session and lifter the engine's active ones
+     * there (engine stateLock inside telemetryLock). It must not suspend or do I/O, and is only for
+     * a caller whose [stillCurrent] is the default, so the change always applies once it has run.
+     * It runs before the screen update so that a session mirror pass in between already reads the
+     * new session and lifter, and can't write the old ones over the new routine.
      */
     private fun applyExerciseChange(
         request: Long,
         stillCurrent: (KioskUiState) -> Boolean = { true },
         send: () -> Boolean,
-        change: (KioskUiState) -> KioskUiState
+        change: (KioskUiState) -> KioskUiState,
+        beforeApply: () -> Unit = {}
     ): Boolean = synchronized(telemetryLock) {
         if (exerciseChangeSeq.get() != request || loadBlockedNow()) return@synchronized false
         if (!stillCurrent(_uiStateFlow.value)) return@synchronized false
@@ -4496,6 +4504,7 @@ class SwonalRepository(
             restoreChangeDeclaration()
             return@synchronized false
         }
+        beforeApply()
         // update() may run the lambda more than once; `applied` holds the run that was committed.
         var applied = false
         _uiStateFlow.update {
@@ -5606,9 +5615,10 @@ class SwonalRepository(
             if (!uiHad) return@synchronized
             beforePutBackUiForTest?.invoke()
             // Decided and written under the engine's state lock, which every session activation takes
-            // (the kiosk's own start activates without telemetryLock): one that lands before this sees
-            // its session here, and one that lands after publishes it after this write, so the mirror
-            // then brings it over whatever this put back.
+            // (a Free Lift first set's new session and a server session_state activate without
+            // telemetryLock): one that lands before this sees its session here, and one that lands
+            // after publishes it after this write, so the mirror then brings it over whatever this
+            // put back.
             localEngine.withSessionStateLocked { engineNow ->
                 val active = engineNow.activeSessionId
                 // Another session is active in the engine: the mirror brings it, never show this one over it.
