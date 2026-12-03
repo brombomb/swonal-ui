@@ -812,6 +812,11 @@ class RepCountPromptRepositoryTest {
             r.logCompletedSet(5) // first set: creates the session
             awaitTrue("first set logged") { loggedReps == listOf(5) }
             val sessionId = r.uiStateFlow.value.sessionState.activeSessionId!!
+            // The workout has an exercise and a rest countdown running.
+            val restEndsAt = System.currentTimeMillis() + 60_000L
+            r.localEngine.setActiveSession(sessionId, "ex-1")
+            r.localEngine.setRestTimer(restEndsAt)
+            awaitTrue("the rest timer reached the kiosk") { r.uiStateFlow.value.sessionState.restTimerEndsAt == restEndsAt }
 
             // After the route has left the session, the completion write fails (a SQLite error).
             r.afterRemoteFinishCommitForTest = {
@@ -835,6 +840,57 @@ class RepCountPromptRepositoryTest {
             assertTrue(thrown != null, "the failed write did not reach the route")
             assertEquals(sessionId, r.localEngine.getSessionState().activeSessionId, "the engine dropped the unfinished workout")
             assertEquals(sessionId, r.uiStateFlow.value.sessionState.activeSessionId, "the kiosk stopped showing the unfinished workout")
+            val engine = r.localEngine.getSessionState()
+            assertEquals("ex-1", engine.activeExerciseId, "the engine dropped the unfinished workout's exercise")
+            assertEquals(restEndsAt, engine.restTimerEndsAt, "the engine dropped the unfinished workout's rest timer")
+            awaitTrue("the kiosk shows the workout's exercise and rest timer again") {
+                val shown = r.uiStateFlow.value.sessionState
+                shown.activeSessionId == sessionId && shown.activeExerciseId == "ex-1" && shown.restTimerEndsAt == restEndsAt
+            }
+        } finally {
+            daemon.stop()
+        }
+    }
+
+    @Test
+    fun `a client's complete route whose write fails leaves a session started meanwhile as it is`() {
+        val daemon = newLocalDaemon(scope)
+        val r = newRepo(scope, daemon)
+        try {
+            r.start()
+            connectWeightOff(daemon)
+            r.logCompletedSet(5) // first set: creates the session
+            awaitTrue("first set logged") { loggedReps == listOf(5) }
+            val sessionId = r.uiStateFlow.value.sessionState.activeSessionId!!
+            r.localEngine.setActiveSession(sessionId, "ex-1")
+            r.localEngine.setRestTimer(System.currentTimeMillis() + 60_000L)
+
+            // After the route has left the session, another session starts (no rest timer yet), then
+            // the completion write fails.
+            r.afterRemoteFinishCommitForTest = {
+                r.localEngine.setActiveSession("S2", "ex-2")
+                r.localDb.withTx {
+                    it.execSQL(
+                        "CREATE TRIGGER IF NOT EXISTS fail_complete BEFORE UPDATE ON workout_sessions " +
+                            "BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END"
+                    )
+                }
+            }
+            var thrown: Throwable? = null
+            awaitTrue("the complete route went ahead") {
+                val result = try {
+                    runBlocking { r.completeSessionUnlessLoaded(sessionId) }
+                } catch (e: Exception) {
+                    thrown = e
+                    null
+                }
+                result !is SwonalRepository.RemoteFinish.Refused
+            }
+            assertTrue(thrown != null, "the failed write did not reach the route")
+            val engine = r.localEngine.getSessionState()
+            assertEquals("S2", engine.activeSessionId, "the failed finish overwrote the newer session")
+            assertEquals("ex-2", engine.activeExerciseId)
+            assertEquals(null, engine.restTimerEndsAt, "the failed finish gave the newer session its rest timer")
         } finally {
             daemon.stop()
         }

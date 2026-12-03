@@ -5490,13 +5490,13 @@ class SwonalRepository(
      * tap that lands once the session is no longer active can't read the finished workout's reps and
      * save them into a new Free Lift session. The session is then completed outside the lock. If the
      * engine has no such session ([RemoteFinish.NotFound]), or the completion write throws, the session
-     * is put back as active (the error still goes to the caller), but the reps dropped stay dropped:
-     * holding them again would reopen that Log Set race. Once the completion is saved, a later step
-     * failing leaves the workout finished. A cancelled completion is not put back either, as its write
+     * is put back as active, with the exercise and rest timer the engine had for it (the error still
+     * goes to the caller), but the reps dropped stay dropped: holding them again would reopen that Log
+     * Set race. Once the completion is saved, a later step failing leaves the workout finished. A cancelled completion is not put back either, as its write
      * may have been saved. Another session is finished as before and leaves the current set alone.
      */
     suspend fun completeSessionUnlessLoaded(sessionId: String): RemoteFinish {
-        var engineHad = false
+        var engineTook: SharedSessionState? = null
         var uiHad = false
         val refusal = synchronized(telemetryLock) {
             if (isShownSession(sessionId)) remoteChangeRefusal()?.let { return@synchronized it }
@@ -5505,23 +5505,21 @@ class SwonalRepository(
                 uiHad = true
                 it.copy(sessionState = it.sessionState.copy(activeSessionId = null))
             }
-            engineHad = localEngine.getSessionState().activeSessionId == sessionId
-            localEngine.clearActiveSessionIf(sessionId)
+            engineTook = localEngine.takeActiveSessionIf(sessionId)
             // The shown workout stops being the active one here, before the engine completes it, so
             // its completion hook will see it as not active and leave the set alone. Finishing it ends
             // its set, in this same step: a Log Set landing before the completion below must not find
             // no active session and the finished workout's reps still held (it would log them into a
             // new session).
-            if (uiHad || engineHad) resetSetRepsLocked()
+            if (uiHad || engineTook != null) resetSetRepsLocked()
             null
         }
         if (refusal != null) return RemoteFinish.Refused(refusal)
         afterRemoteFinishCommitForTest?.invoke()
-        // Not completed: put it back where it was active, unless another has become active.
+        // Not completed: put it back where it was active, unless another has become active. The engine
+        // gets its exercise and rest timer back too; the kiosk's copy follows the engine's.
         fun putBack() {
-            if (engineHad && localEngine.getSessionState().activeSessionId == null) {
-                localEngine.setActiveSession(sessionId)
-            }
+            engineTook?.let { localEngine.restoreActiveSession(it) }
             if (uiHad) {
                 _uiStateFlow.update {
                     if (it.sessionState.activeSessionId != null) it

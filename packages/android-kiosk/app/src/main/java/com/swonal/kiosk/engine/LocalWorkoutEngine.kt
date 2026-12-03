@@ -599,6 +599,38 @@ class LocalWorkoutEngine(
     }
 
     /**
+     * [clearActiveSessionIf] that also returns the state it cleared, or null when [sessionId] was not
+     * the active session. The check and the clear are one locked step, so a caller that may have to
+     * undo the clear ([restoreActiveSession]) gets back exactly what was there.
+     */
+    fun takeActiveSessionIf(sessionId: String): SharedSessionState? {
+        var prior: SharedSessionState? = null
+        updateSessionState {
+            if (activeSessionId != sessionId) return@updateSessionState this
+            prior = this
+            copy(activeSessionId = null, activeExerciseId = null, restTimerEndsAt = null)
+        }
+        return prior
+    }
+
+    /**
+     * Undoes [takeActiveSessionIf] when the session it took could not be finished after all: the
+     * session comes back with its exercise and rest timer, not just its id, so the kiosk and clients
+     * show the workout as it was and its countdown keeps running. Only while no session is active,
+     * checked in the same locked step, so a session started in the meantime is never overwritten. A
+     * rest timer that ran out in the meantime is not brought back.
+     */
+    fun restoreActiveSession(prior: SharedSessionState): SharedSessionState = updateSessionState {
+        if (activeSessionId != null) return@updateSessionState this
+        val timer = prior.restTimerEndsAt?.takeIf { it > System.currentTimeMillis() }
+        copy(
+            activeSessionId = prior.activeSessionId,
+            activeExerciseId = activeExerciseId ?: prior.activeExerciseId,
+            restTimerEndsAt = restTimerEndsAt ?: timer
+        )
+    }
+
+    /**
      * Marks [sessionId] completed. [onSaved] runs once the completion is saved, before the events and
      * hooks that follow it: a caller that left the session first can tell a failed write (put the
      * session back) from a later step failing (the workout is finished, leave it so).
