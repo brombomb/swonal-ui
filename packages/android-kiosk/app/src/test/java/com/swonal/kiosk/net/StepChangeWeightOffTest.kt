@@ -800,6 +800,7 @@ class StepChangeWeightOffTest {
         startRoutine()
         val sessionBefore = repo.localEngine.getSessionState().activeSessionId
         val sessionsBefore = repo.localEngine.listSessions(userId("Alex")).map { it.id }
+        val rowsBefore = sessionRowIds(userId("Alex"))
         dropLink()
         assertEquals(
             listOf(MOTOR_UNREACHABLE_NOT_CHANGED),
@@ -811,41 +812,168 @@ class StepChangeWeightOffTest {
         assertEquals(sessionBefore, repo.localEngine.getSessionState().activeSessionId)
         // The start made a session before its send failed; it's gone, not left open in History.
         assertEquals(sessionsBefore, repo.localEngine.listSessions(userId("Alex")).map { it.id })
+        // Not just hidden: the row itself is dropped.
+        assertEquals(rowsBefore.sorted(), sessionRowIds(userId("Alex")).sorted())
     }
 
     @Test
-    fun `a workout start superseded while its session is created puts the previous session back`() = withRepo {
+    fun `a workout start superseded while its session is created never shows its session or lifter`() = withRepo {
         startRepo()
         startRoutine()
         val sessionBefore = repo.localEngine.getSessionState().activeSessionId
         val alexSessions = repo.localEngine.listSessions(userId("Alex")).map { it.id }
-        val created = CompletableDeferred<String?>()
+        val created = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
         repo.afterWorkoutSessionCreatedForTest = {
-            created.complete(repo.localEngine.getSessionState().activeSessionId)
+            created.complete(Unit)
             release.await()
         }
         daemonReports(weightOn = false)
         repo.startWorkoutTemplate(WorkoutTemplate(id = "", userId = userId("Bea"), name = "Arms", blocks = armsBlocks()))
-        val createdId = withTimeout(5_000) { created.await() }
-        assertTrue(createdId != null && createdId != sessionBefore, "the start made its own session")
-        assertEquals(userId("Bea"), repo.localEngine.getSessionState().activeUserId)
+        withTimeout(5_000) { created.await() }
+        // The start saved its session, but neither it nor Bea is active yet.
+        val preparedId = sessionRowIds(userId("Bea")).single()
+        assertTrue(preparedId != sessionBefore)
+        assertEquals(sessionBefore, repo.localEngine.getSessionState().activeSessionId)
+        assertEquals(sessionBefore, repo.uiStateFlow.value.sessionState.activeSessionId)
+        assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId)
+        assertEquals(userId("Alex"), repo.uiStateFlow.value.sessionState.activeUserId)
 
         // Next on the kiosk while the start's session is being created: it supersedes the start.
         repo.stepRoutine(1)
         assertOnStep(1, "Front Squat")
         repo.afterWorkoutSessionCreatedForTest = null
         release.complete(Unit)
-        withTimeout(5_000) { while (repo.localEngine.getSessionState().activeSessionId != sessionBefore) delay(20) }
-        delay(200) // room for the start to show anything, or leave its session
+        withTimeout(5_000) { while (sessionRowIds(userId("Bea")).isNotEmpty()) delay(20) }
+        delay(200) // room for the start to show anything
 
         assertEquals("Mixed", repo.uiStateFlow.value.activeTemplateName)
         assertOnStep(1, "Front Squat")
+        assertEquals(sessionBefore, repo.localEngine.getSessionState().activeSessionId)
         assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId)
         assertEquals(sessionBefore, repo.uiStateFlow.value.sessionState.activeSessionId)
         // The unused session is gone, not left open in History.
         assertEquals(emptyList<String>(), repo.localEngine.listSessions(userId("Bea")).map { it.id })
+        assertEquals(emptyList<String>(), sessionRowIds(userId("Bea")))
         assertEquals(alexSessions, repo.localEngine.listSessions(userId("Alex")).map { it.id })
+    }
+
+    @Test
+    fun `a workout start paused once its session is prepared shows nothing and a set logged then goes to the workout shown`() = withRepo {
+        startRepo()
+        startRoutine()
+        val alex = userId("Alex")
+        val bea = userId("Bea")
+        val sessionBefore = repo.localEngine.getSessionState().activeSessionId
+        val savedBefore = savedLifter()
+        val committed0 = repo.committedSetCountForTest()
+        // Every state the engine publishes (what the kiosk mirrors and broadcasts to other clients).
+        val published = java.util.concurrent.CopyOnWriteArrayList<Pair<String?, String>>()
+        repo.localEngine.beforeSessionStatePublishForTest = {
+            val st = repo.localEngine.getSessionState()
+            published += st.activeSessionId to st.activeUserId
+        }
+        val created = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        repo.afterWorkoutSessionCreatedForTest = {
+            repo.afterWorkoutSessionCreatedForTest = null
+            created.complete(Unit)
+            release.await()
+        }
+        try {
+            daemonReports(weightOn = false)
+            repo.startWorkoutTemplate(WorkoutTemplate(id = "", userId = bea, name = "Arms", blocks = armsBlocks()))
+            withTimeout(5_000) { created.await() }
+
+            // Prepared, not active: nothing of it is shown, published or saved as the lifter.
+            assertEquals(sessionBefore, repo.localEngine.getSessionState().activeSessionId)
+            assertEquals(sessionBefore, repo.uiStateFlow.value.sessionState.activeSessionId)
+            assertEquals(alex, repo.localEngine.getSessionState().activeUserId)
+            assertEquals(alex, repo.uiStateFlow.value.sessionState.activeUserId)
+            assertEquals("Mixed", repo.uiStateFlow.value.activeTemplateName)
+            assertTrue(published.none { (sid, uid) -> uid == bea || sid != sessionBefore }, "published: $published")
+            assertEquals(savedBefore, savedLifter())
+            val preparedId = sessionRowIds(bea).single()
+            assertTrue(repo.localEngine.listSessions(bea).isEmpty(), "the prepared session is listed")
+
+            // A set logged now goes to Alex's session, the workout shown.
+            repo.logCompletedSet(10)
+            withTimeout(5_000) { while (repo.committedSetCountForTest() != committed0 + 1) delay(20) }
+            assertEquals(1, repo.localEngine.listSessions(alex).first { it.id == sessionBefore }.setLogs.size)
+            assertTrue(allSetLogs().none { it.userId == bea || it.sessionId == preparedId }, "a set went to the prepared session")
+            assertEquals(0, setRowCount(preparedId), "a set went to the prepared session")
+
+            // The start is refused (the weight came on; the log's advance may also have superseded it).
+            daemonReports(weightOn = true)
+            release.complete(Unit)
+            withTimeout(5_000) { while (sessionRowIds(bea).isNotEmpty()) delay(20) }
+            delay(300) // room for the start to show anything
+
+            assertEquals(emptyList<String>(), sessionRowIds(bea), "the prepared row stayed")
+            assertEquals(sessionBefore, repo.localEngine.getSessionState().activeSessionId)
+            assertEquals(sessionBefore, repo.uiStateFlow.value.sessionState.activeSessionId)
+            assertEquals(alex, repo.localEngine.getSessionState().activeUserId)
+            assertEquals(alex, repo.uiStateFlow.value.sessionState.activeUserId)
+            assertEquals("Mixed", repo.uiStateFlow.value.activeTemplateName)
+            assertEquals(savedBefore, savedLifter())
+            assertTrue(published.none { (sid, uid) -> uid == bea || sid == preparedId }, "published: $published")
+        } finally {
+            release.complete(Unit)
+            repo.localEngine.beforeSessionStatePublishForTest = null
+            repo.afterWorkoutSessionCreatedForTest = null
+        }
+    }
+
+    @Test
+    fun `a workout start paused once its session is prepared activates it only when it applies`() = withRepo {
+        startRepo()
+        startRoutine()
+        val alex = userId("Alex")
+        val bea = userId("Bea")
+        val sessionBefore = repo.localEngine.getSessionState().activeSessionId
+        val published = java.util.concurrent.CopyOnWriteArrayList<Pair<String?, String>>()
+        repo.localEngine.beforeSessionStatePublishForTest = {
+            val st = repo.localEngine.getSessionState()
+            published += st.activeSessionId to st.activeUserId
+        }
+        val created = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        repo.afterWorkoutSessionCreatedForTest = {
+            repo.afterWorkoutSessionCreatedForTest = null
+            created.complete(Unit)
+            release.await()
+        }
+        try {
+            daemonReports(weightOn = false)
+            repo.startWorkoutTemplate(WorkoutTemplate(id = "", userId = bea, name = "Arms", blocks = armsBlocks()))
+            withTimeout(5_000) { created.await() }
+            val preparedId = sessionRowIds(bea).single()
+            assertEquals(sessionBefore, repo.localEngine.getSessionState().activeSessionId)
+            assertEquals(alex, repo.localEngine.getSessionState().activeUserId)
+            assertTrue(published.none { (sid, uid) -> uid == bea || sid == preparedId }, "published: $published")
+
+            release.complete(Unit)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.activeTemplateName != "Arms") delay(20) }
+
+            assertEquals(preparedId, repo.localEngine.getSessionState().activeSessionId)
+            assertEquals(preparedId, repo.uiStateFlow.value.sessionState.activeSessionId)
+            assertEquals(bea, repo.localEngine.getSessionState().activeUserId)
+            assertEquals(bea, repo.uiStateFlow.value.sessionState.activeUserId)
+            withTimeout(5_000) { while (savedLifter() != bea) delay(20) }
+            // Marked once active: listed in History and queued for sync.
+            assertEquals(listOf(preparedId), repo.localEngine.listSessions(bea).map { it.id })
+            assertTrue(
+                repo.localEngine.db.collectSyncPushRequest().sessions.any { it.id == preparedId },
+                "the started session isn't queued for sync"
+            )
+            // Session and lifter became active in one publish.
+            val first = published.first { (sid, _) -> sid == preparedId }
+            assertEquals(bea, first.second, "published: $published")
+        } finally {
+            release.complete(Unit)
+            repo.localEngine.beforeSessionStatePublishForTest = null
+            repo.afterWorkoutSessionCreatedForTest = null
+        }
     }
 
     @Test
@@ -2941,6 +3069,15 @@ class StepChangeWeightOffTest {
         c.prepare("SELECT id FROM workout_sessions WHERE user_id = ?").useStmt { s ->
             s.bindText(1, userId)
             buildList { while (s.step()) add(s.getText(0)) }
+        }
+    }
+
+    /** How many set rows session [sessionId] holds, read straight from the table. */
+    private suspend fun Harness.setRowCount(sessionId: String): Int = repo.localEngine.db.withDb { c ->
+        c.prepare("SELECT COUNT(*) FROM set_logs WHERE session_id = ?").useStmt { s ->
+            s.bindText(1, sessionId)
+            s.step()
+            s.getInt(0)
         }
     }
 
