@@ -2969,6 +2969,34 @@ class StepChangeWeightOffTest {
         }
     }
 
+    @Test
+    fun `a phone's free-lift session for the engine's lifter the kiosk doesn't show is refused while the weight is on`() = withRepo {
+        startRepo()
+        startRoutine()
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        // A server session_state names Bea: the kiosk shows her, its engine still has Alex.
+        repo.handleServerMessageForTest(
+            WsInboundMessage.SessionStateUpdate(
+                repo.uiStateFlow.value.sessionState.copy(activeUserId = userId("Bea"))
+            )
+        )
+        assertEquals("Bea", repo.uiStateFlow.value.activeUser?.name)
+        assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId)
+        withEmbeddedServer { port ->
+            daemonReports(weightOn = true)
+            val (code, text) = postSession(port, """{"userId":"${userId("Alex")}"}""")
+            assertEquals(409, code, text)
+            assertTrue(REMOTE_START_WEIGHT_ON in text, text)
+            assertEquals(sessionId, repo.localEngine.getSessionState().activeSessionId, "the session switched")
+            assertEquals(listOf(sessionId), repo.localEngine.listSessions(userId("Alex")).map { it.id }, "a session was created")
+            assertEquals("Bea", repo.uiStateFlow.value.activeUser?.name, "the lifter shown switched")
+
+            // The lifter shown still gets her first Free Lift session under load.
+            assertEquals(201, postSession(port, """{"userId":"${userId("Bea")}"}""").first)
+            assertEquals("Bea", repo.uiStateFlow.value.activeUser?.name)
+        }
+    }
+
     // --- Exercise changes another client makes through the Swonal server (session_state) ---
 
     /** The server broadcasts its session state: the kiosk's own, naming exercise [exerciseName] and lifter [lifter]. */

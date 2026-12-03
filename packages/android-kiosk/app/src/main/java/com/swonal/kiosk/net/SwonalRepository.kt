@@ -5354,20 +5354,23 @@ class SwonalRepository(
      * the new, empty session ([restoreActiveSession]), as the kiosk's own workout start does. A
      * session for the lifter shown with no template (a client's first Free Lift set) isn't gated
      * and goes ahead: it keeps that lifter, but it does become the active session, replacing one
-     * already active.
+     * already active. "Shown" means the lifter on screen only: a server session_state can show
+     * another lifter than the engine's, and a session for the engine's lifter would switch the
+     * screen back to them once the router refreshes, so it is gated like any other lifter. If the
+     * lifter shown changes while an ungated session is created, the second check applies to it too.
      */
     suspend fun createSessionUnlessLoaded(userId: String, templateId: String?): RemoteStart {
-        val otherLifter = userId != _uiStateFlow.value.activeUser?.id &&
-            userId != localEngine.getSessionState().activeUserId
-        val gated = templateId != null || otherLifter
+        val shown = _uiStateFlow.value.activeUser?.id
+        val gated = templateId != null || userId != shown
         if (gated) remoteChangeRefusal()?.let { return RemoteStart.Refused(it) }
         val before = localEngine.getSessionState()
         val created = localEngine.createSession(userId, templateId)
-        if (!gated) return RemoteStart.Created(created)
         afterWorkoutSessionCreatedForTest?.invoke()
         // The same lock and check as a step or workout change's (applyExerciseChange); taken with
         // no other lock held, and nothing suspends under it.
-        val refusal = synchronized(telemetryLock) { remoteChangeRefusal() }
+        val refusal = synchronized(telemetryLock) {
+            if (!gated && _uiStateFlow.value.activeUser?.id == shown) null else remoteChangeRefusal()
+        }
         if (refusal != null) {
             restoreActiveSession(before, created.id)
             return RemoteStart.Refused(refusal)
