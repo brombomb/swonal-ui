@@ -5265,7 +5265,7 @@ class SwonalRepository(
      * change. Only when it is the set shown (that session, exercise and lifter, and in a routine
      * the step's [setNumber]), and still the same occurrence of that set (no lifter, step or
      * exercise change and no reset since the log began, so not a new set the lifter started after
-     * switching away and back), is that set used up: its held reps reset, the Auto-Complete countdown cancelled, a waiting tap told it was
+     * switching away and back, and the same workout session as the one shown then), is that set used up: its held reps reset, the Auto-Complete countdown cancelled, a waiting tap told it was
      * logged ([countCommittedSet]), and a routine step held as logged ([SET_LOGGED_REMOTE]) until
      * the lifter taps Next. A Work-In rotation that is due then goes through [switchUser], like a
      * profile tap (a newer one wins), with the partner's weight owed until the weight is off
@@ -5300,7 +5300,9 @@ class SwonalRepository(
         // The set shown is still the same occurrence of the set shown when the log began (no lifter,
         // step or exercise change and no reset since): not a routine step the lifter came back to
         // by hand (Next, then Prev), a Free Lift exercise they picked, nor the same set after a
-        // switch to another lifter and back, while it saved, whose live reps are a new set of theirs.
+        // switch to another lifter and back, while it saved, whose live reps are a new set of theirs,
+        // nor a set shown under another workout session when the log began (the session changed to
+        // the one logged while it saved).
         var consumed = false
         // The set [consumed] ended ([SetRepTracker.generation] after its reset): the board's reset
         // goes out only while that is still the current set.
@@ -5312,10 +5314,12 @@ class SwonalRepository(
         // grows): one applied since, even if it was requested before (a Prev or a server pick
         // waiting for the weight to go off), means the set shown is no longer the one shown then.
         var appliedAtLog = 0L
-        // The set's [SetRepTracker.generation] when the log began (its key synced to the set shown,
-        // as the kiosk's own logs claim theirs): any lifter, step or exercise change, or a reset,
-        // since then starts a new one. Rep frames, weight on/off and this remote save do not.
-        var claimAtLog = 0L
+        // The set's claim when the log began (its key synced to the set shown, as the kiosk's own
+        // logs claim theirs): the set's [SetRepTracker.generation] and the session shown then. Any
+        // lifter, step or exercise change, or a reset, since then starts a new generation. Rep
+        // frames, weight on/off and this remote save do not. A null session (no session yet) still
+        // matches the one the first log creates, as in [isClaimCurrent].
+        var claimAtLog: SetClaim? = null
         // The routine step held as logged, if [shown]: a Work-In rotation's weight is for that step.
         var stepsAtLog: List<RoutineStep> = emptyList()
         var idxAtLog = 0
@@ -5325,7 +5329,7 @@ class SwonalRepository(
                 appliedAtLog = appliedExerciseChangeSeq
                 switchSeqAtLog = switchUserSeq.get()
                 val ui = _uiStateFlow.value
-                claimAtLog = syncSetRepKey(ui).claim.generation
+                claimAtLog = syncSetRepKey(ui).claim
                 // The held step, whoever is active now: a Work-In rotation may have moved on from
                 // the lifter who logged it, and their second log there is still refused.
                 ui.sessionState.activeSessionId == sessionId && ui.activeExerciseId == exerciseId &&
@@ -5338,8 +5342,13 @@ class SwonalRepository(
                 val ui = _uiStateFlow.value
                 shown = ui.showsSet(sessionId, exerciseId, lifterId, setNumber)
                 // Synced again: a lifter switch published but not yet applied to the tracker counts.
+                // Same generation and same workout session, the rule [isClaimCurrent] applies to
+                // queued logs (not called here, as it skips this sync).
+                val claimNow = syncSetRepKey(ui).claim
+                val atLog = claimAtLog!!
                 consumed = shown && appliedExerciseChangeSeq == appliedAtLog &&
-                    syncSetRepKey(ui).claim.generation == claimAtLog
+                    claimNow.generation == atLog.generation &&
+                    SetRepTracker.isSameWorkout(atLog.sessionId, claimNow.sessionId)
                 stepsAtLog = ui.routineSteps
                 idxAtLog = ui.currentStepIdx
                 if (shown) {
