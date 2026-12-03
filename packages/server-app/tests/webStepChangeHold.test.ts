@@ -455,13 +455,23 @@ describe('a set is logged once, even on a double tap or a tap racing the release
     expect(seen, 'both the held and the advance/finish paths refresh the history').toBe(2);
     // Freed only after the outcome is applied: after the advance's seq bump and the finish's settle.
     const firstFree = body.indexOf('logsInFlightRef.current.delete(logKey);');
-    for (const marker of ['heldLoggedRef.current = withLoggedOnHeldStep(', 'resetSetReps();', 'await resp.json()']) {
+    for (const marker of ['heldLoggedRef.current = withLoggedOnHeldStep(', 'resetRepsIfSameSet(isSameSet, resetSetReps);', 'await resp.json()']) {
       expect(body.indexOf(marker), marker).toBeLessThan(firstFree);
     }
     const lastFree = body.lastIndexOf('logsInFlightRef.current.delete(logKey);', body.lastIndexOf('} finally {'));
     for (const marker of ['const stepSeq = ++workoutStartSeqRef.current;', 'await requestTransition(', 'setLastCompletedWorkoutSummary(']) {
       expect(body.indexOf(marker), marker).toBeLessThan(lastFree);
     }
+  });
+});
+
+describe("a stored log's reps reset", () => {
+  it('resets the count only through the set guard, never over the next set the broadcast already started', () => {
+    const body = callbackBody('logCompletedSet');
+    const stored = body.indexOf("if (!resp.ok) return 'not_logged';");
+    expect(stored).toBeGreaterThanOrEqual(0);
+    expect(body.slice(stored)).toContain('resetRepsIfSameSet(isSameSet, resetSetReps);');
+    expect(body).not.toContain('resetSetReps();');
   });
 });
 

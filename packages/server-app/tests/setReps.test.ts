@@ -9,6 +9,7 @@ import {
   loggedSetOutcome,
   type LogSetResult,
   parseEnteredReps,
+  resetRepsIfSameSet,
   SetRepTracker,
   setKeyOf,
   setLogGuard,
@@ -555,6 +556,43 @@ describe('a log applies its results only while its set is current', () => {
     const isSameSet = setLogGuard(tracker, workoutSeq, { generation: tracker.generation, workoutSeq: 0 });
     workoutSeq.current += 1;
     expect(isSameSet()).toBe(false);
+  });
+});
+
+describe("a stored log resets the count only while its set is current", () => {
+  it("keeps the next set's reps when the server's set_logged broadcast reset the count before the HTTP answer", () => {
+    const tracker = new SetRepTracker();
+    const workoutSeq = { current: 0 };
+    tracker.onFrame(8, 'u-alex:0:ex-bench');
+    const isSameSet = setLogGuard(tracker, workoutSeq);
+    // The POST /sets is out. Its own set_logged broadcast comes first and resets the count...
+    tracker.reset();
+    // ...then the lifter does 3 reps of the next set (the board counts on from 8).
+    tracker.onFrame(11, 'u-alex:0:ex-bench');
+    expect(tracker.setReps).toBe(3);
+    // The 201 comes in late: no reset over the next set's reps.
+    expect(resetRepsIfSameSet(isSameSet, () => tracker.reset())).toBe(false);
+    expect(tracker.setReps).toBe(3);
+  });
+
+  it('leaves the count alone once the step, exercise or workout moved on while the write was out', () => {
+    const tracker = new SetRepTracker();
+    const workoutSeq = { current: 4 };
+    tracker.onFrame(6, 'u-alex:2:ex-bench');
+    const isSameSet = setLogGuard(tracker, workoutSeq);
+    workoutSeq.current += 1;
+    let resets = 0;
+    expect(resetRepsIfSameSet(isSameSet, () => (resets += 1))).toBe(false);
+    expect(resets).toBe(0);
+  });
+
+  it('starts the next set at 0 when the logged set is still current', () => {
+    const tracker = new SetRepTracker();
+    const workoutSeq = { current: 0 };
+    tracker.onFrame(8, 'u-alex:0:ex-bench');
+    const isSameSet = setLogGuard(tracker, workoutSeq);
+    expect(resetRepsIfSameSet(isSameSet, () => tracker.reset())).toBe(true);
+    expect(tracker.setReps).toBe(0);
   });
 });
 

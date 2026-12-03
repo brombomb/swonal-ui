@@ -81,6 +81,7 @@ import {
   loggedSetOutcome,
   LogSetResult,
   RepConfirmRequest,
+  resetRepsIfSameSet,
   SetRepTracker,
   setKeyOf,
   setLogGuard,
@@ -1573,8 +1574,9 @@ export function useSwonalState() {
         });
 
         if (!resp.ok) return 'not_logged';
-        // Logged (counted, entered or auto-logged): the next set starts at 0.
-        resetSetReps();
+        // Logged (counted, entered or auto-logged): the next set starts at 0, unless it already did (the server's
+        // set_logged broadcast came first) or the set changed meanwhile: then the count is the next set's own.
+        resetRepsIfSameSet(isSameSet, resetSetReps);
         // The set is stored: a body that can't be read must not report it as not logged (that invites
         // a duplicate retry). It is then treated as no PR and a possible partner rotation.
         const result = loggedSetOutcome(await resp.json().catch(() => null));

@@ -159,6 +159,19 @@ export function setLogGuard(
 }
 
 /**
+ * Once a log's write is stored: starts the next set's count at 0 ([reset]) only while the logged set is still
+ * current ([isSameSet], its `setLogGuard`). If the set ended while the write was out (the server's own `set_logged`
+ * broadcast, which can come before the HTTP answer, already reset the count; or the step, exercise or workout
+ * changed), the count now is the next set's, and a late reset would wipe the reps the lifter has done in it.
+ * Returns whether it reset.
+ */
+export function resetRepsIfSameSet(isSameSet: () => boolean, reset: () => void): boolean {
+  if (!isSameSet()) return false;
+  reset();
+  return true;
+}
+
+/**
  * Whether a change of the shared session (a `session_state` broadcast) ends the current set: the
  * workout was completed (X → none) or replaced (X → Y), possibly by another client. A session
  * appearing (none → X) is how a Free Lift's first set gets its session, so it keeps the held count.
