@@ -5252,8 +5252,9 @@ class SwonalRepository(
      *
      * It never touches the motor's weight state on its own: no disengage, no advance, no exercise
      * change. Only when it is the set shown (that session, exercise and lifter, and in a routine
-     * the step's [setNumber]), with no step or exercise change applied since the log began, is
-     * that set used up: its held reps reset, the Auto-Complete countdown cancelled, a waiting tap told it was
+     * the step's [setNumber]), and still the same occurrence of that set (no lifter, step or
+     * exercise change and no reset since the log began, so not a new set the lifter started after
+     * switching away and back), is that set used up: its held reps reset, the Auto-Complete countdown cancelled, a waiting tap told it was
      * logged ([countCommittedSet]), and a routine step held as logged ([SET_LOGGED_REMOTE]) until
      * the lifter taps Next. A Work-In rotation that is due then goes through [switchUser], like a
      * profile tap (a newer one wins), with the partner's weight owed until the weight is off
@@ -5285,9 +5286,10 @@ class SwonalRepository(
         if (!owned) return Result.failure(IllegalStateException(LOG_SET_BUSY))
         val lifterId = userId?.takeIf { it.isNotBlank() } ?: localEngine.getSessionState().activeUserId
         var shown = false
-        // The set shown is still the one shown when the log began: not a routine step the lifter
-        // came back to by hand (Next, then Prev), nor a Free Lift exercise they picked, while it
-        // saved, whose live reps are a new set of theirs.
+        // The set shown is still the same occurrence of the set shown when the log began (no lifter,
+        // step or exercise change and no reset since): not a routine step the lifter came back to
+        // by hand (Next, then Prev), a Free Lift exercise they picked, nor the same set after a
+        // switch to another lifter and back, while it saved, whose live reps are a new set of theirs.
         var consumed = false
         // The set [consumed] ended ([SetRepTracker.generation] after its reset): the board's reset
         // goes out only while that is still the current set.
@@ -5299,6 +5301,10 @@ class SwonalRepository(
         // grows): one applied since, even if it was requested before (a Prev or a server pick
         // waiting for the weight to go off), means the set shown is no longer the one shown then.
         var appliedAtLog = 0L
+        // The set's [SetRepTracker.generation] when the log began (its key synced to the set shown,
+        // as the kiosk's own logs claim theirs): any lifter, step or exercise change, or a reset,
+        // since then starts a new one. Rep frames, weight on/off and this remote save do not.
+        var claimAtLog = 0L
         // The routine step held as logged, if [shown]: a Work-In rotation's weight is for that step.
         var stepsAtLog: List<RoutineStep> = emptyList()
         var idxAtLog = 0
@@ -5308,6 +5314,7 @@ class SwonalRepository(
                 appliedAtLog = appliedExerciseChangeSeq
                 switchSeqAtLog = switchUserSeq.get()
                 val ui = _uiStateFlow.value
+                claimAtLog = syncSetRepKey(ui).claim.generation
                 // The held step, whoever is active now: a Work-In rotation may have moved on from
                 // the lifter who logged it, and their second log there is still refused.
                 ui.sessionState.activeSessionId == sessionId && ui.activeExerciseId == exerciseId &&
@@ -5319,7 +5326,9 @@ class SwonalRepository(
             synchronized(telemetryLock) {
                 val ui = _uiStateFlow.value
                 shown = ui.showsSet(sessionId, exerciseId, lifterId, setNumber)
-                consumed = shown && appliedExerciseChangeSeq == appliedAtLog
+                // Synced again: a lifter switch published but not yet applied to the tracker counts.
+                consumed = shown && appliedExerciseChangeSeq == appliedAtLog &&
+                    syncSetRepKey(ui).claim.generation == claimAtLog
                 stepsAtLog = ui.routineSteps
                 idxAtLog = ui.currentStepIdx
                 if (shown) {
