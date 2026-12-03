@@ -441,6 +441,34 @@ class LocalWorkoutEngine(
         return sess
     }
 
+    /** A session saved by [prepareSession], with its lifter (null if not found), not yet active. */
+    class PreparedSession(val session: WorkoutSession, internal val user: User?)
+
+    /**
+     * [createSession] for a start checked once its session exists (another client's): saves the
+     * session and loads its lifter, but makes neither active, so a start refused at that check is
+     * never shown or broadcast. [activatePreparedSession] makes them active; [persistActiveUser]
+     * then saves the lifter as the one restored on the next launch.
+     */
+    suspend fun prepareSession(userId: String, templateId: String? = null): PreparedSession =
+        PreparedSession(db.createSession(userId, templateId), db.getUserById(userId))
+
+    /**
+     * Makes [prepared]'s session and lifter active in one publish, as [createSession] does with
+     * [setActiveUser] and [setActiveSession]. Doesn't suspend, so it can run under a caller's lock.
+     */
+    fun activatePreparedSession(prepared: PreparedSession): SharedSessionState =
+        updateSessionState {
+            val user = prepared.user ?: return@updateSessionState copy(activeSessionId = prepared.session.id)
+            val idx = partnerUserIds.indexOf(user.id).let { if (it >= 0) it else 0 }
+            copy(activeUserId = user.id, activePartnerIndex = idx, activeSessionId = prepared.session.id)
+        }
+
+    /** Saves [prepared]'s lifter as the active one for the next launch, as [setActiveUser] does. */
+    suspend fun persistActiveUser(prepared: PreparedSession) {
+        prepared.user?.let { db.setSetting(SETTING_ACTIVE_USER_ID, it.id) }
+    }
+
     /** Drops a session a workout start made but never used (no sets, not synced). No event. */
     suspend fun discardUnusedSession(sessionId: String) = db.discardUnusedSession(sessionId)
 

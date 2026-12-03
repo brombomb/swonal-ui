@@ -2773,6 +2773,46 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a phone's workout start refused once its session is made never shows that session or lifter`() = withRepo {
+        startRepo()
+        startRoutine()
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val tplId = armsTemplate()
+        withEmbeddedServer { port ->
+            freshOffFrame()
+            assertFalse(repo.loadBlockedNow())
+            // Every state the engine publishes while the request runs (what the kiosk mirrors and
+            // broadcasts to other clients).
+            val published = java.util.concurrent.CopyOnWriteArrayList<Pair<String?, String>>()
+            repo.localEngine.beforeSessionStatePublishForTest = {
+                val st = repo.localEngine.getSessionState()
+                published += st.activeSessionId to st.activeUserId
+            }
+            var hookRan = false
+            repo.afterWorkoutSessionCreatedForTest = {
+                repo.afterWorkoutSessionCreatedForTest = null
+                hookRan = true
+                daemonReports(weightOn = true)
+            }
+            try {
+                val (code, text) = postSession(port, """{"userId":"${userId("Bea")}","templateId":"$tplId"}""")
+                assertEquals(409, code, text)
+                assertTrue(hookRan, "refused before the session was made")
+            } finally {
+                repo.localEngine.beforeSessionStatePublishForTest = null
+                repo.afterWorkoutSessionCreatedForTest = null
+            }
+            assertTrue(
+                published.all { (sid, uid) -> sid == sessionId && uid == userId("Alex") },
+                "the refused session or lifter was published: $published"
+            )
+            assertEquals(sessionId, repo.localEngine.getSessionState().activeSessionId, "the session switched")
+            assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId, "the lifter switched")
+            assertTrue(repo.localEngine.listSessions(userId("Bea")).isEmpty(), "the empty session stayed")
+        }
+    }
+
+    @Test
     fun `a phone's session for another lifter that a Weight On lands under while it is made is rolled back`() = withRepo {
         startRepo()
         startRoutine()

@@ -4309,7 +4309,7 @@ class SwonalRepository(
 
     /**
      * Unit tests only: runs in a workout start (the kiosk's own, or another client's
-     * [createSessionUnlessLoaded]) just after its session is created, before it applies.
+     * [createSessionUnlessLoaded]) just after its session is saved, before it applies.
      */
     @Volatile
     internal var afterWorkoutSessionCreatedForTest: (suspend () -> Unit)? = null
@@ -5406,9 +5406,10 @@ class SwonalRepository(
      * lifter the kiosk doesn't show switches what it shows (its session and lifter), so it is
      * refused while the weight may be on ([loadBlockedNow], or a motor is expected and no fresh
      * frame reads it off: [motorFramesStale]): checked first, then again under
-     * [telemetryLock] (where frames land and step changes apply) once the session has been created and
-     * made active. A refusal found then puts back the session and lifter that were active and drops
-     * the new, empty session ([restoreActiveSession]), as the kiosk's own workout start does. A
+     * [telemetryLock] (where frames land and step changes apply) once the session has been saved.
+     * The session and its lifter are made active only under that lock once the check passes
+     * ([LocalWorkoutEngine.activatePreparedSession]), so a start refused there is never shown or
+     * broadcast, even briefly: the new, empty session is just dropped. A
      * session for the lifter shown with no template (a client's first Free Lift set) isn't gated
      * and goes ahead: it keeps that lifter, but it does become the active session, replacing one
      * already active. "Shown" means the lifter on screen only: a server session_state can show
@@ -5420,19 +5421,21 @@ class SwonalRepository(
         val shown = _uiStateFlow.value.activeUser?.id
         val gated = templateId != null || userId != shown
         if (gated) remoteChangeRefusal()?.let { return RemoteStart.Refused(it) }
-        val before = localEngine.getSessionState()
-        val created = localEngine.createSession(userId, templateId)
+        val prepared = localEngine.prepareSession(userId, templateId)
         afterWorkoutSessionCreatedForTest?.invoke()
         // The same lock and check as a step or workout change's (applyExerciseChange); taken with
         // no other lock held, and nothing suspends under it.
         val refusal = synchronized(telemetryLock) {
-            if (!gated && _uiStateFlow.value.activeUser?.id == shown) null else remoteChangeRefusal()
+            val r = if (!gated && _uiStateFlow.value.activeUser?.id == shown) null else remoteChangeRefusal()
+            if (r == null) localEngine.activatePreparedSession(prepared)
+            r
         }
         if (refusal != null) {
-            restoreActiveSession(before, created.id)
+            runCatching { localEngine.discardUnusedSession(prepared.session.id) }
             return RemoteStart.Refused(refusal)
         }
-        return RemoteStart.Created(created)
+        localEngine.persistActiveUser(prepared)
+        return RemoteStart.Created(prepared.session)
     }
 
     /** Why another client's workout start or finish was refused: what the 409 tells it. */
