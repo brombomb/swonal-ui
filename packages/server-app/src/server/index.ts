@@ -54,7 +54,15 @@ export interface SwonalServerOptions {
   daemonHttpUrl?: string;
   daemonWsUrl?: string;
   connectDaemonWs?: boolean;
+  /** How long a paired kiosk's last /ws/sync telemetry frame keeps it relaying (default SYNC_RELAY_FRESH_MS). */
+  syncRelayFreshMs?: number;
 }
+
+/**
+ * How long after a paired kiosk's last /ws/sync telemetry frame it still counts as relaying the motor: its frames
+ * replace the daemon's meanwhile, and browsers are told (daemon_status `relayed`).
+ */
+export const SYNC_RELAY_FRESH_MS = 10_000;
 
 export interface SwonalServerHandle {
   app: express.Express;
@@ -116,6 +124,7 @@ export async function createSwonalServer(
   const daemonWsUrl =
     options.daemonWsUrl ?? serverConfig.TONAL_DAEMON_WS_URL;
   const connectDaemonWs = options.connectDaemonWs ?? true;
+  const syncRelayFreshMs = options.syncRelayFreshMs ?? SYNC_RELAY_FRESH_MS;
 
   const isAllowedOrigin = (origin: string): boolean => {
     try {
@@ -287,6 +296,31 @@ export async function createSwonalServer(
     }
   };
 
+  /**
+   * Whether a paired kiosk relays the motor now: one is connected on /ws/sync and a telemetry frame came from
+   * /ws/sync within syncRelayFreshMs. A kiosk with no motor streams nothing, so it relays nothing.
+   */
+  const syncRelaying = (nowMs = Date.now()): boolean => {
+    const age = nowMs - lastSyncTelemetryAt;
+    return tonalSyncClients.size > 0 && lastSyncTelemetryAt > 0 && age >= 0 && age < syncRelayFreshMs;
+  };
+
+  /**
+   * The daemon's status for a browser client. [relayed]: frames come from a paired kiosk's /ws/sync stream
+   * (syncRelaying), which speaks for a real motor even with no daemon of the server's own, so a client must
+   * not take a cached frame, or no frame yet, as its weight state (the web's frameIsLive and weightMayBeOn).
+   * With neither reported the web's loads reach no motor here, so there is no motor state for it to wait on.
+   */
+  const daemonStatusMessage = () => ({
+    type: 'daemon_status',
+    connected: daemonConnected,
+    relayed: syncRelaying(),
+  });
+
+  // The relayed flag browsers were last sent, and the timer that tells them once the relay lapses.
+  let relayedBroadcast = false;
+  let relayLapseTimer: ReturnType<typeof setTimeout> | null = null;
+
   const broadcastToClients = (payload: Record<string, unknown>) => {
     const serialized = JSON.stringify(payload);
     for (const client of browserClients) {
@@ -302,6 +336,32 @@ export async function createSwonalServer(
     ) {
       broadcastToSyncClients({ type: 'sync_poke' });
     }
+  };
+
+  /** Sends every browser the daemon's status (the daemon connecting or leaving, or the relay changing). */
+  const broadcastDaemonStatus = () => {
+    const status = daemonStatusMessage();
+    relayedBroadcast = status.relayed;
+    broadcastToClients(status);
+  };
+
+  /** Tells every browser once the relay starts or ends: a kiosk's first frame, its frames lapsing, the last kiosk leaving. */
+  const broadcastRelayChange = () => {
+    if (syncRelaying() !== relayedBroadcast) broadcastDaemonStatus();
+  };
+
+  /** Times the relay's lapse: syncRelayFreshMs after the last /ws/sync frame, browsers are told it ended. */
+  const scheduleRelayLapse = () => {
+    if (relayLapseTimer) clearTimeout(relayLapseTimer);
+    relayLapseTimer = null;
+    if (closing || !syncRelaying()) return;
+    const remaining = Math.max(1, syncRelayFreshMs - (Date.now() - lastSyncTelemetryAt));
+    relayLapseTimer = setTimeout(() => {
+      relayLapseTimer = null;
+      broadcastRelayChange();
+      // Fired a little early, or a frame came since: wait out the rest.
+      scheduleRelayLapse();
+    }, remaining);
   };
 
   // The /ws client whose set_weight the server last forwarded to the daemon, and when. The daemon's refusal names
@@ -423,7 +483,7 @@ export async function createSwonalServer(
 
       ws.on('open', () => {
         daemonConnected = true;
-        broadcastToClients({ type: 'daemon_status', connected: true });
+        broadcastDaemonStatus();
         ws.send(JSON.stringify({ type: 'ping' }));
       });
 
@@ -435,7 +495,7 @@ export async function createSwonalServer(
             rotationWeightHold.onDaemonTelemetry(msg, Date.now(), sendToDaemon);
             daemonBoardLinkLost = msg.link_lost === true;
             // Suppress direct/mock daemon telemetry while a paired tablet is streaming live sync telemetry
-            if (tonalSyncClients.size > 0 && Date.now() - lastSyncTelemetryAt < 10_000) {
+            if (syncRelaying()) {
               return;
             }
             latestTelemetry = normalizeTelemetryFrame(msg, latestTelemetry);
@@ -499,7 +559,7 @@ export async function createSwonalServer(
         daemonWs = null;
         // A rotation weight held for this link never goes out on the next one (see daemonDisconnected).
         rotationWeightHold.daemonDisconnected();
-        broadcastToClients({ type: 'daemon_status', connected: false });
+        broadcastDaemonStatus();
         if (!closing) {
           reconnectTimer = setTimeout(connectToDaemon, 2500);
         }
@@ -536,7 +596,7 @@ export async function createSwonalServer(
     }
     browserClients.add(client);
     lastClientPingAt = Date.now();
-    client.send(JSON.stringify({ type: 'daemon_status', connected: daemonConnected }));
+    client.send(JSON.stringify(daemonStatusMessage()));
     client.send(
       JSON.stringify({ type: 'session_state', state: sessionCoordinator.getState() })
     );
@@ -751,6 +811,8 @@ export async function createSwonalServer(
       return;
     }
     tonalSyncClients.add(client);
+    // Not relayed yet: a kiosk relays from its first telemetry frame (one with no motor sends none).
+    broadcastRelayChange();
     client.send(JSON.stringify({ type: 'sync_hello', serverTimeMs: Date.now() }));
     void getPendingQueuedWorkout()
       .then((pending) => {
@@ -768,6 +830,9 @@ export async function createSwonalServer(
           client.send(JSON.stringify({ type: 'pong', serverTimeMs: Date.now() }));
         } else if (type === 'telemetry') {
           lastSyncTelemetryAt = Date.now();
+          // Relayed from its first frame, told before that frame goes out; told again once frames stop.
+          broadcastRelayChange();
+          scheduleRelayLapse();
           latestTelemetry = normalizeTelemetryFrame(msg, latestTelemetry);
           broadcastToClients(latestTelemetry);
           publishHaState();
@@ -787,6 +852,10 @@ export async function createSwonalServer(
 
     client.on('close', () => {
       tonalSyncClients.delete(client);
+      // The last kiosk gone: nothing relays, whatever it streamed before.
+      if (tonalSyncClients.size === 0) lastSyncTelemetryAt = 0;
+      broadcastRelayChange();
+      scheduleRelayLapse();
     });
   });
 
@@ -994,6 +1063,8 @@ export async function createSwonalServer(
       sessionCoordinator.off('workout_queued', onWorkoutQueued);
       if (reconnectTimer) clearTimeout(reconnectTimer);
       if (heartbeatTimer) clearInterval(heartbeatTimer);
+      if (relayLapseTimer) clearTimeout(relayLapseTimer);
+      relayLapseTimer = null;
       if (daemonWs) {
         daemonWs.terminate();
         daemonWs = null;
