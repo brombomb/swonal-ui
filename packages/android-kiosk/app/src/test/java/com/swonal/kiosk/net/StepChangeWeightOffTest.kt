@@ -62,6 +62,8 @@ import org.junit.jupiter.api.Test
 import java.io.File
 import java.nio.file.Files
 import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
@@ -3840,6 +3842,54 @@ class StepChangeWeightOffTest {
         assertOnStep(0, "Bench Press")
         assertEquals(3, repo.setRepCountFlow.value, "the revisited step's reps are the lifter's new set")
         assertTrue("reset_reps" !in commandTypes(), "${commandTypes()}")
+    }
+
+    @Test
+    fun `a phone's set for a session that becomes shown only while it saves leaves the live set alone`() = withRepo {
+        startRepo()
+        startRoutine(exercises = listOf("Bench Press", "Front Squat"))
+        val sessionA = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val bench = shownExerciseId()
+        daemonReports(weightOn = false, accessory = "BAR")
+        (0..3).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+        withTimeout(5_000) { while (repo.setRepCountFlow.value != 3) delay(20) }
+        val committedBefore = repo.committedSetCountForTest()
+        val setsBefore = setsLogged()
+        clearCommands()
+        // The engine-to-UI session mirror is held, so the UI keeps showing session A while another
+        // session becomes the engine's active one (as a phone's ungated start does).
+        val armed = AtomicBoolean(true)
+        val release = CountDownLatch(1)
+        repo.sessionMirrorForTest = { apply ->
+            if (armed.get()) release.await(5, TimeUnit.SECONDS)
+            apply()
+        }
+        try {
+            val sessionB = repo.localEngine.createSession(userId("Alex")).id
+            assertEquals(sessionA, repo.uiStateFlow.value.sessionState.activeSessionId)
+            val result = repo.logRemoteSet(sessionB, bench, userId("Alex"), setNumber = 1) { lifterId ->
+                // While the phone's set saves, the UI catches up to session B: the same lifter,
+                // step and exercise, but the live reps were counted under session A.
+                armed.set(false)
+                release.countDown()
+                withTimeout(5_000) { while (repo.uiStateFlow.value.sessionState.activeSessionId != sessionB) delay(20) }
+                repo.localEngine.logSet(sessionB, lifterId, bench, setNumber = 1, weightLb = 30.0, repsCompleted = 8, remote = true)
+            }
+            assertTrue(result.isSuccess, "$result")
+            assertEquals(setsBefore + 1, setsLogged(), "the phone's set is still saved")
+            delay(300) // room for a reset to go out
+            assertTrue("reset_reps" !in commandTypes(), "${commandTypes()}")
+            assertEquals(3, repo.setRepCountFlow.value, "the live set's reps are kept")
+            assertEquals(committedBefore, repo.committedSetCountForTest(), "the live set was not counted as logged")
+            assertOnStep(0, "Bench Press")
+            // The step is not held as logged: the live set can still be logged.
+            val again = repo.logRemoteSet(sessionB, bench, userId("Alex"), setNumber = 1) { lifterId ->
+                repo.localEngine.logSet(sessionB, lifterId, bench, setNumber = 1, weightLb = 30.0, repsCompleted = 3, remote = true)
+            }
+            assertTrue(again.isSuccess, "the step must not be held as logged: $again")
+        } finally {
+            repo.sessionMirrorForTest = null
+        }
     }
 
     @Test
