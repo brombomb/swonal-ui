@@ -207,6 +207,17 @@ describe('a stored set whose response body is unreadable', () => {
     ).toEqual({ newPr: false, partnerRotation: true });
   });
 
+  it('takes a rotation whose weight was overtaken during its lookup as a rotation (nothing sent for the next step)', () => {
+    expect(loggedSetOutcome({ newPr: false, partnerRotation: null, partnerRotationSuperseded: true })).toEqual({
+      newPr: false,
+      partnerRotation: true,
+    });
+    expect(loggedSetOutcome({ newPr: false, partnerRotation: null, partnerRotationSuperseded: false })).toEqual({
+      newPr: false,
+      partnerRotation: false,
+    });
+  });
+
   it('counts as logged with no PR, and as a possible partner rotation (nothing sent for the next step)', () => {
     // logCompletedSet passes `await resp.json().catch(() => null)`.
     expect(loggedSetOutcome(null)).toEqual({ newPr: false, partnerRotation: true });

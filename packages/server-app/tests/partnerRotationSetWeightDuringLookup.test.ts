@@ -8,7 +8,7 @@ import { createApiRouter } from '../src/server/routes/apiRoutes';
 import { sessionCoordinator } from '../src/server/services/sessionState';
 
 describe("Partner Work-In rotation with a client's set_weight forwarded during the partner lookup", () => {
-  it("sends and holds no rotation weight after the client's newer one", async () => {
+  it("sends and holds no rotation weight after the client's newer one, but still announces the rotation", async () => {
     const { rotationWeightHold } = await import('../src/server/services/rotationWeight');
     const sent: Array<Record<string, unknown>> = [];
     const broadcasts: Array<Record<string, unknown>> = [];
@@ -69,7 +69,7 @@ describe("Partner Work-In rotation with a client's set_weight forwarded during t
         }),
       });
       expect(setResp.status).toBe(201);
-      const body = (await setResp.json()) as { partnerRotation: unknown };
+      const body = (await setResp.json()) as { partnerRotation: unknown; partnerRotationSuperseded: unknown };
       expect(spy).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { userId_exerciseId: { userId: DEFAULT_USERS.USER_TWO_ID, exerciseId: bench!.id } },
@@ -78,8 +78,14 @@ describe("Partner Work-In rotation with a client's set_weight forwarded during t
       expect(sessionCoordinator.getState().activeUserId).toBe(DEFAULT_USERS.USER_TWO_ID);
       expect(sent.filter((m) => m.type === 'set_weight')).toEqual([]);
       expect(sent.some((m) => m.type === 'reset_reps')).toBe(true);
-      expect(broadcasts.some((m) => m.type === 'partner_rotated')).toBe(false);
+      // The rotation stands and lifter two is still its lifter: announced (clients only refresh on it), while the
+      // response's partnerRotation stays null, since its weight never went out.
+      expect(broadcasts.filter((m) => m.type === 'partner_rotated')).toEqual([
+        expect.objectContaining({ type: 'partner_rotated', userId: DEFAULT_USERS.USER_TWO_ID, exerciseId: bench!.id }),
+      ]);
       expect(body.partnerRotation).toBeNull();
+      // So the logging client loads no next step over the client's weight.
+      expect(body.partnerRotationSuperseded).toBe(true);
       // A refusal of the client's set_weight is not taken for the rotation's, so nothing is resent over it.
       expect(
         rotationWeightHold.onDaemonError(

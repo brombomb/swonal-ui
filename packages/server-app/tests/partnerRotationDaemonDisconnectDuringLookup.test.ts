@@ -93,8 +93,12 @@ describe('Partner Work-In rotation whose lookup spans a daemon disconnect', () =
 
       const resp = await logged;
       expect(resp.status).toBe(201);
-      const body = (await resp.json()) as { partnerRotation: { rotatedToUserId: string } | null };
+      const body = (await resp.json()) as {
+        partnerRotation: { rotatedToUserId: string } | null;
+        partnerRotationSuperseded: unknown;
+      };
       expect(body.partnerRotation?.rotatedToUserId).toBe(DEFAULT_USERS.USER_TWO_ID);
+      expect(body.partnerRotationSuperseded).toBe(false);
       expect(sent.filter((m) => m.type === 'set_weight')).toEqual([]);
       expect(sent.filter((m) => m.type === 'reset_reps')).toHaveLength(1);
       expect(broadcasts.filter((m) => m.type === 'partner_rotated')).toHaveLength(1);

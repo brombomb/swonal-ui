@@ -313,7 +313,7 @@ describe('Partner Work-In rotation whose lifter changes during the partner looku
         }),
       });
       expect(setResp.status).toBe(201);
-      const body = (await setResp.json()) as { partnerRotation: unknown };
+      const body = (await setResp.json()) as { partnerRotation: unknown; partnerRotationSuperseded: unknown };
       expect(spy).toHaveBeenCalledWith(
         expect.objectContaining({
           where: { userId_exerciseId: { userId: DEFAULT_USERS.USER_TWO_ID, exerciseId: bench!.id } },
@@ -324,6 +324,8 @@ describe('Partner Work-In rotation whose lifter changes during the partner looku
       expect(sent.some((m) => m.type === 'reset_reps')).toBe(true);
       expect(broadcasts.some((m) => m.type === 'partner_rotated')).toBe(false);
       expect(body.partnerRotation).toBeNull();
+      // The rotation to lifter two was still made: the logging client loads no next step over lifter one's pick.
+      expect(body.partnerRotationSuperseded).toBe(true);
       // A refusal of some other set_weight is not taken for lifter two's weight, so nothing is resent for them.
       expect(
         rotationWeightHold.onDaemonError(

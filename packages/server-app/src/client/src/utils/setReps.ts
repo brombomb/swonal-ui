@@ -39,8 +39,9 @@ export interface RepConfirmRequest {
 export interface LoggedSetOutcome {
   newPr: boolean;
   /**
-   * The server rotated to the partner, or that can't be ruled out (the body was unreadable): the
-   * attachment and weight for the next step are then not sent.
+   * The server rotated to the partner (also when it sent no weight for it because a newer pick or
+   * rotation overtook it: `partnerRotationSuperseded`), or that can't be ruled out (the body was
+   * unreadable): the attachment and weight for the next step are then not sent.
    */
   partnerRotation: boolean;
 }
@@ -52,8 +53,11 @@ export interface LoggedSetOutcome {
  */
 export function loggedSetOutcome(body: unknown): LoggedSetOutcome {
   if (body === null || typeof body !== 'object') return { newPr: false, partnerRotation: true };
-  const b = body as { newPr?: unknown; partnerRotation?: unknown };
-  return { newPr: b.newPr === true, partnerRotation: b.partnerRotation != null };
+  const b = body as { newPr?: unknown; partnerRotation?: unknown; partnerRotationSuperseded?: unknown };
+  return {
+    newPr: b.newPr === true,
+    partnerRotation: b.partnerRotation != null || b.partnerRotationSuperseded === true,
+  };
 }
 
 /**

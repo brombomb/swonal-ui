@@ -82,7 +82,10 @@ describe('Partner Work-In rotation only for the active set', () => {
       }),
     });
     expect(resp.status).toBe(201);
-    return ((await resp.json()) as { partnerRotation: unknown }).partnerRotation;
+    const body = (await resp.json()) as { partnerRotation: unknown; partnerRotationSuperseded: unknown };
+    // A set that makes no rotation, or one whose weight went out, lets the logging client load its next step.
+    expect(body.partnerRotationSuperseded).toBe(false);
+    return body.partnerRotation;
   }
 
   function startWorkIn() {

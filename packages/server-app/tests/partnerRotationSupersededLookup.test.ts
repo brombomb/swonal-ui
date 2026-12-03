@@ -105,12 +105,14 @@ describe('Partner Work-In rotation whose lookup returns after newer rotations', 
       releaseDelayed();
       const firstResp = await first;
       expect(firstResp.status).toBe(201);
-      const body = (await firstResp.json()) as { partnerRotation: unknown };
+      const body = (await firstResp.json()) as { partnerRotation: unknown; partnerRotationSuperseded: unknown };
 
       const weights = sent.filter((m) => m.type === 'set_weight');
       expect(weights).toEqual(weightsBefore);
       expect(weights[weights.length - 1]).toBe(newest);
       expect(body.partnerRotation).toBeNull();
+      // Its rotation stands, so the logging client loads no next step over the newer rotation's weight.
+      expect(body.partnerRotationSuperseded).toBe(true);
       expect(broadcasts.filter((m) => m.type === 'partner_rotated')).toHaveLength(2);
       expect(sent.filter((m) => m.type === 'reset_reps')).toHaveLength(3);
     } finally {

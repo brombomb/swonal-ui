@@ -883,6 +883,9 @@ const PUBLIC_USER_SELECT = {
         rotatedToUserId: string;
         targetWeightLb: number;
       } | null = null;
+      // A rotation this set made that was overtaken while the partner's best was looked up (see below): no
+      // weight went out for it, but it still stands, so the logging client must not load the next step either.
+      let partnerRotationSuperseded = false;
 
       // Rotate only for the active lifter's set in the active session, read now, after the writes above yielded:
       // a set logged to another or an older session, or by a lifter who isn't (or is no longer) the active one,
@@ -934,18 +937,35 @@ const PUBLIC_USER_SELECT = {
           modifier_pct: parsed.modifierPct,
           require_disengaged: true,
         };
+        const announceRotation = () =>
+          bridge.broadcastToClients({
+            type: 'partner_rotated',
+            userId: nextUserId,
+            targetWeightLb: partnerTargetLb,
+            exerciseId: parsed.exerciseId,
+          });
         const stateNow = sessionCoordinator.getState();
-        if (
-          (stateNow.activeUserId ?? null) !== rotationScope.userId ||
-          (stateNow.activeSessionId ?? null) !== rotationScope.sessionId ||
-          rotationWeightHold.otherSetWeightRevision() !== otherSetWeightsAtRotation ||
-          !rotationWeightHold.isLatestRotation(rotationToken)
-        ) {
+        const stillThisRotation =
+          (stateNow.activeUserId ?? null) === rotationScope.userId &&
+          (stateNow.activeSessionId ?? null) === rotationScope.sessionId &&
+          rotationWeightHold.isLatestRotation(rotationToken);
+        if (!stillThisRotation || rotationWeightHold.otherSetWeightRevision() !== otherSetWeightsAtRotation) {
           // The active lifter or session changed during the lookup, a client set a weight meanwhile, or a newer
           // rotation began: this weight is no longer the active lifter's (or is older than the client's or the
           // newer rotation's, even if the lifter and session match again), so it isn't sent (or held), and whatever
-          // changed it owns the weight and any held one.
+          // changed it owns the weight and any held one. The rotation itself stands (it was made above), so the
+          // response still says so, and the logging client loads no next step over that weight.
           bridge.sendToDaemon({ type: 'reset_reps' });
+          partnerRotationSuperseded = true;
+          if (stillThisRotation) {
+            // Only a client's set_weight came in between: the partner is still the active lifter of this
+            // rotation, so it is announced as usual. Clients only refresh on partner_rotated (the web client its
+            // history, the kiosk its app state); none loads or shows its targetWeightLb, which here is the weight
+            // this rotation would have made, not the client's that is on the motor. A changed lifter or session
+            // announces itself (state_changed), and a newer rotation announces its own, so an older broadcast
+            // after it would name a stale lifter out of order: those stay silent.
+            announceRotation();
+          }
         } else {
           if (rotationWeightHold.daemonLinkRevision() !== daemonLinkAtRotation) {
             // The daemon socket closed during the lookup. The daemon that came back may have restarted, or anyone
@@ -964,12 +984,7 @@ const PUBLIC_USER_SELECT = {
             rotatedToUserId: nextUserId,
             targetWeightLb: partnerTargetLb,
           };
-          bridge.broadcastToClients({
-            type: 'partner_rotated',
-            userId: nextUserId,
-            targetWeightLb: partnerTargetLb,
-            exerciseId: parsed.exerciseId,
-          });
+          announceRotation();
         }
       } else {
         bridge.sendToDaemon({ type: 'reset_reps' });
@@ -999,6 +1014,7 @@ const PUBLIC_USER_SELECT = {
         newPr,
         totalVolume: updatedSession.totalVolume,
         partnerRotation,
+        partnerRotationSuperseded,
       });
     } catch (err) {
       next(err);
