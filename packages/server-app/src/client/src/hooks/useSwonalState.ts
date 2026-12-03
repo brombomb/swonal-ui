@@ -1621,6 +1621,9 @@ export function useSwonalState() {
             heldLoggedRef.current = withLoggedOnHeldStep(heldLoggedRef.current, routineSeq, activeUser.id);
             if (transition) showMotorNotice(transitionPendingNotice(transition));
             else showMotorNotice(nextIdx < routineSteps.length ? SET_LOGGED_STEP_HELD : SET_LOGGED_FINISH_HELD);
+            // The outcome is applied (the held mark now refuses a second log here): free the set before the
+            // history refresh, which has no timeout.
+            logsInFlightRef.current.delete(logKey);
             await refreshUserHistory(activeUser.id).catch(() => undefined);
             return 'logged';
           }
@@ -1688,10 +1691,15 @@ export function useSwonalState() {
           }
         }
 
+        // The outcome is applied (reps reset, the step advanced or held, the finish settled): free the set
+        // before the history refresh, which has no timeout. In Free Lift the next set has the same key (the
+        // seq and step don't change), so holding it here would refuse that set's log until the refresh ends.
+        logsInFlightRef.current.delete(logKey);
         // The set is stored: a failure from here on must not report it as not logged.
         await refreshUserHistory(activeUser.id).catch(() => undefined);
         return 'logged';
       } finally {
+        // However the log ends early (refused, failed, the set changed, an error).
         logsInFlightRef.current.delete(logKey);
       }
     },

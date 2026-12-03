@@ -437,6 +437,32 @@ describe('a set is logged once, even on a double tap or a tap racing the release
     expect(fin).toBeGreaterThan(body.lastIndexOf("return 'logged';"));
     expect(body.slice(fin)).toContain('logsInFlightRef.current.delete(logKey);');
   });
+
+  it("frees the set once its outcome is applied, before the history refresh (Free Lift's next set has the same key)", () => {
+    const body = callbackBody('logCompletedSet');
+    const refresh = 'await refreshUserHistory(activeUser.id)';
+    let at = body.indexOf(refresh);
+    let seen = 0;
+    while (at >= 0) {
+      seen += 1;
+      const freed = body.lastIndexOf('logsInFlightRef.current.delete(logKey);', at);
+      expect(freed, 'set not freed before the history refresh').toBeGreaterThan(body.indexOf('logsInFlightRef.current.add(logKey);'));
+      // Nothing else awaited (and no early return) between freeing the set and the refresh.
+      const between = body.slice(freed, at);
+      expect(between).not.toMatch(/await|return/);
+      at = body.indexOf(refresh, at + refresh.length);
+    }
+    expect(seen, 'both the held and the advance/finish paths refresh the history').toBe(2);
+    // Freed only after the outcome is applied: after the advance's seq bump and the finish's settle.
+    const firstFree = body.indexOf('logsInFlightRef.current.delete(logKey);');
+    for (const marker of ['heldLoggedRef.current = withLoggedOnHeldStep(', 'resetSetReps();', 'await resp.json()']) {
+      expect(body.indexOf(marker), marker).toBeLessThan(firstFree);
+    }
+    const lastFree = body.lastIndexOf('logsInFlightRef.current.delete(logKey);', body.lastIndexOf('} finally {'));
+    for (const marker of ['const stepSeq = ++workoutStartSeqRef.current;', 'await requestTransition(', 'setLastCompletedWorkoutSummary(']) {
+      expect(body.indexOf(marker), marker).toBeLessThan(lastFree);
+    }
+  });
 });
 
 describe('one workout start or finish at a time', () => {
