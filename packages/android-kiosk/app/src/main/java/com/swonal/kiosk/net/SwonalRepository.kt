@@ -5339,12 +5339,16 @@ class SwonalRepository(
                 }
             }
             afterRemoteLogResetForTest?.invoke()
-            // The motor's counter too (daemon I/O, so outside the lock; it needs the unlocked kiosk),
-            // but only for the set this log ended. Once a new set has begun since (a step, exercise
-            // or user change, another log or Reset Reps), a late reset would zero the board under
-            // that set's reps, and the next rep would replace its held count with a lower one (mock
-            // mode). That change already sent its own reset, or the tracker's baseline covers it.
-            if (consumed && synchronized(telemetryLock) { setRepTracker.generation == resetGen }) resetBoardReps()
+            // The motor's counter too (it needs the unlocked kiosk), but only for the set this log
+            // ended. Once a new set has begun since (a step, exercise or user change, another log or
+            // Reset Reps), a late reset would zero the board under that set's reps, and the next rep
+            // would replace its held count with a lower one (mock mode). That change already sent its
+            // own reset, or the tracker's baseline covers it. The check and the send are one step
+            // under telemetryLock, which every new set's reset takes: the send only queues on the
+            // socket (as the weight sends made under this lock do), so nothing waits on I/O here.
+            if (consumed) synchronized(telemetryLock) {
+                if (setRepTracker.generation == resetGen) resetBoardReps()
+            }
             saved
         } finally {
             logSetMutex.unlock()
