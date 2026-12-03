@@ -56,6 +56,7 @@ class AgentCallManager(
     private var connectJob: Job? = null
     private var timerJob: Job? = null
     private var turnCompletedWaitingSpeech = false
+    private var resumeListeningAfterLocalSpeech = false
     private var callActive = false
     private val turnEpoch = AtomicInteger(0)
     @Volatile
@@ -79,6 +80,7 @@ class AgentCallManager(
         speechQueue.clear()
         isSpeakingSentence = false
         turnCompletedWaitingSpeech = false
+        resumeListeningAfterLocalSpeech = false
         activeAssistantEntryId = null
         activeAssistantTurnId = null
         activeTurnId = null
@@ -122,8 +124,11 @@ class AgentCallManager(
         if (localCmd != null && localCmd.type == "set_weight_enabled" && localCmd.enabled == false) {
             onLocalSafeDisengage()
             appendEntry("user", text)
-            appendEntry("assistant", "Weight turned off locally.")
-            enqueueSentence("Weight turned off.")
+            appendEntry("assistant", "Weight off requested locally.")
+            if (!acceptingTurnEvents && _uiState.value.phase == AgentCallPhase.LISTENING) {
+                resumeListeningAfterLocalSpeech = true
+            }
+            enqueueSentence("Weight off requested.")
             return
         }
 
@@ -135,6 +140,7 @@ class AgentCallManager(
         val myEpoch = turnEpoch.incrementAndGet()
         activeTurnId = null
         acceptingTurnEvents = true
+        resumeListeningAfterLocalSpeech = false
         appendEntry("user", text)
         chunker.clear()
         activeAssistantEntryId = null
@@ -199,6 +205,7 @@ class AgentCallManager(
         chunker.clear()
         isSpeakingSentence = false
         turnCompletedWaitingSpeech = false
+        resumeListeningAfterLocalSpeech = false
         onStopSpeaking()
         onListeningStateRequested(false)
         scope.launch {
@@ -221,6 +228,7 @@ class AgentCallManager(
         chunker.clear()
         isSpeakingSentence = false
         turnCompletedWaitingSpeech = false
+        resumeListeningAfterLocalSpeech = false
         onStopSpeaking()
         scope.launch {
             runCatching { transport.cancelActiveTurn() }
@@ -336,6 +344,10 @@ class AgentCallManager(
         if (next == null) {
             if (turnCompletedWaitingSpeech) {
                 turnCompletedWaitingSpeech = false
+                resumeListeningAfterLocalSpeech = false
+                finishTurnAndResumeMic()
+            } else if (resumeListeningAfterLocalSpeech && !acceptingTurnEvents) {
+                resumeListeningAfterLocalSpeech = false
                 finishTurnAndResumeMic()
             }
             return

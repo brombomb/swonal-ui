@@ -364,4 +364,93 @@ class HermesConduitTransportTest {
         assertFalse(ok)
         assertTrue(msg.contains("Hermes HTTP reachable"), msg)
     }
+
+    @Test
+    fun `late correlated and uncorrelated frames from cancelled turn do not corrupt replacement turn`() = runBlocking {
+        val promptCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val interruptCount = java.util.concurrent.atomic.AtomicInteger(0)
+        val turnBReadyLatch = CountDownLatch(1)
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path?.startsWith("/api/ws") == true) {
+                    return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: Response) {
+                            webSocket.send("""{"jsonrpc":"2.0","method":"gateway.ready","params":{"version":"0.16.4"}}""")
+                        }
+
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            val obj = SwonalJson.parseToJsonElement(text).jsonObject
+                            val id = obj["id"]?.jsonPrimitive?.content.orEmpty()
+                            val method = obj["method"]?.jsonPrimitive?.content.orEmpty()
+                            when (method) {
+                                "session.create" -> {
+                                    webSocket.send("""{"jsonrpc":"2.0","id":"$id","result":{"session_id":"sess-race"}}""")
+                                }
+                                "prompt.submit" -> {
+                                    val n = promptCount.incrementAndGet()
+                                    if (n == 1) {
+                                        // Turn A starts with server-generated turn id "srv-A"
+                                        webSocket.send("""{"jsonrpc":"2.0","method":"event","params":{"type":"message.start","session_id":"sess-race","payload":{"turn_id":"srv-A"}}}""")
+                                    } else if (n == 2) {
+                                        // Late frames from cancelled turn A arrive AFTER turn B is submitted:
+                                        // 1) correlated late delta + completion for srv-A
+                                        webSocket.send("""{"jsonrpc":"2.0","method":"event","params":{"type":"message.delta","session_id":"sess-race","payload":{"turn_id":"srv-A","text":"STALE-A "}}}""")
+                                        webSocket.send("""{"jsonrpc":"2.0","method":"event","params":{"type":"message.complete","session_id":"sess-race","payload":{"turn_id":"srv-A","text":"STALE-A DONE"}}}""")
+                                        // 2) valid turn B stream
+                                        webSocket.send("""{"jsonrpc":"2.0","method":"event","params":{"type":"message.start","session_id":"sess-race","payload":{"turn_id":"srv-B"}}}""")
+                                        webSocket.send("""{"jsonrpc":"2.0","method":"event","params":{"type":"message.delta","session_id":"sess-race","payload":{"turn_id":"srv-B","text":"Fresh B! "}}}""")
+                                        webSocket.send("""{"jsonrpc":"2.0","method":"event","params":{"type":"message.complete","session_id":"sess-race","payload":{"turn_id":"srv-B","text":"Fresh B! Complete."}}}""")
+                                        turnBReadyLatch.countDown()
+                                    }
+                                }
+                                "session.interrupt" -> {
+                                    interruptCount.incrementAndGet()
+                                }
+                            }
+                        }
+                    })
+                }
+                return MockResponse().setResponseCode(404)
+            }
+        }
+
+        val baseUrl = server.url("").toString().removeSuffix("/")
+        val cfg = ResolvedAgentCallConfig(
+            backend = AgentBackendType.HERMES,
+            hermesBaseUrl = baseUrl,
+            hermesToken = "tok-123",
+            hermesSessionId = "current",
+            ttsMode = StoredAgentCallConfig.TTS_MODE_DEVICE_TTS,
+            handsFree = true,
+            injectWorkoutContext = false
+        )
+
+        val collected = CopyOnWriteArrayList<AgentCallEvent>()
+        val collectJob = async(start = CoroutineStart.UNDISPATCHED) {
+            withTimeout(5_000L) {
+                transport.events.collect { ev ->
+                    collected.add(ev)
+                    if (ev is AgentCallEvent.TurnCompleted && ev.fullText == "Fresh B! Complete.") {
+                        throw kotlinx.coroutines.CancellationException("done")
+                    }
+                }
+            }
+        }
+
+        transport.connect(cfg)
+        transport.sendUserText("first question", null)
+        // Wait briefly for srv-A message.start to bind, then interrupt and send turn B
+        kotlinx.coroutines.delay(150L)
+        transport.cancelActiveTurn()
+        val turnBId = transport.sendUserText("second question", null)
+
+        assertTrue(turnBReadyLatch.await(3, TimeUnit.SECONDS))
+        runCatching { collectJob.await() }
+
+        assertFalse(collected.any { it is AgentCallEvent.TextDelta && it.delta.contains("STALE-A") })
+        assertFalse(collected.any { it is AgentCallEvent.TurnCompleted && it.fullText.contains("STALE-A") })
+        assertTrue(collected.any { it is AgentCallEvent.TextDelta && it.turnId == turnBId && it.delta == "Fresh B! " })
+        assertTrue(collected.any { it is AgentCallEvent.TurnCompleted && it.turnId == turnBId && it.fullText == "Fresh B! Complete." })
+    }
 }

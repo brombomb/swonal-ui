@@ -188,6 +188,20 @@ object HermesRpcCodec {
             }
         )
 
+    fun extractExplicitTurnId(raw: String): String? = runCatching {
+        val obj = SwonalJson.parseToJsonElement(raw) as? JsonObject ?: return null
+        val method = obj["method"].asStringOrNull() ?: return null
+        val params = obj["params"] as? JsonObject
+        val paramsType = params?.get("type").asStringOrNull()
+        val eventData = if (method == "event" && paramsType != null) {
+            (params?.get("payload") as? JsonObject) ?: params
+        } else {
+            params
+        }
+        eventData?.get("turn_id").asStringOrNull()
+            ?: eventData?.get("id").asStringOrNull()
+    }.getOrNull()
+
     fun parseIncomingFrame(raw: String, currentTurnId: String?): AgentCallEvent? = runCatching {
         val obj = SwonalJson.parseToJsonElement(raw) as? JsonObject ?: return null
 

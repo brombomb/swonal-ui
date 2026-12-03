@@ -29,6 +29,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
+import java.util.ArrayDeque
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -50,7 +51,9 @@ class HermesConduitTransport(
     override val backend: AgentBackendType = AgentBackendType.HERMES
 
     private val transportScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val eventQueue = Channel<AgentCallEvent>(Channel.UNLIMITED)
+    private val queueLock = Any()
+    private val pendingEvents = ArrayDeque<AgentCallEvent>()
+    private val queueSignal = Channel<Unit>(Channel.CONFLATED)
     private val _events = MutableSharedFlow<AgentCallEvent>(extraBufferCapacity = 128)
     override val events: SharedFlow<AgentCallEvent> = _events.asSharedFlow()
 
@@ -61,15 +64,65 @@ class HermesConduitTransport(
         synchronized(socketLock) {
             if (pumpJob?.isActive == true) return
             pumpJob = transportScope.launch {
-                for (ev in eventQueue) {
-                    _events.emit(ev)
+                for (@Suppress("UNUSED_VARIABLE") signal in queueSignal) {
+                    while (true) {
+                        val next = synchronized(queueLock) { pendingEvents.pollFirst() } ?: break
+                        _events.emit(next)
+                    }
                 }
             }
         }
     }
 
     private fun publishEvent(ev: AgentCallEvent) {
-        eventQueue.trySend(ev)
+        synchronized(queueLock) {
+            when (ev) {
+                is AgentCallEvent.TextDelta -> {
+                    val last = pendingEvents.peekLast()
+                    if (last is AgentCallEvent.TextDelta && last.turnId == ev.turnId) {
+                        val merged = last.delta + ev.delta
+                        val bounded = if (merged.length > MAX_COALESCED_DELTA_CHARS) {
+                            merged.takeLast(MAX_COALESCED_DELTA_CHARS)
+                        } else {
+                            merged
+                        }
+                        pendingEvents.removeLast()
+                        pendingEvents.addLast(AgentCallEvent.TextDelta(ev.turnId, bounded))
+                        queueSignal.trySend(Unit)
+                        return
+                    }
+                    evictOldestStreamEventsLocked()
+                }
+                is AgentCallEvent.ToolActivity -> {
+                    if (pendingEvents.peekLast() is AgentCallEvent.ToolActivity) {
+                        pendingEvents.removeLast()
+                    }
+                    evictOldestStreamEventsLocked()
+                }
+                else -> {
+                    // Terminal / lifecycle events (Connected, TurnCompleted, Error, Disconnected) are never dropped.
+                    evictOldestStreamEventsLocked()
+                }
+            }
+            pendingEvents.addLast(ev)
+        }
+        queueSignal.trySend(Unit)
+    }
+
+    private fun evictOldestStreamEventsLocked() {
+        while (pendingEvents.size >= MAX_PENDING_EVENTS) {
+            var evicted = false
+            val iter = pendingEvents.iterator()
+            while (iter.hasNext()) {
+                val item = iter.next()
+                if (item is AgentCallEvent.TextDelta || item is AgentCallEvent.ToolActivity) {
+                    iter.remove()
+                    evicted = true
+                    break
+                }
+            }
+            if (!evicted) break
+        }
     }
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -104,6 +157,10 @@ class HermesConduitTransport(
     @Volatile
     private var currentTurnId: String? = null
 
+    private var currentServerTurnId: String? = null
+    private val cancelledTurnIds = LinkedHashSet<String>()
+    private var awaitingCancelledTurnBarrier: Boolean = false
+
     @Volatile
     private var sessionCookieHeader: String? = null
 
@@ -115,6 +172,20 @@ class HermesConduitTransport(
 
     @Volatile
     private var resumeAttemptedFallback: Boolean = false
+
+    private fun recordCancelledTurnLocked(turnId: String?) {
+        if (turnId.isNullOrBlank()) return
+        cancelledTurnIds.add(turnId)
+        while (cancelledTurnIds.size > MAX_CANCELLED_TURN_IDS) {
+            val iter = cancelledTurnIds.iterator()
+            if (iter.hasNext()) {
+                iter.next()
+                iter.remove()
+            } else {
+                break
+            }
+        }
+    }
 
     private fun authenticateBasicIfNeeded(config: ResolvedAgentCallConfig): Pair<String?, String?> {
         val creds = HermesRpcCodec.parseBasicCredentials(config.hermesToken) ?: return null to null
@@ -183,6 +254,9 @@ class HermesConduitTransport(
             prevToClose = activeSocket
             activeSocket = null
             currentTurnId = null
+            currentServerTurnId = null
+            cancelledTurnIds.clear()
+            awaitingCancelledTurnBarrier = false
             activeSessionId = null
             pendingSessionRpcId = null
             resumeAttemptedFallback = false
@@ -217,6 +291,7 @@ class HermesConduitTransport(
 
         val readyDeferred = CompletableDeferred<Boolean>()
         val sessionReadyDeferred = CompletableDeferred<String?>()
+        var sessionCommitted = false
 
         val ws = synchronized(socketLock) {
             if (connectGeneration != myGen) {
@@ -240,6 +315,7 @@ class HermesConduitTransport(
                                 if (connectGeneration != myGen || activeSocket !== webSocket) return
                                 activeSessionId = resolvedSid
                                 pendingSessionRpcId = null
+                                sessionCommitted = true
                                 publishEvent(AgentCallEvent.Connected(serverVersion = gatewayVersion))
                             }
                             if (!sessionReadyDeferred.isCompleted) sessionReadyDeferred.complete(resolvedSid)
@@ -258,8 +334,8 @@ class HermesConduitTransport(
                             return
                         }
 
-                        val activeTurn = currentTurnId
-                        val event = HermesRpcCodec.parseIncomingFrame(text, activeTurn) ?: return
+                        val explicitTurnId = HermesRpcCodec.extractExplicitTurnId(text)
+                        val event = HermesRpcCodec.parseIncomingFrame(text, currentTurnId) ?: return
                         if (event is AgentCallEvent.Connected) {
                             gatewayVersion = event.serverVersion
                             val capId = "init-${seq.getAndIncrement()}"
@@ -276,30 +352,77 @@ class HermesConduitTransport(
                             if (!readyDeferred.isCompleted) readyDeferred.complete(true)
                             return
                         }
-                        // Ignore turn stream/tool notifications when no turn is active (e.g., after cancel).
-                        if (activeTurn == null && (event is AgentCallEvent.TurnStarted ||
-                                event is AgentCallEvent.TextDelta ||
-                                event is AgentCallEvent.ToolActivity ||
-                                event is AgentCallEvent.TurnCompleted)
-                        ) {
-                            return
-                        }
-                        val normalized = if (activeTurn != null) {
-                            when (event) {
-                                is AgentCallEvent.TextDelta -> AgentCallEvent.TextDelta(activeTurn, event.delta)
+
+                        val isTurnStreamEvent = event is AgentCallEvent.TurnStarted ||
+                            event is AgentCallEvent.TextDelta ||
+                            event is AgentCallEvent.ToolActivity ||
+                            event is AgentCallEvent.TurnCompleted
+
+                        synchronized(socketLock) {
+                            if (connectGeneration != myGen || activeSocket !== webSocket) return
+                            if (!isTurnStreamEvent) {
+                                publishEvent(event)
+                                return
+                            }
+
+                            val activeTurn = currentTurnId
+                            if (explicitTurnId != null) {
+                                if (explicitTurnId in cancelledTurnIds) {
+                                    if (event is AgentCallEvent.TurnCompleted) {
+                                        cancelledTurnIds.remove(explicitTurnId)
+                                        awaitingCancelledTurnBarrier = false
+                                    }
+                                    return
+                                }
+                                if (activeTurn == null) return
+                                val matchesActive = explicitTurnId == activeTurn || explicitTurnId == currentServerTurnId
+                                if (!matchesActive) {
+                                    if (awaitingCancelledTurnBarrier && event !is AgentCallEvent.TurnStarted) {
+                                        if (event is AgentCallEvent.TurnCompleted) {
+                                            recordCancelledTurnLocked(explicitTurnId)
+                                            awaitingCancelledTurnBarrier = false
+                                        }
+                                        return
+                                    }
+                                    if (currentServerTurnId != null) {
+                                        // Belongs to a different turn; do not relabel to activeTurn.
+                                        return
+                                    }
+                                    currentServerTurnId = explicitTurnId
+                                    awaitingCancelledTurnBarrier = false
+                                }
+                            } else {
+                                // Uncorrelated gateway frame (no explicit turn_id).
+                                if (awaitingCancelledTurnBarrier) {
+                                    when (event) {
+                                        is AgentCallEvent.TurnStarted -> {
+                                            awaitingCancelledTurnBarrier = false
+                                            if (activeTurn == null) return
+                                        }
+                                        is AgentCallEvent.TurnCompleted -> {
+                                            // Late completion from the cancelled turn; clear barrier without completing replacement turn.
+                                            awaitingCancelledTurnBarrier = false
+                                            return
+                                        }
+                                        else -> return
+                                    }
+                                } else if (activeTurn == null) {
+                                    return
+                                }
+                            }
+
+                            val correlatedTurnId = activeTurn ?: return
+                            val normalized = when (event) {
+                                is AgentCallEvent.TurnStarted -> AgentCallEvent.TurnStarted(correlatedTurnId)
+                                is AgentCallEvent.TextDelta -> AgentCallEvent.TextDelta(correlatedTurnId, event.delta)
                                 is AgentCallEvent.TurnCompleted -> {
                                     currentTurnId = null
-                                    AgentCallEvent.TurnCompleted(activeTurn, event.fullText)
+                                    currentServerTurnId = null
+                                    AgentCallEvent.TurnCompleted(correlatedTurnId, event.fullText)
                                 }
                                 else -> event
                             }
-                        } else {
-                            event
-                        }
-                        synchronized(socketLock) {
-                            if (connectGeneration == myGen && activeSocket === webSocket) {
-                                publishEvent(normalized)
-                            }
+                            publishEvent(normalized)
                         }
                     }
 
@@ -339,7 +462,7 @@ class HermesConduitTransport(
 
         val readyOk = withTimeoutOrNull(8_000L) { readyDeferred.await() } ?: false
         if (!readyOk) {
-            val shouldClose = synchronized(socketLock) {
+            val shouldCancel = synchronized(socketLock) {
                 if (connectGeneration == myGen && activeSocket === ws) {
                     activeSocket = null
                     connectGeneration++
@@ -349,14 +472,14 @@ class HermesConduitTransport(
                     false
                 }
             }
-            if (shouldClose) runCatching { ws.close(1000, "ready-timeout") }
+            if (shouldCancel) runCatching { ws.cancel() }
             return
         }
 
         val confirmedSession = withTimeoutOrNull(6_000L) { sessionReadyDeferred.await() }
         if (confirmedSession.isNullOrBlank()) {
             val shouldClose = synchronized(socketLock) {
-                if (connectGeneration == myGen && activeSocket === ws) {
+                if (connectGeneration == myGen && activeSocket === ws && !sessionCommitted) {
                     activeSocket = null
                     connectGeneration++
                     publishEvent(AgentCallEvent.Error("Hermes session setup failed or timed out", recoverable = false))
@@ -370,12 +493,15 @@ class HermesConduitTransport(
     }
 
     override suspend fun sendUserText(text: String, workoutContext: String?): String {
-        val ws = synchronized(socketLock) { activeSocket }
-            ?: throw IllegalStateException("Not connected to Hermes Gateway")
-        val sid = activeSessionId?.takeIf { it.isNotBlank() }
-            ?: throw IllegalStateException("Hermes session is not confirmed yet")
         val turnId = "turn-${seq.getAndIncrement()}"
-        currentTurnId = turnId
+        val (ws, sid) = synchronized(socketLock) {
+            val sock = activeSocket ?: throw IllegalStateException("Not connected to Hermes Gateway")
+            val confirmedSid = activeSessionId?.takeIf { it.isNotBlank() }
+                ?: throw IllegalStateException("Hermes session is not confirmed yet")
+            currentTurnId = turnId
+            currentServerTurnId = null
+            sock to confirmedSid
+        }
         val fullPrompt = if (!workoutContext.isNullOrBlank()) {
             "[Live Tonal Workout Context: $workoutContext]\n\n$text"
         } else {
@@ -388,7 +514,12 @@ class HermesConduitTransport(
         )
         val sent = ws.send(frame)
         if (!sent) {
-            currentTurnId = null
+            synchronized(socketLock) {
+                if (currentTurnId == turnId) {
+                    currentTurnId = null
+                    currentServerTurnId = null
+                }
+            }
             throw IllegalStateException("Failed to transmit message over Hermes WebSocket")
         }
         publishEvent(AgentCallEvent.TurnStarted(turnId))
@@ -396,9 +527,18 @@ class HermesConduitTransport(
     }
 
     override suspend fun cancelActiveTurn() {
-        val ws = synchronized(socketLock) { activeSocket } ?: return
-        val sid = activeSessionId?.takeIf { it.isNotBlank() } ?: return
-        currentTurnId = null
+        val (ws, sid) = synchronized(socketLock) {
+            val sock = activeSocket ?: return
+            val confirmedSid = activeSessionId?.takeIf { it.isNotBlank() } ?: return
+            if (currentTurnId != null || currentServerTurnId != null) {
+                recordCancelledTurnLocked(currentTurnId)
+                recordCancelledTurnLocked(currentServerTurnId)
+                awaitingCancelledTurnBarrier = true
+            }
+            currentTurnId = null
+            currentServerTurnId = null
+            sock to confirmedSid
+        }
         val frame = HermesRpcCodec.buildSessionInterruptRequest(
             id = "cancel-${seq.getAndIncrement()}",
             sessionId = sid
@@ -516,8 +656,15 @@ class HermesConduitTransport(
                 }
             )
 
-            val wsResult = withTimeoutOrNull(5_000L) { resultDeferred.await() }
-            runCatching { probeWs.close(1000, null) }
+            val wsResult = try {
+                withTimeoutOrNull(5_000L) { resultDeferred.await() }
+            } finally {
+                if (!resultDeferred.isCompleted) {
+                    runCatching { probeWs.cancel() }
+                } else {
+                    runCatching { probeWs.close(1000, null) }
+                }
+            }
             if (wsResult != null && wsResult.first) {
                 return@withContext wsResult
             }
@@ -549,9 +696,12 @@ class HermesConduitTransport(
             connectGeneration++
             val old = activeSocket
             activeSocket = null
+            currentTurnId = null
+            currentServerTurnId = null
+            cancelledTurnIds.clear()
+            awaitingCancelledTurnBarrier = false
             old
         }
-        currentTurnId = null
         activeSessionId = null
         pendingSessionRpcId = null
         sessionCookieHeader = null
@@ -563,9 +713,22 @@ class HermesConduitTransport(
             connectGeneration++
             val old = activeSocket
             activeSocket = null
+            currentTurnId = null
+            currentServerTurnId = null
+            cancelledTurnIds.clear()
+            awaitingCancelledTurnBarrier = false
             runCatching { old?.close(1000, "close") }
         }
-        eventQueue.close()
+        synchronized(queueLock) {
+            pendingEvents.clear()
+        }
+        queueSignal.close()
         transportScope.cancel()
+    }
+
+    companion object {
+        private const val MAX_PENDING_EVENTS = 128
+        private const val MAX_COALESCED_DELTA_CHARS = 32_768
+        private const val MAX_CANCELLED_TURN_IDS = 32
     }
 }
