@@ -1443,6 +1443,38 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a phone's session start whose admission write fails is still created and its first set admits it`() = withRepo {
+        startRepo()
+        startRoutine()
+        val bench = shownExerciseId()
+        val sessionBefore = repo.localEngine.getSessionState().activeSessionId
+        freshOffFrame()
+        repo.localEngine.db.beforeMarkSessionDirtyForTest = { throw java.io.IOException("disk full") }
+        val start = try {
+            repo.createSessionUnlessLoaded(userId("Bea"), null)
+        } finally {
+            repo.localEngine.db.beforeMarkSessionDirtyForTest = null
+        }
+        assertTrue(start is SwonalRepository.RemoteStart.Created, "the start failed: $start")
+        val session = (start as SwonalRepository.RemoteStart.Created).session
+        assertTrue(session.id != sessionBefore)
+        assertEquals(session.id, repo.localEngine.getSessionState().activeSessionId)
+        assertEquals(userId("Bea"), repo.localEngine.getSessionState().activeUserId)
+        assertEquals(userId("Bea"), savedLifter(), "the lifter wasn't saved after the failed mark")
+        // Still prepared: neither listed nor pushed.
+        assertTrue(session.id !in repo.localEngine.listSessions(userId("Bea")).map { it.id })
+        assertTrue(session.id !in repo.localEngine.db.collectSyncPushRequest().sessions.map { it.id })
+
+        daemonReports(weightOn = false)
+        val result = repo.logRemoteSet(session.id, bench, userId("Bea"), setNumber = 1) { lifterId ->
+            repo.localEngine.logSet(session.id, lifterId, bench, setNumber = 1, weightLb = 30.0, repsCompleted = 8, remote = true)
+        }
+        assertTrue(result.isSuccess, "$result")
+        assertTrue(session.id in repo.localEngine.listSessions(userId("Bea")).map { it.id }, "its first set didn't list it")
+        assertTrue(session.id in repo.localEngine.db.collectSyncPushRequest().sessions.map { it.id }, "its first set didn't mark it for sync")
+    }
+
+    @Test
     fun `finishing the workout clears the declaration`() = withRepo {
         startRoutine()
         repo.finishWorkout()
