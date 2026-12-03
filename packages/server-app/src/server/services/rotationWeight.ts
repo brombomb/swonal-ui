@@ -59,7 +59,10 @@ export class RotationWeightHold {
   private lastTargetLb: number | undefined;
   /** Counts [otherSetWeightSent]: a rotation whose weight is still being made gives way to a client's sent since. */
   private otherSetWeights = 0;
-  /** Counts [beginRotation]: only the newest rotation's weight may go out. */
+  /**
+   * Counts [beginRotation] and [daemonDisconnected]: only the newest rotation's weight may go out, and a rotation
+   * whose lookup began on a daemon link that has since closed sends no weight.
+   */
   private rotations = 0;
 
   constructor(
@@ -126,11 +129,14 @@ export class RotationWeightHold {
   /**
    * The daemon socket closed: a held weight is dropped, and no refusal can answer the last one sent any more. The
    * daemon that comes back may have restarted, and anyone may have set a weight meanwhile, so a rotation weight
-   * from before never goes out on the new link.
+   * from before never goes out on the new link. That includes a rotation still looking up its weight: the close
+   * makes its token stale ([isLatestRotation] is false), so it sends no weight even if the link is back by the time
+   * the lookup returns.
    */
   daemonDisconnected(): void {
     this.lastSent = null;
     this.held = null;
+    this.rotations += 1;
   }
 
   /** A daemon error frame. Returns whether it refused the rotation weight, which is then held. */
