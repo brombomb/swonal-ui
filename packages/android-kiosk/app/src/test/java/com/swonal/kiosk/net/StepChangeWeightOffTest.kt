@@ -3557,6 +3557,44 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a workout a phone queues while the board link is down stays queued and leaves a held pick alone`() = withRepo {
+        startRepo()
+        showFreeLift("Bench Press")
+        val tplId = armsTemplate()
+        val sessionBefore = repo.localEngine.getSessionState().activeSessionId
+        val sessionsBefore = repo.localEngine.listSessions(userId("Alex")).map { it.id }
+        val squatId = repo.uiStateFlow.value.exercises.first { it.name == "Front Squat" }.id
+        withEmbeddedServer { port ->
+            // Fresh frames read the weight off, but carry link_lost: they can't vouch for the motor.
+            whileDaemonStreams(weightOn = false, linkLost = true) {
+                withTimeout(5_000) { while (!repo.telemetryFlow.value.linkLost) delay(20) }
+                assertFalse(repo.loadBlockedNow(), "the weight reads on or an engage is unresolved: this tests nothing")
+                // Another client's pick waits for the board link.
+                serverStateSays("Front Squat")
+                assertEquals(squatId, repo.heldServerExerciseForTest())
+                clearCommands()
+                val disablesBefore = disableRequests()
+                assertEquals(200, postQueue(port, tplId))
+                delay(300) // room for a start, or a disable, to go out
+                assertEquals(emptyList<JsonObject>(), motorChanges())
+                assertTrue("disable_weight" !in commandTypes(), "the phone cut the weight: ${commandTypes()}")
+                assertEquals(disablesBefore, disableRequests())
+                // The refused start didn't supersede the held pick.
+                assertEquals(squatId, repo.heldServerExerciseForTest(), "the phone's start dropped the held pick")
+            }
+            assertEquals("Arms", repo.uiStateFlow.value.sessionState.queuedWorkout?.templateName)
+            assertTrue(repo.uiStateFlow.value.routineSteps.isEmpty(), "the phone's workout started")
+            assertEquals(sessionBefore, repo.localEngine.getSessionState().activeSessionId)
+            assertEquals(sessionsBefore, repo.localEngine.listSessions(userId("Alex")).map { it.id }, "a session was created")
+            // Nor did the kiosk say anything: the phone was refused, not the lifter.
+            assertTrue(messages.isEmpty(), "$messages")
+            // The board link comes back: the held pick is shown.
+            liveFrameShows("Front Squat")
+            assertNull(repo.heldServerExerciseForTest())
+        }
+    }
+
+    @Test
     fun `an exercise held for a lost board link isn't held forever once the daemon goes away`() = withRepo {
         repo.motorLinkGraceMs = 300L
         startRepo()
