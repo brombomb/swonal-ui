@@ -2747,15 +2747,21 @@ class StepChangeWeightOffTest {
         val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
         val tplId = armsTemplate()
         withEmbeddedServer { port ->
+            // A fresh frame reads the weight off, so the first check passes (with no frame yet it
+            // would refuse there, before the session is made).
+            freshOffFrame()
             assertFalse(repo.loadBlockedNow())
             // The first check passed; the weight comes on while the session is created.
+            var hookRan = false
             repo.afterWorkoutSessionCreatedForTest = {
                 repo.afterWorkoutSessionCreatedForTest = null
+                hookRan = true
                 daemonReports(weightOn = true)
             }
             clearCommands()
             val (code, text) = postSession(port, """{"userId":"${userId("Alex")}","templateId":"$tplId"}""")
             assertEquals(409, code, text)
+            assertTrue(hookRan, "refused before the session was made")
             assertTrue(REMOTE_START_WEIGHT_ON in text, text)
             delay(300) // room for a disable or a change to go out
             assertTrue("disable_weight" !in commandTypes(), "the phone cut the weight: ${commandTypes()}")
@@ -2785,7 +2791,7 @@ class StepChangeWeightOffTest {
                 clearCommands()
                 val (code, text) = postSession(port, """{"userId":"${userId("Bea")}"}""")
                 assertEquals(409, code, text)
-                assertTrue(REMOTE_START_WEIGHT_ON in text, text)
+                assertTrue(REMOTE_START_WEIGHT_UNKNOWN in text, text)
                 // The enable goes to the daemon over its socket and can land after the 409.
                 withTimeout(5_000) { while ("enable_weight" !in commandTypes()) delay(20) }
                 delay(300) // room for a disable or a change to go out
@@ -2801,7 +2807,8 @@ class StepChangeWeightOffTest {
     /**
      * A phone's workout start, session for another lifter, and finish of the workout shown are all
      * refused (409), with nothing changed and no motor command sent: the weight state the kiosk has
-     * can't be taken as off.
+     * can't be taken as off. No frame reads it on, so the 409 says the state is unknown rather than
+     * telling the lifter to turn off a weight that reads off.
      */
     private suspend fun Harness.assertRemoteStartAndFinishRefused(port: Int, sessionId: String, tplId: String) {
         assertFalse(repo.loadBlockedNow(), "the weight reads on or an engage is unresolved: nothing to test")
@@ -2812,11 +2819,11 @@ class StepChangeWeightOffTest {
         )) {
             val (code, text) = postSession(port, body)
             assertEquals(409, code, "$body: $text")
-            assertTrue(REMOTE_START_WEIGHT_ON in text, text)
+            assertTrue(REMOTE_START_WEIGHT_UNKNOWN in text, text)
         }
         val (code, text) = postComplete(port, sessionId)
         assertEquals(409, code, text)
-        assertTrue(REMOTE_FINISH_WEIGHT_ON in text, text)
+        assertTrue(REMOTE_FINISH_WEIGHT_UNKNOWN in text, text)
         delay(300) // room for a disable or a change to go out
         assertTrue("disable_weight" !in commandTypes(), "the phone cut the weight: ${commandTypes()}")
         assertEquals(emptyList<JsonObject>(), motorChanges())
@@ -2889,7 +2896,7 @@ class StepChangeWeightOffTest {
                     clearCommands()
                     val (code, text) = postSession(port, """{"userId":"${userId("Alex")}","templateId":"$tplId"}""")
                     assertEquals(409, code, text)
-                    assertTrue(REMOTE_START_WEIGHT_ON in text, text)
+                    assertTrue(REMOTE_START_WEIGHT_UNKNOWN in text, text)
                     assertTrue(repo.localDaemon.connected.value, "the link dropped")
                     assertFalse(repo.loadBlockedNow(), "the weight reads on or an engage is unresolved")
                 } finally {
@@ -2915,7 +2922,7 @@ class StepChangeWeightOffTest {
                 pendingEnable()
                 val (refusedCode, refusedBody) = postComplete(port, sessionId)
                 assertEquals(409, refusedCode, refusedBody)
-                assertTrue(REMOTE_FINISH_WEIGHT_ON in refusedBody, refusedBody)
+                assertTrue(REMOTE_FINISH_WEIGHT_UNKNOWN in refusedBody, refusedBody)
                 assertEquals(sessionId, repo.localEngine.getSessionState().activeSessionId)
                 assertTrue("disable_weight" !in commandTypes(), "the phone cut the weight: ${commandTypes()}")
                 withTimeout(5_000) { while (repo.loadBlockedNow()) delay(20) }

@@ -694,14 +694,14 @@ class RepCountPromptRepositoryTest {
             // session before the engine completes it, so the engine's hook sees it as not active. The
             // mock daemon sends a frame only when the kiosk pings (every 2 s) and the route refuses
             // without one under a second old; a refusal changes nothing, so ask until one is fresh.
-            var result: SwonalRepository.RemoteFinish = SwonalRepository.RemoteFinish.Refused
+            var result: SwonalRepository.RemoteFinish? = null
             awaitTrue("the complete route went ahead") {
                 assertFalse(r.loadBlockedNow(), "the weight reads on")
                 result = runBlocking { r.completeSessionUnlessLoaded(sessionId) }
-                if (result == SwonalRepository.RemoteFinish.Refused) {
+                if (result is SwonalRepository.RemoteFinish.Refused) {
                     assertEquals(3, r.setRepCountFlow.value, "a refused finish changed the set")
                 }
-                result != SwonalRepository.RemoteFinish.Refused
+                result !is SwonalRepository.RemoteFinish.Refused
             }
             assertTrue(result is SwonalRepository.RemoteFinish.Completed, "not completed: $result")
             assertEquals(0, r.setRepCountFlow.value, "the finished workout's reps are still held")
@@ -748,10 +748,10 @@ class RepCountPromptRepositoryTest {
                 }
                 tapHandled.set(true)
             }
-            var result: SwonalRepository.RemoteFinish = SwonalRepository.RemoteFinish.Refused
+            var result: SwonalRepository.RemoteFinish? = null
             awaitTrue("the complete route went ahead") {
                 result = runBlocking { r.completeSessionUnlessLoaded(sessionId) }
-                result != SwonalRepository.RemoteFinish.Refused
+                result !is SwonalRepository.RemoteFinish.Refused
             }
             assertTrue(result is SwonalRepository.RemoteFinish.Completed, "not completed: $result")
             assertTrue(tapHandled.get(), "the tap did not land between the commit and the completion")

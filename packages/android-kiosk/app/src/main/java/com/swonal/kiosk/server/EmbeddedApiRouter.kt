@@ -16,7 +16,9 @@ import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutSession
 import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.net.REMOTE_FINISH_WEIGHT_ON
+import com.swonal.kiosk.net.REMOTE_FINISH_WEIGHT_UNKNOWN
 import com.swonal.kiosk.net.REMOTE_START_WEIGHT_ON
+import com.swonal.kiosk.net.REMOTE_START_WEIGHT_UNKNOWN
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.UrlSecurity
@@ -533,8 +535,13 @@ class EmbeddedApiRouter(
             val templateId = b["templateId"]?.jsonPrimitive?.contentOrNull
             // A workout start, or a session for another lifter, switches what the kiosk shows (its session and
             // lifter): refused while the weight may be on, checked again once it is made (createSessionUnlessLoaded).
-            val created = repo.createSessionUnlessLoaded(uid, templateId)
-                ?: return server.jsonError(Status.CONFLICT, REMOTE_START_WEIGHT_ON)
+            val created = when (val r = repo.createSessionUnlessLoaded(uid, templateId)) {
+                is SwonalRepository.RemoteStart.Refused -> return server.jsonError(
+                    Status.CONFLICT,
+                    if (r.reason == SwonalRepository.RemoteRefusal.WEIGHT_ON) REMOTE_START_WEIGHT_ON else REMOTE_START_WEIGHT_UNKNOWN,
+                )
+                is SwonalRepository.RemoteStart.Created -> r.session
+            }
             repo.refreshAppState()
             repo.notifyDirtySync()
             return jsonOk(SwonalJson.encodeToString(WorkoutSession.serializer(), created), Status.CREATED)
@@ -549,7 +556,10 @@ class EmbeddedApiRouter(
             // (completeSessionUnlessLoaded). The kiosk's own Finish turns it off first; another
             // session is finished as before.
             val completed = when (val r = repo.completeSessionUnlessLoaded(sid)) {
-                SwonalRepository.RemoteFinish.Refused -> return server.jsonError(Status.CONFLICT, REMOTE_FINISH_WEIGHT_ON)
+                is SwonalRepository.RemoteFinish.Refused -> return server.jsonError(
+                    Status.CONFLICT,
+                    if (r.reason == SwonalRepository.RemoteRefusal.WEIGHT_ON) REMOTE_FINISH_WEIGHT_ON else REMOTE_FINISH_WEIGHT_UNKNOWN,
+                )
                 SwonalRepository.RemoteFinish.NotFound -> return server.jsonError(Status.NOT_FOUND, "Session not found")
                 is SwonalRepository.RemoteFinish.Completed -> r.session
             }

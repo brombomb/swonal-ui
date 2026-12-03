@@ -249,6 +249,14 @@ const val WEIGHT_STATE_UNKNOWN_NO_PROMPT = "Can't confirm the weight is off. Log
 const val REMOTE_FINISH_WEIGHT_ON = "The weight is on. Turn it off on the kiosk, then finish the workout."
 /** A client tried to start a workout (or a session for another lifter) while the weight may be on. */
 const val REMOTE_START_WEIGHT_ON = "The weight is on. Turn it off on the kiosk, then start the workout."
+/**
+ * [REMOTE_FINISH_WEIGHT_ON] when no frame reads the weight on, but none can vouch that it is off (an
+ * engage request no frame has resolved yet, or a motor is expected and no fresh frame came). It
+ * doesn't point at WEIGHT OFF: with the weight reading off, that toggle would try to engage it.
+ */
+const val REMOTE_FINISH_WEIGHT_UNKNOWN = "Can't confirm the weight is off. Finish the workout once it reads off on the kiosk."
+/** [REMOTE_START_WEIGHT_ON] when the weight state is unknown, as for [REMOTE_FINISH_WEIGHT_UNKNOWN]. */
+const val REMOTE_START_WEIGHT_UNKNOWN = "Can't confirm the weight is off. Start the workout once it reads off on the kiosk."
 /** Another client logged the routine step shown; the kiosk holds it until the lifter taps Next. */
 const val SET_LOGGED_REMOTE = "Set logged from another device. Tap Next when ready."
 /** A client tried to log the routine step shown again: it is already logged and waiting for Next. */
@@ -5311,31 +5319,60 @@ class SwonalRepository(
      * the new, empty session ([restoreActiveSession]), as the kiosk's own workout start does. A
      * session for the lifter shown with no template (a client's first Free Lift set) isn't gated
      * and goes ahead: it keeps that lifter, but it does become the active session, replacing one
-     * already active. Returns the session, or null if refused.
+     * already active.
      */
-    suspend fun createSessionUnlessLoaded(userId: String, templateId: String?): WorkoutSession? {
+    suspend fun createSessionUnlessLoaded(userId: String, templateId: String?): RemoteStart {
         val otherLifter = userId != _uiStateFlow.value.activeUser?.id &&
             userId != localEngine.getSessionState().activeUserId
         val gated = templateId != null || otherLifter
-        if (gated && (loadBlockedNow() || motorFramesStale(monotonicNowMs()))) return null
+        if (gated) remoteChangeRefusal()?.let { return RemoteStart.Refused(it) }
         val before = localEngine.getSessionState()
         val created = localEngine.createSession(userId, templateId)
-        if (!gated) return created
+        if (!gated) return RemoteStart.Created(created)
         afterWorkoutSessionCreatedForTest?.invoke()
         // The same lock and check as a step or workout change's (applyExerciseChange); taken with
         // no other lock held, and nothing suspends under it.
-        val blocked = synchronized(telemetryLock) { loadBlockedNow() || motorFramesStale(monotonicNowMs()) }
-        if (blocked) {
+        val refusal = synchronized(telemetryLock) { remoteChangeRefusal() }
+        if (refusal != null) {
             restoreActiveSession(before, created.id)
-            return null
+            return RemoteStart.Refused(refusal)
         }
-        return created
+        return RemoteStart.Created(created)
+    }
+
+    /** Why another client's workout start or finish was refused: what the 409 tells it. */
+    enum class RemoteRefusal {
+        /** A frame reads the weight on. */
+        WEIGHT_ON,
+        /**
+         * No frame reads it on, but none can vouch that it is off: an engage request no frame has
+         * resolved yet, or a motor is expected and no fresh frame came ([motorFramesStale]).
+         */
+        WEIGHT_STATE_UNKNOWN,
+    }
+
+    /**
+     * The refusal for another client's workout start or finish: [loadBlockedNow], or a motor is
+     * expected and no fresh frame reads the weight off ([motorFramesStale]); null if neither. The
+     * reason is read in the same check, so it can't come from a later frame than the refusal.
+     */
+    private fun remoteChangeRefusal(): RemoteRefusal? = when {
+        isWeightCurrentlyEngaged() -> RemoteRefusal.WEIGHT_ON
+        loadBlockedNow() || motorFramesStale(monotonicNowMs()) -> RemoteRefusal.WEIGHT_STATE_UNKNOWN
+        else -> null
+    }
+
+    /** What another client's workout start or session came to ([createSessionUnlessLoaded]). */
+    sealed interface RemoteStart {
+        /** It would switch what the kiosk shows while the weight may be on: nothing changed. */
+        data class Refused(val reason: RemoteRefusal) : RemoteStart
+        data class Created(val session: WorkoutSession) : RemoteStart
     }
 
     /** What another client's finish of a workout came to ([completeSessionUnlessLoaded]). */
     sealed interface RemoteFinish {
         /** The kiosk shows that workout and the weight may be on: nothing changed. */
-        object Refused : RemoteFinish
+        data class Refused(val reason: RemoteRefusal) : RemoteFinish
         /** No such session. */
         object NotFound : RemoteFinish
         data class Completed(val session: WorkoutSession) : RemoteFinish
@@ -5357,8 +5394,8 @@ class SwonalRepository(
     suspend fun completeSessionUnlessLoaded(sessionId: String): RemoteFinish {
         var engineHad = false
         var uiHad = false
-        val refused = synchronized(telemetryLock) {
-            if (isShownSession(sessionId) && (loadBlockedNow() || motorFramesStale(monotonicNowMs()))) return@synchronized true
+        val refusal = synchronized(telemetryLock) {
+            if (isShownSession(sessionId)) remoteChangeRefusal()?.let { return@synchronized it }
             _uiStateFlow.update {
                 if (it.sessionState.activeSessionId != sessionId) return@update it
                 uiHad = true
@@ -5372,9 +5409,9 @@ class SwonalRepository(
             // no active session and the finished workout's reps still held (it would log them into a
             // new session).
             if (uiHad || engineHad) resetSetRepsLocked()
-            false
+            null
         }
-        if (refused) return RemoteFinish.Refused
+        if (refusal != null) return RemoteFinish.Refused(refusal)
         afterRemoteFinishCommitForTest?.invoke()
         val completed = localEngine.completeSession(sessionId)
         if (completed == null) {
