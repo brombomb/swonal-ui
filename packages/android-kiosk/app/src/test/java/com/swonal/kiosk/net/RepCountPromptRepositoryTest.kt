@@ -672,7 +672,7 @@ class RepCountPromptRepositoryTest {
     }
 
     @Test
-    fun `the kiosk's own finish drops the held count and closes the prompt`() {
+    fun `the kiosk's own finish drops the held count`() {
         connectWeightOff()
         repo.logCompletedSet(5) // first set: creates the session
         awaitTrue("first set logged") { loggedReps == listOf(5) }
@@ -683,6 +683,9 @@ class RepCountPromptRepositoryTest {
             repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = on, repCount = reps))
         }
         assertEquals(3, repo.setRepCountFlow.value)
+        // The weight-on frame closed the prompt already; that the finish closes one is checked in
+        // `the kiosk's own finish closes an open prompt`.
+        assertTrue(effects.any { it is KioskEffect.DismissRepPrompt }, "a weight-on frame left the prompt open")
 
         // The finish leaves the session before completing it (#31), so the engine's completion hook sees
         // a session that is no longer active; the finish itself must still end the set.
@@ -690,7 +693,6 @@ class RepCountPromptRepositoryTest {
         awaitTrue("workout summary") {
             effects.any { it is KioskEffect.ShowWorkoutSummary && it.session.id == sessionId }
         }
-        awaitTrue("prompt dismissed") { effects.any { it is KioskEffect.DismissRepPrompt } }
         assertEquals(0, repo.setRepCountFlow.value, "the finished workout's reps are still held")
         assertEquals(listOf(5), loggedReps)
     }
@@ -711,7 +713,7 @@ class RepCountPromptRepositoryTest {
     }
 
     @Test
-    fun `a client's complete route for the shown workout drops the held count and closes the prompt`() {
+    fun `a client's complete route for the shown workout drops the held count`() {
         // Started (as on the Tonal), so the daemon's frames count as fresh for the route's weight check.
         val daemon = newLocalDaemon(scope)
         val r = newRepo(scope, daemon)
@@ -727,6 +729,9 @@ class RepCountPromptRepositoryTest {
                 r.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = on, repCount = reps))
             }
             assertEquals(3, r.setRepCountFlow.value)
+            // The weight-on frame closed the prompt already; that the route closes one is checked in
+            // `a client's complete route closes an open prompt`.
+            assertTrue(effects.any { it is KioskEffect.DismissRepPrompt }, "a weight-on frame left the prompt open")
 
             // A phone's POST /api/sessions/{id}/complete (EmbeddedApiRouter): the route leaves the
             // session before the engine completes it, so the engine's hook sees it as not active. The
@@ -743,7 +748,6 @@ class RepCountPromptRepositoryTest {
             }
             assertTrue(result is SwonalRepository.RemoteFinish.Completed, "not completed: $result")
             assertEquals(0, r.setRepCountFlow.value, "the finished workout's reps are still held")
-            awaitTrue("prompt dismissed") { effects.any { it is KioskEffect.DismissRepPrompt } }
 
             effects.clear()
             runBlocking { r.refreshAppState() }
@@ -751,6 +755,65 @@ class RepCountPromptRepositoryTest {
             awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
             Thread.sleep(200)
             assertEquals(listOf(5), loggedReps, "the finished workout's reps were logged into a new one")
+        } finally {
+            daemon.stop()
+        }
+    }
+
+    /**
+     * Opens the "No reps counted" prompt on [r] and returns its id. No weight-on frame follows, so the
+     * prompt is still open (a weight-on frame would close it on its own) when the caller finishes the
+     * workout, and a [KioskEffect.DismissRepPrompt] seen afterwards can only come from the finish.
+     */
+    private fun openPromptWithoutWeightOn(r: SwonalRepository): String {
+        r.logCompletedSet(5) // first set: creates the session
+        awaitTrue("first set logged") { loggedReps == listOf(5) }
+        r.logCompletedSet()
+        awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
+        val promptId = effects.filterIsInstance<KioskEffect.ConfirmReps>().last().promptId
+        assertTrue(effects.none { it is KioskEffect.DismissRepPrompt }, "the prompt closed before the finish")
+        effects.clear()
+        return promptId
+    }
+
+    @Test
+    fun `the kiosk's own finish closes an open prompt`() {
+        connectWeightOff()
+        val promptId = openPromptWithoutWeightOn(repo)
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+
+        repo.finishWorkout()
+        awaitTrue("workout summary") {
+            effects.any { it is KioskEffect.ShowWorkoutSummary && it.session.id == sessionId }
+        }
+        awaitTrue("the finish closed the prompt") {
+            effects.any { it is KioskEffect.DismissRepPrompt && it.promptId == promptId }
+        }
+        assertFalse(repo.repPromptMayStayOpen(promptId), "the finished workout's prompt may stay open")
+    }
+
+    @Test
+    fun `a client's complete route closes an open prompt`() {
+        val daemon = newLocalDaemon(scope)
+        val r = newRepo(scope, daemon)
+        try {
+            r.start()
+            connectWeightOff(daemon)
+            val promptId = openPromptWithoutWeightOn(r)
+            val sessionId = r.uiStateFlow.value.sessionState.activeSessionId!!
+
+            // As above: ask until the daemon's ping-driven frame is fresh enough for the route. No
+            // weight-on frame is sent to freshen it, as that would close the prompt itself.
+            var result: SwonalRepository.RemoteFinish? = null
+            awaitTrue("the complete route went ahead") {
+                result = runBlocking { r.completeSessionUnlessLoaded(sessionId) }
+                result !is SwonalRepository.RemoteFinish.Refused
+            }
+            assertTrue(result is SwonalRepository.RemoteFinish.Completed, "not completed: $result")
+            awaitTrue("the route closed the prompt") {
+                effects.any { it is KioskEffect.DismissRepPrompt && it.promptId == promptId }
+            }
+            assertFalse(r.repPromptMayStayOpen(promptId), "the finished workout's prompt may stay open")
         } finally {
             daemon.stop()
         }
