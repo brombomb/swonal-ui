@@ -3553,6 +3553,41 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a phone's set log never resets the board once the next step's set has begun`() = withRepo {
+        startRepo()
+        startRoutine(exercises = listOf("Bench Press", "Front Squat"))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val bench = shownExerciseId()
+        daemonReports(weightOn = false)
+        var resetsBefore = -1
+        // Once the log has ended its set: Next (sending the new step's own reset), then reps on the
+        // new step with the weight still on, mid-set.
+        repo.afterRemoteLogResetForTest = {
+            repo.afterRemoteLogResetForTest = null
+            repo.stepRoutine(1)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+            withTimeout(5_000) { while ("reset_reps" !in commandTypes()) delay(20) }
+            resetsBefore = commandTypes().count { it == "reset_reps" }
+            daemonReports(weightOn = false, accessory = "BAR")
+            listOf(0, 1, 2, 3).forEach { reps ->
+                repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = reps))
+            }
+            withTimeout(5_000) { while (repo.setRepCountFlow.value != 3) delay(20) }
+        }
+        val result = repo.logRemoteSet(sessionId, bench, userId("Alex"), setNumber = 1) { lifterId ->
+            repo.localEngine.logSet(sessionId, lifterId, bench, setNumber = 1, weightLb = 30.0, repsCompleted = 8, remote = true)
+        }
+        assertTrue(result.isSuccess, "$result")
+        delay(300) // Room for a stale reset to go out.
+        assertEquals(
+            resetsBefore, commandTypes().count { it == "reset_reps" },
+            "the phone's log must not reset the board under the next step's set"
+        )
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = 4))
+        assertEquals(4, repo.setRepCountFlow.value, "the next rep counts on from the held reps")
+    }
+
+    @Test
     fun `a phone's set of the step shown uses up its reps and countdown`() = withRepo {
         startRepo()
         startRoutine(exercises = listOf("Bench Press", "Front Squat"))

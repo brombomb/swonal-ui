@@ -5279,6 +5279,9 @@ class SwonalRepository(
         // came back to by hand (Next, then Prev), nor a Free Lift exercise they picked, while it
         // saved, whose live reps are a new set of theirs.
         var consumed = false
+        // The set [consumed] ended ([SetRepTracker.generation] after its reset): the board's reset
+        // goes out only while that is still the current set.
+        var resetGen = 0L
         var frameAtLog = _telemetryFlow.value
         var switchSeqAtLog = 0L
         var changeSeqAtLog = 0L
@@ -5324,11 +5327,16 @@ class SwonalRepository(
                     // prompt for it closes) even while the kiosk is locked.
                     cancelAutoCompleteLocked()
                     resetSetRepsLocked()
+                    resetGen = setRepTracker.generation
                 }
             }
             afterRemoteLogResetForTest?.invoke()
-            // The motor's counter too (daemon I/O, so outside the lock; it needs the unlocked kiosk).
-            if (consumed) resetBoardReps()
+            // The motor's counter too (daemon I/O, so outside the lock; it needs the unlocked kiosk),
+            // but only for the set this log ended. Once a new set has begun since (a step, exercise
+            // or user change, another log or Reset Reps), a late reset would zero the board under
+            // that set's reps, and the next rep would replace its held count with a lower one (mock
+            // mode). That change already sent its own reset, or the tracker's baseline covers it.
+            if (consumed && synchronized(telemetryLock) { setRepTracker.generation == resetGen }) resetBoardReps()
             saved
         } finally {
             logSetMutex.unlock()
