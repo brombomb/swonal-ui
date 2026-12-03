@@ -500,11 +500,14 @@ class LocalWorkoutEngine(
     /**
      * [createSession] for a start checked once its session exists (another client's, or the
      * kiosk's own workout start): saves the session and loads its lifter, but makes neither
-     * active, so a start refused at that check is never shown or broadcast. The session is saved as not needing sync, so a sync push that runs
-     * before the check never exports it, and it is left out of [listSessions] (History, GET
-     * /api/sessions, the JSON and CSV exports) until marked or dropped. [activatePreparedSession] makes them active;
-     * [persistActiveUser] then marks the session for sync and saves the active lifter as the one
-     * restored on the next launch. A refused start drops it with [discardPreparedSession].
+     * active, so a start refused at that check is never shown or broadcast. The session is saved
+     * prepared (the `prepared` column) and not needing sync, so a sync push that runs before the
+     * check never exports it, and it is left out of [listSessions] (History, GET /api/sessions,
+     * the JSON and CSV exports) and the restore bundle. It stays prepared until marked, its first
+     * set or finish, or dropped; one left by a run that stopped in between is resolved on the
+     * next start. [activatePreparedSession] makes them active; [persistActiveUser] then marks the
+     * session for sync and saves the active lifter as the one restored on the next launch. A
+     * refused start drops it with [discardPreparedSession].
      */
     suspend fun prepareSession(userId: String, templateId: String? = null): PreparedSession =
         PreparedSession(db.createSession(userId, templateId, dirty = false), db.getUserById(userId))
@@ -523,12 +526,14 @@ class LocalWorkoutEngine(
         }
 
     /**
-     * After [prepared] was activated: marks its session for sync ([prepareSession] saved it as not
-     * needing sync), then saves the active lifter for the next launch, as [setActiveUser] does.
+     * After [prepared] was activated: marks its session for sync and clears its prepared state
+     * ([prepareSession] saved it prepared and not needing sync), then saves the active lifter for the next launch, as [setActiveUser] does.
      * Writes the engine's current lifter ([persistCurrentActiveUser]), not [prepared]'s: a newer
      * start or switch may already have replaced it, and its save must not be undone by this one
      * finishing later. No lifter is saved for a start with no lifter. The lifter is saved even if
      * marking the session fails; either failure is then thrown (the session stays active either way).
+     * A session whose mark failed stays prepared (hidden, not exported) until its first set or
+     * finish admits it, or the next start drops it if it is still empty.
      */
     suspend fun persistActiveUser(prepared: PreparedSession) {
         try {

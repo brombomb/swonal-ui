@@ -5480,9 +5480,10 @@ class SwonalRepository(
      * [telemetryLock] (where frames land and step changes apply) once the session has been saved.
      * The session and its lifter are made active only under that lock once the check passes
      * ([LocalWorkoutEngine.activatePreparedSession]), so a start refused there is never shown or
-     * broadcast, even briefly: the new, empty session is just dropped. It is saved as not needing
-     * sync until then, so a sync push in that window can't export it and leave it behind, and it
-     * is left out of History and the JSON export (listSessions) until marked for sync. A
+     * broadcast, even briefly: the new, empty session is just dropped. It is saved prepared and not
+     * needing sync until then, so a sync push in that window can't export it and leave it behind,
+     * and it is left out of History and the exports (listSessions) until marked, its first set or
+     * finish, or dropped; one left by a run that stopped in between is resolved on the next start. A
      * session for the lifter shown with no template (a client's first Free Lift set) isn't gated
      * and goes ahead: it keeps that lifter, but it does become the active session, replacing one
      * already active. "Shown" means the lifter on screen only: a server session_state can show
@@ -5508,6 +5509,7 @@ class SwonalRepository(
             return RemoteStart.Refused(refusal)
         }
         // Already active and shown: a failed save leaves it so (the client is told it was created).
+        // A failed mark leaves the session prepared until its first set or finish admits it.
         saveAfterPublish("Remote start not fully saved") { localEngine.persistActiveUser(prepared) }
         notifyDirtySync()
         return RemoteStart.Created(prepared.session)

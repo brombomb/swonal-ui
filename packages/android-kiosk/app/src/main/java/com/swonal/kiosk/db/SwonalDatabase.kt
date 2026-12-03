@@ -50,12 +50,18 @@ class SwonalDatabase(
     internal val dbMutex = Mutex()
 
     /**
-     * Ids of prepared sessions (saved with `createSession(dirty = false)`) whose start is not yet
-     * admitted. [listSessions] leaves them out, so History, GET /api/sessions and the JSON and CSV
-     * exports never show an empty session that a refused start is about to drop. Kept in memory
-     * only: [markSessionDirty] and [discardPreparedSession] remove an id.
+     * Whether this instance's first open has already resolved prepared sessions left from an
+     * earlier run (see [sweepPreparedSessionsUnlocked]). Read and written only under [dbMutex].
      */
-    private val preparedSessionIds: MutableSet<String> = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>()) // API 23: no newKeySet
+    private var preparedSweepDone = false
+
+    /** Test hook: runs inside [discardPreparedSession]'s transaction, before its DELETE. */
+    @Volatile
+    internal var beforePreparedDiscardForTest: (() -> Unit)? = null
+
+    /** Test hook: runs inside [markSessionDirty]'s transaction, before its UPDATE. */
+    @Volatile
+    internal var beforeMarkSessionDirtyForTest: (() -> Unit)? = null
 
     @Volatile
     private var conn: SQLiteConnection? = null
@@ -85,6 +91,10 @@ class SwonalDatabase(
         opened.execSQL("PRAGMA foreign_keys = ON;")
         opened.execSQL("PRAGMA busy_timeout = 5000;")
         migrateSchemaUnlocked(opened)
+        if (!preparedSweepDone) {
+            preparedSweepDone = true
+            runCatching { sweepPreparedSessionsUnlocked(opened) }
+        }
         conn = opened
         return opened
     }
@@ -188,6 +198,8 @@ class SwonalDatabase(
             );
             """.trimIndent()
         )
+        // Existing installs: 1 = a prepared start not yet admitted (see createSession).
+        ensureColumnUnlocked(c, "workout_sessions", "prepared", "INTEGER NOT NULL DEFAULT 0")
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS set_logs (
@@ -289,6 +301,27 @@ class SwonalDatabase(
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_exercise ON set_logs(exercise_id, timestamp DESC);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_friends_user ON friends(user_id);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_friend_act_created ON friend_activities(created_at DESC);")
+    }
+
+    /**
+     * Resolves prepared sessions (`prepared = 1`) left by an earlier run that stopped between a
+     * start's prepare and its admit or discard: one with no sets is deleted, one with sets is
+     * admitted and marked for sync. Runs once per instance, on its first open under [dbMutex],
+     * before this instance can have created a prepared row of its own, so it never touches a start
+     * in flight. The active session is not restored at startup, so no swept row is active. If it
+     * fails, the rows stay hidden and the next launch retries.
+     */
+    private fun sweepPreparedSessionsUnlocked(c: SQLiteConnection) {
+        inTxUnlocked(c) {
+            c.execSQL(
+                """
+                DELETE FROM workout_sessions
+                WHERE prepared = 1
+                  AND NOT EXISTS (SELECT 1 FROM set_logs sl WHERE sl.session_id = workout_sessions.id)
+                """.trimIndent()
+            )
+            c.execSQL("UPDATE workout_sessions SET prepared = 0, dirty_sync = 1 WHERE prepared = 1")
+        }
     }
 
     private fun ensureColumnUnlocked(c: SQLiteConnection, table: String, column: String, decl: String) {
@@ -1173,22 +1206,15 @@ class SwonalDatabase(
     // --- Sessions, Set Logs, PRs & Overload ---
 
     /**
-     * Saves a new, empty session for [userId]. [dirty] false saves it as not needing sync, for a
-     * prepared session (a start that may still be refused): a sync push never exports it until
-     * [markSessionDirty] marks it once the start applies, and [discardPreparedSession] can drop it.
-     * Until one of those runs, [listSessions] also leaves a prepared session out (History, exports).
+     * Saves a new, empty session for [userId]. [dirty] false saves it as a prepared session (a
+     * start that may still be refused): not marked for sync and with `prepared = 1`, written in the
+     * same INSERT. [listSessions] and the restore bundle leave a prepared session out, and a sync
+     * push never exports it. It stays prepared until [markSessionDirty] admits it once the start
+     * applies, its first set or finish admits it, or [discardPreparedSession] drops it. One left
+     * by a run that stopped in between is resolved on this database's next first open.
      */
-    suspend fun createSession(userId: String, templateId: String?, dirty: Boolean = true): WorkoutSession {
-        val id = UUID.randomUUID().toString()
-        // Hide the id before its row exists, so a prepared row is never listed without its marker.
-        if (!dirty) preparedSessionIds.add(id)
-        try {
-            return insertSession(id, userId, templateId, dirty)
-        } catch (t: Throwable) {
-            if (!dirty) preparedSessionIds.remove(id)
-            throw t
-        }
-    }
+    suspend fun createSession(userId: String, templateId: String?, dirty: Boolean = true): WorkoutSession =
+        insertSession(UUID.randomUUID().toString(), userId, templateId, dirty)
 
     private suspend fun insertSession(id: String, userId: String, templateId: String?, dirty: Boolean): WorkoutSession = withTx { c ->
         val nowMs = System.currentTimeMillis()
@@ -1206,8 +1232,8 @@ class SwonalDatabase(
         val tplName = resolvedTemplateId.second
         c.prepare(
             """
-            INSERT INTO workout_sessions(id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, dirty_sync)
-            VALUES (?, ?, ?, ?, NULL, 0.0, ?, ?)
+            INSERT INTO workout_sessions(id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, dirty_sync, prepared)
+            VALUES (?, ?, ?, ?, NULL, 0.0, ?, ?, ?)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, id)
@@ -1216,6 +1242,7 @@ class SwonalDatabase(
             s.bindText(4, nowIso)
             s.bindLong(5, nowMs)
             s.bindLong(6, if (dirty) 1L else 0L)
+            s.bindLong(7, if (dirty) 0L else 1L)
             s.step()
         }
         WorkoutSession(
@@ -1231,11 +1258,11 @@ class SwonalDatabase(
     }
 
     /**
-     * Lists sessions, newest first. A prepared session whose start is not yet admitted (see
-     * [preparedSessionIds]) is left out in SQL, before LIMIT, so a page still fills to [limit].
+     * Lists sessions, newest first. A prepared session whose start is not yet admitted
+     * (`prepared = 1`, see [createSession]) is left out in SQL, before LIMIT, so a page still
+     * fills to [limit].
      */
     suspend fun listSessions(userId: String? = null, limit: Int = 25): List<WorkoutSession> = withDb { c ->
-        val hidden = preparedSessionIds.toList()
         val sql = buildString {
             append(
                 """
@@ -1244,17 +1271,15 @@ class SwonalDatabase(
                 LEFT JOIN workout_templates wt ON wt.id = ws.template_id
                 """.trimIndent()
             )
-            val where = mutableListOf<String>()
+            val where = mutableListOf("ws.prepared = 0")
             if (!userId.isNullOrBlank()) where += "ws.user_id = ?"
-            if (hidden.isNotEmpty()) where += "ws.id NOT IN (${hidden.joinToString(", ") { "?" }})"
-            if (where.isNotEmpty()) append(" WHERE ").append(where.joinToString(" AND "))
+            append(" WHERE ").append(where.joinToString(" AND "))
             append(" ORDER BY ws.started_at DESC LIMIT ?")
         }
         val rows = mutableListOf<WorkoutSession>()
         c.prepare(sql).useStmt { s ->
             var idx = 1
             if (!userId.isNullOrBlank()) s.bindText(idx++, userId)
-            for (hiddenId in hidden) s.bindText(idx++, hiddenId)
             s.bindInt(idx, limit.coerceIn(1, 500))
             while (s.step()) {
                 val sessId = s.getText(0)
@@ -1408,7 +1433,7 @@ class SwonalDatabase(
             if (s.step()) kotlin.math.round(s.getDouble(0) * 10.0) / 10.0 else volumeLb
         }
 
-        c.prepare("UPDATE workout_sessions SET total_volume = ?, updated_at_ms = ?, dirty_sync = 1 WHERE id = ?").useStmt { s ->
+        c.prepare("UPDATE workout_sessions SET total_volume = ?, updated_at_ms = ?, dirty_sync = 1, prepared = 0 WHERE id = ?").useStmt { s ->
             s.bindDouble(1, newTotalVolume)
             s.bindLong(2, nowMs)
             s.bindText(3, sessionId)
@@ -1490,23 +1515,18 @@ class SwonalDatabase(
 
     /**
      * Removes a prepared session [sessionId] (saved with `createSession(dirty = false)`) whose start
-     * was refused, if it is still not marked for sync and holds no sets. Such a row was never
-     * exported, so it is gone from History and from sync alike. Once [markSessionDirty] marked it,
-     * or a set reached it, it is left as it is, and [listSessions] shows it again.
+     * was refused, if it is still prepared, not marked for sync and holds no sets. Such a row was
+     * never exported, so it is gone from History and from sync alike. A prepared row that survives
+     * the delete (it holds a set) is admitted and marked for sync instead. A row that is no longer
+     * prepared is left as it is. One transaction: if it fails, the row stays prepared (hidden, not
+     * exported) and the next startup sweep resolves it.
      */
-    suspend fun discardPreparedSession(sessionId: String) {
-        try {
-            deletePreparedSessionRow(sessionId)
-        } finally {
-            preparedSessionIds.remove(sessionId)
-        }
-    }
-
-    private suspend fun deletePreparedSessionRow(sessionId: String) = withTx { c ->
+    suspend fun discardPreparedSession(sessionId: String) = withTx { c ->
+        beforePreparedDiscardForTest?.invoke()
         c.prepare(
             """
             DELETE FROM workout_sessions
-            WHERE id = ? AND dirty_sync = 0
+            WHERE id = ? AND prepared = 1 AND dirty_sync = 0
               AND NOT EXISTS (SELECT 1 FROM set_logs WHERE session_id = ?)
             """.trimIndent()
         ).useStmt { s ->
@@ -1514,32 +1534,34 @@ class SwonalDatabase(
             s.bindText(2, sessionId)
             s.step()
         }
+        c.prepare("UPDATE workout_sessions SET prepared = 0, dirty_sync = 1, updated_at_ms = ? WHERE id = ? AND prepared = 1").useStmt { s ->
+            s.bindLong(1, System.currentTimeMillis())
+            s.bindText(2, sessionId)
+            s.step()
+        }
         Unit
     }
 
     /**
-     * Marks session [sessionId] for the next sync push (a prepared session once its start applied),
-     * and lets [listSessions] show it.
+     * Admits session [sessionId] (a prepared session once its start applied): marks it for the next
+     * sync push and clears `prepared`, in one UPDATE, so [listSessions] shows it. If this fails the
+     * row stays prepared; its first set or finish admits it, or the next startup sweep drops it.
      */
-    suspend fun markSessionDirty(sessionId: String) {
-        try {
-            withTx { c ->
-                c.prepare("UPDATE workout_sessions SET dirty_sync = 1, updated_at_ms = ? WHERE id = ?").useStmt { s ->
-                    s.bindLong(1, System.currentTimeMillis())
-                    s.bindText(2, sessionId)
-                    s.step()
-                }
-            }
-        } finally {
-            preparedSessionIds.remove(sessionId)
+    suspend fun markSessionDirty(sessionId: String) = withTx { c ->
+        beforeMarkSessionDirtyForTest?.invoke()
+        c.prepare("UPDATE workout_sessions SET dirty_sync = 1, prepared = 0, updated_at_ms = ? WHERE id = ?").useStmt { s ->
+            s.bindLong(1, System.currentTimeMillis())
+            s.bindText(2, sessionId)
+            s.step()
         }
+        Unit
     }
 
     suspend fun markSessionCompleted(sessionId: String): WorkoutSession? = withTx { c ->
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
         c.prepare(
-            "UPDATE workout_sessions SET completed_at = COALESCE(completed_at, ?), updated_at_ms = ?, dirty_sync = 1 WHERE id = ?"
+            "UPDATE workout_sessions SET completed_at = COALESCE(completed_at, ?), updated_at_ms = ?, dirty_sync = 1, prepared = 0 WHERE id = ?"
         ).useStmt { s ->
             s.bindText(1, nowIso)
             s.bindLong(2, nowMs)
