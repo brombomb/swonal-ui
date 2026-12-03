@@ -3327,11 +3327,17 @@ class StepChangeWeightOffTest {
         daemonReports(weightOn = false)
         val result = repo.logRemoteSet(sessionId, bench, userId("Alex"), setNumber = 1) { lifterId ->
             // While the phone's set saves: Next, then Prev, back to the step it logged, and a new lift there.
+            // Each step change resets the reps after it shows (the kiosk's count, then the board's
+            // `reset_reps`), so wait for its reset to reach the daemon: the WebSocket keeps order, so
+            // nothing from the change is still on its way when the lift starts.
             repo.stepRoutine(1)
             withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+            withTimeout(5_000) { while ("reset_reps" !in commandTypes()) delay(20) }
+            clearCommands()
             daemonReports(weightOn = false, accessory = "BAR")
             repo.stepRoutine(-1)
             withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 0) delay(20) }
+            withTimeout(5_000) { while ("reset_reps" !in commandTypes()) delay(20) }
             (0..3).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
             withTimeout(5_000) { while (repo.setRepCountFlow.value != 3) delay(20) }
             clearCommands()
