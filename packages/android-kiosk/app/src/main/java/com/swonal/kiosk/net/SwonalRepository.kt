@@ -259,7 +259,8 @@ const val REMOTE_FINISH_WEIGHT_ON = "The weight is on. Turn it off on the kiosk,
 const val REMOTE_START_WEIGHT_ON = "The weight is on. Turn it off on the kiosk, then start the workout."
 /**
  * [REMOTE_FINISH_WEIGHT_ON] when no frame reads the weight on, but none can vouch that it is off (an
- * engage request no frame has resolved yet, or a motor is expected and no fresh frame came). It
+ * engage request no frame has resolved yet, a motor is expected and no fresh frame came, or fresh
+ * `link_lost` frames while a motor is expected). It
  * doesn't point at WEIGHT OFF: with the weight reading off, that toggle would try to engage it. As
  * for [WEIGHT_STATE_UNKNOWN_NO_PROMPT], the wording is neutral about the cause and never claims
  * telemetry is missing: during an engage's settle window fresh "off" frames are still arriving. It
@@ -5545,19 +5546,22 @@ class SwonalRepository(
         WEIGHT_ON,
         /**
          * No frame reads it on, but none can vouch that it is off: an engage request no frame has
-         * resolved yet, or a motor is expected and no fresh frame came ([motorFramesStale]).
+         * resolved yet, a motor is expected and no fresh frame came ([motorFramesStale]), or the
+         * daemon reports its motor board link down while a motor is expected ([heldForBoardLink]).
          */
         WEIGHT_STATE_UNKNOWN,
     }
 
     /**
-     * The refusal for another client's workout start or finish: [loadBlockedNow], or a motor is
-     * expected and no fresh frame reads the weight off ([motorFramesStale]); null if neither. The
+     * The refusal for another client's workout start or finish: [loadBlockedNow], a motor is
+     * expected and no fresh frame reads the weight off ([motorFramesStale]), or the daemon reports
+     * its motor board link down while a motor is expected ([heldForBoardLink]); null if none. The
      * reason is read in the same check, so it can't come from a later frame than the refusal.
      */
     private fun remoteChangeRefusal(): RemoteRefusal? = when {
         isWeightCurrentlyEngaged() -> RemoteRefusal.WEIGHT_ON
-        loadBlockedNow() || motorFramesStale(monotonicNowMs()) -> RemoteRefusal.WEIGHT_STATE_UNKNOWN
+        loadBlockedNow() || heldForBoardLink() || motorFramesStale(monotonicNowMs()) ->
+            RemoteRefusal.WEIGHT_STATE_UNKNOWN
         else -> null
     }
 
@@ -5580,8 +5584,9 @@ class SwonalRepository(
     /**
      * Another client's `POST /api/sessions/{id}/complete`. Finishing the workout the kiosk shows
      * changes what it shows (and its attachment), and a remote client never turns the weight off
-     * for that, so it is refused while the weight may be on ([loadBlockedNow], or a motor is
-     * expected and no fresh frame reads it off: [motorFramesStale]). The check and the commit (the session
+     * for that, so it is refused while the weight may be on ([loadBlockedNow], a motor is expected
+     * and no fresh frame reads it off: [motorFramesStale], or the daemon reports its motor board
+     * link down while a motor is expected: [heldForBoardLink]). The check and the commit (the session
      * stops being the active one, in the engine and on screen) are one step under [telemetryLock],
      * where frames land and step changes apply. When the session was the shown one, its set ends in
      * that same step ([resetSetRepsLocked]: held reps dropped, an open rep prompt closed), so a Log Set
