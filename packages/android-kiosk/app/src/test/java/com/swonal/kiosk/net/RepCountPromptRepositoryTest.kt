@@ -19,6 +19,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
@@ -29,6 +31,8 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -912,6 +916,41 @@ class RepCountPromptRepositoryTest {
                 val shown = r.uiStateFlow.value.sessionState
                 shown.activeSessionId == sessionId && shown.activeExerciseId == "ex-1" && shown.restTimerEndsAt == restEndsAt
             }
+        } finally {
+            daemon.stop()
+        }
+    }
+
+    @Test
+    fun `a client's complete route cancelled after leaving the session still saves the completion`() {
+        val daemon = newLocalDaemon(scope)
+        val r = newRepo(scope, daemon)
+        try {
+            r.start()
+            connectWeightOff(daemon)
+            r.logCompletedSet(5) // first set: creates the session
+            awaitTrue("first set logged") { loggedReps == listOf(5) }
+            val sessionId = r.uiStateFlow.value.sessionState.activeSessionId!!
+            val restEndsAt = System.currentTimeMillis() + 60_000L
+            r.localEngine.setActiveSession(sessionId, "ex-1")
+            r.localEngine.setRestTimer(restEndsAt)
+            awaitTrue("the rest timer reached the kiosk") { r.uiStateFlow.value.sessionState.restTimerEndsAt == restEndsAt }
+
+            // After the route has left the session, its caller is cancelled before the completion write.
+            r.afterRemoteFinishCommitForTest = { currentCoroutineContext().job.cancel() }
+            awaitTrue("the complete route went ahead") {
+                val result = try {
+                    runBlocking { r.completeSessionUnlessLoaded(sessionId) }
+                } catch (e: Exception) {
+                    null // the cancellation reaching the caller
+                }
+                result !is SwonalRepository.RemoteFinish.Refused
+            }
+            // The kiosk and the DB agree the workout is finished: the write was not cancelled.
+            val stored = runBlocking { r.localDb.getSessionWithLogs(sessionId) }!!
+            assertNotNull(stored.completedAt, "the cancelled route left the workout unfinished in the DB")
+            assertNull(r.localEngine.getSessionState().activeSessionId, "the engine still holds the finished workout")
+            assertNull(r.uiStateFlow.value.sessionState.activeSessionId, "the kiosk still shows the finished workout")
         } finally {
             daemon.stop()
         }

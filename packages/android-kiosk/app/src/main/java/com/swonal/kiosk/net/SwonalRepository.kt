@@ -19,6 +19,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -34,6 +35,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
@@ -5568,8 +5570,8 @@ class SwonalRepository(
      * is put back as active, with the exercise and rest timer the engine had for it (the error still
      * goes to the caller), unless another session has become active in the engine meanwhile (the
      * kiosk's copy is then left for the session mirror to bring the newer one, even if it has not yet), but the reps dropped stay dropped: holding them again would reopen that Log
-     * Set race. Once the completion is saved, a later step failing leaves the workout finished. A cancelled completion is not put back either, as its write
-     * may have been saved. Another session is finished as before and leaves the current set alone.
+     * Set race. Once the completion is saved, a later step failing leaves the workout finished. The completion write
+     * is not cancellable: once the session has been taken, it is either saved or put back. Another session is finished as before and leaves the current set alone.
      */
     suspend fun completeSessionUnlessLoaded(sessionId: String): RemoteFinish {
         var engineTook: SharedSessionState? = null
@@ -5623,9 +5625,15 @@ class SwonalRepository(
         }
         var saved = false
         val completed = try {
-            localEngine.completeSession(sessionId, onSaved = { saved = true })
+            // Not cancellable: the session has been taken, so the write must run to its end, saved or
+            // failed. A cancellation could otherwise land before the commit (waiting for the DB mutex,
+            // or entering its IO context) and leave no active workout with the row unfinished, or after
+            // the commit but before [onSaved], where putting the session back would be wrong.
+            withContext(NonCancellable) {
+                localEngine.completeSession(sessionId, onSaved = { saved = true })
+            }
         } catch (e: Throwable) {
-            if (!saved && e !is CancellationException) putBack()
+            if (!saved) putBack()
             throw e
         }
         if (completed == null) {
