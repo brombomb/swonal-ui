@@ -4356,22 +4356,42 @@ class StepChangeWeightOffTest {
     @Test
     fun `a kiosk Work-In log whose saved-lifter write fails still sends the partner's weight`() = withRepo {
         startRepo()
-        workInFreeLift()
+        val sessionId = workInFreeLift()
+        // Bea's best on this exercise is 100 lb, so her Work-In weight is 85 lb (85% of it), not
+        // Alex's 40. Saved as a phone's set for her: it rotates no one and sends nothing.
+        repo.localEngine.logSet(
+            sessionId = sessionId,
+            userId = userId("Bea"),
+            exerciseId = shownExerciseId(),
+            setNumber = 1,
+            weightLb = 100.0,
+            repsCompleted = 1,
+            restSeconds = 0,
+            remote = true
+        )
+        assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId)
         daemonReports(weightOn = false)
         repo.setWeight(40.0)
-        delay(200)
+        withTimeout(5_000) { while (motorLog().none { it.startsWith("set_weight:40.0") }) delay(10) }
         clearCommands()
         // Alex logs on the kiosk: the engine rotates to Bea, then saving her as the lifter for the
-        // next launch fails. Only that save is lost: her weight still goes out.
-        repo.localEngine.beforePersistActiveUserForTest = { throw java.io.IOException("disk full") }
+        // next launch fails. Only that save is lost: her weight still goes out, flagged as a load
+        // the kiosk makes.
+        val persistFailed = AtomicBoolean(false)
+        repo.localEngine.beforePersistActiveUserForTest = {
+            persistFailed.set(true)
+            throw java.io.IOException("disk full")
+        }
         try {
             repo.logCompletedSet(8)
             withTimeout(5_000) { while (motorLog().none { it.startsWith("set_weight:") }) delay(10) }
         } finally {
             repo.localEngine.beforePersistActiveUserForTest = null
         }
+        assertTrue(persistFailed.get(), "the saved-lifter write never ran, so it never failed")
         assertEquals(userId("Bea"), repo.localEngine.getSessionState().activeUserId)
         assertTrue(motorLog().any { it.startsWith("set_weight:") }, "Bea's weight never went out: ${motorLog()}")
+        assertTrue("set_weight:85.0!" in motorLog(), "Bea's own flagged weight never went out: ${motorLog()}")
     }
 
     @Test

@@ -938,15 +938,23 @@ class RepCountPromptRepositoryTest {
             awaitTrue("the rest timer reached the kiosk") { r.uiStateFlow.value.sessionState.restTimerEndsAt == restEndsAt }
 
             // After the route has left the session, its caller is cancelled before the completion write.
-            r.afterRemoteFinishCommitForTest = { currentCoroutineContext().job.cancel() }
+            val hookRan = AtomicBoolean(false)
+            r.afterRemoteFinishCommitForTest = {
+                hookRan.set(true)
+                currentCoroutineContext().job.cancel()
+            }
+            var cancelled: kotlinx.coroutines.CancellationException? = null
             awaitTrue("the complete route went ahead") {
                 val result = try {
                     runBlocking { r.completeSessionUnlessLoaded(sessionId) }
-                } catch (e: Exception) {
-                    null // the cancellation reaching the caller
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    cancelled = e // the cancellation reaching the caller
+                    null
                 }
                 result !is SwonalRepository.RemoteFinish.Refused
             }
+            assertTrue(hookRan.get(), "the route never reached its post-take step, so nothing was cancelled there")
+            assertNotNull(cancelled, "the caller's cancellation did not reach it")
             // The kiosk and the DB agree the workout is finished: the write was not cancelled.
             val stored = runBlocking { r.localDb.getSessionWithLogs(sessionId) }!!
             assertNotNull(stored.completedAt, "the cancelled route left the workout unfinished in the DB")
@@ -1166,9 +1174,12 @@ class RepCountPromptRepositoryTest {
                     }
                     activation = t
                     t.start()
-                    Thread.sleep(300)
-                    // Still waiting on the engine's state lock when the put-back goes on to its UI write.
-                    activationBlockedThroughHook.set(t.isAlive)
+                    // setActiveSession enters no monitor but the engine's state lock, which this hook
+                    // holds: BLOCKED means the activation is waiting on it. Still waiting when the
+                    // put-back goes on to its UI write.
+                    val deadline = System.currentTimeMillis() + 5_000L
+                    while (t.state != Thread.State.BLOCKED && System.currentTimeMillis() < deadline) Thread.sleep(5)
+                    activationBlockedThroughHook.set(t.state == Thread.State.BLOCKED)
                 }
             }
             var thrown: Throwable? = null
