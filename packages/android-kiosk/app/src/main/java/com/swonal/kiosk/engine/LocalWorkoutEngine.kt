@@ -492,7 +492,8 @@ class LocalWorkoutEngine(
      * [createSession] for a start checked once its session exists (another client's): saves the
      * session and loads its lifter, but makes neither active, so a start refused at that check is
      * never shown or broadcast. The session is saved as not needing sync, so a sync push that runs
-     * before the check never exports it. [activatePreparedSession] makes them active;
+     * before the check never exports it, and it is left out of [listSessions] (History, GET
+     * /api/sessions, the JSON and CSV exports) until marked or dropped. [activatePreparedSession] makes them active;
      * [persistActiveUser] then marks the session for sync and saves the active lifter as the one
      * restored on the next launch. A refused start drops it with [discardPreparedSession].
      */

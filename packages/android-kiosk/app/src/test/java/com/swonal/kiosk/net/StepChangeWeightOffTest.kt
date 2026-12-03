@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.db.collectSyncPushRequest
 import com.swonal.kiosk.db.markPushedClean
+import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.model.CoachSuggestedAction
 import com.swonal.kiosk.model.LOAD_REFUSED_ENGAGED
 import com.swonal.kiosk.model.LOAD_REFUSED_LINK_LOST
@@ -2927,6 +2928,80 @@ class StepChangeWeightOffTest {
                 "the started session isn't queued for sync"
             )
         }
+    }
+
+    /** Ids of [userId]'s session rows, read straight from the table (no listSessions filter). */
+    private suspend fun Harness.sessionRowIds(userId: String): List<String> = repo.localEngine.db.withDb { c ->
+        c.prepare("SELECT id FROM workout_sessions WHERE user_id = ?").useStmt { s ->
+            s.bindText(1, userId)
+            buildList { while (s.step()) add(s.getText(0)) }
+        }
+    }
+
+    /** The session ids in a JSON export of [userId]'s sessions. */
+    private suspend fun Harness.exportedSessionIds(userId: String): List<String> =
+        SwonalJson.parseToJsonElement(repo.localEngine.exportSessionsJson(userId)).jsonObject["sessions"]!!
+            .let { it as kotlinx.serialization.json.JsonArray }
+            .map { it.jsonObject["id"]!!.jsonPrimitive.content }
+
+    @Test
+    fun `a phone start refused at its second check never shows its session in a JSON export`() = withRepo {
+        startRepo()
+        startRoutine()
+        val tplId = armsTemplate()
+        freshOffFrame()
+        assertFalse(repo.loadBlockedNow())
+        val bea = userId("Bea")
+        val exportedBefore = exportedSessionIds(bea)
+        var rowsInWindow: List<String>? = null
+        var exportedInWindow: List<String>? = null
+        var listedInWindow: List<String>? = null
+        repo.afterWorkoutSessionCreatedForTest = {
+            repo.afterWorkoutSessionCreatedForTest = null
+            rowsInWindow = sessionRowIds(bea)
+            exportedInWindow = exportedSessionIds(bea)
+            listedInWindow = repo.localEngine.listSessions(bea).map { it.id }
+            daemonReports(weightOn = true)
+        }
+        val start = try {
+            repo.createSessionUnlessLoaded(bea, tplId)
+        } finally {
+            repo.afterWorkoutSessionCreatedForTest = null
+        }
+        assertTrue(start is SwonalRepository.RemoteStart.Refused, "the start wasn't refused: $start")
+        assertEquals(1, rowsInWindow?.size, "no prepared session in the window: $rowsInWindow")
+        assertEquals(exportedBefore, exportedInWindow, "the prepared session was exported")
+        assertEquals(emptyList<String>(), listedInWindow, "the prepared session was listed")
+        assertEquals(exportedBefore, exportedSessionIds(bea))
+        assertEquals(emptyList<String>(), sessionRowIds(bea), "the refused session stayed")
+    }
+
+    @Test
+    fun `a phone start admitted at its second check shows its session in a JSON export only once marked`() = withRepo {
+        startRepo()
+        startRoutine()
+        val tplId = armsTemplate()
+        freshOffFrame()
+        assertFalse(repo.loadBlockedNow())
+        val bea = userId("Bea")
+        var rowsInWindow: List<String>? = null
+        var exportedInWindow: List<String>? = null
+        repo.afterWorkoutSessionCreatedForTest = {
+            repo.afterWorkoutSessionCreatedForTest = null
+            rowsInWindow = sessionRowIds(bea)
+            exportedInWindow = exportedSessionIds(bea)
+        }
+        val start = try {
+            repo.createSessionUnlessLoaded(bea, tplId)
+        } finally {
+            repo.afterWorkoutSessionCreatedForTest = null
+        }
+        assertTrue(start is SwonalRepository.RemoteStart.Created, "the start failed: $start")
+        val created = (start as SwonalRepository.RemoteStart.Created).session.id
+        assertEquals(listOf(created), rowsInWindow)
+        assertEquals(emptyList<String>(), exportedInWindow, "exported before the start was admitted")
+        assertEquals(listOf(created), exportedSessionIds(bea), "the admitted session isn't exported")
+        assertEquals(listOf(created), repo.localEngine.listSessions(bea).map { it.id })
     }
 
     @Test
