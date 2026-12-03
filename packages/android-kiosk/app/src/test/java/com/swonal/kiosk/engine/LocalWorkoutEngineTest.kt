@@ -612,4 +612,37 @@ class LocalWorkoutEngineTest {
         assertEquals(0, repsResetCount)
         assertEquals(2, engine.listSessions(alex.id).first { it.id == session.id }.setLogs.size)
     }
+
+    @Test
+    fun `a lifter saved late doesn't overwrite a newer remote start's lifter`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val (alex, taylor) = engine.getAppState(daemonConnected = true).users
+        val pa = engine.prepareSession(alex.id)
+        val pb = engine.prepareSession(taylor.id)
+        engine.activatePreparedSession(pa)
+        engine.activatePreparedSession(pb)
+        // The saves finish in the opposite order to the activations.
+        engine.persistActiveUser(pb)
+        engine.persistActiveUser(pa)
+
+        assertEquals(taylor.id, engine.getSessionState().activeUserId)
+        assertEquals(taylor.id, db.getSetting(LocalWorkoutEngine.SETTING_ACTIVE_USER_ID))
+        val relaunched = LocalWorkoutEngine(db = db)
+        relaunched.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        assertEquals(taylor.id, relaunched.getSessionState().activeUserId)
+    }
+
+    @Test
+    fun `a switch's late save doesn't overwrite a remote start's lifter made after it`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val (alex, taylor) = engine.getAppState(daemonConnected = true).users
+        val pb = engine.prepareSession(taylor.id)
+        engine.activateUser(alex) // the switch
+        engine.activatePreparedSession(pb) // a remote start lands before the switch saves
+        engine.persistActiveUser(pb)
+        engine.persistCurrentActiveUser() // the switch's save, finishing last
+
+        assertEquals(taylor.id, engine.getSessionState().activeUserId)
+        assertEquals(taylor.id, db.getSetting(LocalWorkoutEngine.SETTING_ACTIVE_USER_ID))
+    }
 }

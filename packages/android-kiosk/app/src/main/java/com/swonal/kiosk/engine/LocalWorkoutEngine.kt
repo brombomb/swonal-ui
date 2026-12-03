@@ -28,6 +28,8 @@ import com.swonal.kiosk.util.IsoTime
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -60,6 +62,9 @@ class LocalWorkoutEngine(
     private val daemonSetLifterWeight: ((userId: String, weightLb: Double, profile: String, modifierPct: Int) -> Unit)? = null
 ) {
     private val stateLock = Any()
+
+    /** Orders the saves of the active lifter: see [persistCurrentActiveUser]. */
+    private val activeUserPersistMutex = Mutex()
 
     @Volatile
     private var sessionState = SharedSessionState()
@@ -142,8 +147,9 @@ class LocalWorkoutEngine(
 
     suspend fun setActiveUser(userId: String): SharedSessionState {
         val user = findUser(userId) ?: return getSessionState()
-        persistActiveUserId(user.id)
-        return activateUser(user)
+        val state = activateUser(user)
+        persistCurrentActiveUser()
+        return state
     }
 
     /** The lifter [userId], or null if there is none: looked up before [activateUser]. */
@@ -151,7 +157,8 @@ class LocalWorkoutEngine(
 
     /**
      * Makes [user] the active lifter, as [setActiveUser] does, without saving it for the next
-     * launch ([persistActiveUserId]). Doesn't suspend, so it can run under a caller's lock.
+     * launch: call [persistCurrentActiveUser] after it, outside the caller's lock. Doesn't
+     * suspend, so it can run under a caller's lock.
      */
     fun activateUser(user: User): SharedSessionState =
         updateSessionState {
@@ -159,8 +166,18 @@ class LocalWorkoutEngine(
             copy(activeUserId = user.id, activePartnerIndex = idx)
         }
 
-    /** Saves [userId] as the active lifter for the next launch. */
-    suspend fun persistActiveUserId(userId: String) = db.setSetting(SETTING_ACTIVE_USER_ID, userId)
+    /**
+     * Saves the engine's current active lifter (not one a caller captured) for the next launch.
+     * Every change of the active lifter is followed by this; the read and the write happen together
+     * under [activeUserPersistMutex], so the last save to finish follows the last change and the
+     * saved lifter ends up matching the engine whatever order concurrent saves finish in (a remote
+     * start racing another one, or a lifter switch). Takes stateLock only for the read: never call
+     * it under telemetryLock.
+     */
+    suspend fun persistCurrentActiveUser() = activeUserPersistMutex.withLock {
+        val id = getSessionState().activeUserId
+        if (id.isNotBlank()) db.setSetting(SETTING_ACTIVE_USER_ID, id)
+    }
 
     fun setPartnerMode(enabled: Boolean, partnerUserIds: List<String>? = null): SharedSessionState {
         return updateSessionState {
@@ -461,14 +478,16 @@ class LocalWorkoutEngine(
      * [createSession] for a start checked once its session exists (another client's): saves the
      * session and loads its lifter, but makes neither active, so a start refused at that check is
      * never shown or broadcast. [activatePreparedSession] makes them active; [persistActiveUser]
-     * then saves the lifter as the one restored on the next launch.
+     * then saves the active lifter as the one restored on the next launch.
      */
     suspend fun prepareSession(userId: String, templateId: String? = null): PreparedSession =
         PreparedSession(db.createSession(userId, templateId), db.getUserById(userId))
 
     /**
      * Makes [prepared]'s session and lifter active in one publish, as [createSession] does with
-     * [setActiveUser] and [setActiveSession]. Doesn't suspend, so it can run under a caller's lock.
+     * [setActiveUser] and [setActiveSession]. Doesn't save the lifter for the next launch: call
+     * [persistActiveUser] after it, outside the caller's lock. Doesn't suspend, so it can run under
+     * a caller's lock.
      */
     fun activatePreparedSession(prepared: PreparedSession): SharedSessionState =
         updateSessionState {
@@ -477,9 +496,14 @@ class LocalWorkoutEngine(
             copy(activeUserId = user.id, activePartnerIndex = idx, activeSessionId = prepared.session.id)
         }
 
-    /** Saves [prepared]'s lifter as the active one for the next launch, as [setActiveUser] does. */
+    /**
+     * Saves the active lifter for the next launch after [prepared] was activated, as [setActiveUser]
+     * does. Writes the engine's current lifter ([persistCurrentActiveUser]), not [prepared]'s: a
+     * newer start or switch may already have replaced it, and its save must not be undone by this
+     * one finishing later. Nothing is saved for a start with no lifter.
+     */
     suspend fun persistActiveUser(prepared: PreparedSession) {
-        prepared.user?.let { db.setSetting(SETTING_ACTIVE_USER_ID, it.id) }
+        if (prepared.user != null) persistCurrentActiveUser()
     }
 
     /** Drops a session a workout start made but never used (no sets, not synced). No event. */
@@ -545,7 +569,7 @@ class LocalWorkoutEngine(
             val nextIdx = (curState.activePartnerIndex + 1) % curState.partnerUserIds.size
             val nextUserId = curState.partnerUserIds[nextIdx]
             updateSessionState { copy(activePartnerIndex = nextIdx, activeUserId = nextUserId) }
-            db.setSetting(SETTING_ACTIVE_USER_ID, nextUserId)
+            persistCurrentActiveUser()
 
             beforeWorkInPartnerWeightForTest?.invoke()
             val partnerTargetLb = partnerTargetLb(nextUserId, exerciseId, safeWeight, mode, modifierPct)

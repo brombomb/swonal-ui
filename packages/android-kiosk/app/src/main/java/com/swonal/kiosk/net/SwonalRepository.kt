@@ -3905,7 +3905,7 @@ class SwonalRepository(
                     val nextState = user?.let { localEngine.activateUser(it) } ?: localEngine.getSessionState()
                     _uiStateFlow.update { it.copy(sessionState = nextState) }
                 }
-                user?.let { localEngine.persistActiveUserId(it.id) }
+                if (user != null) localEngine.persistCurrentActiveUser()
                 afterSwitchPublishedForTest?.invoke()
                 // The held count belongs to the previous user: drop it now, not on the next telemetry frame.
                 syncSetRepKey()
