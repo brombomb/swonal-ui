@@ -3765,7 +3765,7 @@ class StepChangeWeightOffTest {
     }
 
     @Test
-    fun `a partner weight owed after a lifter switch during its lookup never goes out for the new lifter`() = withRepo {
+    fun `a partner weight a refusal would owe after a lifter switch during its lookup is never sent or owed`() = withRepo {
         startRepo()
         // A third lifter with no history, so picking him suggests no weight of his own.
         repo.localEngine.createUser("Cal")
@@ -3775,27 +3775,66 @@ class StepChangeWeightOffTest {
         delay(200)
         val cal = userId("Cal")
         // Alex logs on the kiosk: the engine rotates to Bea, and while it looks up her weight Cal is
-        // picked (a switch goes ahead). Bea's weight then goes out, flagged, and the daemon refuses
-        // it (the weight came on), so it is owed: as Bea's, not Cal's.
+        // picked (a switch goes ahead). Bea is no longer the lifter, so her weight never goes out
+        // (the daemon would refuse it here, leaving it owed) and nothing is owed for Cal.
+        val switched = AtomicBoolean(false)
         repo.localEngine.beforeWorkInPartnerWeightForTest = {
             repo.localEngine.beforeWorkInPartnerWeightForTest = null
             repo.switchUser(cal)
             withTimeout(5_000) { while (repo.localEngine.getSessionState().activeUserId != cal) delay(10) }
+            clearCommands()
+            switched.set(true)
         }
         refuseLoads.set("ENGAGED")
         try {
             repo.logCompletedSet(8)
-            awaitOwedWeight(40.0)
+            withTimeout(5_000) { while (!switched.get()) delay(10) }
+            streamFrames(weightOn = false, forMs = 600)
         } finally {
             repo.localEngine.beforeWorkInPartnerWeightForTest = null
             refuseLoads.set(null)
         }
         assertEquals(cal, repo.localEngine.getSessionState().activeUserId)
+        assertTrue(motorLog().none { it.startsWith("set_weight:") }, "Bea's weight went out for Cal: ${motorLog()}")
+        assertNull(repo.owedWeightForTest())
 
         daemonReports(weightOn = true)
         clearCommands()
         streamFrames(weightOn = false, forMs = 600)
         assertTrue(motorLog().none { it.startsWith("set_weight:40.0") }, "Bea's weight went out for Cal: ${motorLog()}")
+        assertNull(repo.owedWeightForTest())
+    }
+
+    @Test
+    fun `a partner weight is not sent once another lifter is picked during its lookup`() = withRepo {
+        startRepo()
+        // A third lifter with no history, so picking him suggests no weight of his own.
+        repo.localEngine.createUser("Cal")
+        workInFreeLift()
+        daemonReports(weightOn = false)
+        repo.setWeight(40.0)
+        delay(200)
+        val cal = userId("Cal")
+        // Alex logs on the kiosk: the engine rotates to Bea, and while it looks up her weight Cal is
+        // picked. The weight is off and the board takes any load, so a send would put Bea's
+        // weight on Cal: none may go out.
+        val switched = AtomicBoolean(false)
+        repo.localEngine.beforeWorkInPartnerWeightForTest = {
+            repo.localEngine.beforeWorkInPartnerWeightForTest = null
+            repo.switchUser(cal)
+            withTimeout(5_000) { while (repo.localEngine.getSessionState().activeUserId != cal) delay(10) }
+            clearCommands()
+            switched.set(true)
+        }
+        try {
+            repo.logCompletedSet(8)
+            withTimeout(5_000) { while (!switched.get()) delay(10) }
+            streamFrames(weightOn = false, forMs = 600)
+        } finally {
+            repo.localEngine.beforeWorkInPartnerWeightForTest = null
+        }
+        assertEquals(cal, repo.localEngine.getSessionState().activeUserId)
+        assertTrue(motorLog().none { it.startsWith("set_weight:") }, "Bea's weight went out for Cal: ${motorLog()}")
         assertNull(repo.owedWeightForTest())
     }
 

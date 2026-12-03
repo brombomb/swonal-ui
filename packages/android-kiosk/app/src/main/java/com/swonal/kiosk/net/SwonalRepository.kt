@@ -382,12 +382,13 @@ class SwonalRepository(
     val localEngine: LocalWorkoutEngine = LocalWorkoutEngine(
         db = localDb,
         // A Work-In partner's weight, inside the set's log: the log follows it up (a free lift sends it
-        // again if it is still owed, a routine's advance holds the step), so it isn't owed here. Once
-        // sent, the weight is the partner's only ([lifterId], the lifter the engine rotated to, not
-        // the active one read back: another switch can land while it looks the weight up), so a
-        // refusal's owed copy never goes out for another lifter.
+        // again if it is still owed, a routine's advance holds the step), so it isn't owed here. It
+        // goes out only while the partner ([lifterId], the lifter the engine rotated to) is still the
+        // active lifter, checked under telemetryLock together with the send: another switch can land
+        // while the engine looks the weight up, and then nothing goes out. Once sent, the weight is
+        // the partner's only, so a refusal's owed copy never goes out for another lifter.
         daemonSetLifterWeight = { lifterId, w, p, m ->
-            sendLifterWeight({ lifterId }) {
+            sendLifterWeight(lifterId) {
                 setWeightTracked(w, p, m, allowWhileEngaged = false, owedIfLinkLost = false)
             }
         },
@@ -2890,20 +2891,27 @@ class SwonalRepository(
     }
 
     /**
-     * Runs [send] (a [setWeightTracked] of a Work-In partner's weight) and, if it made a new weight
-     * intent (sent, or owed), registers that one for [lifterId] only ([registerLifterWeightIntent]).
-     * The intent is the one the send took itself, not [weightIntentSeq] read afterwards: another
-     * thread's weight (say a Coach delta) can go out in between, and must not be scoped to this
-     * lifter, or picking another lifter would drop it. A send no link took and nothing owed
-     * registers nothing, so an older weight is never scoped to this lifter.
+     * Runs [send] (a [setWeightTracked] of a Work-In partner's weight) only while [lifterId] is still
+     * the active lifter, and, if it made a new weight intent (sent, or owed), registers that one for
+     * [lifterId] only ([registerLifterWeightIntent]). The check, the send and the registration are
+     * one step under [telemetryLock], the lock [switchUser] holds while it publishes the active
+     * lifter and ends the old intent ([endLifterWeightIntent]): a switch lands either before it
+     * (nothing goes out or is owed: [MotorSend.REFUSED]) or after it (the registered intent is
+     * ended, so a refusal's owed copy is dropped). The intent is the one the send took itself, not
+     * [weightIntentSeq] read afterwards: another thread's weight (say a Coach delta) can go out in
+     * between, and must not be scoped to this lifter, or picking another lifter would drop it. A
+     * send no link took and nothing owed registers nothing, so an older weight is never scoped to
+     * this lifter. Never call it under [weightSendLock] (lock order: telemetryLock, then weightSendLock).
      */
-    private fun sendLifterWeight(lifterId: () -> String, send: () -> WeightSendResult): MotorSend {
-        val sent = send()
-        afterLifterWeightSendForTest?.invoke()
-        val seq = sent.seq
-        if (sent.result != MotorSend.REFUSED && seq != null) registerLifterWeightIntent(lifterId(), seq)
-        return sent.result
-    }
+    private fun sendLifterWeight(lifterId: String, send: () -> WeightSendResult): MotorSend =
+        synchronized(telemetryLock) {
+            if (lifterId.isBlank() || localEngine.getSessionState().activeUserId != lifterId) return MotorSend.REFUSED
+            val sent = send()
+            afterLifterWeightSendForTest?.invoke()
+            val seq = sent.seq
+            if (sent.result != MotorSend.REFUSED && seq != null) registerLifterWeightIntent(lifterId, seq)
+            sent.result
+        }
 
     /** What [setWeightTracked] did, and the [weightIntentSeq] it took (sent, or owed), or null if none. */
     private class WeightSendResult(val result: MotorSend, val seq: Long?)
@@ -5074,7 +5082,7 @@ class SwonalRepository(
                         )
                     } else {
                         // Sent, or owed while the board link is down: for the partner rotated to only.
-                        sendLifterWeight({ rotation.rotatedToUserId }) {
+                        sendLifterWeight(rotation.rotatedToUserId) {
                             setWeightTracked(rotation.targetWeightLb, telemetry.profileMode, telemetry.modifierPct, allowWhileEngaged = false)
                         }
                     }
@@ -5147,7 +5155,7 @@ class SwonalRepository(
                                     allowWhileEngaged = false, owedIfLinkLost = false
                                 )
                                 // For the partner rotated to only.
-                                rotationWeightOwed && onRotatedLifter() -> sendLifterWeight({ rotation.rotatedToUserId }) {
+                                rotationWeightOwed && onRotatedLifter() -> sendLifterWeight(rotation.rotatedToUserId) {
                                     setWeightTracked(
                                         rotation.targetWeightLb, telemetry.profileMode, telemetry.modifierPct,
                                         allowWhileEngaged = false, owedIfLinkLost = false
