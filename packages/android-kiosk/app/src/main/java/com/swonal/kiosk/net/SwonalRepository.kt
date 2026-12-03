@@ -5572,18 +5572,25 @@ class SwonalRepository(
         // shown it yet, the kiosk's copy must not show this one over it, or a Log Set in that window
         // would log into this workout.
         fun putBack() = synchronized(telemetryLock) {
-            val engineNow = engineTook?.let { localEngine.restoreActiveSession(it) } ?: localEngine.getSessionState()
+            engineTook?.let { localEngine.restoreActiveSession(it) }
             if (!uiHad) return@synchronized
-            val active = engineNow.activeSessionId
-            // Another session is active in the engine: the mirror brings it, never show this one over it.
-            if (active != null && active != sessionId) return@synchronized
-            _uiStateFlow.update {
-                when {
-                    it.sessionState.activeSessionId != null -> it
-                    // The engine has it back: take its state, exercise and rest timer included.
-                    active == sessionId -> it.copy(sessionState = engineNow)
-                    // Only the kiosk's copy had it (the engine had none active): put back the id alone.
-                    else -> it.copy(sessionState = it.sessionState.copy(activeSessionId = sessionId))
+            beforePutBackUiForTest?.invoke()
+            // Decided and written under the engine's state lock, which every session activation takes
+            // (the kiosk's own start activates without telemetryLock): one that lands before this sees
+            // its session here, and one that lands after publishes it after this write, so the mirror
+            // then brings it over whatever this put back.
+            localEngine.withSessionStateLocked { engineNow ->
+                val active = engineNow.activeSessionId
+                // Another session is active in the engine: the mirror brings it, never show this one over it.
+                if (active != null && active != sessionId) return@withSessionStateLocked
+                _uiStateFlow.update {
+                    when {
+                        it.sessionState.activeSessionId != null -> it
+                        // The engine has it back: take its state, exercise and rest timer included.
+                        active == sessionId -> it.copy(sessionState = engineNow)
+                        // Only the kiosk's copy had it (the engine had none active): put back the id alone.
+                        else -> it.copy(sessionState = it.sessionState.copy(activeSessionId = sessionId))
+                    }
                 }
             }
         }
@@ -5600,6 +5607,13 @@ class SwonalRepository(
         }
         return RemoteFinish.Completed(completed)
     }
+
+    /**
+     * Unit tests only: runs in a failed [completeSessionUnlessLoaded]'s put-back after the engine's
+     * restore, before the kiosk's copy is decided (under telemetryLock, not the engine's state lock).
+     */
+    @Volatile
+    internal var beforePutBackUiForTest: (() -> Unit)? = null
 
     /** Unit tests only: runs in [completeSessionUnlessLoaded] after its commit, before the engine completes the session. */
     @Volatile

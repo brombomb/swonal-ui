@@ -1022,6 +1022,67 @@ class RepCountPromptRepositoryTest {
     }
 
     @Test
+    fun `a client's failed finish never shows the old workout over one activated before its put-back is decided`() {
+        val daemon = newLocalDaemon(scope)
+        val r = newRepo(scope, daemon)
+        try {
+            r.start()
+            connectWeightOff(daemon)
+            r.logCompletedSet(5) // first set: creates the session
+            awaitTrue("first set logged") { loggedReps == listOf(5) }
+            val sessionId = r.uiStateFlow.value.sessionState.activeSessionId!!
+
+            // The engine-to-kiosk session mirror is held once armed, so the kiosk's copy shows exactly
+            // what the failed finish leaves it.
+            val armed = AtomicBoolean(false)
+            val release = CountDownLatch(1)
+            r.sessionMirrorForTest = { apply ->
+                if (armed.get()) release.await(5, TimeUnit.SECONDS)
+                apply()
+            }
+            r.afterRemoteFinishCommitForTest = {
+                armed.set(true)
+                r.localDb.withTx {
+                    it.execSQL(
+                        "CREATE TRIGGER IF NOT EXISTS fail_complete BEFORE UPDATE ON workout_sessions " +
+                            "BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END"
+                    )
+                }
+            }
+            // After the engine has the old session back, another session is activated (as the kiosk's
+            // own start does, without telemetryLock) before the kiosk's copy is put back.
+            r.beforePutBackUiForTest = { r.localEngine.setActiveSession("S2", "ex-2") }
+            var thrown: Throwable? = null
+            awaitTrue("the complete route went ahead") {
+                val result = try {
+                    runBlocking { r.completeSessionUnlessLoaded(sessionId) }
+                } catch (e: Exception) {
+                    thrown = e
+                    null
+                }
+                result !is SwonalRepository.RemoteFinish.Refused
+            }
+            assertTrue(thrown != null, "the failed write did not reach the route")
+            assertNotEquals(
+                sessionId,
+                r.uiStateFlow.value.sessionState.activeSessionId,
+                "the failed finish showed the old workout over one activated before its put-back"
+            )
+            assertEquals("S2", r.localEngine.getSessionState().activeSessionId)
+
+            armed.set(false)
+            release.countDown()
+            awaitTrue("the mirror shows the newer session") {
+                r.uiStateFlow.value.sessionState.activeSessionId == "S2"
+            }
+        } finally {
+            r.beforePutBackUiForTest = null
+            r.sessionMirrorForTest = null
+            daemon.stop()
+        }
+    }
+
+    @Test
     fun `a client's complete route that fails after the completion is saved leaves the workout finished`() {
         val daemon = newLocalDaemon(scope)
         val r = newRepo(scope, daemon)
