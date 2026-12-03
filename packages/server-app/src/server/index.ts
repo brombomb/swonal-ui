@@ -302,7 +302,12 @@ export async function createSwonalServer(
    * to every other /ws client, so none takes it for a refusal of its own load (a kiosk would back off and owe a
    * weight it never sent). Only one refusal per forwarded set_weight is relayed this way. With two set_weights in
    * flight within one round trip the first refusal goes to the later sender as its own (and to the earlier one
-   * marked), and the second to every client as it came, so the earlier sender still gets one unmarked.
+   * marked), and the second to every client as it came, so the earlier sender still gets one unmarked. With only
+   * one of them refused, that refusal can be attributed to the wrong sender, but harmlessly: a refusal goes to the
+   * newest forward, so a misattributed one is always the earlier forward's, and the daemon applies commands in
+   * arrival order, so the later, accepted weight is the one on the motor, the newest pick. The earlier sender owing
+   * nothing is then right: owing its weight would put the older weight back at the next weight-off. Matching each
+   * refusal to its send exactly would need a request id echoed by the daemon.
    */
   const relayClientRefusal = (msg: Record<string, unknown>, sender: WebSocket) => {
     const own = JSON.stringify(msg);
