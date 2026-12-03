@@ -31,6 +31,7 @@ import com.swonal.kiosk.net.UpdateCheckResult
 import com.swonal.kiosk.server.EmbeddedSwonalServer
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalThemeTokens
+import com.swonal.kiosk.ui.MainActivity
 import com.swonal.kiosk.ui.PressFeedback
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.ScreenSleepPolicy
@@ -744,7 +745,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 }.apply {
                     textSize = 11.5f
                     alpha = if (b.availableNow) 1.0f else 0.55f
-                    layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                    minHeight = dp(48)
+                    layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
                         if (idx < backends.lastIndex) marginEnd = dp(6)
                     }
                 })
@@ -797,7 +799,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                     renderTtsPills()
                 }.apply {
                     textSize = 12f
-                    layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                    minHeight = dp(48)
+                    layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
                         if (idx == 0) marginEnd = dp(8)
                     }
                 })
@@ -916,9 +919,15 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             viewLifecycleOwner.lifecycleScope.launch {
                 persistCallConfig().onSuccess {
                     hermesTokenInput.setText("")
-                    if (!isAdded) return@launch
+                    if (!isAdded || isStateSaved || parentFragmentManager.isStateSaved) return@launch
+                    val fm = parentFragmentManager
+                    val hostActivity = activity as? MainActivity
                     dismiss()
-                    AgentCallDialog().show(parentFragmentManager, "agent_call")
+                    if (hostActivity != null) {
+                        hostActivity.openAgentCallDialog()
+                    } else if (!fm.isStateSaved && fm.findFragmentByTag("agent_call") == null) {
+                        AgentCallDialog().show(fm, "agent_call")
+                    }
                 }.onFailure { err ->
                     callStatusTv.visibility = View.VISIBLE
                     callStatusTv.setTextColor(p.criticalText)

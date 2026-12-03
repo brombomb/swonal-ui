@@ -134,4 +134,5 @@ interface AgentCallTransport {
     suspend fun synthesizeSpeech(text: String): ByteArray?
     suspend fun testConnection(config: ResolvedAgentCallConfig): Pair<Boolean, String>
     suspend fun disconnect()
+    fun close() {}
 }

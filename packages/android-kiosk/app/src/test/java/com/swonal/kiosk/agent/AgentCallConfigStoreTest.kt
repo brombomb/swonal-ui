@@ -3,11 +3,14 @@ package com.swonal.kiosk.agent
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.util.PlaintextTestCipher
 import com.swonal.kiosk.util.SecretCipher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -64,7 +67,7 @@ class AgentCallConfigStoreTest {
     }
 
     @Test
-    fun `rejects loopback and non-http URLs`() {
+    fun `rejects loopback, non-http, query, fragment, and public cleartext URLs`() {
         assertThrows(IllegalArgumentException::class.java) {
             runBlocking {
                 store.saveConfig(hermesBaseUrl = "http://127.0.0.1:8765")
@@ -75,5 +78,63 @@ class AgentCallConfigStoreTest {
                 store.saveConfig(hermesBaseUrl = "ftp://192.168.1.50:21")
             }
         }
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                store.saveConfig(hermesBaseUrl = "https://gateway.example.com?region=west")
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                store.saveConfig(hermesBaseUrl = "https://gateway.example.com/#frag")
+            }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking {
+                store.saveConfig(hermesBaseUrl = "http://gateway.example.com")
+            }
+        }
+    }
+
+    @Test
+    fun `masks short tokens as null and clears stored credential when gateway URL changes`() = runBlocking {
+        val shortSaved = store.saveConfig(
+            hermesBaseUrl = "https://gateway.example.com/hermes",
+            hermesToken = "abcd"
+        )
+        assertTrue(shortSaved.hasToken)
+        assertNull(shortSaved.tokenHint)
+
+        val sameUrlEdit = store.saveConfig(
+            hermesBaseUrl = "https://gateway.example.com/hermes/",
+            handsFree = false
+        )
+        assertTrue(sameUrlEdit.hasToken)
+        assertFalse(sameUrlEdit.handsFree)
+
+        val changedUrlEdit = store.saveConfig(
+            hermesBaseUrl = "https://other.example.com/hermes"
+        )
+        assertFalse(changedUrlEdit.hasToken)
+        assertNull(changedUrlEdit.tokenHint)
+        assertEquals("", store.getResolvedConfig().hermesToken)
+    }
+
+    @Test
+    fun `concurrent partial saves preserve independent fields atomically`() = runBlocking {
+        store.saveConfig(
+            hermesBaseUrl = "http://192.168.1.50:9119",
+            hermesToken = "secret-token-1234",
+            handsFree = true,
+            injectWorkoutContext = true
+        )
+        listOf(
+            async { store.saveConfig(handsFree = false) },
+            async { store.saveConfig(injectWorkoutContext = false) }
+        ).awaitAll()
+
+        val pub = store.getPublicConfig()
+        assertFalse(pub.handsFree)
+        assertFalse(pub.injectWorkoutContext)
+        assertTrue(pub.hasToken)
     }
 }

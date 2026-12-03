@@ -419,6 +419,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    fun pauseInlineVoiceForCall() {
+        if (inlineVoiceActive) {
+            stopInlineVoiceControl()
+        }
+    }
+
+    fun openAgentCallDialog() {
+        pauseInlineVoiceForCall()
+        showDialogOnce("agent_call") { com.swonal.kiosk.ui.dialogs.AgentCallDialog() }
+    }
+
     private fun stopInlineVoiceControl() {
         inlineVoiceActive = false
         inlineVoiceLoading = false
@@ -783,10 +794,7 @@ class MainActivity : AppCompatActivity() {
             toggleInlineVoiceControl()
         }
         binding.btnCallAgent.setOnClickListener {
-            if (inlineVoiceActive) {
-                stopInlineVoiceControl()
-            }
-            showDialogOnce("agent_call") { com.swonal.kiosk.ui.dialogs.AgentCallDialog() }
+            openAgentCallDialog()
         }
         binding.btnCoachSuggestedAction.setOnClickListener {
             val act = repo.uiStateFlow.value.coachAction ?: return@setOnClickListener

@@ -1,37 +1,59 @@
 package com.swonal.kiosk.agent
 
 import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.net.SwonalPreferences
 import com.swonal.kiosk.util.Base64Compat
+import com.swonal.kiosk.util.UrlSecurity
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import java.net.URL
 import java.net.URLEncoder
+import java.util.Locale
 
 /**
  * JSON-RPC 2.0 wire encoder/decoder for the Hermes Gateway WebSocket protocol (`hermes-gateway-v1`).
  */
 object HermesRpcCodec {
 
+    fun validateBaseUrl(rawUrl: String, allowLoopback: Boolean = true): String {
+        val sanitized = UrlSecurity.sanitizeExternalUrl(rawUrl, allowLoopback = allowLoopback)
+        if (sanitized.isEmpty()) {
+            throw IllegalArgumentException("Hermes Gateway URL is required")
+        }
+        val parsed = runCatching { URL(sanitized) }.getOrNull()
+            ?: throw IllegalArgumentException("Hermes Gateway URL must be a valid http:// or https:// URL")
+        if (parsed.query != null || parsed.ref != null || sanitized.contains('?') || sanitized.contains('#')) {
+            throw IllegalArgumentException("Hermes Gateway URL must not contain query parameters or fragments")
+        }
+        val proto = parsed.protocol.lowercase(Locale.US)
+        val host = parsed.host.orEmpty()
+        if (proto != "https" && !SwonalPreferences.isLoopbackOrPrivateHost(host)) {
+            throw IllegalArgumentException("Public Hermes Gateway URLs must use https:// (http:// is allowed only on LAN/private hosts)")
+        }
+        return sanitized
+    }
+
     fun buildWsUrl(baseUrl: String): String {
-        val trimmed = baseUrl.trim().removeSuffix("/")
+        val validated = validateBaseUrl(baseUrl, allowLoopback = true)
         val wsBase = when {
-            trimmed.startsWith("https://", ignoreCase = true) -> "wss://" + trimmed.substring(8)
-            trimmed.startsWith("http://", ignoreCase = true) -> "ws://" + trimmed.substring(7)
-            else -> trimmed
+            validated.startsWith("https://", ignoreCase = true) -> "wss://" + validated.substring(8)
+            validated.startsWith("http://", ignoreCase = true) -> "ws://" + validated.substring(7)
+            else -> validated
         }
         return "$wsBase/api/ws"
     }
 
     fun buildWsUrlWithTicket(baseUrl: String, ticket: String): String {
-        val trimmed = baseUrl.trim().removeSuffix("/")
+        val validated = validateBaseUrl(baseUrl, allowLoopback = true)
         val wsBase = when {
-            trimmed.startsWith("https://", ignoreCase = true) -> "wss://" + trimmed.substring(8)
-            trimmed.startsWith("http://", ignoreCase = true) -> "ws://" + trimmed.substring(7)
-            else -> trimmed
+            validated.startsWith("https://", ignoreCase = true) -> "wss://" + validated.substring(8)
+            validated.startsWith("http://", ignoreCase = true) -> "ws://" + validated.substring(7)
+            else -> validated
         }
         val encoded = URLEncoder.encode(ticket, "UTF-8").replace("+", "%20")
         return "$wsBase/api/ws?ticket=$encoded"
@@ -119,16 +141,20 @@ object HermesRpcCodec {
 
     fun extractSessionIdFromResult(raw: String, expectedId: String?): String? {
         if (expectedId.isNullOrBlank()) return null
-        val obj = runCatching { SwonalJson.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
-        if (obj["id"]?.jsonPrimitive?.contentOrNull != expectedId) return null
-        val res = obj["result"] as? JsonObject ?: return null
-        return res["session_id"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+        return runCatching {
+            val obj = SwonalJson.parseToJsonElement(raw) as? JsonObject ?: return null
+            if (obj["id"].asStringOrNull() != expectedId) return null
+            val res = obj["result"] as? JsonObject ?: return null
+            res["session_id"].asStringOrNull()?.takeIf { it.isNotBlank() }
+        }.getOrNull()
     }
 
     fun isRpcErrorForId(raw: String, expectedId: String?): Boolean {
         if (expectedId.isNullOrBlank()) return false
-        val obj = runCatching { SwonalJson.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return false
-        return obj["id"]?.jsonPrimitive?.contentOrNull == expectedId && obj["error"] is JsonObject
+        return runCatching {
+            val obj = SwonalJson.parseToJsonElement(raw) as? JsonObject ?: return false
+            obj["id"].asStringOrNull() == expectedId && obj["error"] is JsonObject
+        }.getOrDefault(false)
     }
 
     fun buildPromptSubmitRequest(id: String, sessionId: String, text: String): String =
@@ -162,36 +188,37 @@ object HermesRpcCodec {
             }
         )
 
-    fun parseIncomingFrame(raw: String, currentTurnId: String?): AgentCallEvent? {
-        val obj = runCatching { SwonalJson.parseToJsonElement(raw).jsonObject }.getOrNull() ?: return null
+    fun parseIncomingFrame(raw: String, currentTurnId: String?): AgentCallEvent? = runCatching {
+        val obj = SwonalJson.parseToJsonElement(raw) as? JsonObject ?: return null
 
         val errObj = obj["error"] as? JsonObject
         if (errObj != null) {
-            val msg = errObj["message"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+            val msg = errObj["message"].asStringOrNull()?.takeIf { it.isNotBlank() }
                 ?: "Hermes gateway error"
             return AgentCallEvent.Error(msg, recoverable = true)
         }
 
-        val method = obj["method"]?.jsonPrimitive?.contentOrNull ?: return null
+        val method = obj["method"].asStringOrNull() ?: return null
         val params = obj["params"] as? JsonObject
 
         // Hermes wraps all server notifications inside `method: "event"` with `params.type` and `params.payload`.
         val eventName: String
         val eventData: JsonObject?
         val wrappedSessionId: String?
-        if (method == "event" && params?.get("type")?.jsonPrimitive?.contentOrNull != null) {
-            eventName = params["type"]?.jsonPrimitive?.contentOrNull!!
-            eventData = (params["payload"] as? JsonObject) ?: params
-            wrappedSessionId = params["session_id"]?.jsonPrimitive?.contentOrNull
+        val paramsType = params?.get("type").asStringOrNull()
+        if (method == "event" && paramsType != null) {
+            eventName = paramsType
+            eventData = (params?.get("payload") as? JsonObject) ?: params
+            wrappedSessionId = params?.get("session_id").asStringOrNull()
         } else {
             eventName = method
             eventData = params
-            wrappedSessionId = params?.get("session_id")?.jsonPrimitive?.contentOrNull
+            wrappedSessionId = params?.get("session_id").asStringOrNull()
         }
 
-        return when (eventName) {
+        when (eventName) {
             "gateway.ready" -> {
-                val version = eventData?.get("version")?.jsonPrimitive?.contentOrNull
+                val version = eventData?.get("version").asStringOrNull()
                 AgentCallEvent.Connected(serverVersion = version)
             }
 
@@ -201,9 +228,9 @@ object HermesRpcCodec {
             }
 
             "message.delta", "assistant.delta", "text.delta" -> {
-                val delta = eventData?.get("delta")?.jsonPrimitive?.contentOrNull
-                    ?: eventData?.get("text")?.jsonPrimitive?.contentOrNull
-                    ?: eventData?.get("content")?.jsonPrimitive?.contentOrNull
+                val delta = eventData?.get("delta").asStringOrNull()
+                    ?: eventData?.get("text").asStringOrNull()
+                    ?: eventData?.get("content").asStringOrNull()
                     ?: return null
                 if (delta.isEmpty()) return null
                 val turnId = extractTurnId(eventData, wrappedSessionId ?: currentTurnId)
@@ -211,28 +238,28 @@ object HermesRpcCodec {
             }
 
             "tool.start", "tool.generating" -> {
-                val tool = eventData?.get("name")?.jsonPrimitive?.contentOrNull
-                    ?: eventData?.get("tool")?.jsonPrimitive?.contentOrNull
+                val tool = eventData?.get("name").asStringOrNull()
+                    ?: eventData?.get("tool").asStringOrNull()
                     ?: "tool"
                 AgentCallEvent.ToolActivity(toolName = tool, active = true)
             }
 
             "tool.complete", "tool.end" -> {
-                val tool = eventData?.get("name")?.jsonPrimitive?.contentOrNull
-                    ?: eventData?.get("tool")?.jsonPrimitive?.contentOrNull
+                val tool = eventData?.get("name").asStringOrNull()
+                    ?: eventData?.get("tool").asStringOrNull()
                     ?: "tool"
                 AgentCallEvent.ToolActivity(toolName = tool, active = false)
             }
 
             "status.update" -> {
-                val statusText = eventData?.get("text")?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val statusText = eventData?.get("text").asStringOrNull()?.trim().orEmpty()
                 if (statusText.isEmpty()) null
                 else AgentCallEvent.ToolActivity(toolName = statusText, active = true)
             }
 
             "message.interim" -> {
-                val alreadyStreamed = eventData?.get("already_streamed")?.jsonPrimitive?.contentOrNull == "true"
-                val text = eventData?.get("text")?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+                val alreadyStreamed = eventData?.get("already_streamed").asBooleanOrNull() == true
+                val text = eventData?.get("text").asStringOrNull()?.takeIf { it.isNotBlank() }
                 if (alreadyStreamed || text == null) null
                 else AgentCallEvent.TextDelta(
                     turnId = extractTurnId(eventData, wrappedSessionId ?: currentTurnId),
@@ -241,25 +268,35 @@ object HermesRpcCodec {
             }
 
             "message.complete", "turn.complete", "prompt.complete" -> {
-                val fullText = eventData?.get("text")?.jsonPrimitive?.contentOrNull
-                    ?: eventData?.get("content")?.jsonPrimitive?.contentOrNull
+                val fullText = eventData?.get("text").asStringOrNull()
+                    ?: eventData?.get("content").asStringOrNull()
                     ?: ""
                 val turnId = extractTurnId(eventData, wrappedSessionId ?: currentTurnId)
                 AgentCallEvent.TurnCompleted(turnId = turnId, fullText = fullText)
             }
 
             "error", "gateway.error" -> {
-                val msg = eventData?.get("message")?.jsonPrimitive?.contentOrNull ?: "Hermes gateway error"
+                val msg = eventData?.get("message").asStringOrNull() ?: "Hermes gateway error"
                 AgentCallEvent.Error(message = msg, recoverable = true)
             }
 
             else -> null
         }
-    }
+    }.getOrNull()
 
     private fun extractTurnId(params: JsonObject?, fallback: String?): String =
-        params?.get("turn_id")?.jsonPrimitive?.contentOrNull
-            ?: params?.get("id")?.jsonPrimitive?.contentOrNull
+        params?.get("turn_id").asStringOrNull()
+            ?: params?.get("id").asStringOrNull()
             ?: fallback
             ?: "turn"
+
+    private fun JsonElement?.asStringOrNull(): String? {
+        val prim = this as? JsonPrimitive ?: return null
+        return if (prim.isString) prim.content else null
+    }
+
+    private fun JsonElement?.asBooleanOrNull(): Boolean? {
+        val prim = this as? JsonPrimitive ?: return null
+        return prim.booleanOrNull
+    }
 }

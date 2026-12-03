@@ -53,9 +53,15 @@ class AgentCallManager(
     private var activeAssistantEntryId: String? = null
     private var activeAssistantTurnId: String? = null
     private var eventJob: Job? = null
+    private var connectJob: Job? = null
     private var timerJob: Job? = null
     private var turnCompletedWaitingSpeech = false
     private var callActive = false
+    private val turnEpoch = AtomicInteger(0)
+    @Volatile
+    private var activeTurnId: String? = null
+    @Volatile
+    private var acceptingTurnEvents = false
 
     fun startCall(config: ResolvedAgentCallConfig) {
         if (!config.isConfigured) {
@@ -75,6 +81,9 @@ class AgentCallManager(
         turnCompletedWaitingSpeech = false
         activeAssistantEntryId = null
         activeAssistantTurnId = null
+        activeTurnId = null
+        acceptingTurnEvents = false
+        turnEpoch.incrementAndGet()
 
         _uiState.value = AgentCallUiState(
             phase = AgentCallPhase.CONNECTING,
@@ -98,7 +107,8 @@ class AgentCallManager(
             }
         }
 
-        scope.launch {
+        connectJob?.cancel()
+        connectJob = scope.launch {
             transport.connect(config)
         }
     }
@@ -122,6 +132,9 @@ class AgentCallManager(
             interruptSpeechAndTurn()
         }
 
+        val myEpoch = turnEpoch.incrementAndGet()
+        activeTurnId = null
+        acceptingTurnEvents = true
         appendEntry("user", text)
         chunker.clear()
         activeAssistantEntryId = null
@@ -133,12 +146,20 @@ class AgentCallManager(
         scope.launch {
             runCatching {
                 transport.sendUserText(text, workoutContext)
+            }.onSuccess { sentTurnId ->
+                if (turnEpoch.get() == myEpoch && callActive) {
+                    activeTurnId = sentTurnId
+                }
             }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        phase = AgentCallPhase.ERROR,
-                        errorMessage = err.message ?: "Failed to send message"
-                    )
+                if (turnEpoch.get() == myEpoch) {
+                    acceptingTurnEvents = false
+                    activeTurnId = null
+                    _uiState.update {
+                        it.copy(
+                            phase = AgentCallPhase.ERROR,
+                            errorMessage = err.message ?: "Failed to send message"
+                        )
+                    }
                 }
             }
         }
@@ -147,8 +168,8 @@ class AgentCallManager(
     fun interruptAndListen() {
         if (!callActive) return
         interruptSpeechAndTurn()
+        _uiState.update { it.copy(phase = AgentCallPhase.LISTENING, activeTool = null) }
         if (!_uiState.value.isMuted) {
-            _uiState.update { it.copy(phase = AgentCallPhase.LISTENING, activeTool = null) }
             onListeningStateRequested(true)
         }
     }
@@ -165,8 +186,15 @@ class AgentCallManager(
 
     fun endCall() {
         callActive = false
+        acceptingTurnEvents = false
+        activeTurnId = null
+        turnEpoch.incrementAndGet()
+        connectJob?.cancel()
+        connectJob = null
         eventJob?.cancel()
+        eventJob = null
         timerJob?.cancel()
+        timerJob = null
         speechQueue.clear()
         chunker.clear()
         isSpeakingSentence = false
@@ -181,10 +209,14 @@ class AgentCallManager(
 
     fun destroy() {
         endCall()
+        runCatching { transport.close() }
         scope.cancel()
     }
 
     private fun interruptSpeechAndTurn() {
+        turnEpoch.incrementAndGet()
+        acceptingTurnEvents = false
+        activeTurnId = null
         speechQueue.clear()
         chunker.clear()
         isSpeakingSentence = false
@@ -216,17 +248,24 @@ class AgentCallManager(
             }
 
             is AgentCallEvent.TurnStarted -> {
+                if (!acceptingTurnEvents) return
+                val expected = activeTurnId
+                if (expected != null && ev.turnId != expected) return
                 activeAssistantTurnId = ev.turnId
                 _uiState.update { it.copy(phase = AgentCallPhase.THINKING) }
             }
 
             is AgentCallEvent.ToolActivity -> {
+                if (!acceptingTurnEvents) return
                 _uiState.update {
                     it.copy(activeTool = if (ev.active) ev.toolName else null)
                 }
             }
 
             is AgentCallEvent.TextDelta -> {
+                if (!acceptingTurnEvents) return
+                val expected = activeTurnId
+                if (expected != null && ev.turnId != expected) return
                 activeAssistantTurnId = ev.turnId
                 appendAssistantDelta(ev.delta)
                 val sentences = chunker.append(ev.delta)
@@ -234,6 +273,11 @@ class AgentCallManager(
             }
 
             is AgentCallEvent.TurnCompleted -> {
+                if (!acceptingTurnEvents) return
+                val expected = activeTurnId
+                if (expected != null && ev.turnId != expected) return
+                acceptingTurnEvents = false
+                activeTurnId = null
                 val entryId = activeAssistantEntryId
                 if (entryId != null) {
                     finalizeAssistantEntry(entryId, ev.fullText)

@@ -22,13 +22,16 @@ All conversational call backends implement `AgentCallTransport` (`AgentCallModel
 
 ## 2. Hermes Conduit Transport (`HermesConduitTransport`)
 
-Targets Nous Research **Hermes Agent** gateways using the `hermes-gateway-v1` WebSocket JSON-RPC 2.0 protocol:
+Targets Nous Research **Hermes Agent** gateways over `/api/ws` WebSocket JSON-RPC 2.0:
 
-1. Connects to `ws(s)://<host>/api/ws?token=<token>` with `Authorization: Bearer <token>` and `Sec-WebSocket-Protocol: hermes-gateway-v1`.
-2. Waits for `gateway.ready`, then sends `client.capabilities` (`server_requests: false`).
-3. Submits turns via `prompt.submit` (`session_id`, `text`) and cancels on barge-in via `prompt.cancel`.
-4. Streams `message.delta`, `tool.start` / `tool.complete`, and `message.complete` events into the live transcript and sentence speech queue.
-5. Speaks each sentence via `POST /v1/audio/speech` (`response_format: "mp3"`) played through `MediaPlayer` (`STREAM_MUSIC`), falling back automatically to Android `TextToSpeech` if `/v1/audio/speech` is unavailable or `Device TTS` is selected.
+1. **Authentication (two paths):**
+   - **Bearer token:** Connects to `ws(s)://<host>/api/ws` with `Authorization: Bearer <token>` in the HTTP upgrade header (never placed in URL query parameters).
+   - **Basic `username:password`:** Signs in via `POST /auth/password-login` (receiving session cookies), mints a single-use ticket via `POST /api/auth/ws-ticket`, and upgrades `ws(s)://<host>/api/ws?ticket=<ticket>` with the session cookie.
+   - Public (non-LAN) gateways require `https://` (`wss://`); `http://` is permitted only on RFC1918 LAN / `.local` hosts, and URL query strings/fragments are rejected on base URLs.
+2. **Handshake & Session Confirmation:** Waits for `gateway.ready`, sends `client.capabilities` (`server_requests: false`), confirms `session.create` / `session.resume` (`activeSessionId`), and emits `Connected`.
+3. **Turns & Barge-In:** Submits turns via `prompt.submit` (`session_id`, `text`) and interrupts on barge-in via `session.interrupt`.
+4. **Streaming & Live Tool Status:** Streams `message.delta`, `message.interim`, `tool.start` / `tool.generating` / `tool.complete`, `status.update`, and `message.complete` events into the live transcript and sentence speech queue.
+5. **Spoken Output:** Speaks each sentence via `POST /api/audio/speak` (base64 `data_url`) or `POST /v1/audio/speech` (`response_format: "mp3"`) played through `MediaPlayer` (`STREAM_MUSIC`), falling back automatically to Android `TextToSpeech` when server audio is unavailable or `Device TTS` is selected.
 
 ## 3. Multi-Vendor Roadmap (Next `AgentCallTransport` Adapters)
 

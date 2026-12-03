@@ -363,23 +363,37 @@ class EmbeddedSwonalServer(
       };
       const tok = document.getElementById('hermesToken').value.trim();
       if (tok) body.hermesToken = tok;
-      const r = await fetch('/api/agent-call/config', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      });
-      const data = await r.json().catch(() => ({}));
-      if (!r.ok) return showStatus(false, data.error || ('Save failed (HTTP ' + r.status + ')'));
-      document.getElementById('hermesToken').value = '';
-      if (data.tokenHint) document.getElementById('hermesToken').placeholder = 'Saved (' + data.tokenHint + ') — leave blank to keep';
-      showStatus(true, 'Saved! Tap Call Agent on the Tonal whenever ready.');
+      try {
+        const r = await fetch('/api/agent-call/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        });
+        const data = await r.json().catch(() => ({}));
+        if (!r.ok) {
+          showStatus(false, data.error || ('Save failed (HTTP ' + r.status + ')'));
+          return false;
+        }
+        document.getElementById('hermesToken').value = '';
+        if (data.tokenHint) document.getElementById('hermesToken').placeholder = 'Saved (' + data.tokenHint + ') — leave blank to keep';
+        showStatus(true, 'Saved! Tap Call Agent on the Tonal whenever ready.');
+        return true;
+      } catch (e) {
+        showStatus(false, 'Save failed: ' + (e && e.message ? e.message : 'network error'));
+        return false;
+      }
     }
     async function testConfig() {
-      await saveConfig();
+      const saved = await saveConfig();
+      if (!saved) return;
       showStatus(true, 'Testing Hermes Gateway...');
-      const r = await fetch('/api/agent-call/test', { method: 'POST' });
-      const data = await r.json().catch(() => ({}));
-      showStatus(Boolean(data.ok), data.message || ('Test failed (HTTP ' + r.status + ')'));
+      try {
+        const r = await fetch('/api/agent-call/test', { method: 'POST' });
+        const data = await r.json().catch(() => ({}));
+        showStatus(Boolean(data.ok), data.message || ('Test failed (HTTP ' + r.status + ')'));
+      } catch (e) {
+        showStatus(false, 'Test failed: ' + (e && e.message ? e.message : 'network error'));
+      }
     }
     loadConfig();
   </script>

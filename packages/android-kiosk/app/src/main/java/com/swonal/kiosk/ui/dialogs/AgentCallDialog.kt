@@ -31,6 +31,7 @@ import com.swonal.kiosk.agent.ResolvedAgentCallConfig
 import com.swonal.kiosk.audio.OfflineVoiceRecognizer
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.theme.SwonalFonts
+import com.swonal.kiosk.ui.MainActivity
 import com.swonal.kiosk.ui.PressFeedback
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -128,7 +129,9 @@ class AgentCallDialog : BaseSwonalDialog() {
                 repo.disableWeight()
                 Toast.makeText(requireContext(), "Weight disengaged", Toast.LENGTH_SHORT).show()
             }
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(40)).apply {
+            minWidth = dp(48)
+            minimumHeight = dp(48)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)).apply {
                 marginStart = dp(10)
             }
         }.also { PressFeedback.attachSingle(it) }
@@ -344,14 +347,13 @@ class AgentCallDialog : BaseSwonalDialog() {
     }
 
     private fun initCallSession() {
+        (activity as? MainActivity)?.pauseInlineVoiceForCall()
         val hermesTransport = HermesConduitTransport(app.tlsConfig)
         transport = hermesTransport
         val callManager = AgentCallManager(
             transport = hermesTransport,
             onLocalSafeDisengage = {
-                if (repo.isWeightCurrentlyEngaged()) {
-                    repo.disableWeight()
-                }
+                repo.disableWeight()
             },
             onRequestSpeak = { sentence, onFinished ->
                 speakSentence(sentence, onFinished)

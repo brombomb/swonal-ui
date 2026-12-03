@@ -3,7 +3,8 @@ package com.swonal.kiosk.agent
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.util.SecretCipher
-import com.swonal.kiosk.util.UrlSecurity
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 
 /**
@@ -14,14 +15,23 @@ class AgentCallConfigStore(
     private val db: SwonalDatabase,
     private val cipher: SecretCipher
 ) {
-    suspend fun loadStored(): StoredAgentCallConfig {
+    private val configMutex = Mutex()
+
+    suspend fun loadStored(): StoredAgentCallConfig = configMutex.withLock {
+        loadStoredLocked()
+    }
+
+    private suspend fun loadStoredLocked(): StoredAgentCallConfig {
         val raw = db.getSetting(SETTING_AGENT_CALL) ?: return StoredAgentCallConfig()
         return runCatching { SwonalJson.decodeFromString<StoredAgentCallConfig>(raw) }
             .getOrDefault(StoredAgentCallConfig())
     }
 
-    suspend fun getResolvedConfig(): ResolvedAgentCallConfig {
-        val st = loadStored()
+    suspend fun getResolvedConfig(): ResolvedAgentCallConfig = configMutex.withLock {
+        resolveLocked(loadStoredLocked())
+    }
+
+    private fun resolveLocked(st: StoredAgentCallConfig): ResolvedAgentCallConfig {
         val token = st.hermesTokenEnc?.takeIf { it.isNotBlank() }?.let { cipher.decrypt(it).orEmpty() }.orEmpty()
         return ResolvedAgentCallConfig(
             backend = AgentBackendType.fromWire(st.backend),
@@ -34,13 +44,17 @@ class AgentCallConfigStore(
         )
     }
 
-    suspend fun getPublicConfig(): PublicAgentCallConfig {
-        val resolved = getResolvedConfig()
+    suspend fun getPublicConfig(): PublicAgentCallConfig = configMutex.withLock {
+        publicLocked(loadStoredLocked())
+    }
+
+    private fun publicLocked(st: StoredAgentCallConfig): PublicAgentCallConfig {
+        val resolved = resolveLocked(st)
         return PublicAgentCallConfig(
             backend = resolved.backend,
             hermesBaseUrl = resolved.hermesBaseUrl,
             hasToken = resolved.hermesToken.isNotBlank(),
-            tokenHint = if (resolved.hermesToken.isNotBlank()) "••••${resolved.hermesToken.takeLast(4)}" else null,
+            tokenHint = if (resolved.hermesToken.length > 4) "••••${resolved.hermesToken.takeLast(4)}" else null,
             hermesSessionId = resolved.hermesSessionId,
             ttsMode = resolved.ttsMode,
             handsFree = resolved.handsFree,
@@ -57,18 +71,21 @@ class AgentCallConfigStore(
         ttsMode: String? = null,
         handsFree: Boolean? = null,
         injectWorkoutContext: Boolean? = null
-    ): PublicAgentCallConfig {
-        val cur = loadStored()
+    ): PublicAgentCallConfig = configMutex.withLock {
+        val cur = loadStoredLocked()
         val nextBackend = backend?.let { AgentBackendType.fromWire(it).wireId } ?: cur.backend
         val nextUrl = if (hermesBaseUrl != null) {
             val trimmed = hermesBaseUrl.trim()
-            if (trimmed.isEmpty()) "" else UrlSecurity.sanitizeExternalUrl(trimmed, allowLoopback = false)
+            if (trimmed.isEmpty()) "" else HermesRpcCodec.validateBaseUrl(trimmed, allowLoopback = false)
         } else {
             cur.hermesBaseUrl
         }
+        val currentNormalizedUrl = cur.hermesBaseUrl.trim().removeSuffix("/")
+        val gatewayChanged = hermesBaseUrl != null && nextUrl != currentNormalizedUrl
         val nextTokenEnc = when {
             clearToken -> null
             !hermesToken.isNullOrBlank() -> cipher.encrypt(hermesToken.trim())
+            gatewayChanged -> null
             else -> cur.hermesTokenEnc
         }
         val nextSession = hermesSessionId?.trim()?.take(120)?.ifEmpty { "current" } ?: cur.hermesSessionId
@@ -83,7 +100,7 @@ class AgentCallConfigStore(
             injectWorkoutContext = injectWorkoutContext ?: cur.injectWorkoutContext
         )
         db.setSetting(SETTING_AGENT_CALL, SwonalJson.encodeToString(updated))
-        return getPublicConfig()
+        publicLocked(updated)
     }
 
     private fun normalizeTtsMode(raw: String?): String =

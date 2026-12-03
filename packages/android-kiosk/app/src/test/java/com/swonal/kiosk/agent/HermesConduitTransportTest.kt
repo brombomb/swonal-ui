@@ -21,11 +21,14 @@ import okio.Buffer
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class HermesConduitTransportTest {
@@ -51,6 +54,7 @@ class HermesConduitTransportTest {
     @AfterEach
     fun tearDown() {
         runBlocking { transport.disconnect() }
+        transport.close()
         runCatching { server.shutdown() }
     }
 
@@ -124,11 +128,26 @@ class HermesConduitTransportTest {
             "turn-7"
         )
         assertEquals(AgentCallEvent.TurnCompleted("turn-7", "Push hard! You hit a PR."), done)
+
+        assertNull(HermesRpcCodec.parseIncomingFrame("""{"jsonrpc":"2.0","method":{"nested":true}}""", "turn-7"))
+        assertNull(HermesRpcCodec.parseIncomingFrame("""{"jsonrpc":"2.0","method":[1,2,3]}""", "turn-7"))
+        assertNull(HermesRpcCodec.parseIncomingFrame("""{"jsonrpc":"2.0","method":"event","params":{"type":123}}""", "turn-7"))
+
+        assertThrows(IllegalArgumentException::class.java) {
+            HermesRpcCodec.buildWsUrl("https://hermes.example.com?region=west")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            HermesRpcCodec.buildWsUrl("https://hermes.example.com/#frag")
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            HermesRpcCodec.buildWsUrl("http://hermes.example.com")
+        }
     }
 
     @Test
     fun `websocket handshake streams turns, supports cancel, and synthesizes speech`() = runBlocking {
         val observedAuthHeaders = CopyOnWriteArrayList<String>()
+        val interruptLatch = CountDownLatch(1)
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
@@ -155,6 +174,7 @@ class HermesConduitTransportTest {
                                 webSocket.send("""{"jsonrpc":"2.0","method":"tool.complete","params":{"name":"get_prs"}}""")
                                 webSocket.send("""{"jsonrpc":"2.0","method":"message.complete","params":{"text":"Looking good! Add 5 lb."}}""")
                             } else if (method == "session.interrupt") {
+                                interruptLatch.countDown()
                                 webSocket.close(1000, "cancelled")
                             }
                         }
@@ -191,9 +211,9 @@ class HermesConduitTransportTest {
 
         transport.connect(cfg)
         transport.sendUserText("How did that set look?", "Bench Press, Target 135 lb")
-        transport.cancelActiveTurn()
-
         val events = collected.await()
+        transport.cancelActiveTurn()
+        assertTrue(interruptLatch.await(3, TimeUnit.SECONDS))
         assertTrue(events.any { it == AgentCallEvent.Connected("0.16.4") })
         assertTrue(events.any { it is AgentCallEvent.ToolActivity && it.toolName == "get_prs" && it.active })
         assertTrue(events.any { it is AgentCallEvent.TextDelta && it.delta == "Looking good! " })
@@ -317,5 +337,31 @@ class HermesConduitTransportTest {
 
         val audio = transport.synthesizeSpeech("Great lift!")
         assertArrayEquals(byteArrayOf(1, 2, 3, 4), audio)
+    }
+
+    @Test
+    fun `testConnection returns failure when ws upgrade fails even if voice-config succeeds`() = runBlocking {
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when (path) {
+                    "/api/audio/voice-config" -> MockResponse().setResponseCode(200).setBody("""{"ok":true}""")
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+        val baseUrl = server.url("").toString().removeSuffix("/")
+        val cfg = ResolvedAgentCallConfig(
+            backend = AgentBackendType.HERMES,
+            hermesBaseUrl = baseUrl,
+            hermesToken = "tok-123",
+            hermesSessionId = "current",
+            ttsMode = StoredAgentCallConfig.TTS_MODE_HERMES_AUDIO,
+            handsFree = true,
+            injectWorkoutContext = true
+        )
+        val (ok, msg) = transport.testConnection(cfg)
+        assertFalse(ok)
+        assertTrue(msg.contains("Hermes HTTP reachable"), msg)
     }
 }
