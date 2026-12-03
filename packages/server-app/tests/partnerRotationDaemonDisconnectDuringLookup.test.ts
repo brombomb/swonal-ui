@@ -9,9 +9,10 @@ import { sessionCoordinator } from '../src/server/services/sessionState';
 
 // A Work-In log rotates the lifter, and the daemon socket closes (and may come back) while the partner's weight
 // lookup is still pending. The rotation began on the old link, so its weight must not go out on the new one: the
-// daemon may have restarted, or anyone may have set a weight while the link was down.
+// daemon may have restarted, or anyone may have set a weight while the link was down. The rotation itself still
+// stands and is announced, so the web client doesn't load the owner's next step on the partner's turn.
 describe('Partner Work-In rotation whose lookup spans a daemon disconnect', () => {
-  it('sends no weight, holds nothing and announces no rotation', async () => {
+  it('sends no weight and holds nothing, but still announces the rotation', async () => {
     const { rotationWeightHold } = await import('../src/server/services/rotationWeight');
     const sent: Array<Record<string, unknown>> = [];
     const broadcasts: Array<Record<string, unknown>> = [];
@@ -92,11 +93,11 @@ describe('Partner Work-In rotation whose lookup spans a daemon disconnect', () =
 
       const resp = await logged;
       expect(resp.status).toBe(201);
-      const body = (await resp.json()) as { partnerRotation: unknown };
-      expect(body.partnerRotation).toBeNull();
+      const body = (await resp.json()) as { partnerRotation: { rotatedToUserId: string } | null };
+      expect(body.partnerRotation?.rotatedToUserId).toBe(DEFAULT_USERS.USER_TWO_ID);
       expect(sent.filter((m) => m.type === 'set_weight')).toEqual([]);
       expect(sent.filter((m) => m.type === 'reset_reps')).toHaveLength(1);
-      expect(broadcasts.filter((m) => m.type === 'partner_rotated')).toEqual([]);
+      expect(broadcasts.filter((m) => m.type === 'partner_rotated')).toHaveLength(1);
       expect(rotationWeightHold.isHolding()).toBe(false);
     } finally {
       releaseDelayed();

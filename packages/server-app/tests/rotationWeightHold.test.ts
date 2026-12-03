@@ -231,13 +231,13 @@ describe('RotationWeightHold', () => {
     expect(hold.isLatestRotation(second)).toBe(true);
   });
 
-  it('counts a rotation that began before the daemon socket closed as no longer the latest', () => {
-    // Its lookup may return after the link is back: its weight must not go out on the new link.
+  it('counts a daemon socket close in the link revision, not as a newer rotation', () => {
+    // A rotation whose lookup spans the close sends no weight on the new link, but it is still the newest rotation.
     const { hold } = setup();
-    const beforeClose = hold.beginRotation();
+    const linkBefore = hold.daemonLinkRevision();
+    const rotation = hold.beginRotation();
     hold.daemonDisconnected();
-    expect(hold.isLatestRotation(beforeClose)).toBe(false);
-    const afterReconnect = hold.beginRotation();
-    expect(hold.isLatestRotation(afterReconnect)).toBe(true);
+    expect(hold.daemonLinkRevision()).not.toBe(linkBefore);
+    expect(hold.isLatestRotation(rotation)).toBe(true);
   });
 });

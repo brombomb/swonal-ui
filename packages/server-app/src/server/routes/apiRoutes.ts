@@ -906,6 +906,8 @@ const PUBLIC_USER_SELECT = {
         };
         // A client's set_weight forwarded to the daemon during the lookup is newer than this rotation's weight.
         const otherSetWeightsAtRotation = rotationWeightHold.otherSetWeightRevision();
+        // A daemon socket close during the lookup: the weight was made for a link that's gone.
+        const daemonLinkAtRotation = rotationWeightHold.daemonLinkRevision();
         const partnerPr = await prisma.personalRecord.findUnique({
           where: {
             userId_exerciseId: {
@@ -945,7 +947,13 @@ const PUBLIC_USER_SELECT = {
           // changed it owns the weight and any held one.
           bridge.sendToDaemon({ type: 'reset_reps' });
         } else {
-          if (bridge.sendToDaemon(rotationWeight)) {
+          if (rotationWeightHold.daemonLinkRevision() !== daemonLinkAtRotation) {
+            // The daemon socket closed during the lookup. The daemon that came back may have restarted, or anyone
+            // may have set a weight while the link was down, so this weight never goes out on the new link. The
+            // rotation still stands and is still announced below, so no client loads the next step on the
+            // partner's turn; it is the same as a rotation weight with no link to send it on.
+            rotationWeightHold.unsentRotation();
+          } else if (bridge.sendToDaemon(rotationWeight)) {
             rotationWeightHold.sentRotation(rotationWeight, Date.now(), rotationScope);
           } else {
             rotationWeightHold.unsentRotation();
