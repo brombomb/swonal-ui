@@ -133,6 +133,8 @@ export interface TelemetryFrame {
   };
   /** Set by the server on a frame replayed from its cache rather than just sent by the daemon. */
   snapshot?: boolean;
+  /** The daemon's link to the motor board is down: the values (the weight state too) aren't live. */
+  link_lost?: boolean;
 }
 
 export interface SafetyEvent {

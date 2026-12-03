@@ -29,6 +29,48 @@ import { hexToRgba, WeightUnit } from '../utils/units';
 import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
 import { findMissingExerciseId } from '../utils/missingExercise';
 import {
+  backoffAfterRefusal,
+  finishFailedNotice,
+  startFailedNotice,
+  FrameLiveness,
+  frameIsLive,
+  HeldLoggedStep,
+  LoadCommand,
+  loggedOnHeldStep,
+  NO_RESEND_BACKOFF,
+  NO_REPS_WEIGHT_ON,
+  owedNoticeIsNew,
+  refusalNotice,
+  refusedStepLoad,
+  REP_PROMPT_CHECK_MS,
+  ResendBackoff,
+  resendBackoffPassed,
+  SET_LOGGED_FINISH_HELD,
+  SET_LOGGED_STEP_HELD,
+  SET_NOT_LOGGED_WORKOUT_CHANGED,
+  logAfterTransition,
+  setAccessoryMessage,
+  setWeightMessage,
+  stepHeldNotice,
+  StepLoads,
+  stepLoadOwedNotice,
+  stepLoadIsForLifter,
+  stepLoadsToResend,
+  SupersededStepLoad,
+  supersededAfterFrame,
+  supersededAfterManualSend,
+  supersededLoadToRestore,
+  withManualWeightSent,
+  transitionPendingNotice,
+  TransitionReply,
+  requestTransition,
+  reconcileUnansweredTransition,
+  weightMayBeOn,
+  WorkoutTransition,
+  withLoggedOnHeldStep,
+  withoutOtherLiftersLoads,
+} from '../utils/motorCommands';
+import {
   autoLogReps,
   decideRepsToLog,
   InFlightSlot,
@@ -193,6 +235,12 @@ function buildWorkoutSummary(
   };
 }
 
+/**
+ * How a workout start ended: refused before anything was sent because the weight may be on ('held') or another
+ * start or finish is out ('in_flight'), refused or unanswered ('failed'), or accepted ('started').
+ */
+export type WorkoutStartOutcome = 'held' | 'in_flight' | 'started' | 'failed';
+
 export function useSwonalState() {
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [exercises, setExercises] = useState<Exercise[]>([]);
@@ -218,6 +266,9 @@ export function useSwonalState() {
   const [wsConnected, setWsConnected] = useState(false);
   const [safetyEvent, setSafetyEvent] = useState<SafetyEvent | null>(null);
   const [lastPrBanner, setLastPrBanner] = useState<string | null>(null);
+  /** A short notice about a motor change: one held (weight on, link lost), or one this client sent refused. */
+  const [motorNotice, setMotorNotice] = useState<string | null>(null);
+  const motorNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [soundMuted, setSoundMuted] = useState(false);
   const [demoPipMap, setDemoPipMap] = useState<Record<string, boolean>>({});
   const [overloadSuggestion, setOverloadSuggestion] = useState<OverloadSuggestion | null>(null);
@@ -249,11 +300,33 @@ export function useSwonalState() {
   const [lastCompletedWorkoutSummary, setLastCompletedWorkoutSummary] =
     useState<WorkoutSummaryData | null>(null);
   const [repConfirm, setRepConfirm] = useState<RepConfirmRequest | null>(null);
+  /** Whether the "No reps counted" prompt is open, for the telemetry handler (see dismissRepPromptIfWeightMayBeOn). */
+  const repConfirmOpenRef = useRef(false);
+  repConfirmOpenRef.current = repConfirm !== null;
+  /** The prompt shown as of the last render: a click from an older render's handler must be for this one. */
+  const repConfirmShownRef = useRef<RepConfirmRequest | null>(repConfirm);
+  repConfirmShownRef.current = repConfirm;
   const sessionPrsRef = useRef<SessionPrHit[]>([]);
-  // Bumped by each startWorkoutTemplate, and whenever the routine moves on (a step change, a free
-  // lift, the end), so a start whose session request is still running doesn't apply its first
-  // step's attachment and weight over what the lifter has moved on to.
+  // Bumped whenever the routine moves on (a step change, a free lift, a workout start or finish the server
+  // accepted), so a result or load of the step shown before (a set's log, a lifter switch's weight, a refusal)
+  // isn't applied over what the lifter has moved on to.
   const workoutStartSeqRef = useRef(0);
+  // The workout start or finish whose request is out, or null: one at a time. Nothing changes on screen and the
+  // seq isn't bumped until the server accepts it, and meanwhile no other start, finish, step move or exercise pick
+  // goes ahead (see transitionHeld), so there is nothing to put back if it fails. A log of the step shown waits for
+  // it (see transitionSettled).
+  const transitionInFlightRef = useRef<WorkoutTransition | null>(null);
+  // Settles once the transition in flight ends (set and cleared with it by setTransition), for a log that waits.
+  const transitionSettledRef = useRef<{ promise: Promise<void>; resolve: () => void } | null>(null);
+  const [transitionPending, setTransitionPending] = useState(false);
+  // The workoutStartSeqRef value a routine set was logged at while its advance is held (the weight may be on),
+  // and every lifter who logged their set there: their set on that step is logged, so it isn't logged again for
+  // them until something moves the routine on (which bumps the seq). Another lifter's set there (a Work-In
+  // partner rotated to, or a switch) is their own set, as on the kiosk; logging it adds them (see HeldLoggedStep).
+  const heldLoggedRef = useRef<HeldLoggedStep | null>(null);
+  // Every set being logged now (its routine seq, lifter and step): a second log of one meanwhile logs nothing, also
+  // after another lifter's set was logged in between (A, then B, then A again).
+  const logsInFlightRef = useRef(new Set<string>());
 
   // Music state
   const [musicProviders, setMusicProviders] = useState<MusicProviderMeta[]>([]);
@@ -296,12 +369,50 @@ export function useSwonalState() {
   const prevCountdownTickRef = useRef<number>(0);
   const autoLogCallbackRef = useRef<(reps: number) => void>(() => {});
   const telemetryRef = useRef<TelemetryFrame>(DEFAULT_TELEMETRY);
+  /** The last telemetry frame received (every one, unlike telemetryRef), or null before any. */
+  const lastFrameRef = useRef<TelemetryFrame | null>(null);
+  /** When the last live (non-snapshot) frame came on the socket open now, or null: none since it (re)opened. */
+  const lastLiveFrameAtRef = useRef<number | null>(null);
+  // When this client last asked for the weight on (see weightMayBeOn).
+  const engageSentAtRef = useRef<number | null>(null);
+  /** When this client last sent each motor command (set_weight, set_accessory), to match a refusal to it. */
+  const lastSentAtRef = useRef<Record<string, number>>({});
+  /** Whether the server last reported the daemon connected (a cached replay then may hide the weight on). */
+  const daemonConnectedRef = useRef<boolean>(false);
+  /**
+   * Whether the server last reported frames relayed from a paired kiosk's sync stream: they speak for a real motor
+   * with no daemon reported, so a cached replay or no live frame yet is not taken as the weight off.
+   */
+  const relayedRef = useRef<boolean>(false);
+  /** The last flagged load each command carried for a step, exercise or workout change (see refusedStepLoad). */
+  const lastStepLoadsRef = useRef<StepLoads>({});
+  /**
+   * A change's loads that couldn't go out (the weight may have been on, or the daemon refused them): sent on the
+   * first live weight-off frame while that change is still shown (see stepLoadsToResend).
+   */
+  const owedStepLoadsRef = useRef<StepLoads>({});
+  /**
+   * The owed step weight the last manual weight send superseded, or null: owed again if the daemon refuses that
+   * send (see supersededLoadToRestore), so the new step never runs at the old weight.
+   */
+  const supersededOwedWeightRef = useRef<SupersededStepLoad | null>(null);
+  /** When an owed load may go out again after a refusal (see backoffAfterRefusal); a new change starts over. */
+  const resendBackoffRef = useRef<ResendBackoff>(NO_RESEND_BACKOFF);
+  /** The last owed-load notice shown, for which change: told once per change (see owedNoticeIsNew). */
+  const owedNoticeShownRef = useRef<{ seq: number; notice: string } | null>(null);
   const lastTelemetryCommitMsRef = useRef<number>(0);
 
   const activeUser = useMemo(
     () => users.find((u) => u.id === sessionState.activeUserId) ?? users[0] ?? null,
     [users, sessionState.activeUserId]
   );
+  /**
+   * The active lifter: set on each render and, ahead of the render, by each session_state frame, so a telemetry
+   * frame right after a lifter change never sends the old lifter's suggested weight.
+   */
+  const activeUserIdRef = useRef<string | undefined>(activeUser?.id);
+  /** Counts this client's lifter switches: a switch's suggested weight is dropped once a newer switch starts. */
+  const userSwitchSeqRef = useRef(0);
 
   const activeUnit: WeightUnit = activeUser?.weightUnit === 'KG' ? 'KG' : 'LB';
   const activeProviderId = activeUser?.preferredMusicProvider || 'spotify';
@@ -492,11 +603,173 @@ export function useSwonalState() {
     root.style.setProperty('--accent-muted', hexToRgba(activeUser.accentColor, 0.15));
   }, [activeUser]);
 
-  const sendWs = useCallback((payload: Record<string, unknown>) => {
+  const sendWs = useCallback((payload: Record<string, unknown>): boolean => {
     if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
       wsRef.current.send(JSON.stringify(payload));
+      if (payload.type === 'set_weight' || payload.type === 'set_accessory') {
+        lastSentAtRef.current[payload.type] = Date.now();
+        // A newer load of the same kind (the lifter's own +/-, mode or pick, or another change's) wins over an
+        // owed one.
+        delete owedStepLoadsRef.current[payload.type];
+      }
+      return true;
+    }
+    return false;
+  }, []);
+
+  const showMotorNotice = useCallback((notice: string) => {
+    if (motorNoticeTimerRef.current) clearTimeout(motorNoticeTimerRef.current);
+    setMotorNotice(notice);
+    motorNoticeTimerRef.current = setTimeout(() => setMotorNotice(null), 5000);
+  }, []);
+
+  /**
+   * Whether the weight may be on now (see weightMayBeOn): the last frame reads it on or the link lost, it is a
+   * cached replay while a daemon is connected, it isn't current (the socket closed, or no live frame on it lately
+   * while a daemon is connected), or this client (or a Smart Handle / Bar press) asked for it on moments ago.
+   */
+  const frameLiveness = useCallback(
+    (): FrameLiveness => ({
+      socketOpen: wsRef.current?.readyState === WebSocket.OPEN,
+      lastLiveFrameAtMs: lastLiveFrameAtRef.current,
+    }),
+    []
+  );
+
+  /** Whether the last frame's weight state isn't current now (see frameIsLive). */
+  const frameNotLiveNow = useCallback(
+    (): boolean => !frameIsLive(frameLiveness(), Date.now(), daemonConnectedRef.current, relayedRef.current),
+    [frameLiveness]
+  );
+
+  const weightMayBeOnNow = useCallback(
+    (): boolean =>
+      weightMayBeOn(
+        lastFrameRef.current,
+        engageSentAtRef.current,
+        Date.now(),
+        daemonConnectedRef.current,
+        frameLiveness(),
+        relayedRef.current
+      ),
+    [frameLiveness]
+  );
+
+  /**
+   * A step, exercise or workout change must wait (the weight may be on, see weightMayBeOnNow): tells the lifter
+   * why and returns true. This client never turns the weight off for a change.
+   */
+  const stepChangeHeld = useCallback((): boolean => {
+    if (!weightMayBeOnNow()) return false;
+    showMotorNotice(stepHeldNotice(lastFrameRef.current, frameNotLiveNow()));
+    return true;
+  }, [frameNotLiveNow, showMotorNotice, weightMayBeOnNow]);
+
+  /**
+   * A workout start or finish is out (see transitionInFlightRef): a start, finish, step move, exercise pick or log
+   * of the step shown must wait for it. Tells the lifter and returns true.
+   */
+  const transitionHeld = useCallback((): boolean => {
+    const transition = transitionInFlightRef.current;
+    if (!transition) return false;
+    showMotorNotice(transitionPendingNotice(transition));
+    return true;
+  }, [showMotorNotice]);
+
+  const setTransition = useCallback((transition: WorkoutTransition | null): void => {
+    transitionInFlightRef.current = transition;
+    setTransitionPending(transition !== null);
+    if (transition !== null) {
+      let resolve: () => void = () => {};
+      const promise = new Promise<void>((r) => {
+        resolve = r;
+      });
+      transitionSettledRef.current = { promise, resolve };
+    } else {
+      // Each start and finish applies its outcome (the seq bump included) synchronously right after this, so a
+      // waiter resumes only once it has.
+      transitionSettledRef.current?.resolve();
+      transitionSettledRef.current = null;
     }
   }, []);
+
+  /** Resolves once no workout start or finish is in flight (each is bounded, see requestTransition). */
+  const transitionSettled = useCallback(async (): Promise<void> => {
+    while (transitionInFlightRef.current && transitionSettledRef.current) {
+      await transitionSettledRef.current.promise;
+    }
+  }, []);
+
+  /**
+   * Closes an open "No reps counted" prompt once the weight may be on (see weightMayBeOnNow: a frame reads it on
+   * or the link lost, the socket closed, frames stopped, or a Weight On / handle press is landing): the prompt is
+   * a modal that keeps WEIGHT OFF out of reach, and this client never turns the weight off itself. A count entered
+   * in it is not logged (confirmRepCount re-checks). Run on every frame, on a socket close, and on a timer while
+   * the prompt is open (frames that stop come with no event).
+   */
+  const dismissRepPromptIfWeightMayBeOn = useCallback((): void => {
+    if (!repConfirmOpenRef.current || !weightMayBeOnNow()) return;
+    repConfirmOpenRef.current = false;
+    setRepConfirm(null);
+    showMotorNotice(NO_REPS_WEIGHT_ON);
+  }, [showMotorNotice, weightMayBeOnNow]);
+
+  /**
+   * Sends the flagged loads ([msgs]: set_accessory, then set_weight) of the change [seq] the screen shows now, or
+   * owes them when the weight may be on again since that change was checked (an await in between) or the socket
+   * is down: owed loads go out on the first live weight-off frame while [seq] is still shown, so the motor never
+   * keeps the old attachment and weight under the new step. Returns whether all of them went out now.
+   */
+  const sendStepLoads = useCallback(
+    (seq: number, msgs: Record<string, unknown>[]): boolean => {
+      owedStepLoadsRef.current = {};
+      resendBackoffRef.current = NO_RESEND_BACKOFF;
+      const mayBeOn = weightMayBeOnNow();
+      let allSent = true;
+      for (const msg of msgs) {
+        const cmd = msg.type as LoadCommand;
+        if (!mayBeOn && sendWs(msg)) {
+          lastStepLoadsRef.current[cmd] = { seq, sentAtMs: lastSentAtRef.current[cmd], msg };
+        } else {
+          owedStepLoadsRef.current[cmd] = { seq, sentAtMs: Date.now(), msg };
+          allSent = false;
+        }
+      }
+      if (mayBeOn && msgs.length > 0) {
+        const notice = stepLoadOwedNotice(undefined, lastFrameRef.current, frameNotLiveNow());
+        owedNoticeShownRef.current = { seq, notice };
+        showMotorNotice(notice);
+      }
+      return allSent;
+    },
+    [frameNotLiveNow, sendWs, showMotorNotice, weightMayBeOnNow]
+  );
+
+  /**
+   * Sends a load this client makes outside a change for the lifter [userId] (a lifter switch's suggested weight)
+   * for the change [seq] shown, flagged, like one of sendStepLoads' loads: owed when the weight may be on or the
+   * socket is down, and owed again if the daemon refuses it, but only while [userId] is the active lifter (it is
+   * dropped once another lifter is). Unlike sendStepLoads it leaves the other kind's owed load and the refusal
+   * backoff alone.
+   */
+  const sendOwnLoad = useCallback(
+    (seq: number, userId: string, msg: Record<string, unknown>): void => {
+      if (activeUserIdRef.current !== userId) return;
+      const cmd = msg.type as LoadCommand;
+      const mayBeOn = weightMayBeOnNow();
+      if (!mayBeOn && sendWs(msg)) {
+        lastStepLoadsRef.current[cmd] = { seq, sentAtMs: lastSentAtRef.current[cmd], msg, userId };
+        return;
+      }
+      owedStepLoadsRef.current[cmd] = { seq, sentAtMs: Date.now(), msg, userId };
+      if (mayBeOn) {
+        const notice = stepLoadOwedNotice(undefined, lastFrameRef.current, frameNotLiveNow());
+        owedNoticeShownRef.current = { seq, notice };
+        showMotorNotice(notice);
+      }
+    },
+    [frameNotLiveNow, sendWs, showMotorNotice, weightMayBeOnNow]
+  );
 
   const refreshBootstrap = useCallback(async () => {
     const resp = await fetch('/api/state');
@@ -508,6 +781,7 @@ export function useSwonalState() {
       sessionState: SharedSessionState;
       daemonConnected: boolean;
     };
+    daemonConnectedRef.current = data.daemonConnected;
     setUsers(data.users);
     setExercises(data.exercises);
     setExercisesLoaded(true);
@@ -640,7 +914,6 @@ export function useSwonalState() {
   }, [musicState.isPlaying, activeUser?.id, activeProviderId, refreshPlaybackState]);
 
   // Keep latest callbacks/IDs in refs so WebSocket stays connected without tearing down on user switch
-  const activeUserIdRef = useRef<string | undefined>(activeUser?.id);
   const activeProviderIdRef = useRef<string>(activeProviderId);
   const refreshBootstrapRef = useRef(refreshBootstrap);
   const refreshMusicRef = useRef(refreshMusic);
@@ -664,6 +937,8 @@ export function useSwonalState() {
       wsRef.current = ws;
 
       ws.onopen = () => {
+        // Only a live frame on this socket makes the weight state current again (see frameIsLive).
+        lastLiveFrameAtRef.current = null;
         setWsConnected(true);
         ws.send(JSON.stringify({ type: 'ping' }));
         pingTimer = setInterval(() => {
@@ -678,6 +953,38 @@ export function useSwonalState() {
           const msg = JSON.parse(event.data);
           if (msg.type === 'telemetry') {
             const frame = msg as TelemetryFrame;
+            // A live frame showing a manual weight sent over a dropped step weight: that send was accepted, so
+            // the step weight is not owed again if a later manual send is refused. Checked against the frame
+            // before this one, as the send was (see withManualWeightSent).
+            supersededOwedWeightRef.current = supersededAfterFrame(supersededOwedWeightRef.current, frame);
+            lastFrameRef.current = frame;
+            if (!frame.snapshot) lastLiveFrameAtRef.current = Date.now();
+            // A frame reading the weight on or the link lost closes an open "No reps counted" prompt.
+            dismissRepPromptIfWeightMayBeOn();
+            // A change's owed loads go out on the first live frame that reads the weight off (link up, no engage
+            // pending), while that change is still shown; a lifter's suggested weight only while that lifter is
+            // the active one (it is dropped once another lifter is).
+            owedStepLoadsRef.current = withoutOtherLiftersLoads(owedStepLoadsRef.current, activeUserIdRef.current);
+            const resend = stepLoadsToResend(
+              owedStepLoadsRef.current,
+              workoutStartSeqRef.current,
+              frame,
+              engageSentAtRef.current,
+              Date.now(),
+              resendBackoffRef.current,
+              activeUserIdRef.current
+            );
+            if (resend.length > 0) {
+              owedStepLoadsRef.current = {};
+              for (const load of resend) {
+                const cmd = load.msg.type as LoadCommand;
+                if (sendWs(load.msg)) {
+                  lastStepLoadsRef.current[cmd] = { ...load, sentAtMs: lastSentAtRef.current[cmd] };
+                } else {
+                  owedStepLoadsRef.current[cmd] = load;
+                }
+              }
+            }
             // A frame the server replays from its cache (snapshot) is shown, but never counts reps,
             // plays cues or triggers the weight-off auto-log: it can be the startup default or out
             // of date (the kiosk treats it the same way).
@@ -727,6 +1034,7 @@ export function useSwonalState() {
             const prev = telemetryRef.current;
             const discreteChanged =
               prev.weight_enabled !== frame.weight_enabled ||
+              prev.link_lost !== frame.link_lost ||
               prev.target_weight_lb !== frame.target_weight_lb ||
               prev.applied_resistance_lb !== frame.applied_resistance_lb ||
               prev.profile_mode !== frame.profile_mode ||
@@ -755,9 +1063,67 @@ export function useSwonalState() {
               lastTelemetryCommitMsRef.current = now;
               setTelemetry(frame);
             }
+          } else if (msg.type === 'error') {
+            // Only an answer to a command this client sent: the server relays daemon errors to every client.
+            const refused = refusedStepLoad(msg, lastStepLoadsRef.current, lastSentAtRef.current, Date.now());
+            if (refused) {
+              // A change's own load: the screen already shows the change, so the load is owed (resent on the
+              // first live weight-off frame) rather than dropped; one of an older change is just dropped.
+              const cmd = refused.msg.type as LoadCommand;
+              delete lastStepLoadsRef.current[cmd];
+              if (refused.seq === workoutStartSeqRef.current && stepLoadIsForLifter(refused, activeUserIdRef.current)) {
+                // A load of the same kind owed now is newer than the refused one (every send drops the owed load
+                // of its kind), e.g. a lifter switch's suggested weight owed since: it stays owed, never replaced.
+                if (!owedStepLoadsRef.current[cmd]) owedStepLoadsRef.current[cmd] = refused;
+              }
+              // Resent after a backoff, not on every live weight-off frame: a refusal can come right back (the
+              // kiosk's embedded server refuses on the spot during its own refusal backoff). Both loads of one
+              // send refused count once.
+              const now = Date.now();
+              if (refused.seq === workoutStartSeqRef.current && resendBackoffPassed(resendBackoffRef.current, now)) {
+                resendBackoffRef.current = backoffAfterRefusal(resendBackoffRef.current, now);
+              }
+              const notice = stepLoadOwedNotice(msg.code, lastFrameRef.current);
+              if (owedNoticeIsNew(owedNoticeShownRef.current, refused.seq, notice)) {
+                owedNoticeShownRef.current = { seq: refused.seq, notice };
+                showMotorNotice(notice);
+              }
+            } else {
+              // A refused manual weight that superseded an owed step weight: that weight is owed again (sent once
+              // the weight is off), unless a newer change or load came since.
+              const restored = supersededLoadToRestore(
+                msg,
+                supersededOwedWeightRef.current,
+                lastSentAtRef.current,
+                Date.now(),
+                workoutStartSeqRef.current,
+                owedStepLoadsRef.current,
+                activeUserIdRef.current
+              );
+              if (restored) {
+                supersededOwedWeightRef.current = null;
+                owedStepLoadsRef.current.set_weight = restored;
+              }
+              const notice = refusalNotice(msg, lastSentAtRef.current, Date.now());
+              if (notice) showMotorNotice(notice);
+            }
+          } else if (msg.type === 'handle_event') {
+            // A Smart Handle / Bar press: the daemon toggled the motor already, but no frame may show it yet.
+            // With the weight reading off it was an engage, pending like one of this client's own.
+            if (msg.action === 'toggle_weight' && !lastFrameRef.current?.weight_enabled) {
+              engageSentAtRef.current = Date.now();
+            }
           } else if (msg.type === 'daemon_status') {
+            daemonConnectedRef.current = Boolean(msg.connected);
+            relayedRef.current = msg.relayed === true;
             setDaemonConnected(Boolean(msg.connected));
           } else if (msg.type === 'session_state') {
+            // Another lifter now (this client's switch, the kiosk, a Companion or a Work-In rotation): the old
+            // lifter's owed suggested weight is dropped, never sent as the new lifter's load.
+            if (typeof msg.state?.activeUserId === 'string') {
+              activeUserIdRef.current = msg.state.activeUserId;
+              owedStepLoadsRef.current = withoutOtherLiftersLoads(owedStepLoadsRef.current, msg.state.activeUserId);
+            }
             applySharedSessionId((msg.state as SharedSessionState | undefined)?.activeSessionId);
             setSessionState(msg.state);
           } else if (msg.type === 'workout_queued') {
@@ -806,6 +1172,9 @@ export function useSwonalState() {
       };
 
       ws.onclose = () => {
+        lastLiveFrameAtRef.current = null;
+        // The motor's state is no longer known: an open "No reps counted" prompt closes.
+        dismissRepPromptIfWeightMayBeOn();
         setWsConnected(false);
         if (pingTimer) clearInterval(pingTimer);
         if (!closed) {
@@ -823,32 +1192,53 @@ export function useSwonalState() {
     };
   }, []);
 
+  // While the "No reps counted" prompt is open, a stream that stops (no frame, no event) closes it too.
+  useEffect(() => {
+    if (!repConfirm) return;
+    dismissRepPromptIfWeightMayBeOn();
+    const timer = setInterval(dismissRepPromptIfWeightMayBeOn, REP_PROMPT_CHECK_MS);
+    return () => clearInterval(timer);
+  }, [repConfirm, dismissRepPromptIfWeightMayBeOn]);
+
   // Motor Actions
   const setWeight = useCallback(
-    (weightLb: number, profile: DynamicMode = telemetry.profile_mode, modifierPct = telemetry.modifier_pct) => {
-      const clamped = Math.min(200, Math.max(5, Math.round(weightLb * 2) / 2));
-      const multiplier = 1 + (profile === 'eccentric' || profile === 'chains' ? modifierPct / 100 : 0);
-      const safeTarget =
-        clamped * multiplier > 200 ? Math.floor((200 / multiplier) * 2) / 2 : clamped;
-
-      sendWs({
-        type: 'set_weight',
-        weight_lb: safeTarget,
-        profile,
-        modifier_pct: profile === 'standard' || profile === 'spotter' || profile === 'burnout' ? 0 : modifierPct,
-      });
+    (
+      weightLb: number,
+      profile: DynamicMode = telemetry.profile_mode,
+      modifierPct = telemetry.modifier_pct,
+      requireDisengaged = false
+    ) => {
+      // requireDisengaged for a load this client makes by itself (see setWeightMessage)
+      const owed = owedStepLoadsRef.current.set_weight;
+      if (sendWs(setWeightMessage(weightLb, profile, modifierPct, requireDisengaged))) {
+        // The send dropped an owed step weight (or follows one that did): kept, to owe it again if the daemon
+        // refuses this send.
+        supersededOwedWeightRef.current = supersededAfterManualSend(
+          owed,
+          supersededOwedWeightRef.current,
+          lastSentAtRef.current.set_weight
+        );
+        // Noted until a frame shows it (that send accepted: the step weight stays dropped).
+        supersededOwedWeightRef.current = withManualWeightSent(
+          supersededOwedWeightRef.current,
+          setWeightMessage(weightLb, profile, modifierPct, requireDisengaged).weight_lb,
+          lastFrameRef.current
+        );
+      }
     },
     [sendWs, telemetry.profile_mode, telemetry.modifier_pct]
   );
 
   const toggleWeight = useCallback(() => {
     setSafetyEvent(null);
+    if (!lastFrameRef.current?.weight_enabled) engageSentAtRef.current = Date.now();
     sendWs({ type: 'toggle_weight' });
   }, [sendWs]);
 
   const setWeightEnabled = useCallback(
     (enabled: boolean) => {
       setSafetyEvent(null);
+      if (enabled) engageSentAtRef.current = Date.now();
       sendWs({ type: enabled ? 'enable_weight' : 'disable_weight' });
     },
     [sendWs]
@@ -893,6 +1283,12 @@ export function useSwonalState() {
   // User, Theme, Accent, Units, & Partner Actions
   const switchUser = useCallback(
     async (userId: string) => {
+      // The change shown as the switch starts: the suggested weight is dropped if the routine moves on (a step,
+      // exercise or workout change), another switch starts or another lifter is active by the time it is ready.
+      const seq = workoutStartSeqRef.current;
+      const switchSeq = ++userSwitchSeqRef.current;
+      // An owed suggested weight of the lifter switched from is dropped, even before the server confirms the switch.
+      owedStepLoadsRef.current = withoutOtherLiftersLoads(owedStepLoadsRef.current, userId);
       sendWs({ type: 'set_active_user', userId });
       await refreshUserHistory(userId);
       const target = users.find((u) => u.id === userId);
@@ -903,12 +1299,19 @@ export function useSwonalState() {
           const matchedPr = prs.find((p) => p.exerciseId === activeExercise.id);
           if (matchedPr) {
             const suggested = Math.max(5, Math.min(200, Math.round((matchedPr.maxWeightLb * 0.85) / 5) * 5));
-            setWeight(suggested);
+            // Owed (sent once the weight is off) rather than lost if the weight may be on or the daemon refuses it.
+            if (
+              workoutStartSeqRef.current === seq &&
+              userSwitchSeqRef.current === switchSeq &&
+              activeUserIdRef.current === userId
+            ) {
+              sendOwnLoad(seq, userId, setWeightMessage(suggested, telemetry.profile_mode, telemetry.modifier_pct, true));
+            }
           }
         }
       }
     },
-    [sendWs, refreshUserHistory, users, activeExercise, setWeight]
+    [sendWs, refreshUserHistory, users, activeExercise, sendOwnLoad, telemetry.profile_mode, telemetry.modifier_pct]
   );
 
   const updateUserPreferences = useCallback(
@@ -961,59 +1364,99 @@ export function useSwonalState() {
   // Workout Routine & Logging
   const selectFreeExercise = useCallback(
     (exercise: Exercise) => {
+      if (transitionHeld()) return;
+      if (stepChangeHeld()) return;
       workoutStartSeqRef.current += 1;
       setActiveTemplateName(null);
       setRoutineSteps([]);
       setCurrentStepIdx(0);
       setSelectedExerciseId(exercise.id);
-      sendWs({ type: 'set_accessory', accessory: exercise.accessory });
+      const loads = [setAccessoryMessage(exercise.accessory, true)];
       const pr = personalRecords.find((p) => p.exerciseId === exercise.id);
       if (pr) {
         const suggested = Math.max(5, Math.min(200, Math.round((pr.maxWeightLb * 0.85) / 5) * 5));
-        setWeight(suggested, 'standard', 0);
+        loads.push(setWeightMessage(suggested, 'standard', 0, true));
       }
+      sendStepLoads(workoutStartSeqRef.current, loads);
     },
-    [personalRecords, sendWs, setWeight]
+    [personalRecords, sendStepLoads, stepChangeHeld, transitionHeld]
   );
 
   const startWorkoutTemplate = useCallback(
-    async (template: Pick<WorkoutTemplate, 'id' | 'name' | 'blocks'> & { userId?: string }) => {
+    async (
+      template: Pick<WorkoutTemplate, 'id' | 'name' | 'blocks'> & { userId?: string }
+    ): Promise<WorkoutStartOutcome> => {
       const targetUserId = template.userId || activeUser?.id;
-      if (!targetUserId) return;
+      if (!targetUserId) return 'failed';
+      // One start or finish at a time, and a workout switch waits for the weight off like Next/Prev: nothing
+      // changes (no new session, steps, reps reset or cleared queue) and the lift in hand keeps its load.
+      if (transitionHeld()) return 'in_flight';
+      if (stepChangeHeld()) return 'held';
+
+      // Nothing changes on screen and the seq isn't bumped until the server accepts the start: the step shown
+      // stays current meanwhile (its owed loads and refusals stay its own), and a refused start puts nothing back.
+      setTransition('start');
+      let resp: TransitionReply;
+      try {
+        // Bounded: one with no answer in time (a hung request included) is a failed start, unless the server says
+        // it started it after all (the session active for the lifter is this start's: unfinished and of this
+        // template); then it is applied as accepted.
+        resp = await requestTransition('/api/sessions', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId: targetUserId, templateId: template.id }),
+        });
+        if (resp.status === 0) {
+          resp = await reconcileUnansweredTransition('start', sessionState.activeSessionId ?? null, {
+            userId: targetUserId,
+            templateId: template.id,
+          });
+        }
+      } finally {
+        setTransition(null);
+      }
+      const body = resp.body;
+      if (!resp.ok) {
+        // Not started (the kiosk refuses while the weight may be on, or no answer): tell the lifter why.
+        showMotorNotice(startFailedNotice(resp.status, body));
+        return 'failed';
+      }
 
       const startSeq = ++workoutStartSeqRef.current;
       const steps = flattenTemplateBlocks(template.blocks);
+      // Only a start that went ahead clears a phone-queued workout: the kiosk applies the clear at once, so one
+      // sent before a start it refuses would drop the queued workout it keeps queued.
+      sendWs({ type: 'clear_queued_workout' });
+      const session = body as WorkoutSession | null;
+      if (session?.id) setSessionState((prev) => ({ ...prev, activeSessionId: session.id }));
       setActiveTemplateName(template.name);
       setRoutineSteps(steps);
       setCurrentStepIdx(0);
-      sendWs({ type: 'clear_queued_workout' });
-
-      const resp = await fetch('/api/sessions', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ userId: targetUserId, templateId: template.id }),
-      });
-      if (resp.ok) {
-        const session = (await resp.json()) as WorkoutSession;
-        // Overtaken by a newer start: leave its session and attachment alone.
-        if (startSeq !== workoutStartSeqRef.current) return;
-        setSessionState((prev) => ({ ...prev, activeSessionId: session.id }));
-      }
-
-      if (startSeq !== workoutStartSeqRef.current) return;
       if (steps[0]) {
-        const firstStep = steps[0];
-        setSelectedExerciseId(firstStep.exerciseId);
-        const ex = exercises.find((e) => e.id === firstStep.exerciseId);
-        if (ex) {
-          sendWs({ type: 'set_accessory', accessory: resolveAccessory(ex.accessory, firstStep.accessory) });
-        }
-        setWeight(firstStep.targetWeightLb, firstStep.mode, firstStep.modifierPct);
-        sendWs({ type: 'reset_reps' });
+        setSelectedExerciseId(steps[0].exerciseId);
+        const startLoads: Record<string, unknown>[] = [];
+        const ex = exercises.find((e) => e.id === steps[0].exerciseId);
+        if (ex) startLoads.push(setAccessoryMessage(resolveAccessory(ex.accessory, steps[0].accessory), true));
+        startLoads.push(setWeightMessage(steps[0].targetWeightLb, steps[0].mode, steps[0].modifierPct, true));
+        // The weight may have come on during the await above: then the loads are owed (sent once it is off) and
+        // the board's rep counter is left alone, as the kiosk resets reps only for a start it applied.
+        if (sendStepLoads(startSeq, startLoads)) sendWs({ type: 'reset_reps' });
         resetSetReps();
       }
+      return 'started';
     },
-    [activeUser?.id, exercises, sendWs, setWeight, resetSetReps]
+    [
+      activeUser?.id,
+      exercises,
+      sessionState.activeSessionId,
+      sendWs,
+      sendStepLoads,
+      resetSetReps,
+      setTransition,
+      showMotorNotice,
+      stepChangeHeld,
+      transitionHeld,
+    ]
   );
 
   const logCompletedSet = useCallback(
@@ -1028,163 +1471,229 @@ export function useSwonalState() {
       // the same tick as completeSet's single-flight key). If it ends while a request runs (another
       // client logs it, a routine starts, the exercise changes), this log applies nothing.
       const isSameSet = setLogGuard(setRepTrackerRef.current, workoutStartSeqRef, expected);
+      // A workout start or finish is out: wait for it (a tap's or the release's auto-log's counted reps stay as
+      // they are meanwhile). If it failed, the step shown is still current and its set is logged as usual; if it
+      // went ahead, the set isn't logged against the new workout and the lifter is told.
+      if (transitionInFlightRef.current) {
+        // A second log of a set whose own log is in flight (its last set's finish included) logs nothing, as below.
+        if (logsInFlightRef.current.has(`${workoutStartSeqRef.current}:${activeUser.id}:${currentStepIdx}`)) {
+          return 'not_logged';
+        }
+        const seqBefore = workoutStartSeqRef.current;
+        await transitionSettled();
+        if (logAfterTransition(seqBefore, workoutStartSeqRef.current) === 'workout_changed') {
+          showMotorNotice(SET_NOT_LOGGED_WORKOUT_CHANGED);
+          return 'not_logged';
+        }
+        // The set itself ended meanwhile (another client logged it): this log applies nothing.
+        if (!isSameSet()) return 'set_changed';
+      }
       // The routine this set belongs to: if another starts (or this one moves on) while the set is
       // logged, its result mustn't advance or set the attachment and weight over the newer one.
       const routineSeq = workoutStartSeqRef.current;
-
-      // The held set count, not telemetry.rep_count: the V1 board zeroes that when the weight turns off.
-      const countedReps = setRepTrackerRef.current.setReps;
-      const decision = decideRepsToLog(repsOverride, countedReps, currentStep?.targetReps);
-      if (decision.kind === 'confirm') {
-        // Nothing counted and no explicit count: never log a guessed rep count; ask instead.
-        // The prompt is a modal <dialog> that makes WEIGHT OFF unreachable, and the weight can
-        // still be on here (no rep counted yet, or a set already logged with the weight on), so
-        // release it first, like finishing a workout does.
-        sendWs({ type: 'disable_weight' });
-        setRepConfirm({
-          suggestedReps: decision.suggestedReps,
-          rpe: rpe ?? null,
-          setKey,
-          sessionId: sessionState.activeSessionId ?? null,
-          generation: setRepTrackerRef.current.generation,
-          workoutSeq: workoutStartSeqRef.current,
-        });
-        return 'needs_reps';
+      if (routineSteps.length > 0 && loggedOnHeldStep(heldLoggedRef.current, routineSeq, activeUser.id)) {
+        // This lifter's set on this step is already logged and waits for the weight off to advance: never log
+        // it again (whoever else logged there since, e.g. A, then a Work-In partner B, then A again).
+        showMotorNotice(currentStepIdx + 1 < routineSteps.length ? SET_LOGGED_STEP_HELD : SET_LOGGED_FINISH_HELD);
+        return 'not_logged';
       }
-      const repsCompleted = decision.reps;
-      let sessionId = sessionState.activeSessionId;
 
-      if (!sessionId) {
-        const sResp = await fetch('/api/sessions', {
+      // One log of a set at a time: a double tap, or a tap racing the release's auto-log, while this lifter's
+      // log of this step is still in flight would POST the same set twice.
+      const logKey = `${routineSeq}:${activeUser.id}:${currentStepIdx}`;
+      if (logsInFlightRef.current.has(logKey)) return 'not_logged';
+      logsInFlightRef.current.add(logKey);
+      try {
+        // The held set count, not telemetry.rep_count: the V1 board zeroes that when the weight turns off.
+        const countedReps = setRepTrackerRef.current.setReps;
+        const decision = decideRepsToLog(repsOverride, countedReps, currentStep?.targetReps);
+        if (decision.kind === 'confirm') {
+          // Nothing counted and no explicit count: never log a guessed rep count; ask instead.
+          // The prompt is a modal <dialog> that makes WEIGHT OFF unreachable, and the weight can
+          // still be on here (no rep counted yet, or a set already logged with the weight on). This
+          // client never turns the weight off for a log: while it may be on, nothing is logged and
+          // the lifter is told to log once it is off.
+          if (weightMayBeOnNow()) {
+            showMotorNotice(NO_REPS_WEIGHT_ON);
+            return 'not_logged';
+          }
+          repConfirmOpenRef.current = true;
+          setRepConfirm({
+            suggestedReps: decision.suggestedReps,
+            rpe: rpe ?? null,
+            setKey,
+            sessionId: sessionState.activeSessionId ?? null,
+            generation: setRepTrackerRef.current.generation,
+            workoutSeq: workoutStartSeqRef.current,
+          });
+          return 'needs_reps';
+        }
+        const repsCompleted = decision.reps;
+        let sessionId = sessionState.activeSessionId;
+
+        if (!sessionId) {
+          const sResp = await fetch('/api/sessions', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ userId: activeUser.id }),
+          });
+          if (sResp.ok) {
+            const sess = (await sResp.json()) as WorkoutSession;
+            // The set ended while the session was created (another client logged it, a routine
+            // started): log nothing, and don't put this Free Lift session over the newer workout's on
+            // this client. The server's session_state broadcast stays the source of truth.
+            if (!isSameSet()) {
+              return 'set_changed';
+            }
+            sessionId = sess.id;
+            setSessionState((prev) => ({ ...prev, activeSessionId: sess.id }));
+          }
+        }
+        if (!sessionId) return 'not_logged';
+        // Once more right before the write (after any Free Lift session request): narrows the window in
+        // which the set can be logged elsewhere. Closing it fully needs the server to reject a duplicate.
+        if (!isSameSet()) {
+          return 'set_changed';
+        }
+
+        const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/sets`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ userId: activeUser.id }),
+          body: JSON.stringify({
+            userId: activeUser.id,
+            exerciseId: activeExercise.id,
+            setNumber: currentStep?.setNumber ?? 1,
+            mode: telemetry.profile_mode,
+            modifierPct: telemetry.modifier_pct,
+            weightLb: telemetry.target_weight_lb,
+            repsCompleted,
+            rpe: rpe ?? null,
+            restSeconds: currentStep?.restSeconds ?? 60,
+          }),
         });
-        if (sResp.ok) {
-          const sess = (await sResp.json()) as WorkoutSession;
-          // The set ended while the session was created (another client logged it, a routine
-          // started): log nothing, and don't put this Free Lift session over the newer workout's on
-          // this client. The server's session_state broadcast stays the source of truth.
-          if (!isSameSet()) {
-            return 'set_changed';
-          }
-          sessionId = sess.id;
-          setSessionState((prev) => ({ ...prev, activeSessionId: sess.id }));
-        }
-      }
-      if (!sessionId) return 'not_logged';
-      // Once more right before the write (after any Free Lift session request): narrows the window in
-      // which the set can be logged elsewhere. Closing it fully needs the server to reject a duplicate.
-      if (!isSameSet()) {
-        return 'set_changed';
-      }
 
-      const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/sets`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          userId: activeUser.id,
-          exerciseId: activeExercise.id,
-          setNumber: currentStep?.setNumber ?? 1,
-          mode: telemetry.profile_mode,
-          modifierPct: telemetry.modifier_pct,
-          weightLb: telemetry.target_weight_lb,
-          repsCompleted,
-          rpe: rpe ?? null,
-          restSeconds: currentStep?.restSeconds ?? 60,
-        }),
-      });
+        if (!resp.ok) return 'not_logged';
+        // Logged (counted, entered or auto-logged): the next set starts at 0.
+        resetSetReps();
+        // The set is stored: a body that can't be read must not report it as not logged (that invites
+        // a duplicate retry). It is then treated as no PR and a possible partner rotation.
+        const result = loggedSetOutcome(await resp.json().catch(() => null));
 
-      if (!resp.ok) return 'not_logged';
-      // Logged (counted, entered or auto-logged): the next set starts at 0.
-      resetSetReps();
-      // The set is stored: a body that can't be read must not report it as not logged (that invites
-      // a duplicate retry). It is then treated as no PR and a possible partner rotation.
-      const result = loggedSetOutcome(await resp.json().catch(() => null));
-
-      if (result.newPr) {
-        soundEngine.playPersonalRecord(activeProviderId, activeUser.id);
-        setLastPrBanner(`NEW PR! ${activeExercise.name}`);
-        setTimeout(() => setLastPrBanner(null), 5000);
-        const prIdx = sessionPrsRef.current.findIndex(
-          (p) => p.exerciseId === activeExercise.id
-        );
-        const est1Rm =
-          repsCompleted <= 1
-            ? telemetry.target_weight_lb
-            : Math.round(telemetry.target_weight_lb * (1 + repsCompleted / 30) * 10) / 10;
-        const prHit: SessionPrHit = {
-          exerciseId: activeExercise.id,
-          exerciseName: activeExercise.name,
-          oneRepMaxEstLb: est1Rm,
-          maxWeightLb: telemetry.target_weight_lb,
-        };
-        if (prIdx >= 0) {
-          sessionPrsRef.current[prIdx] = prHit;
-        } else {
-          sessionPrsRef.current.push(prHit);
-        }
-      } else {
-        soundEngine.playSetComplete(activeProviderId, activeUser.id);
-      }
-
-      // Advance routine step if running a structured workout, unless another workout took over
-      // while the set was logged (here, or the shared session replaced by another client).
-      if (
-        routineSteps.length > 0 &&
-        isRoutineStillCurrent(routineSeq, workoutStartSeqRef.current, sessionId, sharedSessionIdRef.current)
-      ) {
-        workoutStartSeqRef.current += 1;
-        const nextIdx = currentStepIdx + 1;
-        if (nextIdx < routineSteps.length) {
-          setCurrentStepIdx(nextIdx);
-          const nextStep = routineSteps[nextIdx];
-          setSelectedExerciseId(nextStep.exerciseId);
-          // On a partner rotation nothing is sent, as on main: resistance may already be back on for
-          // the next lifter, and telemetry can't show that in time. Changing the attachment safely
-          // there needs the web-runtime gate (follow-up). The server already set the weight. Also
-          // when the response body was unreadable: a rotation can't be ruled out then.
-          if (!result.partnerRotation) {
-            const ex = exercises.find((e) => e.id === nextStep.exerciseId);
-            if (ex) sendWs({ type: 'set_accessory', accessory: resolveAccessory(ex.accessory, nextStep.accessory) });
-            setWeight(nextStep.targetWeightLb, nextStep.mode, nextStep.modifierPct);
+        if (result.newPr) {
+          soundEngine.playPersonalRecord(activeProviderId, activeUser.id);
+          setLastPrBanner(`NEW PR! ${activeExercise.name}`);
+          setTimeout(() => setLastPrBanner(null), 5000);
+          const prIdx = sessionPrsRef.current.findIndex(
+            (p) => p.exerciseId === activeExercise.id
+          );
+          const est1Rm =
+            repsCompleted <= 1
+              ? telemetry.target_weight_lb
+              : Math.round(telemetry.target_weight_lb * (1 + repsCompleted / 30) * 10) / 10;
+          const prHit: SessionPrHit = {
+            exerciseId: activeExercise.id,
+            exerciseName: activeExercise.name,
+            oneRepMaxEstLb: est1Rm,
+            maxWeightLb: telemetry.target_weight_lb,
+          };
+          if (prIdx >= 0) {
+            sessionPrsRef.current[prIdx] = prHit;
+          } else {
+            sessionPrsRef.current.push(prHit);
           }
         } else {
-          // Workout finished — complete session and show Post-Workout Summary
-          sendWs({ type: 'disable_weight' });
-          sendWs({ type: 'skip_rest_timer' });
-          // Back to a free lift: drop the last routine item's pick for the exercise's own attachment.
-          // Sent before the awaited /complete (as in finishActiveWorkout), so an exercise picked
-          // while it runs sends its own attachment after this one rather than being overwritten.
-          // Not on a partner rotation, as on main: the next lifter may already have resistance back
-          // on (the web-runtime gate follow-up handles that).
-          if (activeExercise && !result.partnerRotation) {
-            sendWs({ type: 'set_accessory', accessory: activeExercise.accessory });
+          soundEngine.playSetComplete(activeProviderId, activeUser.id);
+        }
+
+        // Advance routine step if running a structured workout, unless another workout took over
+        // while the set was logged (here, or the shared session replaced by another client).
+        if (
+          routineSteps.length > 0 &&
+          isRoutineStillCurrent(routineSeq, workoutStartSeqRef.current, sessionId, sharedSessionIdRef.current)
+        ) {
+          const nextIdx = currentStepIdx + 1;
+          // A start or Finish went out while this set was being logged: the step stays for it to move on (or not).
+          const transition = transitionInFlightRef.current;
+          if (transition || weightMayBeOnNow()) {
+            // The weight is on (or the motor link lost): stay on the logged step, the last one too (finishing
+            // leaves the routine). This client never turns the weight off for a change; the lifter does, then
+            // taps Next or Finish Workout.
+            heldLoggedRef.current = withLoggedOnHeldStep(heldLoggedRef.current, routineSeq, activeUser.id);
+            if (transition) showMotorNotice(transitionPendingNotice(transition));
+            else showMotorNotice(nextIdx < routineSteps.length ? SET_LOGGED_STEP_HELD : SET_LOGGED_FINISH_HELD);
+            await refreshUserHistory(activeUser.id).catch(() => undefined);
+            return 'logged';
           }
-          // Leave the routine now too, so activeAccessory reports the exercise's own attachment
-          // (what was just sent) while /complete runs. The summary uses the PRs captured here; if
-          // the request fails the routine stays finished, as it did when /complete returned an error.
-          const sessionPrs = [...sessionPrsRef.current];
-          sessionPrsRef.current = [];
-          setActiveTemplateName(null);
-          setRoutineSteps([]);
-          setCurrentStepIdx(0);
-          // The set is stored: a failure from here on must not report it as not logged.
-          const completeResp = await fetch(
-            `/api/sessions/${encodeURIComponent(sessionId)}/complete`,
-            { method: 'POST' }
-          ).catch(() => null);
-          const completed = completeResp?.ok
-            ? ((await completeResp.json().catch(() => null)) as WorkoutSession | null)
-            : null;
-          if (completed) {
-            setLastCompletedWorkoutSummary(buildWorkoutSummary(completed, sessionPrs));
+          if (nextIdx < routineSteps.length) {
+            const stepSeq = ++workoutStartSeqRef.current;
+            setCurrentStepIdx(nextIdx);
+            const nextStep = routineSteps[nextIdx];
+            setSelectedExerciseId(nextStep.exerciseId);
+            // On a partner rotation nothing is sent, as on main: resistance may already be back on for
+            // the next lifter, and telemetry can't show that in time. Changing the attachment safely
+            // there needs the web-runtime gate (follow-up). The server already set the weight. Also
+            // when the response body was unreadable: a rotation can't be ruled out then.
+            if (!result.partnerRotation) {
+              const ex = exercises.find((e) => e.id === nextStep.exerciseId);
+              const loads: Record<string, unknown>[] = [];
+              if (ex) loads.push(setAccessoryMessage(resolveAccessory(ex.accessory, nextStep.accessory), true));
+              loads.push(setWeightMessage(nextStep.targetWeightLb, nextStep.mode, nextStep.modifierPct, true));
+              sendStepLoads(stepSeq, loads);
+            }
+          } else {
+            // Workout finished (the last frame read the weight off, above): complete the session and show
+            // the Post-Workout Summary. A finish like Finish Workout's: one at a time, nothing changes and the
+            // seq isn't bumped until the server accepts it.
+            sendWs({ type: 'skip_rest_timer' });
+            setTransition('finish');
+            let completeResp: TransitionReply;
+            try {
+              // A request that fails outright or gets no answer in time counts as a failed finish too: the set
+              // is already saved.
+              completeResp = await requestTransition(
+                `/api/sessions/${encodeURIComponent(sessionId)}/complete`,
+                { method: 'POST' }
+              );
+              // Unless the server says it finished it after all (the session no longer active).
+              if (completeResp.status === 0) completeResp = await reconcileUnansweredTransition('finish', sessionId);
+            } finally {
+              setTransition(null);
+            }
+            const completeBody = completeResp.body;
+            if (!completeResp.ok) {
+              // Not finished (the kiosk refuses while the weight may be on): the last step stays shown, and the
+              // lifter is told why. The set just saved counts as logged there for this lifter: a second tap
+              // would log it again (the lifter taps Finish Workout instead).
+              heldLoggedRef.current = withLoggedOnHeldStep(heldLoggedRef.current, routineSeq, activeUser.id);
+              showMotorNotice(finishFailedNotice(completeResp.status, completeBody));
+            } else {
+              const sessionPrs = [...sessionPrsRef.current];
+              sessionPrsRef.current = [];
+              // Back to a free lift: drop the last routine item's pick for the exercise's own attachment. Not on
+              // a partner rotation, as on main: the next lifter may already have resistance back on.
+              if (routineSeq === workoutStartSeqRef.current) {
+                const finishSeq = ++workoutStartSeqRef.current;
+                if (activeExercise && !result.partnerRotation) {
+                  // Owed instead if the weight came on during /complete.
+                  sendStepLoads(finishSeq, [setAccessoryMessage(activeExercise.accessory, true)]);
+                }
+                setActiveTemplateName(null);
+                setRoutineSteps([]);
+                setCurrentStepIdx(0);
+              }
+              if (completeBody) {
+                setLastCompletedWorkoutSummary(buildWorkoutSummary(completeBody as WorkoutSession, sessionPrs));
+              }
+            }
           }
         }
-      }
 
-      await refreshUserHistory(activeUser.id).catch(() => undefined);
-      return 'logged';
+        // The set is stored: a failure from here on must not report it as not logged.
+        await refreshUserHistory(activeUser.id).catch(() => undefined);
+        return 'logged';
+      } finally {
+        logsInFlightRef.current.delete(logKey);
+      }
     },
     [
       activeUser,
@@ -1199,10 +1708,14 @@ export function useSwonalState() {
       currentStepIdx,
       exercises,
       sendWs,
-      setWeight,
+      sendStepLoads,
       refreshUserHistory,
       resetSetReps,
       setKey,
+      setTransition,
+      showMotorNotice,
+      transitionSettled,
+      weightMayBeOnNow,
     ]
   );
 
@@ -1236,57 +1749,99 @@ export function useSwonalState() {
   const confirmRepCount = useCallback(
     async (reps: number): Promise<LogSetResult> => {
       const request = repConfirm;
+      // Only for the prompt still open: one dismissed meanwhile (the weight may have come on, or another tap
+      // already answered it) or replaced by another logs nothing, even from a click on a render not yet updated.
+      const stillOpen = repConfirmOpenRef.current && request !== null && repConfirmShownRef.current === request;
+      repConfirmOpenRef.current = false;
       setRepConfirm(null);
-      if (!request) return 'not_logged';
+      if (!request || !stillOpen) return 'not_logged';
       // The generation comes from the tracker, not React state: a matching `set_logged` broadcast
       // resets it synchronously, before the closed prompt is rendered, so this can't log the set twice.
       const generation = setRepTrackerRef.current.generation;
       if (!isRepConfirmForSet(request, setKey, sessionState.activeSessionId, generation)) {
         return 'set_changed';
       }
+      // The weight may have come on since the prompt opened (a frame closing it may not have rendered yet): a
+      // count entered in it is not logged, as the kiosk does.
+      if (weightMayBeOnNow()) {
+        showMotorNotice(NO_REPS_WEIGHT_ON);
+        return 'not_logged';
+      }
       return logCompletedSet(reps, request.rpe, request);
     },
-    [repConfirm, setKey, sessionState.activeSessionId, logCompletedSet]
+    [repConfirm, setKey, sessionState.activeSessionId, logCompletedSet, showMotorNotice, weightMayBeOnNow]
   );
-  const cancelRepConfirm = useCallback(() => setRepConfirm(null), []);
+  const cancelRepConfirm = useCallback(() => {
+    repConfirmOpenRef.current = false;
+    setRepConfirm(null);
+  }, []);
 
   const finishActiveWorkout = useCallback(async () => {
-    workoutStartSeqRef.current += 1;
+    // One start or finish at a time. Finishing leaves the routine (and its attachment), so it waits for the
+    // weight off like Next/Prev: this client never turns the weight off for it.
+    if (transitionHeld()) return;
+    if (stepChangeHeld()) return;
+    // Nothing changes and the seq isn't bumped until /complete succeeds: the step shown keeps its held logs and
+    // owed loads meanwhile, and a failed finish puts nothing back.
+    const shownSeq = workoutStartSeqRef.current;
     const sessionId = sessionState.activeSessionId;
     const wasInRoutine = routineSteps.length > 0;
-    sendWs({ type: 'disable_weight' });
     sendWs({ type: 'skip_rest_timer' });
-    // Back to a free lift, as on natural completion: drop the routine item's pick for the
-    // exercise's own attachment. Sent before the awaited /complete, so an exercise picked while it
-    // runs sends its own attachment after this one, not before. The Node server and the
-    // Kiosk-embedded server normally deliver the disable_weight above to the daemon first, but not
-    // if the daemon link reconnects in between; a follow-up holds automatic changes until telemetry
-    // shows resistance off. A free-lift session keeps whatever attachment the lifter chose.
-    if (wasInRoutine && activeExercise) {
-      sendWs({ type: 'set_accessory', accessory: activeExercise.accessory });
+    let completed: WorkoutSession | null = null;
+    if (sessionId) {
+      setTransition('finish');
+      let resp: TransitionReply;
+      try {
+        // A request that fails outright or gets no answer in time (a hung one included) is a failed finish too.
+        resp = await requestTransition(`/api/sessions/${encodeURIComponent(sessionId)}/complete`, {
+          method: 'POST',
+        });
+        // Unless the server says it finished it after all (the session no longer active).
+        if (resp.status === 0) resp = await reconcileUnansweredTransition('finish', sessionId);
+      } finally {
+        setTransition(null);
+      }
+      const body = resp.body;
+      if (!resp.ok) {
+        // Not finished (the kiosk refuses while the weight may be on): the workout stays, and the lifter is told why.
+        showMotorNotice(finishFailedNotice(resp.status, body));
+        return;
+      }
+      completed = body as WorkoutSession | null;
     }
-    // Leave the routine now too, so activeAccessory reports the exercise's own attachment while
-    // /complete runs. The summary uses the PRs captured here; if the request fails the workout
-    // stays finished, as it did when /complete returned an error.
     const sessionPrs = [...sessionPrsRef.current];
     sessionPrsRef.current = [];
-    setActiveTemplateName(null);
-    setRoutineSteps([]);
-    setCurrentStepIdx(0);
-    if (sessionId) {
-      const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/complete`, {
-        method: 'POST',
-      });
-      if (resp.ok) {
-        const completed = (await resp.json()) as WorkoutSession;
-        setLastCompletedWorkoutSummary(buildWorkoutSummary(completed, sessionPrs));
+    // Back to a free lift, as on natural completion: drop the routine item's pick for the exercise's own
+    // attachment. A free-lift session keeps whatever attachment the lifter chose.
+    if (shownSeq === workoutStartSeqRef.current) {
+      const finishSeq = ++workoutStartSeqRef.current;
+      if (wasInRoutine && activeExercise) {
+        // Owed instead if the weight came on during /complete.
+        sendStepLoads(finishSeq, [setAccessoryMessage(activeExercise.accessory, true)]);
       }
+      setActiveTemplateName(null);
+      setRoutineSteps([]);
+      setCurrentStepIdx(0);
+      resetSetReps();
     }
-    resetSetReps();
+    if (completed) setLastCompletedWorkoutSummary(buildWorkoutSummary(completed, sessionPrs));
     if (activeUser) {
       await refreshUserHistory(activeUser.id);
     }
-  }, [sessionState.activeSessionId, routineSteps, activeUser, activeExercise, sendWs, refreshUserHistory, resetSetReps]);
+  }, [
+    sessionState.activeSessionId,
+    routineSteps,
+    activeUser,
+    activeExercise,
+    sendWs,
+    sendStepLoads,
+    refreshUserHistory,
+    resetSetReps,
+    setTransition,
+    showMotorNotice,
+    stepChangeHeld,
+    transitionHeld,
+  ]);
 
   /** Reset the board's rep counter and start the current set's count at 0. */
   const resetReps = useCallback(() => {
@@ -1440,26 +1995,32 @@ export function useSwonalState() {
     (delta: number) => {
       if (routineSteps.length > 0) {
         const nextIdx = Math.max(0, Math.min(routineSteps.length - 1, currentStepIdx + delta));
-        // A press at either end changes nothing, so it leaves a pending start alone.
+        // A press at either end changes nothing.
         if (nextIdx === currentStepIdx) return;
+        if (transitionHeld()) return;
+        if (stepChangeHeld()) return;
         workoutStartSeqRef.current += 1;
         setCurrentStepIdx(nextIdx);
         const step = routineSteps[nextIdx];
         setSelectedExerciseId(step.exerciseId);
         const ex = exercises.find((e) => e.id === step.exerciseId);
-        if (ex) sendWs({ type: 'set_accessory', accessory: resolveAccessory(ex.accessory, step.accessory) });
-        setWeight(step.targetWeightLb, step.mode, step.modifierPct);
+        const loads: Record<string, unknown>[] = [];
+        if (ex) loads.push(setAccessoryMessage(resolveAccessory(ex.accessory, step.accessory), true));
+        loads.push(setWeightMessage(step.targetWeightLb, step.mode, step.modifierPct, true));
+        sendStepLoads(workoutStartSeqRef.current, loads);
         return;
       }
       // Also works when the selected exercise is gone: it then picks one from the library.
       const nextEx = nextFreeLiftExercise(exercises, activeExercise?.id ?? null, delta);
       if (nextEx) {
+        if (transitionHeld()) return;
+        if (stepChangeHeld()) return;
         workoutStartSeqRef.current += 1;
         setSelectedExerciseId(nextEx.id);
-        sendWs({ type: 'set_accessory', accessory: nextEx.accessory });
+        sendStepLoads(workoutStartSeqRef.current, [setAccessoryMessage(nextEx.accessory, true)]);
       }
     },
-    [routineSteps, currentStepIdx, exercises, activeExercise, sendWs, setWeight]
+    [routineSteps, currentStepIdx, exercises, activeExercise, sendStepLoads, stepChangeHeld, transitionHeld]
   );
 
   const toggleSoundMuted = useCallback(() => {
@@ -1658,6 +2219,7 @@ export function useSwonalState() {
     safetyEvent,
     clearSafetyEvent: () => setSafetyEvent(null),
     lastPrBanner,
+    motorNotice,
     soundMuted,
     toggleSoundMuted,
     showDemoPip,
@@ -1712,6 +2274,7 @@ export function useSwonalState() {
     confirmRepCount,
     cancelRepConfirm,
     finishActiveWorkout,
+    transitionPending,
     lastCompletedWorkoutSummary,
     dismissWorkoutSummary: () => setLastCompletedWorkoutSummary(null),
     skipRestTimer: () => sendWs({ type: 'skip_rest_timer' }),
