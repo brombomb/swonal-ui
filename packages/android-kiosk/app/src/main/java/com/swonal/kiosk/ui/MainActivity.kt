@@ -497,10 +497,11 @@ class MainActivity : AppCompatActivity() {
     ) {
         updateYouTubeMusicButtonStyle()
         val overlay = binding.ytmOverlayContainer
+        val canExpand = ytm.isExpanded && !app.repository.isWeightCurrentlyEngaged()
         if (!ytm.isActive) {
             overlay.visibility = View.GONE
             binding.ytmLoadingOverlay.visibility = View.GONE
-        } else if (ytm.isExpanded) {
+        } else if (canExpand) {
             val lp = overlay.layoutParams
             if (lp.width != ViewGroup.LayoutParams.MATCH_PARENT || lp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
                 lp.width = ViewGroup.LayoutParams.MATCH_PARENT
@@ -874,7 +875,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Music Dock
-        binding.btnDismissMusicError.setOnClickListener { repo.clearMusicError() }
+        binding.btnDismissMusicError.setOnClickListener {
+            if (app.youTubeMusicController.stateFlow.value.isActive) {
+                app.youTubeMusicController.clearError()
+            }
+            repo.clearMusicError()
+        }
         binding.btnMusicPrev.setOnClickListener {
             if (app.youTubeMusicController.stateFlow.value.isActive) {
                 app.youTubeMusicController.previousTrack()
@@ -884,7 +890,16 @@ class MainActivity : AppCompatActivity() {
         }
         binding.btnMusicPlayPause.setOnClickListener {
             if (app.youTubeMusicController.stateFlow.value.isActive) {
-                app.youTubeMusicController.playPause()
+                val engaged = repo.isWeightCurrentlyEngaged()
+                if (!app.youTubeMusicController.hasMediaSession() && engaged) {
+                    Toast.makeText(
+                        this,
+                        "Disengage weight before opening YouTube Music (long-press YT Music to stop)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    app.youTubeMusicController.playPause(allowExpand = !engaged)
+                }
             } else {
                 repo.toggleMusicPlayPause()
             }
@@ -903,7 +918,11 @@ class MainActivity : AppCompatActivity() {
         binding.btnMusicPicker.setOnClickListener {
             if (app.youTubeMusicController.stateFlow.value.isActive) {
                 if (repo.isWeightCurrentlyEngaged()) {
-                    Toast.makeText(this, "Disengage weight before opening YouTube Music", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(
+                        this,
+                        "Disengage weight before opening YouTube Music (long-press YT Music to stop)",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 } else {
                     app.youTubeMusicController.expand()
                 }
@@ -913,9 +932,23 @@ class MainActivity : AppCompatActivity() {
         }
         binding.btnYouTubeMusic.setOnClickListener {
             if (repo.isWeightCurrentlyEngaged()) {
-                Toast.makeText(this, "Disengage weight before opening YouTube Music", Toast.LENGTH_SHORT).show()
+                val hint = if (app.youTubeMusicController.stateFlow.value.isActive) {
+                    "Disengage weight to open YouTube Music (long-press to stop)"
+                } else {
+                    "Disengage weight before opening YouTube Music"
+                }
+                Toast.makeText(this, hint, Toast.LENGTH_SHORT).show()
             } else {
                 app.youTubeMusicController.openAndExpand(binding.ytmGeckoView, currentPalette.isDark)
+            }
+        }
+        binding.btnYouTubeMusic.setOnLongClickListener {
+            if (app.youTubeMusicController.stateFlow.value.isActive) {
+                app.youTubeMusicController.stopAndRelease(binding.ytmGeckoView)
+                Toast.makeText(this, "YouTube Music stopped", Toast.LENGTH_SHORT).show()
+                true
+            } else {
+                false
             }
         }
         binding.btnYtmBackToWorkout.setOnClickListener {

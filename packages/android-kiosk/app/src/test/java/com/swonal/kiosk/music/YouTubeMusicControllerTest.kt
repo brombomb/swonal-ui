@@ -8,11 +8,20 @@ import org.junit.jupiter.api.Test
 class YouTubeMusicControllerTest {
 
     @Test
-    fun `isAllowedUri permits http https and about blank`() {
+    fun `isAllowedUri permits youtube google https and about blank while blocking localhost and lan`() {
         assertTrue(YouTubeMusicPolicy.isAllowedUri("https://music.youtube.com"))
         assertTrue(YouTubeMusicPolicy.isAllowedUri("https://accounts.google.com/v3/signin/identifier"))
-        assertTrue(YouTubeMusicPolicy.isAllowedUri("http://localhost:8080/callback"))
+        assertTrue(YouTubeMusicPolicy.isAllowedUri("https://accounts.google.co.uk/signin"))
+        assertTrue(YouTubeMusicPolicy.isAllowedUri("https://www.youtube.com/watch?v=123"))
         assertTrue(YouTubeMusicPolicy.isAllowedUri("about:blank"))
+
+        assertFalse(YouTubeMusicPolicy.isAllowedUri("http://music.youtube.com"))
+        assertFalse(YouTubeMusicPolicy.isAllowedUri("http://localhost:8080/callback"))
+        assertFalse(YouTubeMusicPolicy.isAllowedUri("https://localhost:53013/api/integrations"))
+        assertFalse(YouTubeMusicPolicy.isAllowedUri("http://127.0.0.1:53013"))
+        assertFalse(YouTubeMusicPolicy.isAllowedUri("https://192.168.1.10/admin"))
+        assertFalse(YouTubeMusicPolicy.isAllowedUri("https://swonal.local"))
+        assertFalse(YouTubeMusicPolicy.isAllowedUri("https://evil.example.com/phish"))
     }
 
     @Test
