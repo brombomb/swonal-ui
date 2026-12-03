@@ -20,7 +20,9 @@ import kotlinx.coroutines.launch
  * (see [com.swonal.kiosk.net.SwonalRepository.confirmRepCount]); Cancel logs nothing. It covers
  * WEIGHT OFF, so it closes if the weight comes on while it is open (KioskEffect.DismissRepPrompt).
  * It also checks for itself ([guardRepPrompt]) when it starts (also when restored on resume) and
- * while it is started, so a close emitted while the Activity was stopped isn't lost.
+ * while it is started, so a close emitted while the Activity was stopped isn't lost. It is bound to
+ * its own prompt ([promptId]): if a newer prompt opened before this one's close reached the screen,
+ * it closes itself without closing that prompt, and its Log Set logs nothing into the newer set.
  */
 class RepCountDialog : BaseSwonalDialog() {
 
@@ -31,6 +33,9 @@ class RepCountDialog : BaseSwonalDialog() {
     private lateinit var draftDisplay: TextView
     private lateinit var logButton: TextView
     private var guardJob: Job? = null
+
+    /** The prompt this dialog asks about (KioskEffect.ConfirmReps.promptId); kept in its arguments. */
+    val promptId: String get() = arguments?.getString(ARG_PROMPT_ID).orEmpty()
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -123,7 +128,7 @@ class RepCountDialog : BaseSwonalDialog() {
         })
         logButton = makeAccentButton("Log Set") {
             val reps = SetRepsPolicy.parseEnteredReps(draftText) ?: return@makeAccentButton
-            repo.confirmRepCount(reps)
+            repo.confirmRepCount(reps, promptId)
             dismiss()
         }.apply {
             layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
@@ -141,7 +146,7 @@ class RepCountDialog : BaseSwonalDialog() {
         guardJob?.cancel()
         guardJob = lifecycleScope.launch {
             guardRepPrompt(
-                mayStayOpen = { repo.repPromptMayStayOpen() },
+                mayStayOpen = { repo.repPromptMayStayOpen(promptId) },
                 frames = listOf(repo.telemetryFlow, repo.localDaemon.localTelemetry),
                 close = ::closeForSafety
             )
@@ -156,13 +161,13 @@ class RepCountDialog : BaseSwonalDialog() {
 
     /** Closes the dialog (and the prompt, so its count isn't logged) unless it may stay open. */
     private fun closeIfMayNotStayOpen(): Boolean {
-        if (repo.repPromptMayStayOpen()) return false
+        if (repo.repPromptMayStayOpen(promptId)) return false
         closeForSafety()
         return true
     }
 
     private fun closeForSafety() {
-        repo.closeRepPrompt()
+        repo.closeRepPrompt(promptId)
         if (isAdded) dismissAllowingStateLoss()
     }
 
@@ -195,11 +200,15 @@ class RepCountDialog : BaseSwonalDialog() {
 
     companion object {
         private const val ARG_SUGGESTED_REPS = "suggested_reps"
+        private const val ARG_PROMPT_ID = "prompt_id"
         private const val STATE_DRAFT = "draft"
         private const val STATE_REPLACE = "replace_on_next_digit"
 
-        fun newInstance(suggestedReps: Int): RepCountDialog = RepCountDialog().apply {
-            arguments = Bundle().apply { putInt(ARG_SUGGESTED_REPS, suggestedReps) }
+        fun newInstance(suggestedReps: Int, promptId: String): RepCountDialog = RepCountDialog().apply {
+            arguments = Bundle().apply {
+                putInt(ARG_SUGGESTED_REPS, suggestedReps)
+                putString(ARG_PROMPT_ID, promptId)
+            }
         }
     }
 }

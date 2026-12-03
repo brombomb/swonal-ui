@@ -1007,8 +1007,18 @@ class MainActivity : AppCompatActivity() {
                                 Toast.makeText(this@MainActivity, effect.message, Toast.LENGTH_SHORT).show()
                             }
                             is KioskEffect.ConfirmReps -> {
-                                repPromptShowSeq++
-                                showDialogOnce("rep_count") { RepCountDialog.newInstance(effect.suggestedReps) }
+                                val open = supportFragmentManager.findFragmentByTag("rep_count") as? RepCountDialog
+                                if (open != null && open.promptId != effect.promptId) {
+                                    // An older prompt's dialog is still up (its close is posted but
+                                    // hasn't run): refuse this newer prompt, as a second dialog
+                                    // can't be shown over it. The old dialog then closes itself
+                                    // (it is no longer the open prompt) and logs nothing.
+                                    repo.closeRepPrompt(effect.promptId)
+                                } else {
+                                    showDialogOnce("rep_count") {
+                                        RepCountDialog.newInstance(effect.suggestedReps, effect.promptId)
+                                    }
+                                }
                             }
                             is KioskEffect.DismissRepPrompt -> {
                                 // Its set ended elsewhere (a phone's log, the workout's end), or the
@@ -1019,10 +1029,10 @@ class MainActivity : AppCompatActivity() {
                                 // transaction (the dialog's own safety close in onStart, while its
                                 // show() is executing) would otherwise flush the FragmentManager
                                 // re-entrantly, which throws. A posted message runs after the
-                                // transaction (and after the show() commit already queued). A prompt
-                                // asked for after this close (a newer ConfirmReps) is left open.
-                                val seq = repPromptShowSeq
-                                window.decorView.post { if (seq == repPromptShowSeq) dismissRepPromptDialog() }
+                                // transaction (and after the show() commit already queued). Only
+                                // this prompt's dialog: a newer prompt's (another id) is left open.
+                                val promptId = effect.promptId
+                                window.decorView.post { dismissRepPromptDialog(promptId) }
                             }
                         }
                     }
@@ -2267,16 +2277,17 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(ctx, message, Toast.LENGTH_LONG).show()
     }
 
-    /** Counts ConfirmReps effects (main thread only), so a posted close skips a prompt asked for after it. */
-    private var repPromptShowSeq = 0L
-
-    /** Closes an open "No reps counted" dialog ([KioskEffect.DismissRepPrompt]); never call it inside a fragment transaction. */
-    private fun dismissRepPromptDialog() {
+    /**
+     * Closes the "No reps counted" dialog of prompt [promptId] ([KioskEffect.DismissRepPrompt]), if it
+     * is open; never call it inside a fragment transaction.
+     */
+    private fun dismissRepPromptDialog(promptId: String) {
         if (isDestroyed) return
         val fm = supportFragmentManager
         if (!fm.isStateSaved && !fm.isDestroyed) fm.executePendingTransactions()
-        val open = fm.findFragmentByTag("rep_count") as? androidx.fragment.app.DialogFragment ?: return
-        open.dismissAllowingStateLoss()
+        val open = fm.fragments.filterIsInstance<RepCountDialog>().filter { it.promptId == promptId }
+        if (open.isEmpty()) return
+        open.forEach { it.dismissAllowingStateLoss() }
         Toast.makeText(
             this,
             "The set ended or the weight may be on. Nothing was logged from the rep prompt.",

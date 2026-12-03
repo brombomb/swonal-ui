@@ -299,15 +299,16 @@ sealed interface KioskEffect {
     data class ShowWorkoutSummary(val session: WorkoutSession, val prHits: List<PrHit>) : KioskEffect
     data class ShowMessage(val message: String) : KioskEffect
     /** "Complete & Log Set" with nothing counted: ask how many reps to log (issue #16). */
-    data class ConfirmReps(val suggestedReps: Int) : KioskEffect
+    data class ConfirmReps(val suggestedReps: Int, val promptId: String) : KioskEffect
     /**
      * Close the "No reps counted" prompt: the set it asks about ended (a phone logged it, the
      * workout ended), or the weight may be coming on while it is open (a frame reads it on, an
      * engage request arrives). The prompt is modal and covers WEIGHT OFF, so it must not stay up
      * over a live load; its count is no longer logged ([SwonalRepository.confirmRepCount] says
-     * nothing was logged).
+     * nothing was logged). [promptId] is the prompt closed ([ConfirmReps.promptId]): a newer prompt's
+     * dialog stays open.
      */
-    object DismissRepPrompt : KioskEffect
+    data class DismissRepPrompt(val promptId: String) : KioskEffect
 }
 
 class SwonalRepository(
@@ -4493,9 +4494,16 @@ class SwonalRepository(
 
     /**
      * The set an open "No reps counted" prompt asks about: its key ([setKeyOf], for the tap guard)
-     * and its claim (generation and workout). Cleared when that set ends.
+     * and its claim (generation and workout). Cleared when that set ends. [promptId] binds the
+     * dialog to it ([KioskEffect.ConfirmReps]): a dialog left on screen after a newer prompt opened
+     * (the close of its own came too late) must not log its count into the newer prompt's set nor
+     * close that prompt. Random, so a dialog restored after the process restarted matches no prompt.
      */
-    private data class RepConfirmTarget(val setKey: String, val claim: SetClaim)
+    private data class RepConfirmTarget(
+        val setKey: String,
+        val claim: SetClaim,
+        val promptId: String = java.util.UUID.randomUUID().toString()
+    )
 
     /** The set that the open "No reps counted" prompt asks about; cleared when that set ends. */
     @Volatile
@@ -4521,10 +4529,10 @@ class SwonalRepository(
      * weight check and its opening. Never suspends.
      */
     private fun dismissRepPromptLocked() {
-        if (repConfirmTarget == null && shownRepPrompt == null) return
+        val closed = shownRepPrompt ?: repConfirmTarget ?: return
         repConfirmTarget = null
         shownRepPrompt = null
-        _effectsFlow.tryEmit(KioskEffect.DismissRepPrompt)
+        _effectsFlow.tryEmit(KioskEffect.DismissRepPrompt(closed.promptId))
     }
 
     /**
@@ -4539,8 +4547,17 @@ class SwonalRepository(
      * request (a Weight On tap, a remote enable, a Smart Handle press) no frame has resolved yet may
      * be turning the weight on ([loadBlockedNow]). Lock-free and never suspends.
      */
-    fun repPromptMayStayOpen(nowMs: Long = monotonicNowMs()): Boolean =
-        shownRepPrompt != null && !isWeightCurrentlyEngaged() && !weightOffUnvouched() && isWeightConfirmedOff() &&
+    fun repPromptMayStayOpen(nowMs: Long = monotonicNowMs()): Boolean {
+        val shown = shownRepPrompt ?: return false
+        return repPromptMayStayOpen(shown.promptId, nowMs)
+    }
+
+    /**
+     * As [repPromptMayStayOpen], for the dialog of prompt [promptId] ([KioskEffect.ConfirmReps]):
+     * also false once a newer prompt replaced it, so a dialog whose close came too late closes itself.
+     */
+    fun repPromptMayStayOpen(promptId: String, nowMs: Long = monotonicNowMs()): Boolean =
+        shownRepPrompt?.promptId == promptId && !isWeightCurrentlyEngaged() && !weightOffUnvouched() && isWeightConfirmedOff() &&
             (!motorFramesStale(nowMs) || localFrameFresh()) && !loadBlockedNow(nowMs)
 
     /**
@@ -4558,9 +4575,16 @@ class SwonalRepository(
     @Volatile
     internal var beforeConfirmedCountSaveForTest: (suspend () -> Unit)? = null
 
-    /** The dialog closed itself ([repPromptMayStayOpen]): its count is no longer logged. */
-    fun closeRepPrompt() {
-        synchronized(telemetryLock) { dismissRepPromptLocked() }
+    /**
+     * The dialog of prompt [promptId] closed itself ([repPromptMayStayOpen]): its count is no longer
+     * logged. A newer prompt (another id) is left open: the old dialog's close is not about it.
+     * Null (unit tests) closes whichever prompt is open.
+     */
+    fun closeRepPrompt(promptId: String? = null) {
+        synchronized(telemetryLock) {
+            val open = shownRepPrompt ?: repConfirmTarget ?: return
+            if (promptId == null || open.promptId == promptId) dismissRepPromptLocked()
+        }
     }
 
     /** What a tap was for: its set ([setKeyOf]), and [committedSetSeq] and [repConfirmTarget] at the tap. */
@@ -4589,12 +4613,17 @@ class SwonalRepository(
     /**
      * "No reps counted" prompt: log the entered count, but only for the set that opened the prompt.
      * If the user, routine step or exercise changed while it was open (e.g. from the companion), the
-     * set was logged elsewhere or its workout ended, nothing is logged and the kiosk says so.
+     * set was logged elsewhere or its workout ended, nothing is logged and the kiosk says so. Only
+     * for the dialog's own prompt [promptId] ([KioskEffect.ConfirmReps]): a dialog a newer prompt
+     * replaced logs nothing (and leaves that prompt open); null (unit tests) takes the current one.
      */
-    fun confirmRepCount(reps: Int) {
+    fun confirmRepCount(reps: Int, promptId: String? = null) {
         if (_uiStateFlow.value.authRequired) return
         // Used up by this confirmation: a second tap, or the reset after this log, has nothing to close.
-        val target = synchronized(telemetryLock) { repConfirmTarget.also { repConfirmTarget = null } }
+        val target = synchronized(telemetryLock) {
+            repConfirmTarget?.takeIf { promptId == null || it.promptId == promptId }
+                ?.also { repConfirmTarget = null }
+        }
         if (target == null) {
             _effectsFlow.tryEmit(KioskEffect.ShowMessage(PROMPT_SET_CHANGED))
             return
@@ -4782,7 +4811,7 @@ class SwonalRepository(
                                 val target = RepConfirmTarget(setKeyOf(ui), current.claim)
                                 repConfirmTarget = target
                                 shownRepPrompt = target
-                                _effectsFlow.tryEmit(KioskEffect.ConfirmReps(decision.suggestedReps))
+                                _effectsFlow.tryEmit(KioskEffect.ConfirmReps(decision.suggestedReps, target.promptId))
                                 null
                             }
                         }

@@ -28,6 +28,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -456,6 +457,42 @@ class RepCountPromptRepositoryTest {
         }
         Thread.sleep(200)
         assertTrue(loggedReps.isEmpty())
+    }
+
+    @Test
+    fun `a replaced prompt's dialog may not stay open, close its successor, or log into its set`() {
+        connectWeightOff()
+        repo.logCompletedSet()
+        awaitTrue("prompt A") { effects.any { it is KioskEffect.ConfirmReps } }
+        val a = effects.filterIsInstance<KioskEffect.ConfirmReps>().single().promptId
+        // A's set ends (e.g. a phone changes the exercise), then a queued second tap asks about the
+        // new set before A's dialog was closed on screen.
+        val ui = repo.uiStateFlow.value
+        repo.selectFreeExercise(ui.exercises.first { it.id != ui.activeExercise?.id })
+        awaitTrue("prompt A closed") { effects.any { it is KioskEffect.DismissRepPrompt } }
+        repo.logCompletedSet()
+        awaitTrue("prompt B") { effects.filterIsInstance<KioskEffect.ConfirmReps>().size == 2 }
+        val b = effects.filterIsInstance<KioskEffect.ConfirmReps>().last().promptId
+        assertNotEquals(a, b)
+
+        // A's dialog closes itself; B's stays open, and A's self-close leaves B's prompt alone.
+        assertFalse(repo.repPromptMayStayOpen(a), "the old dialog may stay open over the newer prompt")
+        assertTrue(repo.repPromptMayStayOpen(b))
+        repo.closeRepPrompt(a)
+        assertTrue(repo.repPromptMayStayOpen(b), "the old dialog's self-close closed the newer prompt")
+
+        // A count typed into A's dialog is not logged as B's set.
+        repo.confirmRepCount(7, a)
+        awaitTrue("message saying nothing was logged") {
+            effects.any { it is KioskEffect.ShowMessage && it.message.contains("Nothing was logged") }
+        }
+        Thread.sleep(200)
+        assertTrue(loggedReps.isEmpty(), "the old prompt's count was logged to the newer set: $loggedReps")
+
+        // B's own count still is.
+        repo.confirmRepCount(9, b)
+        awaitTrue("set logged") { loggedReps.isNotEmpty() }
+        assertEquals(listOf(9), loggedReps)
     }
 
     @Test
