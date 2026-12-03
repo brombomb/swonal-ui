@@ -109,6 +109,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     startWorkoutTemplate,
     stepRoutine,
     completeSet,
+    finishActiveWorkout,
     repConfirm,
     confirmRepCount,
     cancelRepConfirm,
@@ -1125,6 +1126,19 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                       <span>Next</span>
                       <ChevronRight size={14} />
                     </button>
+                    {sessionState.activeSessionId && (
+                      // A last set logged while the weight may be on holds the step ("turn the weight off, then
+                      // tap Finish Workout"): finishing applies the same holds as the kiosk's Finish Workout.
+                      <button
+                        type="button"
+                        onClick={() => void finishActiveWorkout()}
+                        disabled={swonal.transitionPending}
+                        className="h-8 px-2.5 rounded-lg elevated-pill inline-flex items-center gap-0.5 text-xs font-sans font-bold hover:opacity-90 disabled:opacity-40"
+                      >
+                        <Check size={14} />
+                        <span>Finish Workout</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>

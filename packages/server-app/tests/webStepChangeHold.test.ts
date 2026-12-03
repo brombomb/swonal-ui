@@ -579,6 +579,18 @@ describe('one workout start or finish at a time', () => {
     expect(afterLog).toContain('if (transition) showMotorNotice(transitionPendingNotice(transition));');
   });
 
+  it('gives the Companion a Finish Workout for a held last set, as the kiosk has', () => {
+    // A last set logged while the weight may be on holds the step and tells the lifter to tap Finish Workout.
+    const companion = fs.readFileSync(path.resolve(__dirname, '../src/client/src/components/CompanionView.tsx'), 'utf8');
+    const at = companion.indexOf('onClick={() => void finishActiveWorkout()}');
+    expect(at, 'no Finish Workout on the Companion').toBeGreaterThanOrEqual(0);
+    const shown = companion.lastIndexOf('{sessionState.activeSessionId && (', at);
+    expect(shown, 'shown while a session is active').toBeGreaterThanOrEqual(0);
+    expect(companion.slice(at, companion.indexOf('</button>', at))).toContain('Finish Workout');
+    const destructured = companion.slice(0, companion.indexOf('} = swonal;'));
+    expect(destructured).toMatch(/^\s+finishActiveWorkout,\s*$/m);
+  });
+
   it('disables the buttons it refuses while one is out', () => {
     const views = path.resolve(__dirname, '../src/client/src/components');
     const kiosk = fs.readFileSync(path.join(views, 'KioskView.tsx'), 'utf8');
@@ -595,7 +607,7 @@ describe('one workout start or finish at a time', () => {
     for (const onClick of ['startWorkoutTemplate(', 'stepRoutine(-1)', 'stepRoutine(1)', 'completeSet()', 'finishActiveWorkout()', 'selectFreeExercise(ex)']) {
       expectDisabled(kiosk, onClick);
     }
-    for (const onClick of ['startWorkoutTemplate(tpl)', 'stepRoutine(-1)', 'stepRoutine(1)', 'completeSet(selectedRpe)']) {
+    for (const onClick of ['startWorkoutTemplate(tpl)', 'stepRoutine(-1)', 'stepRoutine(1)', 'completeSet(selectedRpe)', 'finishActiveWorkout()']) {
       expectDisabled(companion, onClick);
     }
   });
