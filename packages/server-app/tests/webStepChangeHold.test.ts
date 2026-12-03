@@ -400,9 +400,12 @@ describe('a "No reps counted" prompt answered after it closed logs nothing', () 
 describe("a refused manual weight puts back the owed step weight it superseded", () => {
   it('keeps the owed weight a manual send dropped, and owes it again on a matched refusal of that send', () => {
     const set = callbackBody('setWeight');
+    // The whole message sent (weight, mode and modifier), not its weight alone.
+    expect(set).toContain('const msg = setWeightMessage(weightLb, profile, modifierPct, requireDisengaged);');
+    expect(set).toContain('if (sendWs(msg)) {');
     const owed = set.indexOf('const owed = owedStepLoadsRef.current.set_weight;');
     expect(owed, 'no owed weight read before the send').toBeGreaterThanOrEqual(0);
-    expect(owed).toBeLessThan(set.indexOf('sendWs(setWeightMessage('));
+    expect(owed).toBeLessThan(set.indexOf('if (sendWs(msg)) {'));
     expect(set).toMatch(
       /supersededOwedWeightRef\.current = supersededAfterManualSend\(\s*owed,\s*supersededOwedWeightRef\.current,\s*lastSentAtRef\.current\.set_weight\s*\);/
     );
@@ -659,7 +662,7 @@ describe('a manual weight a frame showed accepted leaves the step weight it drop
     const noted = set.indexOf('supersededOwedWeightRef.current = withManualWeightSent(');
     expect(noted, 'no note of the manual weight sent').toBeGreaterThan(after);
     expect(set.slice(noted)).toMatch(
-      /withManualWeightSent\(\s*supersededOwedWeightRef\.current,\s*setWeightMessage\(weightLb, profile, modifierPct, requireDisengaged\)\.weight_lb,\s*lastFrameRef\.current\s*\);/
+      /withManualWeightSent\(\s*supersededOwedWeightRef\.current,\s*msg,\s*lastFrameRef\.current\s*\);/
     );
     const telemetry = HOOK.slice(HOOK.indexOf("if (msg.type === 'telemetry') {"), HOOK.indexOf("} else if (msg.type === 'error') {"));
     const clear = telemetry.indexOf('supersededOwedWeightRef.current = supersededAfterFrame(supersededOwedWeightRef.current, frame);');

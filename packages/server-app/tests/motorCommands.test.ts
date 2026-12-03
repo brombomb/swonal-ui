@@ -842,11 +842,12 @@ describe('a manual weight accepted over an owed step weight, then a later manual
   const owedWeight = { seq: 4, sentAtMs: t1 - 3000, msg: setWeightMessage(50, 'standard', 0, true), userId: 'u1' };
   const refusal = { type: 'error', code: 'ENGAGED', command: 'set_weight' };
   const frame = (lb: number, extra: Partial<TelemetryFrame> = {}) =>
-    ({ target_weight_lb: lb, snapshot: false, link_lost: false, ...extra }) as TelemetryFrame;
+    ({ target_weight_lb: lb, profile_mode: 'standard', modifier_pct: 0, snapshot: false, link_lost: false, ...extra }) as TelemetryFrame;
+  const sw = (lb: number, mode: Parameters<typeof setWeightMessage>[1] = 'standard', pct = 0) => setWeightMessage(lb, mode, pct);
 
   it('owes no step weight once a live frame showed the accepted weight', () => {
     // 55 goes out with the weight off (the motor shows the old 40), dropping the owed 50: accepted, a frame shows 55.
-    let superseded = withManualWeightSent(supersededAfterManualSend(owedWeight, null, t1), 55, frame(40));
+    let superseded = withManualWeightSent(supersededAfterManualSend(owedWeight, null, t1), sw(55), frame(40));
     expect(supersededAfterFrame(superseded, frame(55, { snapshot: true }))).toBe(superseded);
     expect(supersededAfterFrame(superseded, frame(55, { link_lost: true }))).toBe(superseded);
     expect(supersededAfterFrame(superseded, frame(40))).toBe(superseded);
@@ -854,7 +855,7 @@ describe('a manual weight accepted over an owed step weight, then a later manual
     expect(superseded).toBeNull();
     // Under load, + sends 56 (within the refusal window of 55): refused ENGAGED, nothing owed again.
     const t2 = t1 + 1000;
-    superseded = withManualWeightSent(supersededAfterManualSend(undefined, superseded, t2), 56, frame(55));
+    superseded = withManualWeightSent(supersededAfterManualSend(undefined, superseded, t2), sw(56), frame(55));
     expect(supersededLoadToRestore(refusal, superseded, { set_weight: t2 }, t2 + 50, 4, {}, 'u1')).toBeNull();
   });
 
@@ -867,21 +868,58 @@ describe('a manual weight accepted over an owed step weight, then a later manual
   });
 
   it('still owes it when both are refused before any frame showed either weight', () => {
-    const first = withManualWeightSent(supersededAfterManualSend(owedWeight, null, t1), 55, frame(40));
+    const first = withManualWeightSent(supersededAfterManualSend(owedWeight, null, t1), sw(55), frame(40));
     const t2 = t1 + 40;
-    let second = withManualWeightSent(supersededAfterManualSend(undefined, first, t2), 56, frame(40));
+    let second = withManualWeightSent(supersededAfterManualSend(undefined, first, t2), sw(56), frame(40));
     second = supersededAfterFrame(second, frame(40));
-    expect(second?.unshownLb).toEqual([55, 56]);
+    expect(second?.unshownLoads).toEqual([
+      { weight_lb: 55, profile: 'standard', modifier_pct: 0 },
+      { weight_lb: 56, profile: 'standard', modifier_pct: 0 },
+    ]);
     expect(supersededLoadToRestore(refusal, second, { set_weight: t2 }, t2 + 50, 4, {}, 'u1')).toBe(owedWeight);
   });
 
   it('takes no frame already showing the weight at the send as that send accepted', () => {
     // The motor already reads 55 (the old step's weight) when the lifter sends 55: that frame proves nothing.
-    const superseded = withManualWeightSent(supersededAfterManualSend(owedWeight, null, t1), 55, frame(55));
+    const superseded = withManualWeightSent(supersededAfterManualSend(owedWeight, null, t1), sw(55), frame(55));
     expect(supersededAfterFrame(superseded, frame(55))).toBe(superseded);
     expect(supersededLoadToRestore(refusal, superseded, { set_weight: t1 }, t1 + 50, 4, {}, 'u1')).toBe(owedWeight);
   });
+
+  it('takes a mode-only change a frame showed as accepted: a later refused + press does not put the step weight back', () => {
+    // The owed step weight is 50; the motor reads 40 standard. The lifter changes the mode only (40 eccentric 25):
+    // same base weight as the frame, so its weight alone would never show it accepted.
+    let superseded = withManualWeightSent(supersededAfterManualSend(owedWeight, null, t1), sw(40, 'eccentric', 25), frame(40));
+    expect(superseded?.unshownLoads).toEqual([{ weight_lb: 40, profile: 'eccentric', modifier_pct: 25 }]);
+    // A frame still at standard proves nothing; one showing the new mode and modifier is that send accepted.
+    expect(supersededAfterFrame(superseded, frame(40))).toBe(superseded);
+    expect(supersededAfterFrame(superseded, frame(40, { profile_mode: 'eccentric', modifier_pct: 30 }))).toBe(superseded);
+    superseded = supersededAfterFrame(superseded, frame(40, { profile_mode: 'eccentric', modifier_pct: 25 }));
+    expect(superseded).toBeNull();
+    // Under load, + sends 41 eccentric 25 within the refusal window: refused ENGAGED, and the step weight stays dropped.
+    const t2 = t1 + 1000;
+    superseded = withManualWeightSent(
+      supersededAfterManualSend(undefined, superseded, t2),
+      sw(41, 'eccentric', 25),
+      frame(40, { profile_mode: 'eccentric', modifier_pct: 25 })
+    );
+    expect(supersededLoadToRestore(refusal, superseded, { set_weight: t2 }, t2 + 50, 4, {}, 'u1')).toBeNull();
+  });
+
+  it('takes a modifier-only change a frame showed as accepted the same way', () => {
+    const atStart = frame(40, { profile_mode: 'chains', modifier_pct: 25 });
+    let superseded = withManualWeightSent(supersededAfterManualSend(owedWeight, null, t1), sw(40, 'chains', 50), atStart);
+    superseded = supersededAfterFrame(superseded, frame(40, { profile_mode: 'chains', modifier_pct: 50 }));
+    expect(superseded).toBeNull();
+  });
+
+  it('notes no send whose whole load the last frame already showed', () => {
+    const superseded = supersededAfterManualSend(owedWeight, null, t1);
+    const atSend = frame(40, { profile_mode: 'eccentric', modifier_pct: 25 });
+    expect(withManualWeightSent(superseded, sw(40, 'eccentric', 25), atSend)).toBe(superseded);
+  });
 });
+
 
 describe('an owed step load a live frame already shows applied', () => {
   const now = 100_000;

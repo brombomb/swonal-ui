@@ -515,11 +515,27 @@ export interface SupersededStepLoad {
   load: StepLoad;
   sentAtMs: number;
   /**
-   * The weights (weight_lb) of the manual sends over [load] no live frame has shown yet, and that the last frame
-   * did not already show when they went out ([withManualWeightSent]): a frame showing one is that send accepted,
-   * so [load] was overridden for good ([supersededAfterFrame]).
+   * The loads (weight, mode and modifier) of the manual sends over [load] no live frame has shown yet, and that the
+   * last frame did not already show when they went out ([withManualWeightSent]): a frame showing one is that send
+   * accepted, so [load] was overridden for good ([supersededAfterFrame]).
    */
-  unshownLb?: number[];
+  unshownLoads?: ManualWeightLoad[];
+}
+
+/** A manual set_weight's whole load, as a frame shows it: weight, mode and modifier. */
+export interface ManualWeightLoad {
+  weight_lb: number;
+  profile: string;
+  modifier_pct: number;
+}
+
+type FrameLoad = Pick<TelemetryFrame, 'target_weight_lb' | 'profile_mode' | 'modifier_pct'>;
+
+/** Whether [frame] shows [load]: its weight, mode and modifier all. */
+function frameShowsManualLoad(frame: FrameLoad, load: ManualWeightLoad): boolean {
+  return (
+    frame.target_weight_lb === load.weight_lb && frame.profile_mode === load.profile && frame.modifier_pct === load.modifier_pct
+  );
 }
 
 /**
@@ -566,30 +582,34 @@ export function supersededAfterManualSend(
 }
 
 /**
- * [superseded] with the manual send of [weightLb] just made over it noted as not shown yet ([unshownLb]), unless
- * [lastFrame] already shows that weight: a frame showing it then would not tell an accepted send from a refused one.
+ * [superseded] with the manual set_weight [msg] just sent over it noted as not shown yet ([unshownLoads]: its weight,
+ * mode and modifier), unless [lastFrame] already shows that whole load: a frame showing it then would not tell an
+ * accepted send from a refused one. A mode-only or modifier-only change at the same weight is noted too.
  */
 export function withManualWeightSent(
   superseded: SupersededStepLoad | null,
-  weightLb: unknown,
-  lastFrame: Pick<TelemetryFrame, 'target_weight_lb'> | null
+  msg: Record<string, unknown>,
+  lastFrame: FrameLoad | null
 ): SupersededStepLoad | null {
-  if (!superseded || typeof weightLb !== 'number') return superseded;
-  if (lastFrame && lastFrame.target_weight_lb === weightLb) return superseded;
-  return { ...superseded, unshownLb: [...(superseded.unshownLb ?? []), weightLb] };
+  if (!superseded) return superseded;
+  const { weight_lb, profile, modifier_pct } = msg;
+  if (typeof weight_lb !== 'number' || typeof profile !== 'string' || typeof modifier_pct !== 'number') return superseded;
+  const load: ManualWeightLoad = { weight_lb, profile, modifier_pct };
+  if (lastFrame && frameShowsManualLoad(lastFrame, load)) return superseded;
+  return { ...superseded, unshownLoads: [...(superseded.unshownLoads ?? []), load] };
 }
 
 /**
- * [superseded] after [frame]: null once a live frame (not a cached snapshot, link up) shows the weight of a manual
- * send over it not shown before ([SupersededStepLoad.unshownLb]): that send was accepted, so the step weight it
- * dropped stays dropped, even if a later manual send is refused.
+ * [superseded] after [frame]: null once a live frame (not a cached snapshot, link up) shows the whole load (weight,
+ * mode and modifier) of a manual send over it not shown before ([SupersededStepLoad.unshownLoads]): that send was
+ * accepted, so the step weight it dropped stays dropped, even if a later manual send is refused.
  */
 export function supersededAfterFrame(
   superseded: SupersededStepLoad | null,
-  frame: Pick<TelemetryFrame, 'target_weight_lb' | 'snapshot' | 'link_lost'>
+  frame: FrameLoad & Pick<TelemetryFrame, 'snapshot' | 'link_lost'>
 ): SupersededStepLoad | null {
   if (!superseded || frame.snapshot === true || frame.link_lost === true) return superseded;
-  return superseded.unshownLb?.includes(frame.target_weight_lb) ? null : superseded;
+  return superseded.unshownLoads?.some((load) => frameShowsManualLoad(frame, load)) ? null : superseded;
 }
 
 /**

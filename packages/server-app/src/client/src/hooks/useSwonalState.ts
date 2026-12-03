@@ -1216,7 +1216,8 @@ export function useSwonalState() {
     ) => {
       // requireDisengaged for a load this client makes by itself (see setWeightMessage)
       const owed = owedStepLoadsRef.current.set_weight;
-      if (sendWs(setWeightMessage(weightLb, profile, modifierPct, requireDisengaged))) {
+      const msg = setWeightMessage(weightLb, profile, modifierPct, requireDisengaged);
+      if (sendWs(msg)) {
         // The send dropped an owed step weight (or follows one that did): kept, to owe it again if the daemon
         // refuses this send.
         supersededOwedWeightRef.current = supersededAfterManualSend(
@@ -1224,12 +1225,9 @@ export function useSwonalState() {
           supersededOwedWeightRef.current,
           lastSentAtRef.current.set_weight
         );
-        // Noted until a frame shows it (that send accepted: the step weight stays dropped).
-        supersededOwedWeightRef.current = withManualWeightSent(
-          supersededOwedWeightRef.current,
-          setWeightMessage(weightLb, profile, modifierPct, requireDisengaged).weight_lb,
-          lastFrameRef.current
-        );
+        // Noted until a frame shows its whole load, weight, mode and modifier (that send accepted: the step weight
+        // stays dropped), so a mode-only or modifier-only change counts too.
+        supersededOwedWeightRef.current = withManualWeightSent(supersededOwedWeightRef.current, msg, lastFrameRef.current);
       }
     },
     [sendWs, telemetry.profile_mode, telemetry.modifier_pct]
