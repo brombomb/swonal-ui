@@ -1659,7 +1659,7 @@ export function useSwonalState() {
                 `/api/sessions/${encodeURIComponent(sessionId)}/complete`,
                 { method: 'POST' }
               );
-              // Unless the server says it finished it after all (the session no longer active).
+              // Unless the server says it finished it after all (that session itself completed).
               if (completeResp.status === 0) completeResp = await reconcileUnansweredTransition('finish', sessionId);
             } finally {
               setTransition(null);
@@ -1806,7 +1806,7 @@ export function useSwonalState() {
         resp = await requestTransition(`/api/sessions/${encodeURIComponent(sessionId)}/complete`, {
           method: 'POST',
         });
-        // Unless the server says it finished it after all (the session no longer active).
+        // Unless the server says it finished it after all (that session itself completed).
         if (resp.status === 0) resp = await reconcileUnansweredTransition('finish', sessionId);
       } finally {
         setTransition(null);

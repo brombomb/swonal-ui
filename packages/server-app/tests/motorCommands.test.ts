@@ -46,6 +46,7 @@ import {
   transitionPendingNotice,
   withLoggedOnHeldStep,
   logAfterTransition,
+  completedSessionOf,
   reconcileUnansweredTransition,
   sessionIsStartOf,
   transitionAcceptedOnServer,
@@ -709,12 +710,41 @@ describe('a workout start or finish that got no answer, reconciled from the serv
     expect(sessionIsStartOf({ error: 'x' }, 's-1', START)).toBe(false);
   });
 
-  it('applies a finish the server accepted after all', async () => {
-    expect(await reconcileUnansweredTransition('finish', 's-old', null, 1_000, stateFetch({ activeSessionId: null }))).toEqual({
-      ok: true,
-      status: 200,
-      body: null,
-    });
+  it('applies a finish the server accepted after all, with its completed session as the body', async () => {
+    const seen: string[] = [];
+    const done = { id: 's-old', userId: 'u-a', completedAt: '2026-01-01T00:00:00Z', setLogs: [] };
+    expect(
+      await reconcileUnansweredTransition('finish', 's-old', null, 1_000, stateFetch({ activeSessionId: null }, seen, [done]))
+    ).toEqual({ ok: true, status: 200, body: done });
+    expect(seen).toEqual(['/api/state', '/api/sessions']);
+  });
+
+  it("counts a finish as unanswered when the active session moved but the shown one wasn't completed", async () => {
+    const NO_ANSWER = { ok: false, status: 0, body: null };
+    const open = { id: 's-old', userId: 'u-a', completedAt: null };
+    // Another client started a session; or a server restart left none active.
+    for (const sessionState of [{ activeSessionId: 's-other' }, { activeSessionId: null }]) {
+      expect(await reconcileUnansweredTransition('finish', 's-old', null, 1_000, stateFetch(sessionState, [], [open]))).toEqual(
+        NO_ANSWER
+      );
+    }
+    // Not listed at all, or the sessions can't be read.
+    expect(await reconcileUnansweredTransition('finish', 's-old', null, 1_000, stateFetch({ activeSessionId: null }, [], []))).toEqual(
+      NO_ANSWER
+    );
+    expect(
+      await reconcileUnansweredTransition('finish', 's-old', null, 1_000, stateFetch({ activeSessionId: null }, [], null))
+    ).toEqual(NO_ANSWER);
+  });
+
+  it('finds the completed session by id, only with a completedAt', () => {
+    const done = { id: 's-1', completedAt: '2026-01-01T00:00:00Z' };
+    expect(completedSessionOf([done], 's-1')).toBe(done);
+    expect(completedSessionOf([{ ...done, completedAt: null }], 's-1')).toBeNull();
+    expect(completedSessionOf([{ id: 's-1' }], 's-1')).toBeNull();
+    expect(completedSessionOf([done], 's-2')).toBeNull();
+    expect(completedSessionOf([done], null)).toBeNull();
+    expect(completedSessionOf({ error: 'x' }, 's-1')).toBeNull();
   });
 
   it('still counts one the server shows no sign of, or with no state to read, as unanswered', async () => {

@@ -266,10 +266,12 @@ export interface ServerSessionPointer {
 
 /**
  * Whether a workout start or finish whose request got no answer ([requestTransition]: no answer in time, or the
- * request failed) went ahead on the server anyway, read from the session state it reports now ([server]; null: it
- * couldn't be read, so not). A start did if the active session is another one than [shownSessionId] (the one active
- * when it went out) and the lifter it started for ([startUserId]) is active; a finish did if [shownSessionId] is no
- * longer the active session.
+ * request failed) may have gone ahead on the server, read from the session state it reports now ([server]; null: it
+ * couldn't be read, so not). A start may have if the active session is another one than [shownSessionId] (the one
+ * active when it went out) and the lifter it started for ([startUserId]) is active; a finish may have if
+ * [shownSessionId] is no longer the active session. Necessary, not enough: the active session also moves with no
+ * finish (another client starts one, a server restart leaves none), so [reconcileUnansweredTransition] then checks
+ * the session itself ([completedSessionOf], [sessionIsStartOf]).
  */
 export function transitionAcceptedOnServer(
   transition: WorkoutTransition,
@@ -310,12 +312,30 @@ export function sessionIsStartOf(
 }
 
 /**
+ * The session [sessionId] as the server lists it (`GET /api/sessions`, [sessions]; null: they couldn't be read), if
+ * it was completed (a non-null `completedAt`), else null: an unanswered finish went ahead only if its own session
+ * was completed, not just because another session became active or none is.
+ */
+export function completedSessionOf(sessions: unknown, sessionId: string | null | undefined): Record<string, unknown> | null {
+  if (!sessionId || !Array.isArray(sessions)) return null;
+  const session = sessions.find((s) => (s as { id?: unknown } | null)?.id === sessionId) as
+    | Record<string, unknown>
+    | undefined;
+  if (!session || session.completedAt === null || session.completedAt === undefined || session.completedAt === '') {
+    return null;
+  }
+  return session;
+}
+
+/**
  * For a start or finish [requestTransition] got no answer for: asks the server (`GET /api/state`, bounded by
- * [timeoutMs]) whether it went ahead ([transitionAcceptedOnServer]), so one the server accepted after all is applied
- * rather than counted as failed. A start ([start]: its lifter and workout) went ahead only if the session now active
- * is the one it made: the lifter's sessions are read too (`GET /api/sessions?userId=`, also bounded by [timeoutMs];
- * [sessionIsStartOf]). Accepted: an ok reply (for a start, its body names that session); otherwise, or with no answer
- * here either, the unanswered reply as before.
+ * [timeoutMs]) whether it may have gone ahead ([transitionAcceptedOnServer]), so one the server accepted after all is
+ * applied rather than counted as failed. A start ([start]: its lifter and workout) went ahead only if the session now
+ * active is the one it made: the lifter's sessions are read too (`GET /api/sessions?userId=`, also bounded by
+ * [timeoutMs]; [sessionIsStartOf]). A finish went ahead only if [shownSessionId] itself is now completed: the latest
+ * sessions are read (`GET /api/sessions`, bounded by [timeoutMs]; [completedSessionOf]). Accepted: an ok reply (for a
+ * start, its body names that session; for a finish, it is the completed session, as `/complete` answers); otherwise,
+ * or with no answer here either, the unanswered reply as before.
  */
 export async function reconcileUnansweredTransition(
   transition: WorkoutTransition,
@@ -327,7 +347,12 @@ export async function reconcileUnansweredTransition(
   const reply = await requestTransition('/api/state', { method: 'GET' }, timeoutMs, fetchImpl);
   const state = reply.ok ? ((reply.body as { sessionState?: ServerSessionPointer } | null)?.sessionState ?? null) : null;
   if (!transitionAcceptedOnServer(transition, shownSessionId, state, start?.userId)) return NO_TRANSITION_REPLY;
-  if (transition === 'finish') return { ok: true, status: 200, body: null };
+  if (transition === 'finish') {
+    // Not the session's owner: in a Work-In the active lifter may not be the one who started it.
+    const latest = await requestTransition('/api/sessions', { method: 'GET' }, timeoutMs, fetchImpl);
+    const completed = latest.ok ? completedSessionOf(latest.body, shownSessionId) : null;
+    return completed ? { ok: true, status: 200, body: completed } : NO_TRANSITION_REPLY;
+  }
   if (!start) return NO_TRANSITION_REPLY;
   const activeSessionId = state?.activeSessionId ?? null;
   const sessions = await requestTransition(
