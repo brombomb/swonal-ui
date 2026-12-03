@@ -152,6 +152,9 @@ class StepChangeWeightOffTest {
 
         fun clearCommands() = synchronized(wsCommands) { wsCommands.clear() }
 
+        /** How many `reset_reps` the daemon has received since the commands were last cleared. */
+        fun resetsSent(): Int = commandTypes().count { it == "reset_reps" }
+
         /** The attachment and weight commands the daemon received: what must not go out under load. */
         fun motorChanges(): List<JsonObject> = commands("set_accessory") + commands("set_weight")
 
@@ -305,8 +308,10 @@ class StepChangeWeightOffTest {
 
     /**
      * Starts Bench (handles) -> Front Squat (bar) -> Rope Pushdown (rope), one set each, weight off.
-     * [viaMotor]: wait for the daemon to receive the first step's attachment and weight (false when
-     * no daemon link is up). [exercises]: the steps' exercises instead (the first must be Bench).
+     * [viaMotor]: wait for the daemon to receive the first step's attachment and weight, and the
+     * start's `reset_reps` after them, before the commands are cleared (false when no daemon link is
+     * up): a start's late reset can't then pass for a later step change's or set log's reset.
+     * [exercises]: the steps' exercises instead (the first must be Bench).
      */
     private suspend fun Harness.startRoutine(
         viaMotor: Boolean = true,
@@ -328,7 +333,8 @@ class StepChangeWeightOffTest {
         withTimeout(5_000) {
             while (repo.uiStateFlow.value.sessionState.activeSessionId == null ||
                 repo.uiStateFlow.value.routineSteps.size != exercises.size ||
-                (viaMotor && (accessoriesSent() != listOf("HANDLES") || commands("set_weight").isEmpty()))
+                (viaMotor && (accessoriesSent() != listOf("HANDLES") || commands("set_weight").isEmpty() ||
+                    "reset_reps" !in commandTypes()))
             ) delay(20)
         }
         clearCommands()
@@ -3767,9 +3773,10 @@ class StepChangeWeightOffTest {
         // new step, whose weight-off frame starts its Auto-Complete countdown.
         repo.afterRemoteLogResetForTest = {
             repo.afterRemoteLogResetForTest = null
+            val resetsBeforeNext = resetsSent()
             repo.stepRoutine(1)
             withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
-            withTimeout(5_000) { while ("reset_reps" !in commandTypes()) delay(20) }
+            withTimeout(5_000) { while (resetsSent() <= resetsBeforeNext) delay(20) }
             daemonReports(weightOn = false, accessory = "BAR")
             listOf(0 to true, 1 to true, 2 to true, 3 to true, 0 to false).forEach { (reps, on) ->
                 repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = on, repCount = reps))
@@ -3799,10 +3806,12 @@ class StepChangeWeightOffTest {
         // new step with the weight still on, mid-set.
         repo.afterRemoteLogResetForTest = {
             repo.afterRemoteLogResetForTest = null
+            val resetsBeforeNext = resetsSent()
             repo.stepRoutine(1)
             withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
-            withTimeout(5_000) { while ("reset_reps" !in commandTypes()) delay(20) }
-            resetsBefore = commandTypes().count { it == "reset_reps" }
+            // Next's own reset (the start's went out before startRoutine cleared the commands).
+            withTimeout(5_000) { while (resetsSent() <= resetsBeforeNext) delay(20) }
+            resetsBefore = resetsSent()
             daemonReports(weightOn = false, accessory = "BAR")
             listOf(0, 1, 2, 3).forEach { reps ->
                 repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = reps))
@@ -3815,7 +3824,7 @@ class StepChangeWeightOffTest {
         assertTrue(result.isSuccess, "$result")
         delay(300) // Room for a stale reset to go out.
         assertEquals(
-            resetsBefore, commandTypes().count { it == "reset_reps" },
+            resetsBefore, resetsSent(),
             "the phone's log must not reset the board under the next step's set"
         )
         repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = 4))
@@ -3834,6 +3843,7 @@ class StepChangeWeightOffTest {
         }
         withTimeout(5_000) { while (repo.uiStateFlow.value.autoCompleteCountdown == null) delay(20) }
         assertEquals(3, repo.setRepCountFlow.value)
+        val resetsBeforeLog = resetsSent()
         val result = repo.logRemoteSet(sessionId, bench, userId("Alex"), setNumber = 1) { lifterId ->
             repo.localEngine.logSet(sessionId, lifterId, bench, setNumber = 1, weightLb = 30.0, repsCompleted = 3, remote = true)
         }
@@ -3841,7 +3851,8 @@ class StepChangeWeightOffTest {
         assertEquals(1, setsLogged())
         assertEquals(0, repo.setRepCountFlow.value, "the logged set's reps are used up")
         assertEquals(null, repo.uiStateFlow.value.autoCompleteCountdown, "the logged set's countdown is stopped")
-        withTimeout(5_000) { while ("reset_reps" !in commandTypes()) delay(20) }
+        // The log's own reset reaches the board (the start's went out before startRoutine cleared the commands).
+        withTimeout(5_000) { while (resetsSent() <= resetsBeforeLog) delay(20) }
     }
 
     @Test
