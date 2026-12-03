@@ -5517,7 +5517,8 @@ class SwonalRepository(
      * save them into a new Free Lift session. The session is then completed outside the lock. If the
      * engine has no such session ([RemoteFinish.NotFound]), or the completion write throws, the session
      * is put back as active, with the exercise and rest timer the engine had for it (the error still
-     * goes to the caller), but the reps dropped stay dropped: holding them again would reopen that Log
+     * goes to the caller), unless another session has become active in the engine meanwhile (the
+     * kiosk's copy is then left for the session mirror to bring the newer one, even if it has not yet), but the reps dropped stay dropped: holding them again would reopen that Log
      * Set race. Once the completion is saved, a later step failing leaves the workout finished. A cancelled completion is not put back either, as its write
      * may have been saved. Another session is finished as before and leaves the current set alone.
      */
@@ -5543,13 +5544,24 @@ class SwonalRepository(
         if (refusal != null) return RemoteFinish.Refused(refusal)
         afterRemoteFinishCommitForTest?.invoke()
         // Not completed: put it back where it was active, unless another has become active. The engine
-        // gets its exercise and rest timer back too; the kiosk's copy follows the engine's.
-        fun putBack() {
-            engineTook?.let { localEngine.restoreActiveSession(it) }
-            if (uiHad) {
-                _uiStateFlow.update {
-                    if (it.sessionState.activeSessionId != null) it
-                    else it.copy(sessionState = it.sessionState.copy(activeSessionId = sessionId))
+        // gets its exercise and rest timer back too. The kiosk's copy follows what the engine holds
+        // after that, in the same step under [telemetryLock] (engine stateLock inside it; neither
+        // suspends): if another session became active in the engine and the session mirror has not
+        // shown it yet, the kiosk's copy must not show this one over it, or a Log Set in that window
+        // would log into this workout.
+        fun putBack() = synchronized(telemetryLock) {
+            val engineNow = engineTook?.let { localEngine.restoreActiveSession(it) } ?: localEngine.getSessionState()
+            if (!uiHad) return@synchronized
+            val active = engineNow.activeSessionId
+            // Another session is active in the engine: the mirror brings it, never show this one over it.
+            if (active != null && active != sessionId) return@synchronized
+            _uiStateFlow.update {
+                when {
+                    it.sessionState.activeSessionId != null -> it
+                    // The engine has it back: take its state, exercise and rest timer included.
+                    active == sessionId -> it.copy(sessionState = engineNow)
+                    // Only the kiosk's copy had it (the engine had none active): put back the id alone.
+                    else -> it.copy(sessionState = it.sessionState.copy(activeSessionId = sessionId))
                 }
             }
         }
