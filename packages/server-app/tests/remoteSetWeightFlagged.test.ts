@@ -179,29 +179,38 @@ describe('remote set_weight forwarded to the daemon', () => {
 
   it("marks a refusal of a client that has since disconnected as another client's to everyone left", async () => {
     const gone = await openClient();
-    // The daemon answers only once the sender has gone.
+    // The daemon answers only once the sender has gone. The listener stays until the set_weight itself arrives:
+    // the server's JSON heartbeat ping can reach the daemon first, and a one-shot listener would be used up by it.
     const held: { refuse?: () => void } = {};
+    let onMsg: ((data: WebSocket.RawData) => void) | undefined;
     const forwarded = new Promise<void>((resolve) => {
-      daemonSocket!.once('message', (data) => {
+      onMsg = (data) => {
         const msg = JSON.parse(data.toString()) as Record<string, unknown>;
-        if (msg.type === 'set_weight') {
-          held.refuse = () =>
-            daemonSocket!.send(
-              JSON.stringify({ type: 'error', code: 'LINK_LOST', command: 'set_weight', message: 'Refused: link lost' })
-            );
-          resolve();
-        }
+        if (msg.type !== 'set_weight') return;
+        daemonSocket!.off('message', onMsg!);
+        held.refuse = () =>
+          daemonSocket!.send(
+            JSON.stringify({ type: 'error', code: 'LINK_LOST', command: 'set_weight', message: 'Refused: link lost' })
+          );
+        resolve();
+      };
+      daemonSocket!.on('message', onMsg);
+    });
+    try {
+      // A heartbeat that reaches the daemon ahead of the set_weight, as the server's 2 s ping can.
+      daemonSocket!.emit('message', Buffer.from(JSON.stringify({ type: 'ping' })), false);
+      gone.ws.send(JSON.stringify({ type: 'set_weight', weight_lb: 65 }));
+      await forwarded;
+      await new Promise<void>((resolve) => {
+        gone.ws.on('close', () => resolve());
+        gone.ws.close();
       });
-    });
-    gone.ws.send(JSON.stringify({ type: 'set_weight', weight_lb: 65 }));
-    await forwarded;
-    await new Promise<void>((resolve) => {
-      gone.ws.on('close', () => resolve());
-      gone.ws.close();
-    });
-    await new Promise((r) => setTimeout(r, 100)); // the server sees the close
-    held.refuse!();
-    await until('the refusal', () => received.some((m) => m.type === 'error'));
-    expect(received.find((m) => m.type === 'error')).toMatchObject({ code: 'LINK_LOST', origin: 'other-client' });
+      await new Promise((r) => setTimeout(r, 100)); // the server sees the close
+      held.refuse!();
+      await until('the refusal', () => received.some((m) => m.type === 'error'));
+      expect(received.find((m) => m.type === 'error')).toMatchObject({ code: 'LINK_LOST', origin: 'other-client' });
+    } finally {
+      daemonSocket!.off('message', onMsg!);
+    }
   });
 });
