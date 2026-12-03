@@ -592,6 +592,48 @@ export function supersededAfterFrame(
   return superseded.unshownLb?.includes(frame.target_weight_lb) ? null : superseded;
 }
 
+/**
+ * Whether [frame], a live one (not a cached snapshot, board link up), shows [load] already applied: a set_weight's
+ * weight, mode and modifier all as the frame reads them (the daemon stores them as sent), a set_accessory's
+ * attachment as the frame's.
+ */
+export function stepLoadShownApplied(
+  load: StepLoad,
+  frame: Pick<TelemetryFrame, 'target_weight_lb' | 'profile_mode' | 'modifier_pct' | 'accessory' | 'snapshot' | 'link_lost'>
+): boolean {
+  if (frame.snapshot === true || frame.link_lost === true) return false;
+  const msg = load.msg;
+  if (msg.type === 'set_weight') {
+    return (
+      frame.target_weight_lb === msg.weight_lb && frame.profile_mode === msg.profile && frame.modifier_pct === msg.modifier_pct
+    );
+  }
+  if (msg.type === 'set_accessory') return frame.accessory === msg.accessory;
+  return false;
+}
+
+/**
+ * [owed] without the loads a live [frame] shows already applied ([stepLoadShownApplied]); [owed] itself when none
+ * is. A refusal names no request, so it is matched to this client's last send of its command by timing alone
+ * ([refusedStepLoad], [supersededLoadToRestore]): with two sends of one command in flight, the first one's refusal
+ * can be taken as the step load's, which the motor then accepted. Dropped once a frame shows it, such a load is
+ * never resent later over a weight or attachment the lifter has set since.
+ */
+export function withoutAppliedStepLoads(
+  owed: StepLoads,
+  frame: Pick<TelemetryFrame, 'target_weight_lb' | 'profile_mode' | 'modifier_pct' | 'accessory' | 'snapshot' | 'link_lost'>
+): StepLoads {
+  let out: StepLoads | null = null;
+  for (const cmd of ['set_accessory', 'set_weight'] as const) {
+    const load = owed[cmd];
+    if (load && stepLoadShownApplied(load, frame)) {
+      out ??= { ...owed };
+      delete out[cmd];
+    }
+  }
+  return out ?? owed;
+}
+
 /** What to tell the lifter when a step load is owed: by the refusal's code, else by the last frame ([notLive]: see [stepHeldNotice]). */
 export function stepLoadOwedNotice(
   code: unknown,

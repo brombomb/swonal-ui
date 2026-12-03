@@ -643,6 +643,15 @@ describe('the web client trusts no cached or missing frame while a paired kiosk 
   });
 });
 
+describe('an owed step load a live frame shows applied', () => {
+  it('is dropped on each frame before the owed loads are resent', () => {
+    const telemetry = HOOK.slice(HOOK.indexOf("if (msg.type === 'telemetry') {"), HOOK.indexOf("} else if (msg.type === 'error') {"));
+    const drop = telemetry.indexOf('owedStepLoadsRef.current = withoutAppliedStepLoads(owedStepLoadsRef.current, frame);');
+    expect(drop, 'no drop of an applied owed load').toBeGreaterThanOrEqual(0);
+    expect(drop).toBeLessThan(telemetry.indexOf('const resend = stepLoadsToResend('));
+  });
+});
+
 describe('a manual weight a frame showed accepted leaves the step weight it dropped dropped', () => {
   it('notes each manual send over a dropped step weight, and clears it on a frame showing one', () => {
     const set = callbackBody('setWeight');

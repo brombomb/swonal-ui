@@ -34,7 +34,9 @@ import {
   STEP_LOAD_RESEND_BACKOFF_MAX_MS,
   withoutOtherLiftersLoads,
   STEP_LOAD_RESEND_BACKOFF_MS,
+  stepLoadShownApplied,
   stepLoadsToResend,
+  withoutAppliedStepLoads,
   supersededAfterFrame,
   supersededAfterManualSend,
   supersededLoadToRestore,
@@ -878,5 +880,59 @@ describe('a manual weight accepted over an owed step weight, then a later manual
     const superseded = withManualWeightSent(supersededAfterManualSend(owedWeight, null, t1), 55, frame(55));
     expect(supersededAfterFrame(superseded, frame(55))).toBe(superseded);
     expect(supersededLoadToRestore(refusal, superseded, { set_weight: t1 }, t1 + 50, 4, {}, 'u1')).toBe(owedWeight);
+  });
+});
+
+describe('an owed step load a live frame already shows applied', () => {
+  const now = 100_000;
+  const weight = { seq: 4, sentAtMs: now - 100, msg: setWeightMessage(80, 'eccentric', 25, true) };
+  const accessory = { seq: 4, sentAtMs: now - 100, msg: setAccessoryMessage('BAR', true) };
+  const frame = (extra: Partial<TelemetryFrame> = {}) =>
+    ({
+      weight_enabled: false,
+      target_weight_lb: 80,
+      profile_mode: 'eccentric',
+      modifier_pct: 25,
+      accessory: 'BAR',
+      snapshot: false,
+      link_lost: false,
+      ...extra,
+    }) as TelemetryFrame;
+
+  it('is never resent over a later change once a frame showed it: a refusal credited to it by timing was another send', () => {
+    // Two set_weight sends in flight; the step load (80 eccentric 25) went out last. The first send's refusal comes
+    // back and, naming no request, is credited to the step load, which is owed.
+    const refused = refusedStepLoad(
+      { type: 'error', code: 'ENGAGED', command: 'set_weight' },
+      { set_weight: weight },
+      { set_weight: now - 100 },
+      now
+    );
+    expect(refused).toBe(weight);
+    let owed: Record<string, typeof weight> = { set_weight: refused! };
+    // The motor accepted the step load: the next live frame shows it, so it is owed no more.
+    owed = withoutAppliedStepLoads(owed, frame());
+    expect(owed).toEqual({});
+    // Nothing goes out on a later weight-off frame (the lifter's newer weight stands).
+    expect(stepLoadsToResend(owed, 4, frame({ target_weight_lb: 95 }), null, now + 5_000)).toEqual([]);
+  });
+
+  it("matches a weight only by weight, mode and modifier all, and an attachment by the frame's", () => {
+    expect(stepLoadShownApplied(weight, frame())).toBe(true);
+    expect(stepLoadShownApplied(weight, frame({ target_weight_lb: 80.5 }))).toBe(false);
+    expect(stepLoadShownApplied(weight, frame({ profile_mode: 'standard' }))).toBe(false);
+    expect(stepLoadShownApplied(weight, frame({ modifier_pct: 30 }))).toBe(false);
+    expect(stepLoadShownApplied(accessory, frame())).toBe(true);
+    expect(stepLoadShownApplied(accessory, frame({ accessory: 'HANDLES' }))).toBe(false);
+  });
+
+  it('keeps it owed on a cached or link-lost frame, and keeps what the frame does not show', () => {
+    const owed = { set_weight: weight, set_accessory: accessory };
+    expect(withoutAppliedStepLoads(owed, frame({ snapshot: true }))).toBe(owed);
+    expect(withoutAppliedStepLoads(owed, frame({ link_lost: true }))).toBe(owed);
+    expect(withoutAppliedStepLoads(owed, frame({ target_weight_lb: 70, accessory: 'HANDLES' }))).toBe(owed);
+    expect(withoutAppliedStepLoads(owed, frame({ target_weight_lb: 70 }))).toEqual({ set_weight: weight });
+    // Not changed in place.
+    expect(owed).toEqual({ set_weight: weight, set_accessory: accessory });
   });
 });

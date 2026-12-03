@@ -69,6 +69,7 @@ import {
   weightMayBeOn,
   WorkoutTransition,
   withLoggedOnHeldStep,
+  withoutAppliedStepLoads,
   withoutOtherLiftersLoads,
 } from '../utils/motorCommands';
 import {
@@ -967,6 +968,9 @@ export function useSwonalState() {
             // pending), while that change is still shown; a lifter's suggested weight only while that lifter is
             // the active one (it is dropped once another lifter is).
             owedStepLoadsRef.current = withoutOtherLiftersLoads(owedStepLoadsRef.current, activeUserIdRef.current);
+            // One a live frame already shows applied is owed no more: a refusal is matched to a send by timing
+            // alone, so it may have been another send's, and this one must not go out later over a newer change.
+            owedStepLoadsRef.current = withoutAppliedStepLoads(owedStepLoadsRef.current, frame);
             const resend = stepLoadsToResend(
               owedStepLoadsRef.current,
               workoutStartSeqRef.current,
