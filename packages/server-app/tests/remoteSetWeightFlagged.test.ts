@@ -3,6 +3,8 @@ import WebSocket, { WebSocketServer } from 'ws';
 import type { AddressInfo } from 'net';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
+import { rotationWeightHold } from '../src/server/services/rotationWeight';
+import { sessionCoordinator } from '../src/server/services/sessionState';
 
 // A remote set_weight must never change the resistance while the weight is engaged. The server's own check
 // uses its last telemetry frame, which can still read the weight off just after a kiosk Weight On the daemon
@@ -211,6 +213,52 @@ describe('remote set_weight forwarded to the daemon', () => {
       expect(received.find((m) => m.type === 'error')).toMatchObject({ code: 'LINK_LOST', origin: 'other-client' });
     } finally {
       daemonSocket!.off('message', onMsg!);
+    }
+  });
+
+  it("a client's set_weight drops a held rotation weight; its refusal goes to that client and the rotation weight is not resent", async () => {
+    const other = await openClient();
+    try {
+      motorEngaged = true;
+      // The server's rotation weight went out (as POST /sets does) and the daemon refused it: it is held.
+      const state = sessionCoordinator.getState();
+      rotationWeightHold.beginRotation();
+      rotationWeightHold.sentRotation(
+        { type: 'set_weight', weight_lb: 100, profile: 'standard', require_disengaged: true },
+        Date.now(),
+        { userId: state.activeUserId ?? null, sessionId: state.activeSessionId ?? null }
+      );
+      daemonSocket!.send(
+        JSON.stringify({ type: 'error', code: 'ENGAGED', command: 'set_weight', message: 'Refused: weight is engaged' })
+      );
+      await until("the rotation weight's refusal", () => received.some((m) => m.type === 'error'));
+      expect(received.find((m) => m.type === 'error')).toMatchObject({ code: 'ENGAGED', origin: 'server' });
+      expect(rotationWeightHold.isHolding()).toBe(true);
+      await until("the other client's copy", () => other.got.some((m) => m.type === 'error'));
+      received.length = 0;
+      other.got.length = 0;
+
+      // A client picks a weight: it is the newer choice, so the held one is dropped. The daemon refuses it too.
+      client.send(JSON.stringify({ type: 'set_weight', weight_lb: 60 }));
+      await until("the client's refusal", () => received.some((m) => m.type === 'error'));
+      await until("the other client's copy", () => other.got.some((m) => m.type === 'error'));
+      expect(rotationWeightHold.isHolding()).toBe(false);
+      // Its refusal is that client's own, so it can show (and a kiosk owe) it; the others don't take it as theirs.
+      expect(received.find((m) => m.type === 'error')).toMatchObject({ code: 'ENGAGED', command: 'set_weight' });
+      expect(received.find((m) => m.type === 'error')!.origin).toBeUndefined();
+      expect(other.got.find((m) => m.type === 'error')).toMatchObject({ code: 'ENGAGED', origin: 'other-client' });
+
+      // The weight goes off with the target unchanged: the rotation weight the client overrode is not resent.
+      motorEngaged = false;
+      daemonSocket!.send(JSON.stringify({ type: 'telemetry', weight_enabled: false, link_lost: false, target_weight_lb: 40 }));
+      await until('the weight-off frame relayed', () =>
+        received.some((m) => m.type === 'telemetry' && m.weight_enabled === false && m.snapshot !== true)
+      );
+      expect(toDaemon.filter((m) => m.type === 'set_weight').map((m) => m.weight_lb)).toEqual([60]);
+    } finally {
+      // Leave no rotation weight held or claimable for the other tests.
+      rotationWeightHold.unsentRotation();
+      other.ws.close();
     }
   });
 });
