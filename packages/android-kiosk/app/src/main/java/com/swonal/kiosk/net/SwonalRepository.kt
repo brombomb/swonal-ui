@@ -15,6 +15,7 @@ import com.swonal.kiosk.social.LocalNostrSwocialEngine
 import com.swonal.kiosk.util.PlaintextTestCipher
 import com.swonal.kiosk.util.SecretCipher
 import com.swonal.kiosk.util.WeightOffConfirmation
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -5426,8 +5427,11 @@ class SwonalRepository(
      * that same step ([resetSetRepsLocked]: held reps dropped, an open rep prompt closed), so a Log Set
      * tap that lands once the session is no longer active can't read the finished workout's reps and
      * save them into a new Free Lift session. The session is then completed outside the lock. If the
-     * engine has no such session ([RemoteFinish.NotFound]), the session is put back as active, but the
-     * reps dropped stay dropped. Another session is finished as before and leaves the current set alone.
+     * engine has no such session ([RemoteFinish.NotFound]), or the completion write throws, the session
+     * is put back as active (the error still goes to the caller), but the reps dropped stay dropped:
+     * holding them again would reopen that Log Set race. Once the completion is saved, a later step
+     * failing leaves the workout finished. A cancelled completion is not put back either, as its write
+     * may have been saved. Another session is finished as before and leaves the current set alone.
      */
     suspend fun completeSessionUnlessLoaded(sessionId: String): RemoteFinish {
         var engineHad = false
@@ -5451,9 +5455,8 @@ class SwonalRepository(
         }
         if (refusal != null) return RemoteFinish.Refused(refusal)
         afterRemoteFinishCommitForTest?.invoke()
-        val completed = localEngine.completeSession(sessionId)
-        if (completed == null) {
-            // No such session: put it back where it was active, unless another has become active.
+        // Not completed: put it back where it was active, unless another has become active.
+        fun putBack() {
             if (engineHad && localEngine.getSessionState().activeSessionId == null) {
                 localEngine.setActiveSession(sessionId)
             }
@@ -5463,6 +5466,16 @@ class SwonalRepository(
                     else it.copy(sessionState = it.sessionState.copy(activeSessionId = sessionId))
                 }
             }
+        }
+        var saved = false
+        val completed = try {
+            localEngine.completeSession(sessionId, onSaved = { saved = true })
+        } catch (e: Throwable) {
+            if (!saved && e !is CancellationException) putBack()
+            throw e
+        }
+        if (completed == null) {
+            putBack()
             return RemoteFinish.NotFound
         }
         return RemoteFinish.Completed(completed)

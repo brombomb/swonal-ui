@@ -2,6 +2,7 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.sqlite.execSQL
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.WorkoutBlock
@@ -759,6 +760,75 @@ class RepCountPromptRepositoryTest {
             assertEquals(listOf(5), loggedReps, "the finished workout's reps were logged into a new session")
             assertEquals(0, heldAtTap.get(), "the finished workout's reps were still held when the tap landed")
             assertEquals(0, r.setRepCountFlow.value)
+        } finally {
+            daemon.stop()
+        }
+    }
+
+    @Test
+    fun `a client's complete route whose completion write fails leaves the workout active`() {
+        val daemon = newLocalDaemon(scope)
+        val r = newRepo(scope, daemon)
+        try {
+            r.start()
+            connectWeightOff(daemon)
+            r.logCompletedSet(5) // first set: creates the session
+            awaitTrue("first set logged") { loggedReps == listOf(5) }
+            val sessionId = r.uiStateFlow.value.sessionState.activeSessionId!!
+
+            // After the route has left the session, the completion write fails (a SQLite error).
+            r.afterRemoteFinishCommitForTest = {
+                r.localDb.withTx {
+                    it.execSQL(
+                        "CREATE TRIGGER IF NOT EXISTS fail_complete BEFORE UPDATE ON workout_sessions " +
+                            "BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END"
+                    )
+                }
+            }
+            var thrown: Throwable? = null
+            awaitTrue("the complete route went ahead") {
+                val result = try {
+                    runBlocking { r.completeSessionUnlessLoaded(sessionId) }
+                } catch (e: Exception) {
+                    thrown = e
+                    null
+                }
+                result !is SwonalRepository.RemoteFinish.Refused
+            }
+            assertTrue(thrown != null, "the failed write did not reach the route")
+            assertEquals(sessionId, r.localEngine.getSessionState().activeSessionId, "the engine dropped the unfinished workout")
+            assertEquals(sessionId, r.uiStateFlow.value.sessionState.activeSessionId, "the kiosk stopped showing the unfinished workout")
+        } finally {
+            daemon.stop()
+        }
+    }
+
+    @Test
+    fun `a client's complete route that fails after the completion is saved leaves the workout finished`() {
+        val daemon = newLocalDaemon(scope)
+        val r = newRepo(scope, daemon)
+        try {
+            r.start()
+            connectWeightOff(daemon)
+            r.logCompletedSet(5) // first set: creates the session
+            awaitTrue("first set logged") { loggedReps == listOf(5) }
+            val sessionId = r.uiStateFlow.value.sessionState.activeSessionId!!
+
+            // The completion is saved, then a listener after it fails.
+            r.sessionCompletedListener = { throw IllegalStateException("listener failed") }
+            var thrown: Throwable? = null
+            awaitTrue("the complete route went ahead") {
+                val result = try {
+                    runBlocking { r.completeSessionUnlessLoaded(sessionId) }
+                } catch (e: Exception) {
+                    thrown = e
+                    null
+                }
+                result !is SwonalRepository.RemoteFinish.Refused
+            }
+            assertTrue(thrown is IllegalStateException, "the listener's failure did not reach the route: $thrown")
+            assertEquals(null, r.localEngine.getSessionState().activeSessionId, "a finished workout was made active again")
+            assertEquals(null, r.uiStateFlow.value.sessionState.activeSessionId, "a finished workout is shown as active again")
         } finally {
             daemon.stop()
         }
