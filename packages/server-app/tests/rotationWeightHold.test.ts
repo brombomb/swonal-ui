@@ -108,7 +108,7 @@ describe('RotationWeightHold', () => {
     hold.onDaemonTelemetry(on, 900, send);
     hold.sentRotation(rotation, 1_000, B);
     expect(hold.onDaemonError(engaged, 1_010)).toBe(true);
-    // A frame built before the refusal, then the first one after it: both within the settle window.
+    // The first frames after the refusal, both within the settle window, already show the +/- made before it.
     hold.onDaemonTelemetry({ ...on, target_weight_lb: 60 }, 1_020, send);
     hold.onDaemonTelemetry({ ...on, target_weight_lb: 60 }, 1_050, send);
     expect(hold.isHolding()).toBe(true);
@@ -116,6 +116,29 @@ describe('RotationWeightHold', () => {
     expect(hold.isHolding()).toBe(true);
     hold.onDaemonTelemetry({ ...off, target_weight_lb: 60 }, 1_600, send);
     expect(sent).toEqual([rotation]);
+  });
+
+  it('drops a held weight when a frame within the settle window shows a target changed after the first one', () => {
+    // The first frame after the refusal shows the target it was refused under (55); the lifter's +/- after the
+    // refusal lands within the window (60). That is a newer pick, so the rotation weight is not resent over it.
+    const { hold, sent, send } = setup();
+    hold.onDaemonTelemetry(on, 900, send);
+    hold.sentRotation(rotation, 1_000, B);
+    expect(hold.onDaemonError(engaged, 1_010)).toBe(true);
+    hold.onDaemonTelemetry(on, 1_060, send);
+    hold.onDaemonTelemetry({ ...on, target_weight_lb: 60 }, 1_200, send);
+    hold.onDaemonTelemetry({ ...on, target_weight_lb: 60 }, 1_400, send);
+    hold.onDaemonTelemetry({ ...off, target_weight_lb: 60 }, 1_600, send);
+    expect(sent).toEqual([]);
+    expect(hold.isHolding()).toBe(false);
+    // The same change on a weight-off frame within the window drops it too, rather than resending at once.
+    const offInWindow = setup();
+    offInWindow.hold.sentRotation(rotation, 1_000, B);
+    expect(offInWindow.hold.onDaemonError(engaged, 1_010)).toBe(true);
+    offInWindow.hold.onDaemonTelemetry(on, 1_060, offInWindow.send);
+    offInWindow.hold.onDaemonTelemetry({ ...off, target_weight_lb: 60 }, 1_200, offInWindow.send);
+    expect(offInWindow.sent).toEqual([]);
+    expect(offInWindow.hold.isHolding()).toBe(false);
   });
 
   it('compares with the frame before the refusal when no frame comes within the settle window', () => {

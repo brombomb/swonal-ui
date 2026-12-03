@@ -4,9 +4,13 @@ import { sessionCoordinator } from './sessionState';
 export const ROTATION_REFUSAL_MATCH_MS = 5000;
 
 /**
- * How long after the refusal a frame's target weight still counts as the one the rotation was refused under. A
+ * How long after the refusal the first frame's target weight counts as the one the rotation was refused under. A
  * frame that arrives right after the refusal can carry a weight set before the rotation (a kiosk +/- the daemon
  * applied before the rotation weight reached it, but no frame had shown yet), which is not newer than the rotation.
+ * Only the first frame in this window sets the baseline: a later one with another target is a weight picked after
+ * the refusal, and drops the hold. Telemetry can't tell that apart from a stale frame built before such a +/- that
+ * arrives after the refusal (the daemon sends frames from a separate task), so that case drops the hold too. That
+ * is the safe side: the lifter gets no automatic weight, as when a client overrides it, and nothing wrong is loaded.
  */
 export const ROTATION_BASELINE_SETTLE_MS = 250;
 
@@ -26,10 +30,10 @@ interface HeldRotation {
   msg: Record<string, unknown>;
   scope: RotationScope;
   /**
-   * The daemon's target weight the rotation was refused under: any frame within [ROTATION_BASELINE_SETTLE_MS] of
-   * the refusal sets it. If none came in that window (telemetry stalled), it is the last frame's before the
-   * refusal, so a weight set during the stall wins. A later frame with another target means someone set a weight
-   * since.
+   * The daemon's target weight the rotation was refused under: the first frame within
+   * [ROTATION_BASELINE_SETTLE_MS] of the refusal sets it. If none came in that window (telemetry stalled), it is the
+   * last frame's before the refusal, so a weight set during the stall wins. Any later frame with another target,
+   * within the window or after it, means someone set a weight since.
    */
   targetAtHoldLb: number | undefined;
   /** The last frame's target before the refusal: the baseline if no frame comes within the settle window. */
@@ -41,7 +45,8 @@ interface HeldRotation {
 /**
  * The server's own Work-In rotation weight (flagged require_disengaged), held when the daemon refuses it and
  * resent once the weight is off. One slot: a newer rotation drops it as soon as it begins, and any other set_weight sent to the
- * daemon, a frame showing another target weight (more than [ROTATION_BASELINE_SETTLE_MS] after the refusal), or the
+ * daemon, a frame showing a target weight other than the first one after the refusal (see
+ * [ROTATION_BASELINE_SETTLE_MS]), or the
  * daemon socket closing drops it. The active lifter and session
  * are checked only on a frame reading the weight off with the link up: it is resent then only if they are still the
  * ones it rotated to, and dropped otherwise. The daemon's
@@ -162,10 +167,11 @@ export class RotationWeightHold {
     if (!held) return;
     if (target !== undefined) {
       const sinceRefusalMs = nowMs - held.heldAtMs;
-      if (sinceRefusalMs >= 0 && sinceRefusalMs <= ROTATION_BASELINE_SETTLE_MS) {
+      if (sinceRefusalMs >= 0 && sinceRefusalMs <= ROTATION_BASELINE_SETTLE_MS && held.targetAtHoldLb === undefined) {
+        // The first frame after the refusal: its target may include a +/- applied just before the rotation.
         held.targetAtHoldLb = target;
       } else {
-        // No frame came within the settle window: compare with the frame before the refusal.
+        // Compare with the first frame after the refusal, or with the one before it if none came within the window.
         if (held.targetAtHoldLb === undefined) held.targetAtHoldLb = held.targetBeforeHoldLb;
         if (held.targetAtHoldLb !== undefined && target !== held.targetAtHoldLb) {
           this.held = null;
