@@ -3077,6 +3077,43 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `an exercise held under load isn't held forever once the daemon goes away`() = withRepo {
+        repo.motorLinkGraceMs = 300L
+        startRepo()
+        showFreeLift("Bench Press")
+        daemonReports(weightOn = true)
+        serverStateSays("Front Squat")
+        assertEquals("Bench Press", repo.uiStateFlow.value.activeExercise?.name, "switched under load")
+        // The daemon goes away on its last "on" frame: that frame stays shown, and no live frame comes.
+        dropLink()
+        delay(700) // longer than the grace
+        assertEquals("Front Squat", repo.uiStateFlow.value.activeExercise?.name, "held past the no-motor grace")
+        assertNull(repo.heldServerExerciseForTest())
+        // The last frame still reads the weight on for the kiosk's own changes and engaging.
+        assertTrue(repo.isWeightCurrentlyEngaged())
+        // With no motor expected, the stale "on" frame holds no newer change either.
+        serverStateSays("Rope Pushdown")
+        assertEquals("Rope Pushdown", repo.uiStateFlow.value.activeExercise?.name)
+        assertNull(repo.heldServerExerciseForTest())
+        assertEquals(emptyList<JsonObject>(), motorChanges())
+    }
+
+    @Test
+    fun `a pick on the kiosk before the no-motor grace ends drops another client's held exercise`() = withRepo {
+        repo.motorLinkGraceMs = 300L
+        startRepo()
+        showFreeLift("Bench Press")
+        daemonReports(weightOn = true)
+        serverStateSays("Front Squat")
+        dropLink()
+        val pushdown = repo.uiStateFlow.value.exercises.first { it.name == "Rope Pushdown" }
+        messagesFrom(1) { repo.selectFreeExercise(pushdown) } // the weight reads on: not changed
+        delay(700) // longer than the grace
+        assertNull(repo.heldServerExerciseForTest())
+        assertEquals("Bench Press", repo.uiStateFlow.value.activeExercise?.name, "the older remote pick applied")
+    }
+
+    @Test
     fun `a pick on the kiosk after another client's held exercise wins`() = withRepo {
         startRepo()
         showFreeLift("Bench Press")

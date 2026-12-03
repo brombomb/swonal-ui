@@ -1791,9 +1791,9 @@ class SwonalRepository(
      * exercise it names is shown, but only for a real change from another client (the server's
      * exercise changed since its last state, or its lifter isn't the kiosk's), never for an echo
      * of what the kiosk already has, and never under load. While the weight may be on
-     * ([loadBlockedNow], the board link is down: [heldForBoardLink], or a motor is expected and no
-     * fresh frame reads it off: [motorFramesStale]) the shown exercise stays and the server's is
-     * held ([heldServerExercise]) until a fresh live frame shows it off. A switch it makes, now or then, is a change
+     * ([serverExerciseHeldNow]) the shown exercise stays and the server's is held
+     * ([heldServerExercise]) until a fresh live frame shows it off, or the no-motor grace passes
+     * with no link back ([releaseHeldServerExerciseAfterGrace]). A switch it makes, now or then, is a change
      * request like a pick ([exerciseChangeSeq]): a newer one wins either way, and an echo claims
      * nothing, so a logged step's advance (which needs the seq it was logged at) isn't superseded by one.
      * The lifter it names is taken as before (a lifter switch is allowed under load).
@@ -1807,10 +1807,7 @@ class SwonalRepository(
             val ui = _uiStateFlow.value
             val switchTo = serverEx?.takeIf { realChange && ui.routineSteps.isEmpty() && it != ui.activeExerciseId }
             if (realChange) heldServerExercise = null
-            // Board link down, or no fresh frame: the weight state is unknown, so held as if it may
-            // be on (only while a motor is expected: a link_lost frame is never cleared once its
-            // link goes away, and with no motor no frame comes).
-            if (switchTo != null && (loadBlockedNow() || heldForBoardLink() || motorFramesStale(monotonicNowMs()))) {
+            if (switchTo != null && serverExerciseHeldNow()) {
                 _uiStateFlow.update { it.copy(sessionState = state) }
                 heldServerExercise = HeldServerExercise(switchTo, exerciseChangeSeq.incrementAndGet())
                 return
@@ -1838,7 +1835,7 @@ class SwonalRepository(
             heldServerExercise = null
             return
         }
-        if (loadBlockedNow() || heldForBoardLink() || motorFramesStale(monotonicNowMs())) return
+        if (serverExerciseHeldNow()) return
         heldServerExercise = null
         var switched = false
         _uiStateFlow.update { st ->
@@ -1855,6 +1852,19 @@ class SwonalRepository(
      * holds nothing, as with no motor at all.
      */
     private fun heldForBoardLink(): Boolean = motorLinkExpected() && motorBoardLinkLost()
+
+    /**
+     * Whether another client's exercise change waits now ([applyServerSessionState]): the weight
+     * may be on ([loadBlockedNow]), the board link is down ([heldForBoardLink]), or no fresh frame
+     * reads it off ([motorFramesStale]), all only while a motor is expected ([motorLinkExpected]).
+     * Past the no-motor grace with no link the last frame stays shown, "on" or `link_lost` alike,
+     * and no frame comes to clear it, so it holds nothing, as with no motor at all; showing the
+     * exercise then sends nothing, and the attachment of the step shown is resent once a link is
+     * back and the weight reads off. The kiosk's own checks still read that frame
+     * ([isWeightCurrentlyEngaged]).
+     */
+    private fun serverExerciseHeldNow(): Boolean =
+        motorLinkExpected() && (loadBlockedNow() || heldForBoardLink() || motorFramesStale(monotonicNowMs()))
 
     /** For tests: the exercise a server session_state named that waits for the weight to go off, if any. */
     internal fun heldServerExerciseForTest(): String? = synchronized(telemetryLock) { heldServerExercise?.exerciseId }
@@ -2708,7 +2718,8 @@ class SwonalRepository(
     /**
      * After the motor link drops: no live frame may come to show another client's held exercise
      * ([applyHeldServerExercise]), so once the no-motor grace has passed with no link back
-     * ([motorLinkExpected]) it is shown (or released) here instead of staying held forever.
+     * ([motorLinkExpected]) it is shown (or released) here instead of staying held forever, even
+     * when the last frame read the weight on: [serverExerciseHeldNow] holds nothing then.
      */
     private fun releaseHeldServerExerciseAfterGrace() {
         scope.launch {
