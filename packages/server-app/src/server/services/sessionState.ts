@@ -44,8 +44,21 @@ class SessionCoordinator extends EventEmitter {
     restTimerEndsAt: null,
   };
 
+  /**
+   * The start token the request that made the active session sent (POST /sessions `startToken`), in memory only:
+   * a web client whose start got no answer adopts the active session only if it carries its own token. Cleared
+   * whenever the active session changes; null for a session made with none (the kiosk sends none).
+   */
+  private activeStart: { sessionId: string; token: string } | null = null;
+
   getState(): SharedSessionState {
     return { ...this.state };
+  }
+
+  /** The active session's start token (see [activeStart]), or null. */
+  getActiveStartToken(): string | null {
+    const start = this.activeStart;
+    return start && start.sessionId === this.state.activeSessionId ? start.token : null;
   }
 
   setActiveUser(userId: string): SharedSessionState {
@@ -80,8 +93,9 @@ class SessionCoordinator extends EventEmitter {
     return this.getState();
   }
 
-  setActiveSession(sessionId: string | null, exerciseId?: string | null): SharedSessionState {
+  setActiveSession(sessionId: string | null, exerciseId?: string | null, startToken: string | null = null): SharedSessionState {
     this.state.activeSessionId = sessionId;
+    this.activeStart = sessionId && startToken ? { sessionId, token: startToken } : null;
     if (exerciseId !== undefined) {
       this.state.activeExerciseId = exerciseId;
     }

@@ -65,6 +65,7 @@ import {
   TransitionReply,
   requestTransition,
   reconcileUnansweredTransition,
+  newStartToken,
   weightMayBeOn,
   WorkoutTransition,
   withLoggedOnHeldStep,
@@ -1398,19 +1399,22 @@ export function useSwonalState() {
       // stays current meanwhile (its owed loads and refusals stay its own), and a refused start puts nothing back.
       setTransition('start');
       let resp: TransitionReply;
+      // This request's own token: the server keeps it with the session the start makes.
+      const startToken = newStartToken();
       try {
         // Bounded: one with no answer in time (a hung request included) is a failed start, unless the server says
-        // it started it after all (the session active for the lifter is this start's: unfinished and of this
-        // template); then it is applied as accepted.
+        // it started it after all (the session active is the one this request made: it carries this start's token,
+        // and it is the lifter's, unfinished and of this template); then it is applied as accepted.
         resp = await requestTransition('/api/sessions', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ userId: targetUserId, templateId: template.id }),
+          body: JSON.stringify({ userId: targetUserId, templateId: template.id, startToken }),
         });
         if (resp.status === 0) {
           resp = await reconcileUnansweredTransition('start', sessionState.activeSessionId ?? null, {
             userId: targetUserId,
             templateId: template.id,
+            startToken,
           });
         }
       } finally {

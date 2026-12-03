@@ -285,10 +285,35 @@ export function transitionAcceptedOnServer(
   return active !== null && active !== shownSessionId && !!startUserId && server.activeUserId === startUserId;
 }
 
-/** What a workout start that got no answer asked for: its lifter and the workout (template) it started. */
+/**
+ * What a workout start that got no answer asked for: its lifter, the workout (template) it started, and the random
+ * token its request carried ([newStartToken]), which the server keeps with the session that request made.
+ */
 export interface UnansweredStart {
   userId: string;
   templateId: string;
+  startToken: string;
+}
+
+/**
+ * A random token for one workout start (`POST /api/sessions` `startToken`): the server keeps it with the session
+ * that start made and reports it (`GET /api/state` `activeStartToken`), so a start that got no answer adopts only
+ * its own session, never one another client started for the same lifter and workout meanwhile. From
+ * `crypto.getRandomValues`, which (unlike `randomUUID`) a page served over plain http on the LAN has too.
+ */
+export function newStartToken(cryptoImpl: Pick<Crypto, 'getRandomValues'> = globalThis.crypto): string {
+  const bytes = cryptoImpl.getRandomValues(new Uint8Array(16));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Whether the server's state (`GET /api/state` body, [stateBody]) reports [startToken] as the active session's start
+ * token: the session active now is the one this client's start made. A server that reports none (an older one, the
+ * kiosk's, or a session made with no token) matches nothing.
+ */
+export function startTokenMatches(stateBody: unknown, startToken: string | null | undefined): boolean {
+  if (!startToken || !stateBody || typeof stateBody !== 'object') return false;
+  return (stateBody as { activeStartToken?: unknown }).activeStartToken === startToken;
 }
 
 /**
@@ -330,9 +355,10 @@ export function completedSessionOf(sessions: unknown, sessionId: string | null |
 /**
  * For a start or finish [requestTransition] got no answer for: asks the server (`GET /api/state`, bounded by
  * [timeoutMs]) whether it may have gone ahead ([transitionAcceptedOnServer]), so one the server accepted after all is
- * applied rather than counted as failed. A start ([start]: its lifter and workout) went ahead only if the session now
- * active is the one it made: the lifter's sessions are read too (`GET /api/sessions?userId=`, also bounded by
- * [timeoutMs]; [sessionIsStartOf]). A finish went ahead only if [shownSessionId] itself is now completed: the latest
+ * applied rather than counted as failed. A start ([start]: its lifter, workout and token) went ahead only if the
+ * session now active is the one its own request made: the server reports its token as the active session's
+ * ([startTokenMatches]; a server that reports none adopts nothing), and the lifter's sessions list it unfinished and
+ * of that workout (`GET /api/sessions?userId=`, also bounded by [timeoutMs]; [sessionIsStartOf]). A finish went ahead only if [shownSessionId] itself is now completed: the latest
  * sessions are read (`GET /api/sessions`, bounded by [timeoutMs]; [completedSessionOf]). Accepted: an ok reply (for a
  * start, its body names that session; for a finish, it is the completed session, as `/complete` answers); otherwise,
  * or with no answer here either, the unanswered reply as before.
@@ -353,7 +379,7 @@ export async function reconcileUnansweredTransition(
     const completed = latest.ok ? completedSessionOf(latest.body, shownSessionId) : null;
     return completed ? { ok: true, status: 200, body: completed } : NO_TRANSITION_REPLY;
   }
-  if (!start) return NO_TRANSITION_REPLY;
+  if (!start || !startTokenMatches(reply.body, start.startToken)) return NO_TRANSITION_REPLY;
   const activeSessionId = state?.activeSessionId ?? null;
   const sessions = await requestTransition(
     `/api/sessions?userId=${encodeURIComponent(start.userId)}`,

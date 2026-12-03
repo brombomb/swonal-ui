@@ -529,6 +529,11 @@ describe('one workout start or finish at a time', () => {
     expect(rec).toBeGreaterThanOrEqual(0);
     expect(body.slice(rec, end)).toContain('userId: targetUserId');
     expect(body.slice(rec, end)).toContain('templateId: template.id');
+    // Tied to this request: the token its POST carried.
+    expect(body.slice(rec, end)).toContain('startToken,');
+    const post = body.indexOf("requestTransition('/api/sessions'");
+    expect(body.slice(post, rec)).toContain('JSON.stringify({ userId: targetUserId, templateId: template.id, startToken })');
+    expect(body.indexOf('const startToken = newStartToken();')).toBeLessThan(post);
   });
 
   it('has a log made while one is out wait for it, then log only if the step shown is still current', () => {

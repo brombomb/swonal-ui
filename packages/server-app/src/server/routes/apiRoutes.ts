@@ -99,6 +99,11 @@ function parseScheduleDays(raw: string | null | undefined): number[] {
 const CreateSessionSchema = z.object({
   userId: z.string().uuid(),
   templateId: z.string().uuid().optional().nullable(),
+  /**
+   * A client's own random token for this start: kept with the active session in memory and reported by
+   * GET /state (`activeStartToken`), so a client whose start got no answer adopts only the session it made.
+   */
+  startToken: z.string().min(1).max(128).optional().nullable(),
 });
 
 const LogSetSchema = z.object({
@@ -210,6 +215,7 @@ const PUBLIC_USER_SELECT = {
       ]);
       res.json({
         sessionState: sessionCoordinator.getState(),
+        activeStartToken: sessionCoordinator.getActiveStartToken(),
         daemonConnected: bridge.isDaemonConnected(),
         users,
         exercises,
@@ -794,7 +800,7 @@ const PUBLIC_USER_SELECT = {
         },
       });
       sessionCoordinator.setActiveUser(parsed.userId);
-      sessionCoordinator.setActiveSession(session.id);
+      sessionCoordinator.setActiveSession(session.id, undefined, parsed.startToken ?? null);
       res.status(201).json(session);
     } catch (err) {
       next(err);

@@ -47,6 +47,8 @@ import {
   withLoggedOnHeldStep,
   logAfterTransition,
   completedSessionOf,
+  newStartToken,
+  startTokenMatches,
   reconcileUnansweredTransition,
   sessionIsStartOf,
   transitionAcceptedOnServer,
@@ -647,15 +649,57 @@ describe('a workout start or finish that got no answer, reconciled from the serv
     expect(transitionAcceptedOnServer('finish', 's-old', null)).toBe(false);
   });
 
-  function stateFetch(sessionState: unknown, seen: string[] = [], sessions: unknown = []): typeof fetch {
+  function stateFetch(
+    sessionState: unknown,
+    seen: string[] = [],
+    sessions: unknown = [],
+    activeStartToken: unknown = 'tok-1'
+  ): typeof fetch {
     return (async (url: unknown) => {
       seen.push(String(url));
-      const body = String(url).startsWith('/api/sessions') ? sessions : { sessionState };
+      const body = String(url).startsWith('/api/sessions') ? sessions : { sessionState, activeStartToken };
       return new Response(JSON.stringify(body), { status: 200 });
     }) as typeof fetch;
   }
 
-  const START = { userId: 'u-a', templateId: 't-1' };
+  const START = { userId: 'u-a', templateId: 't-1', startToken: 'tok-1' };
+
+  it("adopts no session another client started for the same lifter and workout: only its own request's token", async () => {
+    const NO_ANSWER = { ok: false, status: 0, body: null };
+    const active = { activeSessionId: 's-new', activeUserId: 'u-a' };
+    const sessions = [{ id: 's-new', userId: 'u-a', templateId: 't-1', completedAt: null }];
+    expect(await reconcileUnansweredTransition('start', 's-old', START, 1_000, stateFetch(active, [], sessions, 'tok-other'))).toEqual(
+      NO_ANSWER
+    );
+    // A session made with no token (the kiosk's); a server that reports none at all: startTokenMatches below.
+    expect(await reconcileUnansweredTransition('start', 's-old', START, 1_000, stateFetch(active, [], sessions, null))).toEqual(
+      NO_ANSWER
+    );
+    expect(await reconcileUnansweredTransition('start', 's-old', START, 1_000, stateFetch(active, [], sessions, 'tok-1'))).toEqual({
+      ok: true,
+      status: 200,
+      body: { id: 's-new' },
+    });
+  });
+
+  it('matches a start token only when the server reports that same one', () => {
+    expect(startTokenMatches({ activeStartToken: 'tok-1' }, 'tok-1')).toBe(true);
+    expect(startTokenMatches({ activeStartToken: 'tok-2' }, 'tok-1')).toBe(false);
+    expect(startTokenMatches({ activeStartToken: null }, 'tok-1')).toBe(false);
+    expect(startTokenMatches({}, 'tok-1')).toBe(false);
+    expect(startTokenMatches({ activeStartToken: null }, null)).toBe(false);
+    expect(startTokenMatches({ activeStartToken: '' }, '')).toBe(false);
+    expect(startTokenMatches(null, 'tok-1')).toBe(false);
+  });
+
+  it('makes a new random start token each time, from getRandomValues', () => {
+    const a = newStartToken();
+    const b = newStartToken();
+    expect(a).toMatch(/^[0-9a-f]{32}$/);
+    expect(a).not.toBe(b);
+    const fixed = { getRandomValues: <T extends ArrayBufferView | null>(arr: T) => { new Uint8Array(arr!.buffer).fill(171); return arr; } };
+    expect(newStartToken(fixed as Pick<Crypto, 'getRandomValues'>)).toBe('ab'.repeat(16));
+  });
 
   it("applies a start the server accepted after all, naming its session, once that session is the start's", async () => {
     const seen: string[] = [];
