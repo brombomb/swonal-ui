@@ -1253,6 +1253,60 @@ class StepChangeWeightOffTest {
         }
     }
 
+    /** The lifter saved for the next launch. */
+    private suspend fun Harness.savedLifter(): String? =
+        repo.localEngine.db.getSetting(com.swonal.kiosk.engine.LocalWorkoutEngine.SETTING_ACTIVE_USER_ID)
+
+    @Test
+    fun `a lifter switch whose saved-lifter write fails still declares the new lifter's attachment`() = withRepo {
+        startRepo()
+        startRoutine()
+        // Bea defaults to the rope; the bench step shows the handles for Alex.
+        repo.localEngine.setPreferredAccessory(userId("Bea"), "ROPE")
+        val savedBefore = savedLifter()
+        whileDaemonStreams(weightOn = false) {
+            clearCommands()
+            repo.localEngine.beforePersistActiveUserForTest = { throw java.io.IOException("disk full") }
+            try {
+                switchTo("Bea")
+                // The handover still finishes: the switch's attachment commit declares and sends hers.
+                withTimeout(5_000) { while (attachmentCommands().toSet() != setOf("expect:ROPE", "set:ROPE")) delay(20) }
+            } finally {
+                repo.localEngine.beforePersistActiveUserForTest = null
+            }
+            assertEquals(savedBefore, savedLifter(), "the failing write saved a lifter")
+
+            // The repository still works, and the next switch saves its lifter.
+            switchTo("Alex")
+            withTimeout(5_000) { while (savedLifter() != userId("Alex")) delay(20) }
+            switchTo("Bea")
+            withTimeout(5_000) { while (savedLifter() != userId("Bea")) delay(20) }
+        }
+    }
+
+    @Test
+    fun `a phone's session start whose saved-lifter write fails is still created and shown`() = withRepo {
+        startRepo()
+        startRoutine()
+        val sessionBefore = repo.localEngine.getSessionState().activeSessionId
+        val savedBefore = savedLifter()
+        freshOffFrame()
+        repo.localEngine.beforePersistActiveUserForTest = { throw java.io.IOException("disk full") }
+        val start = try {
+            repo.createSessionUnlessLoaded(userId("Bea"), null)
+        } finally {
+            repo.localEngine.beforePersistActiveUserForTest = null
+        }
+        assertTrue(start is SwonalRepository.RemoteStart.Created, "the start failed: $start")
+        val session = (start as SwonalRepository.RemoteStart.Created).session
+        assertTrue(session.id != sessionBefore)
+        assertEquals(session.id, repo.localEngine.getSessionState().activeSessionId)
+        assertEquals(userId("Bea"), repo.localEngine.getSessionState().activeUserId)
+        assertEquals(savedBefore, savedLifter(), "the failing write saved a lifter")
+        // Marked for sync before the failed save, so a push exports it.
+        assertTrue(session.id in repo.localEngine.db.collectSyncPushRequest().sessions.map { it.id }, "the session isn't marked for sync")
+    }
+
     @Test
     fun `finishing the workout clears the declaration`() = withRepo {
         startRoutine()

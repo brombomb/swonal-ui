@@ -3905,7 +3905,9 @@ class SwonalRepository(
                     val nextState = user?.let { localEngine.activateUser(it) } ?: localEngine.getSessionState()
                     _uiStateFlow.update { it.copy(sessionState = nextState) }
                 }
-                if (user != null) localEngine.persistCurrentActiveUser()
+                // The new lifter is published: a failed save of them for the next launch must not stop
+                // the handover below (attachment commit, server notify, refresh) or crash the kiosk.
+                if (user != null) saveAfterPublish("Active lifter not saved") { localEngine.persistCurrentActiveUser() }
                 afterSwitchPublishedForTest?.invoke()
                 // The held count belongs to the previous user: drop it now, not on the next telemetry frame.
                 syncSetRepKey()
@@ -5484,9 +5486,25 @@ class SwonalRepository(
             runCatching { localEngine.discardPreparedSession(prepared.session.id) }
             return RemoteStart.Refused(refusal)
         }
-        localEngine.persistActiveUser(prepared)
+        // Already active and shown: a failed save leaves it so (the client is told it was created).
+        saveAfterPublish("Remote start not fully saved") { localEngine.persistActiveUser(prepared) }
         notifyDirtySync()
         return RemoteStart.Created(prepared.session)
+    }
+
+    /**
+     * Runs [save], a local write that follows a change already published (a lifter switch or a
+     * remote start), and logs its failure instead of throwing it: the change stays in effect and
+     * its caller still finishes it. Cancellation is rethrown. Takes no lock.
+     */
+    private suspend fun saveAfterPublish(what: String, save: suspend () -> Unit) {
+        try {
+            save()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            runCatching { android.util.Log.w("SwonalRepo", "$what: ${t.message}", t) }
+        }
     }
 
     /** Why another client's workout start or finish was refused: what the 409 tells it. */

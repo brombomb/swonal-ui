@@ -120,6 +120,10 @@ class LocalWorkoutEngine(
     @Volatile
     internal var beforeWorkInPartnerWeightForTest: (suspend () -> Unit)? = null
 
+    /** Tests only: runs in [persistCurrentActiveUser] before the write (e.g. to make it fail). */
+    @Volatile
+    internal var beforePersistActiveUserForTest: (suspend () -> Unit)? = null
+
     private fun updateSessionState(transform: SharedSessionState.() -> SharedSessionState): SharedSessionState =
         // Published under the same lock as the change, so updates reach the flow in the order they
         // were made: a slow update can't publish its older state over a newer one (e.g. an old
@@ -180,9 +184,11 @@ class LocalWorkoutEngine(
      * under [activeUserPersistMutex], so the last save to finish follows the last change and the
      * saved lifter ends up matching the engine whatever order concurrent saves finish in (a remote
      * start racing another one, or a lifter switch). Takes stateLock only for the read: never call
-     * it under telemetryLock.
+     * it under telemetryLock. Throws if the write fails: a caller finishing a lifter change that
+     * is already published catches it, since only the lifter restored at the next launch is lost.
      */
     suspend fun persistCurrentActiveUser() = activeUserPersistMutex.withLock {
+        beforePersistActiveUserForTest?.invoke()
         val id = getSessionState().activeUserId
         if (id.isNotBlank()) db.setSetting(SETTING_ACTIVE_USER_ID, id)
     }
@@ -511,11 +517,15 @@ class LocalWorkoutEngine(
      * needing sync), then saves the active lifter for the next launch, as [setActiveUser] does.
      * Writes the engine's current lifter ([persistCurrentActiveUser]), not [prepared]'s: a newer
      * start or switch may already have replaced it, and its save must not be undone by this one
-     * finishing later. No lifter is saved for a start with no lifter.
+     * finishing later. No lifter is saved for a start with no lifter. The lifter is saved even if
+     * marking the session fails; either failure is then thrown (the session stays active either way).
      */
     suspend fun persistActiveUser(prepared: PreparedSession) {
-        db.markSessionDirty(prepared.session.id)
-        if (prepared.user != null) persistCurrentActiveUser()
+        try {
+            db.markSessionDirty(prepared.session.id)
+        } finally {
+            if (prepared.user != null) persistCurrentActiveUser()
+        }
     }
 
     /**
