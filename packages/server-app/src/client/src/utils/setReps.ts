@@ -159,14 +159,28 @@ export function setLogGuard(
 }
 
 /**
- * Once a log's write is stored: starts the next set's count at 0 ([reset]) only while the logged set is still
- * current ([isSameSet], its `setLogGuard`). If the set ended while the write was out (the server's own `set_logged`
- * broadcast, which can come before the HTTP answer, already reset the count; or the step, exercise or workout
- * changed), the count now is the next set's, and a late reset would wipe the reps the lifter has done in it.
+ * The count a log was taken from: whether the rep tracker has not been reset since ([tracker]'s generation, or the
+ * prompt's [expected] one). Unlike `setLogGuard` it ignores the workout seq: a seq bump that keeps the set's key
+ * (an exercise re-picked, a one-exercise Free Lift's Next) doesn't reset the tracker, so the logged reps are still
+ * the ones counted and must still be cleared.
+ */
+export function repCountGuard(
+  tracker: { readonly generation: number },
+  expected?: { generation: number }
+): () => boolean {
+  const generation = expected?.generation ?? tracker.generation;
+  return () => tracker.generation === generation;
+}
+
+/**
+ * Once a log's write is stored: starts the next set's count at 0 ([reset]) only while the count is still the one
+ * it logged ([isSameCount], its `repCountGuard`). If the tracker was reset while the write was out (the server's own
+ * `set_logged` broadcast, which can come before the HTTP answer, or a step, exercise, lifter or workout change), the
+ * count now is the next set's, and a late reset would wipe the reps the lifter has done in it.
  * Returns whether it reset.
  */
-export function resetRepsIfSameSet(isSameSet: () => boolean, reset: () => void): boolean {
-  if (!isSameSet()) return false;
+export function resetRepsIfSameSet(isSameCount: () => boolean, reset: () => void): boolean {
+  if (!isSameCount()) return false;
   reset();
   return true;
 }

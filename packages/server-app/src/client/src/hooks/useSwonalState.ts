@@ -84,6 +84,7 @@ import {
   LogSetResult,
   RepConfirmRequest,
   resetRepsIfSameSet,
+  repCountGuard,
   SetRepTracker,
   setKeyOf,
   setLogGuard,
@@ -1478,6 +1479,8 @@ export function useSwonalState() {
       // the same tick as completeSet's single-flight key). If it ends while a request runs (another
       // client logs it, a routine starts, the exercise changes), this log applies nothing.
       const isSameSet = setLogGuard(setRepTrackerRef.current, workoutStartSeqRef, expected);
+      // The count this log takes: cleared once it's stored unless the tracker was reset meanwhile.
+      const isSameCount = repCountGuard(setRepTrackerRef.current, expected);
       // A workout start or finish is out: wait for it (a tap's or the release's auto-log's counted reps stay as
       // they are meanwhile). If it failed, the step shown is still current and its set is logged as usual; if it
       // went ahead, the set isn't logged against the new workout and the lifter is told.
@@ -1581,8 +1584,8 @@ export function useSwonalState() {
 
         if (!resp.ok) return 'not_logged';
         // Logged (counted, entered or auto-logged): the next set starts at 0, unless it already did (the server's
-        // set_logged broadcast came first) or the set changed meanwhile: then the count is the next set's own.
-        resetRepsIfSameSet(isSameSet, resetSetReps);
+        // set_logged broadcast came first, or the step, exercise or lifter changed): the count is then the next set's.
+        resetRepsIfSameSet(isSameCount, resetSetReps);
         // The set is stored: a body that can't be read must not report it as not logged (that invites
         // a duplicate retry). It is then treated as no PR and a possible partner rotation.
         const result = loggedSetOutcome(await resp.json().catch(() => null));

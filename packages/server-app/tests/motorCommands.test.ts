@@ -684,11 +684,27 @@ describe('a workout start or finish that got no answer, reconciled from the serv
     });
   });
 
+  it("adopts by the session checks alone on a server that keeps no start tokens (the kiosk's embedded one)", async () => {
+    const sessions = [{ id: 's-new', userId: 'u-a', templateId: 't-1', completedAt: null }];
+    const active = { activeSessionId: 's-new', activeUserId: 'u-a' };
+    const noTokenField = (async (url: unknown) => {
+      const body = String(url).startsWith('/api/sessions') ? sessions : { sessionState: active };
+      return new Response(JSON.stringify(body), { status: 200 });
+    }) as typeof fetch;
+    expect(await reconcileUnansweredTransition('start', 's-old', START, 1_000, noTokenField)).toEqual({
+      ok: true,
+      status: 200,
+      body: { id: 's-new' },
+    });
+  });
+
   it('matches a start token only when the server reports that same one', () => {
     expect(startTokenMatches({ activeStartToken: 'tok-1' }, 'tok-1')).toBe(true);
     expect(startTokenMatches({ activeStartToken: 'tok-2' }, 'tok-1')).toBe(false);
     expect(startTokenMatches({ activeStartToken: null }, 'tok-1')).toBe(false);
-    expect(startTokenMatches({}, 'tok-1')).toBe(false);
+    // No field at all: a server that keeps no tokens (the kiosk's embedded one) leaves it to sessionIsStartOf.
+    expect(startTokenMatches({}, 'tok-1')).toBe(true);
+    expect(startTokenMatches({}, null)).toBe(true);
     expect(startTokenMatches({ activeStartToken: null }, null)).toBe(false);
     expect(startTokenMatches({ activeStartToken: '' }, '')).toBe(false);
     expect(startTokenMatches(null, 'tok-1')).toBe(false);

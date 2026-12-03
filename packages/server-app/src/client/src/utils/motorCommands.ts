@@ -307,12 +307,16 @@ export function newStartToken(cryptoImpl: Pick<Crypto, 'getRandomValues'> = glob
 }
 
 /**
- * Whether the server's state (`GET /api/state` body, [stateBody]) reports [startToken] as the active session's start
- * token: the session active now is the one this client's start made. A server that reports none (an older one, the
- * kiosk's, or a session made with no token) matches nothing.
+ * Whether the server's state (`GET /api/state` body, [stateBody]) allows the active session to be [startToken]'s
+ * start: a server that keeps start tokens (it reports `activeStartToken`, `null` for a session made with none)
+ * matches only that same token. A server with no such field (the kiosk's embedded server, an older `server-app`)
+ * can't tell, so this passes and the lifter, workout and unfinished checks (`sessionIsStartOf`) decide, as they did
+ * before tokens.
  */
 export function startTokenMatches(stateBody: unknown, startToken: string | null | undefined): boolean {
-  if (!startToken || !stateBody || typeof stateBody !== 'object') return false;
+  if (!stateBody || typeof stateBody !== 'object') return false;
+  if (!('activeStartToken' in stateBody)) return true;
+  if (!startToken) return false;
   return (stateBody as { activeStartToken?: unknown }).activeStartToken === startToken;
 }
 
@@ -567,7 +571,8 @@ export function supersededLoadToRestore(
  * dropped ([owed]), or, with none owed (an earlier manual send dropped it, its refusal not in yet), the one an
  * earlier send superseded ([prev]), carried forward to this send: only this client's last send's refusal is matched,
  * so if both are refused the step weight is still owed again. [prev] is carried only while the earlier send's answer
- * may still be out (sent within [REFUSAL_MATCH_MS]; a frame showing its weight clears it, [supersededAfterFrame]):
+ * may still be out (sent within [REFUSAL_MATCH_MS]; a live frame showing its whole load, weight, mode and modifier,
+ * clears it, [supersededAfterFrame]):
  * once that send was accepted, the lifter's weight overrode the step weight, and a later refused send must not put
  * the old one back. It is still restored only for its own change and lifter ([supersededLoadToRestore]).
  */
