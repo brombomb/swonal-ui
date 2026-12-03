@@ -2169,11 +2169,14 @@ class SwonalRepository(
 
     /** The countdown's ✕ button: stop it for this set (the next rep re-arms it). */
     fun cancelAutoComplete() {
-        synchronized(telemetryLock) {
-            autoCompleteTimer.cancel()
-            autoCompleteTickSec = 0
-            autoCompleteFired = null
-        }
+        synchronized(telemetryLock) { cancelAutoCompleteLocked() }
+    }
+
+    /** [cancelAutoComplete] for a caller that already holds [telemetryLock]. Takes no other lock and never suspends. */
+    private fun cancelAutoCompleteLocked() {
+        autoCompleteTimer.cancel()
+        autoCompleteTickSec = 0
+        autoCompleteFired = null
         _uiStateFlow.update { it.copy(autoCompleteCountdown = null) }
     }
 
@@ -5297,15 +5300,18 @@ class SwonalRepository(
                     if (consumed) countCommittedSet(setKeyOf(ui))
                     frameAtLog = _telemetryFlow.value
                 }
+                if (consumed) {
+                    // The set's reps and countdown are used up, in the same locked check that
+                    // found it still shown: a step change applied just after it, and reps of the
+                    // next set, are never cleared with them. The held set ends (and an open rep
+                    // prompt for it closes) even while the kiosk is locked.
+                    cancelAutoCompleteLocked()
+                    resetSetRepsLocked()
+                }
             }
-            if (consumed) {
-                cancelAutoComplete()
-                // The set's reps are used up, on the kiosk and the motor's counter. The held set
-                // ends (and an open rep prompt for it closes) even while the kiosk is locked; only
-                // the board reset needs the unlocked kiosk.
-                resetSetReps()
-                resetBoardReps()
-            }
+            afterRemoteLogResetForTest?.invoke()
+            // The motor's counter too (daemon I/O, so outside the lock; it needs the unlocked kiosk).
+            if (consumed) resetBoardReps()
             saved
         } finally {
             logSetMutex.unlock()
@@ -5348,6 +5354,9 @@ class SwonalRepository(
         }
         return Result.success(resp.copy(partnerRotation = rotation?.takeIf { rotated }))
     }
+
+    /** Runs in [logRemoteSet] once its locked check after the save is done, before the board's rep reset. */
+    internal var afterRemoteLogResetForTest: (suspend () -> Unit)? = null
 
     /** Runs in [logRemoteSet] after its refresh, just before a due Work-In rotation's switch. */
     internal var beforeRemoteRotationForTest: (suspend () -> Unit)? = null

@@ -3509,6 +3509,60 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a step change right after a phone's set is found shown keeps the next step's reps and countdown`() = withRepo {
+        startRepo()
+        startRoutine(exercises = listOf("Bench Press", "Front Squat"))
+        repo.setAutoCompleteTimerSec(60)
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val bench = shownExerciseId()
+        daemonReports(weightOn = false)
+        // Once the log has found its set still shown: Next (the weight is off), then a set on the
+        // new step, whose weight-off frame starts its Auto-Complete countdown.
+        repo.afterRemoteLogResetForTest = {
+            repo.afterRemoteLogResetForTest = null
+            repo.stepRoutine(1)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+            withTimeout(5_000) { while ("reset_reps" !in commandTypes()) delay(20) }
+            daemonReports(weightOn = false, accessory = "BAR")
+            listOf(0 to true, 1 to true, 2 to true, 3 to true, 0 to false).forEach { (reps, on) ->
+                repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = on, repCount = reps))
+            }
+            withTimeout(5_000) { while (repo.setRepCountFlow.value != 3) delay(20) }
+            withTimeout(5_000) { while (repo.uiStateFlow.value.autoCompleteCountdown == null) delay(20) }
+        }
+        val result = repo.logRemoteSet(sessionId, bench, userId("Alex"), setNumber = 1) { lifterId ->
+            repo.localEngine.logSet(sessionId, lifterId, bench, setNumber = 1, weightLb = 30.0, repsCompleted = 8, remote = true)
+        }
+        assertTrue(result.isSuccess, "$result")
+        assertEquals(1, setsLogged(), "the phone's set is still saved")
+        assertOnStep(1, "Front Squat")
+        assertEquals(3, repo.setRepCountFlow.value, "the next step's reps are the lifter's new set")
+        assertTrue(repo.uiStateFlow.value.autoCompleteCountdown != null, "the next step's countdown must keep running")
+    }
+
+    @Test
+    fun `a phone's set of the step shown uses up its reps and countdown`() = withRepo {
+        startRepo()
+        startRoutine(exercises = listOf("Bench Press", "Front Squat"))
+        repo.setAutoCompleteTimerSec(60)
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val bench = shownExerciseId()
+        listOf(0 to true, 1 to true, 2 to true, 3 to true, 0 to false).forEach { (reps, on) ->
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = on, repCount = reps))
+        }
+        withTimeout(5_000) { while (repo.uiStateFlow.value.autoCompleteCountdown == null) delay(20) }
+        assertEquals(3, repo.setRepCountFlow.value)
+        val result = repo.logRemoteSet(sessionId, bench, userId("Alex"), setNumber = 1) { lifterId ->
+            repo.localEngine.logSet(sessionId, lifterId, bench, setNumber = 1, weightLb = 30.0, repsCompleted = 3, remote = true)
+        }
+        assertTrue(result.isSuccess, "$result")
+        assertEquals(1, setsLogged())
+        assertEquals(0, repo.setRepCountFlow.value, "the logged set's reps are used up")
+        assertEquals(null, repo.uiStateFlow.value.autoCompleteCountdown, "the logged set's countdown is stopped")
+        withTimeout(5_000) { while ("reset_reps" !in commandTypes()) delay(20) }
+    }
+
+    @Test
     fun `a phone's Work-In set saved while the lifter steps away and back doesn't switch the lifter`() = withRepo {
         repo.localEngine.setPartnerMode(true, listOf(userId("Alex"), userId("Bea")))
         repo.refreshAppState()
