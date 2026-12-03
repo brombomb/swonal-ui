@@ -306,6 +306,8 @@ class SwonalRepository(
     val localAiCoach: LocalAiCoachEngine = LocalAiCoachEngine(localDb, secretCipher, tlsConfig)
     val localHaClient: LocalHomeAssistantClient = LocalHomeAssistantClient(localDb, secretCipher, tlsConfig)
     val localNostr: LocalNostrSwocialEngine = LocalNostrSwocialEngine(localDb, tlsConfig)
+    val agentCallConfigStore: com.swonal.kiosk.agent.AgentCallConfigStore =
+        com.swonal.kiosk.agent.AgentCallConfigStore(localDb, secretCipher)
 
     private val _wsBroadcastFlow = MutableSharedFlow<String>(extraBufferCapacity = 64)
     val wsBroadcastFlow: SharedFlow<String> = _wsBroadcastFlow.asSharedFlow()
