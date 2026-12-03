@@ -11,8 +11,9 @@ export const ROTATION_REFUSAL_MATCH_MS = 5000;
  * the refusal, and drops the hold. Telemetry can't tell that apart from a stale frame built before such a +/- that
  * arrives after the refusal (the daemon sends frames from a separate task), so that case drops the hold too. That
  * is the safe side: the lifter gets no automatic weight, as when a client overrides it, and nothing wrong is loaded.
- * Known limit: a pick applied after the refusal but before the first frame after it (about one frame, ~33 ms at the
- * daemon's 30 Hz) becomes the baseline. Telemetry shows it the same as a pick applied before the rotation, so the
+ * Known limit: a pick applied after the refusal but before the first frame after it becomes the baseline. That is
+ * normally one frame (~33 ms at the daemon's 30 Hz), but a delayed first frame stretches it up to this window's
+ * 250 ms. Telemetry shows it the same as a pick applied before the rotation, so the
  * rotation weight is still resent over it, though only while the weight is off (require_disengaged). A pick sent
  * through server-app's /ws always drops the hold ([RotationWeightHold.otherSetWeightSent]); a kiosk pick over its
  * own daemon socket is seen only in telemetry. Telling the two apart would need a target revision from the daemon.
