@@ -1,0 +1,146 @@
+import { describe, expect, it } from 'vitest';
+import { RotationScope, ROTATION_REFUSAL_MATCH_MS, RotationWeightHold } from '../src/server/services/rotationWeight';
+
+// The server's own Work-In rotation weight: a daemon refusal of it holds it, and the first daemon frame reading
+// the weight off (link up) resends it, unless something newer came since.
+describe('RotationWeightHold', () => {
+  const rotation = { type: 'set_weight', weight_lb: 70, profile: 'standard', modifier_pct: 0, require_disengaged: true };
+  const engaged = { type: 'error', code: 'ENGAGED', command: 'set_weight', message: 'Refused: weight is engaged' };
+  const on = { weight_enabled: true, link_lost: false, target_weight_lb: 55 };
+  const off = { weight_enabled: false, link_lost: false, target_weight_lb: 55 };
+  /** The lifter and session the rotation was for, as the server captured it when it rotated. */
+  const B: RotationScope = { userId: 'b', sessionId: 's1' };
+
+  function setup() {
+    const scope: RotationScope = { userId: 'b', sessionId: 's1' };
+    const hold = new RotationWeightHold(() => ({ ...scope }));
+    const sent: Array<Record<string, unknown>> = [];
+    const send = (msg: Record<string, unknown>) => {
+      sent.push(msg);
+      return true;
+    };
+    return { scope, hold, sent, send };
+  }
+
+  it('holds a refused rotation weight and resends it on the first live weight-off frame', () => {
+    const { hold, sent, send } = setup();
+    hold.onDaemonTelemetry(on, 900, send);
+    hold.sentRotation(rotation, 1_000, B);
+    expect(hold.onDaemonError(engaged, 1_050)).toBe(true);
+    hold.onDaemonTelemetry(on, 1_100, send);
+    hold.onDaemonTelemetry({ ...off, link_lost: true }, 1_150, send);
+    expect(sent).toEqual([]);
+    hold.onDaemonTelemetry(off, 1_200, send);
+    expect(sent).toEqual([rotation]);
+    // Once.
+    hold.onDaemonTelemetry(off, 1_250, send);
+    expect(sent).toHaveLength(1);
+    expect(hold.isHolding()).toBe(false);
+  });
+
+  it('holds it again when the resend is refused too (LINK_LOST as well as ENGAGED)', () => {
+    const { hold, sent, send } = setup();
+    hold.sentRotation(rotation, 1_000, B);
+    expect(hold.onDaemonError({ ...engaged, code: 'LINK_LOST' }, 1_050)).toBe(true);
+    hold.onDaemonTelemetry(off, 1_200, send);
+    expect(hold.onDaemonError(engaged, 1_250)).toBe(true);
+    hold.onDaemonTelemetry(off, 1_300, send);
+    expect(sent).toEqual([rotation, rotation]);
+  });
+
+  it("ignores other errors, a refusal that isn't the rotation's last send, and a late one", () => {
+    const { hold } = setup();
+    expect(hold.onDaemonError(engaged, 1_000)).toBe(false);
+    hold.sentRotation(rotation, 1_000, B);
+    expect(hold.onDaemonError({ ...engaged, command: 'set_accessory' }, 1_050)).toBe(false);
+    expect(hold.onDaemonError({ type: 'error', message: 'Invalid weight_lb' }, 1_050)).toBe(false);
+    expect(hold.onDaemonError(engaged, 1_000 + ROTATION_REFUSAL_MATCH_MS + 1)).toBe(false);
+    hold.sentRotation(rotation, 2_000, B);
+    hold.otherSetWeightSent();
+    expect(hold.onDaemonError(engaged, 2_050)).toBe(false);
+    expect(hold.isHolding()).toBe(false);
+  });
+
+  it('drops a held weight for a newer set_weight, a newer rotation, another lifter or session, or a new target', () => {
+    const cases: Array<(c: ReturnType<typeof setup>) => void> = [
+      (c) => c.hold.otherSetWeightSent(),
+      (c) => {
+        c.scope.userId = 'c';
+      },
+      (c) => {
+        c.scope.sessionId = 's2';
+      },
+      // Someone set a weight the server can't see (the daemon's HTTP API): the frame shows it.
+      (c) => c.hold.onDaemonTelemetry({ ...on, target_weight_lb: 60 }, 1_100, c.send),
+    ];
+    for (const change of cases) {
+      const c = setup();
+      c.hold.onDaemonTelemetry(on, 900, c.send);
+      c.hold.sentRotation(rotation, 1_000, B);
+      expect(c.hold.onDaemonError(engaged, 1_050)).toBe(true);
+      change(c);
+      c.hold.onDaemonTelemetry(off, 1_200, c.send);
+      expect(c.sent).toEqual([]);
+    }
+    const c = setup();
+    c.hold.sentRotation(rotation, 1_000, B);
+    c.hold.onDaemonError(engaged, 1_050);
+    const newer = { ...rotation, weight_lb: 90 };
+    c.hold.sentRotation(newer, 1_100, B);
+    c.hold.onDaemonTelemetry(off, 1_200, c.send);
+    expect(c.sent).toEqual([]);
+  });
+
+  it("drops a held weight for a newer rotation that couldn't be sent, and matches no refusal to the older one", () => {
+    const { hold, sent, send } = setup();
+    hold.sentRotation(rotation, 1_000, B);
+    expect(hold.onDaemonError(engaged, 1_050)).toBe(true);
+    hold.unsentRotation();
+    expect(hold.isHolding()).toBe(false);
+    hold.onDaemonTelemetry(off, 1_200, send);
+    expect(sent).toEqual([]);
+    hold.sentRotation(rotation, 2_000, B);
+    hold.unsentRotation();
+    expect(hold.onDaemonError(engaged, 2_050)).toBe(false);
+  });
+
+  it('keeps it held while the daemon can not be sent to', () => {
+    const { hold, sent, send } = setup();
+    hold.sentRotation(rotation, 1_000, B);
+    hold.onDaemonError(engaged, 1_050);
+    hold.onDaemonTelemetry(off, 1_100, () => false);
+    expect(hold.isHolding()).toBe(true);
+    hold.onDaemonTelemetry(off, 1_200, send);
+    expect(sent).toEqual([rotation]);
+  });
+
+  it('holds a refused weight for the lifter it was sent for, not whoever is active when it was sent', () => {
+    const c = setup();
+    // The server rotated to b, and c was picked before its weight went out.
+    c.scope.userId = 'c';
+    c.hold.sentRotation(rotation, 1_000, B);
+    expect(c.hold.onDaemonError(engaged, 1_050)).toBe(true);
+    c.hold.onDaemonTelemetry(off, 1_200, c.send);
+    expect(c.sent).toEqual([]);
+    expect(c.hold.isHolding()).toBe(false);
+  });
+  it('drops a held weight as soon as a newer rotation begins, before its own weight is made', () => {
+    const { hold, sent, send } = setup();
+    hold.sentRotation(rotation, 1_000, B);
+    expect(hold.onDaemonError(engaged, 1_050)).toBe(true);
+    // The newer rotation's lookup is still pending; the lifter and session are b's and s1 (again).
+    hold.beginRotation();
+    expect(hold.isHolding()).toBe(false);
+    hold.onDaemonTelemetry(off, 1_200, send);
+    expect(sent).toEqual([]);
+  });
+
+  it('counts only the newest rotation as the latest', () => {
+    const { hold } = setup();
+    const first = hold.beginRotation();
+    expect(hold.isLatestRotation(first)).toBe(true);
+    const second = hold.beginRotation();
+    expect(hold.isLatestRotation(first)).toBe(false);
+    expect(hold.isLatestRotation(second)).toBe(true);
+  });
+});

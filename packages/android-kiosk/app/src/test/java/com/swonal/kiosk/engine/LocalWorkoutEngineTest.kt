@@ -581,4 +581,35 @@ class LocalWorkoutEngineTest {
         assertEquals(2_000L, engine.getSessionState().restTimerEndsAt)
         assertEquals(engine.getSessionState(), engine.sessionStateFlow.value)
     }
+
+    @Test
+    fun `a remote log saves the set and returns the rotation due without rotating, weighting or resetting`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val state = engine.getAppState(daemonConnected = true)
+        val alex = state.users[0]
+        val taylor = state.users[1]
+        val bench = state.exercises.first { it.name == "Bench Press" }
+        engine.setPartnerMode(true, listOf(alex.id, taylor.id))
+        val session = engine.createSession(alex.id, templateId = null)
+
+        // Taylor's own set, logged while Alex is up: no rotation is due.
+        val other = engine.logSet(
+            sessionId = session.id, userId = taylor.id, exerciseId = bench.id, setNumber = 1,
+            weightLb = 100.0, repsCompleted = 5, remote = true
+        )
+        assertNull(other.partnerRotation)
+
+        // Alex's set: Taylor is next, at 85% of Taylor's 135 lb Bench PR. Nothing changes here.
+        val res = engine.logSet(
+            sessionId = session.id, userId = alex.id, exerciseId = bench.id, setNumber = 1,
+            weightLb = 85.0, repsCompleted = 8, remote = true
+        )
+        assertEquals(taylor.id, res.partnerRotation?.rotatedToUserId)
+        assertEquals(115.0, res.partnerRotation!!.targetWeightLb, 0.01)
+        assertEquals(alex.id, engine.getSessionState().activeUserId)
+        assertEquals(0, engine.getSessionState().activePartnerIndex)
+        assertTrue(daemonWeights.isEmpty())
+        assertEquals(0, repsResetCount)
+        assertEquals(2, engine.listSessions(alex.id).first { it.id == session.id }.setLogs.size)
+    }
 }

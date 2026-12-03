@@ -1,0 +1,160 @@
+import { sessionCoordinator } from './sessionState';
+
+/** How long after the server sent its rotation weight a daemon refusal of a set_weight counts as its answer. */
+export const ROTATION_REFUSAL_MATCH_MS = 5000;
+
+/** Who and what a rotation weight is for: it is resent only while these are still the active ones. */
+export interface RotationScope {
+  userId: string | null;
+  sessionId: string | null;
+}
+
+interface SentRotation {
+  msg: Record<string, unknown>;
+  atMs: number;
+  scope: RotationScope;
+}
+
+interface HeldRotation {
+  msg: Record<string, unknown>;
+  scope: RotationScope;
+  /** The daemon's target weight when the refusal came; a frame with another one means someone set a weight since. */
+  targetAtHoldLb: number | undefined;
+}
+
+/**
+ * The server's own Work-In rotation weight (flagged require_disengaged), held when the daemon refuses it and
+ * resent once the weight is off. One slot: a newer rotation drops it as soon as it begins, and any other set_weight sent to the
+ * daemon, a frame showing another target weight, or the daemon socket closing drops it. The active lifter and session
+ * are checked only on a frame reading the weight off with the link up: it is resent then only if they are still the
+ * ones it rotated to, and dropped otherwise. The daemon's
+ * refusal names no request, so it counts as the rotation's only while the rotation weight is the last set_weight
+ * the server sent to the daemon, within [ROTATION_REFUSAL_MATCH_MS].
+ */
+export class RotationWeightHold {
+  private lastSent: SentRotation | null = null;
+  private held: HeldRotation | null = null;
+  private lastTargetLb: number | undefined;
+  /** Counts [otherSetWeightSent]: a rotation whose weight is still being made gives way to a client's sent since. */
+  private otherSetWeights = 0;
+  /** Counts [beginRotation]: only the newest rotation's weight may go out. */
+  private rotations = 0;
+
+  constructor(
+    private readonly scopeNow: () => RotationScope = () => {
+      const state = sessionCoordinator.getState();
+      return { userId: state.activeUserId ?? null, sessionId: state.activeSessionId ?? null };
+    }
+  ) {}
+
+  /**
+   * The server just rotated the Work-In lifter and is about to look up the new one's weight. Any held weight, and
+   * the last one sent, are an older rotation's: they are dropped, so neither is resent over this one (a lifter
+   * order B, A, B makes an older rotation's scope match again). Returns this rotation's token for
+   * [isLatestRotation].
+   */
+  beginRotation(): number {
+    this.held = null;
+    this.lastSent = null;
+    this.rotations += 1;
+    return this.rotations;
+  }
+
+  /**
+   * Whether [token] (from [beginRotation]) is still the newest rotation: a rotation whose lookup returns after a
+   * newer one began sends no weight, even if its lifter and session are the active ones again.
+   */
+  isLatestRotation(token: number): boolean {
+    return token === this.rotations;
+  }
+
+  /**
+   * The server just sent its rotation weight [msg] for [scope] (the lifter and session it rotated to, captured when
+   * it rotated, not read now) to the daemon: it replaces any held one.
+   */
+  sentRotation(msg: Record<string, unknown>, nowMs: number, scope: RotationScope): void {
+    this.held = null;
+    this.lastSent = { msg, atMs: nowMs, scope: { ...scope } };
+  }
+
+  /**
+   * A newer rotation's weight couldn't be sent to the daemon (no link): it still replaces any held one, which is
+   * an older lifter's, and no later refusal can be the older one's.
+   */
+  unsentRotation(): void {
+    this.lastSent = null;
+    this.held = null;
+  }
+
+  /** Another set_weight went to the daemon (a client's, flagged or not): it wins over the rotation's. */
+  otherSetWeightSent(): void {
+    this.otherSetWeights += 1;
+    this.lastSent = null;
+    this.held = null;
+  }
+
+  /**
+   * How many other set_weights went to the daemon so far ([otherSetWeightSent]): a rotation reads it before it
+   * looks up the partner's weight, and sends no rotation weight if it changed meanwhile (the client's is newer).
+   */
+  otherSetWeightRevision(): number {
+    return this.otherSetWeights;
+  }
+
+  /**
+   * The daemon socket closed: a held weight is dropped, and no refusal can answer the last one sent any more. The
+   * daemon that comes back may have restarted, and anyone may have set a weight meanwhile, so a rotation weight
+   * from before never goes out on the new link.
+   */
+  daemonDisconnected(): void {
+    this.lastSent = null;
+    this.held = null;
+  }
+
+  /** A daemon error frame. Returns whether it refused the rotation weight, which is then held. */
+  onDaemonError(msg: Record<string, unknown>, nowMs: number): boolean {
+    if (msg.type !== 'error' || msg.command !== 'set_weight') return false;
+    if (msg.code !== 'ENGAGED' && msg.code !== 'LINK_LOST') return false;
+    const last = this.lastSent;
+    if (!last || nowMs - last.atMs < 0 || nowMs - last.atMs > ROTATION_REFUSAL_MATCH_MS) return false;
+    this.lastSent = null;
+    this.held = { msg: last.msg, scope: last.scope, targetAtHoldLb: this.lastTargetLb };
+    return true;
+  }
+
+  /**
+   * A telemetry frame from the daemon. The held weight goes out on the first one that reads the weight off with
+   * the board link up, while its lifter and session are still the active ones; [send] reports whether it went.
+   */
+  onDaemonTelemetry(
+    frame: { weight_enabled?: unknown; link_lost?: unknown; target_weight_lb?: unknown },
+    nowMs: number,
+    send: (msg: Record<string, unknown>) => boolean
+  ): void {
+    const target = typeof frame.target_weight_lb === 'number' ? frame.target_weight_lb : undefined;
+    this.lastTargetLb = target;
+    const held = this.held;
+    if (!held) return;
+    if (held.targetAtHoldLb !== undefined && target !== undefined && target !== held.targetAtHoldLb) {
+      this.held = null;
+      return;
+    }
+    if (frame.weight_enabled === true || frame.link_lost === true) return;
+    const scope = this.scopeNow();
+    if (scope.userId !== held.scope.userId || scope.sessionId !== held.scope.sessionId) {
+      this.held = null;
+      return;
+    }
+    if (!send(held.msg)) return;
+    this.held = null;
+    // A refusal of the resend holds it again.
+    this.lastSent = { msg: held.msg, atMs: nowMs, scope: held.scope };
+  }
+
+  /** Whether a refused rotation weight is waiting to be resent. */
+  isHolding(): boolean {
+    return this.held !== null;
+  }
+}
+
+export const rotationWeightHold = new RotationWeightHold();

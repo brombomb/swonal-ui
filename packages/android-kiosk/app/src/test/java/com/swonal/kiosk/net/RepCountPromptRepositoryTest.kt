@@ -7,6 +7,7 @@ import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.model.WorkoutTemplate
+import com.swonal.kiosk.model.WsInboundMessage
 import com.swonal.kiosk.util.IdleActivityTracker
 import com.swonal.kiosk.util.PlaintextTestCipher
 import fi.iki.elonen.NanoHTTPD
@@ -19,6 +20,7 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -374,6 +376,44 @@ class RepCountPromptRepositoryTest {
     }
 
     @Test
+    fun `motor board link down - no prompt, though the weight reads off`() {
+        // The daemon is up and reports the weight off, but its link to the motor board is down:
+        // nothing it reports speaks for the motor.
+        wsFrames = listOf("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"link_lost":true}""")
+        localDaemon.start()
+        awaitTrue("board link reported down") {
+            localDaemon.connected.value && localDaemon.lastLocalTelemetry.value?.linkLost == true
+        }
+
+        repo.logCompletedSet()
+        awaitTrue("message that the weight can't be confirmed off") {
+            effects.any { it is KioskEffect.ShowMessage && it.message == WEIGHT_STATE_UNKNOWN_NO_PROMPT }
+        }
+        assertTrue(disableCalls.get() >= 1, "release attempted")
+        assertTrue(effects.none { it is KioskEffect.ConfirmReps }, "blocking prompt opened over WEIGHT OFF")
+        assertTrue(loggedReps.isEmpty())
+    }
+
+    @Test
+    fun `only the server's cached frame and no local link - no prompt until a live frame`() {
+        // The server replays its cached frame on connect: it reads off, but can predate a daemon restart.
+        repo.handleServerMessageForTest(WsInboundMessage.Telemetry(TelemetryFrame(weightEnabled = false, snapshot = true)))
+        assertFalse(localDaemon.connected.value)
+
+        repo.logCompletedSet()
+        awaitTrue("message that the weight can't be confirmed off") {
+            effects.any { it is KioskEffect.ShowMessage && it.message == WEIGHT_STATE_UNKNOWN_NO_PROMPT }
+        }
+        assertTrue(effects.none { it is KioskEffect.ConfirmReps }, "blocking prompt opened on a cached frame")
+
+        // A live frame shows it off (here from the local daemon, whose link comes up): the prompt opens.
+        connectWeightOff()
+        repo.logCompletedSet()
+        awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
+        assertTrue(loggedReps.isEmpty())
+    }
+
+    @Test
     fun `reps counted for one user are not logged for the next`() {
         wsFrames = listOf(telemetry(repCount = 3, weightEnabled = false))
         repo.start()
@@ -633,6 +673,98 @@ class RepCountPromptRepositoryTest {
     }
 
     @Test
+    fun `a client's complete route for the shown workout drops the held count and closes the prompt`() {
+        // Started (as on the Tonal), so the daemon's frames count as fresh for the route's weight check.
+        val daemon = newLocalDaemon(scope)
+        val r = newRepo(scope, daemon)
+        try {
+            r.start()
+            connectWeightOff(daemon)
+            r.logCompletedSet(5) // first set: creates the session
+            awaitTrue("first set logged") { loggedReps == listOf(5) }
+            val sessionId = r.uiStateFlow.value.sessionState.activeSessionId!!
+            r.logCompletedSet()
+            awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
+            listOf(0 to true, 3 to true, 0 to false).forEach { (reps, on) ->
+                r.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = on, repCount = reps))
+            }
+            assertEquals(3, r.setRepCountFlow.value)
+
+            // A phone's POST /api/sessions/{id}/complete (EmbeddedApiRouter): the route leaves the
+            // session before the engine completes it, so the engine's hook sees it as not active. The
+            // mock daemon sends a frame only when the kiosk pings (every 2 s) and the route refuses
+            // without one under a second old; a refusal changes nothing, so ask until one is fresh.
+            var result: SwonalRepository.RemoteFinish = SwonalRepository.RemoteFinish.Refused
+            awaitTrue("the complete route went ahead") {
+                assertFalse(r.loadBlockedNow(), "the weight reads on")
+                result = runBlocking { r.completeSessionUnlessLoaded(sessionId) }
+                if (result == SwonalRepository.RemoteFinish.Refused) {
+                    assertEquals(3, r.setRepCountFlow.value, "a refused finish changed the set")
+                }
+                result != SwonalRepository.RemoteFinish.Refused
+            }
+            assertTrue(result is SwonalRepository.RemoteFinish.Completed, "not completed: $result")
+            assertEquals(0, r.setRepCountFlow.value, "the finished workout's reps are still held")
+            awaitTrue("prompt dismissed") { effects.any { it is KioskEffect.DismissRepPrompt } }
+
+            effects.clear()
+            runBlocking { r.refreshAppState() }
+            r.logCompletedSet()
+            awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
+            Thread.sleep(200)
+            assertEquals(listOf(5), loggedReps, "the finished workout's reps were logged into a new one")
+        } finally {
+            daemon.stop()
+        }
+    }
+
+    @Test
+    fun `a Log Set tap between a client's complete route and the engine's completion logs nothing`() {
+        // Started (as on the Tonal), so the daemon's frames count as fresh for the route's weight check.
+        val daemon = newLocalDaemon(scope)
+        val r = newRepo(scope, daemon)
+        try {
+            r.start()
+            connectWeightOff(daemon)
+            r.logCompletedSet(5) // first set: creates the session
+            awaitTrue("first set logged") { loggedReps == listOf(5) }
+            val sessionId = r.uiStateFlow.value.sessionState.activeSessionId!!
+            listOf(0 to true, 3 to true, 0 to false).forEach { (reps, on) ->
+                r.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = on, repCount = reps))
+            }
+            assertEquals(3, r.setRepCountFlow.value)
+            effects.clear()
+
+            // The route has left the session (no active session, in the UI or the engine) but the
+            // engine has not completed it yet: the lifter taps Log Set right then, and it is handled
+            // before the engine goes on.
+            val tapHandled = AtomicBoolean(false)
+            val heldAtTap = AtomicInteger(-1)
+            r.afterRemoteFinishCommitForTest = {
+                heldAtTap.set(r.setRepCountFlow.value)
+                r.logCompletedSet()
+                awaitTrue("the tap was handled") {
+                    loggedReps.size > 1 || effects.any { it is KioskEffect.ConfirmReps }
+                }
+                tapHandled.set(true)
+            }
+            var result: SwonalRepository.RemoteFinish = SwonalRepository.RemoteFinish.Refused
+            awaitTrue("the complete route went ahead") {
+                result = runBlocking { r.completeSessionUnlessLoaded(sessionId) }
+                result != SwonalRepository.RemoteFinish.Refused
+            }
+            assertTrue(result is SwonalRepository.RemoteFinish.Completed, "not completed: $result")
+            assertTrue(tapHandled.get(), "the tap did not land between the commit and the completion")
+            Thread.sleep(200)
+            assertEquals(listOf(5), loggedReps, "the finished workout's reps were logged into a new session")
+            assertEquals(0, heldAtTap.get(), "the finished workout's reps were still held when the tap landed")
+            assertEquals(0, r.setRepCountFlow.value)
+        } finally {
+            daemon.stop()
+        }
+    }
+
+    @Test
     fun `confirmation queued before the set was logged elsewhere logs nothing`() {
         val executor = Executors.newSingleThreadExecutor()
         val gatedScope = CoroutineScope(SupervisorJob() + executor.asCoroutineDispatcher())
@@ -727,6 +859,43 @@ class RepCountPromptRepositoryTest {
             )
         )
     )
+
+    @Test
+    fun `auto-logged reps waiting on a busy log are not logged into a new workout of the same routine`() {
+        val template = WorkoutTemplate(
+            id = "t-test", userId = "u-alex", name = "Test",
+            blocks = listOf(WorkoutBlock(items = listOf(WorkoutBlockItem("ex-bench", sets = 2, targetReps = 3))))
+        )
+        repo.startWorkoutTemplate(template)
+        awaitTrue("routine started") { repo.uiStateFlow.value.sessionState.activeSessionId != null }
+        val firstSession = repo.uiStateFlow.value.sessionState.activeSessionId
+        // Another log holds the set-log lock (e.g. a phone's set): the release's auto-log waits.
+        val logSetMutex = SwonalRepository::class.java.getDeclaredField("logSetMutex")
+            .apply { isAccessible = true }.get(repo) as Mutex
+        assertTrue(logSetMutex.tryLock())
+        try {
+            listOf(0 to true, 2 to true, 3 to true, 0 to false).forEach { (reps, on) ->
+                repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = on, repCount = reps))
+            }
+            Thread.sleep(300) // the auto-log found the lock busy and its retry waits for it
+            // Meanwhile the workout ends and the same routine starts again: same lifter, step 0, exercise.
+            repo.finishWorkout()
+            awaitTrue("workout finished") { repo.uiStateFlow.value.sessionState.activeSessionId == null }
+            repo.startWorkoutTemplate(template)
+            awaitTrue("the routine started again") {
+                repo.uiStateFlow.value.sessionState.activeSessionId.let { it != null && it != firstSession }
+            }
+            assertEquals("ex-bench", repo.uiStateFlow.value.activeExerciseId)
+            assertEquals(0, repo.uiStateFlow.value.currentStepIdx)
+        } finally {
+            logSetMutex.unlock()
+        }
+        awaitTrue("message saying nothing was logged") {
+            effects.any { it is KioskEffect.ShowMessage && it.message.contains("before it was auto-logged") }
+        }
+        Thread.sleep(200)
+        assertTrue(loggedReps.isEmpty(), "the old workout's reps were logged into the new one: $loggedReps")
+    }
 
     private fun telemetry(repCount: Int, weightEnabled: Boolean): String =
         """{"type":"telemetry","weight_enabled":$weightEnabled,"rep_count":$repCount}"""

@@ -7,14 +7,20 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.lifecycle.lifecycleScope
 import com.swonal.kiosk.model.SetRepsPolicy
 import com.swonal.kiosk.theme.SwonalFonts
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 /**
  * Shown when "Complete & Log Set" is tapped with COMPLETED REPS at 0 (upstream issue #16).
  * Prefilled with the step's target reps (10 in Free Lift); the first key press replaces the
  * prefill. "Log Set" only works for 1..500 reps and only logs for the set that opened the prompt
- * (see [com.swonal.kiosk.net.SwonalRepository.confirmRepCount]); Cancel logs nothing.
+ * (see [com.swonal.kiosk.net.SwonalRepository.confirmRepCount]); Cancel logs nothing. It covers
+ * WEIGHT OFF, so it closes if the weight comes on while it is open (KioskEffect.DismissRepPrompt).
+ * It also checks for itself ([guardRepPrompt]) when it starts (also when restored on resume) and
+ * while it is started, so a close emitted while the Activity was stopped isn't lost.
  */
 class RepCountDialog : BaseSwonalDialog() {
 
@@ -24,6 +30,7 @@ class RepCountDialog : BaseSwonalDialog() {
     private var replaceOnNextDigit: Boolean = true
     private lateinit var draftDisplay: TextView
     private lateinit var logButton: TextView
+    private var guardJob: Job? = null
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -126,6 +133,37 @@ class RepCountDialog : BaseSwonalDialog() {
 
         refreshDraft()
         return root
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (closeIfMayNotStayOpen()) return
+        guardJob?.cancel()
+        guardJob = lifecycleScope.launch {
+            guardRepPrompt(
+                mayStayOpen = { repo.repPromptMayStayOpen() },
+                frames = listOf(repo.telemetryFlow, repo.localDaemon.localTelemetry),
+                close = ::closeForSafety
+            )
+        }
+    }
+
+    override fun onStop() {
+        guardJob?.cancel()
+        guardJob = null
+        super.onStop()
+    }
+
+    /** Closes the dialog (and the prompt, so its count isn't logged) unless it may stay open. */
+    private fun closeIfMayNotStayOpen(): Boolean {
+        if (repo.repPromptMayStayOpen()) return false
+        closeForSafety()
+        return true
+    }
+
+    private fun closeForSafety() {
+        repo.closeRepPrompt()
+        if (isAdded) dismissAllowingStateLoss()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

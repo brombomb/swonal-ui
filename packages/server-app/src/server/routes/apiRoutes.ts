@@ -24,6 +24,7 @@ import {
 } from '../services/runtimeSettings';
 import { homeAssistantBus } from '../integrations/homeAssistantBus';
 import { publishWorkout } from '../services/nostrFriendsService';
+import { rotationWeightHold } from '../services/rotationWeight';
 import {
   estimateOneRepMaxLb,
   formatWeight,
@@ -883,9 +884,28 @@ const PUBLIC_USER_SELECT = {
         targetWeightLb: number;
       } | null = null;
 
-      if (activeState.partnerModeEnabled && activeState.partnerUserIds.length >= 2) {
+      // Rotate only for the active lifter's set in the active session, read now, after the writes above yielded:
+      // a set logged to another or an older session, or by a lifter who isn't (or is no longer) the active one,
+      // must not rotate the shared lifter or load a weight for them.
+      const rotationState = sessionCoordinator.getState();
+      if (
+        rotationState.partnerModeEnabled &&
+        rotationState.partnerUserIds.length >= 2 &&
+        rotationState.activeSessionId === session.id &&
+        effectiveUserId === rotationState.activeUserId
+      ) {
         const nextState = sessionCoordinator.rotatePartner();
+        // This rotation supersedes any older one's weight, held or still being looked up.
+        const rotationToken = rotationWeightHold.beginRotation();
         const nextUserId = nextState.activeUserId;
+        // Who and what this rotation's weight is for, captured before the lookup yields: another client can pick a
+        // lifter, or another log rotate again or a finish end the session, before it returns.
+        const rotationScope = {
+          userId: nextState.activeUserId ?? null,
+          sessionId: nextState.activeSessionId ?? null,
+        };
+        // A client's set_weight forwarded to the daemon during the lookup is newer than this rotation's weight.
+        const otherSetWeightsAtRotation = rotationWeightHold.otherSetWeightRevision();
         const partnerPr = await prisma.personalRecord.findUnique({
           where: {
             userId_exerciseId: {
@@ -902,31 +922,56 @@ const PUBLIC_USER_SELECT = {
           Math.max(MIN_WEIGHT_LB, rawTarget)
         );
 
-        bridge.sendToDaemon({
+        // The server's own load: flagged, so the daemon refuses it while the weight is engaged (or its board
+        // link is down) instead of changing the weight mid-lift. A refused rotation weight is held and resent
+        // once the daemon's telemetry reads the weight off (see RotationWeightHold).
+        const rotationWeight = {
           type: 'set_weight',
           weight_lb: partnerTargetLb,
           profile: parsed.mode,
           modifier_pct: parsed.modifierPct,
-        });
-        bridge.sendToDaemon({ type: 'reset_reps' });
-
-        partnerRotation = {
-          rotatedToUserId: nextUserId,
-          targetWeightLb: partnerTargetLb,
+          require_disengaged: true,
         };
-        bridge.broadcastToClients({
-          type: 'partner_rotated',
-          userId: nextUserId,
-          targetWeightLb: partnerTargetLb,
-          exerciseId: parsed.exerciseId,
-        });
+        const stateNow = sessionCoordinator.getState();
+        if (
+          (stateNow.activeUserId ?? null) !== rotationScope.userId ||
+          (stateNow.activeSessionId ?? null) !== rotationScope.sessionId ||
+          rotationWeightHold.otherSetWeightRevision() !== otherSetWeightsAtRotation ||
+          !rotationWeightHold.isLatestRotation(rotationToken)
+        ) {
+          // The active lifter or session changed during the lookup, a client set a weight meanwhile, or a newer
+          // rotation began: this weight is no longer the active lifter's (or is older than the client's or the
+          // newer rotation's, even if the lifter and session match again), so it isn't sent (or held), and whatever
+          // changed it owns the weight and any held one.
+          bridge.sendToDaemon({ type: 'reset_reps' });
+        } else {
+          if (bridge.sendToDaemon(rotationWeight)) {
+            rotationWeightHold.sentRotation(rotationWeight, Date.now(), rotationScope);
+          } else {
+            rotationWeightHold.unsentRotation();
+          }
+          bridge.sendToDaemon({ type: 'reset_reps' });
+
+          partnerRotation = {
+            rotatedToUserId: nextUserId,
+            targetWeightLb: partnerTargetLb,
+          };
+          bridge.broadcastToClients({
+            type: 'partner_rotated',
+            userId: nextUserId,
+            targetWeightLb: partnerTargetLb,
+            exerciseId: parsed.exerciseId,
+          });
+        }
       } else {
         bridge.sendToDaemon({ type: 'reset_reps' });
       }
 
       bridge.broadcastToClients({
         type: 'set_logged',
-        setLog,
+        // Who lifted (a SetLog row carries no lifter: a Work-In partner logs into the owner's session), so no
+        // client takes another lifter's set as its own lifter's.
+        setLog: { ...setLog, userId: effectiveUserId },
         newPr,
         totalVolume: updatedSession.totalVolume,
       });

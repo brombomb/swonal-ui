@@ -51,7 +51,13 @@ class LocalWorkoutEngine(
     private val daemonResetReps: () -> Unit = {},
     private val onSessionEvent: (eventType: String, payload: JsonObject) -> Unit = { _, _ -> },
     /** Called after a session is completed; [wasActive] says whether it was the active workout. */
-    private val onSessionCompletedHook: (session: WorkoutSession, wasActive: Boolean) -> Unit = { _, _ -> }
+    private val onSessionCompletedHook: (session: WorkoutSession, wasActive: Boolean) -> Unit = { _, _ -> },
+    /**
+     * A Work-In partner's weight inside a log, for the lifter it rotated to ([userId]), passed in
+     * rather than read back: another switch can land while their weight is looked up. When set,
+     * it is called instead of [daemonSetWeight] for that weight.
+     */
+    private val daemonSetLifterWeight: ((userId: String, weightLb: Double, profile: String, modifierPct: Int) -> Unit)? = null
 ) {
     private val stateLock = Any()
 
@@ -96,6 +102,10 @@ class LocalWorkoutEngine(
     /** Tests only: runs between a session-state change and its publication. */
     @Volatile
     internal var beforeSessionStatePublishForTest: (() -> Unit)? = null
+
+    /** Tests only: runs in a local Work-In log after the rotation, before the partner's weight is looked up. */
+    @Volatile
+    internal var beforeWorkInPartnerWeightForTest: (suspend () -> Unit)? = null
 
     private fun updateSessionState(transform: SharedSessionState.() -> SharedSessionState): SharedSessionState =
         // Published under the same lock as the change, so updates reach the flow in the order they
@@ -434,6 +444,15 @@ class LocalWorkoutEngine(
     /** Drops a session a workout start made but never used (no sets, not synced). No event. */
     suspend fun discardUnusedSession(sessionId: String) = db.discardUnusedSession(sessionId)
 
+    /**
+     * Saves a set. In partner "Work In" mode the lifter rotates to the next partner, with their
+     * weight sent and the reps reset, all in here: the kiosk's own log follows that up.
+     *
+     * @param remote true for a set logged by another client (the embedded API): nothing changes
+     *   here but the saved set and the rest timer. No lifter rotation, weight or rep reset: the
+     *   repository decides what applies to the kiosk ([com.swonal.kiosk.net.SwonalRepository.logRemoteSet]).
+     *   The rotation that is due is still returned, and only if the set was the active lifter's.
+     */
     suspend fun logSet(
         sessionId: String,
         userId: String? = null,
@@ -444,7 +463,8 @@ class LocalWorkoutEngine(
         weightLb: Double,
         repsCompleted: Int,
         rpe: Double? = null,
-        restSeconds: Int = 60
+        restSeconds: Int = 60,
+        remote: Boolean = false
     ): SetLogResponse {
         val safeWeight = Units.clampWeightForDynamicMode(weightLb, mode, modifierPct)
         val safeReps = repsCompleted.coerceIn(0, 500)
@@ -474,20 +494,23 @@ class LocalWorkoutEngine(
         // Partner "Work In" rotation matching server-app/apiRoutes.ts:514-553
         var rotation: PartnerRotation? = null
         val curState = getSessionState()
-        if (curState.partnerModeEnabled && curState.partnerUserIds.size >= 2) {
+        if (remote) {
+            // Due only after the active lifter's own set; another lifter's set rotates no one.
+            if (curState.partnerModeEnabled && curState.partnerUserIds.size >= 2 && effectiveUserId == curState.activeUserId) {
+                val nextUserId = curState.partnerUserIds[(curState.activePartnerIndex + 1) % curState.partnerUserIds.size]
+                rotation = PartnerRotation(nextUserId, partnerTargetLb(nextUserId, exerciseId, safeWeight, mode, modifierPct))
+            }
+        } else if (curState.partnerModeEnabled && curState.partnerUserIds.size >= 2) {
             val nextIdx = (curState.activePartnerIndex + 1) % curState.partnerUserIds.size
             val nextUserId = curState.partnerUserIds[nextIdx]
             updateSessionState { copy(activePartnerIndex = nextIdx, activeUserId = nextUserId) }
             db.setSetting(SETTING_ACTIVE_USER_ID, nextUserId)
 
-            val partnerPr = db.getPrForExercise(nextUserId, exerciseId)
-            val rawTarget = if (partnerPr != null && partnerPr.maxWeightLb > 0.0) {
-                round((partnerPr.maxWeightLb * 0.85) / 5.0) * 5.0
-            } else {
-                safeWeight
-            }
-            val partnerTargetLb = Units.clampWeightForDynamicMode(rawTarget, mode, modifierPct)
-            daemonSetWeight(partnerTargetLb, mode, modifierPct)
+            beforeWorkInPartnerWeightForTest?.invoke()
+            val partnerTargetLb = partnerTargetLb(nextUserId, exerciseId, safeWeight, mode, modifierPct)
+            val setLifterWeight = daemonSetLifterWeight
+            if (setLifterWeight != null) setLifterWeight(nextUserId, partnerTargetLb, mode, modifierPct)
+            else daemonSetWeight(partnerTargetLb, mode, modifierPct)
             daemonResetReps()
             rotation = PartnerRotation(nextUserId, partnerTargetLb)
         } else {
@@ -513,6 +536,17 @@ class LocalWorkoutEngine(
             totalVolume = outcome.totalVolume,
             partnerRotation = rotation
         )
+    }
+
+    /** A Work-In partner's weight: 85% of their PR on [exerciseId] (to 5 lb), else the set's own [setWeightLb]. */
+    private suspend fun partnerTargetLb(userId: String, exerciseId: String, setWeightLb: Double, mode: String, modifierPct: Int): Double {
+        val partnerPr = db.getPrForExercise(userId, exerciseId)
+        val rawTarget = if (partnerPr != null && partnerPr.maxWeightLb > 0.0) {
+            round((partnerPr.maxWeightLb * 0.85) / 5.0) * 5.0
+        } else {
+            setWeightLb
+        }
+        return Units.clampWeightForDynamicMode(rawTarget, mode, modifierPct)
     }
 
     /**

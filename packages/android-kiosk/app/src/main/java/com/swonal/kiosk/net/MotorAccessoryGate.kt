@@ -37,7 +37,8 @@ package com.swonal.kiosk.net
  * motor board link is down (`require_disengaged`), so a change this Kiosk makes by itself never
  * lands on the lift in hand; [noteRefused] settles one it refused. A lifter's pick ([sendNow]) and
  * the change an engage carries ([engageAfterFlush]) go out with [send], which the daemon applies
- * (turning the weight off first if it is on).
+ * (turning the weight off first if it is on). A Companion's pick flagged require_disengaged
+ * ([sendNowIfAllowed]) goes out with [sendAutomatic] too, and only at once: it is never held.
  */
 class MotorAccessoryGate(
     private val canSendNow: () -> Boolean,
@@ -179,6 +180,30 @@ class MotorAccessoryGate(
             // in hand. (Proving the old command can't still land needs a daemon acknowledgment.)
             clearStranded()
             return deliverOrHold(accessory, automatic = false)
+        }
+    }
+
+    /**
+     * Another client's pick that must never change anything under load (a Companion set_accessory
+     * with `require_disengaged`): like [sendNow] (the newest intent, replacing any change still
+     * held), but only if it can go out right now, and with [sendAutomatic], so the daemon refuses
+     * it too if the weight came on before it runs ([noteRefused]). Never held: a held pick would
+     * later go out with [send] ([flush], or an engage's [engageAfterFlush]), which the daemon
+     * applies under load by turning the weight off. Returns whether it went out; if not
+     * ([canSendAutomaticNow] doesn't allow it, or no link took it), nothing of this pick is
+     * recorded: [target], [generation] and [pending] stay as they were (noticing a closed route can
+     * still strand its last change, as any send does: [currentRoute]).
+     */
+    fun sendNowIfAllowed(accessory: String): Boolean {
+        synchronized(lock) {
+            if (!canSendAutomaticNow()) return false
+            val used = sendAutomatic(accessory, currentRoute()) ?: return false
+            target = accessory
+            generation++
+            // A new pick settles a stranded change, as in sendNow.
+            clearStranded()
+            noteSent(accessory, used, automatic = true)
+            return true
         }
     }
 
@@ -506,8 +531,21 @@ class MotorAccessoryGate(
         ): Boolean =
             !engaged &&
                 lastFrameAtMs > 0L && (nowMs - lastFrameAtMs) in 0L..TELEMETRY_FRESH_MS &&
-                (lastEngageRequestAtMs <= 0L ||
-                    (lastFrameAtMs > lastEngageRequestAtMs && (nowMs - lastEngageRequestAtMs) !in 0L..ENGAGE_SETTLE_MS))
+                !enableUnresolved(nowMs, lastFrameAtMs, lastEngageRequestAtMs)
+
+        /**
+         * Whether the last engage request (made at [lastEngageRequestAtMs], 0 for none) may still
+         * turn the weight on without telemetry having shown it yet: no frame has arrived since it
+         * ([lastFrameAtMs], 0 for none), or it was made no more than [ENGAGE_SETTLE_MS] ago. The
+         * engage-request part of [confirmsWeightOff], unchanged; only telemetry resolves it (a
+         * `disable_weight` sent since proves nothing about what the motor does, as it may travel on
+         * another socket than the enable). A request stamped after [nowMs] was sampled (a negative
+         * age: the caller read the clock before the stamps) counts as unresolved, as it is newer than
+         * the settle window.
+         */
+        fun enableUnresolved(nowMs: Long, lastFrameAtMs: Long, lastEngageRequestAtMs: Long): Boolean =
+            lastEngageRequestAtMs > 0L &&
+                !(lastFrameAtMs > lastEngageRequestAtMs && nowMs - lastEngageRequestAtMs > ENGAGE_SETTLE_MS)
 
         /**
          * The attachment a lifter switch should apply when it commits, or null for none, given

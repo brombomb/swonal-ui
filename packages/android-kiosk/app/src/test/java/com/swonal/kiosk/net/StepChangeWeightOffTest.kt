@@ -12,24 +12,36 @@ import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.model.WorkoutTemplate
+import com.swonal.kiosk.model.WsInboundMessage
+import com.swonal.kiosk.server.EmbeddedSwonalServer
+import com.swonal.kiosk.util.IdleActivityTracker
 import com.swonal.kiosk.util.PlaintextTestCipher
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -38,9 +50,11 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Assertions.fail
 import org.junit.jupiter.api.Test
 import java.io.File
 import java.nio.file.Files
@@ -121,7 +135,9 @@ class StepChangeWeightOffTest {
          * sent with require_disengaged, as tonal-daemon does with the weight on or its board link
          * down: an error reply naming the command, and nothing else (no reply on success).
          */
-        val refuseLoads: AtomicReference<String?>
+        val refuseLoads: AtomicReference<String?>,
+        /** Runs on the daemon's side as each emergency disengage reaches its HTTP fallback. */
+        val onDisable: AtomicReference<(() -> Unit)?>
     ) {
         fun commands(type: String): List<JsonObject> = synchronized(wsCommands) {
             wsCommands.filter { it["type"]?.jsonPrimitive?.content == type }
@@ -197,6 +213,7 @@ class StepChangeWeightOffTest {
         val rejectExpect = AtomicBoolean(false)
         val healthJson = AtomicReference("{}")
         val refuseLoads = AtomicReference<String?>(null)
+        val onDisable = AtomicReference<(() -> Unit)?>(null)
         val daemonSocket = AtomicReference<WebSocket?>(null)
         val repoRef = AtomicReference<SwonalRepository?>(null)
         val openSockets = AtomicInteger(0)
@@ -239,6 +256,7 @@ class StepChangeWeightOffTest {
                 if (path == "/ws") return MockResponse().withWebSocketUpgrade(socketListener)
                 synchronized(paths) { paths += path }
                 if (path == "/health") return MockResponse().setResponseCode(200).setBody(healthJson.get())
+                if (path == "/api/motor/disable") onDisable.get()?.invoke()
                 if (path == "/api/motor/disable" && confirmOff.get()) {
                     repoRef.get()?.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false))
                 }
@@ -270,7 +288,7 @@ class StepChangeWeightOffTest {
                 // Motor commands go to the daemon over its WebSocket.
                 repo.localDaemon.start()
                 withTimeout(5_000) { while (!repo.localDaemon.connected.value) delay(20) }
-                Harness(repo, messages, wsCommands, paths, confirmOff, daemonSocket, rejectExpect, healthJson, refuseLoads).body()
+                Harness(repo, messages, wsCommands, paths, confirmOff, daemonSocket, rejectExpect, healthJson, refuseLoads, onDisable).body()
             }
         } finally {
             // Close the daemon socket first, or the mock server can't shut down.
@@ -784,6 +802,41 @@ class StepChangeWeightOffTest {
         assertEquals(sessionBefore, repo.localEngine.getSessionState().activeSessionId)
         // The start made a session before its send failed; it's gone, not left open in History.
         assertEquals(sessionsBefore, repo.localEngine.listSessions(userId("Alex")).map { it.id })
+    }
+
+    @Test
+    fun `a workout start superseded while its session is created puts the previous session back`() = withRepo {
+        startRepo()
+        startRoutine()
+        val sessionBefore = repo.localEngine.getSessionState().activeSessionId
+        val alexSessions = repo.localEngine.listSessions(userId("Alex")).map { it.id }
+        val created = CompletableDeferred<String?>()
+        val release = CompletableDeferred<Unit>()
+        repo.afterWorkoutSessionCreatedForTest = {
+            created.complete(repo.localEngine.getSessionState().activeSessionId)
+            release.await()
+        }
+        daemonReports(weightOn = false)
+        repo.startWorkoutTemplate(WorkoutTemplate(id = "", userId = userId("Bea"), name = "Arms", blocks = armsBlocks()))
+        val createdId = withTimeout(5_000) { created.await() }
+        assertTrue(createdId != null && createdId != sessionBefore, "the start made its own session")
+        assertEquals(userId("Bea"), repo.localEngine.getSessionState().activeUserId)
+
+        // Next on the kiosk while the start's session is being created: it supersedes the start.
+        repo.stepRoutine(1)
+        assertOnStep(1, "Front Squat")
+        repo.afterWorkoutSessionCreatedForTest = null
+        release.complete(Unit)
+        withTimeout(5_000) { while (repo.localEngine.getSessionState().activeSessionId != sessionBefore) delay(20) }
+        delay(200) // room for the start to show anything, or leave its session
+
+        assertEquals("Mixed", repo.uiStateFlow.value.activeTemplateName)
+        assertOnStep(1, "Front Squat")
+        assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId)
+        assertEquals(sessionBefore, repo.uiStateFlow.value.sessionState.activeSessionId)
+        // The unused session is gone, not left open in History.
+        assertEquals(emptyList<String>(), repo.localEngine.listSessions(userId("Bea")).map { it.id })
+        assertEquals(alexSessions, repo.localEngine.listSessions(userId("Alex")).map { it.id })
     }
 
     @Test
@@ -1760,5 +1813,1647 @@ class StepChangeWeightOffTest {
         assertEquals(listOf("set_accessory:BAR!", "set_weight:40.0!"), motorLog())
         assertNull(repo.owedWeightForTest())
         assertOnStep(1, "Front Squat")
+    }
+
+    /**
+     * WEIGHT ON from the kiosk while the daemon streams weight-off frames: an enable no frame has
+     * shown yet (the fake daemon never engages). Run inside [whileDaemonStreams]; the commands so
+     * far are cleared.
+     */
+    private suspend fun Harness.pendingEnable() {
+        clearCommands()
+        repo.toggleWeight()
+        withTimeout(5_000) { while ("enable_weight" !in motorLog()) delay(20) }
+        assertTrue(repo.loadBlockedNow(), "an enable no frame has resolved yet holds loads")
+        clearCommands()
+    }
+
+    private val handlePress = """{"type":"handle_event","action":"toggle_weight","source":"ble"}"""
+
+    /** Whether the first disable_weight reached the daemon before the first set_accessory. */
+    private fun Harness.disabledBeforeAttachment(): Boolean {
+        val types = commandTypes()
+        return types.indexOf("disable_weight") in 0 until types.indexOf("set_accessory")
+    }
+
+    @Test
+    fun `Next right after Weight On turns the weight off first, then advances`() = withRepo {
+        startRepo()
+        startRoutine()
+        whileDaemonStreams(weightOn = false) {
+            pendingEnable()
+            repo.stepRoutine(1)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1 || "BAR" !in accessoriesSent()) delay(20) }
+        }
+        assertOnStep(1, "Front Squat")
+        // The enable may still have been landing: the bar never goes out before the disable.
+        assertTrue(disabledBeforeAttachment(), "disable before the attachment: ${commandTypes()}")
+    }
+
+    /**
+     * Like [whileDaemonStreams], with the weight the frames report read from [weightOn] each time,
+     * so the daemon can engage (a Smart Handle press) while [body] runs.
+     */
+    private suspend fun Harness.whileDaemonStreamsLive(weightOn: AtomicBoolean, body: suspend () -> Unit) {
+        coroutineScope {
+            val stream = launch {
+                while (true) {
+                    daemonSends("""{"type":"telemetry","weight_enabled":${weightOn.get()},"accessory":"HANDLES"}""")
+                    delay(30)
+                }
+            }
+            try {
+                withTimeout(5_000) { while (!repo.localDaemon.hasReconciledCurrentConnection()) delay(20) }
+                delay(200)
+                body()
+            } finally {
+                stream.cancel()
+            }
+        }
+    }
+
+    @Test
+    fun `a handle press that engages during the disable keeps the step with weight on not changed`() = withRepo {
+        startRepo()
+        startRoutine()
+        val weightOn = AtomicBoolean(false)
+        whileDaemonStreamsLive(weightOn) {
+            pendingEnable()
+            // A Smart Handle press lands just after the kiosk's disable, and the daemon engages on
+            // it: waiting out the Weight On tap's window must not let the step change go ahead.
+            onDisable.set {
+                onDisable.set(null)
+                daemonSends(handlePress)
+                weightOn.set(true)
+            }
+            assertEquals(listOf(WEIGHT_ON_NOT_CHANGED), messagesFrom(1) { repo.stepRoutine(1) })
+            assertOnStep(0, "Bench Press")
+            assertEquals(emptyList<JsonObject>(), motorChanges())
+        }
+    }
+
+    /**
+     * WEIGHT ON from the kiosk, then the daemon goes quiet with its link still up: no frame can
+     * show what the enable did. The commands so far are cleared.
+     */
+    private suspend fun Harness.quietEnable() {
+        whileDaemonStreams(weightOn = false) { clearCommands() }
+        delay(100) // the last frame is in before the tap
+        repo.toggleWeight()
+        withTimeout(5_000) { while ("enable_weight" !in motorLog()) delay(20) }
+        clearCommands()
+    }
+
+    @Test
+    fun `Next right after Weight On with no frame since keeps the step and says so`() = withRepo {
+        startRepo()
+        startRoutine()
+        quietEnable()
+        assertEquals(listOf(WEIGHT_ON_NOT_CHANGED), messagesFrom(1) { repo.stepRoutine(1) })
+        assertOnStep(0, "Bench Press")
+        // Held before any send: not even the squat step's attachment is declared.
+        assertEquals(emptyList<String>(), attachmentCommands())
+        assertEquals(emptyList<JsonObject>(), motorChanges())
+        assertTrue(disableRequests() > 0, "the weight was turned off")
+    }
+
+    @Test
+    fun `a set logged right after Weight On with no frame since is logged and holds the step`() = withRepo {
+        startRepo()
+        startRoutine()
+        quietEnable()
+        assertEquals(listOf(SET_LOGGED_WEIGHT_ON), messagesFrom(1) { repo.logCompletedSet(10) })
+        assertOnStep(0, "Bench Press")
+        assertEquals(1, setsLogged())
+        // Held before any send: not even the next step's attachment is declared.
+        assertEquals(emptyList<String>(), attachmentCommands())
+        assertEquals(emptyList<JsonObject>(), motorChanges())
+        assertTrue(disableRequests() > 0, "the weight was turned off")
+    }
+
+    @Test
+    fun `a workout started right after Weight On with no frame since doesn't start`() = withRepo {
+        startRepo()
+        startRoutine()
+        quietEnable()
+        val sessionsBefore = repo.localEngine.listSessions(userId("Alex")).size
+        val arms = WorkoutTemplate(id = "", userId = userId("Alex"), name = "Arms", blocks = armsBlocks())
+        assertEquals(listOf(WEIGHT_ON_NOT_CHANGED), messagesFrom(1) { repo.startWorkoutTemplate(arms) })
+        assertOnStep(0, "Bench Press")
+        assertEquals(emptyList<JsonObject>(), motorChanges())
+        // Refused before the session is created: no session for a workout that didn't start.
+        assertEquals(sessionsBefore, repo.localEngine.listSessions(userId("Alex")).size)
+    }
+
+    @Test
+    fun `a set logged right after Weight On turns the weight off before the next step's attachment`() = withRepo {
+        startRepo()
+        startRoutine()
+        whileDaemonStreams(weightOn = false) {
+            pendingEnable()
+            messages.clear()
+            repo.logCompletedSet(10)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1 || "BAR" !in accessoriesSent()) delay(20) }
+        }
+        assertOnStep(1, "Front Squat")
+        assertTrue(disabledBeforeAttachment(), "disable before the attachment: ${commandTypes()}")
+        assertTrue(messages.none { it == SET_LOGGED_WEIGHT_ON }, "nothing to tell: $messages")
+    }
+
+    @Test
+    fun `a workout started right after Weight On turns the weight off first`() = withRepo {
+        startRepo()
+        startRoutine()
+        whileDaemonStreams(weightOn = false) {
+            pendingEnable()
+            repo.startWorkoutTemplate(WorkoutTemplate(id = "", userId = userId("Alex"), name = "Arms", blocks = armsBlocks()))
+            withTimeout(5_000) {
+                while (repo.uiStateFlow.value.activeTemplateName != "Arms" || "ROPE" !in accessoriesSent()) delay(20)
+            }
+        }
+        assertOnStep(0, "Rope Pushdown")
+        assertTrue(disabledBeforeAttachment(), "disable before the attachment: ${commandTypes()}")
+    }
+
+    @Test
+    fun `a flagged attachment waits out a Smart Handle press no frame has shown yet`() = withRepo {
+        startRepo()
+        startRoutine()
+        whileDaemonStreams(weightOn = false) {
+            clearCommands()
+            daemonSends(handlePress)
+            withTimeout(5_000) { while (!repo.loadBlockedNow()) delay(5) }
+            assertEquals(MotorSend.REFUSED, repo.setAccessory("BAR", allowWhileEngaged = false))
+            assertEquals(emptyList<String>(), accessoriesSent())
+            // Frames since the press, past the settle window, show the weight off: it goes out.
+            withTimeout(5_000) { while (repo.loadBlockedNow()) delay(20) }
+            assertEquals(MotorSend.SENT, repo.setAccessory("BAR", allowWhileEngaged = false))
+            withTimeout(5_000) { while (accessoriesSent().isEmpty()) delay(20) }
+            assertEquals("BAR", accessoriesSent().first())
+        }
+    }
+
+    @Test
+    fun `Weight On right after a Smart Handle press no frame has shown turns the weight off instead`() = withRepo {
+        startRepo()
+        startRoutine()
+        whileDaemonStreams(weightOn = false) {
+            clearCommands()
+            daemonSends(handlePress)
+            withTimeout(5_000) { while (!repo.loadBlockedNow()) delay(5) }
+            // The daemon may be engaging on the press: the motor's state is unknown, so the tap
+            // turns the weight off rather than send an enable behind it.
+            assertEquals(
+                listOf("Waiting for the motor's status, so weight stays off. Try again in a moment."),
+                messagesFrom(1) { repo.toggleWeight() }
+            )
+            assertTrue("enable_weight" !in motorLog(), "no enable: ${commandTypes()}")
+        }
+    }
+
+    @Test
+    fun `a Smart Handle press followed by a dropped link doesn't hold loads forever`() = withRepo {
+        repo.motorLinkGraceMs = 300L
+        startRepo()
+        startRoutine()
+        whileDaemonStreams(weightOn = false) {
+            daemonSends(handlePress)
+            withTimeout(5_000) { while (!repo.loadBlockedNow()) delay(5) }
+        }
+        // No frame can resolve the press now. Once no motor is expected, nothing is held for it.
+        dropLink()
+        delay(700) // longer than the grace
+        assertFalse(repo.loadBlockedNow())
+    }
+
+    @Test
+    fun `a workout a phone queues right after Weight On stays queued and the weight isn't cut`() = withRepo {
+        startRepo()
+        val tpl = repo.localEngine.createTemplate(userId("Alex"), "Arms", null, armsBlocks())
+        repo.refreshAppState()
+        // The server notes Companion activity for the screen sleep timeout; SystemClock is stubbed on the JVM.
+        IdleActivityTracker.clock = { System.nanoTime() / 1_000_000L }
+        val mediaDir = Files.createTempDirectory("swonal-queue-media-").toFile()
+        val server = EmbeddedSwonalServer(
+            repo = repo,
+            port = 0,
+            mediaDir = mediaDir,
+            webAssetOpener = { null },
+            mediaAssetOpener = { null }
+        )
+        server.startServer()
+        try {
+            whileDaemonStreams(weightOn = false) {
+                pendingEnable()
+                val disablesBefore = disableRequests()
+                // No frame shows the weight on yet, so the router's own check lets the start through.
+                withContext(Dispatchers.IO) {
+                    OkHttpClient().newCall(
+                        Request.Builder()
+                            .url("http://127.0.0.1:${server.listeningPort}/api/templates/${tpl.id}/queue")
+                            .post("{}".toRequestBody("application/json; charset=utf-8".toMediaType()))
+                            .build()
+                    ).execute().use { assertEquals(200, it.code, it.body?.string()) }
+                }
+                delay(300) // room for a start, or a disable, to go out
+                assertTrue("disable_weight" !in commandTypes(), "the phone cut the weight: ${commandTypes()}")
+                assertEquals(disablesBefore, disableRequests())
+                assertEquals(emptyList<JsonObject>(), motorChanges())
+                assertEquals("Arms", repo.uiStateFlow.value.sessionState.queuedWorkout?.templateName)
+                assertTrue(repo.uiStateFlow.value.routineSteps.isEmpty(), "nothing started")
+            }
+        } finally {
+            server.stopServer()
+            mediaDir.deleteRecursively()
+        }
+    }
+
+    // --- Sets logged by another client (the embedded API) ---
+
+    /** Runs [body] with the kiosk's embedded server up, given its port. */
+    private suspend fun Harness.withEmbeddedServer(body: suspend (Int) -> Unit) {
+        // The server notes Companion activity for the screen sleep timeout; SystemClock is stubbed on the JVM.
+        IdleActivityTracker.clock = { System.nanoTime() / 1_000_000L }
+        val mediaDir = Files.createTempDirectory("swonal-remote-set-media-").toFile()
+        val server = EmbeddedSwonalServer(repo = repo, port = 0, mediaDir = mediaDir, webAssetOpener = { null }, mediaAssetOpener = { null })
+        server.startServer()
+        try {
+            body(server.listeningPort)
+        } finally {
+            server.stopServer()
+            mediaDir.deleteRecursively()
+        }
+    }
+
+    /** A phone logs a set through the embedded API: the response's status and body. */
+    private suspend fun postSet(
+        port: Int,
+        sessionId: String,
+        userId: String,
+        exerciseId: String,
+        weightLb: Double = 50.0,
+        setNumber: Int = 1
+    ): Pair<Int, JsonObject> =
+        withContext(Dispatchers.IO) {
+            val body = """{"userId":"$userId","exerciseId":"$exerciseId","setNumber":$setNumber,"weightLb":$weightLb,"repsCompleted":8}"""
+            OkHttpClient().newCall(
+                Request.Builder()
+                    .url("http://127.0.0.1:$port/api/sessions/$sessionId/sets")
+                    .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                    .build()
+            ).execute().use { it.code to SwonalJson.parseToJsonElement(it.body?.string().orEmpty()).jsonObject }
+        }
+
+    /** Free Lift in Work-In mode (Alex, then Bea), Alex lifting, with a session: its id. */
+    private suspend fun Harness.workInFreeLift(): String {
+        repo.localEngine.setPartnerMode(true, listOf(userId("Alex"), userId("Bea")))
+        val session = repo.localEngine.createSession(userId("Alex"), null)
+        repo.refreshAppState()
+        assertEquals(userId("Alex"), repo.uiStateFlow.value.activeUser?.id)
+        assertEquals(session.id, repo.uiStateFlow.value.sessionState.activeSessionId)
+        return session.id
+    }
+
+    private fun Harness.shownExerciseId(): String = repo.uiStateFlow.value.activeExercise!!.id
+
+    /** Every set logged so far, for anyone. */
+    private suspend fun Harness.allSetLogs() =
+        listOf("Alex", "Bea").flatMap { name -> repo.localEngine.listSessions(userId(name)).flatMap { it.setLogs } }.distinctBy { it.id }
+
+    @Test
+    fun `a partner's set logged from a phone mid-lift leaves the lifter, the reps and the weight alone`() = withRepo {
+        startRepo()
+        val sessionId = workInFreeLift()
+        listOf(0, 1, 2, 3).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+        assertEquals(3, repo.setRepCountFlow.value)
+        clearCommands()
+        withEmbeddedServer { port ->
+            val (code, body) = postSet(port, sessionId, userId("Bea"), shownExerciseId())
+            assertEquals(201, code, "$body")
+            assertTrue(body["partnerRotation"].let { it == null || it is JsonNull }, "no rotation: $body")
+        }
+        delay(300) // room for a switch, a reset or a weight to go out
+        assertEquals(userId("Alex"), repo.uiStateFlow.value.activeUser?.id)
+        assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId)
+        assertEquals(3, repo.setRepCountFlow.value, "Alex's reps are still his")
+        assertTrue("reset_reps" !in commandTypes(), "${commandTypes()}")
+        assertEquals(emptyList<JsonObject>(), motorChanges())
+        assertEquals(1, allSetLogs().size)
+        assertTrue(repo.localEngine.getPrs(userId("Bea")).any { it.exerciseId == shownExerciseId() }, "logged as Bea's")
+    }
+
+    @Test
+    fun `a set logged from a phone for another exercise leaves the shown set alone`() = withRepo {
+        startRepo()
+        val sessionId = workInFreeLift()
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false))
+        val other = repo.uiStateFlow.value.exercises.first { it.id != shownExerciseId() }
+        delay(300) // the shown exercise's own attachment, owed to the motor since start, has gone out
+        clearCommands()
+        withEmbeddedServer { port ->
+            assertEquals(201, postSet(port, sessionId, userId("Alex"), other.id).first)
+        }
+        delay(300)
+        assertEquals(userId("Alex"), repo.uiStateFlow.value.activeUser?.id)
+        assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId)
+        assertTrue("reset_reps" !in commandTypes(), "${commandTypes()}")
+        assertEquals(emptyList<JsonObject>(), motorChanges(), "no load for a set not shown")
+    }
+
+    @Test
+    fun `the last routine set logged from a phone is held, not finished, and not logged again`() = withRepo {
+        startRepo()
+        startRoutine(exercises = listOf("Bench Press"))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        daemonReports(weightOn = false)
+        withEmbeddedServer { port ->
+            assertEquals(201, postSet(port, sessionId, userId("Alex"), shownExerciseId()).first)
+            delay(300)
+            assertOnStep(0, "Bench Press")
+            assertEquals(sessionId, repo.localEngine.getSessionState().activeSessionId, "the workout isn't finished")
+            assertEquals("Mixed", repo.uiStateFlow.value.activeTemplateName)
+            assertEquals(1, setsLogged())
+
+            // Neither the kiosk's button nor a phone logs the held step again.
+            assertEquals(listOf(SET_LOGGED_REMOTE), messagesFrom(1) { repo.logCompletedSet(10) })
+            val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId())
+            assertEquals(409, code, "$body")
+            assertEquals(1, setsLogged())
+        }
+        assertEquals(emptyList<JsonObject>(), motorChanges())
+    }
+
+    @Test
+    fun `a phone's set numbered 0 or below is the held routine step's set 1 and isn't logged again`() = withRepo {
+        startRepo()
+        startRoutine(exercises = listOf("Bench Press", "Front Squat"))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        daemonReports(weightOn = false)
+        withEmbeddedServer { port ->
+            assertEquals(201, postSet(port, sessionId, userId("Alex"), shownExerciseId(), setNumber = 1).first)
+            delay(300)
+            assertOnStep(0, "Bench Press")
+            for (n in listOf(0, -3)) {
+                val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId(), setNumber = n)
+                assertEquals(409, code, "set $n: $body")
+            }
+            assertEquals(1, setsLogged())
+        }
+    }
+
+    @Test
+    fun `a phone's set numbered other than the routine step shown is saved but leaves that step to log`() = withRepo {
+        startRepo()
+        val ui = repo.uiStateFlow.value
+        val bench = ui.exercises.first { it.name == "Bench Press" }.id
+        val squat = ui.exercises.first { it.name == "Front Squat" }.id
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "",
+                userId = userId("Alex"),
+                name = "Bench twice",
+                blocks = listOf(
+                    WorkoutBlock(
+                        blockType = "STRAIGHT_SET",
+                        restSeconds = 60,
+                        items = listOf(WorkoutBlockItem(exerciseId = bench, sets = 2, targetReps = 10, targetWeightLb = 30.0))
+                    ),
+                    WorkoutBlock(
+                        blockType = "STRAIGHT_SET",
+                        restSeconds = 60,
+                        items = listOf(WorkoutBlockItem(exerciseId = squat, sets = 1, targetReps = 10, targetWeightLb = 30.0))
+                    )
+                )
+            )
+        )
+        withTimeout(5_000) {
+            while (repo.uiStateFlow.value.sessionState.activeSessionId == null || repo.uiStateFlow.value.routineSteps.size != 3) delay(20)
+        }
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        daemonReports(weightOn = false)
+        // The kiosk logs set 1 and moves on to set 2 of the same exercise.
+        repo.logCompletedSet(10)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+        assertEquals(2, repo.uiStateFlow.value.currentStep?.setNumber)
+        withEmbeddedServer { port ->
+            // A phone still on set 1 logs it: saved, as the phone's, but set 2 isn't held as logged.
+            assertEquals(201, postSet(port, sessionId, userId("Alex"), bench, setNumber = 1).first)
+            delay(300)
+            assertEquals(2, setsLogged())
+            assertOnStep(1, "Bench Press")
+            // So the kiosk still logs set 2, and moves on.
+            repo.logCompletedSet(10)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 2) delay(20) }
+            assertEquals(3, setsLogged())
+        }
+    }
+
+    @Test
+    fun `a Work-In rotation from a phone under load switches the lifter and owes the partner's weight until it is off`() = withRepo {
+        startRepo()
+        val sessionId = workInFreeLift()
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true))
+        clearCommands()
+        withEmbeddedServer { port ->
+            val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 50.0)
+            assertEquals(201, code, "$body")
+            assertEquals(userId("Bea"), body["partnerRotation"]!!.jsonObject["rotatedToUserId"]!!.jsonPrimitive.content)
+        }
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+        awaitOwedWeight(50.0)
+        assertEquals(emptyList<JsonObject>(), commands("set_weight"), "nothing goes out under load")
+
+        streamFrames(weightOn = false, forMs = 5_000) { commands("set_weight").isNotEmpty() }
+        assertEquals(listOf("set_weight:50.0!"), motorLog().filter { it.startsWith("set_weight") })
+    }
+
+    @Test
+    fun `a lifter picked after a phone's Work-In rotation never gets the partner's weight`() = withRepo {
+        startRepo()
+        val sessionId = workInFreeLift()
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true))
+        withEmbeddedServer { port ->
+            assertEquals(201, postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 50.0).first)
+        }
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+        awaitOwedWeight(50.0)
+
+        switchTo("Alex")
+        withTimeout(5_000) { while (repo.owedWeightForTest() != null) delay(20) }
+        clearCommands()
+        streamFrames(weightOn = false, forMs = 600)
+        assertTrue(motorLog().none { it.startsWith("set_weight:50.0") }, "${motorLog()}")
+    }
+
+    @Test
+    fun `a partner's owed Work-In weight doesn't go out once the next lifter is shown`() = withRepo {
+        startRepo()
+        val sessionId = workInFreeLift()
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true))
+        withEmbeddedServer { port ->
+            assertEquals(201, postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 50.0).first)
+        }
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+        awaitOwedWeight(50.0)
+
+        clearCommands()
+        // Frames reading the weight off land just as Alex is shown, before the switch is done.
+        repo.afterSwitchPublishedForTest = {
+            repo.afterSwitchPublishedForTest = null
+            repeat(3) {
+                repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false))
+                Thread.sleep(50)
+            }
+        }
+        switchTo("Alex")
+        withTimeout(5_000) { while (repo.owedWeightForTest() != null) delay(20) }
+        streamFrames(weightOn = false, forMs = 600)
+        assertTrue(motorLog().none { it.startsWith("set_weight:50.0") }, "${motorLog()}")
+    }
+
+    @Test
+    fun `a partner's owed Work-In weight doesn't go out once a local Work-In log rotates past them`() = withRepo {
+        startRepo()
+        val sessionId = workInFreeLift()
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true))
+        withEmbeddedServer { port ->
+            assertEquals(201, postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 50.0).first)
+        }
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+        awaitOwedWeight(50.0)
+
+        // Bea logs her set on the kiosk, still under load: the engine's rotation moves on to Alex
+        // (its own weight for him is refused under load), not through a lifter switch.
+        repo.logCompletedSet(8)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Alex")) delay(20) }
+        assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId)
+        clearCommands()
+        streamFrames(weightOn = false, forMs = 600)
+        assertTrue(motorLog().none { it.startsWith("set_weight:50.0") }, "Bea's weight went out for Alex: ${motorLog()}")
+        assertNull(repo.owedWeightForTest())
+    }
+
+    @Test
+    fun `a lifter tapped while a phone's set is refreshing keeps the kiosk over the Work-In rotation`() = withRepo {
+        startRepo()
+        val sessionId = workInFreeLift()
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true))
+        // After the save, before the rotation's switch: the lifter taps Bea, then back to Alex.
+        repo.beforeRemoteRotationForTest = {
+            repo.switchUser(userId("Bea"))
+            repo.switchUser(userId("Alex"))
+        }
+        withEmbeddedServer { port ->
+            val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 50.0)
+            assertEquals(201, code, "$body")
+            assertTrue(body["partnerRotation"].let { it == null || it is JsonNull }, "no rotation started: $body")
+        }
+        delay(500) // room for a switch to commit
+        assertEquals(userId("Alex"), repo.uiStateFlow.value.activeUser?.id, "the lifter's last tap stands")
+        assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId)
+        assertNull(repo.owedWeightForTest(), "no partner weight owed")
+    }
+
+    @Test
+    fun `no Work-In rotation from a phone once the kiosk shows another lifter than the one who logged`() = withRepo {
+        startRepo()
+        val sessionId = workInFreeLift()
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true))
+        // The lifter changes by a path other than a tap here (seq unchanged): the shown lifter is checked too.
+        repo.beforeRemoteRotationForTest = {
+            repo.localEngine.setActiveUser(userId("Bea"))
+            repo.refreshAppState()
+            assertEquals(userId("Bea"), repo.uiStateFlow.value.activeUser?.id)
+        }
+        withEmbeddedServer { port ->
+            val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 50.0)
+            assertEquals(201, code, "$body")
+            assertTrue(body["partnerRotation"].let { it == null || it is JsonNull }, "no rotation started: $body")
+        }
+        delay(500)
+        assertNull(repo.owedWeightForTest(), "no partner weight owed")
+    }
+
+    @Test
+    fun `a held routine step logged by both Work-In partners from phones refuses the first lifter's second log`() = withRepo {
+        startRepo()
+        repo.localEngine.setPartnerMode(true, listOf(userId("Alex"), userId("Bea")))
+        repo.refreshAppState()
+        startRoutine(exercises = listOf("Bench Press", "Front Squat"))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        assertEquals(userId("Alex"), repo.uiStateFlow.value.activeUser?.id)
+        daemonReports(weightOn = true)
+        withEmbeddedServer { port ->
+            // Alex's phone logs the step: held for Alex, and the rotation moves to Bea.
+            val (alexCode, alexBody) = postSet(port, sessionId, userId("Alex"), shownExerciseId())
+            assertEquals(201, alexCode, "$alexBody")
+            withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+            // Bea's first set on the step is hers to log, and rotates back to Alex.
+            val (beaCode, beaBody) = postSet(port, sessionId, userId("Bea"), shownExerciseId())
+            assertEquals(201, beaCode, "$beaBody")
+            withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Alex")) delay(20) }
+            assertOnStep(0, "Bench Press")
+            assertEquals(2, allSetLogs().size)
+
+            // Alex is back on the step he logged: neither his phone nor the kiosk logs it again.
+            val (againCode, againBody) = postSet(port, sessionId, userId("Alex"), shownExerciseId())
+            assertEquals(409, againCode, "$againBody")
+            assertEquals(listOf(SET_LOGGED_REMOTE), messagesFrom(1) { repo.logCompletedSet(10) })
+            assertEquals(2, allSetLogs().size)
+            assertTrue(repo.localEngine.getPrs(userId("Bea")).any { it.exerciseId == shownExerciseId() }, "one logged as Bea's")
+        }
+    }
+
+    @Test
+    fun `a phone's second log of a held step after its Work-In rotation moved on is refused`() = withRepo {
+        startRepo()
+        repo.localEngine.setPartnerMode(true, listOf(userId("Alex"), userId("Bea")))
+        repo.refreshAppState()
+        startRoutine(exercises = listOf("Bench Press", "Front Squat"))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        daemonReports(weightOn = true)
+        withEmbeddedServer { port ->
+            // Alex's phone logs the step: held for Alex, and the rotation moves to Bea.
+            val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId())
+            assertEquals(201, code, "$body")
+            withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+            // Alex's phone posts the same set again while Bea is shown.
+            val (againCode, againBody) = postSet(port, sessionId, userId("Alex"), shownExerciseId())
+            assertEquals(409, againCode, "$againBody")
+            assertEquals(1, allSetLogs().size)
+            assertOnStep(0, "Bench Press")
+        }
+    }
+
+    @Test
+    fun `a routine set released while a phone's set saves is auto-logged once that save is done`() = withRepo {
+        startRoutine(exercises = listOf("Bench Press", "Front Squat"))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val pushdown = repo.uiStateFlow.value.exercises.first { it.name == "Rope Pushdown" }.id
+        val saving = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        coroutineScope {
+            // A phone logs a set the kiosk doesn't show; its save holds the set-log lock meanwhile.
+            val remote = async {
+                repo.logRemoteSet(sessionId, pushdown, userId("Alex"), setNumber = 1) { lifterId ->
+                    saving.complete(Unit)
+                    gate.await()
+                    repo.localEngine.logSet(sessionId, lifterId, pushdown, setNumber = 1, weightLb = 30.0, repsCompleted = 8, remote = true)
+                }
+            }
+            // Fails, rather than hangs, if the phone's log returns without saving.
+            withTimeout(5_000) {
+                while (!saving.isCompleted) {
+                    if (remote.isCompleted) fail<Unit>("logRemoteSet returned before saving: ${remote.await()}")
+                    delay(10)
+                }
+            }
+            (0..10).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, repCount = 10))
+            delay(300) // the release's auto-log finds the lock held
+            assertEquals(0, setsLogged())
+            gate.complete(Unit)
+            assertTrue(remote.await().isSuccess)
+        }
+        withTimeout(5_000) { while (setsLogged() < 2) delay(20) }
+        delay(300)
+        val logs = repo.localEngine.listSessions(userId("Alex")).first { it.id == sessionId }.setLogs
+        assertEquals(listOf(10), logs.filter { it.exerciseId != pushdown }.map { it.repsCompleted }, "the released set, once")
+        assertEquals(1, logs.count { it.exerciseId == pushdown })
+    }
+
+    @Test
+    fun `a routine set released while the kiosk logs that same set is not logged twice`() = withRepo {
+        startRoutine(exercises = listOf("Bench Press", "Front Squat"))
+        (0..10).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+        // The kiosk's own log of this set holds the lock as the weight is released.
+        repo.beforeLogSetAdvanceForTest = {
+            repo.beforeLogSetAdvanceForTest = null
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, repCount = 10))
+            Thread.sleep(200)
+        }
+        repo.logCompletedSet(10)
+        withTimeout(5_000) { while (setsLogged() < 1) delay(20) }
+        delay(600)
+        assertEquals(1, setsLogged())
+    }
+
+    // --- Workouts a phone queues (the embedded API starts them only with the weight off) ---
+
+    /** A phone queues template [templateId] through the embedded API: the response's status. */
+    private suspend fun postQueue(port: Int, templateId: String): Int = withContext(Dispatchers.IO) {
+        OkHttpClient().newCall(
+            Request.Builder()
+                .url("http://127.0.0.1:$port/api/templates/$templateId/queue")
+                .post("{}".toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+        ).execute().use { it.code }
+    }
+
+    /** A one-step Rope Pushdown workout (see [armsBlocks]) saved for Alex: its id. */
+    private suspend fun Harness.armsTemplate(): String {
+        val tpl = repo.localEngine.createTemplate(userId("Alex"), "Arms", null, armsBlocks())
+        repo.refreshAppState()
+        return tpl.id
+    }
+
+    @Test
+    fun `a workout a phone queues while the weight is on stays queued and the weight isn't cut`() = withRepo {
+        startRepo()
+        val tplId = armsTemplate()
+        val sessionBefore = repo.localEngine.getSessionState().activeSessionId
+        withEmbeddedServer { port ->
+            daemonReports(weightOn = true)
+            clearCommands()
+            val disablesBefore = disableRequests()
+            assertEquals(200, postQueue(port, tplId))
+            delay(300) // room for a start, or a disable, to go out
+            assertTrue("disable_weight" !in commandTypes(), "the phone cut the weight: ${commandTypes()}")
+            assertEquals(disablesBefore, disableRequests())
+            assertEquals(emptyList<JsonObject>(), motorChanges())
+            assertEquals("Arms", repo.uiStateFlow.value.sessionState.queuedWorkout?.templateName)
+            assertTrue(repo.uiStateFlow.value.routineSteps.isEmpty(), "nothing started")
+            assertEquals(sessionBefore, repo.localEngine.getSessionState().activeSessionId)
+            // Nor did the kiosk say anything: the phone was refused, not the lifter.
+            assertTrue(messages.none { it == WEIGHT_ON_NOT_CHANGED }, "$messages")
+        }
+    }
+
+    @Test
+    fun `a workout a phone queues with the weight off starts at once`() = withRepo {
+        startRepo()
+        val tplId = armsTemplate()
+        withEmbeddedServer { port ->
+            whileDaemonStreams(weightOn = false) {
+                clearCommands()
+                assertEquals(200, postQueue(port, tplId))
+                withTimeout(5_000) {
+                    while (repo.uiStateFlow.value.activeTemplateName != "Arms" || "ROPE" !in accessoriesSent()) delay(20)
+                }
+                withTimeout(5_000) { while (repo.localEngine.getSessionState().queuedWorkout != null) delay(20) }
+            }
+        }
+        assertOnStep(0, "Rope Pushdown")
+        assertTrue("disable_weight" !in commandTypes(), "${commandTypes()}")
+    }
+
+    @Test
+    fun `a workout a phone queues on a stalled stream's last 'off' stays queued and nothing is sent`() = withRepo {
+        startRepo()
+        val tplId = armsTemplate()
+        val sessionBefore = repo.localEngine.getSessionState().activeSessionId
+        val sessionsBefore = repo.localEngine.listSessions(userId("Alex")).map { it.id }
+        withEmbeddedServer { port ->
+            // Frames stream reading the weight off, then stop with the socket open (no engage
+            // request pending): the last "off" is stale, and the weight may be on since.
+            whileDaemonStreams(weightOn = false) {}
+            delay(MotorAccessoryGate.TELEMETRY_FRESH_MS + 300L)
+            assertTrue(repo.localDaemon.connected.value, "the link dropped")
+            assertFalse(repo.loadBlockedNow(), "the weight reads on or an engage is unresolved: this tests nothing")
+            clearCommands()
+            val disablesBefore = disableRequests()
+            assertEquals(200, postQueue(port, tplId))
+            delay(300) // room for a start, or a disable, to go out
+            assertEquals(emptyList<JsonObject>(), motorChanges())
+            assertTrue("disable_weight" !in commandTypes(), "the phone cut the weight: ${commandTypes()}")
+            assertEquals(disablesBefore, disableRequests())
+        }
+        assertEquals("Arms", repo.uiStateFlow.value.sessionState.queuedWorkout?.templateName)
+        assertTrue(repo.uiStateFlow.value.routineSteps.isEmpty(), "the phone's workout started")
+        assertEquals(sessionBefore, repo.localEngine.getSessionState().activeSessionId)
+        assertEquals(sessionsBefore, repo.localEngine.listSessions(userId("Alex")).map { it.id }, "a session was created")
+    }
+
+    @Test
+    fun `a workout a phone queues whose frames go stale while its session is made is rolled back and stays queued`() = withRepo {
+        startRepo()
+        val tplId = armsTemplate()
+        val sessionBefore = repo.localEngine.getSessionState().activeSessionId
+        val sessionsBefore = repo.localEngine.listSessions(userId("Alex")).map { it.id }
+        withEmbeddedServer { port ->
+            // Frames stream reading the weight off; they stall (the socket stays open) while the
+            // session is created, so the "off" the first checks passed on is stale where it applies.
+            val streaming = AtomicBoolean(true)
+            val sessionMade = AtomicBoolean(false)
+            coroutineScope {
+                val stream = launch {
+                    while (streaming.get()) {
+                        daemonSends("""{"type":"telemetry","weight_enabled":false,"accessory":"HANDLES"}""")
+                        delay(30)
+                    }
+                }
+                try {
+                    withTimeout(5_000) { while (!repo.weightOffConfirmedForTest()) delay(20) }
+                    delay(200)
+                    assertFalse(repo.loadBlockedNow())
+                    repo.afterWorkoutSessionCreatedForTest = {
+                        repo.afterWorkoutSessionCreatedForTest = null
+                        streaming.set(false)
+                        delay(MotorAccessoryGate.TELEMETRY_FRESH_MS + 300L)
+                        sessionMade.set(true)
+                    }
+                    clearCommands()
+                    val disablesBefore = disableRequests()
+                    assertEquals(200, postQueue(port, tplId))
+                    withTimeout(5_000) { while (!sessionMade.get()) delay(20) }
+                    delay(300) // room for the start to apply, or a disable, to go out
+                    assertTrue(repo.localDaemon.connected.value, "the link dropped")
+                    assertFalse(repo.loadBlockedNow(), "the weight reads on or an engage is unresolved")
+                    assertEquals(emptyList<JsonObject>(), motorChanges())
+                    assertTrue("disable_weight" !in commandTypes(), "the phone cut the weight: ${commandTypes()}")
+                    assertEquals(disablesBefore, disableRequests())
+                } finally {
+                    repo.afterWorkoutSessionCreatedForTest = null
+                    streaming.set(false)
+                    stream.cancel()
+                }
+            }
+        }
+        assertEquals("Arms", repo.uiStateFlow.value.sessionState.queuedWorkout?.templateName)
+        assertTrue(repo.uiStateFlow.value.routineSteps.isEmpty(), "the phone's workout started")
+        assertEquals(sessionBefore, repo.localEngine.getSessionState().activeSessionId, "the session switched")
+        assertEquals(sessionsBefore, repo.localEngine.listSessions(userId("Alex")).map { it.id }, "the empty session stayed")
+    }
+
+    @Test
+    fun `a phone's workout start whose weight is refused after its attachment went out doesn't cut the weight`() = withRepo {
+        startRepo()
+        val tplId = armsTemplate()
+        withEmbeddedServer { port ->
+            // Fresh frames read the weight off, then stop (still fresh when the start runs). No
+            // frame thread runs while the start holds telemetryLock below.
+            whileDaemonStreams(weightOn = false) {}
+            clearCommands()
+            val disablesBefore = disableRequests()
+            // The weight comes on (a Smart Handle press) between the attachment and the weight.
+            repo.beforeSetWeightForTest = {
+                repo.beforeSetWeightForTest = null
+                daemonReports(weightOn = true)
+            }
+            assertEquals(200, postQueue(port, tplId))
+            withTimeout(5_000) { while ("ROPE" !in accessoriesSent()) delay(20) }
+            delay(300) // room for a disable to go out
+            repo.beforeSetWeightForTest = null
+            assertTrue("disable_weight" !in commandTypes(), "the phone's start cut the weight: ${commandTypes()}")
+            assertEquals(disablesBefore, disableRequests())
+            assertTrue(commands("set_weight").isEmpty(), "the weight went out under load: ${commandTypes()}")
+        }
+        assertTrue(repo.uiStateFlow.value.routineSteps.isEmpty(), "the phone's workout started")
+        assertEquals("Arms", repo.uiStateFlow.value.sessionState.queuedWorkout?.templateName)
+    }
+
+    @Test
+    fun `a phone's workout refused while a pick waits out Weight On doesn't cancel the pick`() = withRepo {
+        startRepo()
+        val tplId = armsTemplate()
+        val pushdown = repo.uiStateFlow.value.exercises.first { it.name == "Rope Pushdown" }
+        withEmbeddedServer { port ->
+            // The first request is slow (connection setup): not inside the window below.
+            withContext(Dispatchers.IO) {
+                OkHttpClient().newCall(Request.Builder().url("http://127.0.0.1:$port/api/templates").build()).execute().close()
+            }
+            whileDaemonStreams(weightOn = false) {
+                pendingEnable()
+                // The pick turns the weight off and waits for a frame past the Weight On tap's window.
+                repo.selectFreeExercise(pushdown)
+                withTimeout(5_000) { while ("disable_weight" !in commandTypes()) delay(10) }
+                assertEquals(200, postQueue(port, tplId))
+                // Still inside the window as the phone's request was handled: it was refused there.
+                assertTrue(repo.loadBlockedNow(), "the phone's request came too late to test anything")
+                withTimeout(5_000) {
+                    while (repo.uiStateFlow.value.activeExercise?.name != "Rope Pushdown" || "ROPE" !in accessoriesSent()) delay(20)
+                }
+            }
+        }
+        assertTrue(repo.uiStateFlow.value.routineSteps.isEmpty(), "the phone's workout didn't start")
+        assertEquals("Arms", repo.uiStateFlow.value.sessionState.queuedWorkout?.templateName)
+    }
+
+    /** A phone finishes session [sessionId] through the embedded API: the response's status and body. */
+    private suspend fun postComplete(port: Int, sessionId: String): Pair<Int, String> = withContext(Dispatchers.IO) {
+        OkHttpClient().newCall(
+            Request.Builder()
+                .url("http://127.0.0.1:$port/api/sessions/$sessionId/complete")
+                .post("{}".toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+        ).execute().use { it.code to it.body?.string().orEmpty() }
+    }
+
+    @Test
+    fun `a phone can't finish the workout shown while the weight is on, and can once it is off`() = withRepo {
+        startRepo()
+        startRoutine()
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        withEmbeddedServer { port ->
+            daemonReports(weightOn = true)
+            clearCommands()
+            val (code, body) = postComplete(port, sessionId)
+            assertEquals(409, code, body)
+            assertTrue(REMOTE_FINISH_WEIGHT_ON in body, body)
+            delay(300) // room for a disable or a change to go out
+            assertTrue("disable_weight" !in commandTypes(), "the phone cut the weight: ${commandTypes()}")
+            assertEquals(sessionId, repo.localEngine.getSessionState().activeSessionId, "the workout isn't finished")
+            assertEquals("Mixed", repo.uiStateFlow.value.activeTemplateName)
+            assertTrue(repo.localEngine.listSessions(userId("Alex")).first { it.id == sessionId }.completedAt == null)
+
+            freshOffFrame()
+            assertEquals(200, postComplete(port, sessionId).first)
+            assertTrue(repo.localEngine.listSessions(userId("Alex")).first { it.id == sessionId }.completedAt != null)
+        }
+    }
+
+    /** A phone creates a session through the embedded API ([body]: its JSON): the response's status and body. */
+    private suspend fun postSession(port: Int, body: String): Pair<Int, String> = withContext(Dispatchers.IO) {
+        OkHttpClient().newCall(
+            Request.Builder()
+                .url("http://127.0.0.1:$port/api/sessions")
+                .post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+        ).execute().use { it.code to it.body?.string().orEmpty() }
+    }
+
+    @Test
+    fun `a phone can't start a workout or switch the lifter while the weight is on, and can once it is off`() = withRepo {
+        startRepo()
+        startRoutine()
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val tplId = armsTemplate()
+        withEmbeddedServer { port ->
+            daemonReports(weightOn = true)
+            for (body in listOf(
+                """{"userId":"${userId("Alex")}","templateId":"$tplId"}""",
+                """{"userId":"${userId("Bea")}"}""",
+            )) {
+                val (code, text) = postSession(port, body)
+                assertEquals(409, code, text)
+                assertTrue(REMOTE_START_WEIGHT_ON in text, text)
+            }
+            assertEquals(sessionId, repo.localEngine.getSessionState().activeSessionId, "the session switched")
+            assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId, "the lifter switched")
+            assertEquals("Alex", repo.uiStateFlow.value.activeUser?.name)
+            assertEquals(1, repo.localEngine.listSessions(userId("Alex")).size, "a session was created")
+            assertTrue(repo.localEngine.listSessions(userId("Bea")).isEmpty(), "a session was created")
+
+            freshOffFrame()
+            assertEquals(201, postSession(port, """{"userId":"${userId("Alex")}","templateId":"$tplId"}""").first)
+            assertTrue(repo.localEngine.getSessionState().activeSessionId != sessionId)
+        }
+    }
+
+    @Test
+    fun `a phone's workout start that the weight comes on under while its session is made is rolled back`() = withRepo {
+        startRepo()
+        startRoutine()
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val tplId = armsTemplate()
+        withEmbeddedServer { port ->
+            assertFalse(repo.loadBlockedNow())
+            // The first check passed; the weight comes on while the session is created.
+            repo.afterWorkoutSessionCreatedForTest = {
+                repo.afterWorkoutSessionCreatedForTest = null
+                daemonReports(weightOn = true)
+            }
+            clearCommands()
+            val (code, text) = postSession(port, """{"userId":"${userId("Alex")}","templateId":"$tplId"}""")
+            assertEquals(409, code, text)
+            assertTrue(REMOTE_START_WEIGHT_ON in text, text)
+            delay(300) // room for a disable or a change to go out
+            assertTrue("disable_weight" !in commandTypes(), "the phone cut the weight: ${commandTypes()}")
+            assertEquals(sessionId, repo.localEngine.getSessionState().activeSessionId, "the session switched")
+            assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId)
+            assertEquals(listOf(sessionId), repo.localEngine.listSessions(userId("Alex")).map { it.id }, "the empty session stayed")
+            assertEquals("Mixed", repo.uiStateFlow.value.activeTemplateName)
+        }
+    }
+
+    @Test
+    fun `a phone's session for another lifter that a Weight On lands under while it is made is rolled back`() = withRepo {
+        startRepo()
+        startRoutine()
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        withEmbeddedServer { port ->
+            whileDaemonStreams(weightOn = false) {
+                assertFalse(repo.loadBlockedNow())
+                // A Weight On tap lands after the first check, while the session is created.
+                repo.afterWorkoutSessionCreatedForTest = {
+                    repo.afterWorkoutSessionCreatedForTest = null
+                    // The tap must be an engage, not a "weight off" for unknown telemetry: wait for
+                    // a fresh off frame first, as a slow runner can see a gap in the stream.
+                    withTimeout(5_000) { while (!repo.weightOffConfirmedForTest()) delay(10) }
+                    repo.toggleWeight()
+                }
+                clearCommands()
+                val (code, text) = postSession(port, """{"userId":"${userId("Bea")}"}""")
+                assertEquals(409, code, text)
+                assertTrue(REMOTE_START_WEIGHT_ON in text, text)
+                // The enable goes to the daemon over its socket and can land after the 409.
+                withTimeout(5_000) { while ("enable_weight" !in commandTypes()) delay(20) }
+                delay(300) // room for a disable or a change to go out
+                assertTrue("disable_weight" !in commandTypes(), "the phone cut the weight: ${commandTypes()}")
+            }
+            assertEquals(sessionId, repo.localEngine.getSessionState().activeSessionId, "the session switched")
+            assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId, "the lifter switched")
+            assertEquals("Alex", repo.uiStateFlow.value.activeUser?.name)
+            assertTrue(repo.localEngine.listSessions(userId("Bea")).isEmpty(), "the empty session stayed")
+        }
+    }
+
+    /**
+     * A phone's workout start, session for another lifter, and finish of the workout shown are all
+     * refused (409), with nothing changed and no motor command sent: the weight state the kiosk has
+     * can't be taken as off.
+     */
+    private suspend fun Harness.assertRemoteStartAndFinishRefused(port: Int, sessionId: String, tplId: String) {
+        assertFalse(repo.loadBlockedNow(), "the weight reads on or an engage is unresolved: nothing to test")
+        clearCommands()
+        for (body in listOf(
+            """{"userId":"${userId("Alex")}","templateId":"$tplId"}""",
+            """{"userId":"${userId("Bea")}"}""",
+        )) {
+            val (code, text) = postSession(port, body)
+            assertEquals(409, code, "$body: $text")
+            assertTrue(REMOTE_START_WEIGHT_ON in text, text)
+        }
+        val (code, text) = postComplete(port, sessionId)
+        assertEquals(409, code, text)
+        assertTrue(REMOTE_FINISH_WEIGHT_ON in text, text)
+        delay(300) // room for a disable or a change to go out
+        assertTrue("disable_weight" !in commandTypes(), "the phone cut the weight: ${commandTypes()}")
+        assertEquals(emptyList<JsonObject>(), motorChanges())
+        assertEquals(sessionId, repo.localEngine.getSessionState().activeSessionId, "the session switched")
+        assertEquals(sessionId, repo.uiStateFlow.value.sessionState.activeSessionId)
+        assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId, "the lifter switched")
+        assertEquals("Alex", repo.uiStateFlow.value.activeUser?.name)
+        assertEquals("Mixed", repo.uiStateFlow.value.activeTemplateName)
+        assertEquals(listOf(sessionId), repo.localEngine.listSessions(userId("Alex")).map { it.id }, "a session was created")
+        assertTrue(repo.localEngine.listSessions(userId("Bea")).isEmpty(), "a session was created")
+        assertTrue(repo.localEngine.listSessions(userId("Alex")).first { it.id == sessionId }.completedAt == null, "finished")
+    }
+
+    @Test
+    fun `a phone can't start or finish a workout on a stalled stream's last 'off'`() = withRepo {
+        startRepo()
+        startRoutine()
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val tplId = armsTemplate()
+        withEmbeddedServer { port ->
+            // Frames stream reading the weight off, then stop with the socket open (no engage
+            // request pending): the last "off" is stale, and the weight may be on since.
+            whileDaemonStreams(weightOn = false) {}
+            delay(MotorAccessoryGate.TELEMETRY_FRESH_MS + 300L)
+            assertTrue(repo.localDaemon.connected.value, "the link dropped")
+            assertRemoteStartAndFinishRefused(port, sessionId, tplId)
+        }
+    }
+
+    @Test
+    fun `a phone can't start or finish a workout before the first frame while a motor is expected`() = withRepo {
+        startRepo()
+        startRoutine()
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val tplId = armsTemplate()
+        withEmbeddedServer { port ->
+            // The daemon is connected but has sent no frame: the weight shown is the startup default.
+            assertTrue(repo.localDaemon.connected.value, "no motor is expected")
+            assertFalse(repo.weightOffConfirmedForTest(), "a frame came in")
+            assertRemoteStartAndFinishRefused(port, sessionId, tplId)
+        }
+    }
+
+    @Test
+    fun `a phone's workout start whose frames go stale while its session is made is rolled back`() = withRepo {
+        startRepo()
+        startRoutine()
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val tplId = armsTemplate()
+        withEmbeddedServer { port ->
+            // Frames stream reading the weight off; they stall (the socket stays open) while the
+            // session is created, so the "off" the first check passed on is stale where it commits.
+            val streaming = AtomicBoolean(true)
+            coroutineScope {
+                val stream = launch {
+                    while (streaming.get()) {
+                        daemonSends("""{"type":"telemetry","weight_enabled":false,"accessory":"HANDLES"}""")
+                        delay(30)
+                    }
+                }
+                try {
+                    withTimeout(5_000) { while (!repo.weightOffConfirmedForTest()) delay(20) }
+                    delay(200)
+                    assertFalse(repo.loadBlockedNow())
+                    repo.afterWorkoutSessionCreatedForTest = {
+                        repo.afterWorkoutSessionCreatedForTest = null
+                        streaming.set(false)
+                        delay(MotorAccessoryGate.TELEMETRY_FRESH_MS + 300L)
+                    }
+                    clearCommands()
+                    val (code, text) = postSession(port, """{"userId":"${userId("Alex")}","templateId":"$tplId"}""")
+                    assertEquals(409, code, text)
+                    assertTrue(REMOTE_START_WEIGHT_ON in text, text)
+                    assertTrue(repo.localDaemon.connected.value, "the link dropped")
+                    assertFalse(repo.loadBlockedNow(), "the weight reads on or an engage is unresolved")
+                } finally {
+                    streaming.set(false)
+                    stream.cancel()
+                }
+            }
+            assertEquals(sessionId, repo.localEngine.getSessionState().activeSessionId, "the session switched")
+            assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId)
+            assertEquals(listOf(sessionId), repo.localEngine.listSessions(userId("Alex")).map { it.id }, "the empty session stayed")
+            assertEquals("Mixed", repo.uiStateFlow.value.activeTemplateName)
+        }
+    }
+
+    @Test
+    fun `a phone's finish of the workout shown commits with its weight check, before the save`() = withRepo {
+        startRepo()
+        startRoutine()
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        withEmbeddedServer { port ->
+            whileDaemonStreams(weightOn = false) {
+                // An unresolved Weight On: refused, and nothing changes.
+                pendingEnable()
+                val (refusedCode, refusedBody) = postComplete(port, sessionId)
+                assertEquals(409, refusedCode, refusedBody)
+                assertTrue(REMOTE_FINISH_WEIGHT_ON in refusedBody, refusedBody)
+                assertEquals(sessionId, repo.localEngine.getSessionState().activeSessionId)
+                assertTrue("disable_weight" !in commandTypes(), "the phone cut the weight: ${commandTypes()}")
+                withTimeout(5_000) { while (repo.loadBlockedNow()) delay(20) }
+            }
+            // Once its check passes, the session stops being the one shown before it is saved: a
+            // Weight On landing during the save finds it already finished.
+            var shownAtSave: Boolean? = null
+            repo.localEngine.beforeSessionStatePublishForTest = {
+                if (shownAtSave == null) shownAtSave = repo.isShownSession(sessionId)
+            }
+            try {
+                val (code, body) = postComplete(port, sessionId)
+                assertEquals(200, code, body)
+            } finally {
+                repo.localEngine.beforeSessionStatePublishForTest = null
+            }
+            assertEquals(false, shownAtSave, "the session was still shown when the engine first changed")
+            assertTrue(repo.localEngine.listSessions(userId("Alex")).first { it.id == sessionId }.completedAt != null)
+            assertTrue(repo.localEngine.getSessionState().activeSessionId != sessionId)
+            assertTrue(repo.uiStateFlow.value.sessionState.activeSessionId != sessionId)
+        }
+    }
+
+    @Test
+    fun `a phone's finish of an unknown session changes nothing`() = withRepo {
+        startRepo()
+        startRoutine()
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        withEmbeddedServer { port ->
+            assertEquals(404, postComplete(port, "no-such-session").first)
+            assertEquals(sessionId, repo.localEngine.getSessionState().activeSessionId)
+            assertEquals(sessionId, repo.uiStateFlow.value.sessionState.activeSessionId)
+        }
+    }
+
+    @Test
+    fun `a phone's first free-lift set gets its session while the weight is on`() = withRepo {
+        startRepo()
+        withEmbeddedServer { port ->
+            daemonReports(weightOn = true)
+            val (code, text) = postSession(port, """{"userId":"${userId("Alex")}"}""")
+            assertEquals(201, code, text)
+            assertTrue(repo.localEngine.getSessionState().activeSessionId != null)
+        }
+    }
+
+    // --- Exercise changes another client makes through the Swonal server (session_state) ---
+
+    /** The server broadcasts its session state: the kiosk's own, naming exercise [exerciseName] and lifter [lifter]. */
+    private fun Harness.serverStateSays(exerciseName: String, lifter: String = "Alex") {
+        val ui = repo.uiStateFlow.value
+        val state = ui.sessionState.copy(
+            activeUserId = userId(lifter),
+            activeExerciseId = ui.exercises.first { it.name == exerciseName }.id
+        )
+        repo.handleServerMessageForTest(WsInboundMessage.SessionStateUpdate(state))
+    }
+
+    /** Free Lift on [exerciseName], picked on the kiosk with the weight off; the commands so far are cleared. */
+    private suspend fun Harness.showFreeLift(exerciseName: String) {
+        daemonReports(weightOn = false)
+        repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.name == exerciseName })
+        assertEquals(exerciseName, repo.uiStateFlow.value.activeExercise?.name)
+        delay(300) // the attachment owed to the motor since start has gone out too
+        clearCommands()
+    }
+
+    /** A live frame reading the weight off through the daemon's socket: the kiosk has a fresh frame. */
+    private suspend fun Harness.freshOffFrame() {
+        daemonSends("""{"type":"telemetry","weight_enabled":false,"accessory":"HANDLES"}""")
+        withTimeout(5_000) { while (!repo.weightOffConfirmedForTest()) delay(10) }
+    }
+
+    /** Live frames reading the weight off come through the daemon's socket until [exerciseName] is shown. */
+    private suspend fun Harness.liveFrameShows(exerciseName: String) {
+        withTimeout(5_000) {
+            while (repo.uiStateFlow.value.activeExercise?.name != exerciseName) {
+                daemonSends("""{"type":"telemetry","weight_enabled":false,"accessory":"HANDLES"}""")
+                delay(50)
+            }
+        }
+    }
+
+    @Test
+    fun `an exercise another client picks while frames are stale is shown only on the next live off frame`() = withRepo {
+        startRepo()
+        showFreeLift("Bench Press")
+        // Frames stream reading the weight off, then stop with the socket open (a stalled stream,
+        // no engage request pending): the last "off" is stale, and the weight may be on since.
+        whileDaemonStreams(weightOn = false) {}
+        delay(MotorAccessoryGate.TELEMETRY_FRESH_MS + 300L)
+        assertTrue(repo.localDaemon.connected.value, "the link dropped")
+        assertFalse(repo.loadBlockedNow(), "the weight reads on or an engage is unresolved")
+        serverStateSays("Front Squat")
+        assertEquals("Bench Press", repo.uiStateFlow.value.activeExercise?.name, "switched on a stale 'off'")
+        assertEquals(repo.uiStateFlow.value.exercises.first { it.name == "Front Squat" }.id, repo.heldServerExerciseForTest())
+
+        liveFrameShows("Front Squat")
+        assertNull(repo.heldServerExerciseForTest())
+    }
+
+    @Test
+    fun `an exercise another client picks under load is shown only once the weight is off`() = withRepo {
+        startRepo()
+        showFreeLift("Bench Press")
+        daemonReports(weightOn = true)
+        serverStateSays("Front Squat")
+        assertEquals("Bench Press", repo.uiStateFlow.value.activeExercise?.name, "switched under load")
+        assertEquals(repo.uiStateFlow.value.exercises.first { it.name == "Front Squat" }.id, repo.heldServerExerciseForTest())
+        // A rebroadcast of the same state changes nothing, and still nothing switches under load.
+        serverStateSays("Front Squat")
+        daemonReports(weightOn = true)
+        assertEquals("Bench Press", repo.uiStateFlow.value.activeExercise?.name)
+        assertEquals(emptyList<JsonObject>(), motorChanges())
+
+        liveFrameShows("Front Squat")
+        assertNull(repo.heldServerExerciseForTest())
+    }
+
+    @Test
+    fun `an exercise another client picks while the board link is down is shown only once it is back`() = withRepo {
+        startRepo()
+        showFreeLift("Bench Press")
+        daemonReports(weightOn = false, linkLost = true)
+        serverStateSays("Front Squat")
+        assertEquals("Bench Press", repo.uiStateFlow.value.activeExercise?.name, "switched with the weight unknown")
+        assertEquals(repo.uiStateFlow.value.exercises.first { it.name == "Front Squat" }.id, repo.heldServerExerciseForTest())
+        daemonReports(weightOn = false, linkLost = true)
+        assertEquals("Bench Press", repo.uiStateFlow.value.activeExercise?.name, "applied on a link_lost frame")
+
+        liveFrameShows("Front Squat")
+        assertNull(repo.heldServerExerciseForTest())
+    }
+
+    @Test
+    fun `an exercise held for a lost board link isn't held forever once the daemon goes away`() = withRepo {
+        repo.motorLinkGraceMs = 300L
+        startRepo()
+        showFreeLift("Bench Press")
+        daemonReports(weightOn = false, linkLost = true)
+        serverStateSays("Front Squat")
+        assertEquals("Bench Press", repo.uiStateFlow.value.activeExercise?.name, "switched with the weight unknown")
+        // The daemon goes away on its last link_lost frame: no live frame comes to show it.
+        dropLink()
+        delay(700) // longer than the grace
+        assertEquals("Front Squat", repo.uiStateFlow.value.activeExercise?.name, "held past the no-motor grace")
+        assertNull(repo.heldServerExerciseForTest())
+        // With no motor expected, the stale link_lost frame holds no newer change either.
+        serverStateSays("Rope Pushdown")
+        assertEquals("Rope Pushdown", repo.uiStateFlow.value.activeExercise?.name)
+        assertNull(repo.heldServerExerciseForTest())
+    }
+
+    @Test
+    fun `a pick on the kiosk after another client's held exercise wins`() = withRepo {
+        startRepo()
+        showFreeLift("Bench Press")
+        daemonReports(weightOn = true)
+        serverStateSays("Front Squat")
+        val pushdown = repo.uiStateFlow.value.exercises.first { it.name == "Rope Pushdown" }
+        messagesFrom(1) { repo.selectFreeExercise(pushdown) } // can't confirm the weight off: not changed
+        daemonReports(weightOn = false)
+        assertNull(repo.heldServerExerciseForTest())
+        assertEquals("Bench Press", repo.uiStateFlow.value.activeExercise?.name, "the older remote pick applied")
+    }
+
+    @Test
+    fun `a server rebroadcast of its own exercise doesn't undo the kiosk's pick`() = withRepo {
+        startRepo()
+        showFreeLift("Bench Press")
+        freshOffFrame()
+        serverStateSays("Front Squat")
+        assertEquals("Front Squat", repo.uiStateFlow.value.activeExercise?.name, "a real change applies with the weight off")
+        val pushdown = repo.uiStateFlow.value.exercises.first { it.name == "Rope Pushdown" }
+        repo.selectFreeExercise(pushdown)
+        assertEquals("Rope Pushdown", repo.uiStateFlow.value.activeExercise?.name)
+
+        // The kiosk's own lifter switch comes back from the server with the server's exercise unchanged.
+        switchTo("Bea")
+        serverStateSays("Front Squat", lifter = "Bea")
+        assertEquals("Rope Pushdown", repo.uiStateFlow.value.activeExercise?.name, "an echo switched the exercise")
+        // Another client's lifter change is a real change: its exercise applies with the weight off.
+        freshOffFrame()
+        serverStateSays("Front Squat", lifter = "Alex")
+        assertEquals("Front Squat", repo.uiStateFlow.value.activeExercise?.name)
+    }
+
+    @Test
+    fun `a server session_state while a logged set waits to advance doesn't hold the step`() = withRepo {
+        startRoutine()
+        repo.beforeLogSetAdvanceForTest = {
+            repo.beforeLogSetAdvanceForTest = null
+            serverStateSays("Rope Pushdown")
+        }
+        repo.logCompletedSet(10)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+        assertOnStep(1, "Front Squat")
+    }
+
+    // --- The embedded server's /ws (a Companion) ---
+
+    /**
+     * A Companion connected to the embedded server's /ws: its socket and every frame it received
+     * (once the connect replay is in). The kiosk UI counts as alive, so closing it disables nothing.
+     */
+    private suspend fun Harness.companion(port: Int): Pair<WebSocket, MutableList<JsonObject>> {
+        repo.markUiHeartbeat(true)
+        val received = Collections.synchronizedList(mutableListOf<JsonObject>())
+        val ws = OkHttpClient().newWebSocket(
+            Request.Builder().url("ws://127.0.0.1:$port/ws").build(),
+            object : WebSocketListener() {
+                override fun onMessage(webSocket: WebSocket, text: String) {
+                    received += SwonalJson.parseToJsonElement(text).jsonObject
+                }
+            }
+        )
+        withTimeout(5_000) { while (received.ofType("telemetry").isEmpty()) delay(20) }
+        return ws to received
+    }
+
+    private fun List<JsonObject>.ofType(type: String): List<JsonObject> =
+        synchronized(this) { filter { it["type"]?.jsonPrimitive?.content == type } }
+
+    /** The first error frame a Companion got (waits for it). */
+    private suspend fun MutableList<JsonObject>.awaitError(): JsonObject =
+        withTimeout(5_000) {
+            while (ofType("error").isEmpty()) delay(20)
+            ofType("error").first()
+        }
+
+    private fun JsonObject.str(key: String): String? = this[key]?.jsonPrimitive?.content
+
+    /** Locks the kiosk (passcode required), as the startup lock check does. */
+    private fun Harness.setLocked(locked: Boolean) {
+        val field = SwonalRepository::class.java.getDeclaredField("_uiStateFlow").apply { isAccessible = true }
+        @Suppress("UNCHECKED_CAST")
+        (field.get(repo) as MutableStateFlow<KioskUiState>).update { it.copy(authRequired = locked) }
+    }
+
+    @Test
+    fun `a Companion weight refused under load gets an error naming the command, and nothing goes out`() = withRepo {
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            daemonReports(weightOn = true)
+            clearCommands()
+            val disablesBefore = disableRequests()
+            ws.send("""{"type":"set_weight","weight_lb":60}""")
+            val err = received.awaitError()
+            assertEquals("set_weight", err.str("command"))
+            assertEquals(LOAD_REFUSED_ENGAGED, err.str("code"))
+            delay(200)
+            assertEquals(emptyList<JsonObject>(), motorChanges())
+            assertTrue("disable_weight" !in commandTypes(), "a Companion cut the weight: ${commandTypes()}")
+            assertEquals(disablesBefore, disableRequests())
+
+            // Locked: refused too, and the code says why.
+            received.clear()
+            daemonReports(weightOn = false)
+            setLocked(true)
+            ws.send("""{"type":"set_weight","weight_lb":60}""")
+            val locked = received.awaitError()
+            assertEquals("set_weight", locked.str("command"))
+            assertEquals(EmbeddedSwonalServer.REFUSED_LOCKED, locked.str("code"))
+            setLocked(false)
+
+            // Off and unlocked: it goes out flagged, with no error.
+            received.clear()
+            ws.send("""{"type":"set_weight","weight_lb":60}""")
+            withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+            assertTrue(commands("set_weight").single().requiresDisengaged())
+            delay(150)
+            assertTrue(received.ofType("error").isEmpty(), "${received.ofType("error")}")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a Companion attachment pick with require_disengaged is refused under load and never cuts the weight`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            daemonReports(weightOn = true)
+            clearCommands()
+            val disablesBefore = disableRequests()
+            ws.send("""{"type":"set_accessory","accessory":"ROPE","require_disengaged":true}""")
+            val err = received.awaitError()
+            assertEquals("set_accessory", err.str("command"))
+            assertEquals(LOAD_REFUSED_ENGAGED, err.str("code"))
+            delay(200)
+            assertEquals(emptyList<String>(), attachmentCommands())
+            assertTrue("disable_weight" !in commandTypes(), "a Companion cut the weight: ${commandTypes()}")
+            assertEquals(disablesBefore, disableRequests())
+
+            // Weight off: the lifter's pick, as from the kiosk (declared, then sent), with no error.
+            received.clear()
+            daemonReports(weightOn = false)
+            whileDaemonStreams(weightOn = false) {
+                ws.send("""{"type":"set_accessory","accessory":"ROPE","require_disengaged":true}""")
+                withTimeout(5_000) { while ("set:ROPE" !in attachmentCommands()) delay(20) }
+            }
+            assertEquals(listOf("expect:ROPE", "set:ROPE"), attachmentCommands())
+            assertTrue("disable_weight" !in commandTypes(), "${commandTypes()}")
+            delay(150)
+            assertTrue(received.ofType("error").isEmpty(), "${received.ofType("error")}")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a Companion attachment pick with require_disengaged that can't go out now is refused, never held to go out unflagged`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            daemonReports(weightOn = false)
+            // No frame since: telemetry no longer confirms the weight off (as with stale frames or a
+            // just-reopened link), though nothing reads it on.
+            delay(MotorAccessoryGate.TELEMETRY_FRESH_MS + 300)
+            clearCommands()
+            val disablesBefore = disableRequests()
+            ws.send("""{"type":"set_accessory","accessory":"ROPE","require_disengaged":true}""")
+            val err = received.awaitError()
+            assertEquals("set_accessory", err.str("command"))
+            assertEquals(LOAD_REFUSED_ENGAGED, err.str("code"))
+            // Weight-off frames now: nothing goes out on its behalf (a held pick would, unflagged), and
+            // what was declared before is declared again.
+            whileDaemonStreams(weightOn = false) { delay(400) }
+            assertTrue("set:ROPE" !in attachmentCommands(), "${attachmentCommands()}")
+            assertTrue(attachmentCommands().lastOrNull { it.startsWith("expect:") } != "expect:ROPE", "${attachmentCommands()}")
+            assertTrue("disable_weight" !in commandTypes(), "${commandTypes()}")
+            assertEquals(disablesBefore, disableRequests())
+
+            // Sent again while telemetry confirms the weight off: it goes out at once, flagged.
+            received.clear()
+            clearCommands()
+            whileDaemonStreams(weightOn = false) {
+                ws.send("""{"type":"set_accessory","accessory":"ROPE","require_disengaged":true}""")
+                withTimeout(5_000) { while ("set:ROPE" !in attachmentCommands()) delay(20) }
+            }
+            assertTrue(commands("set_accessory").single().requiresDisengaged(), "${commands("set_accessory")}")
+            assertTrue(received.ofType("error").isEmpty(), "${received.ofType("error")}")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a Companion attachment pick without the flag still turns the weight off first`() = withRepo {
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            daemonReports(weightOn = true)
+            clearCommands()
+            val disablesBefore = disableRequests()
+            ws.send("""{"type":"set_accessory","accessory":"ROPE"}""")
+            withTimeout(5_000) {
+                while ("disable_weight" !in commandTypes() && disableRequests() == disablesBefore) delay(20)
+            }
+            delay(150)
+            assertTrue(received.ofType("error").isEmpty(), "${received.ofType("error")}")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a Companion's telemetry says when the motor board link is lost`() = withRepo {
+        startRepo()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            assertEquals(false, received.ofType("telemetry").first()["link_lost"]?.jsonPrimitive?.booleanOrNull)
+            daemonSends("""{"type":"telemetry","weight_enabled":false,"target_weight_lb":30.0,"accessory":"HANDLES","link_lost":true}""")
+            withTimeout(5_000) {
+                while (received.ofType("telemetry").none { it["link_lost"]?.jsonPrimitive?.booleanOrNull == true }) delay(20)
+            }
+            ws.close(1000, null)
+            // A Companion that connects now gets it in the connect replay too.
+            withTimeout(5_000) { while (!repo.telemetryFlow.value.linkLost) delay(20) }
+            val (late, lateReceived) = companion(port)
+            assertEquals(true, lateReceived.ofType("telemetry").first()["link_lost"]?.jsonPrimitive?.booleanOrNull)
+            late.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `the kiosk's set_logged names who lifted, not the session owner`() = withRepo {
+        startRepo()
+        val sessionId = workInFreeLift()
+        daemonReports(weightOn = false)
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            // Alex lifts and logs; Work-In rotates to Bea, who lifts in Alex's session and logs.
+            repo.logCompletedSet(8)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+            repo.logCompletedSet(6)
+            withTimeout(5_000) { while (received.ofType("set_logged").size < 2) delay(20) }
+            val logs = received.ofType("set_logged").map { it["setLog"]!!.jsonObject }
+            assertEquals(listOf(sessionId, sessionId), logs.map { it.str("sessionId") })
+            assertEquals(listOf(userId("Alex"), userId("Bea")), logs.map { it.str("userId") })
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a phone's set saved while the lifter steps away and back leaves the revisited step's reps alone`() = withRepo {
+        startRoutine(exercises = listOf("Bench Press", "Front Squat"))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val bench = shownExerciseId()
+        daemonReports(weightOn = false)
+        val result = repo.logRemoteSet(sessionId, bench, userId("Alex"), setNumber = 1) { lifterId ->
+            // While the phone's set saves: Next, then Prev, back to the step it logged, and a new lift there.
+            repo.stepRoutine(1)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+            daemonReports(weightOn = false, accessory = "BAR")
+            repo.stepRoutine(-1)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 0) delay(20) }
+            (0..3).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+            withTimeout(5_000) { while (repo.setRepCountFlow.value != 3) delay(20) }
+            clearCommands()
+            repo.localEngine.logSet(sessionId, lifterId, bench, setNumber = 1, weightLb = 30.0, repsCompleted = 8, remote = true)
+        }
+        assertTrue(result.isSuccess, "$result")
+        delay(300) // room for a reset to go out
+        assertEquals(1, setsLogged(), "the phone's set is still saved")
+        assertOnStep(0, "Bench Press")
+        assertEquals(3, repo.setRepCountFlow.value, "the revisited step's reps are the lifter's new set")
+        assertTrue("reset_reps" !in commandTypes(), "${commandTypes()}")
+    }
+
+    @Test
+    fun `a phone's Work-In set saved while the lifter steps away and back doesn't switch the lifter`() = withRepo {
+        repo.localEngine.setPartnerMode(true, listOf(userId("Alex"), userId("Bea")))
+        repo.refreshAppState()
+        startRoutine(exercises = listOf("Bench Press", "Front Squat"))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val bench = shownExerciseId()
+        assertEquals(userId("Alex"), repo.uiStateFlow.value.activeUser?.id)
+        daemonReports(weightOn = false)
+        val result = repo.logRemoteSet(sessionId, bench, userId("Alex"), setNumber = 1) { lifterId ->
+            // While the phone's set saves: Next, then Prev, back to the step it logged, and Alex's
+            // new set starts there.
+            repo.stepRoutine(1)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+            daemonReports(weightOn = false, accessory = "BAR")
+            repo.stepRoutine(-1)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 0) delay(20) }
+            (0..3).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+            clearCommands()
+            repo.localEngine.logSet(sessionId, lifterId, bench, setNumber = 1, weightLb = 30.0, repsCompleted = 8, remote = true)
+        }
+        assertTrue(result.isSuccess, "$result")
+        assertNull(result.getOrThrow().partnerRotation, "a rotation started: ${result.getOrThrow()}")
+        delay(500) // room for a switch to commit
+        assertEquals(userId("Alex"), repo.uiStateFlow.value.activeUser?.id, "the lifter switched mid-set")
+        assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId)
+        assertEquals(1, setsLogged(), "the phone's set is still saved")
+        assertOnStep(0, "Bench Press")
+        assertNull(repo.owedWeightForTest(), "a partner weight is owed")
+        assertTrue(motorChanges().none { it["type"]?.jsonPrimitive?.content == "set_weight" }, "${motorLog()}")
+    }
+
+    @Test
+    fun `a phone's Work-In log in a routine gives the partner it rotates to their rotation weight`() = withRepo {
+        startRepo()
+        repo.localEngine.setPartnerMode(true, listOf(userId("Alex"), userId("Bea")))
+        repo.refreshAppState()
+        startRoutine(exercises = listOf("Bench Press", "Front Squat"))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        daemonReports(weightOn = true)
+        withEmbeddedServer { port ->
+            // Alex's phone logs the step shown: held for Alex, and the rotation moves to Bea, whose
+            // weight (the logged one: she has no best yet) is owed while the weight is on.
+            val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 50.0)
+            assertEquals(201, code, "$body")
+            withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+        }
+        awaitOwedWeight(50.0)
+        assertOnStep(0, "Bench Press")
+    }
+
+    @Test
+    fun `a partner weight the kiosk's own Work-In log owes after a refusal never goes out for another lifter`() = withRepo {
+        startRepo()
+        // A third lifter with no history, so picking him suggests no weight of his own.
+        repo.localEngine.createUser("Cal")
+        workInFreeLift()
+        daemonReports(weightOn = false)
+        repo.setWeight(40.0)
+        delay(200)
+        // Alex logs on the kiosk: the engine rotates to Bea and sends her weight (the logged one:
+        // she has no best yet), flagged; the daemon refuses it (the weight came on), so it is owed.
+        refuseLoads.set("ENGAGED")
+        repo.logCompletedSet(8)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+        awaitOwedWeight(40.0)
+        refuseLoads.set(null)
+
+        // Cal is picked while the weight is on (a switch goes ahead under load), then it goes off.
+        daemonReports(weightOn = true)
+        switchTo("Cal")
+        clearCommands()
+        streamFrames(weightOn = false, forMs = 600)
+        assertTrue(motorLog().none { it.startsWith("set_weight:40.0") }, "Bea's weight went out for Cal: ${motorLog()}")
+        assertNull(repo.owedWeightForTest())
+    }
+
+    @Test
+    fun `a partner weight owed after a lifter switch during its lookup never goes out for the new lifter`() = withRepo {
+        startRepo()
+        // A third lifter with no history, so picking him suggests no weight of his own.
+        repo.localEngine.createUser("Cal")
+        workInFreeLift()
+        daemonReports(weightOn = false)
+        repo.setWeight(40.0)
+        delay(200)
+        val cal = userId("Cal")
+        // Alex logs on the kiosk: the engine rotates to Bea, and while it looks up her weight Cal is
+        // picked (a switch goes ahead). Bea's weight then goes out, flagged, and the daemon refuses
+        // it (the weight came on), so it is owed: as Bea's, not Cal's.
+        repo.localEngine.beforeWorkInPartnerWeightForTest = {
+            repo.localEngine.beforeWorkInPartnerWeightForTest = null
+            repo.switchUser(cal)
+            withTimeout(5_000) { while (repo.localEngine.getSessionState().activeUserId != cal) delay(10) }
+        }
+        refuseLoads.set("ENGAGED")
+        try {
+            repo.logCompletedSet(8)
+            awaitOwedWeight(40.0)
+        } finally {
+            repo.localEngine.beforeWorkInPartnerWeightForTest = null
+            refuseLoads.set(null)
+        }
+        assertEquals(cal, repo.localEngine.getSessionState().activeUserId)
+
+        daemonReports(weightOn = true)
+        clearCommands()
+        streamFrames(weightOn = false, forMs = 600)
+        assertTrue(motorLog().none { it.startsWith("set_weight:40.0") }, "Bea's weight went out for Cal: ${motorLog()}")
+        assertNull(repo.owedWeightForTest())
     }
 }

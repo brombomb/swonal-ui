@@ -1007,19 +1007,22 @@ class MainActivity : AppCompatActivity() {
                                 Toast.makeText(this@MainActivity, effect.message, Toast.LENGTH_SHORT).show()
                             }
                             is KioskEffect.ConfirmReps -> {
+                                repPromptShowSeq++
                                 showDialogOnce("rep_count") { RepCountDialog.newInstance(effect.suggestedReps) }
                             }
                             is KioskEffect.DismissRepPrompt -> {
-                                val open = supportFragmentManager.findFragmentByTag("rep_count")
-                                    as? androidx.fragment.app.DialogFragment
-                                if (open != null) {
-                                    open.dismissAllowingStateLoss()
-                                    Toast.makeText(
-                                        this@MainActivity,
-                                        "The set was logged or the workout ended elsewhere. Nothing more to log.",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
+                                // Its set ended elsewhere (a phone's log, the workout's end), or the
+                                // weight may be coming on: it is modal and must not cover WEIGHT OFF.
+                                // A show() just queued (ConfirmReps right before) is committed first,
+                                // so the lookup finds it. Posted, never run inline: this collector
+                                // runs on Main.immediate, so an effect emitted from inside a fragment
+                                // transaction (the dialog's own safety close in onStart, while its
+                                // show() is executing) would otherwise flush the FragmentManager
+                                // re-entrantly, which throws. A posted message runs after the
+                                // transaction (and after the show() commit already queued). A prompt
+                                // asked for after this close (a newer ConfirmReps) is left open.
+                                val seq = repPromptShowSeq
+                                window.decorView.post { if (seq == repPromptShowSeq) dismissRepPromptDialog() }
                             }
                         }
                     }
@@ -2262,6 +2265,23 @@ class MainActivity : AppCompatActivity() {
                 "Press WEIGHT OFF, check the motor connection, and try again."
         }
         Toast.makeText(ctx, message, Toast.LENGTH_LONG).show()
+    }
+
+    /** Counts ConfirmReps effects (main thread only), so a posted close skips a prompt asked for after it. */
+    private var repPromptShowSeq = 0L
+
+    /** Closes an open "No reps counted" dialog ([KioskEffect.DismissRepPrompt]); never call it inside a fragment transaction. */
+    private fun dismissRepPromptDialog() {
+        if (isDestroyed) return
+        val fm = supportFragmentManager
+        if (!fm.isStateSaved && !fm.isDestroyed) fm.executePendingTransactions()
+        val open = fm.findFragmentByTag("rep_count") as? androidx.fragment.app.DialogFragment ?: return
+        open.dismissAllowingStateLoss()
+        Toast.makeText(
+            this,
+            "The set ended or the weight may be on. Nothing was logged from the rep prompt.",
+            Toast.LENGTH_SHORT
+        ).show()
     }
 
     private fun showDialogOnce(tag: String, factory: () -> androidx.fragment.app.DialogFragment) {
