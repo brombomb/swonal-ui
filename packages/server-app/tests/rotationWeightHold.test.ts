@@ -118,6 +118,23 @@ describe('RotationWeightHold', () => {
     expect(sent).toEqual([rotation]);
   });
 
+  it('resends over a pick made after the refusal but before its first frame (known limit: same frames as a pick before the rotation)', () => {
+    // The lifter's +/- went straight to the daemon over the kiosk's own socket right after the refusal, before the
+    // daemon's next frame. This frame sequence is the same as in 'keeps a held weight when the first frames after
+    // the refusal show a weight set before the rotation', which is the point: telemetry can't tell the two apart,
+    // so the rotation weight goes out over the pick. It is still flagged require_disengaged, so only while off.
+    const { hold, sent, send } = setup();
+    hold.onDaemonTelemetry(on, 900, send);
+    hold.sentRotation(rotation, 1_000, B);
+    expect(hold.onDaemonError(engaged, 1_010)).toBe(true);
+    hold.onDaemonTelemetry({ ...on, target_weight_lb: 60 }, 1_040, send);
+    hold.onDaemonTelemetry({ ...on, target_weight_lb: 60 }, 1_300, send);
+    expect(hold.isHolding()).toBe(true);
+    hold.onDaemonTelemetry({ ...off, target_weight_lb: 60 }, 1_400, send);
+    expect(sent).toEqual([rotation]);
+    expect(sent[0].require_disengaged).toBe(true);
+  });
+
   it('drops a held weight when a frame within the settle window shows a target changed after the first one', () => {
     // The first frame after the refusal shows the target it was refused under (55); the lifter's +/- after the
     // refusal lands within the window (60). That is a newer pick, so the rotation weight is not resent over it.
