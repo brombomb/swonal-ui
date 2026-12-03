@@ -4211,8 +4211,9 @@ class SwonalRepository(
 
     /**
      * Starts the queued workout. [disengage] false is for a remote client (the embedded API): it
-     * never turns the weight off, so while the weight may be on ([loadBlockedNow], or a motor is
-     * expected and no fresh frame reads it off: [motorFramesStale]) it doesn't start and stays queued.
+     * never turns the weight off, so while the weight may be on ([loadBlockedNow], a motor is
+     * expected and no fresh frame reads it off: [motorFramesStale], or the daemon reports its motor
+     * board link down while a motor is expected: [heldForBoardLink]) it doesn't start and stays queued.
      */
     fun startQueuedWorkout(disengage: Boolean = true) {
         if (_uiStateFlow.value.authRequired) return
@@ -4238,8 +4239,9 @@ class SwonalRepository(
 
     /**
      * @param disengage false for a remote client's start: it never turns the weight off. While the
-     *   weight may be on ([loadBlockedNow], or a motor is expected and no fresh frame reads it off:
-     *   [motorFramesStale], as for [createSessionUnlessLoaded]) it returns before claiming
+     *   weight may be on ([loadBlockedNow], a motor is expected and no fresh frame reads it off:
+     *   [motorFramesStale], or the daemon reports its motor board link down while a motor is
+     *   expected: [heldForBoardLink], as for [createSessionUnlessLoaded]) it returns before claiming
      *   [exerciseChangeSeq], so it doesn't supersede a change the kiosk asked for either; checked
      *   again before its session is made and under [telemetryLock] as it applies. A weight refused
      *   after its attachment went out doesn't turn the weight off either: it stays owed.
@@ -4260,8 +4262,9 @@ class SwonalRepository(
         }
         val uid = preferredUserId ?: _uiStateFlow.value.activeUser?.id ?: return
         // A remote start can't take the weight shown as off while a motor is expected and its frames
-        // went stale (a stalled stream, or none yet this run). The kiosk's own start is unchanged.
-        val remoteBlocked = { !disengage && motorFramesStale(monotonicNowMs()) }
+        // went stale (a stalled stream, or none yet this run), or report the board link down. The
+        // kiosk's own start is unchanged.
+        val remoteBlocked = { !disengage && (heldForBoardLink() || motorFramesStale(monotonicNowMs())) }
         if (!disengage && (loadBlockedNow() || remoteBlocked())) return
         val request = exerciseChangeSeq.incrementAndGet()
         scope.launch {
@@ -4299,7 +4302,8 @@ class SwonalRepository(
                     request,
                     send = send@{
                         // Under telemetryLock with applyExerciseChange's weight check: a remote start's
-                        // stale check there too (before anything is sent, so nothing needs undoing).
+                        // stale and board-link checks there too (before anything is sent, so nothing
+                        // needs undoing).
                         if (remoteBlocked()) return@send false
                         val accessory = ex0?.let { _uiStateFlow.value.accessoryFor(it, step0, uid) }
                         // A remote start never turns the weight off, also not for a weight refused after
