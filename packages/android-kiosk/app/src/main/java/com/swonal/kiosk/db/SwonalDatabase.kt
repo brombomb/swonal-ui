@@ -55,7 +55,7 @@ class SwonalDatabase(
      * exports never show an empty session that a refused start is about to drop. Kept in memory
      * only: [markSessionDirty] and [discardPreparedSession] remove an id.
      */
-    private val preparedSessionIds: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    private val preparedSessionIds: MutableSet<String> = java.util.Collections.newSetFromMap(java.util.concurrent.ConcurrentHashMap<String, Boolean>()) // API 23: no newKeySet
 
     @Volatile
     private var conn: SQLiteConnection? = null
