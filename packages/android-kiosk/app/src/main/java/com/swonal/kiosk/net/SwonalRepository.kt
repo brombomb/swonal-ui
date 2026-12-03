@@ -3821,11 +3821,11 @@ class SwonalRepository(
      * @param workInWeight set for a Work-In rotation ([logRemoteSet]): instead of the PR-based
      *   suggestion, the partner's weight, if it still applies once the switch is made (null: none),
      *   read under [telemetryLock] ([applyWorkInWeight]).
-     * @param onlyIf read under [telemetryLock] as the switch registers, and again just before the
-     *   new lifter is published (a step change can apply while their attachment loads), each time
-     *   given the switch sequence as it was before this switch registered: false, and it isn't made.
-     *   Not read again past that point: a change applying while the engine records the new lifter
-     *   still sees them published.
+     * @param onlyIf read under [telemetryLock] as the switch registers, and again in the same
+     *   [telemetryLock] section that publishes the new lifter (a step change can apply while their
+     *   attachment loads), each time given the switch sequence as it was before this switch
+     *   registered: false, and it isn't made. A step change applies either before that section,
+     *   and the switch isn't made, or after it, and sees the new lifter published.
      * @return whether the switch was registered (it can still be overtaken by a newer one).
      */
     private fun switchUser(
@@ -3863,24 +3863,27 @@ class SwonalRepository(
                 loadPreferredAccessories(listOf(userId))
                 afterSwitchAccessoriesLoadedForTest?.invoke()
                 if (switchUserSeq.get() != seq) return@withLock false
-                // Still wanted once the attachment is loaded: a step change doesn't overtake a switch,
-                // so a guarded one (a Work-In rotation) checks again here. If not, it ends the chain
-                // like the commit below, with nothing to apply: no lifter was published.
-                if (onlyIf != null) {
-                    synchronized(telemetryLock) {
-                        if (switchUserSeq.get() != seq) return@withLock false
-                        if (!onlyIf(seq - 1)) {
-                            switchStartAccessory = null
-                            switchStartStep = null
-                            return@withLock false
-                        }
+                // Looked up first, so nothing between the check and the publish below suspends.
+                val user = localEngine.findUser(userId)
+                synchronized(telemetryLock) {
+                    if (switchUserSeq.get() != seq) return@withLock false
+                    // Still wanted once the attachment is loaded: a step change doesn't overtake a
+                    // switch, so a guarded one (a Work-In rotation) checks again here, in the same
+                    // section as the publish. If not, it ends the chain like the commit below, with
+                    // nothing to apply: no lifter was published.
+                    if (onlyIf != null && !onlyIf(seq - 1)) {
+                        switchStartAccessory = null
+                        switchStartStep = null
+                        return@withLock false
                     }
+                    // A Work-In partner's weight still on its way (or owed) is theirs alone: ended
+                    // before the new lifter is published, so no frame or engage puts it on them
+                    // meanwhile. (weightSendLock may be taken under telemetryLock.)
+                    endLifterWeightIntent(userId)
+                    val nextState = user?.let { localEngine.activateUser(it) } ?: localEngine.getSessionState()
+                    _uiStateFlow.update { it.copy(sessionState = nextState) }
                 }
-                // A Work-In partner's weight still on its way (or owed) is theirs alone: ended before
-                // the new lifter is published, so no frame or engage puts it on them meanwhile.
-                endLifterWeightIntent(userId)
-                val nextState = localEngine.setActiveUser(userId)
-                _uiStateFlow.update { it.copy(sessionState = nextState) }
+                user?.let { localEngine.persistActiveUserId(it.id) }
                 afterSwitchPublishedForTest?.invoke()
                 // The held count belongs to the previous user: drop it now, not on the next telemetry frame.
                 syncSetRepKey()

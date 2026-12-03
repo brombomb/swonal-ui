@@ -141,13 +141,26 @@ class LocalWorkoutEngine(
     // --- Session Coordination ---
 
     suspend fun setActiveUser(userId: String): SharedSessionState {
-        val user = db.getUserById(userId) ?: return getSessionState()
-        db.setSetting(SETTING_ACTIVE_USER_ID, user.id)
-        return updateSessionState {
+        val user = findUser(userId) ?: return getSessionState()
+        persistActiveUserId(user.id)
+        return activateUser(user)
+    }
+
+    /** The lifter [userId], or null if there is none: looked up before [activateUser]. */
+    suspend fun findUser(userId: String): User? = db.getUserById(userId)
+
+    /**
+     * Makes [user] the active lifter, as [setActiveUser] does, without saving it for the next
+     * launch ([persistActiveUserId]). Doesn't suspend, so it can run under a caller's lock.
+     */
+    fun activateUser(user: User): SharedSessionState =
+        updateSessionState {
             val idx = partnerUserIds.indexOf(user.id).let { if (it >= 0) it else 0 }
             copy(activeUserId = user.id, activePartnerIndex = idx)
         }
-    }
+
+    /** Saves [userId] as the active lifter for the next launch. */
+    suspend fun persistActiveUserId(userId: String) = db.setSetting(SETTING_ACTIVE_USER_ID, userId)
 
     fun setPartnerMode(enabled: Boolean, partnerUserIds: List<String>? = null): SharedSessionState {
         return updateSessionState {
