@@ -3447,6 +3447,32 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a phone's Work-In rotation doesn't move the lifter once a step change applies while it switches`() = withRepo {
+        startRepo()
+        repo.localEngine.setPartnerMode(true, listOf(userId("Alex"), userId("Bea")))
+        repo.refreshAppState()
+        startRoutine(exercises = listOf("Bench Press", "Front Squat"))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        daemonReports(weightOn = false)
+        // The rotation's switch is registered; before it publishes Bea, Alex presses Next.
+        repo.afterSwitchAccessoriesLoadedForTest = {
+            repo.afterSwitchAccessoriesLoadedForTest = null
+            repo.stepRoutine(1)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+        }
+        withEmbeddedServer { port ->
+            val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 50.0)
+            assertEquals(201, code, "$body")
+        }
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+        delay(500) // room for the switch to commit
+        assertOnStep(1, "Front Squat")
+        assertEquals(userId("Alex"), repo.uiStateFlow.value.activeUser?.id, "the rotation moved the lifter on the new step")
+        assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId)
+        assertNull(repo.owedWeightForTest(), "no partner weight owed")
+    }
+
+    @Test
     fun `a partner weight the kiosk's own Work-In log owes after a refusal never goes out for another lifter`() = withRepo {
         startRepo()
         // A third lifter with no history, so picking him suggests no weight of his own.

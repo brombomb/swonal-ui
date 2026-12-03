@@ -3792,12 +3792,16 @@ class SwonalRepository(
      * @param workInWeight set for a Work-In rotation ([logRemoteSet]): instead of the PR-based
      *   suggestion, the partner's weight, if it still applies once the switch is made (null: none),
      *   read under [telemetryLock] ([applyWorkInWeight]).
-     * @param onlyIf read under [telemetryLock] as the switch registers: false, and it isn't made.
+     * @param onlyIf read under [telemetryLock] as the switch registers, and again just before the
+     *   new lifter is published (a step change can apply while their attachment loads), each time
+     *   given the switch sequence as it was before this switch registered: false, and it isn't made.
+     *   Not read again past that point: a change applying while the engine records the new lifter
+     *   still sees them published.
      * @return whether the switch was registered (it can still be overtaken by a newer one).
      */
     private fun switchUser(
         userId: String,
-        onlyIf: (() -> Boolean)? = null,
+        onlyIf: ((switchSeqBefore: Long) -> Boolean)? = null,
         workInWeight: (() -> WeightCommand?)?
     ): Boolean {
         if (_uiStateFlow.value.authRequired) return false
@@ -3808,7 +3812,7 @@ class SwonalRepository(
         // it can never invalidate this one's generation. A tap after this point still wins over this
         // switch's result (automatic changes don't count: the commit resolves from current state).
         val (seq, gateGeneration) = synchronized(telemetryLock) {
-            if (onlyIf?.invoke() == false) return false
+            if (onlyIf?.invoke(switchUserSeq.get()) == false) return false
             val s = switchUserSeq.incrementAndGet()
             if (switchStartAccessory == null) {
                 switchStartAccessory = _uiStateFlow.value.activeAccessory ?: ""
@@ -3828,7 +3832,21 @@ class SwonalRepository(
                 // declaration still have the previous lifter's. Also before the slower user-scoped
                 // refresh (music can take seconds).
                 loadPreferredAccessories(listOf(userId))
+                afterSwitchAccessoriesLoadedForTest?.invoke()
                 if (switchUserSeq.get() != seq) return@withLock false
+                // Still wanted once the attachment is loaded: a step change doesn't overtake a switch,
+                // so a guarded one (a Work-In rotation) checks again here. If not, it ends the chain
+                // like the commit below, with nothing to apply: no lifter was published.
+                if (onlyIf != null) {
+                    synchronized(telemetryLock) {
+                        if (switchUserSeq.get() != seq) return@withLock false
+                        if (!onlyIf(seq - 1)) {
+                            switchStartAccessory = null
+                            switchStartStep = null
+                            return@withLock false
+                        }
+                    }
+                }
                 // A Work-In partner's weight still on its way (or owed) is theirs alone: ended before
                 // the new lifter is published, so no frame or engage puts it on them meanwhile.
                 endLifterWeightIntent(userId)
@@ -3888,6 +3906,9 @@ class SwonalRepository(
         }
         return true
     }
+
+    /** Runs in [switchUser] once the new lifter's default attachment is loaded, before they are published. */
+    internal var afterSwitchAccessoriesLoadedForTest: (suspend () -> Unit)? = null
 
     /** Runs in [switchUser] just after the new lifter is published, before the rest of the commit. */
     internal var afterSwitchPublishedForTest: (() -> Unit)? = null
@@ -5159,7 +5180,8 @@ class SwonalRepository(
      *   routine step shown (e.g. set 1 again, after the kiosk logged it and moved to set 2 of the
      *   same exercise) is still saved, as the phone's, but leaves the step shown alone. [save]'s own errors are thrown.
      *   The response names a rotation only if one was started: not if another lifter was picked,
-     *   or another switch requested, since the log began. The kiosk's state is refreshed
+     *   or another switch requested, since the log began (one started can still be dropped, if
+     *   such a change applies before it publishes the partner). The kiosk's state is refreshed
      *   ([refreshAppState]) before it returns.
      */
     suspend fun logRemoteSet(
@@ -5240,8 +5262,8 @@ class SwonalRepository(
             // refresh above): still the lifter who logged, and no switch requested since. Nor once
             // a step, exercise or workout change has applied since, or the kiosk no longer shows
             // that set (read under telemetryLock, where those apply).
-            onlyIf = {
-                switchUserSeq.get() == switchSeqAtLog && _uiStateFlow.value.activeUser?.id == lifterId &&
+            onlyIf = { switchSeqBefore ->
+                switchSeqBefore == switchSeqAtLog && _uiStateFlow.value.activeUser?.id == lifterId &&
                     appliedExerciseChangeSeq <= changeSeqAtLog &&
                     _uiStateFlow.value.showsSet(sessionId, exerciseId, lifterId, setNumber)
             }
