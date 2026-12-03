@@ -1360,11 +1360,16 @@ class StepChangeWeightOffTest {
      * once a fresh frame, from a connection whose first frame has been reconciled, shows the weight
      * off. [body] starts once a few such frames are in. [accessory]: the attachment the frames report.
      */
-    private suspend fun Harness.whileDaemonStreams(weightOn: Boolean, accessory: String = "HANDLES", body: suspend () -> Unit) {
+    private suspend fun Harness.whileDaemonStreams(
+        weightOn: Boolean,
+        accessory: String = "HANDLES",
+        linkLost: Boolean = false,
+        body: suspend () -> Unit,
+    ) {
         coroutineScope {
             val stream = launch {
                 while (true) {
-                    daemonSends("""{"type":"telemetry","weight_enabled":$weightOn,"accessory":"$accessory"}""")
+                    daemonSends("""{"type":"telemetry","weight_enabled":$weightOn,"accessory":"$accessory","link_lost":$linkLost}""")
                     delay(30)
                 }
             }
@@ -3270,6 +3275,51 @@ class StepChangeWeightOffTest {
             assertTrue(repo.localDaemon.connected.value, "the link dropped")
             assertRemoteStartAndFinishRefused(port, sessionId, tplId)
         }
+    }
+
+    @Test
+    fun `a phone can't start or finish a workout while the daemon reports its motor board link down`() = withRepo {
+        startRepo()
+        startRoutine()
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val tplId = armsTemplate()
+        withEmbeddedServer { port ->
+            // Fresh frames read the weight off, but carry link_lost: they can't vouch for the motor.
+            whileDaemonStreams(weightOn = false, linkLost = true) {
+                withTimeout(5_000) { while (!repo.telemetryFlow.value.linkLost) delay(20) }
+                assertRemoteStartAndFinishRefused(port, sessionId, tplId)
+            }
+            // The board link comes back: live "off" frames are taken as off again.
+            whileDaemonStreams(weightOn = false) {
+                withTimeout(5_000) { while (repo.telemetryFlow.value.linkLost) delay(20) }
+                val (code, text) = postComplete(port, sessionId)
+                assertEquals(200, code, text)
+            }
+        }
+    }
+
+    @Test
+    fun `a stale link_lost frame doesn't refuse a phone's start once the daemon goes away`() = withRepo {
+        repo.motorLinkGraceMs = 300L
+        startRepo()
+        val tplId = armsTemplate()
+        val bea = userId("Bea")
+        // While fresh link_lost frames stream, the start is refused for the link alone.
+        whileDaemonStreams(weightOn = false, linkLost = true) {
+            withTimeout(5_000) { while (!repo.telemetryFlow.value.linkLost) delay(20) }
+            assertFalse(repo.loadBlockedNow())
+            assertEquals(
+                SwonalRepository.RemoteStart.Refused(SwonalRepository.RemoteRefusal.WEIGHT_STATE_UNKNOWN),
+                repo.createSessionUnlessLoaded(bea, tplId),
+            )
+        }
+        assertTrue(repo.localEngine.listSessions(bea).isEmpty(), "the refused start left a session")
+        // The daemon goes away on its last link_lost frame, which the kiosk still shows.
+        dropLink()
+        delay(700) // longer than the grace
+        assertTrue(repo.telemetryFlow.value.linkLost, "the last frame no longer reads link_lost: nothing to test")
+        val start = repo.createSessionUnlessLoaded(bea, tplId)
+        assertTrue(start is SwonalRepository.RemoteStart.Created, "refused past the no-motor grace: $start")
     }
 
     @Test
