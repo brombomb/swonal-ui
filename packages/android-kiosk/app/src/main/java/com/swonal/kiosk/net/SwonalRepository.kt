@@ -244,11 +244,13 @@ const val SET_LOGGED_WEIGHT_ON = "Set logged. Turn the weight off, then tap Next
  * down, only the server's cached frame is shown with the local link down, an engage request no
  * frame has resolved yet, or a stalled stream while a motor is expected): no prompt opens. It
  * doesn't point at WEIGHT OFF: with the weight reading off, that toggle would try to engage it. The
- * kiosk usually already reads off here, so "once it reads off" would leave nothing to do: it names
- * the motor connection and fresh telemetry instead, which covers every one of those causes.
+ * wording stays neutral about the cause, since frames may well be streaming (an engage still
+ * settling, or fresh link_lost frames): it says the kiosk is waiting for fresh telemetry to show the
+ * weight off, to wait a moment and retry (a just-made engage settles within about 1 s), and to check
+ * the motor connection if it keeps happening (a link problem persists).
  */
 const val WEIGHT_STATE_UNKNOWN_NO_PROMPT =
-    "Can't confirm the weight is off: no fresh motor telemetry. Check the motor connection, then log the set again once fresh telemetry shows the weight off."
+    "Can't confirm the weight is off yet: waiting for fresh motor telemetry to show it off. Wait a moment and log the set again; if this keeps happening, check the motor connection."
 /** A client tried to finish the workout the kiosk shows while the weight may be on (it never turns it off). */
 const val REMOTE_FINISH_WEIGHT_ON = "The weight is on. Turn it off on the kiosk, then finish the workout."
 /** A client tried to start a workout (or a session for another lifter) while the weight may be on. */
@@ -256,15 +258,17 @@ const val REMOTE_START_WEIGHT_ON = "The weight is on. Turn it off on the kiosk, 
 /**
  * [REMOTE_FINISH_WEIGHT_ON] when no frame reads the weight on, but none can vouch that it is off (an
  * engage request no frame has resolved yet, or a motor is expected and no fresh frame came). It
- * doesn't point at WEIGHT OFF: with the weight reading off, that toggle would try to engage it. The
- * kiosk usually already reads off (a stalled stream keeps its last "off"), so it names the motor
- * connection and fresh telemetry rather than "once it reads off", which would leave nothing to do.
+ * doesn't point at WEIGHT OFF: with the weight reading off, that toggle would try to engage it. As
+ * for [WEIGHT_STATE_UNKNOWN_NO_PROMPT], the wording is neutral about the cause and never claims
+ * telemetry is missing: during an engage's settle window fresh "off" frames are still arriving. It
+ * says to wait a moment and retry (that settles within about 1 s), and to check the motor connection
+ * on the kiosk if it keeps happening (a stalled stream persists).
  */
 const val REMOTE_FINISH_WEIGHT_UNKNOWN =
-    "Can't confirm the weight is off: no fresh motor telemetry. Check the motor connection, then finish the workout once the kiosk's fresh telemetry shows the weight off."
+    "Can't confirm the weight is off yet: waiting for fresh motor telemetry to show it off. Wait a moment and finish the workout again; if this keeps happening, check the motor connection on the kiosk."
 /** [REMOTE_START_WEIGHT_ON] when the weight state is unknown, as for [REMOTE_FINISH_WEIGHT_UNKNOWN]. */
 const val REMOTE_START_WEIGHT_UNKNOWN =
-    "Can't confirm the weight is off: no fresh motor telemetry. Check the motor connection, then start the workout once the kiosk's fresh telemetry shows the weight off."
+    "Can't confirm the weight is off yet: waiting for fresh motor telemetry to show it off. Wait a moment and start the workout again; if this keeps happening, check the motor connection on the kiosk."
 /** Another client logged the routine step shown; the kiosk holds it until the lifter taps Next. */
 const val SET_LOGGED_REMOTE = "Set logged from another device. Tap Next when ready."
 /** A client tried to log the routine step shown again: it is already logged and waiting for Next. */

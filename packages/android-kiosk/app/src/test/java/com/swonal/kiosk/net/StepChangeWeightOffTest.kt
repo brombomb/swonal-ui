@@ -2865,10 +2865,14 @@ class StepChangeWeightOffTest {
         assertEquals(409, code, text)
         assertTrue(REMOTE_FINISH_WEIGHT_UNKNOWN in text, text)
         // The kiosk already reads the weight off, so the 409 names what to check instead of
-        // "once it reads off", and never points at the WEIGHT OFF toggle (it would engage).
-        for (msg in listOf(REMOTE_START_WEIGHT_UNKNOWN, REMOTE_FINISH_WEIGHT_UNKNOWN)) {
+        // "once it reads off", and never points at the WEIGHT OFF toggle (it would engage). Frames
+        // may still be streaming (an engage settling, link_lost frames), so no message may claim
+        // telemetry is missing; each says to wait a moment, since a settling engage resolves itself.
+        for (msg in listOf(REMOTE_START_WEIGHT_UNKNOWN, REMOTE_FINISH_WEIGHT_UNKNOWN, WEIGHT_STATE_UNKNOWN_NO_PROMPT)) {
             assertTrue("motor connection" in msg && "fresh" in msg, msg)
             assertFalse("WEIGHT OFF" in msg || "turn it off" in msg.lowercase(), msg)
+            assertFalse("no fresh" in msg.lowercase(), msg)
+            assertTrue("wait a moment" in msg.lowercase(), msg)
         }
         delay(300) // room for a disable or a change to go out
         assertTrue("disable_weight" !in commandTypes(), "the phone cut the weight: ${commandTypes()}")
@@ -2964,11 +2968,13 @@ class StepChangeWeightOffTest {
         val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
         withEmbeddedServer { port ->
             whileDaemonStreams(weightOn = false) {
-                // An unresolved Weight On: refused, and nothing changes.
+                // An unresolved Weight On: refused, and nothing changes. Fresh "off" frames are
+                // streaming here, so the message must not claim telemetry is missing.
                 pendingEnable()
                 val (refusedCode, refusedBody) = postComplete(port, sessionId)
                 assertEquals(409, refusedCode, refusedBody)
                 assertTrue(REMOTE_FINISH_WEIGHT_UNKNOWN in refusedBody, refusedBody)
+                assertFalse("no fresh" in refusedBody.lowercase(), refusedBody)
                 assertEquals(sessionId, repo.localEngine.getSessionState().activeSessionId)
                 assertTrue("disable_weight" !in commandTypes(), "the phone cut the weight: ${commandTypes()}")
                 withTimeout(5_000) { while (repo.loadBlockedNow()) delay(20) }
