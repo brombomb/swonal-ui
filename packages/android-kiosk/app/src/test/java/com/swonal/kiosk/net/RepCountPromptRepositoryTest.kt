@@ -392,6 +392,8 @@ class RepCountPromptRepositoryTest {
             effects.any { it is KioskEffect.ShowMessage && it.message == WEIGHT_STATE_UNKNOWN_NO_PROMPT }
         }
         assertTrue(disableCalls.get() >= 1, "release attempted")
+        // The weight reads off here, so the message names what to check, not "once it reads off".
+        assertTrue("motor connection" in WEIGHT_STATE_UNKNOWN_NO_PROMPT, WEIGHT_STATE_UNKNOWN_NO_PROMPT)
         assertTrue(effects.none { it is KioskEffect.ConfirmReps }, "blocking prompt opened over WEIGHT OFF")
         assertTrue(loggedReps.isEmpty())
     }

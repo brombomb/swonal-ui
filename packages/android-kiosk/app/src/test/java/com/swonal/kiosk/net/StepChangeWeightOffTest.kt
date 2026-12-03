@@ -2864,6 +2864,12 @@ class StepChangeWeightOffTest {
         val (code, text) = postComplete(port, sessionId)
         assertEquals(409, code, text)
         assertTrue(REMOTE_FINISH_WEIGHT_UNKNOWN in text, text)
+        // The kiosk already reads the weight off, so the 409 names what to check instead of
+        // "once it reads off", and never points at the WEIGHT OFF toggle (it would engage).
+        for (msg in listOf(REMOTE_START_WEIGHT_UNKNOWN, REMOTE_FINISH_WEIGHT_UNKNOWN)) {
+            assertTrue("motor connection" in msg && "fresh" in msg, msg)
+            assertFalse("WEIGHT OFF" in msg || "turn it off" in msg.lowercase(), msg)
+        }
         delay(300) // room for a disable or a change to go out
         assertTrue("disable_weight" !in commandTypes(), "the phone cut the weight: ${commandTypes()}")
         assertEquals(emptyList<JsonObject>(), motorChanges())
