@@ -5278,12 +5278,17 @@ class SwonalRepository(
         var frameAtLog = _telemetryFlow.value
         var switchSeqAtLog = 0L
         var changeSeqAtLog = 0L
+        // The last change applied when the log began ([appliedExerciseChangeSeq], which only
+        // grows): one applied since, even if it was requested before (a Prev or a server pick
+        // waiting for the weight to go off), means the set shown is no longer the one shown then.
+        var appliedAtLog = 0L
         // The routine step held as logged, if [shown]: a Work-In rotation's weight is for that step.
         var stepsAtLog: List<RoutineStep> = emptyList()
         var idxAtLog = 0
         val resp = try {
             val alreadyLogged = synchronized(telemetryLock) {
                 changeSeqAtLog = exerciseChangeSeq.get()
+                appliedAtLog = appliedExerciseChangeSeq
                 switchSeqAtLog = switchUserSeq.get()
                 val ui = _uiStateFlow.value
                 // The held step, whoever is active now: a Work-In rotation may have moved on from
@@ -5297,11 +5302,12 @@ class SwonalRepository(
             synchronized(telemetryLock) {
                 val ui = _uiStateFlow.value
                 shown = ui.showsSet(sessionId, exerciseId, lifterId, setNumber)
-                consumed = shown && appliedExerciseChangeSeq <= changeSeqAtLog
+                consumed = shown && appliedExerciseChangeSeq == appliedAtLog
                 stepsAtLog = ui.routineSteps
                 idxAtLog = ui.currentStepIdx
                 if (shown) {
-                    if (ui.routineSteps.isNotEmpty()) {
+                    // Not a step the lifter came back to while it saved: theirs to log again.
+                    if (ui.routineSteps.isNotEmpty() && consumed) {
                         holdStepAsLogged(ui.routineSteps, ui.currentStepIdx, ui.activeExerciseId, lifterId, changeSeqAtLog, SET_LOGGED_REMOTE)
                     }
                     if (consumed) countCommittedSet(setKeyOf(ui))
@@ -5339,7 +5345,7 @@ class SwonalRepository(
             // that set (read under telemetryLock, where those apply).
             onlyIf = { switchSeqBefore ->
                 switchSeqBefore == switchSeqAtLog && _uiStateFlow.value.activeUser?.id == lifterId &&
-                    appliedExerciseChangeSeq <= changeSeqAtLog &&
+                    appliedExerciseChangeSeq == appliedAtLog &&
                     _uiStateFlow.value.showsSet(sessionId, exerciseId, lifterId, setNumber)
             }
         ) {

@@ -3569,6 +3569,58 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a phone's set of an exercise another client picked under load that shows while it saves leaves that set alone`() = withRepo {
+        startRepo()
+        val sessionId = workInFreeLift()
+        showFreeLift("Bench Press")
+        // Another client picks Front Squat under load: held until the weight is off.
+        daemonReports(weightOn = true)
+        serverStateSays("Front Squat")
+        val squat = repo.uiStateFlow.value.exercises.first { it.name == "Front Squat" }.id
+        assertEquals(squat, repo.heldServerExerciseForTest())
+        val committedBefore = repo.committedSetCountForTest()
+        // A phone logs a Front Squat set while Bench Press is shown; Front Squat shows during the save.
+        val result = repo.logRemoteSet(sessionId, squat, userId("Alex"), setNumber = 1) { lifterId ->
+            liveFrameShows("Front Squat")
+            clearCommands()
+            repo.localEngine.logSet(sessionId, lifterId, squat, setNumber = 1, weightLb = 50.0, repsCompleted = 8, remote = true)
+        }
+        assertTrue(result.isSuccess, "$result")
+        delay(300) // room for a reset or a switch
+        assertEquals(committedBefore, repo.committedSetCountForTest(), "the set shown when the log began was Bench Press")
+        assertTrue("reset_reps" !in commandTypes(), "${commandTypes()}")
+        assertNull(result.getOrThrow().partnerRotation, "no rotation over a set that wasn't shown")
+        assertEquals(userId("Alex"), repo.uiStateFlow.value.activeUser?.id)
+    }
+
+    @Test
+    fun `a phone's set of the step a Prev under load lands on while it saves leaves that step to log`() = withRepo {
+        startRepo()
+        startRoutine(exercises = listOf("Bench Press", "Front Squat"))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val bench = shownExerciseId()
+        daemonReports(weightOn = false)
+        repo.stepRoutine(1)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+        // Prev under load waits for the weight; a phone logs Bench Press set 1 meanwhile, and the
+        // weight goes off (so Prev applies) while that save runs.
+        daemonReports(weightOn = true)
+        repo.stepRoutine(-1)
+        assertOnStep(1, "Front Squat")
+        val result = repo.logRemoteSet(sessionId, bench, userId("Alex"), setNumber = 1) { lifterId ->
+            daemonReports(weightOn = false)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 0) delay(20) }
+            repo.localEngine.logSet(sessionId, lifterId, bench, setNumber = 1, weightLb = 30.0, repsCompleted = 8, remote = true)
+        }
+        assertTrue(result.isSuccess, "$result")
+        assertOnStep(0, "Bench Press")
+        assertEquals(1, setsLogged())
+        // The lifter came back to this step by hand: theirs to log again.
+        assertTrue(SET_LOGGED_REMOTE !in messagesFrom(0) { repo.logCompletedSet(10) }, "$messages")
+        withTimeout(5_000) { while (setsLogged() < 2) delay(20) }
+    }
+
+    @Test
     fun `a phone's Work-In set saved while the lifter steps away and back doesn't switch the lifter`() = withRepo {
         repo.localEngine.setPartnerMode(true, listOf(userId("Alex"), userId("Bea")))
         repo.refreshAppState()
