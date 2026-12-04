@@ -1858,7 +1858,9 @@ class SwonalRepository(
      * with no link back ([releaseHeldServerExerciseAfterGrace]). A switch it makes, now or then, is a change
      * request like a pick ([exerciseChangeSeq]): a newer one wins either way, and an echo claims
      * nothing, so a logged step's advance (which needs the seq it was logged at) isn't superseded by one.
-     * The lifter it names is taken as before (a lifter switch is allowed under load).
+     * The lifter it names is taken as before (a lifter switch is allowed under load). A state naming
+     * another session than the one shown ends the set shown ([resetSetRepsLocked]), so its reps are
+     * never logged into that session.
      */
     private fun applyServerSessionState(state: SharedSessionState, kioskUserId: String) {
         synchronized(telemetryLock) {
@@ -1869,6 +1871,13 @@ class SwonalRepository(
             val ui = _uiStateFlow.value
             val switchTo = serverEx?.takeIf { realChange && ui.routineSteps.isEmpty() && it != ui.activeExerciseId }
             if (realChange) heldServerExercise = null
+            // Another session made active (another client's start) ends the set shown, whether its
+            // exercise switches now or is held below: the set key has no session, so the held reps
+            // would otherwise be logged into the new session. A state naming no session, or the one
+            // shown, leaves the set alone.
+            if (state.activeSessionId != null && state.activeSessionId != ui.sessionState.activeSessionId) {
+                resetSetRepsLocked()
+            }
             if (switchTo != null && serverExerciseHeldNow()) {
                 _uiStateFlow.update { it.copy(sessionState = state) }
                 heldServerExercise = HeldServerExercise(switchTo, exerciseChangeSeq.incrementAndGet())

@@ -4083,6 +4083,53 @@ class StepChangeWeightOffTest {
         assertNull(repo.heldServerExerciseForTest())
     }
 
+    // --- A server state naming another session ends the set shown ---
+
+    /** The server broadcasts the kiosk's lifter, session [sessionId] and exercise [exerciseName]. */
+    private fun Harness.serverSessionSays(sessionId: String?, exerciseName: String) {
+        val ui = repo.uiStateFlow.value
+        repo.handleServerMessageForTest(
+            WsInboundMessage.SessionStateUpdate(
+                ui.sessionState.copy(
+                    activeSessionId = sessionId,
+                    activeUserId = userId("Alex"),
+                    activeExerciseId = ui.exercises.first { it.name == exerciseName }.id
+                )
+            )
+        )
+    }
+
+    /** Free Lift on Bench Press in session S1 (as the server says), with 4 reps counted under load. */
+    private suspend fun Harness.liftingInS1() {
+        startRepo()
+        showFreeLift("Bench Press")
+        serverSessionSays("S1", "Bench Press")
+        assertEquals("S1", repo.uiStateFlow.value.sessionState.activeSessionId)
+        listOf(0, 1, 2, 3, 4).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+        assertEquals(4, repo.setRepCountFlow.value)
+    }
+
+    @Test
+    fun `another session the server makes active under load ends the set shown while its exercise is held`() = withRepo {
+        liftingInS1()
+        serverSessionSays("S2", "Front Squat")
+        // The exercise is held under load; the session is taken at once.
+        assertEquals(repo.uiStateFlow.value.exercises.first { it.name == "Front Squat" }.id, repo.heldServerExerciseForTest())
+        assertEquals("Bench Press", repo.uiStateFlow.value.activeExercise?.name)
+        assertEquals("S2", repo.uiStateFlow.value.sessionState.activeSessionId)
+        assertEquals(0, repo.setRepCountFlow.value, "S1's reps are still held for a log into S2")
+    }
+
+    @Test
+    fun `a server state naming the session shown or none keeps the set shown`() = withRepo {
+        liftingInS1()
+        serverSessionSays("S1", "Front Squat") // held under load, same session
+        assertEquals("S1", repo.uiStateFlow.value.sessionState.activeSessionId)
+        assertEquals(4, repo.setRepCountFlow.value, "an echo of the session shown ended the set")
+        serverSessionSays(null, "Front Squat") // a state that lags behind names no session
+        assertEquals(4, repo.setRepCountFlow.value, "a state naming no session ended the set")
+    }
+
     // --- A state refresh never writes its earlier reads over a newer session or selection ---
 
     @Test
