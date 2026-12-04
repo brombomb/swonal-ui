@@ -510,23 +510,25 @@ class RepCountPromptWeightOnTest {
 
         // Inside the daemon client, between the engaged frame's two writes (frame and stamp): what a
         // check running there (the save's last check) would see. Records only: the hook runs on the
-        // socket's reader thread.
-        val mayStayOpenThere = CopyOnWriteArrayList<Boolean>()
-        val stampAheadOfFrame = CopyOnWriteArrayList<Boolean>()
+        // socket's reader thread. Both readings go in as one pair, so the test never sees one without
+        // the other.
+        // (may the prompt stay open there, is the stamp ahead of the frame)
+        val seen = CopyOnWriteArrayList<Pair<Boolean, Boolean>>()
         localDaemon.betweenTelemetryWritesForTest = { frame ->
             if (frame.weightEnabled) {
-                mayStayOpenThere += repo.repPromptMayStayOpen()
-                stampAheadOfFrame += localDaemon.isLastTelemetryFresh(200L) && localDaemon.lastLocalTelemetry.value !== frame
+                val mayStay = repo.repPromptMayStayOpen()
+                val stampAhead = localDaemon.isLastTelemetryFresh(200L) && localDaemon.lastLocalTelemetry.value !== frame
+                seen += (mayStay to stampAhead)
             }
         }
         try {
             sendFrame(telemetry(weightEnabled = true))
-            awaitTrue("the hook ran with the engaged frame") { mayStayOpenThere.isNotEmpty() }
+            awaitTrue("the hook ran with the engaged frame") { seen.isNotEmpty() }
         } finally {
             localDaemon.betweenTelemetryWritesForTest = null
         }
-        assertEquals(listOf(false), stampAheadOfFrame.toList(), "a fresh stamp vouched for the frame before it")
-        assertEquals(listOf(false), mayStayOpenThere.toList(), "the prompt could stay open on the stale 'off' while the engaged frame came in")
+        assertEquals(listOf(false), seen.map { it.second }, "a fresh stamp vouched for the frame before it")
+        assertEquals(listOf(false), seen.map { it.first }, "the prompt could stay open on the stale 'off' while the engaged frame came in")
     }
 
     /**
