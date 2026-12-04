@@ -149,10 +149,17 @@ class ServerOwnRefusalTest {
         cleanup.asReversed().forEach { runCatching { it() } }
     }
 
-    private fun waitUntil(what: String, timeoutMs: Long = 10_000, condition: () -> Boolean) {
+    private fun waitUntil(
+        what: String,
+        timeoutMs: Long = 10_000,
+        detail: () -> String = { "" },
+        condition: () -> Boolean
+    ) {
         val deadline = System.currentTimeMillis() + timeoutMs
         while (!condition()) {
-            assertTrue(System.currentTimeMillis() < deadline, "timed out waiting for $what")
+            if (System.currentTimeMillis() >= deadline) {
+                assertTrue(false, "timed out waiting for $what ${detail()}")
+            }
             Thread.sleep(10)
         }
     }
@@ -255,7 +262,11 @@ class ServerOwnRefusalTest {
                 )
             )
         )
-        waitUntil("the routine started", timeoutMs = 30_000) {
+        waitUntil("the routine started", timeoutMs = 30_000, detail = {
+            val ui = repo.uiStateFlow.value
+            "(wsConnected=${ui.wsConnected}, daemonConnected=${ui.daemonConnected}, " +
+                "steps=${ui.routineSteps.size}, messages=$messages, sent=${fake.loads("set_weight")})"
+        }) {
             repo.uiStateFlow.value.routineSteps.size == 1 && fake.loads("set_weight").any { it.flagged() }
         }
         // The daemon's frames don't show the weight yet: a refusal of it would owe it.

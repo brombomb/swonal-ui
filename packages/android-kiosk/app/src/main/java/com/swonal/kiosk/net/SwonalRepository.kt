@@ -1372,12 +1372,13 @@ class SwonalRepository(
             val state = localEngine.getAppState(daemonConnected = daemonOk)
             val dirty = runCatching { localDb.countDirtySyncRows() }.getOrDefault(0)
             afterRefreshSnapshotForTest?.invoke()
-            // The session and the selection are read as the update applies, not from the reads above:
-            // a session made active, or an exercise picked or switched to (a step advance, another
-            // client's change), while those ran is newer and must not be written over.
+            // The session, the selection and the daemon link are read as the update applies, not from
+            // the reads above: a session made active, an exercise picked or switched to (a step
+            // advance, another client's change), or a server daemon_status while those ran is newer
+            // and must not be written over.
             _uiStateFlow.update {
                 it.copy(
-                    daemonConnected = daemonOk,
+                    daemonConnected = localDaemon.connected.value || it.daemonConnected,
                     users = state.users,
                     exercises = state.exercises,
                     exercisesLoaded = true,
