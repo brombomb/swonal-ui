@@ -846,6 +846,12 @@ class SwonalRepository(
      * belongs to the step shown.
      */
     private val switchUserSeq = AtomicLong(0L)
+    /**
+     * The last [switchUserSeq] whose switch has settled: published its lifter, or ended its chain
+     * with nothing to publish. Below [switchUserSeq] while a switch is still on its way (a tap
+     * not shown yet). Guarded by [telemetryLock].
+     */
+    private var settledSwitchSeq = 0L
     private val switchUserMutex = Mutex()
     private var switchStartAccessory: String? = null
     /** The routine step (exercise and index) when the chain began, to tell whether it moved on since. */
@@ -4022,8 +4028,10 @@ class SwonalRepository(
                     if (onlyIf != null && !onlyIf(seq - 1)) {
                         switchStartAccessory = null
                         switchStartStep = null
+                        settledSwitchSeq = seq
                         return@withLock false
                     }
+                    settledSwitchSeq = seq
                     // A Work-In partner's weight still on its way (or owed) is theirs alone: ended
                     // before the new lifter is published, so no frame or engage puts it on them
                     // meanwhile. (weightSendLock may be taken under telemetryLock.) Only for a lifter
@@ -5502,11 +5510,11 @@ class SwonalRepository(
      *   routine step shown (e.g. set 1 again, after the kiosk logged it and moved to set 2 of the
      *   same exercise) is still saved, as the phone's, but leaves the step shown alone. [save]'s own errors are thrown.
      *   The response names a rotation only if one was started: not if another lifter was picked,
-     *   or another switch requested, since the log began (one started can still be dropped, if
-     *   such a change applies before it publishes the partner). With Work-In on and no rotation
-     *   named, it says the partner's turn is held ([SetLogResponse.partnerTurnHeld]), so the
-     *   logging web client loads no next step. The kiosk's state is refreshed ([refreshAppState])
-     *   before it returns.
+     *   or another switch requested, since the log began, or a switch requested before it was
+     *   still on its way (one started can still be dropped, if such a change applies before it
+     *   publishes the partner). With Work-In on and no rotation named, it says the partner's turn
+     *   is held ([SetLogResponse.partnerTurnHeld]), so the logging web client loads no next step.
+     *   The kiosk's state is refreshed ([refreshAppState]) before it returns.
      */
     suspend fun logRemoteSet(
         sessionId: String,
@@ -5536,6 +5544,9 @@ class SwonalRepository(
         var resetGen = 0L
         var frameAtLog = _telemetryFlow.value
         var switchSeqAtLog = 0L
+        // No switch still on its way when the log began: a tap made before it, not shown yet, is
+        // still the lifter's choice, and the rotation must not overtake it.
+        var switchSettledAtLog = false
         var changeSeqAtLog = 0L
         // The last change applied when the log began ([appliedExerciseChangeSeq], which only
         // grows): one applied since, even if it was requested before (a Prev or a server pick
@@ -5555,6 +5566,7 @@ class SwonalRepository(
                 changeSeqAtLog = exerciseChangeSeq.get()
                 appliedAtLog = appliedExerciseChangeSeq
                 switchSeqAtLog = switchUserSeq.get()
+                switchSettledAtLog = settledSwitchSeq == switchSeqAtLog
                 val ui = _uiStateFlow.value
                 claimAtLog = syncSetRepKey(ui).claim
                 // The held step, whoever is active now: a Work-In rotation may have moved on from
@@ -5622,11 +5634,13 @@ class SwonalRepository(
         val rotated = rotation != null && switchUser(
             rotation.rotatedToUserId,
             // Not over a lifter picked since the log began (a profile tap during the save or the
-            // refresh above): still the lifter who logged, and no switch requested since. Nor once
+            // refresh above): still the lifter who logged, and no switch requested since. Nor over
+            // a tap made before the log began that isn't shown yet (still on its way). Nor once
             // a step, exercise or workout change has applied since, or the kiosk no longer shows
             // that set (read under telemetryLock, where those apply).
             onlyIf = { switchSeqBefore ->
-                switchSeqBefore == switchSeqAtLog && _uiStateFlow.value.activeUser?.id == lifterId &&
+                switchSeqBefore == switchSeqAtLog && switchSettledAtLog && settledSwitchSeq == switchSeqBefore &&
+                    _uiStateFlow.value.activeUser?.id == lifterId &&
                     appliedExerciseChangeSeq == appliedAtLog &&
                     _uiStateFlow.value.showsSet(sessionId, exerciseId, lifterId, setNumber)
             }

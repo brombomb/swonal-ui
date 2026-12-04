@@ -2938,6 +2938,38 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a lifter tap still on its way when a phone's set is logged isn't overtaken by the Work-In rotation`() = withRepo {
+        startRepo()
+        val cam = repo.localEngine.createUser("Cam").id
+        val sessionId = workInFreeLift()
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true))
+        val camLoaded = CompletableDeferred<Unit>()
+        val releaseCam = CompletableDeferred<Unit>()
+        val first = AtomicBoolean(true)
+        // Cam's tap is registered but held before it is shown; later switches pass straight through.
+        repo.afterSwitchAccessoriesLoadedForTest = {
+            if (first.getAndSet(false)) {
+                camLoaded.complete(Unit)
+                releaseCam.await()
+            }
+        }
+        repo.switchUser(cam)
+        withTimeout(5_000) { camLoaded.await() }
+        assertEquals(userId("Alex"), repo.uiStateFlow.value.activeUser?.id, "Cam isn't shown yet")
+        withEmbeddedServer { port ->
+            val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 50.0)
+            assertEquals(201, code, "$body")
+            assertTrue(body["partnerRotation"].let { it == null || it is JsonNull }, "no rotation started: $body")
+        }
+        releaseCam.complete(Unit)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id == userId("Alex")) delay(20) }
+        delay(300) // room for a later switch to commit
+        assertEquals(cam, repo.uiStateFlow.value.activeUser?.id, "the lifter's tap stands")
+        assertEquals(cam, repo.localEngine.getSessionState().activeUserId)
+        assertNull(repo.owedWeightForTest(), "no partner weight owed")
+    }
+
+    @Test
     fun `no Work-In rotation from a phone once the kiosk shows another lifter than the one who logged`() = withRepo {
         startRepo()
         val sessionId = workInFreeLift()
