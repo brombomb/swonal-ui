@@ -1717,8 +1717,11 @@ class SwonalDatabase(
      * Closes the connection between queries: waits under [dbMutex] for a [withDb] / [withTx]
      * block already running (closing the native handle under a statement being prepared on it
      * is a use-after-free in the bundled SQLite), then closes it for good; later blocks throw
-     * [DatabaseClosedException]. Blocks the calling thread for at most that one in-flight
-     * block (a lock wait in it is bounded by busy_timeout).
+     * [DatabaseClosedException]. Blocks the calling thread until it gets [dbMutex], with no
+     * fixed deadline: the mutex is fair, so blocks already queued on it run before the close,
+     * and busy_timeout bounds only a wait for SQLite's file lock, not how long a query runs.
+     * Nothing in the app calls it today (only [com.swonal.kiosk.net.SwonalRepository.stop]
+     * does, and nothing calls that); a main-thread caller would have to allow for that wait.
      *
      * Must not be called from inside a [withDb] / [withTx] block or from a coroutine holding
      * [dbMutex]: the mutex isn't reentrant, so that would deadlock. Calling it on a thread a
