@@ -557,17 +557,41 @@ export async function createSwonalServer(
           // A load the client flagged itself (an app-made load, which a kiosk owes when it is refused).
           const clientFlagged =
             (type === 'set_weight' || type === 'set_accessory') && msg.require_disengaged === true;
+          // A flagged set_accessory gets the same two cached checks as any set_weight (below), so a daemon
+          // older than the flag (v2.10.0) never switches the attachment under load or with its board link
+          // down. An unflagged one is the lifter's explicit pick: the daemon turns the weight off first.
+          if (type === 'set_accessory' && clientFlagged && daemonConnected) {
+            const code = latestTelemetry.weight_enabled ? 'ENGAGED' : daemonBoardLinkLost ? 'LINK_LOST' : null;
+            if (code) {
+              client.send(
+                JSON.stringify({
+                  type: 'error',
+                  code,
+                  command: 'set_accessory',
+                  message:
+                    code === 'ENGAGED'
+                      ? 'Cannot change the attachment from remote WebSocket while resistance is engaged'
+                      : 'Refused: motor board link lost (reconnecting)',
+                })
+              );
+              return;
+            }
+          }
           if (type === 'set_weight') {
-            // A remote set_weight never changes the resistance while the weight is engaged. An unflagged one
-            // is refused here at once while telemetry shows the weight engaged, coded like the daemon's
-            // refusal so a client can tell which of its commands it answers. That frame can be stale (a
-            // kiosk Weight On the daemon ran a moment ago), so every set_weight goes to the daemon flagged
-            // require_disengaged (below): the daemon checks weight_enabled when it runs and refuses it (code
-            // ENGAGED, or LINK_LOST); the first refusal after this forward goes to this client as it came, and to
-            // the others marked "origin": "other-client" (see relayClientRefusal); a later one, before another
-            // set_weight is forwarded, goes as it came to every client with a set_weight forwarded in the last
-            // 10 s, and marked to the rest (see relayUnattributedRefusal).
-            if (latestTelemetry.weight_enabled && msg.require_disengaged !== true) {
+            // A remote set_weight never changes the resistance while the weight is engaged. Any one, flagged
+            // or not, is refused here at once while telemetry shows the weight engaged, coded like the
+            // daemon's refusal so a client can tell which of its commands it answers (a kiosk owes a flagged
+            // load it made and sends it again on a later frame reading the weight off). Flagged ones too: a
+            // daemon older than the flag (v2.10.0) would apply them, and server-app can't tell its version.
+            // That frame can be stale (a kiosk Weight On the daemon ran a moment ago), so every set_weight
+            // goes to the daemon flagged require_disengaged (below): the daemon checks weight_enabled when it
+            // runs and refuses it (code ENGAGED, or LINK_LOST); the first refusal after this forward goes to
+            // this client as it came, and to the others marked "origin": "other-client" (see
+            // relayClientRefusal); a later one, before another set_weight is forwarded, goes as it came to
+            // every client with a set_weight forwarded in the last 10 s, and marked to the rest (see
+            // relayUnattributedRefusal). With no daemon socket a flagged load is answered LINK_LOST below
+            // instead (nothing reached the motor), whatever the last cached frame read.
+            if (latestTelemetry.weight_enabled && (daemonConnected || !clientFlagged)) {
               client.send(
                 JSON.stringify({
                   type: 'error',
@@ -578,10 +602,11 @@ export async function createSwonalServer(
               );
               return;
             }
-            // The same while the daemon's last frame reports its motor-board link down: the daemon would refuse
-            // it (LINK_LOST) anyway, and answering here keeps it from dropping a held rotation weight it never
-            // replaces. With no daemon socket, there is no such frame and this check is skipped.
-            if (daemonConnected && daemonBoardLinkLost && msg.require_disengaged !== true) {
+            // The same while the daemon's last frame reports its motor-board link down, flagged or not: the
+            // daemon would refuse it (LINK_LOST) anyway (one older than the flag would queue it behind the
+            // reconnect), and answering here keeps it from dropping a held rotation weight it never replaces.
+            // With no daemon socket, there is no such frame and this check is skipped.
+            if (daemonConnected && daemonBoardLinkLost) {
               client.send(
                 JSON.stringify({
                   type: 'error',

@@ -96,7 +96,7 @@ describe('remote set_weight forwarded to the daemon', () => {
     expect(err.origin).toBeUndefined();
   });
 
-  it("refuses an unflagged one at once with LINK_LOST while the daemon's frames report the board link down", async () => {
+  it("refuses any one at once with LINK_LOST while the daemon's frames report the board link down", async () => {
     daemonSocket!.send(JSON.stringify({ type: 'telemetry', weight_enabled: false, link_lost: true, target_weight_lb: 40 }));
     await until('the link-lost frame relayed', () => received.some((m) => m.type === 'telemetry' && m.link_lost === true));
     try {
@@ -104,10 +104,20 @@ describe('remote set_weight forwarded to the daemon', () => {
       await until('the refusal', () => received.some((m) => m.type === 'error'));
       expect(received.find((m) => m.type === 'error')).toMatchObject({ code: 'LINK_LOST', command: 'set_weight' });
       expect(received.find((m) => m.type === 'error')!.origin).toBeUndefined();
-      // A flagged one still goes to the daemon, which answers it itself.
+      // A flagged one too (a daemon older than the flag would queue it behind the reconnect), and a
+      // flagged set_accessory: refused to the sender only, nothing forwarded.
+      received.length = 0;
       client.send(JSON.stringify({ type: 'set_weight', weight_lb: 64, require_disengaged: true }));
-      await until('the flagged forward', () => toDaemon.some((m) => m.type === 'set_weight'));
-      expect(toDaemon.filter((m) => m.type === 'set_weight').map((m) => m.weight_lb)).toEqual([64]);
+      await until('the flagged refusal', () => received.some((m) => m.type === 'error'));
+      expect(received.find((m) => m.type === 'error')).toMatchObject({ code: 'LINK_LOST', command: 'set_weight' });
+      expect(received.find((m) => m.type === 'error')!.origin).toBeUndefined();
+      received.length = 0;
+      client.send(JSON.stringify({ type: 'set_accessory', accessory: 'BAR', require_disengaged: true }));
+      await until('the flagged attachment refusal', () => received.some((m) => m.type === 'error'));
+      expect(received.find((m) => m.type === 'error')).toMatchObject({ code: 'LINK_LOST', command: 'set_accessory' });
+      expect(received.find((m) => m.type === 'error')!.origin).toBeUndefined();
+      await new Promise((r) => setTimeout(r, 100));
+      expect(toDaemon.filter((m) => m.type === 'set_weight' || m.type === 'set_accessory')).toHaveLength(0);
     } finally {
       daemonSocket!.send(JSON.stringify({ type: 'telemetry', weight_enabled: false, link_lost: false, target_weight_lb: 40 }));
       await until('the link-back frame relayed', () =>
