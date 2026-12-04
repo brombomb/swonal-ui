@@ -1366,6 +1366,29 @@ class RepCountPromptRepositoryTest {
     }
 
     @Test
+    fun `a set that admits a started queued workout's session clears the queue even if another workout starts before its failing admission ends`() {
+        // The set already put that workout in History: another start before the failed write
+        // returns must not make the kiosk forget it, or Start Queued would run it a second time.
+        withQueuedAdmissionFailingWhile(
+            during = { r, sessionId ->
+                r.localEngine.logSet(
+                    sessionId = sessionId, userId = "u-sam", exerciseId = r.uiStateFlow.value.activeExerciseId!!,
+                    setNumber = 1, weightLb = 25.0, repsCompleted = 6
+                )
+                r.startWorkoutTemplate(samRoutine())
+                val deadline = System.currentTimeMillis() + 10_000
+                while (System.currentTimeMillis() < deadline &&
+                    r.localEngine.getSessionState().activeSessionId.let { it == null || it == sessionId }
+                ) delay(10)
+                assertNotEquals(sessionId, r.localEngine.getSessionState().activeSessionId, "the other workout didn't start")
+            }
+        ) { r, server, one, sessionId ->
+            assertQueuedStartCleared(r, server, one)
+            assertTrue(sessionId in runBlocking { r.localEngine.listSessions("u-sam") }.map { it.id }, "not admitted")
+        }
+    }
+
+    @Test
     fun `a Finish that admits a started queued workout's session while its failing admission is in flight clears the queue`() {
         // Once finished, the session is no longer active as the start ends: it must still leave the
         // queue, or the banner and the server would offer the finished workout again.

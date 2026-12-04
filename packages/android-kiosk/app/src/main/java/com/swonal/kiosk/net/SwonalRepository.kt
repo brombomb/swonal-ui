@@ -4607,8 +4607,8 @@ class SwonalRepository(
 
     /**
      * The started queued workout whose session admission failed while it is still the active
-     * session (or one its finish, still saving, left): it stays queued until a set or a finish admits that session ([onSessionAdmitted]),
-     * then leaves the queue as an admitted start does. Dropped once another workout start or
+     * session (or one its finish, still saving, left): it stays queued until a set or a finish
+     * admits that session ([onSessionAdmitted]), then leaves the queue as an admitted start does. Dropped once another workout start or
      * session is made active, or the session's finish fails (put away without admission), and on
      * [stop]. Guarded by [telemetryLock].
      */
@@ -4642,6 +4642,8 @@ class SwonalRepository(
                 if (stillItsSession) unadmittedQueuedStart = UnadmittedQueuedStart(started, sessionId!!)
                 return
             }
+            // A set or finish that admitted it meanwhile already cleared it ([onSessionAdmitted]).
+            if (admittedQueuedStart === started) return
             admittedQueuedStart = started
             clearStartedQueuedWorkoutLocked(started)
         }
@@ -4655,10 +4657,15 @@ class SwonalRepository(
      */
     private fun onSessionAdmitted(sessionId: String) {
         val started = synchronized(telemetryLock) {
-            // The start's own admission is still being written: if it fails, this one stands.
-            if (queuedStartAdmitting != null && queuedStartAdmittingSessionId == sessionId) {
+            // The start's own admission is still being written: this one already admitted the
+            // session, so it leaves the queue now, not when that write ends (another start before
+            // then would put the session away and forget this admission).
+            val admitting = queuedStartAdmitting
+            if (admitting != null && queuedStartAdmittingSessionId == sessionId) {
                 queuedStartAdmittedMeanwhile = true
-                return
+                if (admittedQueuedStart === admitting) return
+                admittedQueuedStart = admitting
+                return@synchronized admitting.takeIf { clearStartedQueuedWorkoutLocked(it) }
             }
             val pending = unadmittedQueuedStart?.takeIf { it.sessionId == sessionId } ?: return
             unadmittedQueuedStart = null
