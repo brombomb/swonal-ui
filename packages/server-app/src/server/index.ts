@@ -712,7 +712,10 @@ export async function createSwonalServer(
           const sec = Number(msg.seconds ?? 60);
           sessionCoordinator.setRestTimer(Date.now() + sec * 1000);
         } else if (type === 'clear_queued_workout') {
-          void clearPendingQueuedWorkout();
+          // A kiosk clearing the workout it just started names it, so a workout queued since stays
+          // queued. With no queuedAt (a user's dismiss, an older client) whatever is queued is cleared.
+          const queuedAt = typeof msg.queuedAt === 'string' && msg.queuedAt ? msg.queuedAt : undefined;
+          void clearPendingQueuedWorkout(queuedAt);
         } else if (type === 'music_updated') {
           broadcastToClients(msg);
         }

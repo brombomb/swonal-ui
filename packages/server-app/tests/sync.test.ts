@@ -6,8 +6,9 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_USERS } from '../prisma/seed';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
-import { queueWorkoutForSession } from '../src/server/mcp/mcpServer';
+import { clearPendingQueuedWorkout, queueWorkoutForSession } from '../src/server/mcp/mcpServer';
 import { createRotatingSqliteBackup } from '../src/server/services/backupService';
+import { sessionCoordinator } from '../src/server/services/sessionState';
 
 describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
   let srv: SwonalServerHandle;
@@ -221,6 +222,67 @@ describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
     const pullAfter = await fetch(`${baseUrl}/api/sync/pull?since=0`);
     const afterJson = (await pullAfter.json()) as { pendingQueuedWorkout: unknown };
     expect(afterJson.pendingQueuedWorkout).toBeNull();
+  });
+
+  it('clears a queued workout on /ws only when clear_queued_workout names it by queuedAt', async () => {
+    const seededTpl = await prisma.workoutTemplate.findFirst({ where: { deletedAt: null } });
+    expect(seededTpl).not.toBeNull();
+    const queue = () =>
+      queueWorkoutForSession({ userId: DEFAULT_USERS.USER_ONE_ID, templateId: seededTpl!.id });
+
+    // A starts on the kiosk; B is queued before A's clear reaches the server.
+    const a = await queue();
+    let b = await queue();
+    while (b.queuedAt === a.queuedAt) b = await queue();
+
+    const ws = new WebSocket(`${wsUrl}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      ws.once('open', () => resolve());
+      ws.once('error', reject);
+    });
+    // The server handles /ws messages in order and answers ping at once, so the pong means the
+    // clear before it was handed to the queue lock; the no-op clear after it waits for that lock.
+    const send = async (msg: Record<string, unknown>) => {
+      const pong = new Promise<void>((resolve) => {
+        const onMessage = (raw: WebSocket.RawData) => {
+          if (raw.toString().includes('"pong"')) {
+            ws.off('message', onMessage);
+            resolve();
+          }
+        };
+        ws.on('message', onMessage);
+      });
+      ws.send(JSON.stringify(msg));
+      ws.send(JSON.stringify({ type: 'ping' }));
+      await pong;
+      await clearPendingQueuedWorkout('1999-01-01T00:00:00.000Z');
+    };
+    const pendingQueuedAt = async () => {
+      const res = await fetch(`${baseUrl}/api/sync/pull?since=0`);
+      const json = (await res.json()) as { pendingQueuedWorkout: { queuedAt: string } | null };
+      return json.pendingQueuedWorkout?.queuedAt ?? null;
+    };
+
+    try {
+      // A's clear leaves B queued, in the database and in the session state.
+      await send({ type: 'clear_queued_workout', queuedAt: a.queuedAt });
+      expect(await pendingQueuedAt()).toBe(b.queuedAt);
+      expect(sessionCoordinator.getState().queuedWorkout?.queuedAt).toBe(b.queuedAt);
+
+      // B's own clear clears it.
+      await send({ type: 'clear_queued_workout', queuedAt: b.queuedAt });
+      expect(await pendingQueuedAt()).toBeNull();
+      expect(sessionCoordinator.getState().queuedWorkout).toBeNull();
+
+      // A clear with no queuedAt (a user's dismiss, an older client) clears whatever is queued.
+      const c = await queue();
+      expect(await pendingQueuedAt()).toBe(c.queuedAt);
+      await send({ type: 'clear_queued_workout' });
+      expect(await pendingQueuedAt()).toBeNull();
+      expect(sessionCoordinator.getState().queuedWorkout).toBeNull();
+    } finally {
+      ws.close();
+    }
   });
 
   it('propagates soft-delete tombstones via /api/sync/pull and /api/sync/restore-bundle and creates rotating SQLite backups', async () => {
