@@ -96,6 +96,27 @@ class PreparedSessionSyncDbTest {
     }
 
     @Test
+    fun `discardUnusedSession keeps a session a finish completed`() = runBlocking {
+        val db = SwonalDatabase(":memory:")
+        try {
+            val user = db.createUser("Bea")
+            // Control: an empty session not yet synced is dropped.
+            val unused = db.createSession(user.id, null)
+            db.discardUnusedSession(unused.id)
+            assertEquals(0L, db.rowCount(unused.id), "an unused session stayed")
+
+            // A Finish completed it before the log that made it rolled back.
+            val finished = db.createSession(user.id, null)
+            assertNotNull(db.markSessionCompleted(finished.id))
+            db.discardUnusedSession(finished.id)
+            assertEquals(1L, db.rowCount(finished.id), "the completed session was dropped")
+            assertNotNull(db.getSessionWithLogs(finished.id)!!.completedAt)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
     fun `a prepared session is left out of listSessions until it is marked dirty or dropped`() = runBlocking {
         val db = SwonalDatabase(":memory:")
         try {

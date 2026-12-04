@@ -25,6 +25,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -35,6 +36,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The "No reps counted" prompt covers WEIGHT OFF, so it never opens while a Weight On tap may still
@@ -445,6 +447,43 @@ class RepCountPromptWeightOnTest {
         assertEquals(null, repo.uiStateFlow.value.sessionState.activeSessionId, "the session stayed shown")
         assertEquals(null, repo.localEngine.getSessionState().activeSessionId, "the session stayed active")
         assertTrue(runBlocking { repo.localEngine.listSessions("u-alex") }.isEmpty(), "the empty session stayed")
+    }
+
+    @Test
+    fun `a Finish while a confirmed count's Free Lift session is made keeps the finished session`() {
+        connectStreamingOff()
+        repo.logCompletedSet()
+        awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
+        // The log has made its Free Lift session; the lifter taps Finish before the save. The Finish
+        // completes that session and ends the set (closing the prompt), so the log then rolls back.
+        val sessionId = AtomicReference<String?>(null)
+        val finished = CountDownLatch(1)
+        repo.afterFinishWorkoutForTest = { finished.countDown() }
+        repo.beforeConfirmedCountSaveForTest = {
+            repo.beforeConfirmedCountSaveForTest = null
+            sessionId.set(repo.uiStateFlow.value.sessionState.activeSessionId)
+            repo.finishWorkout()
+            finished.await(10, TimeUnit.SECONDS)
+        }
+        try {
+            repo.confirmRepCount(8)
+            awaitTrue("message saying nothing was logged") {
+                effects.any { it is KioskEffect.ShowMessage && it.message.startsWith("The set changed while the rep prompt was open") }
+            }
+            assertEquals(0L, finished.count, "the Finish did not run inside the log")
+            val id = sessionId.get()
+            assertNotNull(id, "the log made no session")
+            assertTrue(
+                effects.any { it is KioskEffect.ShowWorkoutSummary && it.session.id == id },
+                "the Finish showed no summary for the session"
+            )
+            assertTrue(loggedReps.isEmpty(), "the count was saved after the Finish: $loggedReps")
+            val stored = runBlocking { repo.localEngine.listSessions("u-alex") }.singleOrNull { it.id == id }
+            assertNotNull(stored, "the finished session was dropped")
+            assertNotNull(stored!!.completedAt)
+        } finally {
+            repo.afterFinishWorkoutForTest = null
+        }
     }
 
     @Test

@@ -1496,13 +1496,14 @@ class SwonalDatabase(
     /**
      * Removes session [sessionId] if it holds no sets and hasn't been synced yet (dirty_sync = 1).
      * For a workout start that never applied: no event, no sync, nothing in history. A row that
-     * already synced, or that a set reached, is left as it is.
+     * already synced, that a set reached, or that a finish completed (a Finish that landed while a
+     * log was about to drop the session it made: the workout summary shows it), is left as it is.
      */
     suspend fun discardUnusedSession(sessionId: String) = withTx { c ->
         c.prepare(
             """
             DELETE FROM workout_sessions
-            WHERE id = ? AND dirty_sync = 1
+            WHERE id = ? AND dirty_sync = 1 AND completed_at IS NULL
               AND NOT EXISTS (SELECT 1 FROM set_logs WHERE session_id = ?)
             """.trimIndent()
         ).useStmt { s ->
