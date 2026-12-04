@@ -64,6 +64,8 @@ class RepCountPromptRepositoryTest {
     private val disableCalls = AtomicInteger(0)
     private val effects = CopyOnWriteArrayList<KioskEffect>()
     private val loggedReps = CopyOnWriteArrayList<Int>()
+    /** Set once a test's failing-write trigger is installed ([assertInjectedWriteFailure]). */
+    private val completionTriggerInstalled = AtomicBoolean(false)
     private lateinit var mockDaemon: NanoWSD
     private lateinit var localDaemon: LocalDaemonFailSafeClient
     private lateinit var repo: SwonalRepository
@@ -896,6 +898,7 @@ class RepCountPromptRepositoryTest {
                             "BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END"
                     )
                 }
+                completionTriggerInstalled.set(true)
             }
             var thrown: Throwable? = null
             awaitTrue("the complete route went ahead") {
@@ -907,7 +910,7 @@ class RepCountPromptRepositoryTest {
                 }
                 result !is SwonalRepository.RemoteFinish.Refused
             }
-            assertTrue(thrown != null, "the failed write did not reach the route")
+            assertInjectedWriteFailure(thrown)
             assertEquals(sessionId, r.localEngine.getSessionState().activeSessionId, "the engine dropped the unfinished workout")
             assertEquals(sessionId, r.uiStateFlow.value.sessionState.activeSessionId, "the kiosk stopped showing the unfinished workout")
             val engine = r.localEngine.getSessionState()
@@ -988,7 +991,10 @@ class RepCountPromptRepositoryTest {
                             "BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END"
                     )
                 }
+                completionTriggerInstalled.set(true)
             }
+            val putBackRan = AtomicBoolean(false)
+            r.beforePutBackUiForTest = { putBackRan.set(true) }
             var thrown: Throwable? = null
             awaitTrue("the complete route went ahead") {
                 val result = try {
@@ -999,7 +1005,8 @@ class RepCountPromptRepositoryTest {
                 }
                 result !is SwonalRepository.RemoteFinish.Refused
             }
-            assertTrue(thrown != null, "the failed write did not reach the route")
+            assertInjectedWriteFailure(thrown)
+            assertTrue(putBackRan.get(), "the failed finish never put its session back")
             val engine = r.localEngine.getSessionState()
             assertEquals("S2", engine.activeSessionId, "the failed finish overwrote the newer session")
             assertEquals("ex-2", engine.activeExerciseId)
@@ -1039,7 +1046,10 @@ class RepCountPromptRepositoryTest {
                             "BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END"
                     )
                 }
+                completionTriggerInstalled.set(true)
             }
+            val putBackRan = AtomicBoolean(false)
+            r.beforePutBackUiForTest = { putBackRan.set(true) }
             var thrown: Throwable? = null
             awaitTrue("the complete route went ahead") {
                 val result = try {
@@ -1050,7 +1060,8 @@ class RepCountPromptRepositoryTest {
                 }
                 result !is SwonalRepository.RemoteFinish.Refused
             }
-            assertTrue(thrown != null, "the failed write did not reach the route")
+            assertInjectedWriteFailure(thrown)
+            assertTrue(putBackRan.get(), "the failed finish never put its session back")
             assertNotEquals(
                 sessionId,
                 r.uiStateFlow.value.sessionState.activeSessionId,
@@ -1064,9 +1075,20 @@ class RepCountPromptRepositoryTest {
                 r.uiStateFlow.value.sessionState.activeSessionId == "S2"
             }
         } finally {
+            r.beforePutBackUiForTest = null
             r.sessionMirrorForTest = null
             daemon.stop()
         }
+    }
+
+    /**
+     * [thrown] is the completion write's failure the test's trigger injects, not any other error: a
+     * SQLite error, once the trigger was installed (the hook ran to its end). Its message can't be
+     * checked: android.database.SQLException is a stub in unit tests.
+     */
+    private fun assertInjectedWriteFailure(thrown: Throwable?) {
+        assertTrue(completionTriggerInstalled.get(), "the failing-write trigger was never installed: $thrown")
+        assertTrue(thrown is androidx.sqlite.SQLiteException, "not the injected write failure: $thrown")
     }
 
     @Test
@@ -1096,6 +1118,7 @@ class RepCountPromptRepositoryTest {
                             "BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END"
                     )
                 }
+                completionTriggerInstalled.set(true)
             }
             // After the engine has the old session back, another session is activated (as a Free Lift
             // first set's new session is, without telemetryLock) before the kiosk's copy is put back.
@@ -1110,7 +1133,7 @@ class RepCountPromptRepositoryTest {
                 }
                 result !is SwonalRepository.RemoteFinish.Refused
             }
-            assertTrue(thrown != null, "the failed write did not reach the route")
+            assertInjectedWriteFailure(thrown)
             assertNotEquals(
                 sessionId,
                 r.uiStateFlow.value.sessionState.activeSessionId,
@@ -1157,6 +1180,7 @@ class RepCountPromptRepositoryTest {
                             "BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END"
                     )
                 }
+                completionTriggerInstalled.set(true)
             }
             // Inside the put-back's engine-locked step (the engine has the old session back, so it is
             // kept): an activation starts on another thread, as a Free Lift first set's new session
@@ -1192,7 +1216,7 @@ class RepCountPromptRepositoryTest {
                 }
                 result !is SwonalRepository.RemoteFinish.Refused
             }
-            assertTrue(thrown != null, "the failed write did not reach the route")
+            assertInjectedWriteFailure(thrown)
             assertTrue(hookRan.get(), "the put-back did not reach its engine-locked UI write")
             val t = activation!!
             t.join(5_000)
