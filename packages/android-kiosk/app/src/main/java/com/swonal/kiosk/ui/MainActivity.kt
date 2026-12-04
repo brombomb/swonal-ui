@@ -69,6 +69,7 @@ import com.swonal.kiosk.ui.dialogs.MusicPickerDialog
 import com.swonal.kiosk.ui.dialogs.PostWorkoutSummaryDialog
 import com.swonal.kiosk.ui.dialogs.ProfileStyleDialog
 import com.swonal.kiosk.ui.dialogs.RepCountDialog
+import com.swonal.kiosk.ui.dialogs.showRepPromptClosedNotice
 import com.swonal.kiosk.ui.dialogs.SafetyDisclaimerDialog
 import com.swonal.kiosk.ui.dialogs.SwocialDialog
 import com.swonal.kiosk.ui.dialogs.WeightKeypadDialog
@@ -125,6 +126,8 @@ class MainActivity : AppCompatActivity() {
     private var lastAccessory: String = ""
     private var confirmedAccessoryExerciseId: String? = null
     private var confirmedAccessoryName: String? = null
+    /** Lifter who confirmed the attachment: another lifter (Work-In handover, profile switch) confirms again. */
+    private var confirmedAccessoryUserId: String? = null
     private var lastModeKey: String = ""
     private var lastSymStatus: SymmetryStatus? = null
     private var lastSymBadgeText: String = ""
@@ -702,9 +705,10 @@ class MainActivity : AppCompatActivity() {
         binding.btnArmSync.setOnClickListener { openArmGuide(binding.btnArmInfo) }
         binding.btnArmInfo.setOnClickListener { anchor -> openArmGuide(anchor) }
         val confirmAttachment: (String) -> Unit = { acc ->
-            val curExId = repo.uiStateFlow.value.activeExercise?.id
-            confirmedAccessoryExerciseId = curExId
+            val curUi = repo.uiStateFlow.value
+            confirmedAccessoryExerciseId = curUi.activeExercise?.id
             confirmedAccessoryName = acc
+            confirmedAccessoryUserId = curUi.activeUser?.id
             lastAccessory = ""
             repo.setAccessory(acc)
             renderAccessoryButtonsIfChanged(acc)
@@ -755,7 +759,7 @@ class MainActivity : AppCompatActivity() {
         binding.overloadReadyPill.setOnClickListener {
             val sug = repo.uiStateFlow.value.overloadSuggestion ?: return@setOnClickListener
             if (sug.ready && sug.recommendedWeightLb >= Units.MIN_WEIGHT_LB) {
-                repo.setWeight(sug.recommendedWeightLb, allowWhileEngaged = false)
+                repo.setWeight(sug.recommendedWeightLb, allowWhileEngaged = false, byLifter = true)
             }
         }
 
@@ -1007,19 +1011,32 @@ class MainActivity : AppCompatActivity() {
                                 Toast.makeText(this@MainActivity, effect.message, Toast.LENGTH_SHORT).show()
                             }
                             is KioskEffect.ConfirmReps -> {
-                                showDialogOnce("rep_count") { RepCountDialog.newInstance(effect.suggestedReps) }
+                                val open = supportFragmentManager.findFragmentByTag("rep_count") as? RepCountDialog
+                                if (open != null && open.promptId != effect.promptId) {
+                                    // An older prompt's dialog is still up (its close is posted but
+                                    // hasn't run): refuse this newer prompt, as a second dialog
+                                    // can't be shown over it. The old dialog then closes itself
+                                    // (it is no longer the open prompt) and logs nothing.
+                                    repo.closeRepPrompt(effect.promptId)
+                                } else {
+                                    showDialogOnce("rep_count") {
+                                        RepCountDialog.newInstance(effect.suggestedReps, effect.promptId)
+                                    }
+                                }
                             }
                             is KioskEffect.DismissRepPrompt -> {
-                                val open = supportFragmentManager.findFragmentByTag("rep_count")
-                                    as? androidx.fragment.app.DialogFragment
-                                if (open != null) {
-                                    open.dismissAllowingStateLoss()
-                                    Toast.makeText(
-                                        this@MainActivity,
-                                        "The set was logged or the workout ended elsewhere. Nothing more to log.",
-                                        Toast.LENGTH_SHORT
-                                    ).show()
-                                }
+                                // Its set ended elsewhere (a phone's log, the workout's end), or the
+                                // weight may be coming on: it is modal and must not cover WEIGHT OFF.
+                                // A show() just queued (ConfirmReps right before) is committed first,
+                                // so the lookup finds it. Posted, never run inline: this collector
+                                // runs on Main.immediate, so an effect emitted from inside a fragment
+                                // transaction (the dialog's own safety close in onStart, while its
+                                // show() is executing) would otherwise flush the FragmentManager
+                                // re-entrantly, which throws. A posted message runs after the
+                                // transaction (and after the show() commit already queued). Only
+                                // this prompt's dialog: a newer prompt's (another id) is left open.
+                                val promptId = effect.promptId
+                                window.decorView.post { dismissRepPromptDialog(promptId) }
                             }
                         }
                     }
@@ -1640,6 +1657,12 @@ class MainActivity : AppCompatActivity() {
         val exId = ui.activeExercise?.id.orEmpty()
         val targetAcc = ui.activeAccessory ?: "HANDLES"
         val norm = activeAccessory.uppercase(Locale.US)
+        // A confirmation is the confirming lifter's own: the next lifter has to confirm again
+        if (confirmedAccessoryExerciseId != null && confirmedAccessoryUserId != ui.activeUser?.id) {
+            confirmedAccessoryExerciseId = null
+            confirmedAccessoryName = null
+            confirmedAccessoryUserId = null
+        }
         val isConfirmed = confirmedAccessoryExerciseId == exId && confirmedAccessoryName == targetAcc
         val cacheKey = "$exId|$targetAcc|$norm|$isConfirmed"
         if (cacheKey == lastAccessory) return
@@ -2262,6 +2285,21 @@ class MainActivity : AppCompatActivity() {
                 "Press WEIGHT OFF, check the motor connection, and try again."
         }
         Toast.makeText(ctx, message, Toast.LENGTH_LONG).show()
+    }
+
+    /**
+     * Closes the "No reps counted" dialog of prompt [promptId] ([KioskEffect.DismissRepPrompt]), if it
+     * is open; never call it inside a fragment transaction.
+     */
+    private fun dismissRepPromptDialog(promptId: String) {
+        if (isDestroyed) return
+        val fm = supportFragmentManager
+        if (!fm.isStateSaved && !fm.isDestroyed) fm.executePendingTransactions()
+        val open = fm.fragments.filterIsInstance<RepCountDialog>().filter { it.promptId == promptId }
+        if (open.isEmpty()) return
+        open.forEach { it.dismissAllowingStateLoss() }
+        // Only when it dismissed one: a dialog that closed itself first already told the lifter.
+        showRepPromptClosedNotice(this)
     }
 
     private fun showDialogOnce(tag: String, factory: () -> androidx.fragment.app.DialogFragment) {

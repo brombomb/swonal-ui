@@ -2,12 +2,13 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import WebSocket from 'ws';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_USERS } from '../prisma/seed';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
-import { queueWorkoutForSession } from '../src/server/mcp/mcpServer';
+import { clearPendingQueuedWorkout, queueWorkoutForSession } from '../src/server/mcp/mcpServer';
 import { createRotatingSqliteBackup } from '../src/server/services/backupService';
+import { sessionCoordinator } from '../src/server/services/sessionState';
 
 describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
   let srv: SwonalServerHandle;
@@ -221,6 +222,140 @@ describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
     const pullAfter = await fetch(`${baseUrl}/api/sync/pull?since=0`);
     const afterJson = (await pullAfter.json()) as { pendingQueuedWorkout: unknown };
     expect(afterJson.pendingQueuedWorkout).toBeNull();
+  });
+
+  it('clears a queued workout on /ws only when clear_queued_workout names it by queuedAt', async () => {
+    const seededTpl = await prisma.workoutTemplate.findFirst({ where: { deletedAt: null } });
+    expect(seededTpl).not.toBeNull();
+    const queue = () =>
+      queueWorkoutForSession({ userId: DEFAULT_USERS.USER_ONE_ID, templateId: seededTpl!.id });
+
+    // A starts on the kiosk; B is queued before A's clear reaches the server.
+    const a = await queue();
+    let b = await queue();
+    while (b.queuedAt === a.queuedAt) b = await queue();
+
+    const ws = new WebSocket(`${wsUrl}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      ws.once('open', () => resolve());
+      ws.once('error', reject);
+    });
+    // The server handles /ws messages in order and answers ping at once, so the pong means the
+    // clear before it was handed to the queue lock; the no-op clear after it waits for that lock.
+    const send = async (msg: Record<string, unknown>) => {
+      const pong = new Promise<void>((resolve) => {
+        const onMessage = (raw: WebSocket.RawData) => {
+          if (raw.toString().includes('"pong"')) {
+            ws.off('message', onMessage);
+            resolve();
+          }
+        };
+        ws.on('message', onMessage);
+      });
+      ws.send(JSON.stringify(msg));
+      ws.send(JSON.stringify({ type: 'ping' }));
+      await pong;
+      await clearPendingQueuedWorkout('1999-01-01T00:00:00.000Z');
+    };
+    const pendingQueuedAt = async () => {
+      const res = await fetch(`${baseUrl}/api/sync/pull?since=0`);
+      const json = (await res.json()) as { pendingQueuedWorkout: { queuedAt: string } | null };
+      return json.pendingQueuedWorkout?.queuedAt ?? null;
+    };
+
+    try {
+      // A's clear leaves B queued, in the database and in the session state.
+      await send({ type: 'clear_queued_workout', queuedAt: a.queuedAt });
+      expect(await pendingQueuedAt()).toBe(b.queuedAt);
+      expect(sessionCoordinator.getState().queuedWorkout?.queuedAt).toBe(b.queuedAt);
+
+      // B's own clear clears it.
+      await send({ type: 'clear_queued_workout', queuedAt: b.queuedAt });
+      expect(await pendingQueuedAt()).toBeNull();
+      expect(sessionCoordinator.getState().queuedWorkout).toBeNull();
+
+      // A clear with no queuedAt (a user's dismiss, an older client) clears whatever is queued.
+      const c = await queue();
+      expect(await pendingQueuedAt()).toBe(c.queuedAt);
+      await send({ type: 'clear_queued_workout' });
+      expect(await pendingQueuedAt()).toBeNull();
+      expect(sessionCoordinator.getState().queuedWorkout).toBeNull();
+    } finally {
+      ws.close();
+    }
+  });
+
+  it('gives two workouts queued in the same millisecond different queuedAt, so a clear for one keeps the other', async () => {
+    const seededTpl = await prisma.workoutTemplate.findFirst({ where: { deletedAt: null } });
+    expect(seededTpl).not.toBeNull();
+    const queue = () =>
+      queueWorkoutForSession({ userId: DEFAULT_USERS.USER_ONE_ID, templateId: seededTpl!.id });
+
+    // Freeze only Date, at the real now so later queuedAt values stay near the real clock:
+    // prisma, sockets and the queue lock still run on real timers.
+    const frozenAt = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(frozenAt);
+      const a = await queue();
+      const b = await queue();
+      expect(b.queuedAt).not.toBe(a.queuedAt);
+      expect(Date.parse(b.queuedAt)).toBeGreaterThan(Date.parse(a.queuedAt));
+
+      // A delayed clear for A must not take B with it.
+      await clearPendingQueuedWorkout(a.queuedAt);
+      expect(sessionCoordinator.getState().queuedWorkout?.queuedAt).toBe(b.queuedAt);
+      const row = await prisma.appSetting.findUnique({ where: { key: 'pending_queued_workout' } });
+      expect((JSON.parse(row!.value) as { queuedAt: string }).queuedAt).toBe(b.queuedAt);
+
+      // A clear with no queuedAt (a user's dismiss, an older client) still clears whatever is queued.
+      await clearPendingQueuedWorkout();
+      expect(sessionCoordinator.getState().queuedWorkout).toBeNull();
+      expect(await prisma.appSetting.findUnique({ where: { key: 'pending_queued_workout' } })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('after a restart with the clock moved back, queues a later queuedAt than the pending one, so a clear for it keeps the new one', async () => {
+    const seededTpl = await prisma.workoutTemplate.findFirst({ where: { deletedAt: null } });
+    expect(seededTpl).not.toBeNull();
+    const queue = () =>
+      queueWorkoutForSession({ userId: DEFAULT_USERS.USER_ONE_ID, templateId: seededTpl!.id });
+
+    // A was queued before a restart at T, later than anything this process has issued. After the
+    // restart only the stored row is left: the in-memory queue is empty and the issue counter is
+    // below T, as a fresh one is. The clock now reads T, or before it.
+    const base = await queue();
+    const realNow = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      for (const [hoursAhead, clockBackMs] of [
+        [1, 0],
+        [2, 5000],
+      ]) {
+        const t = realNow + hoursAhead * 60 * 60 * 1000;
+        const a = { ...base, queuedAt: new Date(t).toISOString() };
+        await prisma.appSetting.update({
+          where: { key: 'pending_queued_workout' },
+          data: { value: JSON.stringify(a) },
+        });
+        sessionCoordinator.clearQueuedWorkout();
+
+        vi.setSystemTime(t - clockBackMs);
+        const b = await queue();
+        expect(Date.parse(b.queuedAt)).toBeGreaterThan(Date.parse(a.queuedAt));
+
+        // A delayed clear for A must not take B with it.
+        await clearPendingQueuedWorkout(a.queuedAt);
+        expect(sessionCoordinator.getState().queuedWorkout?.queuedAt).toBe(b.queuedAt);
+        const row = await prisma.appSetting.findUnique({ where: { key: 'pending_queued_workout' } });
+        expect((JSON.parse(row!.value) as { queuedAt: string }).queuedAt).toBe(b.queuedAt);
+      }
+    } finally {
+      vi.useRealTimers();
+      await clearPendingQueuedWorkout();
+    }
   });
 
   it('propagates soft-delete tombstones via /api/sync/pull and /api/sync/restore-bundle and creates rotating SQLite backups', async () => {
