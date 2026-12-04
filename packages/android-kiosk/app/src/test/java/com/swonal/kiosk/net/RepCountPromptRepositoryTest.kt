@@ -75,6 +75,8 @@ class RepCountPromptRepositoryTest {
     /** Close each WebSocket right after [wsFrames], and refuse later ones (local daemon socket lost). */
     @Volatile private var dropWsAfterFrames = false
     private val wsOpens = AtomicInteger(0)
+    /** The mock daemon's open sockets, for frames a test sends mid-test. */
+    private val daemonSockets = CopyOnWriteArrayList<NanoWSD.WebSocket>()
     /** HTTP status of the daemon's disable routes; not OK means the local release fails. */
     @Volatile private var disableStatus: NanoHTTPD.Response.Status = NanoHTTPD.Response.Status.OK
     @Volatile private var disableDelayMs = 0L
@@ -105,6 +107,7 @@ class RepCountPromptRepositoryTest {
             override fun openWebSocket(handshake: IHTTPSession): WebSocket = object : WebSocket(handshake) {
                 override fun onOpen() {
                     wsOpens.incrementAndGet()
+                    daemonSockets += this
                     wsFrames.forEach { send(it) }
                     if (dropWsAfterFrames) close(WebSocketFrame.CloseCode.GoingAway, "gone", false)
                 }
@@ -250,6 +253,45 @@ class RepCountPromptRepositoryTest {
                     effects.any { it is KioskEffect.ShowMessage && it.message.contains("no motor telemetry") }
                 }
                 assertTrue(effects.none { it is KioskEffect.ConfirmReps }, "prompt opened on stale server telemetry")
+            } finally {
+                daemon.stop()
+            }
+        }
+    }
+
+    @Test
+    fun `a local frame reading the weight on closes the prompt while the server's frames are shown`() {
+        // Both links up: the server relays weight-off frames, so they are the ones shown, and a local
+        // frame is only seen by the local telemetry collector (handleTelemetryFrame skips it).
+        FakeServer().use { server ->
+            wsFrames = listOf(telemetry(repCount = 0, weightEnabled = false))
+            val daemon = newLocalDaemon(scope)
+            try {
+                val r = newRepo(scope, daemon, server.baseUrl)
+                r.start()
+                awaitTrue("the local daemon socket up") {
+                    daemon.connected.value && daemon.lastLocalTelemetry.value != null && daemonSockets.isNotEmpty()
+                }
+                awaitLiveServerTelemetry(r, server)
+                r.logCompletedSet() // nothing counted: asks
+                awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
+                val promptId = effects.filterIsInstance<KioskEffect.ConfirmReps>().single().promptId
+                assertTrue(effects.none { it is KioskEffect.DismissRepPrompt }, "the prompt closed before the weight came on")
+                assertTrue(r.uiStateFlow.value.wsConnected && r.uiStateFlow.value.daemonConnected, "the server link is down")
+                assertTrue(r.telemetryFlow.value.targetWeightLb >= 100.0, "the server's frames are not the ones shown")
+
+                daemonSockets.forEach { runCatching { it.send(telemetry(repCount = 0, weightEnabled = true)) } }
+                awaitTrue("the prompt closed") {
+                    effects.any { it is KioskEffect.DismissRepPrompt && it.promptId == promptId }
+                }
+                // The server's frame is still the one shown: the collector closed the prompt.
+                assertFalse(r.telemetryFlow.value.weightEnabled, "the local frame was shown")
+                // Its count is no longer logged.
+                r.confirmRepCount(8, promptId)
+                awaitTrue("the confirm refused") {
+                    effects.any { it is KioskEffect.ShowMessage && it.message.contains("Nothing was logged") }
+                }
+                assertTrue(loggedReps.isEmpty(), "$loggedReps")
             } finally {
                 daemon.stop()
             }
