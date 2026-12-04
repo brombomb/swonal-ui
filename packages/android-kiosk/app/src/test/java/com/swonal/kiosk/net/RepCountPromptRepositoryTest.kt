@@ -1258,9 +1258,10 @@ class RepCountPromptRepositoryTest {
 
     @Test
     fun `a Start Queued tap that reaches its start after the first start was admitted and cleared starts nothing`() {
-        // The second tap passed Start Queued's check before the first start applied, and reaches
-        // its locked step once the first one's admission has cleared both the queue and the
-        // admitting guard: the queued workout it would start is no longer queued.
+        // The second tap passed Start Queued's check before the first start applied, and goes on
+        // once the first one's admission has cleared both the queue and the admitting guard: the
+        // queued workout it would start is no longer queued. It is refused before it claims a
+        // request (so it supersedes nothing) or prepares a session.
         val one = QueuedWorkoutPayload(
             userId = "u-sam", templateName = "One", blocks = samRoutine().blocks, queuedAt = "2026-01-01T00:00:00Z"
         )
@@ -1285,12 +1286,12 @@ class RepCountPromptRepositoryTest {
         try {
             messagesBefore.set(effects.count { it is KioskEffect.ShowMessage })
             repo.startQueuedWorkout()
-            awaitTrue("the second start reached its locked step") { reachedLockedStep.get() }
+            Thread.sleep(500) // room for a second start to prepare its session and apply
         } finally {
             repo.afterStartQueuedCheckForTest = null
             repo.afterWorkoutSessionCreatedForTest = null
         }
-        Thread.sleep(500) // room for a second start to apply
+        assertFalse(reachedLockedStep.get(), "the second start prepared a session")
         assertEquals(firstSession.get(), repo.localEngine.getSessionState().activeSessionId, "a second start replaced the first")
         assertEquals(firstSession.get(), repo.uiStateFlow.value.sessionState.activeSessionId, "a second start replaced the first")
         assertEquals(sessionsBefore + 1, runBlocking { repo.localEngine.listSessions("u-sam", 100) }.size, "started twice")
@@ -1298,6 +1299,47 @@ class RepCountPromptRepositoryTest {
             messagesBefore.get(), effects.count { it is KioskEffect.ShowMessage },
             "the refused second start showed a message: $effects"
         )
+    }
+
+    @Test
+    fun `a late repeat Start Queued tap doesn't supersede another queued workout's start in flight`() {
+        // The repeat tap of One passed Start Queued's check before One's first start applied, and
+        // goes on only once One was admitted and Two, queued next, is starting. Refused as a
+        // repeat, it must not claim the change sequence first: Two's start would then be
+        // superseded and dropped, with neither applying.
+        val one = QueuedWorkoutPayload(
+            userId = "u-sam", templateName = "One", blocks = samRoutine().blocks, queuedAt = "2026-01-01T00:00:00Z"
+        )
+        val two = one.copy(templateName = "Two", queuedAt = "2026-01-01T00:00:01Z")
+        repo.localEngine.queueWorkout(one)
+        runBlocking { repo.refreshAppState() }
+        val twoPrepared = AtomicBoolean(false)
+        val releaseTwo = AtomicBoolean(false)
+        repo.afterStartQueuedCheckForTest = {
+            repo.afterStartQueuedCheckForTest = null
+            repo.startQueuedWorkout()
+            awaitTrue("One started and was admitted") {
+                repo.uiStateFlow.value.activeTemplateName == "One" && repo.uiStateFlow.value.sessionState.queuedWorkout == null
+            }
+            // Two is queued, and its start is on its way (its session prepared, not yet applied).
+            repo.handleServerMessageForTest(WsInboundMessage.WorkoutQueued(two))
+            repo.afterWorkoutSessionCreatedForTest = {
+                repo.afterWorkoutSessionCreatedForTest = null
+                twoPrepared.set(true)
+                val deadline = System.currentTimeMillis() + 10_000
+                while (!releaseTwo.get() && System.currentTimeMillis() < deadline) delay(10)
+            }
+            repo.startQueuedWorkout()
+            awaitTrue("Two's start prepared its session") { twoPrepared.get() }
+        }
+        try {
+            repo.startQueuedWorkout() // the repeat tap of One goes on from here
+        } finally {
+            releaseTwo.set(true)
+            repo.afterStartQueuedCheckForTest = null
+        }
+        awaitTrue("Two started") { repo.uiStateFlow.value.activeTemplateName == "Two" }
+        awaitTrue("Two was admitted") { repo.uiStateFlow.value.sessionState.queuedWorkout == null }
     }
 
     /**

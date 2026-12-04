@@ -4772,7 +4772,13 @@ class SwonalRepository(
         // kiosk's own start is unchanged.
         val remoteBlocked = { !disengage && (heldForBoardLink() || motorFramesStale(monotonicNowMs())) }
         if (!disengage && (loadBlockedNow() || remoteBlocked())) return
-        val request = exerciseChangeSeq.incrementAndGet()
+        // A queued workout's start claims its request in one step with the check that this workout
+        // hasn't started already: a repeat tap refused only later would still have superseded a
+        // start asked for meanwhile (another queued workout's), and neither would apply.
+        val request = if (queued == null) exerciseChangeSeq.incrementAndGet() else synchronized(telemetryLock) {
+            if (queuedStartTakenLocked(queued)) return
+            exerciseChangeSeq.incrementAndGet()
+        }
         scope.launch {
             // Never change the exercise under load: turn the weight off first (not for a remote
             // start), and start only once it reads off. Not if another start, step or pick has been
