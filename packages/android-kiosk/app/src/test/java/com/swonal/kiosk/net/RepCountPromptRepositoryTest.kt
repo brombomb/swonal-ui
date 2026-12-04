@@ -1300,6 +1300,156 @@ class RepCountPromptRepositoryTest {
         )
     }
 
+    /**
+     * On a server-synced repository, starts [one] (queued) with its session admission failing, and
+     * runs [during] with the started session while that failing admission is still in flight: the
+     * session's mark has failed, and the start is saving its lifter. Returns once the start ended.
+     */
+    private fun withQueuedAdmissionFailingWhile(
+        during: suspend (r: SwonalRepository, sessionId: String) -> Unit,
+        body: (r: SwonalRepository, server: FakeServer, one: QueuedWorkoutPayload, sessionId: String) -> Unit
+    ) {
+        FakeServer().use { server ->
+            val daemon = deadLocalDaemon()
+            try {
+                val r = newRepo(scope, daemon, server.baseUrl)
+                r.start()
+                awaitLiveServerTelemetry(r, server)
+                val one = QueuedWorkoutPayload(
+                    userId = "u-sam", templateName = "One", blocks = samRoutine().blocks, queuedAt = "2026-01-01T00:00:00Z"
+                )
+                val markFailed = AtomicBoolean(false)
+                val sessionId = AtomicReference<String?>(null)
+                val ran = AtomicBoolean(false)
+                r.localEngine.beforePersistActiveUserForTest = hook@{
+                    if (!markFailed.get()) return@hook
+                    r.localEngine.beforePersistActiveUserForTest = null
+                    try {
+                        during(r, sessionId.get()!!)
+                    } finally {
+                        ran.set(true)
+                    }
+                }
+                try {
+                    startQueuedWithAdmissionHook(r, one) {
+                        sessionId.set(r.localEngine.getSessionState().activeSessionId)
+                        markFailed.set(true)
+                        throw IOException("disk full")
+                    }
+                    awaitTrue("the set or Finish ran during the failing admission") { ran.get() }
+                } finally {
+                    r.localEngine.beforePersistActiveUserForTest = null
+                }
+                Thread.sleep(300) // room for whatever the start does after its admission
+                body(r, server, one, sessionId.get()!!)
+            } finally {
+                daemon.stop()
+            }
+        }
+    }
+
+    @Test
+    fun `a set that admits a started queued workout's session while its failing admission is in flight clears the queue`() {
+        // The set found no failed start to clear yet (its admission was still being written), and
+        // the start, once its admission failed, must not then wait for a set that already came.
+        withQueuedAdmissionFailingWhile(
+            during = { r, sessionId ->
+                r.localEngine.logSet(
+                    sessionId = sessionId, userId = "u-sam", exerciseId = r.uiStateFlow.value.activeExerciseId!!,
+                    setNumber = 1, weightLb = 25.0, repsCompleted = 6
+                )
+            }
+        ) { r, server, one, sessionId ->
+            assertQueuedStartCleared(r, server, one)
+            assertTrue(sessionId in runBlocking { r.localEngine.listSessions("u-sam") }.map { it.id }, "not admitted")
+        }
+    }
+
+    @Test
+    fun `a Finish that admits a started queued workout's session while its failing admission is in flight clears the queue`() {
+        // Once finished, the session is no longer active as the start ends: it must still leave the
+        // queue, or the banner and the server would offer the finished workout again.
+        withQueuedAdmissionFailingWhile(
+            during = { r, sessionId ->
+                val finished = AtomicBoolean(false)
+                r.afterFinishWorkoutForTest = { finished.set(true) }
+                try {
+                    r.finishWorkout()
+                    val deadline = System.currentTimeMillis() + 10_000
+                    while (!finished.get() && System.currentTimeMillis() < deadline) delay(10)
+                } finally {
+                    r.afterFinishWorkoutForTest = null
+                }
+                assertTrue(finished.get(), "the Finish didn't end")
+                assertNull(r.localEngine.getSessionState().activeSessionId, "the Finish didn't go ahead ($sessionId)")
+            }
+        ) { r, server, one, sessionId ->
+            assertQueuedStartCleared(r, server, one)
+            assertTrue(sessionId in runBlocking { r.localEngine.listSessions("u-sam") }.map { it.id }, "not admitted")
+        }
+    }
+
+    @Test
+    fun `a set of a failed queued start's session logged after another workout started leaves the queue alone`() {
+        // The other workout put that session away unadmitted: the queued workout stays queued, to
+        // be started again, and a late set of the old session (a phone's) doesn't clear it.
+        withFailedQueuedAdmission { r, server, one, sessionId ->
+            r.startWorkoutTemplate(samRoutine())
+            awaitTrue("the other workout started") {
+                r.localEngine.getSessionState().activeSessionId.let { it != null && it != sessionId }
+            }
+            Thread.sleep(300) // room for that start's admission
+            runBlocking {
+                r.localEngine.logSet(
+                    sessionId = sessionId, userId = "u-sam", exerciseId = samRoutine().blocks[0].items[0].exerciseId,
+                    setNumber = 1, weightLb = 25.0, repsCompleted = 6
+                )
+            }
+            Thread.sleep(300) // room for a clear to reach the server
+            assertEquals(one, r.localEngine.getSessionState().queuedWorkout, "the engine's queued workout was cleared")
+            assertEquals(one, r.uiStateFlow.value.sessionState.queuedWorkout, "the kiosk's queued workout was cleared")
+            assertFalse(server.received.any { "clear_queued_workout" in it }, "the server was told to clear the queue")
+        }
+    }
+
+    @Test
+    fun `Start Queued for a started workout the server queues again clears it again instead of doing nothing`() {
+        // Its clear never reached the server (its socket was down), so the server keeps the workout
+        // queued and shows it again on reconnect: a tap must not be a dead button, nor start it twice.
+        FakeServer().use { server ->
+            val daemon = deadLocalDaemon()
+            try {
+                val r = newRepo(scope, daemon, server.baseUrl)
+                r.start()
+                awaitLiveServerTelemetry(r, server)
+                val one = QueuedWorkoutPayload(
+                    userId = "u-sam", templateName = "One", blocks = samRoutine().blocks, queuedAt = "2026-01-01T00:00:00Z"
+                )
+                r.localEngine.queueWorkout(one)
+                runBlocking { r.refreshAppState() }
+                r.startQueuedWorkout()
+                awaitTrue("the start was admitted and cleared") {
+                    r.uiStateFlow.value.sessionState.queuedWorkout == null &&
+                        server.received.count { "clear_queued_workout" in it } == 1
+                }
+                val firstSession = r.localEngine.getSessionState().activeSessionId
+                val sessionsBefore = runBlocking { r.localEngine.listSessions("u-sam", 100) }.size
+                r.handleServerMessageForTest(WsInboundMessage.WorkoutQueued(one))
+                assertEquals(one, r.uiStateFlow.value.sessionState.queuedWorkout)
+                r.startQueuedWorkout()
+                awaitTrue("the clear was sent again") { server.received.count { "clear_queued_workout" in it } == 2 }
+                val clear = SwonalJson.parseToJsonElement(server.received.last { "clear_queued_workout" in it }).jsonObject
+                assertEquals(one.queuedAt, clear["queuedAt"]?.jsonPrimitive?.content, "clear sent: $clear")
+                assertNull(r.uiStateFlow.value.sessionState.queuedWorkout, "the kiosk's queued workout stayed")
+                Thread.sleep(300) // room for a second start to apply
+                assertEquals(firstSession, r.localEngine.getSessionState().activeSessionId, "a second start replaced the first")
+                assertEquals(sessionsBefore, runBlocking { r.localEngine.listSessions("u-sam", 100) }.size, "started twice")
+            } finally {
+                daemon.stop()
+            }
+        }
+    }
+
     @Test
     fun `a lifter switch closes an open rep prompt`() {
         connectWeightOff()

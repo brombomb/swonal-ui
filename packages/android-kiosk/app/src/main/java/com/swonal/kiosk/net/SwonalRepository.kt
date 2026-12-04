@@ -4530,9 +4530,22 @@ class SwonalRepository(
     fun startQueuedWorkout(disengage: Boolean = true) {
         if (_uiStateFlow.value.authRequired) return
         val queued = _uiStateFlow.value.sessionState.queuedWorkout ?: return
-        // Already started, its session still being admitted: the banner may still show it, and a
-        // second tap would start it again over the first. Checked again as the start applies.
-        if (synchronized(telemetryLock) { queuedStartTakenLocked(queued) }) return
+        // Already started: a second tap would start it again over the first. Checked again as the
+        // start applies. Still being admitted, the banner may still show it: that start clears it
+        // once admitted. Admitted, it is shown again only because the server re-sent it (the
+        // clear never reached the server, its socket being down), so it is cleared again here,
+        // and the server told again, rather than the tap doing nothing.
+        val clearAgain = synchronized(telemetryLock) {
+            when {
+                queuedStartAdmitting == queued -> return
+                admittedQueuedStart == queued -> clearStartedQueuedWorkoutLocked(queued)
+                else -> null
+            }
+        }
+        if (clearAgain != null) {
+            if (clearAgain) sendQueuedWorkoutClear(queued)
+            return
+        }
         afterStartQueuedCheckForTest?.invoke()
         // Cleared only once it has started and its session is admitted: a start refused under load
         // leaves it queued to try again.
@@ -4558,6 +4571,20 @@ class SwonalRepository(
     private var queuedStartAdmitting: QueuedWorkoutPayload? = null
 
     /**
+     * The session of [queuedStartAdmitting]'s start, set with it; null once another workout start
+     * or session is made active, or that session's finish failed (it is put away unadmitted).
+     * Guarded by [telemetryLock].
+     */
+    private var queuedStartAdmittingSessionId: String? = null
+
+    /**
+     * A set or a finish admitted [queuedStartAdmittingSessionId] while the start's own admission
+     * was still being written ([onSessionAdmitted]): if that write fails, the start counts as
+     * admitted all the same ([finishQueuedStart]). Guarded by [telemetryLock].
+     */
+    private var queuedStartAdmittedMeanwhile = false
+
+    /**
      * The last queued workout whose start was admitted and so left the queue. Each queuing has its
      * own [QueuedWorkoutPayload.queuedAt], so a start of an equal payload is a start of that same
      * queuing: a Start Queued tap that read it before it left the queue and gets to its start only
@@ -4580,7 +4607,7 @@ class SwonalRepository(
 
     /**
      * The started queued workout whose session admission failed while it is still the active
-     * session: it stays queued until a set or a finish admits that session ([onSessionAdmitted]),
+     * session (or one its finish, still saving, left): it stays queued until a set or a finish admits that session ([onSessionAdmitted]),
      * then leaves the queue as an admitted start does. Dropped once another workout start or
      * session is made active, or the session's finish fails (put away without admission), and on
      * [stop]. Guarded by [telemetryLock].
@@ -4593,16 +4620,26 @@ class SwonalRepository(
      * admission would lose both the queued request (the server drops it) and the workout (the next
      * launch's sweep drops its still-prepared, empty session). One whose admission failed stays
      * queued while it runs ([unadmittedQueuedStart]), until its first set or its finish admits the
-     * session; if neither does, the lifter can start it again.
+     * session; if neither does, the lifter can start it again. A set or finish that admitted the
+     * session while that write was still in flight ([queuedStartAdmittedMeanwhile]) already did.
      */
     private fun finishQueuedStart(started: QueuedWorkoutPayload, sessionId: String?, admitted: Boolean) {
         val clearedAll = synchronized(telemetryLock) {
-            if (queuedStartAdmitting === started) queuedStartAdmitting = null
-            if (!admitted) {
-                // Only while it is still the active session: one already replaced is put away.
-                if (sessionId != null && localEngine.getSessionState().activeSessionId == sessionId) {
-                    unadmittedQueuedStart = UnadmittedQueuedStart(started, sessionId)
-                }
+            var admittedNow = admitted
+            // Still this start's session: no other workout or session was made active since, and no
+            // finish of it failed. A finish that went ahead may have made it inactive already.
+            var stillItsSession = false
+            if (queuedStartAdmitting === started) {
+                stillItsSession = sessionId != null && queuedStartAdmittingSessionId == sessionId
+                if (stillItsSession && queuedStartAdmittedMeanwhile) admittedNow = true
+                queuedStartAdmitting = null
+                queuedStartAdmittingSessionId = null
+                queuedStartAdmittedMeanwhile = false
+            }
+            if (!admittedNow) {
+                // Only while it is still its session: one already replaced is put away. A finish
+                // still saving admits it once saved ([onSessionAdmitted]).
+                if (stillItsSession) unadmittedQueuedStart = UnadmittedQueuedStart(started, sessionId!!)
                 return
             }
             admittedQueuedStart = started
@@ -4618,6 +4655,11 @@ class SwonalRepository(
      */
     private fun onSessionAdmitted(sessionId: String) {
         val started = synchronized(telemetryLock) {
+            // The start's own admission is still being written: if it fails, this one stands.
+            if (queuedStartAdmitting != null && queuedStartAdmittingSessionId == sessionId) {
+                queuedStartAdmittedMeanwhile = true
+                return
+            }
             val pending = unadmittedQueuedStart?.takeIf { it.sessionId == sessionId } ?: return
             unadmittedQueuedStart = null
             admittedQueuedStart = pending.queued
@@ -4626,9 +4668,18 @@ class SwonalRepository(
         sendQueuedWorkoutClear(started)
     }
 
-    /** Drops [unadmittedQueuedStart] for [sessionId] (any session if null). Under [telemetryLock]. */
+    /**
+     * [sessionId] (any session if null) is put away unadmitted: drops [unadmittedQueuedStart] for
+     * it, and a start still being admitted on it no longer counts it as its session
+     * ([queuedStartAdmittingSessionId]), so a later set of it clears no queued workout. Under
+     * [telemetryLock].
+     */
     private fun dropUnadmittedQueuedStartLocked(sessionId: String? = null) {
         if (sessionId == null || unadmittedQueuedStart?.sessionId == sessionId) unadmittedQueuedStart = null
+        if (sessionId == null || queuedStartAdmittingSessionId == sessionId) {
+            queuedStartAdmittingSessionId = null
+            queuedStartAdmittedMeanwhile = false
+        }
     }
 
     /**
@@ -4787,9 +4838,13 @@ class SwonalRepository(
                         setRepTracker.onSetKey(setKeyOf(_uiStateFlow.value))
                         resetSetRepsLocked()
                         resetGen = setRepTracker.generation
-                        if (queued != null) queuedStartAdmitting = queued
-                        // The session a failed queued start left active is put away unadmitted.
+                        // The session a failed queued start left active, or one still being
+                        // admitted, is put away unadmitted.
                         dropUnadmittedQueuedStartLocked()
+                        if (queued != null) {
+                            queuedStartAdmitting = queued
+                            queuedStartAdmittingSessionId = prepared?.session?.id
+                        }
                     }
                 )
             } catch (e: CancellationException) {
