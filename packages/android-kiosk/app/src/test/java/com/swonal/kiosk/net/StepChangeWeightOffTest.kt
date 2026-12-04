@@ -295,7 +295,8 @@ class StepChangeWeightOffTest {
                 repo.refreshAppState()
                 // Motor commands go to the daemon over its WebSocket.
                 repo.localDaemon.start()
-                withTimeout(5_000) { while (!repo.localDaemon.connected.value) delay(20) }
+                // Generous: a loaded CI runner has taken over 5 s to open the mock daemon's socket.
+                withTimeout(15_000) { while (!repo.localDaemon.connected.value) delay(20) }
                 Harness(repo, messages, wsCommands, paths, confirmOff, daemonSocket, rejectExpect, healthJson, refuseLoads, onDisable).body()
             }
         } finally {
