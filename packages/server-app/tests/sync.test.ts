@@ -2,7 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import WebSocket from 'ws';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_USERS } from '../prisma/seed';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
@@ -282,6 +282,38 @@ describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
       expect(sessionCoordinator.getState().queuedWorkout).toBeNull();
     } finally {
       ws.close();
+    }
+  });
+
+  it('gives two workouts queued in the same millisecond different queuedAt, so a clear for one keeps the other', async () => {
+    const seededTpl = await prisma.workoutTemplate.findFirst({ where: { deletedAt: null } });
+    expect(seededTpl).not.toBeNull();
+    const queue = () =>
+      queueWorkoutForSession({ userId: DEFAULT_USERS.USER_ONE_ID, templateId: seededTpl!.id });
+
+    // Freeze only Date, at the real now so later queuedAt values stay near the real clock:
+    // prisma, sockets and the queue lock still run on real timers.
+    const frozenAt = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(frozenAt);
+      const a = await queue();
+      const b = await queue();
+      expect(b.queuedAt).not.toBe(a.queuedAt);
+      expect(Date.parse(b.queuedAt)).toBeGreaterThan(Date.parse(a.queuedAt));
+
+      // A delayed clear for A must not take B with it.
+      await clearPendingQueuedWorkout(a.queuedAt);
+      expect(sessionCoordinator.getState().queuedWorkout?.queuedAt).toBe(b.queuedAt);
+      const row = await prisma.appSetting.findUnique({ where: { key: 'pending_queued_workout' } });
+      expect((JSON.parse(row!.value) as { queuedAt: string }).queuedAt).toBe(b.queuedAt);
+
+      // A clear with no queuedAt (a user's dismiss, an older client) still clears whatever is queued.
+      await clearPendingQueuedWorkout();
+      expect(sessionCoordinator.getState().queuedWorkout).toBeNull();
+      expect(await prisma.appSetting.findUnique({ where: { key: 'pending_queued_workout' } })).toBeNull();
+    } finally {
+      vi.useRealTimers();
     }
   });
 

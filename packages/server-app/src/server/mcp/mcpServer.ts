@@ -296,6 +296,17 @@ export async function updateCustomWorkoutTemplate(params: {
 
 let queueMutationChain: Promise<void> = Promise.resolve();
 
+// queuedAt is the queued workout's identity: a clear that names it (the kiosk's, after it starts
+// that workout) must not remove one queued after it. Two queued in the same millisecond would
+// share a plain timestamp, so each one issued is at least a millisecond after the last.
+let lastIssuedQueuedAtMs = 0;
+
+function nextQueuedAt(): string {
+  const now = Date.now();
+  lastIssuedQueuedAtMs = now > lastIssuedQueuedAtMs ? now : lastIssuedQueuedAtMs + 1;
+  return new Date(lastIssuedQueuedAtMs).toISOString();
+}
+
 function withQueuedWorkoutLock<T>(fn: () => Promise<T>): Promise<T> {
   const run = queueMutationChain.then(fn, fn);
   queueMutationChain = run.then(
@@ -330,7 +341,7 @@ export async function queueWorkoutForSession(params: {
       templateName: template.name,
       description: template.description,
       blocks,
-      queuedAt: new Date().toISOString(),
+      queuedAt: nextQueuedAt(),
     };
     await prisma.appSetting.upsert({
       where: { key: 'pending_queued_workout' },
