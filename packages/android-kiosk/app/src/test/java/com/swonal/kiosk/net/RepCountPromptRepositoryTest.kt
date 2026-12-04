@@ -1578,6 +1578,35 @@ class RepCountPromptRepositoryTest {
     }
 
     @Test
+    fun `a client's failed finish still puts its workout back when another session is finished meanwhile`() {
+        val daemon = newLocalDaemon(scope)
+        val r = newRepo(scope, daemon)
+        try {
+            val sessionId = activeWorkout(r, daemon)
+            r.afterRemoteFinishCommitForTest = {
+                r.afterRemoteFinishCommitForTest = null
+                failCompletionWrites(r)
+            }
+            // A's write has failed; before A puts the session back, another phone finishes some
+            // other session, one the kiosk doesn't have: it has nothing to do with this workout.
+            var other: SwonalRepository.RemoteFinish? = null
+            r.beforePutBackForTest = {
+                r.beforePutBackForTest = null
+                allowCompletionWrites(r)
+                other = r.completeSessionUnlessLoaded("some-other-session")
+            }
+            failedRemoteFinish(r, sessionId)
+            assertEquals(SwonalRepository.RemoteFinish.NotFound, other)
+            assertNull(runBlocking { r.localDb.getSessionWithLogs(sessionId) }!!.completedAt)
+            assertEquals(sessionId, r.localEngine.getSessionState().activeSessionId, "the open workout was not put back")
+            assertEquals(sessionId, r.uiStateFlow.value.sessionState.activeSessionId, "the kiosk no longer shows the open workout")
+        } finally {
+            r.beforePutBackForTest = null
+            daemon.stop()
+        }
+    }
+
+    @Test
     fun `a client's failed finish yields to the kiosk's Finish tapped meanwhile`() {
         val daemon = newLocalDaemon(scope)
         val r = newRepo(scope, daemon)

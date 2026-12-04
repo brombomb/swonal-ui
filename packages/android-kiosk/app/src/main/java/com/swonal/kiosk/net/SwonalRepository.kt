@@ -672,11 +672,19 @@ class SwonalRepository(
      */
     private var finishHolds = 0
     /**
-     * Counts the finishes that went ahead (the kiosk's own and every client's not refused). A remote
-     * finish whose write failed puts its session back only if none went ahead since it took the
-     * session ([completeSessionUnlessLoaded]). Guarded by [telemetryLock].
+     * Counts the kiosk's own finishes ([finishWorkoutInternal]). A remote finish whose write failed
+     * puts its session back only if none went ahead since it took the session, nor another client's
+     * finish of that same session ([remoteFinishSeqs]): [completeSessionUnlessLoaded]. Guarded by
+     * [telemetryLock].
      */
     private var finishEpoch = 0L
+    /**
+     * Per session id, the last remote finish of it not refused ([completeSessionUnlessLoaded]): a
+     * second one (a phone retrying) stops the first one's put-back; a finish of another session
+     * doesn't. An entry is removed by the finish that holds it once it is done. Guarded by [telemetryLock].
+     */
+    private val remoteFinishSeqs = HashMap<String, Long>()
+    private var remoteFinishSeq = 0L
     private val autoCompleteTimer = AutoCompleteSetTimer()
     private var autoCompleteTickSec = 0
     /** What the countdown belonged to when it ran out; checked again before the deferred log. */
@@ -5952,21 +5960,27 @@ class SwonalRepository(
      * goes to the caller), unless another session has become active in the engine meanwhile (the
      * kiosk's copy is then left for the session mirror to bring the newer one, even if it has not yet), but the reps dropped stay dropped: holding them again would reopen that Log
      * Set race. It is not put back either once another finish went ahead after it took the session
-     * (the kiosk's Finish, or any client's finish not refused, such as a phone retrying this one:
-     * [finishEpoch]), or once its row reads completed (read before the lock). A Skip Rest made
-     * meanwhile can still get the rest timer back. Once the completion is saved, a later step failing leaves the workout finished. The completion write
-     * is not cancellable: once the session has been taken, it is either saved or put back. Another session is finished as before and leaves the current set alone.
+     * (the kiosk's Finish: [finishEpoch], or another client's finish of this same session not
+     * refused, such as a phone retrying this one: [remoteFinishSeqs]; a finish of another session
+     * doesn't count), or once its row reads completed (read before the lock). A Skip Rest made
+     * meanwhile can still get the rest timer back. Once the completion is saved, a later step
+     * failing leaves the workout finished. The completion write is not cancellable: once the session
+     * has been taken, it is saved, or put back unless one of those exceptions holds. Another session
+     * is finished as before and leaves the current set alone.
      */
     suspend fun completeSessionUnlessLoaded(sessionId: String): RemoteFinish {
         var engineTook: SharedSessionState? = null
         var uiHad = false
         var myEpoch = 0L
+        var mySeq = 0L
         val refusal = synchronized(telemetryLock) {
             if (isShownSession(sessionId)) remoteChangeRefusal()?.let { return@synchronized it }
-            // Every finish that goes ahead counts, even of a session not shown: a second finish of
-            // this same session (a phone retrying) finds it already taken and must still stop the
-            // first one's put-back.
-            myEpoch = ++finishEpoch
+            myEpoch = finishEpoch
+            // Every finish of this session that goes ahead counts, even once it is no longer shown:
+            // a second finish of it (a phone retrying) finds it already taken and must still stop
+            // the first one's put-back. A finish of another session never does.
+            mySeq = ++remoteFinishSeq
+            remoteFinishSeqs[sessionId] = mySeq
             _uiStateFlow.update {
                 if (it.sessionState.activeSessionId != sessionId) return@update it
                 uiHad = true
@@ -5998,7 +6012,7 @@ class SwonalRepository(
         // completed (a sync pull): the finished workout would come back as active and take sets.
         // Runs under [telemetryLock].
         fun putBackLocked(stillOpen: Boolean) {
-            if (finishEpoch != myEpoch || !stillOpen) return
+            if (finishEpoch != myEpoch || remoteFinishSeqs[sessionId] != mySeq || !stillOpen) return
             engineTook?.let { localEngine.restoreActiveSession(it) }
             if (!uiHad) return
             beforePutBackUiForTest?.invoke()
@@ -6033,23 +6047,29 @@ class SwonalRepository(
             synchronized(telemetryLock) { putBackLocked(stillOpen) }
         }
         var saved = false
-        val completed = try {
-            // Not cancellable: the session has been taken, so the write must run to its end, saved or
-            // failed. A cancellation could otherwise land before the commit (waiting for the DB mutex,
-            // or entering its IO context) and leave no active workout with the row unfinished, or after
-            // the commit but before [onSaved], where putting the session back would be wrong.
-            withContext(NonCancellable) {
-                localEngine.completeSession(sessionId, onSaved = { saved = true })
+        try {
+            val completed = try {
+                // Not cancellable: the session has been taken, so the write must run to its end, saved
+                // or failed. A cancellation could otherwise land before the commit (waiting for the DB
+                // mutex, or entering its IO context) and leave no active workout with the row
+                // unfinished, or after the commit but before [onSaved], where putting the session back
+                // would be wrong.
+                withContext(NonCancellable) {
+                    localEngine.completeSession(sessionId, onSaved = { saved = true })
+                }
+            } catch (e: Throwable) {
+                if (!saved) putBack()
+                throw e
             }
-        } catch (e: Throwable) {
-            if (!saved) putBack()
-            throw e
+            if (completed == null) {
+                putBack()
+                return RemoteFinish.NotFound
+            }
+            return RemoteFinish.Completed(completed)
+        } finally {
+            // Done with this session: its entry goes, unless a later finish of it holds it now.
+            synchronized(telemetryLock) { if (remoteFinishSeqs[sessionId] == mySeq) remoteFinishSeqs.remove(sessionId) }
         }
-        if (completed == null) {
-            putBack()
-            return RemoteFinish.NotFound
-        }
-        return RemoteFinish.Completed(completed)
     }
 
     /**
@@ -6110,7 +6130,7 @@ class SwonalRepository(
             // session. Both are held off until the routine is cleared and the reps left on the
             // counter are handed to the finished workout (below), so only a new rep arms the countdown.
             finishHolds++
-            // A remote finish's put-back now yields to this one ([completeSessionUnlessLoaded]).
+            // A remote finish's put-back now yields to this one, of whichever session ([completeSessionUnlessLoaded]).
             finishEpoch++
             sessionId = expectedSessionId ?: cur.sessionState.activeSessionId
             prHits = cur.sessionPrHits
