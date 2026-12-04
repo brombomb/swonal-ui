@@ -244,6 +244,20 @@ class LocalWorkoutEngine(
         return updateSessionState { copy(queuedWorkout = null) }
     }
 
+    /**
+     * Clears the queued workout only if it is [started] (or none is queued), in one step under the
+     * state lock: a workout queued since [started] was read is newer, and stays. True unless another
+     * workout is queued.
+     */
+    fun clearQueuedWorkoutIf(started: QueuedWorkoutPayload): Boolean {
+        var kept = false
+        updateSessionState {
+            val q = queuedWorkout
+            if (q == null || q == started) copy(queuedWorkout = null) else { kept = true; this }
+        }
+        return !kept
+    }
+
     // --- Users CRUD ---
 
     suspend fun listUsers(): List<User> = db.listUsers()

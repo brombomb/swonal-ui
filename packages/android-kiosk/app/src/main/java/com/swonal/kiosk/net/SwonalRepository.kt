@@ -4446,8 +4446,30 @@ class SwonalRepository(
             blocks = queued.blocks,
             preferredUserId = queued.userId.takeIf { it.isNotBlank() },
             disengage = disengage,
-            onStarted = { clearQueuedWorkout() }
+            onStarted = { clearStartedQueuedWorkout(queued) }
         )
+    }
+
+    /**
+     * Clears the queued workout once [started] has started, but only while it is still the one
+     * queued: a workout another client queued after this start was asked for (the router only
+     * queues one while a start is on its way) is newer, and stays queued, in the engine, on screen
+     * and on the server. The engine's and the kiosk's copies are each checked and cleared in one
+     * step under [telemetryLock] (the engine's state lock inside it); the server is told only if
+     * neither holds another workout.
+     */
+    private fun clearStartedQueuedWorkout(started: QueuedWorkoutPayload) {
+        val clearedAll = synchronized(telemetryLock) {
+            val engineCleared = localEngine.clearQueuedWorkoutIf(started)
+            var uiCleared = false
+            _uiStateFlow.update {
+                val q = it.sessionState.queuedWorkout
+                uiCleared = q == null || q == started
+                if (q == started) it.copy(sessionState = it.sessionState.copy(queuedWorkout = null)) else it
+            }
+            engineCleared && uiCleared
+        }
+        if (clearedAll) sendWs(buildJsonObject { put("type", "clear_queued_workout") })
     }
 
     fun clearQueuedWorkout() {

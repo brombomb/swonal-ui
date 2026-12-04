@@ -992,6 +992,36 @@ class RepCountPromptRepositoryTest {
     }
 
     @Test
+    fun `a workout queued after a start was asked for and before it applies stays queued`() {
+        val one = QueuedWorkoutPayload(
+            userId = "u-sam", templateName = "One", blocks = samRoutine().blocks, queuedAt = "2026-01-01T00:00:00Z"
+        )
+        val two = one.copy(templateName = "Two", queuedAt = "2026-01-01T00:00:01Z")
+        repo.localEngine.queueWorkout(one)
+        runBlocking { repo.refreshAppState() }
+        assertEquals("One", repo.uiStateFlow.value.sessionState.queuedWorkout?.templateName)
+        // Between Start Queued and the start applying (its session is made, its step not yet shown),
+        // a phone queues another workout.
+        val queuedMeanwhile = AtomicBoolean(false)
+        repo.afterWorkoutSessionCreatedForTest = {
+            repo.afterWorkoutSessionCreatedForTest = null
+            repo.localEngine.queueWorkout(two)
+            repo.refreshAppState()
+            queuedMeanwhile.set(true)
+        }
+        try {
+            repo.startQueuedWorkout()
+            awaitTrue("the queued workout started") { repo.uiStateFlow.value.activeTemplateName == "One" }
+        } finally {
+            repo.afterWorkoutSessionCreatedForTest = null
+        }
+        Thread.sleep(200) // room for whatever the start does after it applies
+        assertTrue(queuedMeanwhile.get(), "the phone's queue never ran during the start")
+        assertEquals(two, repo.localEngine.getSessionState().queuedWorkout, "the start cleared the newer queued workout")
+        assertEquals(two, repo.uiStateFlow.value.sessionState.queuedWorkout)
+    }
+
+    @Test
     fun `a lifter switch closes an open rep prompt`() {
         connectWeightOff()
         val promptId = openPromptWithoutWeightOn(repo)
