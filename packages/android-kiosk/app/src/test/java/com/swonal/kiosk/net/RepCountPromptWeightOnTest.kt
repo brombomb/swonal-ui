@@ -457,6 +457,35 @@ class RepCountPromptWeightOnTest {
         assertTrue(loggedReps.isEmpty(), "a count was logged on a stale 'off': $loggedReps")
     }
 
+    @Test
+    fun `a frame reading on that ends a stall never leaves its stamp vouching for the stale off before it`() {
+        openPromptOverFreshOffFrames()
+        // No frame for over a second with the socket still open: only a fresh frame lets the prompt stay.
+        Thread.sleep(MotorAccessoryGate.TELEMETRY_FRESH_MS + 300L)
+        assertTrue(localDaemon.connected.value, "the stall watchdog dropped the link first")
+        assertFalse(repo.repPromptMayStayOpen(), "the stalled 'off' still let the prompt stay")
+
+        // Inside the daemon client, between the engaged frame's two writes (frame and stamp): what a
+        // check running there (the save's last check) would see. Records only: the hook runs on the
+        // socket's reader thread.
+        val mayStayOpenThere = CopyOnWriteArrayList<Boolean>()
+        val stampAheadOfFrame = CopyOnWriteArrayList<Boolean>()
+        localDaemon.betweenTelemetryWritesForTest = { frame ->
+            if (frame.weightEnabled) {
+                mayStayOpenThere += repo.repPromptMayStayOpen()
+                stampAheadOfFrame += localDaemon.isLastTelemetryFresh(200L) && localDaemon.lastLocalTelemetry.value !== frame
+            }
+        }
+        try {
+            sendFrame(telemetry(weightEnabled = true))
+            awaitTrue("the hook ran with the engaged frame") { mayStayOpenThere.isNotEmpty() }
+        } finally {
+            localDaemon.betweenTelemetryWritesForTest = null
+        }
+        assertEquals(listOf(false), stampAheadOfFrame.toList(), "a fresh stamp vouched for the frame before it")
+        assertEquals(listOf(false), mayStayOpenThere.toList(), "the prompt could stay open on the stale 'off' while the engaged frame came in")
+    }
+
     /**
      * The local daemon socket is up and streams frames reading the weight off (the repository isn't
      * started: its own collector doesn't handle them, as in RepCountPromptRepositoryTest).

@@ -4654,8 +4654,9 @@ class SwonalRepository(
      * For the "No reps counted" prompt: the local daemon's current connection (its first frame
      * reconciled) sent a frame within [MotorAccessoryGate.TELEMETRY_FRESH_MS], by the daemon
      * client's own stamp, so also before the repository's collector has handled it. The weight state
-     * itself is read from that frame by [isWeightCurrentlyEngaged]. A stalled stream's last frame
-     * is not fresh. Lock-free.
+     * itself is read from that frame by [isWeightCurrentlyEngaged]; the client stamps a frame only
+     * once it is published, so a fresh stamp never vouches for the frame before it. A stalled
+     * stream's last frame is not fresh. Lock-free.
      */
     private fun localFrameFresh(): Boolean =
         localDaemon.hasReconciledCurrentConnection() &&
