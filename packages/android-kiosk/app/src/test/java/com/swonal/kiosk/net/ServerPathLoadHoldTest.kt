@@ -89,6 +89,12 @@ class ServerPathLoadHoldTest {
          * sender only.
          */
         val refuseUnflaggedWeight = AtomicBoolean(false)
+        /**
+         * While set, an unflagged set_weight is refused as `server-app` relays the daemon's refusal of
+         * it (it forwards every client set_weight flagged) with the board link down: LINK_LOST,
+         * unmarked, to the sender only.
+         */
+        val refuseUnflaggedWeightLinkLost = AtomicBoolean(false)
         val accessory = AtomicReference("HANDLES")
         val weightLb = AtomicReference(25.0)
         /** While set, the server turns away new sockets (the kiosk's reconnects). */
@@ -116,6 +122,10 @@ class ServerPathLoadHoldTest {
                             if (type != "set_accessory" && type != "set_weight") return
                             if (type == "set_weight" && !obj.flagged() && refuseUnflaggedWeight.get()) {
                                 webSocket.send("""{"type":"error","code":"ENGAGED","command":"set_weight","message":"$SERVER_ENGAGED_MESSAGE"}""")
+                                return
+                            }
+                            if (type == "set_weight" && !obj.flagged() && refuseUnflaggedWeightLinkLost.get()) {
+                                webSocket.send("""{"type":"error","code":"LINK_LOST","command":"set_weight","message":"Refused: motor board link lost (reconnecting)"}""")
                                 return
                             }
                             val code = refuse.get()
@@ -434,6 +444,82 @@ class ServerPathLoadHoldTest {
         assertTrue(!repo.loadRefusalBackoffForTest(), "an unflagged refusal started the refusal backoff")
         assertEquals(listOf(SERVER_ENGAGED_MESSAGE), messages.toList())
         assertNull(repo.owedWeightForTest())
+    }
+
+    @Test
+    fun `the lifter's own weight refused with LINK_LOST through the server is told, starts no backoff and owes nothing`() {
+        val fake = FakeServer()
+        // No local daemon link: the lifter's weight goes through the server only.
+        val noDaemon = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(404)
+            }
+            start()
+        }
+        cleanup += { runCatching { fake.socket?.close(1000, "done") }; runCatching { fake.server.shutdown() } }
+        cleanup += { runCatching { noDaemon.shutdown() } }
+        val ticking = AtomicBoolean(true)
+        val ticker = Thread {
+            while (ticking.get()) {
+                fake.socket?.let { runCatching { it.send("""{"type":"daemon_status","connected":true}""") } }
+                fake.socket?.let { runCatching { it.send(fake.frame()) } }
+                Thread.sleep(40)
+            }
+        }.apply { isDaemon = true; start() }
+        cleanup += { ticking.set(false); ticker.join(2_000) }
+
+        val tempDir = Files.createTempDirectory("swonal-unflagged-link-lost-test-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefsStore = MemoryPrefs()
+        val context = object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): File = tempDir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefsStore
+            override fun getApplicationContext(): Context = this
+        }
+        val prefs = SwonalPreferences(context).also {
+            it.syncMode = SyncMode.SERVER_SYNC
+            it.syncServerUrl = fake.baseUrl
+        }
+        val repo = SwonalRepository(
+            prefs = prefs,
+            scope = scope,
+            apiClientOverride = SwonalApiClient(baseUrlProvider = { fake.baseUrl }),
+            localDaemonOverride = LocalDaemonFailSafeClient(
+                daemonBaseUrlProvider = { "http://127.0.0.1:${noDaemon.port}" },
+                scope = scope,
+                uiAliveCheck = { true }
+            ),
+            localDbPath = ":memory:",
+            seedCatalogJson = SEED,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        cleanup += { tempDir.deleteRecursively() }
+        cleanup += { scope.cancel() }
+        cleanup += { runCatching { repo.stop() } }
+        val messages = CopyOnWriteArrayList<String>()
+        scope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            repo.effectsFlow.collect { if (it is KioskEffect.ShowMessage) messages += it.message }
+        }
+        repo.start()
+        waitUntil("the server link up", timeoutMs = LINK_UP_TIMEOUT_MS) {
+            val ui = repo.uiStateFlow.value
+            ui.wsConnected && ui.daemonConnected && ui.exercisesLoaded && !ui.authRequired && ui.activeAccessory != null
+        }
+        Thread.sleep(500) // startup's own sends are done
+        assertTrue(!repo.loadRefusalBackoffForTest(), "no backoff before the refusal")
+
+        // The lifter's +5 (unflagged) reaches the server, which forwards it flagged; the daemon,
+        // its board link down, refuses it.
+        fake.refuseUnflaggedWeightLinkLost.set(true)
+        fake.received.clear()
+        messages.clear()
+        repo.stepWeight(5.0)
+        waitUntil({ "the lifter told (shown $messages)" }) { LIFTER_WEIGHT_MOTOR_LINK in messages }
+        assertTrue(fake.loads("set_weight").none { it.flagged() }, "${fake.received}")
+        assertTrue(!repo.loadRefusalBackoffForTest(), "the lifter's own refused weight started the refusal backoff")
+        assertNull(repo.owedWeightForTest())
+        Thread.sleep(200) // room for a further (unexpected) message
+        assertEquals(listOf(LIFTER_WEIGHT_MOTOR_LINK), messages.toList())
     }
 
     @Test
