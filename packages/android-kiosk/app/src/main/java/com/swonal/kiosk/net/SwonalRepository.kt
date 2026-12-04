@@ -1997,6 +1997,10 @@ class SwonalRepository(
      * [live] false: a server frame replayed from the server's cache. It is shown, but plays no cues,
      * isn't reconciled and doesn't stamp lastServerTelemetryAtMs, so nothing is admitted on it.
      */
+    /** Unit tests only: runs once a frame's arrival is stamped, before it takes [frameAdmissionLock]; no locks held. */
+    @Volatile
+    internal var afterFrameArrivedForTest: (() -> Unit)? = null
+
     private fun handleTelemetryFrame(
         frame: TelemetryFrame,
         source: TelemetrySource,
@@ -2005,6 +2009,7 @@ class SwonalRepository(
     ) {
         // Read before the locks: a frame held up behind a long locked step still dates from when it came in.
         val arrivedAtMs = monotonicNowMs()
+        afterFrameArrivedForTest?.invoke()
         synchronized(frameAdmissionLock) { handleTelemetryFrameLocked(frame, source, live, beforeFlush, arrivedAtMs) }
     }
 
@@ -3872,7 +3877,8 @@ class SwonalRepository(
      * go in. Otherwise a frame built before both (Next, then Prev within one frame) can show the old
      * load, while the motor takes the first send and refuses this one.
      *
-     * Nor does a frame that comes in within [WEIGHT_SHOWN_AFTER_SEND_MS] of the send: it can have
+     * Nor does a frame that comes in before the send or within [WEIGHT_SHOWN_AFTER_SEND_MS] after
+     * it (one that came in before, then waited for the locks while the send went out, included): it can have
      * been built before the daemon had it, on another client's pick of the same load (then another,
      * and an engage), and the daemon's refusal of this send would find nothing to owe. A frame later
      * than that was built after the daemon had the send (its refusal comes back within
@@ -3897,7 +3903,8 @@ class SwonalRepository(
         synchronized(weightSendLock) {
             val sent = lastWeightSend ?: return
             if (!sent.requireDisengaged || sent.via !== via || !sent.command.isShownBy(frame)) return
-            if ((now - sent.atMs) in 0L until WEIGHT_SHOWN_AFTER_SEND_MS) return
+            // Negative too: a frame that came in before the send, then waited for the locks while it went out.
+            if (now - sent.atMs < WEIGHT_SHOWN_AFTER_SEND_MS) return
             val afterLoadBefore = sent.loadBefore?.isSameLoadAs(sent.command) != false || sent.loadBeforeShownOn === via
             if (!afterLoadBefore) return
             lastWeightSend = null

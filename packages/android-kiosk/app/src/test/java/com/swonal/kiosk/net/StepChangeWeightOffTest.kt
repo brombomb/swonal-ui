@@ -2403,6 +2403,50 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a frame that came in before the kiosk's flagged weight went out doesn't retire it`() = withRepo {
+        startRepo()
+        fun frame(on: Boolean, lb: Double) =
+            """{"type":"telemetry","weight_enabled":$on,"accessory":"HANDLES","target_weight_lb":$lb}"""
+        daemonSends(frame(on = false, lb = 25.0))
+        withTimeout(5_000) { while (repo.telemetryFlow.value.targetWeightLb != 25.0 || !repo.weightOffConfirmedForTest()) delay(10) }
+        clearCommands()
+        assertEquals(MotorSend.SENT, repo.setWeight(20.0, allowWhileEngaged = false))
+        withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(10) }
+        // Past the time a frame built before the send can still be on its way: 20 went in.
+        delay(1_100)
+        daemonSends(frame(on = false, lb = 20.0))
+        withTimeout(5_000) { while (repo.telemetryFlow.value.targetWeightLb != 20.0) delay(10) }
+        // A frame showing another client's 30 comes in (its arrival stamped), then waits for the
+        // locks while the kiosk's own 30 goes out: it arrived before the send, so it predates it.
+        val arrived = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val once = java.util.concurrent.atomic.AtomicBoolean(false)
+        repo.afterFrameArrivedForTest = {
+            if (once.compareAndSet(false, true)) {
+                arrived.countDown()
+                release.await(5, java.util.concurrent.TimeUnit.SECONDS)
+            }
+        }
+        daemonSends(frame(on = false, lb = 30.0))
+        withContext(Dispatchers.IO) { assertTrue(arrived.await(5, java.util.concurrent.TimeUnit.SECONDS), "the frame came in") }
+        delay(5) // The send's stamp is later than the frame's, not the same millisecond.
+        try {
+            assertEquals(MotorSend.SENT, repo.setWeight(30.0, allowWhileEngaged = false))
+            withTimeout(5_000) { while (commands("set_weight").size < 2) delay(10) }
+        } finally {
+            release.countDown()
+        }
+        withTimeout(5_000) { while (repo.telemetryFlow.value.targetWeightLb != 30.0) delay(10) }
+        repo.afterFrameArrivedForTest = null
+        // Then the other client's 40, and the lifter engages.
+        daemonSends(frame(on = true, lb = 40.0))
+        withTimeout(5_000) { while (!repo.telemetryFlow.value.weightEnabled) delay(10) }
+        // The daemon refuses the kiosk's 30: the motor stays at 40 while 30 is shown, so it is owed.
+        daemonSends("""{"type":"error","code":"ENGAGED","command":"set_weight","message":"Refused: weight is engaged"}""")
+        awaitOwedWeight(30.0)
+    }
+
+    @Test
     fun `a refusal of the kiosk's flagged weight no frame has shown yet still owes it`() = withRepo {
         startRepo()
         fun frame(on: Boolean, lb: Double) =
