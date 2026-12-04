@@ -4524,28 +4524,47 @@ class SwonalRepository(
     fun startQueuedWorkout(disengage: Boolean = true) {
         if (_uiStateFlow.value.authRequired) return
         val queued = _uiStateFlow.value.sessionState.queuedWorkout ?: return
-        // Cleared only once it has started: a start refused under load leaves it queued to try again.
+        // Already started, its session still being admitted: the banner may still show it, and a
+        // second tap would start it again over the first. Checked again as the start applies.
+        if (synchronized(telemetryLock) { queuedStartAdmitting == queued }) return
+        // Cleared only once it has started and its session is admitted: a start refused under load
+        // leaves it queued to try again.
         startWorkoutFromBlocks(
             templateId = queued.templateId.takeIf { it.isNotBlank() },
             templateName = queued.templateName,
             blocks = queued.blocks,
             preferredUserId = queued.userId.takeIf { it.isNotBlank() },
             disengage = disengage,
-            onStarted = { clearStartedQueuedWorkout(queued) }
+            queued = queued
         )
     }
 
     /**
-     * Clears the queued workout once [started] has started, but only while it is still the one
-     * queued: a workout another client queued after this start was asked for (the router only
-     * queues one while a start is on its way) is newer, and stays queued, in the engine, on screen
-     * and on the server. The engine's and the kiosk's copies are each checked and cleared in one
-     * step under [telemetryLock] (the engine's state lock inside it); the server is told only if
-     * neither holds another workout, and is told which one ([QueuedWorkoutPayload.queuedAt]): it may
-     * have queued a newer one whose broadcast hasn't reached the kiosk yet, and keeps that one.
+     * The queued workout whose start has applied and whose session admission is still being
+     * written: Start Queued ignores it meanwhile. Set in the start's locked step, cleared once the
+     * admission is written or has failed. Guarded by [telemetryLock].
      */
-    private fun clearStartedQueuedWorkout(started: QueuedWorkoutPayload) {
+    private var queuedStartAdmitting: QueuedWorkoutPayload? = null
+
+    /**
+     * Ends [started]'s start once its session's admission was written ([admitted]) or failed: only
+     * an admitted one leaves the queue. Cleared earlier, a kiosk stopping before the admission
+     * would lose both the queued request (the server drops it) and the workout (the next launch's
+     * sweep drops its still-prepared, empty session). One whose admission failed stays queued
+     * while it runs, so the lifter can start it again.
+     *
+     * Cleared only while [started] is still the one queued: a workout another client queued after
+     * this start was asked for (the router only queues one while no routine is shown or a start is
+     * on its way) is newer, and stays queued, in the engine, on screen and on the server. The
+     * engine's and the kiosk's copies are each checked and cleared in one step under
+     * [telemetryLock] (the engine's state lock inside it); the server is told only if neither holds
+     * another workout, and is told which one ([QueuedWorkoutPayload.queuedAt]): it may have queued
+     * a newer one whose broadcast hasn't reached the kiosk yet, and keeps that one.
+     */
+    private fun finishQueuedStart(started: QueuedWorkoutPayload, admitted: Boolean) {
         val clearedAll = synchronized(telemetryLock) {
+            if (queuedStartAdmitting === started) queuedStartAdmitting = null
+            if (!admitted) return
             val engineCleared = localEngine.clearQueuedWorkoutIf(started)
             var uiCleared = false
             _uiStateFlow.update {
@@ -4580,8 +4599,9 @@ class SwonalRepository(
      *   again before its session is made and under [telemetryLock] as it applies. A weight refused
      *   after its attachment went out doesn't turn the weight off either: it stays owed. A remote
      *   start refused at any of these checks shows nothing on the kiosk: it stays queued.
-     * @param onStarted called once the workout is shown (its attachment and weight are sent first),
-     *   before its session and lifter are saved.
+     * @param queued the queued workout this starts, if any: it leaves the queue once the start's
+     *   session admission is written ([finishQueuedStart]). Not applied while that same workout's
+     *   start is still being admitted ([queuedStartAdmitting]).
      */
     private fun startWorkoutFromBlocks(
         templateId: String?,
@@ -4589,7 +4609,7 @@ class SwonalRepository(
         blocks: List<WorkoutBlock>,
         preferredUserId: String?,
         disengage: Boolean = true,
-        onStarted: (() -> Unit)? = null
+        queued: QueuedWorkoutPayload? = null
     ) {
         val steps = Units.flattenTemplateBlocks(blocks)
         if (steps.isEmpty()) {
@@ -4624,6 +4644,8 @@ class SwonalRepository(
             val prepared = runCatching { localEngine.prepareSession(uid, templateId) }.getOrNull()
             val step0 = steps[0]
             var sendResult = MotorSend.SENT
+            // Refused because this queued workout's start already applied (in its locked step).
+            var alreadyStarted = false
             // The tracker's generation once this start ended the set shown (in its locked step).
             var resetGen = -1L
             val applied = try {
@@ -4644,6 +4666,12 @@ class SwonalRepository(
                         // stale and board-link checks there too (before anything is sent, so nothing
                         // needs undoing).
                         if (remoteBlocked()) return@send false
+                        // This queued workout already started (a tap that passed Start Queued's
+                        // check just as it applied): it isn't started twice.
+                        if (queued != null && queuedStartAdmitting == queued) {
+                            alreadyStarted = true
+                            return@send false
+                        }
                         val accessory = ex0?.let { _uiStateFlow.value.accessoryFor(it, step0, uid) }
                         // A remote start never turns the weight off, also not for a weight refused after
                         // its attachment went out: that weight stays owed.
@@ -4677,6 +4705,7 @@ class SwonalRepository(
                         setRepTracker.onSetKey(setKeyOf(_uiStateFlow.value))
                         resetSetRepsLocked()
                         resetGen = setRepTracker.generation
+                        if (queued != null) queuedStartAdmitting = queued
                     }
                 )
             } catch (e: CancellationException) {
@@ -4693,7 +4722,7 @@ class SwonalRepository(
                 // never made active, so there is nothing to put back: just drop it. A remote start
                 // says nothing on the kiosk: the phone was refused, and the workout stays queued.
                 if (prepared != null) runCatching { localEngine.discardPreparedSession(prepared.session.id) }
-                if (disengage && exerciseChangeSeq.get() == request && !_uiStateFlow.value.authRequired) {
+                if (disengage && !alreadyStarted && exerciseChangeSeq.get() == request && !_uiStateFlow.value.authRequired) {
                     val msg = if (sendResult == MotorSend.NO_LINK) motorUnreachableMessage() else WEIGHT_ON_NOT_CHANGED
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
                 }
@@ -4703,12 +4732,24 @@ class SwonalRepository(
             // ended: once a newer set has begun, a late reset would zero the board under its reps.
             // The send only queues on the socket (as in logRemoteSet).
             synchronized(telemetryLock) { if (setRepTracker.generation == resetGen) resetBoardReps() }
-            // Before anything suspends too: a workout queued while the save below waits is a newer
-            // one, and must stay queued.
-            onStarted?.invoke()
             // Active and shown: mark its session for sync (and History) and save the lifter for the
-            // next launch, outside every lock. A failed save leaves the start in effect.
-            prepared?.let { p -> saveAfterPublish("Workout start not fully saved") { localEngine.persistActiveUser(p) } }
+            // next launch, outside every lock. A failed save leaves the start in effect. A queued
+            // workout leaves the queue only once its session is admitted (marked), and only if it
+            // is still the one queued: one queued while the save waits is newer, and stays. A
+            // start with no session has no admission to wait for. Cancelled (the repository
+            // stopping), it stays queued.
+            var admitted = prepared == null
+            try {
+                prepared?.let { p ->
+                    saveAfterPublish("Workout start not fully saved") {
+                        // Throws only if the mark failed: the lifter save logs its own failure.
+                        localEngine.persistActiveUser(p)
+                        admitted = true
+                    }
+                }
+            } finally {
+                if (queued != null) finishQueuedStart(queued, admitted)
+            }
             refreshOverload(uid, step0.exerciseId)
             notifyDirtySync()
         }

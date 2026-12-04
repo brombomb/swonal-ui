@@ -1061,6 +1061,113 @@ class RepCountPromptRepositoryTest {
         }
     }
 
+    /**
+     * Starts [one] (queued) on [r] with [onAdmission] run as the start's session admission is
+     * written (before the write, on the database's thread). Returns once that ran, plus room for
+     * whatever the start does after it.
+     */
+    private fun startQueuedWithAdmissionHook(r: SwonalRepository, one: QueuedWorkoutPayload, onAdmission: () -> Unit) {
+        r.localEngine.queueWorkout(one)
+        runBlocking { r.refreshAppState() }
+        assertEquals(one, r.uiStateFlow.value.sessionState.queuedWorkout)
+        val ran = AtomicBoolean(false)
+        r.localEngine.db.beforeMarkSessionDirtyForTest = hook@{
+            if (r.uiStateFlow.value.activeTemplateName != one.templateName) return@hook
+            r.localEngine.db.beforeMarkSessionDirtyForTest = null
+            try {
+                onAdmission()
+            } finally {
+                ran.set(true)
+            }
+        }
+        try {
+            r.startQueuedWorkout()
+            awaitTrue("the start's admission") { ran.get() }
+        } finally {
+            r.localEngine.db.beforeMarkSessionDirtyForTest = null
+        }
+        Thread.sleep(300) // room for whatever the start does after its admission
+    }
+
+    @Test
+    fun `a started queued workout leaves the queue only once its session is admitted`() {
+        // Cleared before the admission, a kiosk stopping in between would lose both: the server
+        // drops the queued request, and the next launch's sweep drops the still-prepared session.
+        FakeServer().use { server ->
+            val daemon = deadLocalDaemon()
+            try {
+                val r = newRepo(scope, daemon, server.baseUrl)
+                r.start()
+                awaitLiveServerTelemetry(r, server)
+                val one = QueuedWorkoutPayload(
+                    userId = "u-sam", templateName = "One", blocks = samRoutine().blocks, queuedAt = "2026-01-01T00:00:00Z"
+                )
+                val engineQueued = AtomicReference<QueuedWorkoutPayload?>(null)
+                val uiQueued = AtomicReference<QueuedWorkoutPayload?>(null)
+                val clearSent = AtomicBoolean(true)
+                startQueuedWithAdmissionHook(r, one) {
+                    engineQueued.set(r.localEngine.getSessionState().queuedWorkout)
+                    uiQueued.set(r.uiStateFlow.value.sessionState.queuedWorkout)
+                    Thread.sleep(300) // room for a clear already sent to reach the server
+                    clearSent.set(server.received.any { "clear_queued_workout" in it })
+                }
+                assertEquals(one, engineQueued.get(), "the engine's queued workout was cleared before the admission")
+                assertEquals(one, uiQueued.get(), "the kiosk's queued workout was cleared before the admission")
+                assertFalse(clearSent.get(), "the server was told to clear the queue before the admission")
+                // Once admitted, it leaves the queue everywhere.
+                awaitTrue("the start's clear reached the server") { server.received.any { "clear_queued_workout" in it } }
+                assertNull(r.localEngine.getSessionState().queuedWorkout)
+                assertNull(r.uiStateFlow.value.sessionState.queuedWorkout)
+                val sessionId = r.localEngine.getSessionState().activeSessionId
+                assertTrue(sessionId in runBlocking { r.localEngine.listSessions("u-sam") }.map { it.id }, "not admitted")
+            } finally {
+                daemon.stop()
+            }
+        }
+    }
+
+    @Test
+    fun `a started queued workout whose admission write fails stays queued`() {
+        FakeServer().use { server ->
+            val daemon = deadLocalDaemon()
+            try {
+                val r = newRepo(scope, daemon, server.baseUrl)
+                r.start()
+                awaitLiveServerTelemetry(r, server)
+                val one = QueuedWorkoutPayload(
+                    userId = "u-sam", templateName = "One", blocks = samRoutine().blocks, queuedAt = "2026-01-01T00:00:00Z"
+                )
+                startQueuedWithAdmissionHook(r, one) { throw IOException("disk full") }
+                assertEquals("One", r.uiStateFlow.value.activeTemplateName, "the start didn't stay in effect")
+                assertEquals(one, r.localEngine.getSessionState().queuedWorkout, "the engine's queued workout was cleared")
+                assertEquals(one, r.uiStateFlow.value.sessionState.queuedWorkout, "the kiosk's queued workout was cleared")
+                assertFalse(server.received.any { "clear_queued_workout" in it }, "the server was told to clear the queue")
+            } finally {
+                daemon.stop()
+            }
+        }
+    }
+
+    @Test
+    fun `Start Queued tapped again while the started queued workout is being admitted doesn't start it twice`() {
+        val one = QueuedWorkoutPayload(
+            userId = "u-sam", templateName = "One", blocks = samRoutine().blocks, queuedAt = "2026-01-01T00:00:00Z"
+        )
+        val sessionsBefore = runBlocking { repo.localEngine.listSessions("u-sam", 100) }.size
+        val firstSession = AtomicReference<String?>(null)
+        startQueuedWithAdmissionHook(repo, one) {
+            firstSession.set(repo.localEngine.getSessionState().activeSessionId)
+            // The banner may still show the workout: the lifter taps Start again.
+            repo.startQueuedWorkout()
+            Thread.sleep(300) // room for a second start to begin
+        }
+        Thread.sleep(500) // room for a second start to apply
+        assertEquals(firstSession.get(), repo.localEngine.getSessionState().activeSessionId, "a second start replaced the first")
+        assertEquals(sessionsBefore + 1, runBlocking { repo.localEngine.listSessions("u-sam", 100) }.size, "started twice")
+        assertNull(repo.localEngine.getSessionState().queuedWorkout)
+        assertNull(repo.uiStateFlow.value.sessionState.queuedWorkout)
+    }
+
     @Test
     fun `a lifter switch closes an open rep prompt`() {
         connectWeightOff()
