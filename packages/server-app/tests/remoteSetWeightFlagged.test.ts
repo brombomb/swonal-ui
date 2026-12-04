@@ -216,9 +216,10 @@ describe('remote set_weight forwarded to the daemon', () => {
     // (an idle kiosk taking it as its own would owe its old weight and put it back over P1's newer pick).
     const p1 = await openClient();
     const p2 = await openClient();
-    const realNow = Date.now.bind(Date);
+    // Attribution reads the monotonic clock, so that is the one moved.
+    const realPerf = performance.now.bind(performance);
     let offsetMs = 0;
-    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offsetMs);
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => realPerf() + offsetMs);
     const refuseBoth = (data: WebSocket.RawData) => {
       const msg = JSON.parse(data.toString()) as Record<string, unknown>;
       if (msg.type !== 'set_weight' || msg.weight_lb !== 65) return;
@@ -260,9 +261,10 @@ describe('remote set_weight forwarded to the daemon', () => {
     // reconnect, then refused it with LINK_LOST. That is past the first refusal's 5 s window, but within the
     // kiosk's own 10 s, so K still gets it unmarked (and owes its load); an idle client gets it marked.
     const idle = await openClient();
-    const realNow = Date.now.bind(Date);
+    // Attribution reads the monotonic clock, so that is the one moved.
+    const realPerf = performance.now.bind(performance);
     let offsetMs = 0;
-    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offsetMs);
+    const clock = vi.spyOn(performance, 'now').mockImplementation(() => realPerf() + offsetMs);
     try {
       client.send(JSON.stringify({ type: 'set_weight', weight_lb: 55, require_disengaged: true }));
       await until("K's set_weight forwarded", () => toDaemon.some((m) => m.type === 'set_weight' && m.weight_lb === 55));
@@ -281,6 +283,36 @@ describe('remote set_weight forwarded to the daemon', () => {
       idle.ws.close();
     }
   });
+
+  for (const [step, stepMs] of [
+    ['back', -60_000],
+    ['forward', 60_000],
+  ] as const) {
+    it(`relays a client's refusal to it as it came when the wall clock steps ${step} before the refusal`, async () => {
+      // An NTP sync or a manual clock set moves Date.now between the forward and the daemon's refusal. The refusal
+      // is still K's (a kiosk's) own: it must not reach K marked, or K drops it and never owes its refused load.
+      const idle = await openClient();
+      const realNow = Date.now.bind(Date);
+      let offsetMs = 0;
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offsetMs);
+      try {
+        client.send(JSON.stringify({ type: 'set_weight', weight_lb: 55, require_disengaged: true }));
+        await until("K's set_weight forwarded", () => toDaemon.some((m) => m.type === 'set_weight' && m.weight_lb === 55));
+        offsetMs = stepMs;
+        daemonSocket!.send(
+          JSON.stringify({ type: 'error', code: 'ENGAGED', command: 'set_weight', message: 'Refused: weight is engaged' })
+        );
+        await until('the refusal at K', () => received.some((m) => m.type === 'error'));
+        await until('the refusal at the idle client', () => idle.got.some((m) => m.type === 'error'));
+        expect(received.find((m) => m.type === 'error')).toMatchObject({ code: 'ENGAGED', command: 'set_weight' });
+        expect(received.find((m) => m.type === 'error')!.origin).toBeUndefined();
+        expect(idle.got.find((m) => m.type === 'error')).toMatchObject({ code: 'ENGAGED', origin: 'other-client' });
+      } finally {
+        clock.mockRestore();
+        idle.ws.close();
+      }
+    });
+  }
 
   it("marks a refusal of a client that has since disconnected as another client's to everyone left", async () => {
     const gone = await openClient();

@@ -311,6 +311,9 @@ export async function createSwonalServer(
   let lastSetWeightSender: { client: WebSocket; atMs: number } | null = null;
   // When the server last forwarded each /ws client's set_weight to the daemon (see relayUnattributedRefusal).
   const lastSetWeightForwardAt = new Map<WebSocket, number>();
+  // The clock both of these are read on: monotonic, so an NTP sync or a manual clock set between a forward and
+  // its refusal can't move the refusal out of its window and send it to its own sender marked as another client's.
+  const monoNowMs = () => performance.now();
 
   /**
    * Relays a daemon refusal of a client's set_weight: as it came to [sender], and marked `"origin": "other-client"`
@@ -343,7 +346,7 @@ export async function createSwonalServer(
   const relayUnattributedRefusal = (msg: Record<string, unknown>) => {
     const own = JSON.stringify(msg);
     const others = JSON.stringify({ ...msg, origin: 'other-client' });
-    const now = Date.now();
+    const now = monoNowMs();
     for (const client of browserClients) {
       if (client.readyState !== WebSocket.OPEN) continue;
       const at = lastSetWeightForwardAt.get(client);
@@ -453,7 +456,7 @@ export async function createSwonalServer(
               if (lastSetWeightSender) {
                 const { client: sender, atMs } = lastSetWeightSender;
                 lastSetWeightSender = null;
-                const age = Date.now() - atMs;
+                const age = monoNowMs() - atMs;
                 if (age >= 0 && age <= ROTATION_REFUSAL_MATCH_MS) {
                   relayClientRefusal(msg, sender);
                   return;
@@ -665,7 +668,7 @@ export async function createSwonalServer(
           // A client's weight wins over a held Work-In rotation weight.
           if (sent && type === 'set_weight') {
             rotationWeightHold.otherSetWeightSent();
-            lastSetWeightSender = { client, atMs: Date.now() };
+            lastSetWeightSender = { client, atMs: monoNowMs() };
             lastSetWeightForwardAt.set(client, lastSetWeightSender.atMs);
           }
           if (!sent && type === 'set_weight') {
