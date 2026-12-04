@@ -1951,6 +1951,7 @@ class SwonalRepository(
             if (frame.weightEnabled) dismissRepPromptLocked()
             // Not on a frame the server replays from its cache: it may predate a daemon restart.
             if (live) {
+                retireShownWeightSend(frame, source)
                 resendPendingAttachment(frame, sourceSwitched)
                 deliverOwedWeight(frame, sourceSwitched)
                 applyHeldServerExercise()
@@ -3692,6 +3693,27 @@ class SwonalRepository(
         }
         markAttachmentResendPending()
         return pendingAttachmentResend != null
+    }
+
+    /**
+     * Under [telemetryLock], for a live [frame] from [source] just made the current one: a flagged
+     * `set_weight` that link carried ([lastWeightSend]) whose load the frame shows has gone in (the
+     * daemon runs commands in order; or the motor had that load already, and a refusal would cost
+     * nothing), so no later refusal is its own. It is retired: an unmarked refusal of another
+     * client's load (`server-app` sends a second refusal to every client unmarked) owes nothing
+     * ([oweRefusedWeight]). Unflagged sends are kept for [answersUnflaggedWeight]. Takes
+     * [weightSendLock] (allowed under [telemetryLock]); no I/O.
+     */
+    private fun retireShownWeightSend(frame: TelemetryFrame, source: TelemetrySource) {
+        val via = when (source) {
+            TelemetrySource.SERVER -> serverWs
+            TelemetrySource.LOCAL -> localDaemon.currentSocket()
+            TelemetrySource.NONE -> null
+        } ?: return
+        synchronized(weightSendLock) {
+            val sent = lastWeightSend ?: return
+            if (sent.requireDisengaged && sent.via === via && sent.command.isShownBy(frame)) lastWeightSend = null
+        }
     }
 
     /**

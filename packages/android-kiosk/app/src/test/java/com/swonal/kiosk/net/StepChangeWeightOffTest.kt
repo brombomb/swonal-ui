@@ -2292,6 +2292,47 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a refusal after a frame showed the kiosk's flagged weight went in owes nothing`() = withRepo {
+        startRepo()
+        fun frame(on: Boolean, lb: Double) =
+            """{"type":"telemetry","weight_enabled":$on,"accessory":"HANDLES","target_weight_lb":$lb}"""
+        daemonSends(frame(on = false, lb = 25.0))
+        withTimeout(5_000) { while (repo.telemetryFlow.value.targetWeightLb != 25.0 || !repo.weightOffConfirmedForTest()) delay(10) }
+        clearCommands()
+        // A weight the kiosk makes itself: it goes out flagged, and the daemon takes it.
+        assertEquals(MotorSend.SENT, repo.setWeight(50.0, allowWhileEngaged = false))
+        withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(10) }
+        assertEquals(listOf("set_weight:50.0!"), motorLog().filter { it.startsWith("set_weight") })
+        // Frames show it in, then another client's pick (55), then the lifter engages.
+        daemonSends(frame(on = false, lb = 50.0))
+        daemonSends(frame(on = false, lb = 55.0))
+        daemonSends(frame(on = true, lb = 55.0))
+        withTimeout(5_000) { while (!repo.telemetryFlow.value.weightEnabled) delay(10) }
+        assertTrue(!repo.loadRefusalBackoffForTest(), "a backoff ran before the refusal")
+        // A refusal no request names comes in unmarked: not the kiosk's 50, which went in.
+        daemonSends("""{"type":"error","code":"ENGAGED","command":"set_weight","message":"Refused: weight is engaged"}""")
+        withTimeout(5_000) { while (!repo.loadRefusalBackoffForTest()) delay(5) }
+        assertNull(repo.owedWeightForTest(), "the kiosk owes a weight that went in, over another client's newer pick")
+    }
+
+    @Test
+    fun `a refusal of the kiosk's flagged weight no frame has shown yet still owes it`() = withRepo {
+        startRepo()
+        fun frame(on: Boolean, lb: Double) =
+            """{"type":"telemetry","weight_enabled":$on,"accessory":"HANDLES","target_weight_lb":$lb}"""
+        daemonSends(frame(on = false, lb = 25.0))
+        withTimeout(5_000) { while (repo.telemetryFlow.value.targetWeightLb != 25.0 || !repo.weightOffConfirmedForTest()) delay(10) }
+        clearCommands()
+        assertEquals(MotorSend.SENT, repo.setWeight(50.0, allowWhileEngaged = false))
+        withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(10) }
+        // The weight came on just before it ran: frames still show the old load.
+        daemonSends(frame(on = true, lb = 25.0))
+        withTimeout(5_000) { while (!repo.telemetryFlow.value.weightEnabled) delay(10) }
+        daemonSends("""{"type":"error","code":"ENGAGED","command":"set_weight","message":"Refused: weight is engaged"}""")
+        awaitOwedWeight(50.0)
+    }
+
+    @Test
     fun `Weight On right after a Smart Handle press no frame has shown turns the weight off instead`() = withRepo {
         startRepo()
         startRoutine()
