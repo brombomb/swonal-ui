@@ -101,6 +101,10 @@ class ServerPathLoadHoldTest {
         val weightLb = AtomicReference(25.0)
         /** While set, the server turns away new sockets (the kiosk's reconnects). */
         val rejectSockets = AtomicBoolean(false)
+        /** While set, a new socket gets no daemon_status when it opens (the server is slow to send it). */
+        val holdDaemonStatus = AtomicBoolean(false)
+        /** How many sockets the server has opened. */
+        val opens = java.util.concurrent.atomic.AtomicInteger(0)
         @Volatile var socket: WebSocket? = null
 
         init {
@@ -114,7 +118,8 @@ class ServerPathLoadHoldTest {
                     return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
                         override fun onOpen(webSocket: WebSocket, response: Response) {
                             socket = webSocket
-                            webSocket.send("""{"type":"daemon_status","connected":true}""")
+                            opens.incrementAndGet()
+                            if (!holdDaemonStatus.get()) webSocket.send("""{"type":"daemon_status","connected":true}""")
                         }
 
                         override fun onMessage(webSocket: WebSocket, text: String) {
@@ -601,6 +606,83 @@ class ServerPathLoadHoldTest {
         assertTrue(sinceLastFrameMs < MotorAccessoryGate.TELEMETRY_FRESH_MS, "too slow to test: the last frame is $sinceLastFrameMs ms old")
         assertEquals(SwonalRepository.RemoteFinish.Refused(SwonalRepository.RemoteRefusal.WEIGHT_STATE_UNKNOWN), finish)
         assertEquals(sessionId, repo.uiStateFlow.value.sessionState.activeSessionId)
+    }
+
+    @Test
+    fun `a server frame no longer vouches for the weight once the kiosk reconnects for new settings`() {
+        val fake = FakeServer()
+        // No local daemon link: the server's frames are the only ones.
+        val noDaemon = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(404)
+            }
+            start()
+        }
+        cleanup += { runCatching { fake.socket?.close(1000, "done") }; runCatching { fake.server.shutdown() } }
+        cleanup += { runCatching { noDaemon.shutdown() } }
+        val ticking = AtomicBoolean(true)
+        val linking = AtomicBoolean(true)
+        val lastFrameSentNs = java.util.concurrent.atomic.AtomicLong(0L)
+        val ticker = Thread {
+            while (ticking.get()) {
+                // The daemon's status only until the link is up: each one resets the frames' freshness.
+                if (linking.get()) fake.socket?.let { runCatching { it.send("""{"type":"daemon_status","connected":true}""") } }
+                fake.socket?.let { if (runCatching { it.send(fake.frame()) }.getOrDefault(false)) lastFrameSentNs.set(System.nanoTime()) }
+                Thread.sleep(40)
+            }
+        }.apply { isDaemon = true; start() }
+        cleanup += { ticking.set(false); ticker.join(2_000) }
+
+        val tempDir = Files.createTempDirectory("swonal-reconfigure-socket-test-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefsStore = MemoryPrefs()
+        val context = object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): File = tempDir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefsStore
+            override fun getApplicationContext(): Context = this
+        }
+        val prefs = SwonalPreferences(context).also {
+            it.syncMode = SyncMode.SERVER_SYNC
+            it.syncServerUrl = fake.baseUrl
+        }
+        val repo = SwonalRepository(
+            prefs = prefs,
+            scope = scope,
+            apiClientOverride = SwonalApiClient(baseUrlProvider = { fake.baseUrl }),
+            localDaemonOverride = LocalDaemonFailSafeClient(
+                daemonBaseUrlProvider = { "http://127.0.0.1:${noDaemon.port}" },
+                scope = scope,
+                uiAliveCheck = { true }
+            ),
+            localDbPath = ":memory:",
+            seedCatalogJson = SEED,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        cleanup += { tempDir.deleteRecursively() }
+        cleanup += { scope.cancel() }
+        cleanup += { runCatching { repo.stop() } }
+        repo.start()
+        waitUntil("the server link up", timeoutMs = LINK_UP_TIMEOUT_MS) {
+            val ui = repo.uiStateFlow.value
+            ui.wsConnected && ui.daemonConnected && ui.exercisesLoaded && !ui.authRequired && ui.activeUser != null
+        }
+        linking.set(false)
+        waitUntil("a fresh frame reads the weight off") { repo.weightOffConfirmedForTest() }
+
+        // The lifter saves the server settings again: the kiosk drops its socket and opens a new one.
+        // That server is slow to send its daemon_status, and no frame has come on the new socket.
+        ticking.set(false)
+        ticker.join(2_000)
+        val opensBefore = fake.opens.get()
+        fake.holdDaemonStatus.set(true)
+        repo.updateSyncConfiguration(SyncMode.SERVER_SYNC, fake.baseUrl, "http://127.0.0.1:${noDaemon.port}")
+        waitUntil("the new socket open") { fake.opens.get() > opensBefore && repo.uiStateFlow.value.wsConnected }
+        val sinceLastFrameMs = (System.nanoTime() - lastFrameSentNs.get()) / 1_000_000L
+        val confirmed = repo.weightOffConfirmedForTest()
+        assertTrue(sinceLastFrameMs < MotorAccessoryGate.TELEMETRY_FRESH_MS, "too slow to test: the last frame is $sinceLastFrameMs ms old")
+        assertTrue(repo.uiStateFlow.value.daemonConnected, "the old server's daemon status was cleared")
+        // The old socket's last frame, well under 1 s old, read the weight off; it speaks for nothing now.
+        assertTrue(!confirmed, "the old socket's frame still confirms the weight off on the new socket")
     }
 
     @Test

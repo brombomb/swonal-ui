@@ -1134,6 +1134,7 @@ class SwonalRepository(
         prBannerJob = null
         serverWs?.close(1000, "App stopping")
         serverWs = null
+        forgetServerTelemetry()
         cloudSyncManager.stop()
         localDaemon.stop()
         localDb.close()
@@ -1186,6 +1187,8 @@ class SwonalRepository(
         }
         serverWs?.cancel()
         serverWs = null
+        // The cancelled socket's onFailure no longer finds it current, so it won't do this.
+        forgetServerTelemetry()
         wsReconnectJob?.cancel()
         localDaemon.reconnectNow()
         scope.launch { bootstrapAndConnect() }
@@ -1663,8 +1666,9 @@ class SwonalRepository(
     }
 
     /**
-     * The server socket closed: its last frame no longer counts as fresh, even once a new socket
-     * opens (wsConnected is set there before the server's daemon_status resets the stamp).
+     * The server socket closed (or the kiosk dropped it: a watchdog, new settings, [stop]): its last
+     * frame no longer counts as fresh, even once a new socket opens (wsConnected is set there before
+     * the server's daemon_status resets the stamp).
      */
     private fun forgetServerTelemetry() {
         synchronized(frameAdmissionLock) { lastServerTelemetryAtMs = 0L }
