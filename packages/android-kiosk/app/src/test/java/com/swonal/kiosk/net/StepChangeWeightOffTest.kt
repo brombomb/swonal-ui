@@ -2732,6 +2732,98 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a Work-In rotation to a load the motor already has drops the previous lifter's owed weight`() = withRepo {
+        startRepo()
+        val sessionId = workInFreeLift()
+        // Alex's 100 goes out flagged and the daemon refuses it (the weight came on): it is owed,
+        // and the motor stays at 80.
+        daemonReports(weightOn = false)
+        refuseLoads.set("ENGAGED")
+        repo.setWeight(100.0, allowWhileEngaged = false)
+        awaitOwedWeight(100.0)
+        refuseLoads.set(null)
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, accessory = "HANDLES", targetWeightLb = 80.0))
+        // A phone logs Alex's set at 80: Bea's partner weight is 80, the load the motor already has.
+        withEmbeddedServer { port ->
+            val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 80.0)
+            assertEquals(201, code, "$body")
+            assertEquals(userId("Bea"), body["partnerRotation"]!!.jsonObject["rotatedToUserId"]!!.jsonPrimitive.content)
+        }
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+        withTimeoutOrNull(5_000) { while (repo.owedWeightForTest() != null) delay(20) }
+        assertNull(repo.owedWeightForTest(), "Alex's owed weight is still owed with Bea shown")
+        // Past the refusal's backoff, with the weight off: nothing of Alex's goes out for Bea.
+        clearCommands()
+        streamFrames(weightOn = false, forMs = 1_500)
+        assertTrue(motorLog().none { it.startsWith("set_weight:100.0") }, "Alex's weight went out for Bea: ${motorLog()}")
+    }
+
+    /**
+     * Owes 100 lb through a daemon refusal (the weight came on), still inside the refusal's backoff,
+     * with a fresh frame reading the weight off; then runs [change] (another client's start or
+     * finish). Past the backoff, with the weight off, the owed weight must not go out.
+     */
+    private suspend fun Harness.owedWeightDoesNotOutlive(change: suspend () -> Unit) {
+        refuseLoads.set("ENGAGED")
+        repo.setWeight(100.0, allowWhileEngaged = false)
+        awaitOwedWeight(100.0)
+        refuseLoads.set(null)
+        freshOffFrame()
+        assertTrue(repo.loadRefusalBackoffForTest(), "the backoff is over: the weight went out before the change")
+        change()
+        clearCommands()
+        streamFrames(weightOn = false, forMs = 1_500)
+        assertTrue(motorLog().none { it.startsWith("set_weight:100.0") }, "the owed weight went out after the change: ${motorLog()}")
+        assertNull(repo.owedWeightForTest())
+    }
+
+    @Test
+    fun `a weight owed for the workout a phone finishes doesn't go out after it`() = withRepo {
+        startRepo()
+        startRoutine()
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        owedWeightDoesNotOutlive {
+            val finish = repo.completeSessionUnlessLoaded(sessionId)
+            assertTrue(finish is SwonalRepository.RemoteFinish.Completed, "not completed: $finish")
+        }
+    }
+
+    @Test
+    fun `a weight owed for the lifter shown doesn't go out after a phone starts another lifter's session`() = withRepo {
+        startRepo()
+        startRoutine()
+        owedWeightDoesNotOutlive {
+            val start = repo.createSessionUnlessLoaded(userId("Bea"), null)
+            assertTrue(start is SwonalRepository.RemoteStart.Created, "not created: $start")
+        }
+    }
+
+    @Test
+    fun `a weight suggested for a lifter while the board link is down doesn't go out for the next lifter`() = withRepo {
+        startRepo()
+        // Bea has a best of 100 lb on the exercise shown, so picking her suggests a weight; Cal has none.
+        val exerciseId = shownExerciseId()
+        val bea = userId("Bea")
+        val beaSession = repo.localEngine.createSession(bea, null)
+        repo.localEngine.logSet(beaSession.id, bea, exerciseId, setNumber = 1, weightLb = 100.0, repsCompleted = 5)
+        repo.localEngine.completeSession(beaSession.id)
+        repo.localEngine.createUser("Cal")
+        repo.refreshAppState()
+        switchTo("Alex")
+        daemonReports(weightOn = false, linkLost = true)
+        switchTo("Bea")
+        withTimeoutOrNull(5_000) { while (repo.owedWeightForTest() == null) delay(20) }
+        val suggested = repo.owedWeightForTest()
+        assertTrue(suggested != null, "no weight was suggested for Bea")
+        switchTo("Cal")
+        clearCommands()
+        // The link is back with the weight off: Bea's suggestion doesn't go out for Cal.
+        streamFrames(weightOn = false, forMs = 1_500)
+        assertTrue(motorLog().none { it.startsWith("set_weight:$suggested") }, "Bea's weight went out for Cal: ${motorLog()}")
+        assertNull(repo.owedWeightForTest())
+    }
+
+    @Test
     fun `a partner's owed Work-In weight doesn't go out once a local Work-In log rotates past them`() = withRepo {
         startRepo()
         val sessionId = workInFreeLift()

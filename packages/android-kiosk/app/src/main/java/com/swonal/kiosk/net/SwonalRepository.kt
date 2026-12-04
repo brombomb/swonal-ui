@@ -2861,8 +2861,10 @@ class SwonalRepository(
      * Bumped, under [weightSendLock], by every weight a socket took ([noteWeightSent]: [setWeight],
      * the lifter's own included, and [carryOwedWeight]) or that is owed until the board link is
      * back ([oweWeightUntilLinkBack]), by a change shown without a weight of its own or sent but not
-     * shown ([settleChangeWeight]) and by Finish: a refusal of a weight that isn't the newest any
-     * more leaves nothing owed, and a weight owed for what was shown before no longer goes out. A
+     * shown ([settleChangeWeight]), by Finish (the kiosk's own or another client's), by another
+     * client's workout start, and by a Work-In partner's weight the motor already has
+     * ([applyWorkInWeight]): a refusal of a weight that isn't the newest any more leaves nothing
+     * owed, and a weight owed for what was shown before no longer goes out. A
      * weight that went nowhere (no link took it, or a change held while the board link is down)
      * moves nothing, so what it would have replaced is still owed.
      */
@@ -2911,7 +2913,8 @@ class SwonalRepository(
     /**
      * After a Work-In rotation to [userId] (switch [seq] committed): the partner's weight ([load],
      * null if it no longer applies), sent if the weight reads off, else owed until it does
-     * ([deliverOwedWeight]), as a refused weight is; for [userId] only ([lifterWeightSeq]). Owed
+     * ([deliverOwedWeight]), as a refused weight is; for [userId] only ([lifterWeightSeq]). If the
+     * latest frame already shows it, nothing is sent, but a weight owed before it is dropped. Owed
      * quietly: the lifter isn't told the motor link is down for a weight they didn't ask for.
      * Nothing if a newer switch was asked for since, or the kiosk is locked.
      */
@@ -2921,9 +2924,16 @@ class SwonalRepository(
                 if (switchUserSeq.get() != seq || _uiStateFlow.value.authRequired) return
                 if (localEngine.getSessionState().activeUserId != userId) return
                 val c = load() ?: return
-                val sent = !isWeightCurrentlyEngaged() &&
-                    setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false) == MotorSend.SENT
-                if (!sent) owedWeight = OwedWeight(weightIntentSeq.incrementAndGet(), c)
+                if (c.isShownBy(_telemetryFlow.value)) {
+                    // Already the motor's load: nothing to send, but it is the newest weight, so one
+                    // owed for the previous lifter no longer goes out for this one.
+                    owedWeight = null
+                    weightIntentSeq.incrementAndGet()
+                } else {
+                    val sent = !isWeightCurrentlyEngaged() &&
+                        setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false) == MotorSend.SENT
+                    if (!sent) owedWeight = OwedWeight(weightIntentSeq.incrementAndGet(), c)
+                }
                 lifterWeightSeq = weightIntentSeq.get()
                 lifterWeightUserId = userId
             }
@@ -2975,7 +2985,7 @@ class SwonalRepository(
     @Volatile
     internal var afterLifterWeightSendForTest: (() -> Unit)? = null
 
-    /** A weight intent that sends nothing itself ([settleChangeWeight], Finish): see [weightIntentSeq]. */
+    /** A weight intent that sends nothing itself ([settleChangeWeight], a finish or a remote start): see [weightIntentSeq]. */
     private fun bumpWeightIntent() {
         synchronized(weightSendLock) { weightIntentSeq.incrementAndGet() }
     }
@@ -4078,7 +4088,9 @@ class SwonalRepository(
                 if (pr != null && pr.maxWeightLb > 0) {
                     val suggested = (round((pr.maxWeightLb * 0.85) / 5.0) * 5.0)
                         .coerceIn(Units.MIN_WEIGHT_LB, Units.MAX_WEIGHT_LB)
-                    setWeight(suggested, allowWhileEngaged = false)
+                    // For this lifter only: owed while the board link is down, it doesn't go out
+                    // once another lifter is picked ([sendLifterWeight]).
+                    sendLifterWeight(userId) { setWeightTracked(suggested, null, null, allowWhileEngaged = false) }
                 }
             }
         }
@@ -5612,8 +5624,7 @@ class SwonalRepository(
                     ui.sessionState.activeSessionId == sessionId &&
                     frame.targetWeightLb == frameAtLog.targetWeightLb &&
                     frame.profileMode == frameAtLog.profileMode &&
-                    frame.modifierPct == frameAtLog.modifierPct &&
-                    !it.isShownBy(frame)
+                    frame.modifierPct == frameAtLog.modifierPct
             }
         }
         val applied = rotation?.takeIf { rotated }
@@ -5701,8 +5712,8 @@ class SwonalRepository(
      * another lifter than the engine's, and a session for the engine's lifter would switch the
      * screen back to them once the router refreshes, so it is gated like any other lifter. If the
      * lifter shown changes while an ungated session is created, the second check applies to it too.
-     * In the same locked step, a gated one ends the set shown ([resetSetRepsLocked]); an ungated one
-     * only closes an open rep prompt.
+     * In the same locked step, a gated one ends the set shown ([resetSetRepsLocked]) and drops a
+     * weight a refusal left owed ([bumpWeightIntent]); an ungated one only closes an open rep prompt.
      */
     suspend fun createSessionUnlessLoaded(userId: String, templateId: String?): RemoteStart {
         val shown = _uiStateFlow.value.activeUser?.id
@@ -5718,8 +5729,10 @@ class SwonalRepository(
                 localEngine.activatePreparedSession(prepared)
                 if (gated) {
                     // A workout start or another lifter's session replaces what is shown, in this
-                    // step: the set shown ends (held reps dropped, an open rep prompt closed).
+                    // step: the set shown ends (held reps dropped, an open rep prompt closed), and a
+                    // weight a refusal left owed for it no longer goes out, as with the kiosk's Finish.
                     resetSetRepsLocked()
+                    bumpWeightIntent()
                 } else {
                     // A client's first Free Lift set for the lifter shown: the held reps are still
                     // that set's (its log ends them), but an open rep prompt no longer matches the
@@ -5804,7 +5817,8 @@ class SwonalRepository(
      * link down while a motor is expected: [heldForBoardLink]). The check and the commit (the session
      * stops being the active one, in the engine and on screen) are one step under [telemetryLock],
      * where frames land and step changes apply. When the session was the shown one, its set ends in
-     * that same step ([resetSetRepsLocked]: held reps dropped, an open rep prompt closed), so a Log Set
+     * that same step ([resetSetRepsLocked]: held reps dropped, an open rep prompt closed; and a weight
+     * a refusal left owed no longer goes out: [bumpWeightIntent]), so a Log Set
      * tap that lands once the session is no longer active can't read the finished workout's reps and
      * save them into a new Free Lift session. The session is then completed outside the lock. If the
      * engine has no such session ([RemoteFinish.NotFound]), or the completion write throws, the session
@@ -5830,7 +5844,11 @@ class SwonalRepository(
             // its set, in this same step: a Log Set landing before the completion below must not find
             // no active session and the finished workout's reps still held (it would log them into a
             // new session).
-            if (uiHad || engineTook != null) resetSetRepsLocked()
+            if (uiHad || engineTook != null) {
+                resetSetRepsLocked()
+                // Nor does a weight a refusal left owed for its step go out, as with the kiosk's Finish.
+                bumpWeightIntent()
+            }
             null
         }
         if (refusal != null) return RemoteFinish.Refused(refusal)
