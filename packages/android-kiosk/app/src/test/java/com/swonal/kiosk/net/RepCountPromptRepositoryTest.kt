@@ -15,6 +15,7 @@ import com.swonal.kiosk.util.IdleActivityTracker
 import com.swonal.kiosk.util.PlaintextTestCipher
 import fi.iki.elonen.NanoHTTPD
 import fi.iki.elonen.NanoWSD
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -28,9 +29,11 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -48,6 +51,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -1165,14 +1169,27 @@ class RepCountPromptRepositoryTest {
                 runBlocking { r.refreshAppState() }
                 assertEquals(one, r.uiStateFlow.value.sessionState.queuedWorkout)
                 val sessionsBefore = runBlocking { r.localEngine.listSessions("u-sam", 100) }.size
-                r.localEngine.beforePrepareSessionForTest = { throw IOException("disk full") }
+                val prepareFailed = AtomicBoolean(false)
+                val startEnded = AtomicBoolean(false)
+                r.localEngine.beforePrepareSessionForTest = {
+                    prepareFailed.set(true)
+                    throw IOException("disk full")
+                }
+                r.afterQueuedStartEndsForTest = { if (it == one) startEnded.set(true) }
                 try {
                     r.startQueuedWorkout()
                     awaitTrue("the queued workout started") { r.uiStateFlow.value.activeTemplateName == "One" }
-                    Thread.sleep(500) // room for the start to end and a clear to reach the server
+                    // The start ended: a clear it would send has gone out on /ws before this point.
+                    awaitTrue("the queued start ended") { startEnded.get() }
                 } finally {
                     r.localEngine.beforePrepareSessionForTest = null
+                    r.afterQueuedStartEndsForTest = null
                 }
+                assertTrue(prepareFailed.get(), "the session preparation never ran (and so never failed)")
+                // /ws is ordered: once a marker sent after the start ended reaches the server, any
+                // clear the start sent has too.
+                assertTrue(r.sendWsForTest(buildJsonObject { put("type", "test_marker") }), "the marker wasn't sent")
+                awaitTrue("the marker reached the server") { server.received.any { "test_marker" in it } }
                 assertEquals(sessionsBefore, runBlocking { r.localEngine.listSessions("u-sam", 100) }.size, "a session was made")
                 assertEquals(one, r.localEngine.getSessionState().queuedWorkout, "the engine's queued workout was cleared")
                 assertEquals(one, r.uiStateFlow.value.sessionState.queuedWorkout, "the kiosk's queued workout was cleared")
@@ -1305,6 +1322,7 @@ class RepCountPromptRepositoryTest {
         val sessionsBefore = runBlocking { repo.localEngine.listSessions("u-sam", 100) }.size
         val firstSession = AtomicReference<String?>(null)
         val reachedLockedStep = AtomicBoolean(false)
+        val seqBeforeSecond = AtomicLong(-1L)
         repo.afterStartQueuedCheckForTest = {
             repo.afterStartQueuedCheckForTest = null
             // The first tap starts the workout, and its session is admitted, before this one goes on.
@@ -1316,12 +1334,15 @@ class RepCountPromptRepositoryTest {
                 repo.afterWorkoutSessionCreatedForTest = null
                 reachedLockedStep.set(true)
             }
+            seqBeforeSecond.set(repo.exerciseChangeSeqForTest())
         }
         val messagesBefore = AtomicInteger(0)
         try {
             messagesBefore.set(effects.count { it is KioskEffect.ShowMessage })
             repo.startQueuedWorkout()
-            Thread.sleep(500) // room for a second start to prepare its session and apply
+            // A start claims its request before it launches: refused before claiming one, the
+            // second tap launched nothing that could still prepare a session or apply.
+            assertEquals(seqBeforeSecond.get(), repo.exerciseChangeSeqForTest(), "the second start claimed a request")
         } finally {
             repo.afterStartQueuedCheckForTest = null
             repo.afterWorkoutSessionCreatedForTest = null
@@ -1350,6 +1371,7 @@ class RepCountPromptRepositoryTest {
         runBlocking { repo.refreshAppState() }
         val twoPrepared = AtomicBoolean(false)
         val releaseTwo = AtomicBoolean(false)
+        val twoGateExpired = AtomicBoolean(false)
         repo.afterStartQueuedCheckForTest = {
             repo.afterStartQueuedCheckForTest = null
             repo.startQueuedWorkout()
@@ -1363,6 +1385,11 @@ class RepCountPromptRepositoryTest {
                 twoPrepared.set(true)
                 val deadline = System.currentTimeMillis() + 10_000
                 while (!releaseTwo.get() && System.currentTimeMillis() < deadline) delay(10)
+                if (!releaseTwo.get()) {
+                    // Gone on without the repeat tap having run, Two would prove nothing: it stops.
+                    twoGateExpired.set(true)
+                    throw CancellationException("Two's start was never released")
+                }
             }
             repo.startQueuedWorkout()
             awaitTrue("Two's start prepared its session") { twoPrepared.get() }
@@ -1373,6 +1400,7 @@ class RepCountPromptRepositoryTest {
             releaseTwo.set(true)
             repo.afterStartQueuedCheckForTest = null
         }
+        assertFalse(twoGateExpired.get(), "Two's start went on before the repeat tap ran")
         awaitTrue("Two started") { repo.uiStateFlow.value.activeTemplateName == "Two" }
         awaitTrue("Two was admitted") { repo.uiStateFlow.value.sessionState.queuedWorkout == null }
     }
@@ -1567,30 +1595,28 @@ class RepCountPromptRepositoryTest {
         repo.localEngine.queueWorkout(one)
         runBlocking { repo.refreshAppState() }
         val twoAdmitted = AtomicBoolean(false)
-        val ran = AtomicBoolean(false)
+        val oneEnded = AtomicBoolean(false)
+        repo.afterQueuedStartEndsForTest = { if (it == one) oneEnded.set(true) }
         repo.beforeQueuedStartEndsForTest = {
             repo.beforeQueuedStartEndsForTest = null
-            try {
-                repo.handleServerMessageForTest(WsInboundMessage.WorkoutQueued(two))
-                repo.startQueuedWorkout()
-                val deadline = System.currentTimeMillis() + 10_000
-                while (System.currentTimeMillis() < deadline && !(
-                        repo.uiStateFlow.value.activeTemplateName == "Two" &&
-                            repo.uiStateFlow.value.sessionState.queuedWorkout == null
-                        )
-                ) delay(10)
-                twoAdmitted.set(repo.uiStateFlow.value.sessionState.queuedWorkout == null)
-            } finally {
-                ran.set(true)
-            }
+            repo.handleServerMessageForTest(WsInboundMessage.WorkoutQueued(two))
+            repo.startQueuedWorkout()
+            val deadline = System.currentTimeMillis() + 10_000
+            while (System.currentTimeMillis() < deadline && !(
+                    repo.uiStateFlow.value.activeTemplateName == "Two" &&
+                        repo.uiStateFlow.value.sessionState.queuedWorkout == null
+                    )
+            ) delay(10)
+            twoAdmitted.set(repo.uiStateFlow.value.sessionState.queuedWorkout == null)
         }
         try {
             repo.startQueuedWorkout()
-            awaitTrue("One's start ended") { ran.get() }
+            // Past One's finishQueuedStart: its admitted marker is noted before Two is offered again.
+            awaitTrue("One's start ended") { oneEnded.get() }
         } finally {
             repo.beforeQueuedStartEndsForTest = null
+            repo.afterQueuedStartEndsForTest = null
         }
-        Thread.sleep(300) // room for One's start to end
         assertTrue(twoAdmitted.get(), "Two wasn't started and admitted while One's start was ending")
         assertEquals("Two", repo.uiStateFlow.value.activeTemplateName)
         val twoSession = repo.localEngine.getSessionState().activeSessionId

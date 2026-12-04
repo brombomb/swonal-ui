@@ -4915,7 +4915,10 @@ class SwonalRepository(
                 }
                 if (queued != null) beforeQueuedStartEndsForTest?.invoke()
             } finally {
-                if (queued != null) finishQueuedStart(queued, prepared?.session?.id, admitted)
+                if (queued != null) {
+                    finishQueuedStart(queued, prepared?.session?.id, admitted)
+                    afterQueuedStartEndsForTest?.invoke(queued)
+                }
             }
             refreshOverload(uid, step0.exerciseId)
             notifyDirtySync()
@@ -4936,6 +4939,19 @@ class SwonalRepository(
      */
     @Volatile
     internal var beforeQueuedStartEndsForTest: (suspend () -> Unit)? = null
+
+    /**
+     * Unit tests only: runs in a queued workout's start (the workout it started) just after the
+     * start ended ([finishQueuedStart] returned, its queue clear, if any, sent); no locks held.
+     */
+    @Volatile
+    internal var afterQueuedStartEndsForTest: ((QueuedWorkoutPayload) -> Unit)? = null
+
+    /** Unit tests only: the last [exerciseChangeSeq] request claimed. */
+    internal fun exerciseChangeSeqForTest(): Long = exerciseChangeSeq.get()
+
+    /** Unit tests only: sends [payload] on the server socket (as [sendWs]); false if not sent. */
+    internal fun sendWsForTest(payload: JsonObject): Boolean = sendWs(payload)
 
     fun selectFreeExercise(exercise: Exercise) {
         val ui = _uiStateFlow.value
