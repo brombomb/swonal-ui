@@ -76,15 +76,17 @@ class SwonalDatabase(
     @Volatile
     private var closed = false
 
-    internal suspend fun <T> withDb(block: (SQLiteConnection) -> T): T = dbMutex.withLock {
-        withContext(Dispatchers.IO) {
+    // The lock is taken and released on Dispatchers.IO, so releasing it never waits for the
+    // caller's own thread: a [close] blocking that thread (the main thread, say) can't deadlock.
+    internal suspend fun <T> withDb(block: (SQLiteConnection) -> T): T = withContext(Dispatchers.IO) {
+        dbMutex.withLock {
             val c = ensureOpenUnlocked()
             block(c)
         }
     }
 
-    internal suspend fun <T> withTx(block: (SQLiteConnection) -> T): T = dbMutex.withLock {
-        withContext(Dispatchers.IO) {
+    internal suspend fun <T> withTx(block: (SQLiteConnection) -> T): T = withContext(Dispatchers.IO) {
+        dbMutex.withLock {
             val c = ensureOpenUnlocked()
             inTxUnlocked(c) { block(c) }
         }
@@ -1719,7 +1721,8 @@ class SwonalDatabase(
      * block (a lock wait in it is bounded by busy_timeout).
      *
      * Must not be called from inside a [withDb] / [withTx] block or from a coroutine holding
-     * [dbMutex]: the mutex isn't reentrant, so that would deadlock.
+     * [dbMutex]: the mutex isn't reentrant, so that would deadlock. Calling it on a thread a
+     * running block's caller resumes on is fine: the block releases the lock on Dispatchers.IO.
      */
     override fun close() {
         runBlocking {

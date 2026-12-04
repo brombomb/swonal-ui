@@ -1,8 +1,10 @@
 package com.swonal.kiosk.db
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -70,6 +72,40 @@ class SwonalDatabaseCloseTest {
 
         val result = queryResult.get()
         assertEquals(1L, result?.getOrThrow(), "the in-flight query failed: $result")
+    }
+
+    @Test
+    fun `close on the thread a running query's caller resumes on doesn't deadlock`() {
+        val db = SwonalDatabase(dbPath())
+        runBlocking { db.createUser("Bea") }
+        // Stands in for the Android main thread: one thread, which the query's caller runs on.
+        val executor = java.util.concurrent.Executors.newSingleThreadExecutor()
+        val callerThread = executor.asCoroutineDispatcher()
+        val entered = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val closed = CountDownLatch(1)
+        try {
+            val scope = CoroutineScope(callerThread)
+            scope.launch {
+                db.withDb { c ->
+                    entered.countDown()
+                    check(release.await(10, TimeUnit.SECONDS)) { "never released" }
+                    db.queryLongUnlocked(c, "SELECT COUNT(*) FROM users")
+                }
+            }
+            assertTrue(entered.await(10, TimeUnit.SECONDS), "the query never started")
+            // The caller's thread lets the query finish and then blocks in close(), so a query
+            // that must come back to that thread to release the lock never can.
+            executor.execute {
+                release.countDown()
+                db.close()
+                closed.countDown()
+            }
+            assertTrue(closed.await(10, TimeUnit.SECONDS), "close() deadlocked against the query it waited for")
+        } finally {
+            release.countDown()
+            executor.shutdownNow()
+        }
     }
 
     @Test
