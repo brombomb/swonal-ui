@@ -3845,8 +3845,13 @@ class SwonalRepository(
      * The frame counts only if it can't predate the send before it ([WeightSend.loadBefore]): that
      * one asked for the same load (or there was none), or a frame on this link had already shown it
      * go in. Otherwise a frame built before both (Next, then Prev within one frame) can show the old
-     * load, while the motor takes the first send and refuses this one. Takes [weightSendLock]
-     * (allowed under [telemetryLock]); no I/O.
+     * load, while the motor takes the first send and refuses this one.
+     *
+     * Nor does a frame that comes in within [WEIGHT_SHOWN_AFTER_SEND_MS] of the send: it can have
+     * been built before the daemon had it, on another client's pick of the same load (then another,
+     * and an engage), and the daemon's refusal of this send would find nothing to owe. A frame later
+     * than that was built after the daemon had the send (its refusal comes back within
+     * milliseconds). Takes [weightSendLock] (allowed under [telemetryLock]); no I/O.
      */
     private fun retireShownWeightSend(frame: TelemetryFrame, source: TelemetrySource) {
         val via = when (source) {
@@ -3854,9 +3859,11 @@ class SwonalRepository(
             TelemetrySource.LOCAL -> localDaemon.currentSocket()
             TelemetrySource.NONE -> null
         } ?: return
+        val now = monotonicNowMs()
         synchronized(weightSendLock) {
             val sent = lastWeightSend ?: return
             if (!sent.requireDisengaged || sent.via !== via || !sent.command.isShownBy(frame)) return
+            if ((now - sent.atMs) in 0L until WEIGHT_SHOWN_AFTER_SEND_MS) return
             val afterLoadBefore = sent.loadBefore?.isSameLoadAs(sent.command) != false || sent.loadBeforeShownOn === via
             if (!afterLoadBefore) return
             lastWeightSend = null
@@ -6760,6 +6767,13 @@ class SwonalRepository(
          * another attachment is held for as long as no link carries it (attachmentChangeUntold).
          */
         private const val MOTOR_LINK_GRACE_MS = 15_000L
+
+        /**
+         * How long after a flagged `set_weight` went out a frame showing its load can still have
+         * been built before the daemon had it (retireShownWeightSend): a frame interval (30 Hz) and
+         * the link's latency, with room for a slow link.
+         */
+        private const val WEIGHT_SHOWN_AFTER_SEND_MS = 1_000L
 
         /**
          * After the daemon refused a load (require_disengaged), how long loads the kiosk sends by
