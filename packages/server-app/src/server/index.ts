@@ -195,6 +195,9 @@ export async function createSwonalServer(
 
   let daemonWs: WebSocket | null = null;
   let daemonConnected = false;
+  // Whether the daemon's last frame on its current socket reported its motor-board link down (read from the
+  // daemon's own frames, also while sync telemetry replaces them in latestTelemetry).
+  let daemonBoardLinkLost = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   let closing = false;
@@ -416,6 +419,7 @@ export async function createSwonalServer(
           if (msg.type === 'telemetry') {
             // A Work-In rotation weight the daemon refused goes out on its first frame reading the weight off.
             rotationWeightHold.onDaemonTelemetry(msg, Date.now(), sendToDaemon);
+            daemonBoardLinkLost = msg.link_lost === true;
             // Suppress direct/mock daemon telemetry while a paired tablet is streaming live sync telemetry
             if (tonalSyncClients.size > 0 && Date.now() - lastSyncTelemetryAt < 10_000) {
               return;
@@ -477,6 +481,7 @@ export async function createSwonalServer(
 
       ws.on('close', () => {
         daemonConnected = false;
+        daemonBoardLinkLost = false;
         daemonWs = null;
         // A rotation weight held for this link never goes out on the next one (see daemonDisconnected).
         rotationWeightHold.daemonDisconnected();
@@ -558,6 +563,20 @@ export async function createSwonalServer(
                   code: 'ENGAGED',
                   command: 'set_weight',
                   message: 'Cannot change weight from remote WebSocket while resistance is engaged',
+                })
+              );
+              return;
+            }
+            // The same while the daemon's last frame reports its motor-board link down: the daemon would refuse
+            // it (LINK_LOST) anyway, and answering here keeps it from dropping a held rotation weight it never
+            // replaces. With no daemon socket, there is no such frame and this check is skipped.
+            if (daemonConnected && daemonBoardLinkLost && msg.require_disengaged !== true) {
+              client.send(
+                JSON.stringify({
+                  type: 'error',
+                  code: 'LINK_LOST',
+                  command: 'set_weight',
+                  message: 'Refused: motor board link lost (reconnecting)',
                 })
               );
               return;

@@ -96,6 +96,26 @@ describe('remote set_weight forwarded to the daemon', () => {
     expect(err.origin).toBeUndefined();
   });
 
+  it("refuses an unflagged one at once with LINK_LOST while the daemon's frames report the board link down", async () => {
+    daemonSocket!.send(JSON.stringify({ type: 'telemetry', weight_enabled: false, link_lost: true, target_weight_lb: 40 }));
+    await until('the link-lost frame relayed', () => received.some((m) => m.type === 'telemetry' && m.link_lost === true));
+    try {
+      client.send(JSON.stringify({ type: 'set_weight', weight_lb: 62 }));
+      await until('the refusal', () => received.some((m) => m.type === 'error'));
+      expect(received.find((m) => m.type === 'error')).toMatchObject({ code: 'LINK_LOST', command: 'set_weight' });
+      expect(received.find((m) => m.type === 'error')!.origin).toBeUndefined();
+      // A flagged one still goes to the daemon, which answers it itself.
+      client.send(JSON.stringify({ type: 'set_weight', weight_lb: 64, require_disengaged: true }));
+      await until('the flagged forward', () => toDaemon.some((m) => m.type === 'set_weight'));
+      expect(toDaemon.filter((m) => m.type === 'set_weight').map((m) => m.weight_lb)).toEqual([64]);
+    } finally {
+      daemonSocket!.send(JSON.stringify({ type: 'telemetry', weight_enabled: false, link_lost: false, target_weight_lb: 40 }));
+      await until('the link-back frame relayed', () =>
+        received.some((m) => m.type === 'telemetry' && m.link_lost === false)
+      );
+    }
+  });
+
   /** Another /ws client of the server, with what it receives. */
   async function openClient() {
     const ws = new WebSocket(`ws://127.0.0.1:${srv.port}/ws`);
