@@ -1,9 +1,9 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import WebSocket, { WebSocketServer } from 'ws';
 import type { AddressInfo } from 'net';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
-import { rotationWeightHold } from '../src/server/services/rotationWeight';
+import { ROTATION_REFUSAL_MATCH_MS, rotationWeightHold } from '../src/server/services/rotationWeight';
 import { sessionCoordinator } from '../src/server/services/sessionState';
 
 // A remote set_weight must never change the resistance while the weight is engaged. The server's own check
@@ -176,6 +176,51 @@ describe('remote set_weight forwarded to the daemon', () => {
     } finally {
       daemonSocket!.off('message', refuseBoth);
       web.ws.close();
+    }
+  });
+
+  it('marks an unattributed refusal for a client whose own set_weight went out over 5 s ago', async () => {
+    // K's (a kiosk's) set_weight went in long ago. P1 and P2 each send one; the daemon refuses both. The second
+    // refusal is attributed to no one: it may be P1's, so P1 gets it as it came, but not K's, so K gets it marked
+    // (an idle kiosk taking it as its own would owe its old weight and put it back over P1's newer pick).
+    const p1 = await openClient();
+    const p2 = await openClient();
+    const realNow = Date.now.bind(Date);
+    let offsetMs = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offsetMs);
+    const refuseBoth = (data: WebSocket.RawData) => {
+      const msg = JSON.parse(data.toString()) as Record<string, unknown>;
+      if (msg.type !== 'set_weight' || msg.weight_lb !== 65) return;
+      for (let i = 0; i < 2; i++) {
+        daemonSocket!.send(
+          JSON.stringify({ type: 'error', code: 'ENGAGED', command: 'set_weight', message: 'Refused: weight is engaged' })
+        );
+      }
+    };
+    try {
+      client.send(JSON.stringify({ type: 'set_weight', weight_lb: 50, require_disengaged: true }));
+      await until("K's set_weight forwarded", () => toDaemon.some((m) => m.type === 'set_weight' && m.weight_lb === 50));
+      offsetMs = ROTATION_REFUSAL_MATCH_MS + 1000;
+      daemonSocket!.on('message', refuseBoth);
+      p1.ws.send(JSON.stringify({ type: 'set_weight', weight_lb: 60 }));
+      await until("P1's set_weight forwarded", () => toDaemon.some((m) => m.type === 'set_weight' && m.weight_lb === 60));
+      p2.ws.send(JSON.stringify({ type: 'set_weight', weight_lb: 65 }));
+      for (const [who, got] of [
+        ['K', received],
+        ['P1', p1.got],
+        ['P2', p2.got],
+      ] as const) {
+        await until(`both refusals at ${who}`, () => got.filter((m) => m.type === 'error').length === 2);
+      }
+      const second = (got: Array<Record<string, unknown>>) => got.filter((m) => m.type === 'error')[1];
+      expect(second(received)).toMatchObject({ code: 'ENGAGED', command: 'set_weight', origin: 'other-client' });
+      expect(second(p1.got).origin).toBeUndefined();
+      expect(second(p2.got).origin).toBeUndefined();
+    } finally {
+      daemonSocket!.off('message', refuseBoth);
+      clock.mockRestore();
+      p1.ws.close();
+      p2.ws.close();
     }
   });
 
