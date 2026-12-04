@@ -4538,7 +4538,7 @@ class SwonalRepository(
         val clearAgain = synchronized(telemetryLock) {
             when {
                 queuedStartAdmitting == queued -> return
-                admittedQueuedStart == queued -> clearStartedQueuedWorkoutLocked(queued)
+                queued in admittedQueuedStarts -> clearStartedQueuedWorkoutLocked(queued)
                 else -> null
             }
         }
@@ -4585,22 +4585,35 @@ class SwonalRepository(
     private var queuedStartAdmittedMeanwhile = false
 
     /**
-     * The last queued workout whose start was admitted and so left the queue. Each queuing has its
-     * own [QueuedWorkoutPayload.queuedAt], so a start of an equal payload is a start of that same
-     * queuing: a Start Queued tap that read it before it left the queue and gets to its start only
-     * afterwards doesn't start it again. Guarded by [telemetryLock].
+     * The last few queued workouts whose start was admitted and so left the queue, oldest first.
+     * Each queuing has its own [QueuedWorkoutPayload.queuedAt], so a start of an equal payload is a
+     * start of that same queuing: a Start Queued tap that read it before it left the queue and gets
+     * to its start only afterwards doesn't start it again. More than one: an older start's
+     * admission can end after a newer one's, and must not make the kiosk forget the newer one.
+     * Guarded by [telemetryLock].
      */
-    private var admittedQueuedStart: QueuedWorkoutPayload? = null
+    private val admittedQueuedStarts = ArrayDeque<QueuedWorkoutPayload>()
+
+    /**
+     * Notes [queued]'s start as admitted ([admittedQueuedStarts]): false if it already was. Under
+     * [telemetryLock].
+     */
+    private fun noteQueuedStartAdmittedLocked(queued: QueuedWorkoutPayload): Boolean {
+        if (queued in admittedQueuedStarts) return false
+        admittedQueuedStarts.addLast(queued)
+        while (admittedQueuedStarts.size > MAX_ADMITTED_QUEUED_STARTS) admittedQueuedStarts.removeFirst()
+        return true
+    }
 
     /**
      * Whether [queued]'s start already applied: being admitted ([queuedStartAdmitting]) or admitted
-     * ([admittedQueuedStart]). Checked by Start Queued and again in the start's locked step, so a
+     * ([admittedQueuedStarts]). Checked by Start Queued and again in the start's locked step, so a
      * tap that passed the first check just as another start of it applied starts nothing. Not the
      * queue itself: a workout queued after a start was asked for doesn't refuse that start. Under
      * [telemetryLock].
      */
     private fun queuedStartTakenLocked(queued: QueuedWorkoutPayload): Boolean =
-        queuedStartAdmitting == queued || admittedQueuedStart == queued
+        queuedStartAdmitting == queued || queued in admittedQueuedStarts
 
     /** A started queued workout ([queued]) whose session ([sessionId]) admission failed. */
     private class UnadmittedQueuedStart(val queued: QueuedWorkoutPayload, val sessionId: String)
@@ -4643,8 +4656,7 @@ class SwonalRepository(
                 return
             }
             // A set or finish that admitted it meanwhile already cleared it ([onSessionAdmitted]).
-            if (admittedQueuedStart === started) return
-            admittedQueuedStart = started
+            if (!noteQueuedStartAdmittedLocked(started)) return
             clearStartedQueuedWorkoutLocked(started)
         }
         if (clearedAll) sendQueuedWorkoutClear(started)
@@ -4663,13 +4675,12 @@ class SwonalRepository(
             val admitting = queuedStartAdmitting
             if (admitting != null && queuedStartAdmittingSessionId == sessionId) {
                 queuedStartAdmittedMeanwhile = true
-                if (admittedQueuedStart === admitting) return
-                admittedQueuedStart = admitting
+                if (!noteQueuedStartAdmittedLocked(admitting)) return
                 return@synchronized admitting.takeIf { clearStartedQueuedWorkoutLocked(it) }
             }
             val pending = unadmittedQueuedStart?.takeIf { it.sessionId == sessionId } ?: return
             unadmittedQueuedStart = null
-            admittedQueuedStart = pending.queued
+            noteQueuedStartAdmittedLocked(pending.queued)
             pending.queued.takeIf { clearStartedQueuedWorkoutLocked(it) }
         } ?: return
         sendQueuedWorkoutClear(started)
@@ -4894,6 +4905,7 @@ class SwonalRepository(
                         admitted = true
                     }
                 }
+                if (queued != null) beforeQueuedStartEndsForTest?.invoke()
             } finally {
                 if (queued != null) finishQueuedStart(queued, prepared?.session?.id, admitted)
             }
@@ -4909,6 +4921,13 @@ class SwonalRepository(
      */
     @Volatile
     internal var afterWorkoutSessionCreatedForTest: (suspend () -> Unit)? = null
+
+    /**
+     * Unit tests only: runs in a queued workout's start once its session admission was written (or
+     * failed) and its lifter saved, before the start ends ([finishQueuedStart]); no locks held.
+     */
+    @Volatile
+    internal var beforeQueuedStartEndsForTest: (suspend () -> Unit)? = null
 
     fun selectFreeExercise(exercise: Exercise) {
         val ui = _uiStateFlow.value
@@ -6999,6 +7018,8 @@ class SwonalRepository(
             "Can't confirm the weight is off: no motor telemetry. Check the daemon, then log the set again."
         /** Server telemetry older than this does not confirm the weight state (local socket uses the same 2.5 s). */
         private const val TELEMETRY_LIVE_MS = 2_500L
+        /** How many admitted queued starts [admittedQueuedStarts] remembers. */
+        private const val MAX_ADMITTED_QUEUED_STARTS = 8
         /** How long a tap waits for a set log that is already running (it may be waiting for the weight to go off). */
         private const val LOG_SET_WAIT_MS = 10_000L
         private const val LOG_SET_BUSY = "Still saving the last set. Nothing was logged; try again."

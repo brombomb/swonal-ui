@@ -1474,6 +1474,55 @@ class RepCountPromptRepositoryTest {
     }
 
     @Test
+    fun `an older queued start that ends after a newer one was admitted keeps the newer one from starting twice`() {
+        // One's start is admitted but ends only after Two (queued meanwhile) started and was
+        // admitted. If Two's clear never reached the server, the server offers Two again: a tap
+        // must not start it a second time.
+        val one = QueuedWorkoutPayload(
+            userId = "u-sam", templateName = "One", blocks = samRoutine().blocks, queuedAt = "2026-01-01T00:00:00Z"
+        )
+        val two = one.copy(templateName = "Two", queuedAt = "2026-01-01T00:00:01Z")
+        repo.localEngine.queueWorkout(one)
+        runBlocking { repo.refreshAppState() }
+        val twoAdmitted = AtomicBoolean(false)
+        val ran = AtomicBoolean(false)
+        repo.beforeQueuedStartEndsForTest = {
+            repo.beforeQueuedStartEndsForTest = null
+            try {
+                repo.handleServerMessageForTest(WsInboundMessage.WorkoutQueued(two))
+                repo.startQueuedWorkout()
+                val deadline = System.currentTimeMillis() + 10_000
+                while (System.currentTimeMillis() < deadline && !(
+                        repo.uiStateFlow.value.activeTemplateName == "Two" &&
+                            repo.uiStateFlow.value.sessionState.queuedWorkout == null
+                        )
+                ) delay(10)
+                twoAdmitted.set(repo.uiStateFlow.value.sessionState.queuedWorkout == null)
+            } finally {
+                ran.set(true)
+            }
+        }
+        try {
+            repo.startQueuedWorkout()
+            awaitTrue("One's start ended") { ran.get() }
+        } finally {
+            repo.beforeQueuedStartEndsForTest = null
+        }
+        Thread.sleep(300) // room for One's start to end
+        assertTrue(twoAdmitted.get(), "Two wasn't started and admitted while One's start was ending")
+        assertEquals("Two", repo.uiStateFlow.value.activeTemplateName)
+        val twoSession = repo.localEngine.getSessionState().activeSessionId
+        val sessionsBefore = runBlocking { repo.localEngine.listSessions("u-sam", 100) }.size
+        // The server offers Two again (its clear never reached it), and the lifter taps Start Queued.
+        repo.handleServerMessageForTest(WsInboundMessage.WorkoutQueued(two))
+        repo.startQueuedWorkout()
+        Thread.sleep(500) // room for a second start to apply
+        assertEquals(twoSession, repo.localEngine.getSessionState().activeSessionId, "a second start of Two replaced the first")
+        assertEquals(sessionsBefore, runBlocking { repo.localEngine.listSessions("u-sam", 100) }.size, "Two started twice")
+        assertNull(repo.uiStateFlow.value.sessionState.queuedWorkout, "Two stayed queued")
+    }
+
+    @Test
     fun `a lifter switch closes an open rep prompt`() {
         connectWeightOff()
         val promptId = openPromptWithoutWeightOn(repo)
