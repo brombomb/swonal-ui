@@ -1,0 +1,821 @@
+package com.swonal.kiosk.net
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.swonal.kiosk.model.LOAD_REFUSED_ENGAGED
+import com.swonal.kiosk.model.REQUIRE_DISENGAGED
+import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.TelemetryFrame
+import com.swonal.kiosk.model.WorkoutBlock
+import com.swonal.kiosk.model.WorkoutBlockItem
+import com.swonal.kiosk.model.WorkoutTemplate
+import com.swonal.kiosk.model.WsInboundMessage
+import com.swonal.kiosk.util.PlaintextTestCipher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.Response
+import okhttp3.WebSocket
+import okhttp3.WebSocketListener
+import okhttp3.mockwebserver.Dispatcher
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.io.File
+import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * Loads held or refused over the server link (no local daemon link), as [LoadRefusalServerPathTest]
+ * but on their own harness, so their timing never touches that class's: a Smart Handle press the
+ * server relays, an attachment owed after a Weight On tap, and the server's own refusal of an
+ * unflagged weight.
+ */
+class ServerPathLoadHoldTest {
+
+    private class MemoryPrefs : SharedPreferences {
+        private val data = mutableMapOf<String, Any?>()
+        override fun getAll(): MutableMap<String, *> = HashMap(data)
+        override fun getString(key: String?, defValue: String?): String? = data[key] as? String ?: defValue
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues
+        override fun getInt(key: String?, defValue: Int): Int = data[key] as? Int ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = data[key] as? Long ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = data[key] as? Float ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = data[key] as? Boolean ?: defValue
+        override fun contains(key: String?): Boolean = data.containsKey(key)
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+            private val pending = mutableMapOf<String, Any?>()
+            override fun putString(key: String?, value: String?) = apply { if (key != null) pending[key] = value }
+            override fun putStringSet(key: String?, values: MutableSet<String>?) = apply { }
+            override fun putInt(key: String?, value: Int) = apply { if (key != null) pending[key] = value }
+            override fun putLong(key: String?, value: Long) = apply { if (key != null) pending[key] = value }
+            override fun putFloat(key: String?, value: Float) = apply { if (key != null) pending[key] = value }
+            override fun putBoolean(key: String?, value: Boolean) = apply { if (key != null) pending[key] = value }
+            override fun remove(key: String?) = apply { if (key != null) pending[key] = null }
+            override fun clear() = apply { data.clear() }
+            override fun commit(): Boolean { apply(); return true }
+            override fun apply() {
+                pending.forEach { (k, v) -> if (v == null) data.remove(k) else data[k] = v }
+            }
+        }
+    }
+
+    /**
+     * A Swonal server with its daemon behind it: it reports the daemon connected, streams the
+     * daemon's frames (weight off, the attachment and weight it took last), and, while [refuse] is
+     * set, answers a flagged load with the daemon's refusal instead of taking it.
+     */
+    private class FakeServer {
+        val server = MockWebServer()
+        val received = CopyOnWriteArrayList<JsonObject>()
+        val refuse = AtomicReference<String?>(null)
+        /**
+         * While set, the server's own engaged pre-check refuses an unflagged set_weight (one it
+         * doesn't leave to the daemon): an error with code ENGAGED naming the command, to the
+         * sender only.
+         */
+        val refuseUnflaggedWeight = AtomicBoolean(false)
+        /**
+         * While set, an unflagged set_weight is refused as `server-app` relays the daemon's refusal of
+         * it (it forwards every client set_weight flagged) with the board link down: LINK_LOST,
+         * unmarked, to the sender only.
+         */
+        val refuseUnflaggedWeightLinkLost = AtomicBoolean(false)
+        val accessory = AtomicReference("HANDLES")
+        val weightLb = AtomicReference(25.0)
+        /** While set, the server turns away new sockets (the kiosk's reconnects). */
+        val rejectSockets = AtomicBoolean(false)
+        /** While set, a new socket gets no daemon_status when it opens (the server is slow to send it). */
+        val holdDaemonStatus = AtomicBoolean(false)
+        /** How many sockets the server has opened. */
+        val opens = java.util.concurrent.atomic.AtomicInteger(0)
+        @Volatile var socket: WebSocket? = null
+
+        init {
+            server.dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest): MockResponse {
+                    if (!request.getHeader("Upgrade").equals("websocket", ignoreCase = true) ||
+                        request.path?.substringBefore('?') != "/ws" || rejectSockets.get()
+                    ) {
+                        return MockResponse().setResponseCode(404)
+                    }
+                    return MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                        override fun onOpen(webSocket: WebSocket, response: Response) {
+                            socket = webSocket
+                            opens.incrementAndGet()
+                            if (!holdDaemonStatus.get()) webSocket.send("""{"type":"daemon_status","connected":true}""")
+                        }
+
+                        override fun onMessage(webSocket: WebSocket, text: String) {
+                            val obj = SwonalJson.parseToJsonElement(text).jsonObject
+                            received += obj
+                            val type = obj["type"]?.jsonPrimitive?.content
+                            if (type != "set_accessory" && type != "set_weight") return
+                            if (type == "set_weight" && !obj.flagged() && refuseUnflaggedWeight.get()) {
+                                webSocket.send("""{"type":"error","code":"ENGAGED","command":"set_weight","message":"$SERVER_ENGAGED_MESSAGE"}""")
+                                return
+                            }
+                            if (type == "set_weight" && !obj.flagged() && refuseUnflaggedWeightLinkLost.get()) {
+                                webSocket.send("""{"type":"error","code":"LINK_LOST","command":"set_weight","message":"Refused: motor board link lost (reconnecting)"}""")
+                                return
+                            }
+                            val code = refuse.get()
+                            if (code != null && obj.flagged()) {
+                                webSocket.send("""{"type":"error","code":"$code","command":"$type","message":"Refused: weight is engaged"}""")
+                            } else if (type == "set_accessory") {
+                                accessory.set(obj["accessory"]!!.jsonPrimitive.content)
+                            } else {
+                                weightLb.set(obj["weight_lb"]!!.jsonPrimitive.content.toDouble())
+                            }
+                        }
+                    })
+                }
+            }
+            server.start()
+        }
+
+        val baseUrl: String get() = "http://127.0.0.1:${server.port}"
+        fun frame() =
+            """{"type":"telemetry","weight_enabled":false,"target_weight_lb":${weightLb.get()},"accessory":"${accessory.get()}"}"""
+        fun loads(type: String): List<JsonObject> = received.filter { it["type"]?.jsonPrimitive?.content == type }
+    }
+
+    companion object {
+        /** The server link comes up in well under a second; a cold or busy JVM can take far longer. */
+        private const val LINK_UP_TIMEOUT_MS = 30_000L
+
+        private const val SERVER_ENGAGED_MESSAGE = "Cannot change weight from remote WebSocket while resistance is engaged"
+
+        private fun JsonObject.flagged(): Boolean = this[REQUIRE_DISENGAGED]?.jsonPrimitive?.booleanOrNull == true
+
+        private val SEED = """
+            {
+              "users": [ { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" } ],
+              "exercises": [
+                { "id": "ex-bench", "name": "Bench Press", "muscleGroup": "Chest", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
+                { "id": "ex-squat", "name": "Front Squat", "muscleGroup": "Legs", "accessory": "BAR", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
+              ]
+            }
+        """.trimIndent()
+    }
+
+    private val cleanup = mutableListOf<() -> Unit>()
+
+    @AfterEach
+    fun tearDown() {
+        cleanup.asReversed().forEach { runCatching { it() } }
+    }
+
+    private fun waitUntil(what: String, timeoutMs: Long = 10_000, condition: () -> Boolean) =
+        waitUntil({ what }, timeoutMs, condition)
+
+    private fun waitUntil(what: () -> String, timeoutMs: Long = 10_000, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (!condition()) {
+            if (System.currentTimeMillis() >= deadline) assertTrue(condition(), "timed out waiting for ${what()}")
+            Thread.sleep(10)
+        }
+    }
+
+    @Test
+    fun `a Smart Handle press the server relays holds a flagged attachment until a frame shows it`() {
+        val fake = FakeServer()
+        // No local daemon link: the press and the frames reach the kiosk through the server only.
+        val noDaemon = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(404)
+            }
+            start()
+        }
+        cleanup += { runCatching { fake.socket?.close(1000, "done") }; runCatching { fake.server.shutdown() } }
+        cleanup += { runCatching { noDaemon.shutdown() } }
+        val ticking = AtomicBoolean(true)
+        val ticker = Thread {
+            while (ticking.get()) {
+                // The daemon's status too: the kiosk may have reset it after the one sent on open.
+                fake.socket?.let { runCatching { it.send("""{"type":"daemon_status","connected":true}""") } }
+                fake.socket?.let { runCatching { it.send(fake.frame()) } }
+                Thread.sleep(40)
+            }
+        }.apply { isDaemon = true; start() }
+        cleanup += { ticking.set(false); ticker.join(2_000) }
+
+        val tempDir = Files.createTempDirectory("swonal-handle-server-test-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefsStore = MemoryPrefs()
+        val context = object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): File = tempDir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefsStore
+            override fun getApplicationContext(): Context = this
+        }
+        val prefs = SwonalPreferences(context).also {
+            it.syncMode = SyncMode.SERVER_SYNC
+            it.syncServerUrl = fake.baseUrl
+        }
+        val repo = SwonalRepository(
+            prefs = prefs,
+            scope = scope,
+            apiClientOverride = SwonalApiClient(baseUrlProvider = { fake.baseUrl }),
+            localDaemonOverride = LocalDaemonFailSafeClient(
+                daemonBaseUrlProvider = { "http://127.0.0.1:${noDaemon.port}" },
+                scope = scope,
+                uiAliveCheck = { true }
+            ),
+            localDbPath = ":memory:",
+            seedCatalogJson = SEED,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        cleanup += { tempDir.deleteRecursively() }
+        cleanup += { scope.cancel() }
+        cleanup += { runCatching { repo.stop() } }
+        repo.start()
+        waitUntil("the server link up", timeoutMs = LINK_UP_TIMEOUT_MS) {
+            val ui = repo.uiStateFlow.value
+            ui.wsConnected && ui.daemonConnected && ui.exercisesLoaded && !ui.authRequired && ui.activeAccessory != null
+        }
+        Thread.sleep(500) // startup's own attachment sends are done
+        assertTrue(!repo.loadBlockedNow(), "nothing holds loads before the press")
+
+        fake.socket!!.send("""{"type":"handle_event","action":"toggle_weight","source":"ble"}""")
+        waitUntil("the press held loads", timeoutMs = 5_000) { repo.loadBlockedNow() }
+        fake.received.clear()
+        assertEquals(MotorSend.REFUSED, repo.setAccessory("BAR", allowWhileEngaged = false))
+        assertEquals(emptyList<JsonObject>(), fake.loads("set_accessory"))
+        // Frames since the press, past the settle window, show the weight off: nothing holds loads now.
+        waitUntil("the press resolved", timeoutMs = 5_000) { !repo.loadBlockedNow() }
+    }
+
+    @Test
+    fun `an attachment owed after a Weight On tap is resent from a server frame once the tap resolves`() {
+        val fake = FakeServer()
+        // No local daemon link: frames and loads go through the server only.
+        val noDaemon = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(404)
+            }
+            start()
+        }
+        cleanup += { runCatching { fake.socket?.close(1000, "done") }; runCatching { fake.server.shutdown() } }
+        cleanup += { runCatching { noDaemon.shutdown() } }
+        val ticking = AtomicBoolean(true)
+        val linking = AtomicBoolean(true)
+        val ticker = Thread {
+            while (ticking.get()) {
+                // The daemon's status too, until the link is up: the kiosk may have reset it after
+                // the one sent on open. Not after: each one restarts the server link's freshness.
+                if (linking.get()) fake.socket?.let { runCatching { it.send("""{"type":"daemon_status","connected":true}""") } }
+                fake.socket?.let { runCatching { it.send(fake.frame()) } }
+                Thread.sleep(40)
+            }
+        }.apply { isDaemon = true; start() }
+        cleanup += { ticking.set(false); ticker.join(2_000) }
+
+        val tempDir = Files.createTempDirectory("swonal-tap-resend-server-test-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefsStore = MemoryPrefs()
+        val context = object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): File = tempDir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefsStore
+            override fun getApplicationContext(): Context = this
+        }
+        val prefs = SwonalPreferences(context).also {
+            it.syncMode = SyncMode.SERVER_SYNC
+            it.syncServerUrl = fake.baseUrl
+        }
+        val repo = SwonalRepository(
+            prefs = prefs,
+            scope = scope,
+            apiClientOverride = SwonalApiClient(baseUrlProvider = { fake.baseUrl }),
+            localDaemonOverride = LocalDaemonFailSafeClient(
+                daemonBaseUrlProvider = { "http://127.0.0.1:${noDaemon.port}" },
+                scope = scope,
+                uiAliveCheck = { true }
+            ),
+            localDbPath = ":memory:",
+            seedCatalogJson = SEED,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        cleanup += { tempDir.deleteRecursively() }
+        cleanup += { scope.cancel() }
+        cleanup += { runCatching { repo.stop() } }
+        val shown = CopyOnWriteArrayList<String>()
+        scope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) { repo.effectsFlow.collect { if (it is KioskEffect.ShowMessage) shown += it.message } }
+        repo.start()
+        waitUntil("the server link up", timeoutMs = LINK_UP_TIMEOUT_MS) {
+            val ui = repo.uiStateFlow.value
+            ui.wsConnected && ui.daemonConnected && ui.exercisesLoaded && !ui.authRequired && ui.activeAccessory != null
+        }
+        linking.set(false)
+        Thread.sleep(500) // startup's own attachment sends are done
+
+        val ex = repo.uiStateFlow.value.exercises
+        val items = listOf("Bench Press" to 30.0, "Front Squat" to 40.0).map { (name, lb) ->
+            WorkoutBlockItem(exerciseId = ex.first { it.name == name }.id, sets = 1, targetReps = 10, targetWeightLb = lb)
+        }
+        val mixed = WorkoutTemplate(
+            id = "",
+            userId = "u-alex",
+            name = "Mixed",
+            blocks = items.map { WorkoutBlock(blockType = "STRAIGHT_SET", restSeconds = 60, items = listOf(it)) }
+        )
+        // A start that can't apply (startup still settling on a loaded machine) changes nothing and
+        // says why, like a refused tap: try again, as the tap below does.
+        val startDeadline = System.currentTimeMillis() + 20_000
+        while (repo.uiStateFlow.value.routineSteps.isEmpty()) {
+            assertTrue(System.currentTimeMillis() < startDeadline, "the routine never started: $shown")
+            repo.startWorkoutTemplate(mixed)
+            val tried = System.currentTimeMillis() + 3_000
+            while (repo.uiStateFlow.value.routineSteps.isEmpty() && System.currentTimeMillis() < tried) Thread.sleep(20)
+        }
+        waitUntil({
+            "the routine started (steps ${repo.uiStateFlow.value.routineSteps.size}, " +
+                "weights ${fake.loads("set_weight")}, owed ${repo.pendingAttachmentResendForTest()}, " +
+                "blocked ${repo.loadBlockedNow()}, shown $shown, ui ${repo.uiStateFlow.value.let { listOf(it.wsConnected, it.daemonConnected, it.authRequired, it.activeUser?.id) }}, received ${fake.received})"
+        }) {
+            repo.uiStateFlow.value.routineSteps.size == 2 && fake.loads("set_weight").isNotEmpty() &&
+                repo.pendingAttachmentResendForTest() == null
+        }
+
+        // A Weight On tap the motor never acts on (the frames keep showing the weight off). A tap
+        // that finds the motor's state unknown turns the weight off instead: try again.
+        val tapDeadline = System.currentTimeMillis() + 5_000
+        while (fake.loads("enable_weight").isEmpty()) {
+            assertTrue(System.currentTimeMillis() < tapDeadline, "no enable went out: ${fake.received}")
+            repo.toggleWeight()
+            Thread.sleep(400) // past the tap's bounce filter
+        }
+        waitUntil("the tap resolved", timeoutMs = 5_000) { !repo.loadBlockedNow() }
+
+        // The squat step's bar is refused, so it is owed. Only a server frame resends it, from
+        // inside that frame's reconcile: the tap, resolved by earlier frames, must not hold it there.
+        fake.refuse.set(LOAD_REFUSED_ENGAGED)
+        repo.stepRoutine(1)
+        waitUntil("the bar owed") { repo.pendingAttachmentResendForTest() == "BAR" }
+        assertEquals("HANDLES", fake.accessory.get())
+        val blockedAtResend = CopyOnWriteArrayList<Boolean>()
+        repo.beforeSetAccessoryForTest = { blockedAtResend += repo.loadBlockedNow() }
+        fake.refuse.set(null)
+        waitUntil("the bar sent again") { fake.accessory.get() == "BAR" && repo.pendingAttachmentResendForTest() == null }
+        repo.beforeSetAccessoryForTest = null
+        assertTrue(blockedAtResend.isNotEmpty(), "a frame tried the resend")
+        assertEquals(List(blockedAtResend.size) { false }, blockedAtResend.toList())
+        assertTrue(fake.loads("set_accessory").all { it.flagged() }, "${fake.received}")
+    }
+
+    @Test
+    fun `the server's own refusal of an unflagged weight starts no backoff and owes nothing`() {
+        val fake = FakeServer()
+        // No local daemon link: the lifter's weight goes through the server only.
+        val noDaemon = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(404)
+            }
+            start()
+        }
+        cleanup += { runCatching { fake.socket?.close(1000, "done") }; runCatching { fake.server.shutdown() } }
+        cleanup += { runCatching { noDaemon.shutdown() } }
+        val ticking = AtomicBoolean(true)
+        val ticker = Thread {
+            while (ticking.get()) {
+                fake.socket?.let { runCatching { it.send("""{"type":"daemon_status","connected":true}""") } }
+                fake.socket?.let { runCatching { it.send(fake.frame()) } }
+                Thread.sleep(40)
+            }
+        }.apply { isDaemon = true; start() }
+        cleanup += { ticking.set(false); ticker.join(2_000) }
+
+        val tempDir = Files.createTempDirectory("swonal-unflagged-refusal-test-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefsStore = MemoryPrefs()
+        val context = object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): File = tempDir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefsStore
+            override fun getApplicationContext(): Context = this
+        }
+        val prefs = SwonalPreferences(context).also {
+            it.syncMode = SyncMode.SERVER_SYNC
+            it.syncServerUrl = fake.baseUrl
+        }
+        val repo = SwonalRepository(
+            prefs = prefs,
+            scope = scope,
+            apiClientOverride = SwonalApiClient(baseUrlProvider = { fake.baseUrl }),
+            localDaemonOverride = LocalDaemonFailSafeClient(
+                daemonBaseUrlProvider = { "http://127.0.0.1:${noDaemon.port}" },
+                scope = scope,
+                uiAliveCheck = { true }
+            ),
+            localDbPath = ":memory:",
+            seedCatalogJson = SEED,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        cleanup += { tempDir.deleteRecursively() }
+        cleanup += { scope.cancel() }
+        cleanup += { runCatching { repo.stop() } }
+        val messages = CopyOnWriteArrayList<String>()
+        scope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            repo.effectsFlow.collect { if (it is KioskEffect.ShowMessage) messages += it.message }
+        }
+        repo.start()
+        waitUntil("the server link up", timeoutMs = LINK_UP_TIMEOUT_MS) {
+            val ui = repo.uiStateFlow.value
+            ui.wsConnected && ui.daemonConnected && ui.exercisesLoaded && !ui.authRequired && ui.activeAccessory != null
+        }
+        Thread.sleep(500) // startup's own sends are done
+        assertTrue(!repo.loadRefusalBackoffForTest(), "no backoff before the refusal")
+
+        // The lifter's +5 (unflagged) reaches the server, whose own pre-check refuses it.
+        fake.refuseUnflaggedWeight.set(true)
+        fake.received.clear()
+        messages.clear()
+        repo.stepWeight(5.0)
+        waitUntil("the lifter told") { SERVER_ENGAGED_MESSAGE in messages }
+        assertTrue(fake.loads("set_weight").none { it.flagged() }, "${fake.received}")
+        Thread.sleep(200)
+        assertTrue(!repo.loadRefusalBackoffForTest(), "an unflagged refusal started the refusal backoff")
+        assertEquals(listOf(SERVER_ENGAGED_MESSAGE), messages.toList())
+        assertNull(repo.owedWeightForTest())
+    }
+
+    @Test
+    fun `the lifter's own weight refused with LINK_LOST through the server is told, starts no backoff and owes nothing`() {
+        val fake = FakeServer()
+        // No local daemon link: the lifter's weight goes through the server only.
+        val noDaemon = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(404)
+            }
+            start()
+        }
+        cleanup += { runCatching { fake.socket?.close(1000, "done") }; runCatching { fake.server.shutdown() } }
+        cleanup += { runCatching { noDaemon.shutdown() } }
+        val ticking = AtomicBoolean(true)
+        val ticker = Thread {
+            while (ticking.get()) {
+                fake.socket?.let { runCatching { it.send("""{"type":"daemon_status","connected":true}""") } }
+                fake.socket?.let { runCatching { it.send(fake.frame()) } }
+                Thread.sleep(40)
+            }
+        }.apply { isDaemon = true; start() }
+        cleanup += { ticking.set(false); ticker.join(2_000) }
+
+        val tempDir = Files.createTempDirectory("swonal-unflagged-link-lost-test-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefsStore = MemoryPrefs()
+        val context = object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): File = tempDir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefsStore
+            override fun getApplicationContext(): Context = this
+        }
+        val prefs = SwonalPreferences(context).also {
+            it.syncMode = SyncMode.SERVER_SYNC
+            it.syncServerUrl = fake.baseUrl
+        }
+        val repo = SwonalRepository(
+            prefs = prefs,
+            scope = scope,
+            apiClientOverride = SwonalApiClient(baseUrlProvider = { fake.baseUrl }),
+            localDaemonOverride = LocalDaemonFailSafeClient(
+                daemonBaseUrlProvider = { "http://127.0.0.1:${noDaemon.port}" },
+                scope = scope,
+                uiAliveCheck = { true }
+            ),
+            localDbPath = ":memory:",
+            seedCatalogJson = SEED,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        cleanup += { tempDir.deleteRecursively() }
+        cleanup += { scope.cancel() }
+        cleanup += { runCatching { repo.stop() } }
+        val messages = CopyOnWriteArrayList<String>()
+        scope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+            repo.effectsFlow.collect { if (it is KioskEffect.ShowMessage) messages += it.message }
+        }
+        repo.start()
+        waitUntil("the server link up", timeoutMs = LINK_UP_TIMEOUT_MS) {
+            val ui = repo.uiStateFlow.value
+            ui.wsConnected && ui.daemonConnected && ui.exercisesLoaded && !ui.authRequired && ui.activeAccessory != null
+        }
+        Thread.sleep(500) // startup's own sends are done
+        assertTrue(!repo.loadRefusalBackoffForTest(), "no backoff before the refusal")
+
+        // The lifter's +5 (unflagged) reaches the server, which forwards it flagged; the daemon,
+        // its board link down, refuses it.
+        fake.refuseUnflaggedWeightLinkLost.set(true)
+        fake.received.clear()
+        messages.clear()
+        repo.stepWeight(5.0)
+        waitUntil({ "the lifter told (shown $messages)" }) { LIFTER_WEIGHT_MOTOR_LINK in messages }
+        assertTrue(fake.loads("set_weight").none { it.flagged() }, "${fake.received}")
+        assertTrue(!repo.loadRefusalBackoffForTest(), "the lifter's own refused weight started the refusal backoff")
+        assertNull(repo.owedWeightForTest())
+        Thread.sleep(200) // room for a further (unexpected) message
+        assertEquals(listOf(LIFTER_WEIGHT_MOTOR_LINK), messages.toList())
+    }
+
+    @Test
+    fun `a server frame no longer vouches for the weight once the server socket has closed`() {
+        val fake = FakeServer()
+        // No local daemon link: the server's frames are the only ones.
+        val noDaemon = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(404)
+            }
+            start()
+        }
+        cleanup += { runCatching { fake.socket?.close(1000, "done") }; runCatching { fake.server.shutdown() } }
+        cleanup += { runCatching { noDaemon.shutdown() } }
+        val ticking = AtomicBoolean(true)
+        val linking = AtomicBoolean(true)
+        val lastFrameSentNs = java.util.concurrent.atomic.AtomicLong(0L)
+        val ticker = Thread {
+            while (ticking.get()) {
+                // The daemon's status only until the link is up: each one resets the frames' freshness.
+                if (linking.get()) fake.socket?.let { runCatching { it.send("""{"type":"daemon_status","connected":true}""") } }
+                fake.socket?.let { if (runCatching { it.send(fake.frame()) }.getOrDefault(false)) lastFrameSentNs.set(System.nanoTime()) }
+                Thread.sleep(40)
+            }
+        }.apply { isDaemon = true; start() }
+        cleanup += { ticking.set(false); ticker.join(2_000) }
+
+        val tempDir = Files.createTempDirectory("swonal-closed-socket-test-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefsStore = MemoryPrefs()
+        val context = object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): File = tempDir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefsStore
+            override fun getApplicationContext(): Context = this
+        }
+        val prefs = SwonalPreferences(context).also {
+            it.syncMode = SyncMode.SERVER_SYNC
+            it.syncServerUrl = fake.baseUrl
+        }
+        val repo = SwonalRepository(
+            prefs = prefs,
+            scope = scope,
+            apiClientOverride = SwonalApiClient(baseUrlProvider = { fake.baseUrl }),
+            localDaemonOverride = LocalDaemonFailSafeClient(
+                daemonBaseUrlProvider = { "http://127.0.0.1:${noDaemon.port}" },
+                scope = scope,
+                uiAliveCheck = { true }
+            ),
+            localDbPath = ":memory:",
+            seedCatalogJson = SEED,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        cleanup += { tempDir.deleteRecursively() }
+        cleanup += { scope.cancel() }
+        cleanup += { runCatching { repo.stop() } }
+        repo.start()
+        waitUntil("the server link up", timeoutMs = LINK_UP_TIMEOUT_MS) {
+            val ui = repo.uiStateFlow.value
+            ui.wsConnected && ui.daemonConnected && ui.exercisesLoaded && !ui.authRequired && ui.activeUser != null
+        }
+        linking.set(false)
+        // A Free Lift session for the lifter shown: the workout a phone will try to finish.
+        val created = kotlinx.coroutines.runBlocking { repo.createSessionUnlessLoaded(repo.uiStateFlow.value.activeUser!!.id, null) }
+        assertTrue(created is SwonalRepository.RemoteStart.Created, "$created")
+        val sessionId = (created as SwonalRepository.RemoteStart.Created).session.id
+        waitUntil("the session shown") { repo.uiStateFlow.value.sessionState.activeSessionId == sessionId }
+        // Live frames after the last daemon_status read the weight off.
+        waitUntil("a fresh frame reads the weight off") { repo.weightOffConfirmedForTest() }
+
+        // The server socket closes (and stays closed). Its last frame, well under 1 s old, reads off,
+        // but no newer frame could show the weight coming on now.
+        fake.rejectSockets.set(true)
+        fake.socket!!.close(1000, "gone")
+        waitUntil("the server link down") { !repo.uiStateFlow.value.wsConnected }
+        val finish = kotlinx.coroutines.runBlocking { repo.completeSessionUnlessLoaded(sessionId) }
+        val sinceLastFrameMs = (System.nanoTime() - lastFrameSentNs.get()) / 1_000_000L
+        assertTrue(sinceLastFrameMs < MotorAccessoryGate.TELEMETRY_FRESH_MS, "too slow to test: the last frame is $sinceLastFrameMs ms old")
+        assertEquals(SwonalRepository.RemoteFinish.Refused(SwonalRepository.RemoteRefusal.WEIGHT_STATE_UNKNOWN), finish)
+        assertEquals(sessionId, repo.uiStateFlow.value.sessionState.activeSessionId)
+    }
+
+    @Test
+    fun `a server frame no longer vouches for the weight once the kiosk reconnects for new settings`() {
+        val fake = FakeServer()
+        // No local daemon link: the server's frames are the only ones.
+        val noDaemon = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(404)
+            }
+            start()
+        }
+        cleanup += { runCatching { fake.socket?.close(1000, "done") }; runCatching { fake.server.shutdown() } }
+        cleanup += { runCatching { noDaemon.shutdown() } }
+        val ticking = AtomicBoolean(true)
+        val linking = AtomicBoolean(true)
+        val ticker = Thread {
+            while (ticking.get()) {
+                // The daemon's status only until the link is up: each one resets the frames' freshness.
+                if (linking.get()) fake.socket?.let { runCatching { it.send("""{"type":"daemon_status","connected":true}""") } }
+                fake.socket?.let { runCatching { it.send(fake.frame()) } }
+                Thread.sleep(40)
+            }
+        }.apply { isDaemon = true; start() }
+        cleanup += { ticking.set(false); ticker.join(2_000) }
+
+        val tempDir = Files.createTempDirectory("swonal-reconfigure-socket-test-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefsStore = MemoryPrefs()
+        val context = object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): File = tempDir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefsStore
+            override fun getApplicationContext(): Context = this
+        }
+        val prefs = SwonalPreferences(context).also {
+            it.syncMode = SyncMode.SERVER_SYNC
+            it.syncServerUrl = fake.baseUrl
+        }
+        val repo = SwonalRepository(
+            prefs = prefs,
+            scope = scope,
+            apiClientOverride = SwonalApiClient(baseUrlProvider = { fake.baseUrl }),
+            localDaemonOverride = LocalDaemonFailSafeClient(
+                daemonBaseUrlProvider = { "http://127.0.0.1:${noDaemon.port}" },
+                scope = scope,
+                uiAliveCheck = { true }
+            ),
+            localDbPath = ":memory:",
+            seedCatalogJson = SEED,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        cleanup += { tempDir.deleteRecursively() }
+        cleanup += { scope.cancel() }
+        cleanup += { runCatching { repo.stop() } }
+        repo.start()
+        waitUntil("the server link up", timeoutMs = LINK_UP_TIMEOUT_MS) {
+            val ui = repo.uiStateFlow.value
+            ui.wsConnected && ui.daemonConnected && ui.exercisesLoaded && !ui.authRequired && ui.activeUser != null
+        }
+        linking.set(false)
+        waitUntil("a fresh frame reads the weight off") { repo.weightOffConfirmedForTest() }
+
+        // The lifter saves the server settings again: the kiosk drops its socket and opens a new one.
+        // That server is slow to send its daemon_status, and no frame has come on the new socket.
+        ticking.set(false)
+        ticker.join(2_000)
+        val opensBefore = fake.opens.get()
+        fake.holdDaemonStatus.set(true)
+        repo.updateSyncConfiguration(SyncMode.SERVER_SYNC, fake.baseUrl, "http://127.0.0.1:${noDaemon.port}")
+        waitUntil("the new socket open") { fake.opens.get() > opensBefore && repo.uiStateFlow.value.wsConnected }
+        // Read 1 ms after the latest frame that counts, so the old socket's frame would still be
+        // fresh however long the reconnect took; it speaks for nothing now.
+        val confirmed = repo.weightOffConfirmedRightAfterLastFrameForTest()
+        assertTrue(repo.uiStateFlow.value.daemonConnected, "the old server's daemon status was cleared")
+        assertTrue(!confirmed, "the old socket's frame still confirms the weight off on the new socket")
+    }
+
+    @Test
+    fun `another client's exercise held under load is shown only once a live server frame finds the weight off`() {
+        val fake = FakeServer()
+        // No local daemon link: the frames reach the kiosk through the server only.
+        val noDaemon = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(404)
+            }
+            start()
+        }
+        cleanup += { runCatching { fake.socket?.close(1000, "done") }; runCatching { fake.server.shutdown() } }
+        cleanup += { runCatching { noDaemon.shutdown() } }
+        // Streams until the link is up; then each frame comes from the test, on its own thread.
+        val linking = AtomicBoolean(true)
+        val ticker = Thread {
+            while (linking.get()) {
+                fake.socket?.let { runCatching { it.send("""{"type":"daemon_status","connected":true}""") } }
+                fake.socket?.let { runCatching { it.send(fake.frame()) } }
+                Thread.sleep(40)
+            }
+        }.apply { isDaemon = true; start() }
+        cleanup += { linking.set(false); ticker.join(2_000) }
+
+        val tempDir = Files.createTempDirectory("swonal-held-exercise-server-test-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefsStore = MemoryPrefs()
+        val context = object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): File = tempDir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefsStore
+            override fun getApplicationContext(): Context = this
+        }
+        val prefs = SwonalPreferences(context).also {
+            it.syncMode = SyncMode.SERVER_SYNC
+            it.syncServerUrl = fake.baseUrl
+        }
+        val repo = SwonalRepository(
+            prefs = prefs,
+            scope = scope,
+            apiClientOverride = SwonalApiClient(baseUrlProvider = { fake.baseUrl }),
+            localDaemonOverride = LocalDaemonFailSafeClient(
+                daemonBaseUrlProvider = { "http://127.0.0.1:${noDaemon.port}" },
+                scope = scope,
+                uiAliveCheck = { true }
+            ),
+            localDbPath = ":memory:",
+            seedCatalogJson = SEED,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        cleanup += { tempDir.deleteRecursively() }
+        cleanup += { scope.cancel() }
+        cleanup += { runCatching { repo.stop() } }
+        repo.start()
+        waitUntil("the server link up", timeoutMs = LINK_UP_TIMEOUT_MS) {
+            val ui = repo.uiStateFlow.value
+            ui.wsConnected && ui.daemonConnected && ui.exercisesLoaded && !ui.authRequired && ui.activeAccessory != null
+        }
+        linking.set(false)
+        ticker.join(2_000)
+        Thread.sleep(500) // startup's own attachment sends are done
+
+        val exercises = repo.uiStateFlow.value.exercises
+        val bench = exercises.first { it.name == "Bench Press" }.id
+        val squat = exercises.first { it.name == "Front Squat" }.id
+        // Each call is handled on this thread, as the server socket's reader does.
+        fun serverFrame(weightOn: Boolean, linkLost: Boolean = false, snapshot: Boolean = false) =
+            repo.handleServerMessageForTest(
+                WsInboundMessage.Telemetry(
+                    TelemetryFrame(
+                        weightEnabled = weightOn,
+                        targetWeightLb = fake.weightLb.get(),
+                        accessory = fake.accessory.get(),
+                        linkLost = linkLost,
+                        snapshot = snapshot
+                    )
+                )
+            )
+        fun serverShows(exerciseId: String) = repo.handleServerMessageForTest(
+            WsInboundMessage.SessionStateUpdate(repo.uiStateFlow.value.sessionState.copy(activeExerciseId = exerciseId))
+        )
+        fun shown() = repo.uiStateFlow.value.activeExerciseId
+        fun held() = repo.heldServerExerciseForTest()
+
+        // Free Lift on Bench Press, from the server while fresh live frames read the weight off.
+        serverFrame(weightOn = false)
+        serverFrame(weightOn = false)
+        serverShows(bench)
+        assertEquals(bench, shown())
+        assertNull(held())
+
+        // The weight is on: the server's Front Squat is held.
+        serverFrame(weightOn = true)
+        serverShows(squat)
+        assertEquals(squat, held())
+        assertEquals(bench, shown())
+
+        // A frame the server replays from its cache never shows it, even reading the weight off.
+        serverFrame(weightOn = false, snapshot = true)
+        assertEquals(squat, held(), "a cached frame released the held exercise")
+        assertEquals(bench, shown())
+
+        // A daemon_status leaves no fresh frame: the first live frame after it, reading off, keeps
+        // the exercise held (its own timestamp is stamped after it applies); the next shows it.
+        repo.handleServerMessageForTest(WsInboundMessage.DaemonStatus(connected = true))
+        serverFrame(weightOn = false)
+        assertEquals(squat, held(), "the first frame after a daemon_status released the held exercise")
+        assertEquals(bench, shown())
+        serverFrame(weightOn = false)
+        assertNull(held())
+        assertEquals(squat, shown())
+
+        // A stalled stream: the last frame reads off but is stale, so another change is held, and
+        // the first live frame after the stall keeps it held; the next shows it.
+        serverFrame(weightOn = false)
+        Thread.sleep(MotorAccessoryGate.TELEMETRY_FRESH_MS + 300L)
+        serverShows(bench)
+        assertEquals(bench, held(), "a stale frame's off let the change through")
+        assertEquals(squat, shown())
+        serverFrame(weightOn = false)
+        assertEquals(bench, held(), "the first frame after a stall released the held exercise")
+        serverFrame(weightOn = false)
+        assertNull(held())
+        assertEquals(bench, shown())
+
+        // The board link is down: frames reading off with link_lost hold it; the first with the
+        // link back shows it.
+        serverFrame(weightOn = false, linkLost = true)
+        serverShows(squat)
+        assertEquals(squat, held())
+        serverFrame(weightOn = false, linkLost = true)
+        assertEquals(squat, held(), "a link_lost frame released the held exercise")
+        assertEquals(bench, shown())
+        serverFrame(weightOn = false)
+        assertNull(held())
+        assertEquals(squat, shown())
+    }
+}
