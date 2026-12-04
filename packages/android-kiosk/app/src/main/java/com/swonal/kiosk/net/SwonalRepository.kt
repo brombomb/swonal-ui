@@ -998,7 +998,7 @@ class SwonalRepository(
                 var wasConnected = false
                 _uiStateFlow.map { it.hardwareConnected }.distinctUntilChanged().collect { connected ->
                     // Up now, or up until now: see motorLinkExpected.
-                    if (connected || wasConnected) motorLinkSeenAtMs = System.currentTimeMillis()
+                    if (connected || wasConnected) motorLinkSeenAtMs = monotonicNowMs()
                     if (!connected) {
                         interruptAutoComplete()
                         // Nothing to send it over now; the next reconnect decides again.
@@ -2720,16 +2720,22 @@ class SwonalRepository(
     }
 
     /**
-     * When a motor link was last seen up (or seen to drop) or last carried a motor command; 0 until
-     * then. See [motorLinkExpected].
+     * When a motor link was last seen up (or seen to drop) or last carried a motor command
+     * (monotonic, so a wall-clock step can't stretch or cut the grace); 0 until then. See
+     * [motorLinkExpected].
      */
     @Volatile
     private var motorLinkSeenAtMs = 0L
 
     private fun carried(sent: Boolean): MotorSend {
         if (!sent) return MotorSend.NO_LINK
-        motorLinkSeenAtMs = System.currentTimeMillis()
+        motorLinkSeenAtMs = monotonicNowMs()
         return MotorSend.SENT
+    }
+
+    /** Unit tests only: a motor link was seen now, as a command a link carried stamps it ([carried]). */
+    internal fun noteMotorLinkSeenForTest() {
+        motorLinkSeenAtMs = monotonicNowMs()
     }
 
     /**
@@ -2746,19 +2752,33 @@ class SwonalRepository(
     private fun motorLinkExpected(): Boolean {
         if (_uiStateFlow.value.hardwareConnected || localDaemon.connected.value) return true
         val seenAt = motorLinkSeenAtMs
-        return seenAt > 0L && System.currentTimeMillis() - seenAt <= motorLinkGraceMs
+        // Monotonic, as the stamp: a wall-clock step must not keep a motor expected, or end its grace early.
+        return seenAt > 0L && monotonicNowMs() - seenAt <= motorLinkGraceMs
     }
 
     /**
      * After the motor link drops: no live frame may come to show another client's held exercise
      * ([applyHeldServerExercise]), so once the no-motor grace has passed with no link back
      * ([motorLinkExpected]) it is shown (or released) here instead of staying held forever, even
-     * when the last frame read the weight on: [serverExerciseHeldNow] holds nothing then.
+     * when the last frame read the weight on: [serverExerciseHeldNow] holds nothing then. If the
+     * grace was renewed meanwhile (a command a link carried), it checks again once that grace ends.
+     * It stops once nothing is held, or a link is back (its frames apply it then).
      */
     private fun releaseHeldServerExerciseAfterGrace() {
         scope.launch {
-            delay(motorLinkGraceMs + 100L)
-            synchronized(telemetryLock) { if (!motorLinkExpected()) applyHeldServerExercise() }
+            var wait = motorLinkGraceMs + 100L
+            while (true) {
+                delay(wait)
+                // Lock-free reads and applyHeldServerExercise only, under telemetryLock; the delay is outside it.
+                wait = synchronized(telemetryLock) {
+                    when {
+                        heldServerExercise == null -> null
+                        _uiStateFlow.value.hardwareConnected || localDaemon.connected.value -> null
+                        !motorLinkExpected() -> { applyHeldServerExercise(); null }
+                        else -> (motorLinkSeenAtMs + motorLinkGraceMs - monotonicNowMs()).coerceAtLeast(0L) + 100L
+                    }
+                } ?: return@launch
+            }
         }
     }
 

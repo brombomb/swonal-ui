@@ -3670,6 +3670,29 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `an exercise held under load is released once a grace renewed after the drop ends`() = withRepo {
+        repo.motorLinkGraceMs = 300L
+        startRepo()
+        showFreeLift("Bench Press")
+        daemonReports(weightOn = true)
+        serverStateSays("Front Squat")
+        assertEquals("Bench Press", repo.uiStateFlow.value.activeExercise?.name, "switched under load")
+        dropLink()
+        // A link carried a command just after the drop, renewing the grace past the release's first
+        // look (stamped every 100 ms here, for 600 ms): that look still finds a motor expected.
+        repeat(6) {
+            repo.noteMotorLinkSeenForTest()
+            delay(100)
+        }
+        assertEquals("Bench Press", repo.uiStateFlow.value.activeExercise?.name, "shown inside the renewed grace")
+        // Once the renewed grace has passed with no link back, it is shown: it looks again.
+        withTimeoutOrNull(3_000) { while (repo.heldServerExerciseForTest() != null) delay(20) }
+        assertNull(repo.heldServerExerciseForTest(), "held past the renewed no-motor grace")
+        assertEquals("Front Squat", repo.uiStateFlow.value.activeExercise?.name)
+        assertEquals(emptyList<JsonObject>(), motorChanges())
+    }
+
+    @Test
     fun `a pick on the kiosk before the no-motor grace ends drops another client's held exercise`() = withRepo {
         repo.motorLinkGraceMs = 300L
         startRepo()
