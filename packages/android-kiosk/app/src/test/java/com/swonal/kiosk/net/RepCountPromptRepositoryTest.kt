@@ -1207,13 +1207,18 @@ class RepCountPromptRepositoryTest {
         )
         val sessionsBefore = runBlocking { repo.localEngine.listSessions("u-sam", 100) }.size
         val firstSession = AtomicReference<String?>(null)
+        val seqBeforeSecond = AtomicLong(-1L)
+        val seqAfterSecond = AtomicLong(-2L)
         startQueuedWithAdmissionHook(repo, one) {
             firstSession.set(repo.localEngine.getSessionState().activeSessionId)
             // The banner may still show the workout: the lifter taps Start again.
+            seqBeforeSecond.set(repo.exerciseChangeSeqForTest())
             repo.startQueuedWorkout()
-            Thread.sleep(300) // room for a second start to begin
+            seqAfterSecond.set(repo.exerciseChangeSeqForTest())
         }
-        Thread.sleep(500) // room for a second start to apply
+        // A start claims its request before it launches: a refused tap launched nothing that
+        // could still prepare a session or apply.
+        assertEquals(seqBeforeSecond.get(), seqAfterSecond.get(), "the second start claimed a request")
         assertEquals(firstSession.get(), repo.localEngine.getSessionState().activeSessionId, "a second start replaced the first")
         assertEquals(sessionsBefore + 1, runBlocking { repo.localEngine.listSessions("u-sam", 100) }.size, "started twice")
         assertNull(repo.localEngine.getSessionState().queuedWorkout)
@@ -1569,12 +1574,14 @@ class RepCountPromptRepositoryTest {
                 val sessionsBefore = runBlocking { r.localEngine.listSessions("u-sam", 100) }.size
                 r.handleServerMessageForTest(WsInboundMessage.WorkoutQueued(one))
                 assertEquals(one, r.uiStateFlow.value.sessionState.queuedWorkout)
+                val seqBeforeSecond = r.exerciseChangeSeqForTest()
                 r.startQueuedWorkout()
                 awaitTrue("the clear was sent again") { server.received.count { "clear_queued_workout" in it } == 2 }
                 val clear = SwonalJson.parseToJsonElement(server.received.last { "clear_queued_workout" in it }).jsonObject
                 assertEquals(one.queuedAt, clear["queuedAt"]?.jsonPrimitive?.content, "clear sent: $clear")
                 assertNull(r.uiStateFlow.value.sessionState.queuedWorkout, "the kiosk's queued workout stayed")
-                Thread.sleep(300) // room for a second start to apply
+                // A start claims its request before it launches: none claimed, none can still apply.
+                assertEquals(seqBeforeSecond, r.exerciseChangeSeqForTest(), "the second start claimed a request")
                 assertEquals(firstSession, r.localEngine.getSessionState().activeSessionId, "a second start replaced the first")
                 assertEquals(sessionsBefore, runBlocking { r.localEngine.listSessions("u-sam", 100) }.size, "started twice")
             } finally {
@@ -1623,8 +1630,10 @@ class RepCountPromptRepositoryTest {
         val sessionsBefore = runBlocking { repo.localEngine.listSessions("u-sam", 100) }.size
         // The server offers Two again (its clear never reached it), and the lifter taps Start Queued.
         repo.handleServerMessageForTest(WsInboundMessage.WorkoutQueued(two))
+        val seqBeforeSecond = repo.exerciseChangeSeqForTest()
         repo.startQueuedWorkout()
-        Thread.sleep(500) // room for a second start to apply
+        // A start claims its request before it launches: none claimed, none can still apply.
+        assertEquals(seqBeforeSecond, repo.exerciseChangeSeqForTest(), "a second start of Two claimed a request")
         assertEquals(twoSession, repo.localEngine.getSessionState().activeSessionId, "a second start of Two replaced the first")
         assertEquals(sessionsBefore, runBlocking { repo.localEngine.listSessions("u-sam", 100) }.size, "Two started twice")
         assertNull(repo.uiStateFlow.value.sessionState.queuedWorkout, "Two stayed queued")
