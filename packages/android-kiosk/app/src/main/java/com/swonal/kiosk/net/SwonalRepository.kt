@@ -4369,7 +4369,8 @@ class SwonalRepository(
      *   expected: [heldForBoardLink], as for [createSessionUnlessLoaded]) it returns before claiming
      *   [exerciseChangeSeq], so it doesn't supersede a change the kiosk asked for either; checked
      *   again before its session is made and under [telemetryLock] as it applies. A weight refused
-     *   after its attachment went out doesn't turn the weight off either: it stays owed.
+     *   after its attachment went out doesn't turn the weight off either: it stays owed. A remote
+     *   start refused at any of these checks shows nothing on the kiosk: it stays queued.
      * @param onStarted called once the workout is shown (its attachment and weight are sent first).
      */
     private fun startWorkoutFromBlocks(
@@ -4402,7 +4403,8 @@ class SwonalRepository(
             }
             if (exerciseChangeSeq.get() != request) return@launch
             if (loadBlockedNow() || remoteBlocked()) {
-                _effectsFlow.tryEmit(KioskEffect.ShowMessage(WEIGHT_ON_NOT_CHANGED))
+                // A remote start says nothing on the kiosk: the phone was refused, not the lifter.
+                if (disengage) _effectsFlow.tryEmit(KioskEffect.ShowMessage(WEIGHT_ON_NOT_CHANGED))
                 return@launch
             }
             // Saved, but neither it nor its lifter is made active (or listed, or queued for sync)
@@ -4463,9 +4465,10 @@ class SwonalRepository(
                 // Superseded while the session was being prepared (that request applies itself), or
                 // the weight came back on meanwhile (up to its attachment or weight send), or the
                 // motor couldn't be reached, or the kiosk locked (no message then). Its session was
-                // never made active, so there is nothing to put back: just drop it.
+                // never made active, so there is nothing to put back: just drop it. A remote start
+                // says nothing on the kiosk: the phone was refused, and the workout stays queued.
                 if (prepared != null) runCatching { localEngine.discardPreparedSession(prepared.session.id) }
-                if (exerciseChangeSeq.get() == request && !_uiStateFlow.value.authRequired) {
+                if (disengage && exerciseChangeSeq.get() == request && !_uiStateFlow.value.authRequired) {
                     val msg = if (sendResult == MotorSend.NO_LINK) motorUnreachableMessage() else WEIGHT_ON_NOT_CHANGED
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
                 }

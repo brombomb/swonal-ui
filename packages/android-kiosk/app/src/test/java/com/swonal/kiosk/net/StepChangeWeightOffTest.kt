@@ -3094,15 +3094,18 @@ class StepChangeWeightOffTest {
                         sessionMade.set(true)
                     }
                     clearCommands()
+                    messages.clear()
                     val disablesBefore = disableRequests()
                     assertEquals(200, postQueue(port, tplId))
                     withTimeout(5_000) { while (!sessionMade.get()) delay(20) }
-                    delay(300) // room for the start to apply, or a disable, to go out
+                    delay(300) // room for the start to apply, or a disable or a message, to go out
                     assertTrue(repo.localDaemon.connected.value, "the link dropped")
                     assertFalse(repo.loadBlockedNow(), "the weight reads on or an engage is unresolved")
                     assertEquals(emptyList<JsonObject>(), motorChanges())
                     assertTrue("disable_weight" !in commandTypes(), "the phone cut the weight: ${commandTypes()}")
                     assertEquals(disablesBefore, disableRequests())
+                    // Nor did the kiosk say anything: the phone was refused, not the lifter.
+                    assertTrue(messages.none { it == WEIGHT_ON_NOT_CHANGED }, "$messages")
                 } finally {
                     repo.afterWorkoutSessionCreatedForTest = null
                     streaming.set(false)
@@ -3115,6 +3118,55 @@ class StepChangeWeightOffTest {
         assertEquals(sessionBefore, repo.localEngine.getSessionState().activeSessionId, "the session switched")
         assertEquals(sessionsBefore, repo.localEngine.listSessions(userId("Alex")).map { it.id }, "the empty session stayed")
         // listSessions hides prepared rows, so check the table itself for the dropped session.
+        withTimeout(5_000) { while (sessionRowIds(userId("Alex")).sorted() != rowsBefore.sorted()) delay(20) }
+    }
+
+    @Test
+    fun `a workout a phone queues whose board link drops while its session is made stays queued and the kiosk says nothing`() = withRepo {
+        startRepo()
+        val tplId = armsTemplate()
+        val sessionBefore = repo.localEngine.getSessionState().activeSessionId
+        val sessionsBefore = repo.localEngine.listSessions(userId("Alex")).map { it.id }
+        val rowsBefore = sessionRowIds(userId("Alex"))
+        withEmbeddedServer { port ->
+            val linkLost = AtomicBoolean(false)
+            val sessionMade = AtomicBoolean(false)
+            coroutineScope {
+                // Frames stream reading the weight off; the daemon reports its board link down while
+                // the session is made, so the start is refused where it applies.
+                val stream = launch {
+                    while (true) {
+                        daemonSends("""{"type":"telemetry","weight_enabled":false,"accessory":"HANDLES","link_lost":${linkLost.get()}}""")
+                        delay(30)
+                    }
+                }
+                try {
+                    withTimeout(5_000) { while (!repo.weightOffConfirmedForTest()) delay(20) }
+                    delay(200)
+                    repo.afterWorkoutSessionCreatedForTest = {
+                        repo.afterWorkoutSessionCreatedForTest = null
+                        linkLost.set(true)
+                        withTimeout(5_000) { while (!repo.telemetryFlow.value.linkLost) delay(10) }
+                        sessionMade.set(true)
+                    }
+                    clearCommands()
+                    messages.clear()
+                    assertEquals(200, postQueue(port, tplId))
+                    withTimeout(5_000) { while (!sessionMade.get()) delay(20) }
+                    delay(300) // room for the start to apply, or a message, to go out
+                    assertEquals(emptyList<JsonObject>(), motorChanges())
+                    assertTrue(messages.none { it == WEIGHT_ON_NOT_CHANGED }, "$messages")
+                    assertTrue(messages.none { it == LOAD_REFUSED_MOTOR_LINK }, "$messages")
+                } finally {
+                    repo.afterWorkoutSessionCreatedForTest = null
+                    stream.cancel()
+                }
+            }
+        }
+        assertEquals("Arms", repo.uiStateFlow.value.sessionState.queuedWorkout?.templateName)
+        assertTrue(repo.uiStateFlow.value.routineSteps.isEmpty(), "the phone's workout started")
+        assertEquals(sessionBefore, repo.localEngine.getSessionState().activeSessionId, "the session switched")
+        assertEquals(sessionsBefore, repo.localEngine.listSessions(userId("Alex")).map { it.id }, "the empty session stayed")
         withTimeout(5_000) { while (sessionRowIds(userId("Alex")).sorted() != rowsBefore.sorted()) delay(20) }
     }
 
