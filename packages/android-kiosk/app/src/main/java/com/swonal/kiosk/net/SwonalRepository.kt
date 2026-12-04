@@ -2110,13 +2110,17 @@ class SwonalRepository(
                     // and nothing is said either, since the set was logged.
                     onBusy = {
                         scope.launch {
-                            logCompletedSetInternal(
-                                repsToLog,
-                                waitIfBusy = true,
-                                claim = claimToLog,
-                                setChangedMessage = setChanged,
-                                quietIfLoggedSince = tapToLog
-                            )
+                            try {
+                                logCompletedSetInternal(
+                                    repsToLog,
+                                    waitIfBusy = true,
+                                    claim = claimToLog,
+                                    setChangedMessage = setChanged,
+                                    quietIfLoggedSince = tapToLog
+                                )
+                            } finally {
+                                afterLogSetBusyRetryForTest?.invoke()
+                            }
                         }
                     }
                 )
@@ -4877,6 +4881,13 @@ class SwonalRepository(
      */
     @Volatile
     internal var onLogSetBusyForTest: (() -> Unit)? = null
+
+    /**
+     * Unit tests only: runs once a release's auto-log retry (the one its `onBusy` launches) has
+     * finished, outside every lock.
+     */
+    @Volatile
+    internal var afterLogSetBusyRetryForTest: (() -> Unit)? = null
 
     /** Unit tests only: run on the logging thread once a set is saved and broadcast, before the routine advances. */
     @Volatile

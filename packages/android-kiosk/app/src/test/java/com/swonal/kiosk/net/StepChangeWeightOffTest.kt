@@ -3205,6 +3205,8 @@ class StepChangeWeightOffTest {
         val released = AtomicBoolean(false)
         val busy = AtomicInteger(0)
         repo.onLogSetBusyForTest = { busy.incrementAndGet() }
+        val retried = CompletableDeferred<Unit>()
+        repo.afterLogSetBusyRetryForTest = { retried.complete(Unit) }
         repo.beforeSetSaveForTest = {
             repo.beforeSetSaveForTest = null
             repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, repCount = 10))
@@ -3212,8 +3214,8 @@ class StepChangeWeightOffTest {
             // The release's auto-log found the lock held and queued its retry.
             withTimeout(5_000) { while (busy.get() < 1) delay(10) }
         }
-        // Recorded on the emitting thread: a message the retry shows under the lock is in by the
-        // time this test gets the lock.
+        // Recorded on the emitting thread: a message the retry shows is in by the time the retry
+        // has finished.
         val shown = java.util.concurrent.CopyOnWriteArrayList<String>()
         val collector = CoroutineScope(Dispatchers.Unconfined).launch(start = CoroutineStart.UNDISPATCHED) {
             repo.effectsFlow.collect { if (it is KioskEffect.ShowMessage) shown += it.message }
@@ -3222,14 +3224,12 @@ class StepChangeWeightOffTest {
             repo.logCompletedSet(10)
             withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
             assertTrue(released.get(), "the release came before the log advanced")
-            // The set-log lock is handed out in order: once this test has had it, the waiting auto-log is done.
-            val logSetMutex = SwonalRepository::class.java.getDeclaredField("logSetMutex")
-                .apply { isAccessible = true }.get(repo) as kotlinx.coroutines.sync.Mutex
-            withTimeout(5_000) { logSetMutex.lock() }
-            logSetMutex.unlock()
+            // The retry may not have reached the set-log lock yet: wait for it to finish.
+            withTimeout(5_000) { retried.await() }
         } finally {
             repo.beforeSetSaveForTest = null
             repo.onLogSetBusyForTest = null
+            repo.afterLogSetBusyRetryForTest = null
             collector.cancel()
         }
         assertEquals(1, busy.get(), "the release's auto-log never waited for the kiosk's log")
@@ -3252,6 +3252,8 @@ class StepChangeWeightOffTest {
         }
         val busy = AtomicInteger(0)
         repo.onLogSetBusyForTest = { busy.incrementAndGet() }
+        val retried = CompletableDeferred<Unit>()
+        repo.afterLogSetBusyRetryForTest = { retried.complete(Unit) }
         try {
             repo.logCompletedSet(10)
             withTimeout(5_000) { inSave.await() }
@@ -3259,17 +3261,16 @@ class StepChangeWeightOffTest {
             repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, repCount = 10))
             // The release's auto-log found the lock held and queued its retry.
             withTimeout(5_000) { while (busy.get() < 1) delay(10) }
+            gate.complete(Unit)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+            // The retry may not have reached the set-log lock yet: wait for it to finish.
+            withTimeout(5_000) { retried.await() }
         } finally {
             repo.beforeSetSaveForTest = null
             gate.complete(Unit)
+            repo.onLogSetBusyForTest = null
+            repo.afterLogSetBusyRetryForTest = null
         }
-        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
-        // The set-log lock is handed out in order: once this test has had it, the retry is done.
-        val logSetMutex = SwonalRepository::class.java.getDeclaredField("logSetMutex")
-            .apply { isAccessible = true }.get(repo) as kotlinx.coroutines.sync.Mutex
-        withTimeout(5_000) { logSetMutex.lock() }
-        logSetMutex.unlock()
-        repo.onLogSetBusyForTest = null
         assertEquals(1, busy.get())
         assertEquals(1, setsLogged())
         assertEquals(1, repo.uiStateFlow.value.currentStepIdx)
