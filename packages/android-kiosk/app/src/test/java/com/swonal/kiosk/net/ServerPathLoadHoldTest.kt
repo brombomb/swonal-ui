@@ -5,9 +5,11 @@ import android.content.SharedPreferences
 import com.swonal.kiosk.model.LOAD_REFUSED_ENGAGED
 import com.swonal.kiosk.model.REQUIRE_DISENGAGED
 import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.model.WorkoutTemplate
+import com.swonal.kiosk.model.WsInboundMessage
 import com.swonal.kiosk.util.PlaintextTestCipher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -599,5 +601,141 @@ class ServerPathLoadHoldTest {
         assertTrue(sinceLastFrameMs < MotorAccessoryGate.TELEMETRY_FRESH_MS, "too slow to test: the last frame is $sinceLastFrameMs ms old")
         assertEquals(SwonalRepository.RemoteFinish.Refused(SwonalRepository.RemoteRefusal.WEIGHT_STATE_UNKNOWN), finish)
         assertEquals(sessionId, repo.uiStateFlow.value.sessionState.activeSessionId)
+    }
+
+    @Test
+    fun `another client's exercise held under load is shown only once a live server frame finds the weight off`() {
+        val fake = FakeServer()
+        // No local daemon link: the frames reach the kiosk through the server only.
+        val noDaemon = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(404)
+            }
+            start()
+        }
+        cleanup += { runCatching { fake.socket?.close(1000, "done") }; runCatching { fake.server.shutdown() } }
+        cleanup += { runCatching { noDaemon.shutdown() } }
+        // Streams until the link is up; then each frame comes from the test, on its own thread.
+        val linking = AtomicBoolean(true)
+        val ticker = Thread {
+            while (linking.get()) {
+                fake.socket?.let { runCatching { it.send("""{"type":"daemon_status","connected":true}""") } }
+                fake.socket?.let { runCatching { it.send(fake.frame()) } }
+                Thread.sleep(40)
+            }
+        }.apply { isDaemon = true; start() }
+        cleanup += { linking.set(false); ticker.join(2_000) }
+
+        val tempDir = Files.createTempDirectory("swonal-held-exercise-server-test-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefsStore = MemoryPrefs()
+        val context = object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): File = tempDir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefsStore
+            override fun getApplicationContext(): Context = this
+        }
+        val prefs = SwonalPreferences(context).also {
+            it.syncMode = SyncMode.SERVER_SYNC
+            it.syncServerUrl = fake.baseUrl
+        }
+        val repo = SwonalRepository(
+            prefs = prefs,
+            scope = scope,
+            apiClientOverride = SwonalApiClient(baseUrlProvider = { fake.baseUrl }),
+            localDaemonOverride = LocalDaemonFailSafeClient(
+                daemonBaseUrlProvider = { "http://127.0.0.1:${noDaemon.port}" },
+                scope = scope,
+                uiAliveCheck = { true }
+            ),
+            localDbPath = ":memory:",
+            seedCatalogJson = SEED,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        cleanup += { tempDir.deleteRecursively() }
+        cleanup += { scope.cancel() }
+        cleanup += { runCatching { repo.stop() } }
+        repo.start()
+        waitUntil("the server link up", timeoutMs = LINK_UP_TIMEOUT_MS) {
+            val ui = repo.uiStateFlow.value
+            ui.wsConnected && ui.daemonConnected && ui.exercisesLoaded && !ui.authRequired && ui.activeAccessory != null
+        }
+        linking.set(false)
+        ticker.join(2_000)
+        Thread.sleep(500) // startup's own attachment sends are done
+
+        val exercises = repo.uiStateFlow.value.exercises
+        val bench = exercises.first { it.name == "Bench Press" }.id
+        val squat = exercises.first { it.name == "Front Squat" }.id
+        // Each call is handled on this thread, as the server socket's reader does.
+        fun serverFrame(weightOn: Boolean, linkLost: Boolean = false, snapshot: Boolean = false) =
+            repo.handleServerMessageForTest(
+                WsInboundMessage.Telemetry(
+                    TelemetryFrame(
+                        weightEnabled = weightOn,
+                        targetWeightLb = fake.weightLb.get(),
+                        accessory = fake.accessory.get(),
+                        linkLost = linkLost,
+                        snapshot = snapshot
+                    )
+                )
+            )
+        fun serverShows(exerciseId: String) = repo.handleServerMessageForTest(
+            WsInboundMessage.SessionStateUpdate(repo.uiStateFlow.value.sessionState.copy(activeExerciseId = exerciseId))
+        )
+        fun shown() = repo.uiStateFlow.value.activeExerciseId
+        fun held() = repo.heldServerExerciseForTest()
+
+        // Free Lift on Bench Press, from the server while fresh live frames read the weight off.
+        serverFrame(weightOn = false)
+        serverFrame(weightOn = false)
+        serverShows(bench)
+        assertEquals(bench, shown())
+        assertNull(held())
+
+        // The weight is on: the server's Front Squat is held.
+        serverFrame(weightOn = true)
+        serverShows(squat)
+        assertEquals(squat, held())
+        assertEquals(bench, shown())
+
+        // A frame the server replays from its cache never shows it, even reading the weight off.
+        serverFrame(weightOn = false, snapshot = true)
+        assertEquals(squat, held(), "a cached frame released the held exercise")
+        assertEquals(bench, shown())
+
+        // A daemon_status leaves no fresh frame: the first live frame after it, reading off, keeps
+        // the exercise held (its own timestamp is stamped after it applies); the next shows it.
+        repo.handleServerMessageForTest(WsInboundMessage.DaemonStatus(connected = true))
+        serverFrame(weightOn = false)
+        assertEquals(squat, held(), "the first frame after a daemon_status released the held exercise")
+        assertEquals(bench, shown())
+        serverFrame(weightOn = false)
+        assertNull(held())
+        assertEquals(squat, shown())
+
+        // A stalled stream: the last frame reads off but is stale, so another change is held, and
+        // the first live frame after the stall keeps it held; the next shows it.
+        serverFrame(weightOn = false)
+        Thread.sleep(MotorAccessoryGate.TELEMETRY_FRESH_MS + 300L)
+        serverShows(bench)
+        assertEquals(bench, held(), "a stale frame's off let the change through")
+        assertEquals(squat, shown())
+        serverFrame(weightOn = false)
+        assertEquals(bench, held(), "the first frame after a stall released the held exercise")
+        serverFrame(weightOn = false)
+        assertNull(held())
+        assertEquals(bench, shown())
+
+        // The board link is down: frames reading off with link_lost hold it; the first with the
+        // link back shows it.
+        serverFrame(weightOn = false, linkLost = true)
+        serverShows(squat)
+        assertEquals(squat, held())
+        serverFrame(weightOn = false, linkLost = true)
+        assertEquals(squat, held(), "a link_lost frame released the held exercise")
+        assertEquals(bench, shown())
+        serverFrame(weightOn = false)
+        assertNull(held())
+        assertEquals(squat, shown())
     }
 }
