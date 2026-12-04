@@ -5067,8 +5067,12 @@ class StepChangeWeightOffTest {
             repo.stepRoutine(1)
             withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
             daemonReports(weightOn = false, accessory = "BAR")
+            clearCommands()
             repo.stepRoutine(-1)
             withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 0) delay(20) }
+            // The step back's load reaches the mock daemon over its socket a moment after the
+            // step shows; wait for it, so the clear below can't miss it and blame the phone's set.
+            withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
             (0..3).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
             clearCommands()
             repo.localEngine.logSet(sessionId, lifterId, bench, setNumber = 1, weightLb = 30.0, repsCompleted = 8, remote = true)
