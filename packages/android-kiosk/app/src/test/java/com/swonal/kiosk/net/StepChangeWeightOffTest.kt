@@ -4130,6 +4130,34 @@ class StepChangeWeightOffTest {
         assertEquals(4, repo.setRepCountFlow.value, "a state naming no session ended the set")
     }
 
+    @Test
+    fun `a server repeating its session after the kiosk's copy took the engine's keeps the set shown`() = withRepo {
+        liftingInS1()
+        // A refresh (as the session mirror does on any engine change) writes the local engine's
+        // session, none here, over the server's S1 in the kiosk's copy.
+        repo.refreshAppState()
+        assertNull(repo.uiStateFlow.value.sessionState.activeSessionId)
+        assertEquals(4, repo.setRepCountFlow.value)
+        // The server sends S1 again (a reconnect, or another change on the server): nothing changed there.
+        serverSessionSays("S1", "Bench Press")
+        assertEquals(4, repo.setRepCountFlow.value, "an unchanged server session ended the set")
+        // Another session the server makes active still ends it.
+        serverSessionSays("S2", "Bench Press")
+        assertEquals(0, repo.setRepCountFlow.value, "S1's reps are still held for a log into S2")
+    }
+
+    @Test
+    fun `the first session the server names keeps the set shown`() = withRepo {
+        startRepo()
+        showFreeLift("Bench Press")
+        assertNull(repo.uiStateFlow.value.sessionState.activeSessionId)
+        listOf(0, 1, 2, 3).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+        assertEquals(3, repo.setRepCountFlow.value)
+        // A Free Lift session appearing on the server (a phone's first set) doesn't end the set.
+        serverSessionSays("S1", "Bench Press")
+        assertEquals(3, repo.setRepCountFlow.value, "the server's first session ended the set")
+    }
+
     // --- A state refresh never writes its earlier reads over a newer session or selection ---
 
     @Test

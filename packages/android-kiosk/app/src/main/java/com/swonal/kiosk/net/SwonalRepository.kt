@@ -907,6 +907,13 @@ class SwonalRepository(
     private var appliedExerciseChangeSeq = 0L
     /** The exercise the server's last session_state named (null: none, or not since connecting). Guarded by [telemetryLock]. */
     private var lastServerExerciseId: String? = null
+    /**
+     * The last session a server session_state named (one naming none leaves it), or null if none
+     * has since this server's settings were applied. Not the kiosk's copy of the session state:
+     * the session mirror and [refreshAppState] write the local engine's session over that, which
+     * in server mode can differ from the server's. Guarded by [telemetryLock].
+     */
+    private var lastServerSessionId: String? = null
     private data class HeldServerExercise(val exerciseId: String, val changeSeq: Long)
     /**
      * A Free Lift exercise another client picked (a server session_state) while the weight may have
@@ -1205,6 +1212,8 @@ class SwonalRepository(
         serverWs = null
         // The cancelled socket's onFailure no longer finds it current, so it won't do this.
         forgetServerTelemetry()
+        // Another server's sessions: its first session_state is not a change from this one's.
+        synchronized(telemetryLock) { lastServerSessionId = null }
         wsReconnectJob?.cancel()
         localDaemon.reconnectNow()
         scope.launch { bootstrapAndConnect() }
@@ -1861,9 +1870,10 @@ class SwonalRepository(
      * with no link back ([releaseHeldServerExerciseAfterGrace]). A switch it makes, now or then, is a change
      * request like a pick ([exerciseChangeSeq]): a newer one wins either way, and an echo claims
      * nothing, so a logged step's advance (which needs the seq it was logged at) isn't superseded by one.
-     * The lifter it names is taken as before (a lifter switch is allowed under load). A state naming
-     * another session than the one shown ends the set shown ([resetSetRepsLocked]), so its reps are
-     * never logged into that session.
+     * The lifter it names is taken as before (a lifter switch is allowed under load). A state whose
+     * session differs from the one the server named before ([lastServerSessionId]) and from the one
+     * shown ends the set shown ([resetSetRepsLocked]), so its reps are never logged into that
+     * session; the server's first session, a repeat of it, or none leaves the set alone.
      */
     private fun applyServerSessionState(state: SharedSessionState, kioskUserId: String) {
         synchronized(telemetryLock) {
@@ -1874,11 +1884,21 @@ class SwonalRepository(
             val ui = _uiStateFlow.value
             val switchTo = serverEx?.takeIf { realChange && ui.routineSteps.isEmpty() && it != ui.activeExerciseId }
             if (realChange) heldServerExercise = null
-            // Another session made active (another client's start) ends the set shown, whether its
-            // exercise switches now or is held below: the set key has no session, so the held reps
-            // would otherwise be logged into the new session. A state naming no session, or the one
-            // shown, leaves the set alone.
-            if (state.activeSessionId != null && state.activeSessionId != ui.sessionState.activeSessionId) {
+            // Another session made active on the server (another client's start) ends the set shown,
+            // whether its exercise switches now or is held below: the set key has no session, so the
+            // held reps would otherwise be logged into the new session. Only a change of the
+            // server's own session counts ([lastServerSessionId]), from one it named to another, as
+            // the web client's isWorkoutEnded: not the first one it names (a first Free Lift session
+            // keeps the reps), not a repeat of the same one (each reconnect, or any other change on
+            // the server, resends it), and not the kiosk's copy differing from it (the session
+            // mirror writes the local engine's session there). A state naming no session leaves the
+            // set alone, and so does one naming the session shown.
+            val serverSession = state.activeSessionId
+            val prevServerSession = lastServerSessionId
+            if (serverSession != null) lastServerSessionId = serverSession
+            if (serverSession != null && prevServerSession != null && serverSession != prevServerSession &&
+                serverSession != ui.sessionState.activeSessionId
+            ) {
                 resetSetRepsLocked()
             }
             if (switchTo != null && serverExerciseHeldNow()) {
