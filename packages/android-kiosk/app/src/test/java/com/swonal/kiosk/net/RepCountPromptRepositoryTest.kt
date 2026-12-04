@@ -1149,6 +1149,41 @@ class RepCountPromptRepositoryTest {
     }
 
     @Test
+    fun `a started queued workout whose session couldn't be prepared stays queued`() {
+        // The routine still runs, but nothing durable records it: cleared now, a kiosk stopping
+        // before a set would lose the queued workout with nothing in History.
+        FakeServer().use { server ->
+            val daemon = deadLocalDaemon()
+            try {
+                val r = newRepo(scope, daemon, server.baseUrl)
+                r.start()
+                awaitLiveServerTelemetry(r, server)
+                val one = QueuedWorkoutPayload(
+                    userId = "u-sam", templateName = "One", blocks = samRoutine().blocks, queuedAt = "2026-01-01T00:00:00Z"
+                )
+                r.localEngine.queueWorkout(one)
+                runBlocking { r.refreshAppState() }
+                assertEquals(one, r.uiStateFlow.value.sessionState.queuedWorkout)
+                val sessionsBefore = runBlocking { r.localEngine.listSessions("u-sam", 100) }.size
+                r.localEngine.beforePrepareSessionForTest = { throw IOException("disk full") }
+                try {
+                    r.startQueuedWorkout()
+                    awaitTrue("the queued workout started") { r.uiStateFlow.value.activeTemplateName == "One" }
+                    Thread.sleep(500) // room for the start to end and a clear to reach the server
+                } finally {
+                    r.localEngine.beforePrepareSessionForTest = null
+                }
+                assertEquals(sessionsBefore, runBlocking { r.localEngine.listSessions("u-sam", 100) }.size, "a session was made")
+                assertEquals(one, r.localEngine.getSessionState().queuedWorkout, "the engine's queued workout was cleared")
+                assertEquals(one, r.uiStateFlow.value.sessionState.queuedWorkout, "the kiosk's queued workout was cleared")
+                assertFalse(server.received.any { "clear_queued_workout" in it }, "the server was told to clear the queue")
+            } finally {
+                daemon.stop()
+            }
+        }
+    }
+
+    @Test
     fun `Start Queued tapped again while the started queued workout is being admitted doesn't start it twice`() {
         val one = QueuedWorkoutPayload(
             userId = "u-sam", templateName = "One", blocks = samRoutine().blocks, queuedAt = "2026-01-01T00:00:00Z"

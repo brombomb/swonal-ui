@@ -135,6 +135,10 @@ class LocalWorkoutEngine(
     @Volatile
     internal var beforeWorkInPartnerWeightForTest: (suspend () -> Unit)? = null
 
+    /** Tests only: runs in [prepareSession] before the session is saved (e.g. to make it fail). */
+    @Volatile
+    internal var beforePrepareSessionForTest: (suspend () -> Unit)? = null
+
     /** Tests only: runs in [persistCurrentActiveUser] before the write (e.g. to make it fail). */
     @Volatile
     internal var beforePersistActiveUserForTest: (suspend () -> Unit)? = null
@@ -558,8 +562,10 @@ class LocalWorkoutEngine(
      * [persistActiveUser] then marks the session for sync and saves the active lifter as the one
      * restored on the next launch. A refused start drops it with [discardPreparedSession].
      */
-    suspend fun prepareSession(userId: String, templateId: String? = null): PreparedSession =
-        PreparedSession(db.createSession(userId, templateId, dirty = false), db.getUserById(userId))
+    suspend fun prepareSession(userId: String, templateId: String? = null): PreparedSession {
+        beforePrepareSessionForTest?.invoke()
+        return PreparedSession(db.createSession(userId, templateId, dirty = false), db.getUserById(userId))
+    }
 
     /**
      * Makes [prepared]'s session and lifter active in one publish, as [createSession] does with

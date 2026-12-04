@@ -4895,10 +4895,12 @@ class SwonalRepository(
             // next launch, outside every lock. A failed save leaves the start in effect. A queued
             // workout leaves the queue only once its session is admitted (marked), and only if it
             // is still the one queued: one queued while the save waits is newer, and stays. A
-            // start with no session has no admission to wait for. Cancelled (the repository
-            // stopping), it stays queued. Whatever happens from here on, the start ends
+            // start whose session couldn't be prepared stays queued too: nothing durable records
+            // the workout (a set makes a session only once logged), so cleared now, a kiosk
+            // stopping before then would lose it; the lifter can start it again. Cancelled (the
+            // repository stopping), it stays queued. Whatever happens from here on, the start ends
             // (finishQueuedStart), so Start Queued never stays held off for it.
-            var admitted = prepared == null
+            var admitted = false
             try {
                 // The board's counter too, before anything suspends, but only for the set this
                 // start ended: once a newer set has begun, a late reset would zero the board under
