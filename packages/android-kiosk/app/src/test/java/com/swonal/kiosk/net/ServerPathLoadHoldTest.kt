@@ -622,12 +622,11 @@ class ServerPathLoadHoldTest {
         cleanup += { runCatching { noDaemon.shutdown() } }
         val ticking = AtomicBoolean(true)
         val linking = AtomicBoolean(true)
-        val lastFrameSentNs = java.util.concurrent.atomic.AtomicLong(0L)
         val ticker = Thread {
             while (ticking.get()) {
                 // The daemon's status only until the link is up: each one resets the frames' freshness.
                 if (linking.get()) fake.socket?.let { runCatching { it.send("""{"type":"daemon_status","connected":true}""") } }
-                fake.socket?.let { if (runCatching { it.send(fake.frame()) }.getOrDefault(false)) lastFrameSentNs.set(System.nanoTime()) }
+                fake.socket?.let { runCatching { it.send(fake.frame()) } }
                 Thread.sleep(40)
             }
         }.apply { isDaemon = true; start() }
@@ -677,11 +676,10 @@ class ServerPathLoadHoldTest {
         fake.holdDaemonStatus.set(true)
         repo.updateSyncConfiguration(SyncMode.SERVER_SYNC, fake.baseUrl, "http://127.0.0.1:${noDaemon.port}")
         waitUntil("the new socket open") { fake.opens.get() > opensBefore && repo.uiStateFlow.value.wsConnected }
-        val sinceLastFrameMs = (System.nanoTime() - lastFrameSentNs.get()) / 1_000_000L
-        val confirmed = repo.weightOffConfirmedForTest()
-        assertTrue(sinceLastFrameMs < MotorAccessoryGate.TELEMETRY_FRESH_MS, "too slow to test: the last frame is $sinceLastFrameMs ms old")
+        // Read 1 ms after the latest frame that counts, so the old socket's frame would still be
+        // fresh however long the reconnect took; it speaks for nothing now.
+        val confirmed = repo.weightOffConfirmedRightAfterLastFrameForTest()
         assertTrue(repo.uiStateFlow.value.daemonConnected, "the old server's daemon status was cleared")
-        // The old socket's last frame, well under 1 s old, read the weight off; it speaks for nothing now.
         assertTrue(!confirmed, "the old socket's frame still confirms the weight off on the new socket")
     }
 

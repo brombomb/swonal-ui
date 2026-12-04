@@ -3189,6 +3189,12 @@ class SwonalRepository(
      */
     internal fun weightOffConfirmedForTest(): Boolean = weightOffConfirmed(monotonicNowMs())
 
+    /**
+     * Unit tests only: [weightOffConfirmed] 1 ms after the latest frame that still counts, so that
+     * frame is fresh however slow the test ran. False when no frame counts (its stamp was cleared).
+     */
+    internal fun weightOffConfirmedRightAfterLastFrameForTest(): Boolean = weightOffConfirmed(lastFrameAtMs() + 1L)
+
     /** Unit tests only: the weight still owed after a refusal ([owedWeight]), if any. */
     internal fun owedWeightForTest(): Double? = synchronized(weightSendLock) {
         owedWeight?.takeIf { it.seq == weightIntentSeq.get() }?.command?.weightLb
