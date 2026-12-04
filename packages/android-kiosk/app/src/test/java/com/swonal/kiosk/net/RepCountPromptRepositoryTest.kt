@@ -1474,6 +1474,158 @@ class RepCountPromptRepositoryTest {
         }
     }
 
+    private suspend fun failCompletionWrites(r: SwonalRepository) = r.localDb.withTx {
+        it.execSQL(
+            "CREATE TRIGGER IF NOT EXISTS fail_complete BEFORE UPDATE ON workout_sessions " +
+                "BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END"
+        )
+    }
+
+    private suspend fun allowCompletionWrites(r: SwonalRepository) = r.localDb.withTx {
+        it.execSQL("DROP TRIGGER IF EXISTS fail_complete")
+    }
+
+    /** Runs [sessionId]'s client finish (expected to fail its write) and returns what it threw. */
+    private fun failedRemoteFinish(r: SwonalRepository, sessionId: String): Exception {
+        var thrown: Exception? = null
+        awaitTrue("the complete route went ahead") {
+            val result = try {
+                runBlocking { r.completeSessionUnlessLoaded(sessionId) }
+            } catch (e: androidx.sqlite.SQLiteException) {
+                thrown = e
+                null
+            }
+            result !is SwonalRepository.RemoteFinish.Refused
+        }
+        return thrown ?: throw AssertionError("the failed write did not reach the route")
+    }
+
+    /** A Free Lift workout with an exercise and a rest countdown, shown on the kiosk. */
+    private fun activeWorkout(r: SwonalRepository, daemon: LocalDaemonFailSafeClient): String {
+        r.start()
+        connectWeightOff(daemon)
+        r.logCompletedSet(5) // first set: creates the session
+        awaitTrue("first set logged") { loggedReps == listOf(5) }
+        val sessionId = r.uiStateFlow.value.sessionState.activeSessionId!!
+        val restEndsAt = System.currentTimeMillis() + 60_000L
+        r.localEngine.setActiveSession(sessionId, "ex-1")
+        r.localEngine.setRestTimer(restEndsAt)
+        awaitTrue("the rest timer reached the kiosk") { r.uiStateFlow.value.sessionState.restTimerEndsAt == restEndsAt }
+        return sessionId
+    }
+
+    @Test
+    fun `a client's failed finish never brings back a workout another finish completed meanwhile`() {
+        val daemon = newLocalDaemon(scope)
+        val r = newRepo(scope, daemon)
+        try {
+            val sessionId = activeWorkout(r, daemon)
+            r.afterRemoteFinishCommitForTest = {
+                r.afterRemoteFinishCommitForTest = null
+                failCompletionWrites(r)
+            }
+            // A's write has failed; before A puts the session back, a second finish of the same
+            // session (a phone retrying) completes it.
+            var second: SwonalRepository.RemoteFinish? = null
+            r.beforePutBackForTest = {
+                r.beforePutBackForTest = null
+                allowCompletionWrites(r)
+                second = r.completeSessionUnlessLoaded(sessionId)
+            }
+            failedRemoteFinish(r, sessionId)
+            assertTrue(second is SwonalRepository.RemoteFinish.Completed, "the second finish did not complete: $second")
+            assertNotNull(runBlocking { r.localDb.getSessionWithLogs(sessionId) }!!.completedAt)
+            val engine = r.localEngine.getSessionState()
+            assertNull(engine.activeSessionId, "the engine made the finished workout active again")
+            assertNull(engine.restTimerEndsAt, "the engine brought back the finished workout's rest timer")
+            assertNull(r.uiStateFlow.value.sessionState.activeSessionId, "the kiosk shows the finished workout again")
+        } finally {
+            r.beforePutBackForTest = null
+            daemon.stop()
+        }
+    }
+
+    @Test
+    fun `a client's failed finish never brings back a workout only the kiosk showed once another finish completed it`() {
+        val daemon = newLocalDaemon(scope)
+        val r = newRepo(scope, daemon)
+        try {
+            val sessionId = activeWorkout(r, daemon)
+            // Only the kiosk's copy has the session: the engine left it and the mirror is held.
+            val dropMirror = AtomicBoolean(true)
+            r.sessionMirrorForTest = { apply -> if (!dropMirror.get()) apply() }
+            r.localEngine.clearActiveSessionIf(sessionId)
+            assertEquals(sessionId, r.uiStateFlow.value.sessionState.activeSessionId)
+            r.afterRemoteFinishCommitForTest = {
+                r.afterRemoteFinishCommitForTest = null
+                failCompletionWrites(r)
+            }
+            var second: SwonalRepository.RemoteFinish? = null
+            r.beforePutBackForTest = {
+                r.beforePutBackForTest = null
+                allowCompletionWrites(r)
+                second = r.completeSessionUnlessLoaded(sessionId)
+            }
+            failedRemoteFinish(r, sessionId)
+            assertTrue(second is SwonalRepository.RemoteFinish.Completed, "the second finish did not complete: $second")
+            assertNull(r.localEngine.getSessionState().activeSessionId)
+            assertNull(r.uiStateFlow.value.sessionState.activeSessionId, "the kiosk shows the finished workout again")
+        } finally {
+            r.sessionMirrorForTest = null
+            r.beforePutBackForTest = null
+            daemon.stop()
+        }
+    }
+
+    @Test
+    fun `a client's failed finish yields to the kiosk's Finish tapped meanwhile`() {
+        val daemon = newLocalDaemon(scope)
+        val r = newRepo(scope, daemon)
+        try {
+            val sessionId = activeWorkout(r, daemon)
+            val finished = CountDownLatch(1)
+            r.afterFinishWorkoutForTest = { finished.countDown() }
+            // After the route has left the session, the lifter taps Finish; then the write fails.
+            r.afterRemoteFinishCommitForTest = {
+                r.finishWorkout()
+                assertTrue(finished.await(10, TimeUnit.SECONDS), "the kiosk's Finish did not run")
+                failCompletionWrites(r)
+            }
+            failedRemoteFinish(r, sessionId)
+            assertEquals(0L, finished.count)
+            val engine = r.localEngine.getSessionState()
+            assertNull(engine.activeSessionId, "the failed finish undid the lifter's Finish")
+            assertNull(engine.restTimerEndsAt, "the failed finish brought back the rest timer the Finish ended")
+            assertNull(r.uiStateFlow.value.sessionState.activeSessionId, "the kiosk shows the workout the lifter finished")
+        } finally {
+            r.afterFinishWorkoutForTest = null
+            daemon.stop()
+        }
+    }
+
+    @Test
+    fun `a client's failed finish leaves a workout whose row was completed meanwhile finished`() {
+        val daemon = newLocalDaemon(scope)
+        val r = newRepo(scope, daemon)
+        try {
+            val sessionId = activeWorkout(r, daemon)
+            // After the route has left the session, its row is completed by another path (as a sync
+            // pull merges a completion), then this route's write fails.
+            val hookRan = AtomicBoolean(false)
+            r.afterRemoteFinishCommitForTest = {
+                r.localDb.markSessionCompleted(sessionId)
+                failCompletionWrites(r)
+                hookRan.set(true)
+            }
+            failedRemoteFinish(r, sessionId)
+            assertTrue(hookRan.get())
+            assertNull(r.localEngine.getSessionState().activeSessionId, "the engine made the completed workout active again")
+            assertNull(r.uiStateFlow.value.sessionState.activeSessionId, "the kiosk shows the completed workout again")
+        } finally {
+            daemon.stop()
+        }
+    }
+
     @Test
     fun `a client's complete route that fails after the completion is saved leaves the workout finished`() {
         val daemon = newLocalDaemon(scope)
