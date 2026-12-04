@@ -8,7 +8,6 @@ import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
-import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
@@ -31,14 +30,44 @@ class SwonalDatabaseCloseTest {
 
     private fun dbPath() = tempDir.resolve("kiosk.db").toFile().absolutePath
 
+    /**
+     * Waits until [closer] has reached [SwonalDatabase.close]'s wait for the db lock: the hook
+     * ran ([reachedLock]) and the thread then parked. Fails if close returned first ([closed]
+     * counted down) or the closer never got there.
+     */
+    private fun awaitCloserWaitingOnLock(
+        reachedLock: CountDownLatch,
+        closerThread: AtomicReference<Thread?>,
+        closed: CountDownLatch,
+    ) {
+        assertTrue(reachedLock.await(10, TimeUnit.SECONDS), "close() never reached the db lock")
+        val t = checkNotNull(closerThread.get())
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+        while (true) {
+            assertEquals(1L, closed.count, "close() returned while a query still held the connection")
+            val state = t.state
+            if (state == Thread.State.WAITING || state == Thread.State.TIMED_WAITING) break
+            assertTrue(System.nanoTime() < deadline, "close() never waited on the db lock (closer is $state)")
+            Thread.sleep(5)
+        }
+        // Parked, and still hasn't returned: it is waiting for the query's lock.
+        assertEquals(1L, closed.count, "close() returned while a query still held the connection")
+    }
+
     @Test
     fun `close waits for a running query and the query keeps a live connection`() {
         val db = SwonalDatabase(dbPath())
         runBlocking { db.createUser("Bea") }
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
+        val reachedLock = CountDownLatch(1)
         val closed = CountDownLatch(1)
+        val closerThread = AtomicReference<Thread?>(null)
         val queryResult = AtomicReference<Result<Long>?>(null)
+        db.beforeCloseLockForTest = {
+            closerThread.set(Thread.currentThread())
+            reachedLock.countDown()
+        }
 
         val query = thread(name = "query") {
             queryResult.set(runCatching {
@@ -59,10 +88,7 @@ class SwonalDatabaseCloseTest {
             closed.countDown()
         }
         try {
-            assertFalse(
-                closed.await(300, TimeUnit.MILLISECONDS),
-                "close() returned while a query still held the connection"
-            )
+            awaitCloserWaitingOnLock(reachedLock, closerThread, closed)
         } finally {
             release.countDown()
         }
@@ -83,25 +109,43 @@ class SwonalDatabaseCloseTest {
         val callerThread = executor.asCoroutineDispatcher()
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
+        val reachedLock = CountDownLatch(1)
         val closed = CountDownLatch(1)
+        val closerThread = AtomicReference<Thread?>(null)
+        val queryResult = AtomicReference<Result<Long>?>(null)
+        db.beforeCloseLockForTest = {
+            closerThread.set(Thread.currentThread())
+            reachedLock.countDown()
+        }
         try {
             val scope = CoroutineScope(callerThread)
             scope.launch {
-                db.withDb { c ->
-                    entered.countDown()
-                    check(release.await(10, TimeUnit.SECONDS)) { "never released" }
-                    db.queryLongUnlocked(c, "SELECT COUNT(*) FROM users")
-                }
+                queryResult.set(runCatching {
+                    db.withDb { c ->
+                        entered.countDown()
+                        check(release.await(10, TimeUnit.SECONDS)) { "never released" }
+                        db.queryLongUnlocked(c, "SELECT COUNT(*) FROM users")
+                    }
+                })
             }
             assertTrue(entered.await(10, TimeUnit.SECONDS), "the query never started")
-            // The caller's thread lets the query finish and then blocks in close(), so a query
-            // that must come back to that thread to release the lock never can.
+            // The caller's thread blocks in close() while the query still holds the lock, so a
+            // query that must come back to that thread to release the lock never can.
             executor.execute {
-                release.countDown()
                 db.close()
                 closed.countDown()
             }
+            try {
+                awaitCloserWaitingOnLock(reachedLock, closerThread, closed)
+            } finally {
+                release.countDown()
+            }
             assertTrue(closed.await(10, TimeUnit.SECONDS), "close() deadlocked against the query it waited for")
+            // The query's caller resumes on the executor after close() frees it.
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10)
+            while (queryResult.get() == null && System.nanoTime() < deadline) Thread.sleep(5)
+            val result = queryResult.get()
+            assertEquals(1L, result?.getOrThrow(), "the in-flight query failed: $result")
         } finally {
             release.countDown()
             executor.shutdownNow()

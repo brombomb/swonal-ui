@@ -65,6 +65,10 @@ class SwonalDatabase(
     @Volatile
     internal var beforeMarkSessionDirtyForTest: (() -> Unit)? = null
 
+    /** Test hook: runs in [close] on the closing thread, right before it waits for [dbMutex]. */
+    @Volatile
+    internal var beforeCloseLockForTest: (() -> Unit)? = null
+
     @Volatile
     private var conn: SQLiteConnection? = null
 
@@ -1729,6 +1733,7 @@ class SwonalDatabase(
      */
     override fun close() {
         runBlocking {
+            beforeCloseLockForTest?.invoke()
             dbMutex.withLock {
                 closed = true
                 runCatching { conn?.close() }
