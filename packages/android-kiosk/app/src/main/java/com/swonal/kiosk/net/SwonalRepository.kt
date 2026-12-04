@@ -4634,6 +4634,13 @@ class SwonalRepository(
     @Volatile
     internal var beforeSetSaveForTest: (suspend () -> Unit)? = null
 
+    /**
+     * Unit tests only: runs in [logCompletedSetInternal] when another log holds the lock and it
+     * calls its `onBusy` (after that call), outside every lock.
+     */
+    @Volatile
+    internal var onLogSetBusyForTest: (() -> Unit)? = null
+
     /** Unit tests only: run on the logging thread once a set is saved and broadcast, before the routine advances. */
     @Volatile
     internal var beforeLogSetAdvanceForTest: (() -> Unit)? = null
@@ -4891,7 +4898,10 @@ class SwonalRepository(
                 return
             }
         } else if (!logSetMutex.tryLock()) {
-            onBusy?.invoke()
+            if (onBusy != null) {
+                onBusy()
+                onLogSetBusyForTest?.invoke()
+            }
             return
         }
         var committed = false

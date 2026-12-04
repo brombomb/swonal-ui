@@ -2847,16 +2847,38 @@ class StepChangeWeightOffTest {
     fun `a routine set released while the kiosk logs that same set is not logged twice`() = withRepo {
         startRoutine(exercises = listOf("Bench Press", "Front Squat"))
         (0..10).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
-        // The kiosk's own log of this set holds the lock as the weight is released.
-        repo.beforeLogSetAdvanceForTest = {
-            repo.beforeLogSetAdvanceForTest = null
-            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, repCount = 10))
-            Thread.sleep(200)
+        // The kiosk's own log of this set holds the lock, its set not saved yet (the reps still
+        // held), as the weight is released: the release's auto-log finds the lock busy and waits.
+        val inSave = CompletableDeferred<Unit>()
+        val gate = CompletableDeferred<Unit>()
+        repo.beforeSetSaveForTest = {
+            repo.beforeSetSaveForTest = null
+            inSave.complete(Unit)
+            gate.await()
         }
-        repo.logCompletedSet(10)
-        withTimeout(5_000) { while (setsLogged() < 1) delay(20) }
-        delay(600)
+        val busy = AtomicInteger(0)
+        repo.onLogSetBusyForTest = { busy.incrementAndGet() }
+        try {
+            repo.logCompletedSet(10)
+            withTimeout(5_000) { inSave.await() }
+            assertEquals(10, repo.setRepCountFlow.value, "the release has no reps to auto-log")
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, repCount = 10))
+            // The release's auto-log found the lock held and queued its retry.
+            withTimeout(5_000) { while (busy.get() < 1) delay(10) }
+        } finally {
+            repo.beforeSetSaveForTest = null
+            gate.complete(Unit)
+        }
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+        // The set-log lock is handed out in order: once this test has had it, the retry is done.
+        val logSetMutex = SwonalRepository::class.java.getDeclaredField("logSetMutex")
+            .apply { isAccessible = true }.get(repo) as kotlinx.coroutines.sync.Mutex
+        withTimeout(5_000) { logSetMutex.lock() }
+        logSetMutex.unlock()
+        repo.onLogSetBusyForTest = null
+        assertEquals(1, busy.get())
         assertEquals(1, setsLogged())
+        assertEquals(1, repo.uiStateFlow.value.currentStepIdx)
     }
 
     // --- Workouts a phone queues (the embedded API starts them only with the weight off) ---
