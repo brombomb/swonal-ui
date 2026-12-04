@@ -157,6 +157,12 @@ describe('a refused Work-In rotation weight, through the server', () => {
   });
 
   it("drops it for a client's own set_weight sent since", async () => {
+    // server-app's last frame still reads the weight off (the daemon refused the rotation weight on its live
+    // state, before its frame showed the weight on), so it forwards the client's weight rather than refusing it.
+    // (A rotation weight an earlier test left held may go out on this frame: not this test's.)
+    fromDaemon({ type: 'telemetry', weight_enabled: false, link_lost: false, target_weight_lb: 55 });
+    await barrier();
+    toDaemon.length = 0;
     await logRefusedRotation();
     client.send(JSON.stringify({ type: 'set_weight', weight_lb: 60, require_disengaged: true }));
     await until('the forward', () => weights().length === 1);
