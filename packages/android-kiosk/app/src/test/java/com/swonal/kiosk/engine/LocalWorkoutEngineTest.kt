@@ -558,6 +558,31 @@ class LocalWorkoutEngineTest {
     }
 
     @Test
+    fun `a session put back keeps a Skip Rest made while it was taken`() {
+        engine.setActiveSession("s", "ex-1")
+        engine.startRestTimerSeconds(60)
+        val taken = engine.takeActiveSessionIf("s")!!
+        // Skip Rest while the session is out: the timer was already cleared, so this writes null over null.
+        engine.setRestTimer(null)
+        engine.restoreActiveSession(taken)
+        val state = engine.getSessionState()
+        assertEquals("s", state.activeSessionId)
+        assertEquals("ex-1", state.activeExerciseId)
+        assertNull(state.restTimerEndsAt, "the put-back brought back the rest timer the lifter skipped")
+    }
+
+    @Test
+    fun `a session put back gets its rest timer back when nobody touched it`() {
+        engine.setActiveSession("s", "ex-1")
+        val endsAt = engine.startRestTimerSeconds(60).restTimerEndsAt
+        val taken = engine.takeActiveSessionIf("s")!!
+        assertNull(engine.getSessionState().restTimerEndsAt)
+        engine.restoreActiveSession(taken)
+        assertEquals("s", engine.getSessionState().activeSessionId)
+        assertEquals(endsAt, engine.getSessionState().restTimerEndsAt)
+    }
+
+    @Test
     fun `a slow session-state update cannot publish over a newer one`() {
         // Update A (e.g. an old session's completion) pauses between its change and its publication;
         // update B (e.g. a new routine's session) comes in meanwhile. The flow must end on B.

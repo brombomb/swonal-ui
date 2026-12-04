@@ -1641,6 +1641,90 @@ class RepCountPromptRepositoryTest {
     }
 
     @Test
+    fun `a client's failed finish keeps a Skip Rest made while it was saving`() {
+        val daemon = newLocalDaemon(scope)
+        val r = newRepo(scope, daemon)
+        try {
+            val sessionId = activeWorkout(r, daemon)
+            // The route has taken the session; the lifter skips rest, then the write fails.
+            r.afterRemoteFinishCommitForTest = {
+                r.afterRemoteFinishCommitForTest = null
+                r.skipRestTimer()
+                failCompletionWrites(r)
+            }
+            failedRemoteFinish(r, sessionId)
+            val engine = r.localEngine.getSessionState()
+            assertEquals(sessionId, engine.activeSessionId, "the open workout was not put back")
+            assertNull(engine.restTimerEndsAt, "the put-back brought back the rest timer the lifter skipped")
+            val ui = r.uiStateFlow.value
+            assertEquals(sessionId, ui.sessionState.activeSessionId, "the kiosk no longer shows the open workout")
+            assertNull(ui.sessionState.restTimerEndsAt, "the kiosk shows the skipped rest timer again")
+            Thread.sleep(600) // a few rest-loop ticks: a timer brought back would count down again
+            assertEquals(0, r.uiStateFlow.value.restSecondsRemaining, "the skipped countdown is running again")
+        } finally {
+            daemon.stop()
+        }
+    }
+
+    /**
+     * Two client finishes of the same workout (a phone retrying) whose writes both fail: the first
+     * took the session, the second found nothing left to take. Whichever fails first, the workout
+     * ends up active again with its exercise and rest timer. [secondFailsFirst] picks the order.
+     */
+    private fun overlappingFailedFinishes(secondFailsFirst: Boolean) {
+        val daemon = newLocalDaemon(scope)
+        val r = newRepo(scope, daemon)
+        try {
+            val sessionId = activeWorkout(r, daemon)
+            val restEndsAt = r.localEngine.getSessionState().restTimerEndsAt
+            runBlocking { failCompletionWrites(r) }
+            val firstTook = CountDownLatch(1)
+            val releaseFirst = CountDownLatch(1)
+            r.afterRemoteFinishCommitForTest = {
+                r.afterRemoteFinishCommitForTest = null
+                firstTook.countDown()
+                releaseFirst.await(10, TimeUnit.SECONDS)
+            }
+            val firstThrew = AtomicReference<Throwable?>()
+            val first = Thread { firstThrew.set(failedRemoteFinish(r, sessionId)) }.apply { start() }
+            assertTrue(firstTook.await(10, TimeUnit.SECONDS), "the first finish did not take the session")
+            if (secondFailsFirst) {
+                // Not shown any more, so the second finish is never refused: it goes ahead at once.
+                failedRemoteFinish(r, sessionId)
+                releaseFirst.countDown()
+                first.join(10_000)
+            } else {
+                // The second finish waits before its put-back until the first has failed and finished.
+                r.beforePutBackForTest = {
+                    r.beforePutBackForTest = null
+                    releaseFirst.countDown()
+                    first.join(10_000)
+                }
+                failedRemoteFinish(r, sessionId)
+            }
+            assertNotNull(firstThrew.get(), "the first finish did not fail")
+            assertNull(runBlocking { r.localDb.getSessionWithLogs(sessionId) }!!.completedAt)
+            val engine = r.localEngine.getSessionState()
+            assertEquals(sessionId, engine.activeSessionId, "the open workout was not put back")
+            assertEquals("ex-1", engine.activeExerciseId)
+            assertEquals(restEndsAt, engine.restTimerEndsAt, "the workout lost its rest timer")
+            assertEquals(sessionId, r.uiStateFlow.value.sessionState.activeSessionId, "the kiosk no longer shows the open workout")
+        } finally {
+            r.afterRemoteFinishCommitForTest = null
+            r.beforePutBackForTest = null
+            daemon.stop()
+        }
+    }
+
+    @Test
+    fun `two failed client finishes of one workout put it back when the later one fails first`() =
+        overlappingFailedFinishes(secondFailsFirst = true)
+
+    @Test
+    fun `two failed client finishes of one workout put it back when the earlier one fails first`() =
+        overlappingFailedFinishes(secondFailsFirst = false)
+
+    @Test
     fun `a client's failed finish yields to the kiosk's Finish tapped meanwhile`() {
         val daemon = newLocalDaemon(scope)
         val r = newRepo(scope, daemon)

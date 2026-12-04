@@ -65,6 +65,12 @@ class LocalWorkoutEngine(
     private val daemonSetLifterWeight: ((userId: String, weightLb: Double, profile: String, modifierPct: Int, stillValid: () -> Boolean) -> Unit)? = null
 ) {
     private val stateLock = Any()
+    /**
+     * Counts every [setRestTimer] (start, skip, run out). A skip of a timer [takeActiveSessionIf]
+     * already cleared writes null over null, so only this tells [restoreActiveSession] the lifter
+     * touched the timer meanwhile. Guarded by [stateLock].
+     */
+    private var restTimerEdits = 0L
 
     /** Orders the saves of the active lifter: see [persistCurrentActiveUser]. */
     private val activeUserPersistMutex = Mutex()
@@ -219,7 +225,10 @@ class LocalWorkoutEngine(
     }
 
     fun setRestTimer(endsAtMs: Long?): SharedSessionState {
-        return updateSessionState { copy(restTimerEndsAt = endsAtMs) }
+        return updateSessionState {
+            restTimerEdits++
+            copy(restTimerEndsAt = endsAtMs)
+        }
     }
 
     fun startRestTimerSeconds(seconds: Int): SharedSessionState {
@@ -719,32 +728,38 @@ class LocalWorkoutEngine(
      * the active session. The check and the clear are one locked step, so a caller that may have to
      * undo the clear ([restoreActiveSession]) gets back exactly what was there.
      */
-    fun takeActiveSessionIf(sessionId: String): SharedSessionState? {
-        var prior: SharedSessionState? = null
+    fun takeActiveSessionIf(sessionId: String): TakenSession? {
+        var taken: TakenSession? = null
         updateSessionState {
             if (activeSessionId != sessionId) return@updateSessionState this
-            prior = this
+            taken = TakenSession(this, restTimerEdits)
+            // Cleared here, not through [setRestTimer]: taking the session is not a timer edit.
             copy(activeSessionId = null, activeExerciseId = null, restTimerEndsAt = null)
         }
-        return prior
+        return taken
     }
 
     /**
      * Undoes [takeActiveSessionIf] when the session it took could not be finished after all: the
      * session comes back with its exercise and rest timer, not just its id, so the kiosk and clients
      * show the workout as it was and its countdown keeps running. Only while no session is active,
-     * checked in the same locked step, so a session started in the meantime is never overwritten. A
-     * rest timer that ran out in the meantime is not brought back.
+     * checked in the same locked step, so a session started in the meantime is never overwritten. The
+     * old rest timer comes back only if nothing set the timer since the take (a Skip Rest, a new
+     * countdown, or the old one running out) and it has not run out by now.
      */
-    fun restoreActiveSession(prior: SharedSessionState): SharedSessionState = updateSessionState {
+    fun restoreActiveSession(taken: TakenSession): SharedSessionState = updateSessionState {
         if (activeSessionId != null) return@updateSessionState this
-        val timer = prior.restTimerEndsAt?.takeIf { it > System.currentTimeMillis() }
+        val prior = taken.state
+        val timer = prior.restTimerEndsAt?.takeIf { restTimerEdits == taken.timerEdits && it > System.currentTimeMillis() }
         copy(
             activeSessionId = prior.activeSessionId,
             activeExerciseId = activeExerciseId ?: prior.activeExerciseId,
             restTimerEndsAt = restTimerEndsAt ?: timer
         )
     }
+
+    /** What [takeActiveSessionIf] took: the session state, and the rest-timer edit count at that moment. */
+    class TakenSession internal constructor(val state: SharedSessionState, internal val timerEdits: Long)
 
     /**
      * Marks [sessionId] completed. [onSaved] runs once the completion is saved, before the events and
