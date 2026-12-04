@@ -2,7 +2,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vites
 import WebSocket, { WebSocketServer } from 'ws';
 import type { AddressInfo } from 'net';
 import { prisma } from '../src/server/db';
-import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
+import { CLIENT_REFUSAL_MATCH_MS, createSwonalServer, SwonalServerHandle } from '../src/server/index';
 import { ROTATION_REFUSAL_MATCH_MS, rotationWeightHold } from '../src/server/services/rotationWeight';
 import { sessionCoordinator } from '../src/server/services/sessionState';
 
@@ -164,11 +164,12 @@ describe('remote set_weight forwarded to the daemon', () => {
     }
   });
 
-  it('attributes only the first refusal after a set_weight: a second goes to every client as it came', async () => {
+  it('attributes only the first refusal after a set_weight: a second goes as it came to every client with a recent one', async () => {
     // K (as the kiosk) and W (a web client) each send a set_weight; the daemon refuses both only once both have
     // gone out. The first refusal is attributed to W, whose set_weight went out last; the second is attributed
-    // to no one, so it reaches K unmarked: a kiosk whose own load was refused still hears a refusal it takes as
-    // its own.
+    // to no one, so it goes as it came to every client whose set_weight was forwarded within
+    // CLIENT_REFUSAL_MATCH_MS. Both just sent one, so it reaches K unmarked: a kiosk whose own load was refused
+    // still hears a refusal it takes as its own.
     const web = await openClient();
     const refuseBoth = (data: WebSocket.RawData) => {
       const msg = JSON.parse(data.toString()) as Record<string, unknown>;
@@ -199,7 +200,7 @@ describe('remote set_weight forwarded to the daemon', () => {
     }
   });
 
-  it('marks an unattributed refusal for a client whose own set_weight went out over 5 s ago', async () => {
+  it('marks an unattributed refusal for a client whose own set_weight went out over 10 s ago', async () => {
     // K's (a kiosk's) set_weight went in long ago. P1 and P2 each send one; the daemon refuses both. The second
     // refusal is attributed to no one: it may be P1's, so P1 gets it as it came, but not K's, so K gets it marked
     // (an idle kiosk taking it as its own would owe its old weight and put it back over P1's newer pick).
@@ -220,7 +221,7 @@ describe('remote set_weight forwarded to the daemon', () => {
     try {
       client.send(JSON.stringify({ type: 'set_weight', weight_lb: 50, require_disengaged: true }));
       await until("K's set_weight forwarded", () => toDaemon.some((m) => m.type === 'set_weight' && m.weight_lb === 50));
-      offsetMs = ROTATION_REFUSAL_MATCH_MS + 1000;
+      offsetMs = CLIENT_REFUSAL_MATCH_MS + 1000;
       daemonSocket!.on('message', refuseBoth);
       p1.ws.send(JSON.stringify({ type: 'set_weight', weight_lb: 60 }));
       await until("P1's set_weight forwarded", () => toDaemon.some((m) => m.type === 'set_weight' && m.weight_lb === 60));
@@ -241,6 +242,33 @@ describe('remote set_weight forwarded to the daemon', () => {
       clock.mockRestore();
       p1.ws.close();
       p2.ws.close();
+    }
+  });
+
+  it("relays a refusal that comes over 5 s after a client's set_weight as it came to that client", async () => {
+    // The daemon answers K's (a kiosk's) set_weight late: it waited on its command lock through a board-link
+    // reconnect, then refused it with LINK_LOST. That is past the first refusal's 5 s window, but within the
+    // kiosk's own 10 s, so K still gets it unmarked (and owes its load); an idle client gets it marked.
+    const idle = await openClient();
+    const realNow = Date.now.bind(Date);
+    let offsetMs = 0;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => realNow() + offsetMs);
+    try {
+      client.send(JSON.stringify({ type: 'set_weight', weight_lb: 55, require_disengaged: true }));
+      await until("K's set_weight forwarded", () => toDaemon.some((m) => m.type === 'set_weight' && m.weight_lb === 55));
+      offsetMs = ROTATION_REFUSAL_MATCH_MS + 1000;
+      expect(ROTATION_REFUSAL_MATCH_MS + 1000).toBeLessThan(CLIENT_REFUSAL_MATCH_MS);
+      daemonSocket!.send(
+        JSON.stringify({ type: 'error', code: 'LINK_LOST', command: 'set_weight', message: 'Refused: link lost' })
+      );
+      await until('the refusal at K', () => received.some((m) => m.type === 'error'));
+      await until('the refusal at the idle client', () => idle.got.some((m) => m.type === 'error'));
+      expect(received.find((m) => m.type === 'error')).toMatchObject({ code: 'LINK_LOST', command: 'set_weight' });
+      expect(received.find((m) => m.type === 'error')!.origin).toBeUndefined();
+      expect(idle.got.find((m) => m.type === 'error')).toMatchObject({ code: 'LINK_LOST', origin: 'other-client' });
+    } finally {
+      clock.mockRestore();
+      idle.ws.close();
     }
   });
 

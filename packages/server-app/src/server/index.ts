@@ -65,6 +65,14 @@ export interface SwonalServerHandle {
   browserClientCount: () => number;
 }
 
+/**
+ * How long after a /ws client's set_weight was forwarded a refusal attributed to no one still goes to that client as
+ * it came (relayUnattributedRefusal). As long as the kiosk's own window for matching a refusal to its last load
+ * (MotorAccessoryGate.REFUSAL_MATCH_MS): a refusal the daemon sends late (it waited on its command lock through a
+ * board-link reconnect) must still reach its sender unmarked, or the kiosk owes nothing for it.
+ */
+export const CLIENT_REFUSAL_MATCH_MS = 10_000;
+
 const DAEMON_FORWARD_TYPES = new Set([
   'set_weight',
   'toggle_weight',
@@ -309,7 +317,7 @@ export async function createSwonalServer(
    * to every other /ws client, so none takes it for a refusal of its own load (a kiosk would back off and owe a
    * weight it never sent). Only one refusal per forwarded set_weight is relayed this way. With two set_weights in
    * flight within one round trip the first refusal goes to the later sender as its own (and to the earlier one
-   * marked), and the second as it came to every client whose set_weight went out within ROTATION_REFUSAL_MATCH_MS
+   * marked), and the second as it came to every client whose set_weight went out within CLIENT_REFUSAL_MATCH_MS
    * (relayUnattributedRefusal), so the earlier sender still gets one unmarked. With only
    * one of them refused, that refusal can be attributed to the wrong sender, but harmlessly: a refusal goes to the
    * newest forward, so a misattributed one is always the earlier forward's, and the daemon applies commands in
@@ -328,8 +336,9 @@ export async function createSwonalServer(
   /**
    * Relays a set_weight refusal attributed to no client (a second one after a forward, or one that came over
    * ROTATION_REFUSAL_MATCH_MS after it): as it came to each /ws client whose own set_weight was forwarded within
-   * ROTATION_REFUSAL_MATCH_MS (it may be theirs), and marked `"origin": "other-client"` to the rest. A client
-   * with no recent forward (an idle kiosk whose last load went in long ago) then never takes it for its own.
+   * CLIENT_REFUSAL_MATCH_MS (it may be theirs, the late sender's included), and marked `"origin": "other-client"` to
+   * the rest. A client with no recent forward (an idle kiosk whose last load went in long ago) then never takes it
+   * for its own.
    */
   const relayUnattributedRefusal = (msg: Record<string, unknown>) => {
     const own = JSON.stringify(msg);
@@ -338,7 +347,7 @@ export async function createSwonalServer(
     for (const client of browserClients) {
       if (client.readyState !== WebSocket.OPEN) continue;
       const at = lastSetWeightForwardAt.get(client);
-      const recent = at !== undefined && now - at >= 0 && now - at <= ROTATION_REFUSAL_MATCH_MS;
+      const recent = at !== undefined && now - at >= 0 && now - at <= CLIENT_REFUSAL_MATCH_MS;
       client.send(recent ? own : others);
     }
   };
@@ -436,7 +445,7 @@ export async function createSwonalServer(
             // ROTATION_REFUSAL_MATCH_MS: it goes to that client as it came and to the others marked
             // `"origin": "other-client"` (relayClientRefusal). It clears lastSetWeightSender either way, so a second
             // refusal before another client's set_weight is forwarded is attributed to no one: it goes as it came
-            // only to clients whose set_weight was forwarded within ROTATION_REFUSAL_MATCH_MS, and marked to the
+            // only to clients whose set_weight was forwarded within CLIENT_REFUSAL_MATCH_MS, and marked to the
             // rest (relayUnattributedRefusal). Every other error is relayed to every client as it came.
             if (rotationWeightHold.onDaemonError(msg, Date.now())) {
               msg.origin = 'server';
@@ -557,7 +566,7 @@ export async function createSwonalServer(
             // ENGAGED, or LINK_LOST); the first refusal after this forward goes to this client as it came, and to
             // the others marked "origin": "other-client" (see relayClientRefusal); a later one, before another
             // set_weight is forwarded, goes as it came to every client with a set_weight forwarded in the last
-            // 5 s, and marked to the rest (see relayUnattributedRefusal).
+            // 10 s, and marked to the rest (see relayUnattributedRefusal).
             if (latestTelemetry.weight_enabled && msg.require_disengaged !== true) {
               client.send(
                 JSON.stringify({
