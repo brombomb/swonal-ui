@@ -1349,14 +1349,11 @@ class SwonalRepository(
             ensureLocalDatabaseReady()
             val daemonOk = localDaemon.connected.value || _uiStateFlow.value.daemonConnected
             val state = localEngine.getAppState(daemonConnected = daemonOk)
-            val current = _uiStateFlow.value
-            // Keep a selection even when its exercise is gone from the library: swapping in another
-            // one would log the next set against it. activeExercise is then null and the kiosk says
-            // the movement is missing. Only pick a default when nothing is selected.
-            val nextExId = current.activeExerciseId
-                ?: state.sessionState.activeExerciseId
-                ?: state.exercises.firstOrNull()?.id
             val dirty = runCatching { localDb.countDirtySyncRows() }.getOrDefault(0)
+            afterRefreshSnapshotForTest?.invoke()
+            // The session and the selection are read as the update applies, not from the reads above:
+            // a session made active, or an exercise picked or switched to (a step advance, another
+            // client's change), while those ran is newer and must not be written over.
             _uiStateFlow.update {
                 it.copy(
                     daemonConnected = daemonOk,
@@ -1364,8 +1361,15 @@ class SwonalRepository(
                     exercises = state.exercises,
                     exercisesLoaded = true,
                     templates = state.templates,
-                    sessionState = state.sessionState,
-                    activeExerciseId = nextExId,
+                    // The engine's state now, as the session mirror reads it.
+                    sessionState = localEngine.getSessionState(),
+                    // Keep a selection even when its exercise is gone from the library: swapping in
+                    // another one would log the next set against it. activeExercise is then null and
+                    // the kiosk says the movement is missing. Only pick a default when nothing is
+                    // selected.
+                    activeExerciseId = it.activeExerciseId
+                        ?: state.sessionState.activeExerciseId
+                        ?: state.exercises.firstOrNull()?.id,
                     pendingSyncCount = dirty,
                     authRequired = false
                 )
@@ -1388,6 +1392,10 @@ class SwonalRepository(
             }
         }
     }
+
+    /** Unit tests only: runs in [refreshAppState] after its reads, before it updates the screen state. */
+    @Volatile
+    internal var afterRefreshSnapshotForTest: (suspend () -> Unit)? = null
 
     private suspend fun refreshDaemonHealth() {
         val health = localDaemon.fetchDirectHealth()

@@ -4083,6 +4083,61 @@ class StepChangeWeightOffTest {
         assertNull(repo.heldServerExerciseForTest())
     }
 
+    // --- A state refresh never writes its earlier reads over a newer session or selection ---
+
+    @Test
+    fun `a state refresh keeps an exercise picked while it read the app state`() = withRepo {
+        startRepo()
+        showFreeLift("Bench Press")
+        val ran = AtomicBoolean(false)
+        repo.afterRefreshSnapshotForTest = {
+            repo.afterRefreshSnapshotForTest = null
+            repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.name == "Front Squat" })
+            assertEquals("Front Squat", repo.uiStateFlow.value.activeExercise?.name)
+            ran.set(true)
+        }
+        repo.refreshAppState()
+        assertTrue(ran.get(), "the pick did not land inside the refresh")
+        assertEquals("Front Squat", repo.uiStateFlow.value.activeExercise?.name, "the refresh put the old pick back")
+    }
+
+    @Test
+    fun `a state refresh keeps another client's exercise shown while it read the app state`() = withRepo {
+        startRepo()
+        showFreeLift("Bench Press")
+        val ran = AtomicBoolean(false)
+        repo.afterRefreshSnapshotForTest = {
+            repo.afterRefreshSnapshotForTest = null
+            freshOffFrame()
+            serverStateSays("Front Squat")
+            assertEquals("Front Squat", repo.uiStateFlow.value.activeExercise?.name)
+            ran.set(true)
+        }
+        repo.refreshAppState()
+        assertTrue(ran.get(), "the server's change did not land inside the refresh")
+        assertEquals("Front Squat", repo.uiStateFlow.value.activeExercise?.name, "the refresh put the old exercise back")
+        // The server's next echo of the same state still agrees with the screen.
+        serverStateSays("Front Squat")
+        assertEquals("Front Squat", repo.uiStateFlow.value.activeExercise?.name)
+    }
+
+    @Test
+    fun `a state refresh keeps a session made active while it read the app state`() = withRepo {
+        startRepo()
+        assertNull(repo.uiStateFlow.value.sessionState.activeSessionId)
+        val ran = AtomicBoolean(false)
+        repo.afterRefreshSnapshotForTest = {
+            repo.afterRefreshSnapshotForTest = null
+            // A Free Lift first set makes its session active in the engine; the mirror shows it.
+            repo.localEngine.setActiveSession("S2", repo.uiStateFlow.value.activeExerciseId!!)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.sessionState.activeSessionId != "S2") delay(10) }
+            ran.set(true)
+        }
+        repo.refreshAppState()
+        assertTrue(ran.get(), "the session was not made active inside the refresh")
+        assertEquals("S2", repo.uiStateFlow.value.sessionState.activeSessionId, "the refresh put back no active session")
+    }
+
     @Test
     fun `an exercise another client picks while the board link is down is shown only once it is back`() = withRepo {
         startRepo()
