@@ -82,10 +82,14 @@ describe('Partner Work-In rotation only for the active set', () => {
       }),
     });
     expect(resp.status).toBe(201);
-    const body = (await resp.json()) as { partnerRotation: unknown; partnerRotationSuperseded: unknown };
-    // A set that makes no rotation, or one whose weight went out, lets the logging client load its next step.
+    const body = (await resp.json()) as {
+      partnerRotation: unknown;
+      partnerRotationSuperseded: unknown;
+      partnerTurnHeld: unknown;
+    };
+    // None of these sets has a rotation overtaken during its lookup.
     expect(body.partnerRotationSuperseded).toBe(false);
-    return body.partnerRotation;
+    return body;
   }
 
   function startWorkIn() {
@@ -95,8 +99,10 @@ describe('Partner Work-In rotation only for the active set', () => {
     broadcasts.length = 0;
   }
 
-  function expectNoRotation(partnerRotation: unknown) {
-    expect(partnerRotation).toBeNull();
+  function expectNoRotation(body: { partnerRotation: unknown; partnerTurnHeld: unknown }) {
+    expect(body.partnerRotation).toBeNull();
+    // Work-In is on, so the logging client must not load its next step over the partner's turn.
+    expect(body.partnerTurnHeld).toBe(true);
     expect(sessionCoordinator.getState().activeUserId).toBe(DEFAULT_USERS.USER_ONE_ID);
     expect(sent.filter((m) => m.type === 'set_weight')).toEqual([]);
     expect(sent.some((m) => m.type === 'reset_reps')).toBe(true);
@@ -121,10 +127,35 @@ describe('Partner Work-In rotation only for the active set', () => {
   it("rotates for the active lifter's set in the active session", async () => {
     const active = await startSession();
     startWorkIn();
-    const partnerRotation = await logSet(active, DEFAULT_USERS.USER_ONE_ID);
-    expect(partnerRotation).toMatchObject({ rotatedToUserId: DEFAULT_USERS.USER_TWO_ID });
+    const body = await logSet(active, DEFAULT_USERS.USER_ONE_ID);
+    expect(body.partnerRotation).toMatchObject({ rotatedToUserId: DEFAULT_USERS.USER_TWO_ID });
+    expect(body.partnerTurnHeld).toBe(false);
     expect(sessionCoordinator.getState().activeUserId).toBe(DEFAULT_USERS.USER_TWO_ID);
     expect(sent.filter((m) => m.type === 'set_weight')).toHaveLength(1);
     expect(broadcasts.some((m) => m.type === 'partner_rotated')).toBe(true);
+  });
+
+  it("holds the logging client's next step for a second log of a set that already rotated", async () => {
+    // Two web clients both auto-log lifter one's set on the same weight-off frame: the first rotates.
+    const active = await startSession();
+    startWorkIn();
+    const first = await logSet(active, DEFAULT_USERS.USER_ONE_ID);
+    expect(first.partnerRotation).toMatchObject({ rotatedToUserId: DEFAULT_USERS.USER_TWO_ID });
+    const rotationWeights = sent.filter((m) => m.type === 'set_weight');
+    expect(rotationWeights).toHaveLength(1);
+
+    const second = await logSet(active, DEFAULT_USERS.USER_ONE_ID);
+    expect(second.partnerRotation).toBeNull();
+    expect(second.partnerTurnHeld).toBe(true);
+    expect(sessionCoordinator.getState().activeUserId).toBe(DEFAULT_USERS.USER_TWO_ID);
+    expect(sent.filter((m) => m.type === 'set_weight')).toEqual(rotationWeights);
+  });
+
+  it('lets the logging client load its next step when Work-In is off', async () => {
+    const active = await startSession();
+    sent.length = 0;
+    const body = await logSet(active, DEFAULT_USERS.USER_ONE_ID);
+    expect(body.partnerRotation).toBeNull();
+    expect(body.partnerTurnHeld).toBe(false);
   });
 });

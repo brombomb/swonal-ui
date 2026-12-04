@@ -886,6 +886,10 @@ const PUBLIC_USER_SELECT = {
       // A rotation this set made that was overtaken while the partner's best was looked up (see below): no
       // weight went out for it, but it still stands, so the logging client must not load the next step either.
       let partnerRotationSuperseded = false;
+      // A set that makes no rotation while Work-In is on (a duplicate log of a set that already rotated, another
+      // lifter's, or one logged to another session): the partner's turn may already be loaded, so the logging
+      // client must not load its next step over it.
+      let partnerTurnHeld = false;
 
       // Rotate only for the active lifter's set in the active session, read now, after the writes above yielded:
       // a set logged to another or an older session, or by a lifter who isn't (or is no longer) the active one,
@@ -988,6 +992,7 @@ const PUBLIC_USER_SELECT = {
         }
       } else {
         bridge.sendToDaemon({ type: 'reset_reps' });
+        partnerTurnHeld = rotationState.partnerModeEnabled && rotationState.partnerUserIds.length >= 2;
       }
 
       bridge.broadcastToClients({
@@ -1015,6 +1020,7 @@ const PUBLIC_USER_SELECT = {
         totalVolume: updatedSession.totalVolume,
         partnerRotation,
         partnerRotationSuperseded,
+        partnerTurnHeld,
       });
     } catch (err) {
       next(err);
