@@ -13,6 +13,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -515,6 +516,27 @@ class LocalWorkoutEngineTest {
     }
 
     @Test
+    fun `a routine queued twice in the same millisecond gets a distinct queuedAt, so clearing the first keeps the second`() = runBlocking<Unit> {
+        val frozenMs = 1_800_000_000_000L
+        engine = LocalWorkoutEngine(db = db, queuedAtClockMs = { frozenMs })
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val alex = engine.listUsers()[0]
+        val valid = engine.getAppState(daemonConnected = true).exercises.first()
+        val tpl = engine.createTemplate(alex.id, "Twice", null, singleItemBlock(valid.id))
+
+        val a = engine.queueTemplate(tpl.id, alex.id)!!
+        val b = engine.queueTemplate(tpl.id, alex.id)!!
+        assertNotEquals(a.queuedAt, b.queuedAt)
+        assertTrue(IsoTime.parseUtcMs(b.queuedAt) > IsoTime.parseUtcMs(a.queuedAt))
+
+        // The start of A clears only A: B, queued after it, stays.
+        assertFalse(engine.clearQueuedWorkoutIf(a))
+        assertEquals(b, engine.getSessionState().queuedWorkout)
+        assertTrue(engine.clearQueuedWorkoutIf(b))
+        assertNull(engine.getSessionState().queuedWorkout)
+    }
+
+    @Test
     fun `database checks routine exercises in one query inside the write transaction`() = runBlocking<Unit> {
         engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
         val alex = engine.listUsers()[0]
@@ -558,6 +580,31 @@ class LocalWorkoutEngineTest {
     }
 
     @Test
+    fun `a session put back keeps a Skip Rest made while it was taken`() {
+        engine.setActiveSession("s", "ex-1")
+        engine.startRestTimerSeconds(60)
+        val taken = engine.takeActiveSessionIf("s")!!
+        // Skip Rest while the session is out: the timer was already cleared, so this writes null over null.
+        engine.setRestTimer(null)
+        engine.restoreActiveSession(taken)
+        val state = engine.getSessionState()
+        assertEquals("s", state.activeSessionId)
+        assertEquals("ex-1", state.activeExerciseId)
+        assertNull(state.restTimerEndsAt, "the put-back brought back the rest timer the lifter skipped")
+    }
+
+    @Test
+    fun `a session put back gets its rest timer back when nobody touched it`() {
+        engine.setActiveSession("s", "ex-1")
+        val endsAt = engine.startRestTimerSeconds(60).restTimerEndsAt
+        val taken = engine.takeActiveSessionIf("s")!!
+        assertNull(engine.getSessionState().restTimerEndsAt)
+        engine.restoreActiveSession(taken)
+        assertEquals("s", engine.getSessionState().activeSessionId)
+        assertEquals(endsAt, engine.getSessionState().restTimerEndsAt)
+    }
+
+    @Test
     fun `a slow session-state update cannot publish over a newer one`() {
         // Update A (e.g. an old session's completion) pauses between its change and its publication;
         // update B (e.g. a new routine's session) comes in meanwhile. The flow must end on B.
@@ -580,5 +627,125 @@ class LocalWorkoutEngineTest {
         engine.beforeSessionStatePublishForTest = null
         assertEquals(2_000L, engine.getSessionState().restTimerEndsAt)
         assertEquals(engine.getSessionState(), engine.sessionStateFlow.value)
+    }
+
+    @Test
+    fun `a remote log saves the set and returns the rotation due without rotating, weighting or resetting`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val state = engine.getAppState(daemonConnected = true)
+        val alex = state.users[0]
+        val taylor = state.users[1]
+        val bench = state.exercises.first { it.name == "Bench Press" }
+        engine.setPartnerMode(true, listOf(alex.id, taylor.id))
+        val session = engine.createSession(alex.id, templateId = null)
+
+        // Taylor's own set, logged while Alex is up: no rotation is due.
+        val other = engine.logSet(
+            sessionId = session.id, userId = taylor.id, exerciseId = bench.id, setNumber = 1,
+            weightLb = 100.0, repsCompleted = 5, remote = true
+        )
+        assertNull(other.partnerRotation)
+
+        // Alex's set: Taylor is next, at 85% of Taylor's 135 lb Bench PR. Nothing changes here.
+        val res = engine.logSet(
+            sessionId = session.id, userId = alex.id, exerciseId = bench.id, setNumber = 1,
+            weightLb = 85.0, repsCompleted = 8, remote = true
+        )
+        assertEquals(taylor.id, res.partnerRotation?.rotatedToUserId)
+        assertEquals(115.0, res.partnerRotation!!.targetWeightLb, 0.01)
+        assertEquals(alex.id, engine.getSessionState().activeUserId)
+        assertEquals(0, engine.getSessionState().activePartnerIndex)
+        assertTrue(daemonWeights.isEmpty())
+        assertEquals(0, repsResetCount)
+        assertEquals(2, engine.listSessions(alex.id).first { it.id == session.id }.setLogs.size)
+    }
+
+    @Test
+    fun `a lifter picked while a Work-In set saves keeps their turn, with no weight or rep reset`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val state = engine.getAppState(daemonConnected = true)
+        val (alex, taylor) = state.users
+        val bench = state.exercises.first { it.name == "Bench Press" }
+        val session = engine.createSession(alex.id, templateId = null)
+        engine.setPartnerMode(true, listOf(alex.id, taylor.id))
+        val lifterWeights = mutableListOf<String>()
+        engine = LocalWorkoutEngine(
+            db = db,
+            daemonSetWeight = { w, p, m -> daemonWeights += Triple(w, p, m) },
+            daemonResetReps = { repsResetCount++ },
+            daemonSetLifterWeight = { id, _, _, _, _ -> lifterWeights += id }
+        )
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        // Not a partner.
+        val cal = engine.createUser("Cal")
+
+        for (picked in listOf(taylor, cal)) {
+            engine.activateUser(alex)
+            engine.setActiveSession(session.id, null)
+            engine.setPartnerMode(true, listOf(alex.id, taylor.id))
+            var hookRan = false
+            // The pick lands after the set is saved, before the rotation is decided.
+            engine.beforeWorkInRotationForTest = {
+                hookRan = true
+                engine.activateUser(picked)
+                engine.persistCurrentActiveUser()
+            }
+            val res = engine.logSet(
+                sessionId = session.id, userId = alex.id, exerciseId = bench.id, setNumber = 1,
+                weightLb = 85.0, repsCompleted = 8
+            )
+            assertTrue(hookRan)
+            assertNull(res.partnerRotation, picked.name)
+            assertEquals(picked.id, engine.getSessionState().activeUserId, picked.name)
+            assertEquals(picked.id, db.getSetting(LocalWorkoutEngine.SETTING_ACTIVE_USER_ID), picked.name)
+        }
+        assertTrue(lifterWeights.isEmpty())
+        assertTrue(daemonWeights.isEmpty())
+        assertEquals(0, repsResetCount)
+
+        // With no pick, the same log still rotates, sends the partner's weight and resets reps.
+        engine.beforeWorkInRotationForTest = null
+        engine.activateUser(alex)
+        val res = engine.logSet(
+            sessionId = session.id, userId = alex.id, exerciseId = bench.id, setNumber = 2,
+            weightLb = 85.0, repsCompleted = 8
+        )
+        assertEquals(taylor.id, res.partnerRotation?.rotatedToUserId)
+        assertEquals(taylor.id, engine.getSessionState().activeUserId)
+        assertEquals(listOf(taylor.id), lifterWeights)
+        assertEquals(1, repsResetCount)
+    }
+
+    @Test
+    fun `a lifter saved late doesn't overwrite a newer remote start's lifter`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val (alex, taylor) = engine.getAppState(daemonConnected = true).users
+        val pa = engine.prepareSession(alex.id)
+        val pb = engine.prepareSession(taylor.id)
+        engine.activatePreparedSession(pa)
+        engine.activatePreparedSession(pb)
+        // The saves finish in the opposite order to the activations.
+        engine.persistActiveUser(pb)
+        engine.persistActiveUser(pa)
+
+        assertEquals(taylor.id, engine.getSessionState().activeUserId)
+        assertEquals(taylor.id, db.getSetting(LocalWorkoutEngine.SETTING_ACTIVE_USER_ID))
+        val relaunched = LocalWorkoutEngine(db = db)
+        relaunched.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        assertEquals(taylor.id, relaunched.getSessionState().activeUserId)
+    }
+
+    @Test
+    fun `a switch's late save doesn't overwrite a remote start's lifter made after it`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val (alex, taylor) = engine.getAppState(daemonConnected = true).users
+        val pb = engine.prepareSession(taylor.id)
+        engine.activateUser(alex) // the switch
+        engine.activatePreparedSession(pb) // a remote start lands before the switch saves
+        engine.persistActiveUser(pb)
+        engine.persistCurrentActiveUser() // the switch's save, finishing last
+
+        assertEquals(taylor.id, engine.getSessionState().activeUserId)
+        assertEquals(taylor.id, db.getSetting(LocalWorkoutEngine.SETTING_ACTIVE_USER_ID))
     }
 }

@@ -1546,7 +1546,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                     userId: sessionState.queuedWorkout!.userId,
                   })
                 }
-                className="px-6 py-2.5 rounded-xl font-extrabold text-slate-950"
+                disabled={swonal.transitionPending}
+                className="px-6 py-2.5 rounded-xl font-extrabold text-slate-950 disabled:opacity-40"
                 style={{ backgroundColor: 'var(--accent-primary)' }}
               >
                 Start Workout
@@ -1744,7 +1745,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           <button
             type="button"
             onClick={() => stepRoutine(-1)}
-            className="elevated-pill px-5 py-2.5 rounded-2xl font-bold text-sm flex items-center gap-1.5 hover:opacity-90 shrink-0"
+            disabled={swonal.transitionPending}
+            className="elevated-pill px-5 py-2.5 rounded-2xl font-bold text-sm flex items-center gap-1.5 hover:opacity-90 shrink-0 disabled:opacity-40"
           >
             <ChevronLeft size={18} style={{ color: 'var(--accent-ink)' }} />
             <span>{activeTemplateName ? 'Prev Step' : 'Prev Exercise'}</span>
@@ -1794,7 +1796,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           <button
             type="button"
             onClick={() => stepRoutine(1)}
-            className="elevated-pill px-5 py-2.5 rounded-2xl font-bold text-sm flex items-center gap-1.5 hover:opacity-90 shrink-0"
+            disabled={swonal.transitionPending}
+            className="elevated-pill px-5 py-2.5 rounded-2xl font-bold text-sm flex items-center gap-1.5 hover:opacity-90 shrink-0 disabled:opacity-40"
           >
             <span>{activeTemplateName ? 'Next Step' : 'Next Exercise'}</span>
             <ChevronRight size={18} style={{ color: 'var(--accent-ink)' }} />
@@ -2055,6 +2058,24 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                 <span>{lastPrBanner}</span>
               </span>
             )}
+            {/* Kept mounted (empty and visually hidden with no notice), so the first notice is announced too. */}
+            <span
+              role="status"
+              aria-live="polite"
+              className={
+                swonal.motorNotice
+                  ? 'inline-flex items-center gap-2 px-4 py-2 rounded-xl font-black text-sm border'
+                  : 'sr-only'
+              }
+              style={swonal.motorNotice ? { borderColor: 'var(--accent-primary)' } : undefined}
+            >
+              {swonal.motorNotice && (
+                <>
+                  <AlertTriangle size={15} />
+                  <span>{swonal.motorNotice}</span>
+                </>
+              )}
+            </span>
             {overloadSuggestion?.ready && (
               <button
                 type="button"
@@ -2255,7 +2276,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
               <button
                 type="button"
                 onClick={() => void completeSet()}
-                disabled={!activeExercise}
+                disabled={!activeExercise || swonal.transitionPending}
                 title={activeExercise ? undefined : 'No exercise to log this set against'}
                 className="min-h-[64px] px-8 py-4 rounded-2xl font-black text-lg transition hover:scale-[1.02] disabled:opacity-40 disabled:hover:scale-100"
                 style={{
@@ -2270,7 +2291,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                 <button
                   type="button"
                   onClick={() => void finishActiveWorkout()}
-                  className="min-h-[64px] px-5 py-4 rounded-2xl elevated-pill font-bold text-base hover:opacity-90 transition"
+                  disabled={swonal.transitionPending}
+                  className="min-h-[64px] px-5 py-4 rounded-2xl elevated-pill font-bold text-base hover:opacity-90 transition disabled:opacity-40"
                 >
                   Finish Workout
                 </button>
@@ -2616,7 +2638,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                       void startWorkoutTemplate(tpl);
                       libraryDialogRef.current?.close();
                     }}
-                    className="w-full py-3 rounded-xl font-extrabold text-slate-950"
+                    disabled={swonal.transitionPending}
+                    className="w-full py-3 rounded-xl font-extrabold text-slate-950 disabled:opacity-40"
                     style={{ backgroundColor: 'var(--accent-primary)' }}
                   >
                     Start Routine
@@ -2698,7 +2721,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                                 selectFreeExercise(ex);
                                 libraryDialogRef.current?.close();
                               }}
-                              className="elevated-pill rounded-2xl p-3.5 text-left hover:opacity-90"
+                              disabled={swonal.transitionPending}
+                              className="elevated-pill rounded-2xl p-3.5 text-left hover:opacity-90 disabled:opacity-40"
                             >
                               <div className="flex items-center justify-between gap-2">
                                 <span className="font-extrabold text-sm truncate">{ex.name}</span>

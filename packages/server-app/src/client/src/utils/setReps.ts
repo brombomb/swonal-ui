@@ -39,8 +39,10 @@ export interface RepConfirmRequest {
 export interface LoggedSetOutcome {
   newPr: boolean;
   /**
-   * The server rotated to the partner, or that can't be ruled out (the body was unreadable): the
-   * attachment and weight for the next step are then not sent.
+   * The server rotated to the partner (also when it sent no weight for it because a newer pick or
+   * rotation overtook it: `partnerRotationSuperseded`), Work-In is on but this set made no rotation
+   * (`partnerTurnHeld`: e.g. another client's log of the same set rotated first), or that can't be
+   * ruled out (the body was unreadable): the attachment and weight for the next step are then not sent.
    */
   partnerRotation: boolean;
 }
@@ -52,8 +54,17 @@ export interface LoggedSetOutcome {
  */
 export function loggedSetOutcome(body: unknown): LoggedSetOutcome {
   if (body === null || typeof body !== 'object') return { newPr: false, partnerRotation: true };
-  const b = body as { newPr?: unknown; partnerRotation?: unknown };
-  return { newPr: b.newPr === true, partnerRotation: b.partnerRotation != null };
+  const b = body as {
+    newPr?: unknown;
+    partnerRotation?: unknown;
+    partnerRotationSuperseded?: unknown;
+    partnerTurnHeld?: unknown;
+  };
+  return {
+    newPr: b.newPr === true,
+    partnerRotation:
+      b.partnerRotation != null || b.partnerRotationSuperseded === true || b.partnerTurnHeld === true,
+  };
 }
 
 /**
@@ -145,6 +156,33 @@ export function setLogGuard(
   const generation = expected?.generation ?? tracker.generation;
   const seq = expected?.workoutSeq ?? workoutSeq.current;
   return () => tracker.generation === generation && workoutSeq.current === seq;
+}
+
+/**
+ * The count a log was taken from: whether the rep tracker has not been reset since ([tracker]'s generation, or the
+ * prompt's [expected] one). Unlike `setLogGuard` it ignores the workout seq: a seq bump that keeps the set's key
+ * (an exercise re-picked, a one-exercise Free Lift's Next) doesn't reset the tracker, so the logged reps are still
+ * the ones counted and must still be cleared.
+ */
+export function repCountGuard(
+  tracker: { readonly generation: number },
+  expected?: { generation: number }
+): () => boolean {
+  const generation = expected?.generation ?? tracker.generation;
+  return () => tracker.generation === generation;
+}
+
+/**
+ * Once a log's write is stored: starts the next set's count at 0 ([reset]) only while the count is still the one
+ * it logged ([isSameCount], its `repCountGuard`). If the tracker was reset while the write was out (the server's own
+ * `set_logged` broadcast, which can come before the HTTP answer, or a step, exercise, lifter or workout change), the
+ * count now is the next set's, and a late reset would wipe the reps the lifter has done in it.
+ * Returns whether it reset.
+ */
+export function resetRepsIfSameSet(isSameCount: () => boolean, reset: () => void): boolean {
+  if (!isSameCount()) return false;
+  reset();
+  return true;
 }
 
 /**

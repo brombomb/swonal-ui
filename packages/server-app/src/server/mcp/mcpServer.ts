@@ -296,6 +296,22 @@ export async function updateCustomWorkoutTemplate(params: {
 
 let queueMutationChain: Promise<void> = Promise.resolve();
 
+// queuedAt is the queued workout's identity: a clear that names it (the kiosk's, after it starts
+// that workout) must not remove one queued after it. Two queued in the same millisecond would
+// share a plain timestamp, so each one issued is at least a millisecond after the last.
+// The counter starts over on a restart, but the pending workout survives it in the database;
+// with the clock moved back the server could issue the pending one's queuedAt again, so each one
+// issued is also after the pending one. A clear matches only the pending one, so that's enough.
+let lastIssuedQueuedAtMs = 0;
+
+function nextQueuedAt(pendingQueuedAt?: string): string {
+  const pendingMs = pendingQueuedAt ? Date.parse(pendingQueuedAt) : NaN;
+  const floor = Number.isFinite(pendingMs) ? Math.max(pendingMs, lastIssuedQueuedAtMs) : lastIssuedQueuedAtMs;
+  const now = Date.now();
+  lastIssuedQueuedAtMs = now > floor ? now : floor + 1;
+  return new Date(lastIssuedQueuedAtMs).toISOString();
+}
+
 function withQueuedWorkoutLock<T>(fn: () => Promise<T>): Promise<T> {
   const run = queueMutationChain.then(fn, fn);
   queueMutationChain = run.then(
@@ -324,13 +340,29 @@ export async function queueWorkoutForSession(params: {
       blocks,
       "Can't queue this routine: edit it first, these exercises are missing or deleted"
     );
+    // Read under the queue lock, from where a clear compares: the stored row and the in-memory one.
+    const pendingRow = await prisma.appSetting.findUnique({
+      where: { key: 'pending_queued_workout' },
+    });
+    let storedQueuedAt: string | undefined;
+    try {
+      storedQueuedAt = pendingRow
+        ? (JSON.parse(pendingRow.value) as { queuedAt?: string }).queuedAt
+        : undefined;
+    } catch {
+      storedQueuedAt = undefined;
+    }
+    const inMemoryQueuedAt = sessionCoordinator.getState().queuedWorkout?.queuedAt;
+    const latestPendingQueuedAt = [storedQueuedAt, inMemoryQueuedAt]
+      .filter((v): v is string => typeof v === 'string' && Number.isFinite(Date.parse(v)))
+      .sort((x, y) => Date.parse(y) - Date.parse(x))[0];
     const payload: QueuedWorkoutPayload = {
       userId: params.userId,
       templateId: template.id,
       templateName: template.name,
       description: template.description,
       blocks,
-      queuedAt: new Date().toISOString(),
+      queuedAt: nextQueuedAt(latestPendingQueuedAt),
     };
     await prisma.appSetting.upsert({
       where: { key: 'pending_queued_workout' },
