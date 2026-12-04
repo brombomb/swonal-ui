@@ -1927,6 +1927,7 @@ class SwonalRepository(
     ) {
         var shouldAutoLogReps: Int? = null
         var shouldAutoLogClaim: SetClaim? = null
+        var shouldAutoLogTap: SetTap? = null
         var autoCompleteFire: AutoCompleteFire? = null
 
         synchronized(telemetryLock) {
@@ -1972,6 +1973,8 @@ class SwonalRepository(
                         lastAutoLoggedStepKey = stepKey
                         shouldAutoLogReps = autoReps
                         shouldAutoLogClaim = SetClaim(setRepTracker.generation, ui.sessionState.activeSessionId)
+                        // What was logged so far: a log of this set that ends the claim first is quiet.
+                        shouldAutoLogTap = SetTap(setKeyOf(ui), committedSetSeq.get(), null)
                     }
                 }
                 if (frame.repCount > oldReps) {
@@ -2002,6 +2005,7 @@ class SwonalRepository(
 
         val repsToLog = shouldAutoLogReps
         val claimToLog = shouldAutoLogClaim
+        val tapToLog = shouldAutoLogTap
         val fired = autoCompleteFire
         if (repsToLog != null && claimToLog != null) {
             // Bound to the set and workout the reps were counted in: either can change before this runs.
@@ -2011,16 +2015,19 @@ class SwonalRepository(
                     repsToLog,
                     claim = claimToLog,
                     setChangedMessage = setChanged,
+                    quietIfLoggedSince = tapToLog,
                     // Another log is running (e.g. a phone's set for a partner, [logRemoteSet]): wait
                     // for it like a tap does, then log this release. Not twice if that log was this
-                    // set: it used the set up (a new generation), so the claim no longer matches.
+                    // set: it used the set up (a new generation), so the claim no longer matches,
+                    // and nothing is said either, since the set was logged.
                     onBusy = {
                         scope.launch {
                             logCompletedSetInternal(
                                 repsToLog,
                                 waitIfBusy = true,
                                 claim = claimToLog,
-                                setChangedMessage = setChanged
+                                setChangedMessage = setChanged,
+                                quietIfLoggedSince = tapToLog
                             )
                         }
                     }
@@ -4580,6 +4587,10 @@ class SwonalRepository(
     /** Unit tests only: how many sets [logCompletedSetInternal] has counted as committed. */
     internal fun committedSetCountForTest(): Long = committedSetSeq.get()
 
+    /** Unit tests only: runs in a kiosk log ([logCompletedSetInternal]) just before its set is saved. */
+    @Volatile
+    internal var beforeSetSaveForTest: (suspend () -> Unit)? = null
+
     /** Unit tests only: run on the logging thread once a set is saved and broadcast, before the routine advances. */
     @Volatile
     internal var beforeLogSetAdvanceForTest: (() -> Unit)? = null
@@ -4714,6 +4725,16 @@ class SwonalRepository(
     }
 
     /**
+     * Under [telemetryLock]: whether [tap]'s set was logged since ([committedSetSeq]): a set
+     * committed since, unless that was the only one and another set (the lifter had moved on while
+     * it saved). Every log counts its set before it releases [logSetMutex].
+     */
+    private fun setLoggedSince(tap: SetTap): Boolean {
+        val since = committedSetSeq.get() - tap.committedSeq
+        return since >= 2L || (since == 1L && lastCommittedSetKey == tap.setKey)
+    }
+
+    /**
      * Whether [tap]'s set is still neither logged nor asked about since the tap. Logged: a set
      * committed since, unless that was the only one and another set (the lifter had moved on while
      * it saved); Free Lift sets of one exercise share a key, so any one since counts. Asked about:
@@ -4721,8 +4742,7 @@ class SwonalRepository(
      * Called under [telemetryLock].
      */
     private fun isTapStillOpen(tap: SetTap): Boolean {
-        val since = committedSetSeq.get() - tap.committedSeq
-        val notLogged = since == 0L || (since == 1L && lastCommittedSetKey != tap.setKey)
+        val notLogged = !setLoggedSince(tap)
         val prompt = repConfirmTarget
         val notAsked = prompt === tap.prompt || prompt?.setKey != tap.setKey
         return notLogged && notAsked
@@ -4793,7 +4813,8 @@ class SwonalRepository(
      * @param claim for a log queued for a particular set (the release auto-log, the rep prompt):
      *   checked here, after the queueing, so a set that ended meanwhile (logged elsewhere, reset,
      *   workout ended or replaced, user/step/exercise changed) logs nothing and shows
-     *   [setChangedMessage].
+     *   [setChangedMessage], unless [quietIfLoggedSince] is given and that set was logged since
+     *   ([setLoggedSince]: another log of it ended the claim, so nothing is said).
      * @param stillValidAtSave checked again under [telemetryLock] just before the save (after a
      *   Free Lift session this call makes): `false` saves nothing, drops that session and says
      *   [PROMPT_SET_CHANGED].
@@ -4807,8 +4828,14 @@ class SwonalRepository(
         tellIfAwaitingAdvance: Boolean = false,
         askIfNoneCounted: Boolean = true,
         claim: SetClaim? = null,
-        setChangedMessage: String = PROMPT_SET_CHANGED
+        setChangedMessage: String = PROMPT_SET_CHANGED,
+        quietIfLoggedSince: SetTap? = null
     ) {
+        // A claim that no longer matches: says so, unless the set was logged since (see the KDoc).
+        fun tellSetChanged() {
+            if (quietIfLoggedSince != null && synchronized(telemetryLock) { setLoggedSince(quietIfLoggedSince) }) return
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(setChangedMessage))
+        }
         if (waitIfBusy) {
             // A flag, not the result: the timeout can still fire once the block has returned.
             var owned = false
@@ -4887,7 +4914,7 @@ class SwonalRepository(
                 (current.claim.generation != claim.generation ||
                     !SetRepTracker.isSameWorkout(claim.sessionId, ui.sessionState.activeSessionId))
             ) {
-                _effectsFlow.tryEmit(KioskEffect.ShowMessage(setChangedMessage))
+                tellSetChanged()
                 return
             }
             val reps = when (val decision = SetRepsPolicy.decide(repsOverride, current.reps, step?.targetReps)) {
@@ -4977,9 +5004,10 @@ class SwonalRepository(
             // window in which the set can end elsewhere. Closing it fully needs the server to
             // reject a duplicate set.
             if (claim != null && !isClaimCurrent(claim, sessionId)) {
-                _effectsFlow.tryEmit(KioskEffect.ShowMessage(setChangedMessage))
+                tellSetChanged()
                 return
             }
+            beforeSetSaveForTest?.invoke()
             val resp = runCatching {
                 localEngine.logSet(
                     sessionId = sessionId,

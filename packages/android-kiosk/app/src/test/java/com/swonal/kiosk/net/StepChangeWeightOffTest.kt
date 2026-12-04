@@ -2761,6 +2761,34 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a routine set released while the kiosk logs that same set ends its auto-log quietly`() = withRepo {
+        startRoutine(exercises = listOf("Bench Press", "Front Squat"))
+        (0..10).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+        // The kiosk's own log of this set holds the lock as the weight is released, while its set
+        // saves (the reps still held): the release's auto-log waits for it. That log then advances
+        // the step (the weight is off).
+        val released = AtomicBoolean(false)
+        repo.beforeSetSaveForTest = {
+            repo.beforeSetSaveForTest = null
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, repCount = 10))
+            released.set(true)
+            delay(200) // the auto-log finds the lock held and its retry waits for it
+        }
+        messages.clear()
+        repo.logCompletedSet(10)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+        assertTrue(released.get(), "the release came before the log advanced")
+        // The set-log lock is handed out in order: once this test has had it, the waiting auto-log is done.
+        val logSetMutex = SwonalRepository::class.java.getDeclaredField("logSetMutex")
+            .apply { isAccessible = true }.get(repo) as kotlinx.coroutines.sync.Mutex
+        withTimeout(5_000) { logSetMutex.lock() }
+        logSetMutex.unlock()
+        delay(150) // messages arrive on another thread
+        assertTrue(messages.none { "before it was auto-logged" in it }, "told the set changed after it was logged: $messages")
+        assertEquals(1, setsLogged())
+    }
+
+    @Test
     fun `a routine set released while the kiosk logs that same set is not logged twice`() = withRepo {
         startRoutine(exercises = listOf("Bench Press", "Front Squat"))
         (0..10).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
