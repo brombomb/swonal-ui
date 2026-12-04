@@ -58,9 +58,11 @@ class LocalWorkoutEngine(
     /**
      * A Work-In partner's weight inside a log, for the lifter it rotated to ([userId]), passed in
      * rather than read back: another switch can land while their weight is looked up. When set,
-     * it is called instead of [daemonSetWeight] for that weight.
+     * it is called instead of [daemonSetWeight] for that weight. [stillValid] is the log's own
+     * check that the logged set is still the one shown ([logSet]'s `partnerWeightStillValid`),
+     * for the callee to check together with its send.
      */
-    private val daemonSetLifterWeight: ((userId: String, weightLb: Double, profile: String, modifierPct: Int) -> Unit)? = null
+    private val daemonSetLifterWeight: ((userId: String, weightLb: Double, profile: String, modifierPct: Int, stillValid: () -> Boolean) -> Unit)? = null
 ) {
     private val stateLock = Any()
 
@@ -570,6 +572,10 @@ class LocalWorkoutEngine(
      *   here but the saved set and the rest timer. No lifter rotation, weight or rep reset: the
      *   repository decides what applies to the kiosk ([com.swonal.kiosk.net.SwonalRepository.logRemoteSet]).
      *   The rotation that is due is still returned, and only if the set was the active lifter's.
+     * @param partnerWeightStillValid whether the set being logged is still the one shown (its
+     *   exercise or routine step, session and load), passed to [daemonSetLifterWeight] to be checked
+     *   with the Work-In partner's send: the lookup of that weight suspends, and an exercise or step
+     *   change can apply meanwhile and send its own weight. Not used by [daemonSetWeight].
      */
     suspend fun logSet(
         sessionId: String,
@@ -583,7 +589,8 @@ class LocalWorkoutEngine(
         rpe: Double? = null,
         restSeconds: Int = 60,
         remote: Boolean = false,
-        resetReps: () -> Unit = daemonResetReps
+        resetReps: () -> Unit = daemonResetReps,
+        partnerWeightStillValid: () -> Boolean = { true }
     ): SetLogResponse {
         val safeWeight = Units.clampWeightForDynamicMode(weightLb, mode, modifierPct)
         val safeReps = repsCompleted.coerceIn(0, 500)
@@ -647,7 +654,7 @@ class LocalWorkoutEngine(
                 beforeWorkInPartnerWeightForTest?.invoke()
                 val partnerTargetLb = partnerTargetLb(nextUserId, exerciseId, safeWeight, mode, modifierPct)
                 val setLifterWeight = daemonSetLifterWeight
-                if (setLifterWeight != null) setLifterWeight(nextUserId, partnerTargetLb, mode, modifierPct)
+                if (setLifterWeight != null) setLifterWeight(nextUserId, partnerTargetLb, mode, modifierPct, partnerWeightStillValid)
                 else daemonSetWeight(partnerTargetLb, mode, modifierPct)
                 rotation = PartnerRotation(nextUserId, partnerTargetLb)
             }

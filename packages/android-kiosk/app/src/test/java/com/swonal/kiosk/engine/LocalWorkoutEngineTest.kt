@@ -626,7 +626,7 @@ class LocalWorkoutEngineTest {
             db = db,
             daemonSetWeight = { w, p, m -> daemonWeights += Triple(w, p, m) },
             daemonResetReps = { repsResetCount++ },
-            daemonSetLifterWeight = { id, _, _, _ -> lifterWeights += id }
+            daemonSetLifterWeight = { id, _, _, _, _ -> lifterWeights += id }
         )
         engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
         // Not a partner.

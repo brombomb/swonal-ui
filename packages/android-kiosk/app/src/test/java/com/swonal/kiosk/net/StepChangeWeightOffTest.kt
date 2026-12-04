@@ -5136,6 +5136,82 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `the engine's partner weight isn't sent over an exercise picked during its lookup`() = withRepo {
+        startRepo()
+        val sessionId = workInFreeLift()
+        // Bea's best on Bench is 100 lb, so her Work-In weight there is 85 lb.
+        repo.localEngine.logSet(
+            sessionId = sessionId, userId = userId("Bea"), exerciseId = shownExerciseId(), setNumber = 1,
+            weightLb = 100.0, repsCompleted = 5, restSeconds = 0, remote = true
+        )
+        daemonReports(weightOn = false)
+        // Alex logs on the kiosk with the weight off: the engine rotates to Bea, and while it looks up
+        // her weight Front Squat is picked (applied at once: the weight is off).
+        val picked = AtomicBoolean(false)
+        repo.localEngine.beforeWorkInPartnerWeightForTest = {
+            repo.localEngine.beforeWorkInPartnerWeightForTest = null
+            repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.name == "Front Squat" })
+            assertEquals("Front Squat", repo.uiStateFlow.value.activeExercise?.name)
+            picked.set(true)
+        }
+        val finished = CompletableDeferred<Unit>()
+        repo.beforeLogSetFinishForTest = { finished.complete(Unit) }
+        clearCommands()
+        try {
+            repo.logCompletedSet(8)
+            withTimeout(5_000) { finished.await() }
+        } finally {
+            repo.localEngine.beforeWorkInPartnerWeightForTest = null
+            repo.beforeLogSetFinishForTest = null
+        }
+        assertTrue(picked.get(), "the pick never ran during the lookup")
+        streamFrames(weightOn = false, forMs = 400)
+        assertEquals("Front Squat", repo.uiStateFlow.value.activeExercise?.name)
+        assertEquals(userId("Bea"), repo.localEngine.getSessionState().activeUserId)
+        assertTrue(motorLog().none { it.startsWith("set_weight:85.0") }, "Bench's partner weight went out over Front Squat: ${motorLog()}")
+        assertNull(repo.owedWeightForTest())
+    }
+
+    @Test
+    fun `the engine's partner weight isn't sent over a routine step Next applied during its lookup`() = withRepo {
+        startRepo()
+        repo.localEngine.setPartnerMode(true, listOf(userId("Alex"), userId("Bea")))
+        repo.refreshAppState()
+        startRoutine(exercises = listOf("Bench Press", "Front Squat"))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        // Bea's best on Bench is 100 lb, so her Work-In weight there is 85 lb.
+        repo.localEngine.logSet(
+            sessionId = sessionId, userId = userId("Bea"), exerciseId = shownExerciseId(), setNumber = 1,
+            weightLb = 100.0, repsCompleted = 5, restSeconds = 0, remote = true
+        )
+        daemonReports(weightOn = false)
+        // Alex logs the Bench step with the weight off: the engine rotates to Bea, and while it
+        // looks up her weight Next applies (the weight is off) and sends Front Squat's own.
+        val stepped = AtomicBoolean(false)
+        repo.localEngine.beforeWorkInPartnerWeightForTest = {
+            repo.localEngine.beforeWorkInPartnerWeightForTest = null
+            repo.stepRoutine(1)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(10) }
+            stepped.set(true)
+        }
+        val finished = CompletableDeferred<Unit>()
+        repo.beforeLogSetFinishForTest = { finished.complete(Unit) }
+        clearCommands()
+        try {
+            repo.logCompletedSet(8)
+            withTimeout(5_000) { finished.await() }
+        } finally {
+            repo.localEngine.beforeWorkInPartnerWeightForTest = null
+            repo.beforeLogSetFinishForTest = null
+        }
+        assertTrue(stepped.get(), "Next never ran during the lookup")
+        streamFrames(weightOn = false, forMs = 400)
+        assertOnStep(1, "Front Squat")
+        assertTrue(motorLog().none { it.startsWith("set_weight:85.0") }, "Bench's partner weight went out over Front Squat: ${motorLog()}")
+        assertNull(repo.owedWeightForTest())
+    }
+
+    @Test
     fun `a partner weight is not sent once another lifter is picked during its lookup`() = withRepo {
         startRepo()
         // A third lifter with no history, so picking him suggests no weight of his own.

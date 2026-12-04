@@ -390,10 +390,13 @@ class SwonalRepository(
         // again if it is still owed, a routine's advance holds the step), so it isn't owed here. It
         // goes out only while the partner ([lifterId], the lifter the engine rotated to) is still the
         // active lifter, checked under telemetryLock together with the send: another switch can land
-        // while the engine looks the weight up, and then nothing goes out. Once sent, the weight is
-        // the partner's only, so a refusal's owed copy never goes out for another lifter.
-        daemonSetLifterWeight = { lifterId, w, p, m ->
-            sendLifterWeight(lifterId) {
+        // while the engine looks the weight up, and then nothing goes out. The log's own check that
+        // its set is still shown ([stillValid]: exercise or routine step, session, load, and no
+        // exercise or step change applied since) is checked in that same step: a pick or a Next can
+        // apply during the lookup too, and send its own weight. Once sent, the weight is the
+        // partner's only, so a refusal's owed copy never goes out for another lifter.
+        daemonSetLifterWeight = { lifterId, w, p, m, stillValid ->
+            sendLifterWeight(lifterId, stillValid = stillValid) {
                 setWeightTracked(w, p, m, allowWhileEngaged = false, owedIfLinkLost = false)
             }
         },
@@ -5052,11 +5055,16 @@ class SwonalRepository(
             // may still be waiting for the weight to go off) is what the lifter wants instead of
             // this set's advance.
             var changeSeqAtLog = 0L
+            // The last change that applied ([appliedExerciseChangeSeq]): one applied after this
+            // (even back to the same exercise) sent its own weight, and a Work-In partner's never
+            // goes out over it.
+            var appliedAtLog = 0L
             var awaitingAdvanceMessage: String? = null
             val snapshot = synchronized(telemetryLock) {
                 val ui = _uiStateFlow.value
                 val telemetry = _telemetryFlow.value
                 changeSeqAtLog = exerciseChangeSeq.get()
+                appliedAtLog = appliedExerciseChangeSeq
                 if (guard == null || guard(ui, telemetry)) {
                     awaitingAdvanceMessage = loggedAwaitingAdvance?.takeIf { it.isShownIn(ui) }?.message
                     ui to telemetry
@@ -5198,6 +5206,36 @@ class SwonalRepository(
                 tellSetChanged()
                 return
             }
+            // Whether the set being logged is still the one shown, for a Work-In partner's weight
+            // (the engine's send inside logSet, and the Free Lift follow-up below), checked under
+            // telemetryLock with the send: an exercise or step change applies under that lock and
+            // sends its own weight, so the partner's never goes out over it. Free Lift: still Free
+            // Lift on the logged exercise, the logged session still the engine's active one (not the
+            // UI copy: a server session_state can write the server's own over it), the load it was
+            // logged at, and no change applied since (a pick of another exercise and back sent that
+            // one's weight). A routine: the logged step of the same run, with no change asked for or
+            // applied since. The lifter is checked by the send itself ([sendLifterWeight]).
+            val loggedSessionId = sessionId
+            val loggedSetShown: () -> Boolean = {
+                val nowUi = _uiStateFlow.value
+                val noChangeSince = appliedExerciseChangeSeq == appliedAtLog
+                if (loggedSteps.isEmpty()) {
+                    val nowFrame = _telemetryFlow.value
+                    noChangeSince &&
+                        nowUi.routineSteps.isEmpty() &&
+                        nowUi.activeExercise?.id == exercise.id &&
+                        localEngine.getSessionState().activeSessionId == loggedSessionId &&
+                        nowFrame.targetWeightLb == telemetry.targetWeightLb &&
+                        nowFrame.profileMode == telemetry.profileMode &&
+                        nowFrame.modifierPct == telemetry.modifierPct
+                } else {
+                    noChangeSince &&
+                        exerciseChangeSeq.get() == changeSeqAtLog &&
+                        nowUi.routineSteps === loggedSteps &&
+                        nowUi.currentStepIdx == loggedIdx &&
+                        nowUi.activeExerciseId == loggedExerciseId
+                }
+            }
             beforeSetSaveForTest?.invoke()
             val resp = runCatching {
                 localEngine.logSet(
@@ -5210,7 +5248,8 @@ class SwonalRepository(
                     weightLb = telemetry.targetWeightLb,
                     repsCompleted = reps,
                     restSeconds = restSec,
-                    resetReps = endLoggedSet
+                    resetReps = endLoggedSet,
+                    partnerWeightStillValid = loggedSetShown
                 )
             }.getOrElse { err ->
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(err.message ?: "Failed to log set"))
@@ -5294,7 +5333,6 @@ class SwonalRepository(
 
             // Advance routine step if active. The advance is from the step this set was logged
             // against (captured above, before the reads that suspend).
-            val sessionLogged = sessionId
             // The lifter may have stepped (Next/Prev), finished or switched while this set was
             // saving or during the disengage wait. The set stays logged; just don't advance.
             // Same routine run by identity: only starting a routine replaces the list, so this also
@@ -5347,18 +5385,8 @@ class SwonalRepository(
                 // was rotated to, and the load it was logged at. The user may have picked another
                 // exercise, a routine, a lifter, a weight or a mode at any point since (while the set
                 // was saving, or during the disengage wait); never put this exercise's partner
-                // weight on their new choice.
-                val stillOnLoggedSet = {
-                    val nowUi = _uiStateFlow.value
-                    val nowFrame = _telemetryFlow.value
-                    onRotatedLifter() &&
-                        nowUi.routineSteps.isEmpty() &&
-                        nowUi.activeExercise?.id == exercise.id &&
-                        nowUi.sessionState.activeSessionId == sessionLogged &&
-                        nowFrame.targetWeightLb == telemetry.targetWeightLb &&
-                        nowFrame.profileMode == telemetry.profileMode &&
-                        nowFrame.modifierPct == telemetry.modifierPct
-                }
+                // weight on their new choice ([loggedSetShown], as for the engine's own send).
+                val stillOnLoggedSet = { onRotatedLifter() && loggedSetShown() }
                 if (rotation != null && rotationWeightOwed && stillOnLoggedSet()) {
                     if (isWeightCurrentlyEngaged()) {
                         disableWeightAndAwait()
