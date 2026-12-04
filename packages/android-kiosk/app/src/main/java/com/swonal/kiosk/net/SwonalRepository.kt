@@ -2924,7 +2924,8 @@ class SwonalRepository(
      * the lifter's own included, and [carryOwedWeight]) or that is owed until the board link is
      * back ([oweWeightUntilLinkBack]), by a change shown without a weight of its own or sent but not
      * shown ([settleChangeWeight]), by Finish (the kiosk's own or another client's), by another
-     * client's workout start, and by a Work-In partner's weight the motor already has
+     * client's workout start or session for another lifter ([createSessionUnlessLoaded]'s gated
+     * case), and by a Work-In partner's weight the motor already has
      * ([applyWorkInWeight]): a refusal of a weight that isn't the newest any more leaves nothing
      * owed, and a weight owed for what was shown before no longer goes out. A
      * weight that went nowhere (no link took it, or a change held while the board link is down)
@@ -3061,7 +3062,11 @@ class SwonalRepository(
     @Volatile
     internal var afterLifterWeightSendForTest: (() -> Unit)? = null
 
-    /** A weight intent that sends nothing itself ([settleChangeWeight], a finish or a remote start): see [weightIntentSeq]. */
+    /**
+     * A weight intent that sends nothing itself ([settleChangeWeight], a finish, or another client's
+     * workout start or session for another lifter: [createSessionUnlessLoaded]'s gated case): see
+     * [weightIntentSeq].
+     */
     private fun bumpWeightIntent() {
         synchronized(weightSendLock) { weightIntentSeq.incrementAndGet() }
     }
