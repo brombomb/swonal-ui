@@ -2937,6 +2937,7 @@ class StepChangeWeightOffTest {
         val tplId = armsTemplate()
         val sessionBefore = repo.localEngine.getSessionState().activeSessionId
         val sessionsBefore = repo.localEngine.listSessions(userId("Alex")).map { it.id }
+        val rowsBefore = sessionRowIds(userId("Alex"))
         withEmbeddedServer { port ->
             // Frames stream reading the weight off; they stall (the socket stays open) while the
             // session is created, so the "off" the first checks passed on is stale where it applies.
@@ -2980,6 +2981,8 @@ class StepChangeWeightOffTest {
         assertTrue(repo.uiStateFlow.value.routineSteps.isEmpty(), "the phone's workout started")
         assertEquals(sessionBefore, repo.localEngine.getSessionState().activeSessionId, "the session switched")
         assertEquals(sessionsBefore, repo.localEngine.listSessions(userId("Alex")).map { it.id }, "the empty session stayed")
+        // listSessions hides prepared rows, so check the table itself for the dropped session.
+        withTimeout(5_000) { while (sessionRowIds(userId("Alex")).sorted() != rowsBefore.sorted()) delay(20) }
     }
 
     @Test
@@ -3135,6 +3138,8 @@ class StepChangeWeightOffTest {
             assertEquals(sessionId, repo.localEngine.getSessionState().activeSessionId, "the session switched")
             assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId)
             assertEquals(listOf(sessionId), repo.localEngine.listSessions(userId("Alex")).map { it.id }, "the empty session stayed")
+            // listSessions hides prepared rows, so check the table itself for the dropped session.
+            assertEquals(listOf(sessionId), sessionRowIds(userId("Alex")), "the refused session's row stayed")
             assertEquals("Mixed", repo.uiStateFlow.value.activeTemplateName)
         }
     }
@@ -3176,6 +3181,8 @@ class StepChangeWeightOffTest {
             assertEquals(sessionId, repo.localEngine.getSessionState().activeSessionId, "the session switched")
             assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId, "the lifter switched")
             assertTrue(repo.localEngine.listSessions(userId("Bea")).isEmpty(), "the empty session stayed")
+            // listSessions hides prepared rows, so check the table itself for the dropped session.
+            assertEquals(emptyList<String>(), sessionRowIds(userId("Bea")), "the refused session's row stayed")
         }
     }
 
@@ -3206,6 +3213,8 @@ class StepChangeWeightOffTest {
             }
             assertEquals(emptyList<String>(), pushedIds, "the prepared session was exported")
             assertTrue(repo.localEngine.listSessions(userId("Bea")).isEmpty(), "the empty session stayed")
+            // listSessions hides prepared rows, so check the table itself for the dropped session.
+            assertEquals(emptyList<String>(), sessionRowIds(userId("Bea")), "the refused session's row stayed")
         }
     }
 
@@ -3352,6 +3361,8 @@ class StepChangeWeightOffTest {
             assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId, "the lifter switched")
             assertEquals("Alex", repo.uiStateFlow.value.activeUser?.name)
             assertTrue(repo.localEngine.listSessions(userId("Bea")).isEmpty(), "the empty session stayed")
+            // listSessions hides prepared rows, so check the table itself for the dropped session.
+            assertEquals(emptyList<String>(), sessionRowIds(userId("Bea")), "the refused session's row stayed")
         }
     }
 
@@ -3513,6 +3524,8 @@ class StepChangeWeightOffTest {
             assertEquals(sessionId, repo.localEngine.getSessionState().activeSessionId, "the session switched")
             assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId)
             assertEquals(listOf(sessionId), repo.localEngine.listSessions(userId("Alex")).map { it.id }, "the empty session stayed")
+            // listSessions hides prepared rows, so check the table itself for the dropped session.
+            assertEquals(listOf(sessionId), sessionRowIds(userId("Alex")), "the refused session's row stayed")
             assertEquals("Mixed", repo.uiStateFlow.value.activeTemplateName)
         }
     }
