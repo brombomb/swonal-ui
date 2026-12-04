@@ -4974,6 +4974,65 @@ class StepChangeWeightOffTest {
         assertNull(repo.owedWeightForTest())
     }
 
+    /**
+     * Free Lift Work-In on Bench at the frames' weight, Alex lifting, Bea with an 85 lb partner weight (85% of her
+     * 100 lb best). Alex logs on the kiosk; the engine's own send of Bea's weight finds the weight on
+     * (refused, nothing changes), and it reads off again before the log's follow-up, which then owes
+     * Bea's weight and sends it. [beforeSend] runs just before that send.
+     */
+    private suspend fun Harness.freeLiftPartnerSend(beforeSend: () -> Unit) {
+        val sessionId = workInFreeLift()
+        repo.localEngine.logSet(
+            sessionId = sessionId, userId = userId("Bea"), exerciseId = shownExerciseId(), setNumber = 1,
+            weightLb = 100.0, repsCompleted = 5, remote = true
+        )
+        daemonReports(weightOn = false)
+        repo.localEngine.beforeWorkInPartnerWeightForTest = {
+            repo.localEngine.beforeWorkInPartnerWeightForTest = null
+            daemonReports(weightOn = true)
+        }
+        repo.beforeLogSetAdvanceForTest = {
+            repo.beforeLogSetAdvanceForTest = null
+            daemonReports(weightOn = false)
+        }
+        val hookRan = AtomicBoolean(false)
+        repo.beforeFreeLiftPartnerSendForTest = {
+            repo.beforeFreeLiftPartnerSendForTest = null
+            beforeSend()
+            hookRan.set(true)
+        }
+        val finished = CompletableDeferred<Unit>()
+        repo.beforeLogSetFinishForTest = { finished.complete(Unit) }
+        clearCommands()
+        repo.logCompletedSet(8)
+        withTimeout(5_000) { finished.await() }
+        assertTrue(hookRan.get(), "the partner's weight was due")
+        assertEquals(userId("Bea"), repo.localEngine.getSessionState().activeUserId)
+    }
+
+    @Test
+    fun `a free lift's partner weight still owed goes out for the logged set`() = withRepo {
+        startRepo()
+        freeLiftPartnerSend {}
+        withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+        delay(200) // room for a further send
+        assertEquals(listOf("set_weight:85.0!"), motorLog().filter { it.startsWith("set_weight") })
+    }
+
+    @Test
+    fun `a free lift's partner weight isn't sent over an exercise picked just before it goes out`() = withRepo {
+        startRepo()
+        freeLiftPartnerSend {
+            repo.selectFreeExercise(repo.uiStateFlow.value.exercises.first { it.name == "Front Squat" })
+            assertEquals("Front Squat", repo.uiStateFlow.value.activeExercise?.name)
+        }
+        delay(300) // room for a late send
+        assertEquals("Front Squat", repo.uiStateFlow.value.activeExercise?.name)
+        val weights = motorLog().filter { it.startsWith("set_weight") }
+        assertTrue(weights.none { it.startsWith("set_weight:85.0") }, "Bench's partner weight went out over Front Squat: ${motorLog()}")
+        assertNull(repo.owedWeightForTest())
+    }
+
     @Test
     fun `a partner weight is not sent once another lifter is picked during its lookup`() = withRepo {
         startRepo()

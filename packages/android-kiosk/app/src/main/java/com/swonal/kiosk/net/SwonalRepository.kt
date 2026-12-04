@@ -2980,10 +2980,18 @@ class SwonalRepository(
      * between, and must not be scoped to this lifter, or picking another lifter would drop it. A
      * send no link took and nothing owed registers nothing, so an older weight is never scoped to
      * this lifter. Never call it under [weightSendLock] (lock order: telemetryLock, then weightSendLock).
+     * [stillValid] is checked in the same step too (false: [MotorSend.REFUSED], nothing sent): a
+     * caller's own conditions, such as the set it was logged on still being shown. It must not
+     * suspend or take another lock than the engine's state lock.
      */
-    private fun sendLifterWeight(lifterId: String, send: () -> WeightSendResult): MotorSend =
+    private fun sendLifterWeight(
+        lifterId: String,
+        stillValid: () -> Boolean = { true },
+        send: () -> WeightSendResult
+    ): MotorSend =
         synchronized(telemetryLock) {
             if (lifterId.isBlank() || localEngine.getSessionState().activeUserId != lifterId) return MotorSend.REFUSED
+            if (!stillValid()) return MotorSend.REFUSED
             val sent = send()
             afterLifterWeightSendForTest?.invoke()
             val seq = sent.seq
@@ -4736,6 +4744,10 @@ class SwonalRepository(
     @Volatile
     internal var beforeLogSetAdvanceForTest: (() -> Unit)? = null
 
+    /** Unit tests only: runs in a Free Lift log's Work-In follow-up just before the partner's weight is sent. */
+    @Volatile
+    internal var beforeFreeLiftPartnerSendForTest: (() -> Unit)? = null
+
     /** Unit tests only: run on the logging thread as a log that saved a set is about to finish. */
     @Volatile
     internal var beforeLogSetFinishForTest: (() -> Unit)? = null
@@ -5334,8 +5346,11 @@ class SwonalRepository(
                             KioskEffect.ShowMessage("Set logged, but the weight is still on. Turn it off and check the partner's weight.")
                         )
                     } else {
-                        // Sent, or owed while the board link is down: for the partner rotated to only.
-                        sendLifterWeight(rotation.rotatedToUserId) {
+                        beforeFreeLiftPartnerSendForTest?.invoke()
+                        // Sent, or owed while the board link is down: for the partner rotated to only,
+                        // and only while the logged set is still shown, checked with the send under
+                        // telemetryLock (an exercise change applies under it, and sends its own weight).
+                        sendLifterWeight(rotation.rotatedToUserId, stillValid = stillOnLoggedSet) {
                             setWeightTracked(rotation.targetWeightLb, telemetry.profileMode, telemetry.modifierPct, allowWhileEngaged = false)
                         }
                     }
