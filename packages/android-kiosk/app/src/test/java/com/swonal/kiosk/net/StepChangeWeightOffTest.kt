@@ -2906,23 +2906,37 @@ class StepChangeWeightOffTest {
         // saves (the reps still held): the release's auto-log waits for it. That log then advances
         // the step (the weight is off).
         val released = AtomicBoolean(false)
+        val busy = AtomicInteger(0)
+        repo.onLogSetBusyForTest = { busy.incrementAndGet() }
         repo.beforeSetSaveForTest = {
             repo.beforeSetSaveForTest = null
             repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, repCount = 10))
             released.set(true)
-            delay(200) // the auto-log finds the lock held and its retry waits for it
+            // The release's auto-log found the lock held and queued its retry.
+            withTimeout(5_000) { while (busy.get() < 1) delay(10) }
         }
-        messages.clear()
-        repo.logCompletedSet(10)
-        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
-        assertTrue(released.get(), "the release came before the log advanced")
-        // The set-log lock is handed out in order: once this test has had it, the waiting auto-log is done.
-        val logSetMutex = SwonalRepository::class.java.getDeclaredField("logSetMutex")
-            .apply { isAccessible = true }.get(repo) as kotlinx.coroutines.sync.Mutex
-        withTimeout(5_000) { logSetMutex.lock() }
-        logSetMutex.unlock()
-        delay(150) // messages arrive on another thread
-        assertTrue(messages.none { "before it was auto-logged" in it }, "told the set changed after it was logged: $messages")
+        // Recorded on the emitting thread: a message the retry shows under the lock is in by the
+        // time this test gets the lock.
+        val shown = java.util.concurrent.CopyOnWriteArrayList<String>()
+        val collector = CoroutineScope(Dispatchers.Unconfined).launch(start = CoroutineStart.UNDISPATCHED) {
+            repo.effectsFlow.collect { if (it is KioskEffect.ShowMessage) shown += it.message }
+        }
+        try {
+            repo.logCompletedSet(10)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+            assertTrue(released.get(), "the release came before the log advanced")
+            // The set-log lock is handed out in order: once this test has had it, the waiting auto-log is done.
+            val logSetMutex = SwonalRepository::class.java.getDeclaredField("logSetMutex")
+                .apply { isAccessible = true }.get(repo) as kotlinx.coroutines.sync.Mutex
+            withTimeout(5_000) { logSetMutex.lock() }
+            logSetMutex.unlock()
+        } finally {
+            repo.beforeSetSaveForTest = null
+            repo.onLogSetBusyForTest = null
+            collector.cancel()
+        }
+        assertEquals(1, busy.get(), "the release's auto-log never waited for the kiosk's log")
+        assertTrue(shown.none { "before it was auto-logged" in it }, "told the set changed after it was logged: $shown")
         assertEquals(1, setsLogged())
     }
 
