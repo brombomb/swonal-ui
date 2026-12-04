@@ -592,8 +592,11 @@ class EmbeddedApiRouter(
             ?: throw IllegalArgumentException("Missing repsCompleted")
         val rpe = b["rpe"]?.jsonPrimitive?.doubleOrNull
         val restSeconds = b["restSeconds"]?.jsonPrimitive?.intOrNull ?: 60
-        // Logged like the kiosk's own sets (one at a time), and scoped to what the kiosk shows: a
-        // remote log never switches the lifter mid-lift or touches the motor by itself.
+        // Logged like the kiosk's own sets (one at a time, under logSetMutex), and scoped to what the
+        // kiosk shows. On its own it never disengages, advances or changes the exercise. Only if this
+        // is the set shown does it end that set (held reps and the board's rep counter reset,
+        // Auto-Complete cancelled). A due Work-In rotation then switches the lifter like a profile
+        // tap, and the partner's weight is sent, or owed until the weight is off (see logRemoteSet).
         val res = repo.logRemoteSet(sessionId, exerciseId, b["userId"]?.jsonPrimitive?.contentOrNull, setNumber) { lifterId ->
             engine.logSet(
                 sessionId = sessionId,
