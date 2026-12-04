@@ -992,6 +992,78 @@ class RepCountPromptRepositoryTest {
     }
 
     @Test
+    fun `a lifter switch closes an open rep prompt`() {
+        connectWeightOff()
+        val promptId = openPromptWithoutWeightOn(repo)
+        repo.switchUser("u-sam")
+        awaitTrue("Sam active") { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
+        awaitTrue("the switch closed the prompt") {
+            effects.any { it is KioskEffect.DismissRepPrompt && it.promptId == promptId }
+        }
+        assertFalse(repo.repPromptMayStayOpen(promptId), "Alex's prompt may stay open over Sam")
+    }
+
+    /** A started repository whose prompt for Alex's Free Lift set (no session yet) is open: its id. */
+    private fun openFreeLiftPromptBeforeAnySession(r: SwonalRepository, daemon: LocalDaemonFailSafeClient): String {
+        r.start()
+        connectWeightOff(daemon)
+        assertNull(r.uiStateFlow.value.sessionState.activeSessionId)
+        r.logCompletedSet()
+        awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
+        val promptId = effects.filterIsInstance<KioskEffect.ConfirmReps>().last().promptId
+        effects.clear()
+        return promptId
+    }
+
+    /** A client's start, asked until the daemon's ping-driven frame is fresh enough for its weight check. */
+    private fun remoteStart(r: SwonalRepository, userId: String, templateId: String?): SwonalRepository.RemoteStart {
+        var result: SwonalRepository.RemoteStart? = null
+        awaitTrue("the start went ahead") {
+            result = runBlocking { r.createSessionUnlessLoaded(userId, templateId) }
+            result !is SwonalRepository.RemoteStart.Refused
+        }
+        return result!!
+    }
+
+    @Test
+    fun `a client's workout start closes an open rep prompt and its count isn't logged into it`() {
+        val daemon = newLocalDaemon(scope)
+        val r = newRepo(scope, daemon)
+        try {
+            val promptId = openFreeLiftPromptBeforeAnySession(r, daemon)
+            val tpl = runBlocking { r.localEngine.createTemplate("u-alex", "Bench", null, twoStepRoutine().blocks) }
+            val start = remoteStart(r, "u-alex", tpl.id)
+            assertTrue(start is SwonalRepository.RemoteStart.Created, "not created: $start")
+            awaitTrue("the start closed the prompt") {
+                effects.any { it is KioskEffect.DismissRepPrompt && it.promptId == promptId }
+            }
+            assertFalse(r.repPromptMayStayOpen(promptId))
+            r.confirmRepCount(8, promptId)
+            Thread.sleep(300) // room for a log that must not happen
+            assertTrue(loggedReps.isEmpty(), "the prompt's count was logged into the client's session: $loggedReps")
+        } finally {
+            daemon.stop()
+        }
+    }
+
+    @Test
+    fun `a client's first Free Lift session closes an open rep prompt`() {
+        val daemon = newLocalDaemon(scope)
+        val r = newRepo(scope, daemon)
+        try {
+            val promptId = openFreeLiftPromptBeforeAnySession(r, daemon)
+            val start = remoteStart(r, "u-alex", null)
+            assertTrue(start is SwonalRepository.RemoteStart.Created, "not created: $start")
+            awaitTrue("the session closed the prompt") {
+                effects.any { it is KioskEffect.DismissRepPrompt && it.promptId == promptId }
+            }
+            assertFalse(r.repPromptMayStayOpen(promptId))
+        } finally {
+            daemon.stop()
+        }
+    }
+
+    @Test
     fun `a Log Set tap between a client's complete route and the engine's completion logs nothing`() {
         // Started (as on the Tonal), so the daemon's frames count as fresh for the route's weight check.
         val daemon = newLocalDaemon(scope)

@@ -4017,6 +4017,9 @@ class SwonalRepository(
                     // before the new lifter is published, so no frame or engage puts it on them
                     // meanwhile. (weightSendLock may be taken under telemetryLock.)
                     endLifterWeightIntent(userId)
+                    // An open "No reps counted" prompt asks about the previous lifter's set: it closes
+                    // as the next lifter is shown (its count is no longer logged).
+                    if (userId != _uiStateFlow.value.activeUser?.id) dismissRepPromptLocked()
                     val nextState = user?.let { localEngine.activateUser(it) } ?: localEngine.getSessionState()
                     _uiStateFlow.update { it.copy(sessionState = nextState) }
                 }
@@ -5698,6 +5701,8 @@ class SwonalRepository(
      * another lifter than the engine's, and a session for the engine's lifter would switch the
      * screen back to them once the router refreshes, so it is gated like any other lifter. If the
      * lifter shown changes while an ungated session is created, the second check applies to it too.
+     * In the same locked step, a gated one ends the set shown ([resetSetRepsLocked]); an ungated one
+     * only closes an open rep prompt.
      */
     suspend fun createSessionUnlessLoaded(userId: String, templateId: String?): RemoteStart {
         val shown = _uiStateFlow.value.activeUser?.id
@@ -5709,7 +5714,19 @@ class SwonalRepository(
         // no other lock held, and nothing suspends under it.
         val refusal = synchronized(telemetryLock) {
             val r = if (!gated && _uiStateFlow.value.activeUser?.id == shown) null else remoteChangeRefusal()
-            if (r == null) localEngine.activatePreparedSession(prepared)
+            if (r == null) {
+                localEngine.activatePreparedSession(prepared)
+                if (gated) {
+                    // A workout start or another lifter's session replaces what is shown, in this
+                    // step: the set shown ends (held reps dropped, an open rep prompt closed).
+                    resetSetRepsLocked()
+                } else {
+                    // A client's first Free Lift set for the lifter shown: the held reps are still
+                    // that set's (its log ends them), but an open rep prompt no longer matches the
+                    // session now active, so it closes.
+                    dismissRepPromptLocked()
+                }
+            }
             r
         }
         if (refusal != null) {
