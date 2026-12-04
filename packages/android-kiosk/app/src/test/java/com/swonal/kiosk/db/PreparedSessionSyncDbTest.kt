@@ -79,17 +79,16 @@ class PreparedSessionSyncDbTest {
             assertTrue(marked.id in db.sessionIds(user.id), "a session marked for sync was dropped")
 
             val withSet = db.createSession(user.id, null, dirty = false)
-            assertNotNull(
-                db.insertSetAndEvaluatePr(
-                    sessionId = withSet.id, effectiveUserId = user.id, exerciseId = exercise.id,
-                    setNumber = 1, mode = "STANDARD", modifierPct = 0, weightLb = 20.0,
-                    repsCompleted = 10, volumeLb = 200.0, rpe = null, oneRepMaxEst = 26.0
-                )
-            )
-            // A set marks the session dirty; clear that to check the set guard on its own.
-            db.markPushedClean(db.collectSyncPushRequest())
+            db.logSet(withSet.id, user.id, exercise.id)
+            // A set admits the session and marks it dirty. Put it back to prepared and clean, so
+            // only the set guard can keep the row.
+            db.withDb { c -> c.execSQL("UPDATE workout_sessions SET prepared = 1, dirty_sync = 0 WHERE id = '${withSet.id}'") }
+            assertFalse(withSet.id in db.sessionIds(user.id))
             db.discardPreparedSession(withSet.id)
-            assertTrue(withSet.id in db.sessionIds(user.id), "a session with a set was dropped")
+            assertEquals(1L, db.rowCount(withSet.id), "a session with a set was dropped")
+            assertEquals(1, db.getSessionWithLogs(withSet.id)!!.setLogs.size, "the session's set was dropped")
+            assertTrue(withSet.id in db.sessionIds(user.id), "a kept session with a set isn't listed")
+            assertTrue(withSet.id in db.pushedSessionIds(), "a kept session with a set isn't pushed")
         } finally {
             db.close()
         }
@@ -138,14 +137,9 @@ class PreparedSessionSyncDbTest {
 
             // A set reached it, so discarding keeps the row: it is listed again.
             val kept = db.createSession(user.id, null, dirty = false)
-            assertNotNull(
-                db.insertSetAndEvaluatePr(
-                    sessionId = kept.id, effectiveUserId = user.id, exerciseId = exercise.id,
-                    setNumber = 1, mode = "STANDARD", modifierPct = 0, weightLb = 20.0,
-                    repsCompleted = 10, volumeLb = 200.0, rpe = null, oneRepMaxEst = 26.0
-                )
-            )
-            db.markPushedClean(db.collectSyncPushRequest())
+            db.logSet(kept.id, user.id, exercise.id)
+            db.withDb { c -> c.execSQL("UPDATE workout_sessions SET prepared = 1, dirty_sync = 0 WHERE id = '${kept.id}'") }
+            assertFalse(kept.id in db.sessionIds(user.id))
             db.discardPreparedSession(kept.id)
             assertTrue(kept.id in db.sessionIds(user.id), "a kept session isn't listed")
         } finally {
