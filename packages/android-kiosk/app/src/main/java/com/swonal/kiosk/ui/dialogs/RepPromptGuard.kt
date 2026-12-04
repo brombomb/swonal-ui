@@ -31,3 +31,19 @@ internal suspend fun guardRepPrompt(
     merge(ticks, *frames.toTypedArray()).first { !mayStayOpen() }
     close()
 }
+
+/** What the lifter is told when the "No reps counted" dialog closes for safety: its count isn't logged. */
+internal const val REP_PROMPT_CLOSED_NOTICE = "The set ended or the weight may be on. Nothing was logged from the rep prompt."
+
+/**
+ * The dialog's own safety close: closes its prompt ([closePrompt], so its count isn't logged), then,
+ * if the dialog is still shown ([stillShown]), tells the lifter ([notify]) before it is dismissed
+ * ([dismiss]). The Activity's close of the same prompt then finds no dialog and says nothing, so the
+ * lifter is told once. A dialog already being dismissed (by the Activity, which told the lifter) is
+ * not shown any more, so it says nothing either.
+ */
+internal fun closeRepPromptForSafety(closePrompt: () -> Unit, stillShown: Boolean, notify: () -> Unit, dismiss: () -> Unit) {
+    closePrompt()
+    if (stillShown) notify()
+    dismiss()
+}

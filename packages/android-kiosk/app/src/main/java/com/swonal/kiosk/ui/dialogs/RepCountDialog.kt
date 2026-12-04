@@ -1,5 +1,6 @@
 package com.swonal.kiosk.ui.dialogs
 
+import android.content.Context
 import android.os.Bundle
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -7,6 +8,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
 import com.swonal.kiosk.model.SetRepsPolicy
 import com.swonal.kiosk.theme.SwonalFonts
@@ -20,7 +22,8 @@ import kotlinx.coroutines.launch
  * (see [com.swonal.kiosk.net.SwonalRepository.confirmRepCount]); Cancel logs nothing. It covers
  * WEIGHT OFF, so it closes if the weight comes on while it is open (KioskEffect.DismissRepPrompt).
  * It also checks for itself ([guardRepPrompt]) when it starts (also when restored on resume) and
- * while it is started, so a close emitted while the Activity was stopped isn't lost. It is bound to
+ * while it is started, so a close emitted while the Activity was stopped isn't lost; closing itself,
+ * it tells the lifter nothing was logged ([closeRepPromptForSafety]). It is bound to
  * its own prompt ([promptId]): if a newer prompt opened before this one's close reached the screen,
  * it closes itself without closing that prompt, and its Log Set logs nothing into the newer set.
  */
@@ -166,9 +169,14 @@ class RepCountDialog : BaseSwonalDialog() {
         return true
     }
 
+    /** Closes the prompt and the dialog, telling the lifter nothing was logged (see [closeRepPromptForSafety]). */
     private fun closeForSafety() {
-        repo.closeRepPrompt(promptId)
-        if (isAdded) dismissAllowingStateLoss()
+        closeRepPromptForSafety(
+            closePrompt = { repo.closeRepPrompt(promptId) },
+            stillShown = isAdded && dialog?.isShowing == true,
+            notify = { showRepPromptClosedNotice(requireContext()) },
+            dismiss = { if (isAdded) dismissAllowingStateLoss() }
+        )
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -211,4 +219,9 @@ class RepCountDialog : BaseSwonalDialog() {
             }
         }
     }
+}
+
+/** Tells the lifter the "No reps counted" prompt closed and nothing was logged from it. */
+internal fun showRepPromptClosedNotice(ctx: Context) {
+    Toast.makeText(ctx.applicationContext, REP_PROMPT_CLOSED_NOTICE, Toast.LENGTH_SHORT).show()
 }

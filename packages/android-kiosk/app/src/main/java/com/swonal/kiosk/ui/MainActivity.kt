@@ -69,6 +69,7 @@ import com.swonal.kiosk.ui.dialogs.MusicPickerDialog
 import com.swonal.kiosk.ui.dialogs.PostWorkoutSummaryDialog
 import com.swonal.kiosk.ui.dialogs.ProfileStyleDialog
 import com.swonal.kiosk.ui.dialogs.RepCountDialog
+import com.swonal.kiosk.ui.dialogs.showRepPromptClosedNotice
 import com.swonal.kiosk.ui.dialogs.SafetyDisclaimerDialog
 import com.swonal.kiosk.ui.dialogs.SwocialDialog
 import com.swonal.kiosk.ui.dialogs.WeightKeypadDialog
@@ -2288,11 +2289,8 @@ class MainActivity : AppCompatActivity() {
         val open = fm.fragments.filterIsInstance<RepCountDialog>().filter { it.promptId == promptId }
         if (open.isEmpty()) return
         open.forEach { it.dismissAllowingStateLoss() }
-        Toast.makeText(
-            this,
-            "The set ended or the weight may be on. Nothing was logged from the rep prompt.",
-            Toast.LENGTH_SHORT
-        ).show()
+        // Only when it dismissed one: a dialog that closed itself first already told the lifter.
+        showRepPromptClosedNotice(this)
     }
 
     private fun showDialogOnce(tag: String, factory: () -> androidx.fragment.app.DialogFragment) {
