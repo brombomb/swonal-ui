@@ -4512,7 +4512,8 @@ class SwonalRepository(
      * queues one while a start is on its way) is newer, and stays queued, in the engine, on screen
      * and on the server. The engine's and the kiosk's copies are each checked and cleared in one
      * step under [telemetryLock] (the engine's state lock inside it); the server is told only if
-     * neither holds another workout.
+     * neither holds another workout, and is told which one ([QueuedWorkoutPayload.queuedAt]): it may
+     * have queued a newer one whose broadcast hasn't reached the kiosk yet, and keeps that one.
      */
     private fun clearStartedQueuedWorkout(started: QueuedWorkoutPayload) {
         val clearedAll = synchronized(telemetryLock) {
@@ -4525,7 +4526,12 @@ class SwonalRepository(
             }
             engineCleared && uiCleared
         }
-        if (clearedAll) sendWs(buildJsonObject { put("type", "clear_queued_workout") })
+        if (clearedAll) {
+            sendWs(buildJsonObject {
+                put("type", "clear_queued_workout")
+                if (started.queuedAt.isNotBlank()) put("queuedAt", started.queuedAt)
+            })
+        }
     }
 
     fun clearQueuedWorkout() {

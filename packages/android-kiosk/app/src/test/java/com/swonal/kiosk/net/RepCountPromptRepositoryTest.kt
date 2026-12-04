@@ -335,6 +335,8 @@ class RepCountPromptRepositoryTest {
         private val sockets = CopyOnWriteArrayList<okhttp3.WebSocket>()
         private val running = AtomicBoolean(true)
         private val server = okhttp3.mockwebserver.MockWebServer()
+        /** Every message the kiosk sent on `/ws`, in order. */
+        val received = CopyOnWriteArrayList<String>()
         /** Held while frames or a daemon_status are sent, so [announceDaemon] knows which frames came before it. */
         private val sendLock = Any()
         private val ticker = Thread {
@@ -364,6 +366,7 @@ class RepCountPromptRepositoryTest {
                             sockets += webSocket
                         }
                         override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
+                            received += text
                             if (text.contains("\"ping\"")) webSocket.send("""{"type":"pong"}""")
                         }
                         override fun onClosed(webSocket: okhttp3.WebSocket, code: Int, reason: String) { sockets -= webSocket }
@@ -1019,6 +1022,43 @@ class RepCountPromptRepositoryTest {
         assertTrue(queuedMeanwhile.get(), "the phone's queue never ran during the start")
         assertEquals(two, repo.localEngine.getSessionState().queuedWorkout, "the start cleared the newer queued workout")
         assertEquals(two, repo.uiStateFlow.value.sessionState.queuedWorkout)
+    }
+
+    @Test
+    fun `a started queued workout is cleared on the server by its queuedAt`() {
+        // The server may queue another workout before this clear reaches it: naming the started one
+        // lets the server keep the newer one.
+        FakeServer().use { server ->
+            val daemon = deadLocalDaemon()
+            try {
+                val r = newRepo(scope, daemon, server.baseUrl)
+                r.start()
+                awaitLiveServerTelemetry(r, server)
+                val one = QueuedWorkoutPayload(
+                    userId = "u-sam", templateName = "One", blocks = samRoutine().blocks, queuedAt = "2026-01-01T00:00:00Z"
+                )
+                r.localEngine.queueWorkout(one)
+                runBlocking { r.refreshAppState() }
+                assertEquals(one, r.uiStateFlow.value.sessionState.queuedWorkout)
+                r.startQueuedWorkout()
+                awaitTrue("the start's clear reached the server") {
+                    server.received.any { "clear_queued_workout" in it }
+                }
+                val clear = SwonalJson.parseToJsonElement(server.received.first { "clear_queued_workout" in it }).jsonObject
+                assertEquals(one.queuedAt, clear["queuedAt"]?.jsonPrimitive?.content, "clear sent: $clear")
+
+                // A user's dismiss clears whatever is queued, so it names nothing.
+                server.received.clear()
+                r.localEngine.queueWorkout(one.copy(templateName = "Two", queuedAt = "2026-01-01T00:00:01Z"))
+                runBlocking { r.refreshAppState() }
+                r.clearQueuedWorkout()
+                awaitTrue("the dismiss reached the server") { server.received.any { "clear_queued_workout" in it } }
+                val dismiss = SwonalJson.parseToJsonElement(server.received.first { "clear_queued_workout" in it }).jsonObject
+                assertNull(dismiss["queuedAt"], "dismiss sent: $dismiss")
+            } finally {
+                daemon.stop()
+            }
+        }
     }
 
     @Test
