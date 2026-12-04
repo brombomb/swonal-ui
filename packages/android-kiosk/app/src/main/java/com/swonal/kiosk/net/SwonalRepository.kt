@@ -2003,14 +2003,17 @@ class SwonalRepository(
         live: Boolean = true,
         beforeFlush: (() -> Unit)? = null
     ) {
-        synchronized(frameAdmissionLock) { handleTelemetryFrameLocked(frame, source, live, beforeFlush) }
+        // Read before the locks: a frame held up behind a long locked step still dates from when it came in.
+        val arrivedAtMs = monotonicNowMs()
+        synchronized(frameAdmissionLock) { handleTelemetryFrameLocked(frame, source, live, beforeFlush, arrivedAtMs) }
     }
 
     private fun handleTelemetryFrameLocked(
         frame: TelemetryFrame,
         source: TelemetrySource,
         live: Boolean,
-        beforeFlush: (() -> Unit)?
+        beforeFlush: (() -> Unit)?,
+        arrivedAtMs: Long
     ) {
         var shouldAutoLogReps: Int? = null
         var shouldAutoLogClaim: SetClaim? = null
@@ -2038,7 +2041,7 @@ class SwonalRepository(
             if (frame.weightEnabled) dismissRepPromptLocked()
             // Not on a frame the server replays from its cache: it may predate a daemon restart.
             if (live) {
-                retireShownWeightSend(frame, source)
+                retireShownWeightSend(frame, source, arrivedAtMs)
                 resendPendingAttachment(frame, sourceSwitched)
                 deliverOwedWeight(frame, sourceSwitched)
                 applyHeldServerExercise()
@@ -3873,15 +3876,24 @@ class SwonalRepository(
      * been built before the daemon had it, on another client's pick of the same load (then another,
      * and an engage), and the daemon's refusal of this send would find nothing to owe. A frame later
      * than that was built after the daemon had the send (its refusal comes back within
-     * milliseconds). Takes [weightSendLock] (allowed under [telemetryLock]); no I/O.
+     * milliseconds). [arrivedAtMs] is when the frame came in, read before the locks, so a frame
+     * held up behind a long locked step can't count as a later one.
+     *
+     * The cost: a send whose load another client changed within that window is never shown again,
+     * so it is never retired, and an unmarked refusal of that client's next load in the
+     * [MotorAccessoryGate.REFUSAL_MATCH_MS] window owes this kiosk's older load (two quick flagged
+     * sends of the kiosk's own, such as Next, Next, do the same for the second). That older load
+     * then goes out over the other client's pick, though only once the weight reads off. Retiring
+     * on such a frame instead loses a refused kiosk load, with nothing left to retry it. Takes [weightSendLock] (allowed under
+     * [telemetryLock]); no I/O.
      */
-    private fun retireShownWeightSend(frame: TelemetryFrame, source: TelemetrySource) {
+    private fun retireShownWeightSend(frame: TelemetryFrame, source: TelemetrySource, arrivedAtMs: Long) {
         val via = when (source) {
             TelemetrySource.SERVER -> serverWs
             TelemetrySource.LOCAL -> localDaemon.currentSocket()
             TelemetrySource.NONE -> null
         } ?: return
-        val now = monotonicNowMs()
+        val now = arrivedAtMs
         synchronized(weightSendLock) {
             val sent = lastWeightSend ?: return
             if (!sent.requireDisengaged || sent.via !== via || !sent.command.isShownBy(frame)) return
