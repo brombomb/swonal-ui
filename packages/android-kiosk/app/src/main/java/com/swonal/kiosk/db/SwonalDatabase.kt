@@ -25,7 +25,9 @@ import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.PlaintextTestCipher
 import com.swonal.kiosk.util.SecretCipher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -66,6 +68,14 @@ class SwonalDatabase(
     @Volatile
     private var conn: SQLiteConnection? = null
 
+    /**
+     * Set once by [close], under [dbMutex]. After it, [withDb] and [withTx] throw
+     * [DatabaseClosedException] instead of reopening: a closed instance never touches a
+     * connection again.
+     */
+    @Volatile
+    private var closed = false
+
     internal suspend fun <T> withDb(block: (SQLiteConnection) -> T): T = dbMutex.withLock {
         withContext(Dispatchers.IO) {
             val c = ensureOpenUnlocked()
@@ -81,6 +91,7 @@ class SwonalDatabase(
     }
 
     private fun ensureOpenUnlocked(): SQLiteConnection {
+        if (closed) throw DatabaseClosedException()
         conn?.let { return it }
         if (dbPath != ":memory:") {
             File(dbPath).parentFile?.mkdirs()
@@ -1700,9 +1711,24 @@ class SwonalDatabase(
         destFile
     }
 
+    /**
+     * Closes the connection between queries: waits under [dbMutex] for a [withDb] / [withTx]
+     * block already running (closing the native handle under a statement being prepared on it
+     * is a use-after-free in the bundled SQLite), then closes it for good; later blocks throw
+     * [DatabaseClosedException]. Blocks the calling thread for at most that one in-flight
+     * block (a lock wait in it is bounded by busy_timeout).
+     *
+     * Must not be called from inside a [withDb] / [withTx] block or from a coroutine holding
+     * [dbMutex]: the mutex isn't reentrant, so that would deadlock.
+     */
     override fun close() {
-        runCatching { conn?.close() }
-        conn = null
+        runBlocking {
+            dbMutex.withLock {
+                closed = true
+                runCatching { conn?.close() }
+                conn = null
+            }
+        }
     }
 
     // --- Statement & Row Helpers ---
@@ -1865,3 +1891,10 @@ internal inline fun <R> SQLiteStatement.useStmt(block: (SQLiteStatement) -> R): 
         runCatching { close() }
     }
 }
+
+/**
+ * Thrown by [SwonalDatabase.withDb] / [SwonalDatabase.withTx] once the database is closed. A
+ * [CancellationException], so a background job still running after its owner closed the database
+ * (a repository stopped with work in flight) ends as cancelled rather than as an uncaught failure.
+ */
+class DatabaseClosedException : CancellationException("The local database is closed")
