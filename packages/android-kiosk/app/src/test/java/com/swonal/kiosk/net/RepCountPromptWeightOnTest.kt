@@ -335,8 +335,10 @@ class RepCountPromptWeightOnTest {
             }
         }
         assertEquals(1, closes.get())
+        val nothingLoggedBefore = nothingLoggedMessages()
         repo.confirmRepCount(8) // a tap on the restored dialog as it closed
-        Thread.sleep(200)
+        // Refused at once (the prompt is closed): its message marks the end of the attempt.
+        awaitTrue("message saying nothing was logged") { nothingLoggedMessages() > nothingLoggedBefore }
         assertTrue(loggedReps.isEmpty(), "a count entered in a closed prompt was logged: $loggedReps")
     }
 
@@ -402,8 +404,10 @@ class RepCountPromptWeightOnTest {
         assertFalse(repo.repPromptMayStayOpen(), "the dialog may stay open over an unresolved engage")
         assertFalse(repo.isWeightCurrentlyEngaged())
 
+        val nothingLoggedBefore = nothingLoggedMessages()
         repo.confirmRepCount(8) // a tap that reached the dialog as it closed
-        Thread.sleep(200)
+        // Refused at once (the prompt is closed): its message marks the end of the attempt.
+        awaitTrue("message saying nothing was logged") { nothingLoggedMessages() > nothingLoggedBefore }
         assertTrue(loggedReps.isEmpty(), "a count entered as the weight came on was logged: $loggedReps")
     }
 
@@ -556,6 +560,10 @@ class RepCountPromptWeightOnTest {
 
     private fun telemetry(weightEnabled: Boolean, repCount: Int = 0): String =
         """{"type":"telemetry","weight_enabled":$weightEnabled,"rep_count":$repCount}"""
+
+    /** How many "Nothing was logged" messages the kiosk has shown so far. */
+    private fun nothingLoggedMessages(): Int =
+        effects.count { it is KioskEffect.ShowMessage && it.message.contains("Nothing was logged") }
 
     private fun awaitTrue(what: String, condition: () -> Boolean) {
         val deadline = System.currentTimeMillis() + 5_000L
