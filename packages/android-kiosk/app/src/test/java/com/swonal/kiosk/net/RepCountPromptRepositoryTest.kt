@@ -1446,6 +1446,9 @@ class RepCountPromptRepositoryTest {
     fun `a set that admits a started queued workout's session clears the queue even if another workout starts before its failing admission ends`() {
         // The set already put that workout in History: another start before the failed write
         // returns must not make the kiosk forget it, or Start Queued would run it a second time.
+        // The other workout's session is checked once the helper returns: [during] runs inside
+        // the lifter save, which only logs a failure, so an assertion there couldn't fail the test.
+        val otherSession = AtomicReference<String?>(null)
         withQueuedAdmissionFailingWhile(
             during = { r, sessionId ->
                 r.localEngine.logSet(
@@ -1457,9 +1460,11 @@ class RepCountPromptRepositoryTest {
                 while (System.currentTimeMillis() < deadline &&
                     r.localEngine.getSessionState().activeSessionId.let { it == null || it == sessionId }
                 ) delay(10)
-                assertNotEquals(sessionId, r.localEngine.getSessionState().activeSessionId, "the other workout didn't start")
+                otherSession.set(r.localEngine.getSessionState().activeSessionId)
             }
         ) { r, server, one, sessionId ->
+            assertNotNull(otherSession.get(), "the other workout didn't start")
+            assertNotEquals(sessionId, otherSession.get(), "the other workout didn't start before the failing admission ended")
             assertQueuedStartCleared(r, server, one)
             assertTrue(sessionId in runBlocking { r.localEngine.listSessions("u-sam") }.map { it.id }, "not admitted")
         }
