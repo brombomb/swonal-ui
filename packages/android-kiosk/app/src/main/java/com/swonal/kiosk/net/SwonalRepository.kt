@@ -865,8 +865,9 @@ class SwonalRepository(
     private val switchUserSeq = AtomicLong(0L)
     /**
      * The last [switchUserSeq] whose switch has settled: published its lifter, or ended its chain
-     * with nothing to publish. Below [switchUserSeq] while a switch is still on its way (a tap
-     * not shown yet). Guarded by [telemetryLock].
+     * with nothing to publish (refused, an unknown or unreadable lifter, or a step of it failing:
+     * the latest switch settles however its coroutine ends). Below [switchUserSeq] while a switch is
+     * still on its way (a tap not shown yet). Guarded by [telemetryLock].
      */
     private var settledSwitchSeq = 0L
     private val switchUserMutex = Mutex()
@@ -4076,7 +4077,10 @@ class SwonalRepository(
             // One switch at a time, and one overtaken by a newer call does nothing at all (no engine
             // selection, no publish, no attachment), so the engine's active user, the UI's, and the
             // motor's attachment all end up matching the latest switch, whatever order the coroutines run in.
-            val current = switchUserMutex.withLock {
+            // However the latest switch's chain ends (a step below throwing or cancelled included),
+            // it settles ([settledSwitchSeq]), or a phone's Work-In log would hold the partner's turn
+            // for good.
+            val current = try { switchUserMutex.withLock {
                 if (switchUserSeq.get() != seq) return@withLock false
                 // The new lifter's default can change the current exercise's attachment. Loaded
                 // before they are shown, so the commit below follows without waiting on anything
@@ -4086,8 +4090,12 @@ class SwonalRepository(
                 loadPreferredAccessories(listOf(userId))
                 afterSwitchAccessoriesLoadedForTest?.invoke()
                 if (switchUserSeq.get() != seq) return@withLock false
-                // Looked up first, so nothing between the check and the publish below suspends.
-                val user = localEngine.findUser(userId)
+                // Looked up first, so nothing between the check and the publish below suspends. A
+                // failed lookup switches no one (the chain ends unsettled here, and settles below).
+                val user = runCatching { localEngine.findUser(userId) }.getOrElse {
+                    _effectsFlow.tryEmit(KioskEffect.ShowMessage(LIFTER_NOT_SWITCHED))
+                    return@withLock false
+                }
                 synchronized(telemetryLock) {
                     if (switchUserSeq.get() != seq) return@withLock false
                     // Still wanted once the attachment is loaded: a step change doesn't overtake a
@@ -4153,6 +4161,15 @@ class SwonalRepository(
                 // (server notify, refresh) or crash the kiosk.
                 if (user != null) saveAfterPublish("Active lifter not saved") { localEngine.persistCurrentActiveUser() }
                 true
+            } } finally {
+                // Still the latest and never settled: it ends its chain with nothing to publish.
+                synchronized(telemetryLock) {
+                    if (switchUserSeq.get() == seq && settledSwitchSeq < seq) {
+                        switchStartAccessory = null
+                        switchStartStep = null
+                        settledSwitchSeq = seq
+                    }
+                }
             }
             afterSwitchCommitSettledForTest?.invoke(userId)
             // Overtaken while it ran: the newer switch does the refresh and the weight suggestion.
@@ -6688,6 +6705,7 @@ class SwonalRepository(
         /** How long a tap waits for a set log that is already running (it may be waiting for the weight to go off). */
         private const val LOG_SET_WAIT_MS = 10_000L
         private const val LOG_SET_BUSY = "Still saving the last set. Nothing was logged; try again."
+        private const val LIFTER_NOT_SWITCHED = "Couldn't load that lifter. The lifter wasn't switched; try again."
 
         /** Covers a slow framework shutdown; cleared early if the power action is aborted or fails. */
         const val POWER_ACTION_ENGAGE_BLOCK_MS = 60_000L

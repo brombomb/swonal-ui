@@ -2662,6 +2662,36 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a lifter switch that fails on its way doesn't hold a phone's later Work-In rotation`() = withRepo {
+        startRepo()
+        val sessionId = workInFreeLift()
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true))
+        // A tap on Bea whose switch fails before it publishes her (a DB error, say): Alex stays.
+        val failed = AtomicBoolean(false)
+        repo.afterSwitchAccessoriesLoadedForTest = {
+            repo.afterSwitchAccessoriesLoadedForTest = null
+            failed.set(true)
+            throw java.io.IOException("database closed")
+        }
+        try {
+            repo.switchUser(userId("Bea"))
+            withTimeout(5_000) { while (!failed.get()) delay(10) }
+        } finally {
+            repo.afterSwitchAccessoriesLoadedForTest = null
+        }
+        delay(200) // room for the failed switch's coroutine to end
+        assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId)
+        withEmbeddedServer { port ->
+            // Alex's phone logs his set: no switch is on its way any more, so it rotates to Bea.
+            val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 50.0)
+            assertEquals(201, code, "$body")
+            assertEquals(false, body["partnerTurnHeld"]?.jsonPrimitive?.booleanOrNull, "$body")
+            assertEquals(userId("Bea"), (body["partnerRotation"] as? JsonObject)?.get("rotatedToUserId")?.jsonPrimitive?.content, "$body")
+        }
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+    }
+
+    @Test
     fun `a phone's Work-In set that rotates no one tells the web client the partner's turn is held`() = withRepo {
         startRepo()
         val sessionId = workInFreeLift()
