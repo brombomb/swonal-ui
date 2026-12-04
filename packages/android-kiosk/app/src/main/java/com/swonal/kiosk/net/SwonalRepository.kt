@@ -2001,7 +2001,7 @@ class SwonalRepository(
 
     /** Unit tests only: runs once a frame's arrival is stamped, before it takes [frameAdmissionLock]; no locks held. */
     @Volatile
-    internal var afterFrameArrivedForTest: (() -> Unit)? = null
+    internal var afterFrameArrivedForTest: ((TelemetryFrame) -> Unit)? = null
 
     /**
      * [live] false: a server frame replayed from the server's cache. It is shown, but plays no cues,
@@ -2015,7 +2015,7 @@ class SwonalRepository(
     ) {
         // Read before the locks: a frame held up behind a long locked step still dates from when it came in.
         val arrivedAtMs = monotonicNowMs()
-        afterFrameArrivedForTest?.invoke()
+        afterFrameArrivedForTest?.invoke(frame)
         synchronized(frameAdmissionLock) { handleTelemetryFrameLocked(frame, source, live, beforeFlush, arrivedAtMs) }
     }
 

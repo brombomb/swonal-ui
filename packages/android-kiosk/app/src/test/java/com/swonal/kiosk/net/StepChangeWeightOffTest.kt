@@ -2414,19 +2414,25 @@ class StepChangeWeightOffTest {
         withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(10) }
         // Past the time a frame built before the send can still be on its way: 20 went in.
         delay(1_100)
-        daemonSends(frame(on = false, lb = 20.0))
-        withTimeout(5_000) { while (repo.telemetryFlow.value.targetWeightLb != 20.0) delay(10) }
         // A frame showing another client's 30 comes in (its arrival stamped), then waits for the
         // locks while the kiosk's own 30 goes out: it arrived before the send, so it predates it.
+        // Only that frame is held: holding the 20 one (still on its way, as the optimistic 20 is
+        // shown already) would let the 30 one come in after the send and pass for the wrong reason.
+        val twentyIn = CountDownLatch(1)
         val arrived = CountDownLatch(1)
         val release = CountDownLatch(1)
         val once = java.util.concurrent.atomic.AtomicBoolean(false)
-        repo.afterFrameArrivedForTest = {
-            if (once.compareAndSet(false, true)) {
+        repo.afterFrameArrivedForTest = { f ->
+            if (f.targetWeightLb == 20.0) twentyIn.countDown()
+            if (f.targetWeightLb == 30.0 && once.compareAndSet(false, true)) {
                 arrived.countDown()
                 release.await(5, java.util.concurrent.TimeUnit.SECONDS)
             }
         }
+        daemonSends(frame(on = false, lb = 20.0))
+        withContext(Dispatchers.IO) { assertTrue(twentyIn.await(5, java.util.concurrent.TimeUnit.SECONDS), "the 20 frame came in") }
+        // The daemon link's frames are handled one at a time, in order: once the 30 one is held,
+        // the 20 one has been through the retirement check, and 20 went in.
         daemonSends(frame(on = false, lb = 30.0))
         withContext(Dispatchers.IO) { assertTrue(arrived.await(5, java.util.concurrent.TimeUnit.SECONDS), "the frame came in") }
         delay(5) // The send's stamp is later than the frame's, not the same millisecond.
