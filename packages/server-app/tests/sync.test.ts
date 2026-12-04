@@ -317,6 +317,47 @@ describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
     }
   });
 
+  it('after a restart with the clock moved back, queues a later queuedAt than the pending one, so a clear for it keeps the new one', async () => {
+    const seededTpl = await prisma.workoutTemplate.findFirst({ where: { deletedAt: null } });
+    expect(seededTpl).not.toBeNull();
+    const queue = () =>
+      queueWorkoutForSession({ userId: DEFAULT_USERS.USER_ONE_ID, templateId: seededTpl!.id });
+
+    // A was queued before a restart at T, later than anything this process has issued. After the
+    // restart only the stored row is left: the in-memory queue is empty and the issue counter is
+    // below T, as a fresh one is. The clock now reads T, or before it.
+    const base = await queue();
+    const realNow = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      for (const [hoursAhead, clockBackMs] of [
+        [1, 0],
+        [2, 5000],
+      ]) {
+        const t = realNow + hoursAhead * 60 * 60 * 1000;
+        const a = { ...base, queuedAt: new Date(t).toISOString() };
+        await prisma.appSetting.update({
+          where: { key: 'pending_queued_workout' },
+          data: { value: JSON.stringify(a) },
+        });
+        sessionCoordinator.clearQueuedWorkout();
+
+        vi.setSystemTime(t - clockBackMs);
+        const b = await queue();
+        expect(Date.parse(b.queuedAt)).toBeGreaterThan(Date.parse(a.queuedAt));
+
+        // A delayed clear for A must not take B with it.
+        await clearPendingQueuedWorkout(a.queuedAt);
+        expect(sessionCoordinator.getState().queuedWorkout?.queuedAt).toBe(b.queuedAt);
+        const row = await prisma.appSetting.findUnique({ where: { key: 'pending_queued_workout' } });
+        expect((JSON.parse(row!.value) as { queuedAt: string }).queuedAt).toBe(b.queuedAt);
+      }
+    } finally {
+      vi.useRealTimers();
+      await clearPendingQueuedWorkout();
+    }
+  });
+
   it('propagates soft-delete tombstones via /api/sync/pull and /api/sync/restore-bundle and creates rotating SQLite backups', async () => {
     const tplId = `tombstone-tpl-${Date.now()}`;
     createdTemplateIds.push(tplId);
