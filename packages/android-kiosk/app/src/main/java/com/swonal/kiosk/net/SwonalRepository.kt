@@ -727,7 +727,10 @@ class SwonalRepository(
         // frame has been reconciled: a frame from a socket that dropped (or one reopened before its
         // first frame, e.g. after a daemon restart on HANDLES) says nothing about the motor now.
         val localAtMs = if (localDaemon.hasReconciledCurrentConnection()) lastLocalTelemetryAtMs else 0L
-        return maxOf(localAtMs, lastServerTelemetryAtMs)
+        // Likewise a server frame counts only while the server socket is open: once it closed, no
+        // newer frame can arrive to correct the last one (as for isWeightConfirmedOff).
+        val serverAtMs = if (_uiStateFlow.value.wsConnected) lastServerTelemetryAtMs else 0L
+        return maxOf(localAtMs, serverAtMs)
     }
 
     /** The latest engage request telemetry may not show yet: a kiosk Weight On tap or a Smart Handle press. */
@@ -1634,6 +1637,7 @@ class SwonalRepository(
                 if (serverWs === ws) {
                     serverWs = null
                     wsPingJob?.cancel()
+                    forgetServerTelemetry()
                     if (code == 4401) prefs.lastKnownAuthEnabled = true
                     _uiStateFlow.update {
                         it.copy(
@@ -1649,10 +1653,19 @@ class SwonalRepository(
                 if (serverWs === ws) {
                     serverWs = null
                     wsPingJob?.cancel()
+                    forgetServerTelemetry()
                     _uiStateFlow.update { it.copy(wsConnected = false) }
                 }
             }
         })
+    }
+
+    /**
+     * The server socket closed: its last frame no longer counts as fresh, even once a new socket
+     * opens (wsConnected is set there before the server's daemon_status resets the stamp).
+     */
+    private fun forgetServerTelemetry() {
+        synchronized(frameAdmissionLock) { lastServerTelemetryAtMs = 0L }
     }
 
     private fun startServerPingLoop() {
@@ -1664,6 +1677,7 @@ class SwonalRepository(
                 if (lastServerFrameAtMs > 0L && now - lastServerFrameAtMs > 2500L) {
                     serverWs?.cancel()
                     serverWs = null
+                    forgetServerTelemetry()
                     _uiStateFlow.update { it.copy(wsConnected = false) }
                     break
                 }
