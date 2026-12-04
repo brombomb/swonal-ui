@@ -4,6 +4,7 @@ import {
   ROTATION_BASELINE_SETTLE_MS,
   ROTATION_REFUSAL_MATCH_MS,
   RotationWeightHold,
+  rotationResendBackoffMs,
 } from '../src/server/services/rotationWeight';
 
 // The server's own Work-In rotation weight: a daemon refusal of it holds it, and the first daemon frame reading
@@ -49,8 +50,66 @@ describe('RotationWeightHold', () => {
     expect(hold.onDaemonError({ ...engaged, code: 'LINK_LOST' }, 1_050)).toBe(true);
     hold.onDaemonTelemetry(off, 1_200, send);
     expect(hold.onDaemonError(engaged, 1_250)).toBe(true);
+    // A refused resend waits out its backoff (1 s) before it goes again.
     hold.onDaemonTelemetry(off, 1_300, send);
+    expect(sent).toEqual([rotation]);
+    hold.onDaemonTelemetry(off, 1_250 + rotationResendBackoffMs(1), send);
     expect(sent).toEqual([rotation, rotation]);
+  });
+
+  it('backs off resending a weight the daemon keeps refusing: 1 s, doubling, up to 30 s', () => {
+    // A daemon whose failed disengage left it reading the weight engaged refuses every flagged load at once,
+    // while its frames read the weight off.
+    const { hold, sent, send } = setup();
+    const sendTimes: number[] = [];
+    hold.onDaemonTelemetry(off, 0, send);
+    hold.sentRotation(rotation, 0, B);
+    expect(hold.onDaemonError(engaged, 5)).toBe(true);
+    for (let t = 38; t <= 120_000; t += 33) {
+      const before = sent.length;
+      hold.onDaemonTelemetry(off, t, send);
+      if (sent.length > before) {
+        sendTimes.push(t);
+        expect(hold.onDaemonError(engaged, t + 2)).toBe(true);
+      }
+    }
+    // The first resend is at once; then the waits double and stop growing at 30 s.
+    expect(sendTimes[0]).toBe(38);
+    const gaps = sendTimes.slice(1).map((t, i) => t - sendTimes[i]);
+    const waits = [1_000, 2_000, 4_000, 8_000, 16_000, 30_000, 30_000];
+    expect(gaps.length).toBeGreaterThanOrEqual(waits.length);
+    waits.forEach((w, i) => {
+      expect(gaps[i]).toBeGreaterThanOrEqual(w);
+      expect(gaps[i]).toBeLessThan(w + 40);
+    });
+  });
+
+  it('still drops a held weight during its backoff for a new target or another lifter, and starts over for a new rotation', () => {
+    const refusedTwice = () => {
+      const s = setup();
+      s.hold.onDaemonTelemetry(off, 0, s.send);
+      s.hold.sentRotation(rotation, 0, B);
+      s.hold.onDaemonError(engaged, 5);
+      s.hold.onDaemonTelemetry(off, 38, s.send);
+      expect(s.hold.onDaemonError(engaged, 40)).toBe(true);
+      return s;
+    };
+    const target = refusedTwice();
+    // Past the settle window, so this frame is compared with the one before the refusal (55), not taken as it.
+    target.hold.onDaemonTelemetry({ ...off, target_weight_lb: 60 }, 400, target.send);
+    expect(target.hold.isHolding()).toBe(false);
+    const lifter = refusedTwice();
+    lifter.scope.userId = 'a';
+    lifter.hold.onDaemonTelemetry(off, 400, lifter.send);
+    expect(lifter.hold.isHolding()).toBe(false);
+    // A client's set_weight drops it; a later rotation's refusal resends at once again.
+    const fresh = refusedTwice();
+    fresh.hold.otherSetWeightSent();
+    fresh.hold.beginRotation();
+    fresh.hold.sentRotation(rotation, 100, B);
+    expect(fresh.hold.onDaemonError(engaged, 105)).toBe(true);
+    fresh.hold.onDaemonTelemetry(off, 138, fresh.send);
+    expect(fresh.sent).toEqual([rotation, rotation]);
   });
 
   it("ignores other errors, a refusal that isn't the rotation's last send, and a late one", () => {
@@ -176,6 +235,29 @@ describe('RotationWeightHold', () => {
     same.hold.onDaemonTelemetry(on, 2_000, same.send);
     same.hold.onDaemonTelemetry(off, 2_100, same.send);
     expect(same.sent).toEqual([rotation]);
+  });
+
+  it('drops a held weight when no frame came before the refusal or within the settle window', () => {
+    const { hold, sent, send } = setup();
+    hold.sentRotation(rotation, 1_000, B);
+    expect(hold.onDaemonError(engaged, 1_010)).toBe(true);
+    // A kiosk pick over its own daemon socket during the stall: nothing to tell it from the target refused under.
+    hold.onDaemonTelemetry({ ...on, target_weight_lb: 80 }, 1_010 + ROTATION_BASELINE_SETTLE_MS + 50, send);
+    hold.onDaemonTelemetry({ ...off, target_weight_lb: 80 }, 2_000, send);
+    expect(sent).toEqual([]);
+    expect(hold.isHolding()).toBe(false);
+  });
+
+  it("does not use the last link's target as the baseline after a daemon reconnect", () => {
+    const { hold, sent, send } = setup();
+    hold.onDaemonTelemetry({ ...on, target_weight_lb: 80 }, 900, send);
+    hold.daemonDisconnected();
+    hold.sentRotation(rotation, 1_000, B);
+    expect(hold.onDaemonError(engaged, 1_010)).toBe(true);
+    hold.onDaemonTelemetry({ ...on, target_weight_lb: 80 }, 1_500, send);
+    hold.onDaemonTelemetry({ ...off, target_weight_lb: 80 }, 1_600, send);
+    expect(sent).toEqual([]);
+    expect(hold.isHolding()).toBe(false);
   });
 
   it("drops a held weight for a newer rotation that couldn't be sent, and matches no refusal to the older one", () => {

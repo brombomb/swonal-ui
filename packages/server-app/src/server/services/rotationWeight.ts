@@ -8,7 +8,8 @@ export const ROTATION_REFUSAL_MATCH_MS = 5000;
  * frame that arrives right after the refusal can carry a weight set before the rotation (a kiosk +/- the daemon
  * applied before the rotation weight reached it, but no frame had shown yet), which is not newer than the rotation.
  * Only the first frame in this window sets the baseline: a later one with another target is a weight picked after
- * the refusal, and drops the hold. Telemetry can't tell that apart from a stale frame built before such a +/- that
+ * the refusal, and drops the hold. If no frame comes in this window, the last frame before the refusal is the
+ * baseline; if there was none on this daemon link either, the first frame after the window drops the hold. Telemetry can't tell that apart from a stale frame built before such a +/- that
  * arrives after the refusal (the daemon sends frames from a separate task), so that case drops the hold too. That
  * is the safe side: the lifter gets no automatic weight, as when a client overrides it, and nothing wrong is loaded.
  * Known limit: a pick applied after the refusal but before the first frame after it becomes the baseline. That is
@@ -20,6 +21,16 @@ export const ROTATION_REFUSAL_MATCH_MS = 5000;
  */
 export const ROTATION_BASELINE_SETTLE_MS = 250;
 
+/**
+ * The wait before resending a held weight the daemon refused again after a resend: 1 s, doubling per refusal
+ * in a row, up to 30 s. The first resend after the rotation weight's own refusal waits for nothing. A daemon that
+ * refuses every flagged load at once (a failed disengage leaves it reading the weight engaged) would otherwise get
+ * it on every frame.
+ */
+export function rotationResendBackoffMs(resendStreak: number): number {
+  return resendStreak <= 0 ? 0 : Math.min(1000 * 2 ** (resendStreak - 1), 30_000);
+}
+
 /** Who and what a rotation weight is for: it is resent only while these are still the active ones. */
 export interface RotationScope {
   userId: string | null;
@@ -30,6 +41,8 @@ interface SentRotation {
   msg: Record<string, unknown>;
   atMs: number;
   scope: RotationScope;
+  /** How many resends of this rotation weight went out before this one (0 for the rotation's own send). */
+  resendStreak: number;
 }
 
 interface HeldRotation {
@@ -38,14 +51,19 @@ interface HeldRotation {
   /**
    * The daemon's target weight the rotation was refused under: the first frame within
    * [ROTATION_BASELINE_SETTLE_MS] of the refusal sets it. If none came in that window (telemetry stalled), it is the
-   * last frame's before the refusal, so a weight set during the stall wins. Any later frame with another target,
-   * within the window or after it, means someone set a weight since.
+   * last frame's before the refusal, so a weight set during the stall wins; with no such frame either (none yet on
+   * this daemon link), the held weight is dropped. Any later frame with another target, within the window or after
+   * it, means someone set a weight since.
    */
   targetAtHoldLb: number | undefined;
   /** The last frame's target before the refusal: the baseline if no frame comes within the settle window. */
   targetBeforeHoldLb: number | undefined;
   /** When the refusal came (the server's clock). */
   heldAtMs: number;
+  /** The refused send's [SentRotation.resendStreak]. */
+  resendStreak: number;
+  /** Not resent before this (the server's clock): see [rotationResendBackoffMs]. */
+  notBeforeMs: number;
 }
 
 /**
@@ -104,7 +122,7 @@ export class RotationWeightHold {
    */
   sentRotation(msg: Record<string, unknown>, nowMs: number, scope: RotationScope): void {
     this.held = null;
-    this.lastSent = { msg, atMs: nowMs, scope: { ...scope } };
+    this.lastSent = { msg, atMs: nowMs, scope: { ...scope }, resendStreak: 0 };
   }
 
   /**
@@ -141,6 +159,8 @@ export class RotationWeightHold {
   daemonDisconnected(): void {
     this.lastSent = null;
     this.held = null;
+    // The old link's last target is no baseline for a refusal on the next link.
+    this.lastTargetLb = undefined;
     this.daemonLinks += 1;
   }
 
@@ -167,13 +187,16 @@ export class RotationWeightHold {
       targetAtHoldLb: undefined,
       targetBeforeHoldLb: this.lastTargetLb,
       heldAtMs: nowMs,
+      resendStreak: last.resendStreak,
+      notBeforeMs: nowMs + rotationResendBackoffMs(last.resendStreak),
     };
     return true;
   }
 
   /**
    * A telemetry frame from the daemon. The held weight goes out on the first one that reads the weight off with
-   * the board link up, while its lifter and session are still the active ones; [send] reports whether it went.
+   * the board link up, while its lifter and session are still the active ones, once its resend backoff is over
+   * ([rotationResendBackoffMs]); [send] reports whether it went.
    */
   onDaemonTelemetry(
     frame: { weight_enabled?: unknown; link_lost?: unknown; target_weight_lb?: unknown },
@@ -191,8 +214,15 @@ export class RotationWeightHold {
         held.targetAtHoldLb = target;
       } else {
         // Compare with the first frame after the refusal, or with the one before it if none came within the window.
-        if (held.targetAtHoldLb === undefined) held.targetAtHoldLb = held.targetBeforeHoldLb;
-        if (held.targetAtHoldLb !== undefined && target !== held.targetAtHoldLb) {
+        if (held.targetAtHoldLb === undefined) {
+          // No frame before the refusal on this link either: a weight set since can't be told apart, so drop it.
+          if (held.targetBeforeHoldLb === undefined) {
+            this.held = null;
+            return;
+          }
+          held.targetAtHoldLb = held.targetBeforeHoldLb;
+        }
+        if (target !== held.targetAtHoldLb) {
           this.held = null;
           return;
         }
@@ -204,10 +234,11 @@ export class RotationWeightHold {
       this.held = null;
       return;
     }
+    if (nowMs < held.notBeforeMs) return;
     if (!send(held.msg)) return;
     this.held = null;
-    // A refusal of the resend holds it again.
-    this.lastSent = { msg: held.msg, atMs: nowMs, scope: held.scope };
+    // A refusal of the resend holds it again, and the next resend waits longer.
+    this.lastSent = { msg: held.msg, atMs: nowMs, scope: held.scope, resendStreak: held.resendStreak + 1 };
   }
 
   /** Whether a refused rotation weight is waiting to be resent. */
