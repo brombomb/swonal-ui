@@ -707,6 +707,38 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
         s.bindText(2, oldId)
         s.step()
     }
+    // Move remembered per-lifter settings to the canonical ID (keeping the newer row per lifter and scope on
+    // collision) before the old exercise is deleted, which would otherwise cascade-delete them.
+    c.prepare(
+        """
+        DELETE FROM exercise_settings WHERE exercise_id = ? AND EXISTS (
+            SELECT 1 FROM exercise_settings o
+            WHERE o.exercise_id = ? AND o.user_id = exercise_settings.user_id AND o.scope = exercise_settings.scope
+              AND o.updated_at_ms > exercise_settings.updated_at_ms
+        )
+        """.trimIndent()
+    ).useStmt { s ->
+        s.bindText(1, newId)
+        s.bindText(2, oldId)
+        s.step()
+    }
+    c.prepare(
+        """
+        DELETE FROM exercise_settings WHERE exercise_id = ? AND EXISTS (
+            SELECT 1 FROM exercise_settings n
+            WHERE n.exercise_id = ? AND n.user_id = exercise_settings.user_id AND n.scope = exercise_settings.scope
+        )
+        """.trimIndent()
+    ).useStmt { s ->
+        s.bindText(1, oldId)
+        s.bindText(2, newId)
+        s.step()
+    }
+    c.prepare("UPDATE exercise_settings SET exercise_id = ? WHERE exercise_id = ?").useStmt { s ->
+        s.bindText(1, newId)
+        s.bindText(2, oldId)
+        s.step()
+    }
     c.prepare("DELETE FROM exercises WHERE id = ?").useStmt { s ->
         s.bindText(1, oldId)
         s.step()
@@ -1073,7 +1105,7 @@ suspend fun SwonalDatabase.exportRestoreBundle(): RestoreBundleDto = withDb { c 
         }
     }
     val sessions = mutableListOf<StoredSessionSyncRecord>()
-    c.prepare("SELECT id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms FROM workout_sessions").useStmt { s ->
+    c.prepare("SELECT id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms FROM workout_sessions WHERE prepared = 0").useStmt { s ->
         while (s.step()) {
             sessions += StoredSessionSyncRecord(
                 id = s.getText(0), userId = s.getText(1), templateId = getNullableText(s, 2),

@@ -46,6 +46,7 @@ import { getServerConfig } from './config';
 import { isRequestAuthenticated } from './services/authService';
 import { getEffectivePublicBaseUrl } from './services/runtimeSettings';
 import { sessionCoordinator } from './services/sessionState';
+import { ROTATION_REFUSAL_MATCH_MS, rotationWeightHold } from './services/rotationWeight';
 import { homeAssistantBus } from './integrations/homeAssistantBus';
 
 export interface SwonalServerOptions {
@@ -60,7 +61,17 @@ export interface SwonalServerHandle {
   server: http.Server;
   port: number;
   close: () => Promise<void>;
+  /** For tests: how many /ws clients the server still counts as connected (a closed one is dropped on its close). */
+  browserClientCount: () => number;
 }
+
+/**
+ * How long after a /ws client's set_weight was forwarded a refusal attributed to no one still goes to that client as
+ * it came (relayUnattributedRefusal). As long as the kiosk's own window for matching a refusal to its last load
+ * (MotorAccessoryGate.REFUSAL_MATCH_MS): a refusal the daemon sends late (it waited on its command lock through a
+ * board-link reconnect) must still reach its sender unmarked, or the kiosk owes nothing for it.
+ */
+export const CLIENT_REFUSAL_MATCH_MS = 10_000;
 
 const DAEMON_FORWARD_TYPES = new Set([
   'set_weight',
@@ -194,6 +205,9 @@ export async function createSwonalServer(
 
   let daemonWs: WebSocket | null = null;
   let daemonConnected = false;
+  // Whether the daemon's last frame on its current socket reported its motor-board link down (read from the
+  // daemon's own frames, also while sync telemetry replaces them in latestTelemetry).
+  let daemonBoardLinkLost = false;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   let closing = false;
@@ -290,6 +304,57 @@ export async function createSwonalServer(
     }
   };
 
+  // The /ws client whose set_weight the server last forwarded to the daemon, and when. The daemon's refusal names
+  // no request: the first set_weight refusal after it that isn't the rotation weight's consumes it (sets it to
+  // null), and answers it if within ROTATION_REFUSAL_MATCH_MS. A later refusal, before another client's set_weight
+  // is forwarded, is attributed to no one (see relayUnattributedRefusal).
+  let lastSetWeightSender: { client: WebSocket; atMs: number } | null = null;
+  // When the server last forwarded each /ws client's set_weight to the daemon (see relayUnattributedRefusal).
+  const lastSetWeightForwardAt = new Map<WebSocket, number>();
+  // The clock both of these are read on: monotonic, so an NTP sync or a manual clock set between a forward and
+  // its refusal can't move the refusal out of its window and send it to its own sender marked as another client's.
+  const monoNowMs = () => performance.now();
+
+  /**
+   * Relays a daemon refusal of a client's set_weight: as it came to [sender], and marked `"origin": "other-client"`
+   * to every other /ws client, so none takes it for a refusal of its own load (a kiosk would back off and owe a
+   * weight it never sent). Only one refusal per forwarded set_weight is relayed this way. With two set_weights in
+   * flight within one round trip the first refusal goes to the later sender as its own (and to the earlier one
+   * marked), and the second as it came to every client whose set_weight went out within CLIENT_REFUSAL_MATCH_MS
+   * (relayUnattributedRefusal), so the earlier sender still gets one unmarked. With only
+   * one of them refused, that refusal can be attributed to the wrong sender, but harmlessly: a refusal goes to the
+   * newest forward, so a misattributed one is always the earlier forward's, and the daemon applies commands in
+   * arrival order, so the later, accepted weight is the one on the motor, the newest pick. The earlier sender owing
+   * nothing is then right: owing its weight would put the older weight back at the next weight-off. Matching each
+   * refusal to its send exactly would need a request id echoed by the daemon.
+   */
+  const relayClientRefusal = (msg: Record<string, unknown>, sender: WebSocket) => {
+    const own = JSON.stringify(msg);
+    const others = JSON.stringify({ ...msg, origin: 'other-client' });
+    for (const client of browserClients) {
+      if (client.readyState === WebSocket.OPEN) client.send(client === sender ? own : others);
+    }
+  };
+
+  /**
+   * Relays a set_weight refusal attributed to no client (a second one after a forward, or one that came over
+   * ROTATION_REFUSAL_MATCH_MS after it): as it came to each /ws client whose own set_weight was forwarded within
+   * CLIENT_REFUSAL_MATCH_MS (it may be theirs, the late sender's included), and marked `"origin": "other-client"` to
+   * the rest. A client with no recent forward (an idle kiosk whose last load went in long ago) then never takes it
+   * for its own.
+   */
+  const relayUnattributedRefusal = (msg: Record<string, unknown>) => {
+    const own = JSON.stringify(msg);
+    const others = JSON.stringify({ ...msg, origin: 'other-client' });
+    const now = monoNowMs();
+    for (const client of browserClients) {
+      if (client.readyState !== WebSocket.OPEN) continue;
+      const at = lastSetWeightForwardAt.get(client);
+      const recent = at !== undefined && now - at >= 0 && now - at <= CLIENT_REFUSAL_MATCH_MS;
+      client.send(recent ? own : others);
+    }
+  };
+
   const sendToDaemon = (msg: Record<string, unknown>): boolean => {
     if (daemonWs && daemonWs.readyState === WebSocket.OPEN) {
       daemonWs.send(JSON.stringify(msg));
@@ -366,12 +431,40 @@ export async function createSwonalServer(
         try {
           const msg = JSON.parse(raw.toString()) as Record<string, unknown>;
           if (msg.type === 'telemetry') {
+            // A Work-In rotation weight the daemon refused goes out on its first frame reading the weight off.
+            rotationWeightHold.onDaemonTelemetry(msg, Date.now(), sendToDaemon);
+            daemonBoardLinkLost = msg.link_lost === true;
             // Suppress direct/mock daemon telemetry while a paired tablet is streaming live sync telemetry
             if (tonalSyncClients.size > 0 && Date.now() - lastSyncTelemetryAt < 10_000) {
               return;
             }
             latestTelemetry = normalizeTelemetryFrame(msg, latestTelemetry);
             publishHaState();
+          } else if (msg.type === 'error') {
+            // A refusal of the server's own Work-In rotation weight holds it for a resend (see RotationWeightHold).
+            // The daemon's refusal names no request: the one the server claims as its rotation weight's is relayed
+            // marked `"origin": "server"`, so no client takes it for a refusal of its own load. The first other
+            // set_weight refusal since a client's set_weight was forwarded answers that client, if within
+            // ROTATION_REFUSAL_MATCH_MS: it goes to that client as it came and to the others marked
+            // `"origin": "other-client"` (relayClientRefusal). It clears lastSetWeightSender either way, so a second
+            // refusal before another client's set_weight is forwarded is attributed to no one: it goes as it came
+            // only to clients whose set_weight was forwarded within CLIENT_REFUSAL_MATCH_MS, and marked to the
+            // rest (relayUnattributedRefusal). Every other error is relayed to every client as it came.
+            if (rotationWeightHold.onDaemonError(msg, Date.now())) {
+              msg.origin = 'server';
+            } else if (msg.command === 'set_weight') {
+              if (lastSetWeightSender) {
+                const { client: sender, atMs } = lastSetWeightSender;
+                lastSetWeightSender = null;
+                const age = monoNowMs() - atMs;
+                if (age >= 0 && age <= ROTATION_REFUSAL_MATCH_MS) {
+                  relayClientRefusal(msg, sender);
+                  return;
+                }
+              }
+              relayUnattributedRefusal(msg);
+              return;
+            }
           } else if (msg.type === 'safety_event') {
             publishHaState(String(msg.reason || 'SAFETY_CUTOUT'));
             void homeAssistantBus.publishSessionEvent('safety_cutout', {
@@ -402,7 +495,10 @@ export async function createSwonalServer(
 
       ws.on('close', () => {
         daemonConnected = false;
+        daemonBoardLinkLost = false;
         daemonWs = null;
+        // A rotation weight held for this link never goes out on the next one (see daemonDisconnected).
+        rotationWeightHold.daemonDisconnected();
         broadcastToClients({ type: 'daemon_status', connected: false });
         if (!closing) {
           reconnectTimer = setTimeout(connectToDaemon, 2500);
@@ -461,12 +557,65 @@ export async function createSwonalServer(
         }
 
         if (DAEMON_FORWARD_TYPES.has(type)) {
-          if (type === 'set_weight') {
-            if (latestTelemetry.weight_enabled) {
+          // A load the client flagged itself (an app-made load, which a kiosk owes when it is refused).
+          const clientFlagged =
+            (type === 'set_weight' || type === 'set_accessory') && msg.require_disengaged === true;
+          // A flagged set_accessory gets the same two cached checks as any set_weight (below), so a daemon
+          // older than the flag (v2.10.0) never switches the attachment under load or with its board link
+          // down. An unflagged one is the lifter's explicit pick: the daemon turns the weight off first.
+          if (type === 'set_accessory' && clientFlagged && daemonConnected) {
+            const code = latestTelemetry.weight_enabled ? 'ENGAGED' : daemonBoardLinkLost ? 'LINK_LOST' : null;
+            if (code) {
               client.send(
                 JSON.stringify({
                   type: 'error',
+                  code,
+                  command: 'set_accessory',
+                  message:
+                    code === 'ENGAGED'
+                      ? 'Cannot change the attachment from remote WebSocket while resistance is engaged'
+                      : 'Refused: motor board link lost (reconnecting)',
+                })
+              );
+              return;
+            }
+          }
+          if (type === 'set_weight') {
+            // A remote set_weight never changes the resistance while the weight is engaged. Any one, flagged
+            // or not, is refused here at once while telemetry shows the weight engaged, coded like the
+            // daemon's refusal so a client can tell which of its commands it answers (a kiosk owes a flagged
+            // load it made and sends it again on a later frame reading the weight off). Flagged ones too: a
+            // daemon older than the flag (v2.10.0) would apply them, and server-app can't tell its version.
+            // That frame can be stale (a kiosk Weight On the daemon ran a moment ago), so every set_weight
+            // goes to the daemon flagged require_disengaged (below): the daemon checks weight_enabled when it
+            // runs and refuses it (code ENGAGED, or LINK_LOST); the first refusal after this forward goes to
+            // this client as it came, and to the others marked "origin": "other-client" (see
+            // relayClientRefusal); a later one, before another set_weight is forwarded, goes as it came to
+            // every client with a set_weight forwarded in the last 10 s, and marked to the rest (see
+            // relayUnattributedRefusal). With no daemon socket a flagged load is answered LINK_LOST below
+            // instead (nothing reached the motor), whatever the last cached frame read.
+            if (latestTelemetry.weight_enabled && (daemonConnected || !clientFlagged)) {
+              client.send(
+                JSON.stringify({
+                  type: 'error',
+                  code: 'ENGAGED',
+                  command: 'set_weight',
                   message: 'Cannot change weight from remote WebSocket while resistance is engaged',
+                })
+              );
+              return;
+            }
+            // The same while the daemon's last frame reports its motor-board link down, flagged or not: the
+            // daemon would refuse it (LINK_LOST) anyway (one older than the flag would queue it behind the
+            // reconnect), and answering here keeps it from dropping a held rotation weight it never replaces.
+            // With no daemon socket, there is no such frame and this check is skipped.
+            if (daemonConnected && daemonBoardLinkLost) {
+              client.send(
+                JSON.stringify({
+                  type: 'error',
+                  code: 'LINK_LOST',
+                  command: 'set_weight',
+                  message: 'Refused: motor board link lost (reconnecting)',
                 })
               );
               return;
@@ -488,6 +637,7 @@ export async function createSwonalServer(
               const mod = Number(msg.modifier_pct);
               msg.modifier_pct = Number.isFinite(mod) ? Math.max(0, Math.min(100, Math.round(mod))) : 0;
             }
+            msg.require_disengaged = true;
           }
           if (
             (type === 'enable_weight' || (type === 'toggle_weight' && !latestTelemetry.weight_enabled)) &&
@@ -502,6 +652,25 @@ export async function createSwonalServer(
             return;
           }
           const sent = sendToDaemon(msg);
+          if (!sent && clientFlagged) {
+            // No daemon link, so nothing reached the motor: answered like the daemon's LINK_LOST refusal, to the
+            // sender only, so a kiosk owes the load until the link is back. No snapshot shows it as applied.
+            client.send(
+              JSON.stringify({
+                type: 'error',
+                code: 'LINK_LOST',
+                command: type,
+                message: 'Refused: daemon not connected',
+              })
+            );
+            return;
+          }
+          // A client's weight wins over a held Work-In rotation weight.
+          if (sent && type === 'set_weight') {
+            rotationWeightHold.otherSetWeightSent();
+            lastSetWeightSender = { client, atMs: monoNowMs() };
+            lastSetWeightForwardAt.set(client, lastSetWeightSender.atMs);
+          }
           if (!sent && type === 'set_weight') {
             latestTelemetry = {
               ...latestTelemetry,
@@ -546,7 +715,10 @@ export async function createSwonalServer(
           const sec = Number(msg.seconds ?? 60);
           sessionCoordinator.setRestTimer(Date.now() + sec * 1000);
         } else if (type === 'clear_queued_workout') {
-          void clearPendingQueuedWorkout();
+          // A kiosk clearing the workout it just started names it, so a workout queued since stays
+          // queued. With no queuedAt (a user's dismiss, an older client) whatever is queued is cleared.
+          const queuedAt = typeof msg.queuedAt === 'string' && msg.queuedAt ? msg.queuedAt : undefined;
+          void clearPendingQueuedWorkout(queuedAt);
         } else if (type === 'music_updated') {
           broadcastToClients(msg);
         }
@@ -557,6 +729,9 @@ export async function createSwonalServer(
 
     client.on('close', () => {
       browserClients.delete(client);
+      lastSetWeightForwardAt.delete(client);
+      // lastSetWeightSender may still name this client: a refusal of its set_weight then goes to every client
+      // still here marked as another client's.
       if (
         process.env.SWONAL_LEGACY_WS_WATCHDOG === '1' &&
         browserClients.size === 0 &&
@@ -812,6 +987,7 @@ export async function createSwonalServer(
     app,
     server: httpServer,
     port: boundPort,
+    browserClientCount: () => browserClients.size,
     close: async () => {
       closing = true;
       sessionCoordinator.off('state_changed', onStateChanged);

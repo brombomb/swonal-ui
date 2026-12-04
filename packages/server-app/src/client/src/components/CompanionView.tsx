@@ -663,11 +663,20 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     );
   }, [exercises, exerciseSearch, allGroupedExercises]);
 
-  // Called whenever blocks shift position or a different routine loads, so search text
-  // never ends up attached to the wrong block.
+  // What is being typed in a step's weight field, keyed by `${blockIdx}-${itemIdx}`. Committed on blur or
+  // Enter, so a partial value (the "1" of "120") is never clamped while typing. The unit is the one active
+  // at the first keystroke, so a lifter / unit change before the commit can't reinterpret the number.
+  const [weightDraft, setWeightDraft] = useState<
+    Record<string, { text: string; unit: 'LB' | 'KG' }>
+  >({});
+
+  // Called whenever blocks or steps shift position or a different routine loads, so search text and
+  // uncommitted weight drafts never end up attached to the wrong block or step. (A field removed while
+  // focused, e.g. its routine deleted, gets no blur, so its draft would otherwise carry over.)
   const clearBlockSearch = () => {
     setExerciseSearch('');
     setSearchBlockIdx(null);
+    setWeightDraft({});
   };
 
   const loadTemplateIntoBuilder = (tpl: WorkoutTemplate) => {
@@ -768,7 +777,28 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     );
   };
 
+  const commitWeightDraft = (blockIdx: number, itemIdx: number) => {
+    const key = `${blockIdx}-${itemIdx}`;
+    const draft = weightDraft[key];
+    if (draft === undefined) return;
+    setWeightDraft((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    const val = Number(draft.text);
+    // Empty or not a number: change nothing (an AUTO step stays AUTO)
+    if (draft.text.trim() === '' || !Number.isFinite(val)) return;
+    const lb =
+      draft.unit === 'KG'
+        ? Math.min(200, Math.max(5, Math.round(val * KG_TO_LB * 2) / 2))
+        : Math.min(200, Math.max(5, val));
+    updateBlockItem(blockIdx, itemIdx, { targetWeightLb: lb, autoWeight: false });
+  };
+
   const removeBlockItem = (blockIdx: number, itemIdx: number) => {
+    // Later steps shift up a position: their drafts would land on the wrong step
+    setWeightDraft({});
     setBlocks((prev) =>
       prev.map((b, bi) =>
         bi === blockIdx
@@ -1847,6 +1877,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                           item.targetWeightLb,
                           activeUnit
                         );
+                        const draft = weightDraft[`${bIdx}-${iIdx}`];
+                        const fieldUnit = draft?.unit ?? activeUnit;
                         return (
                           <div
                             key={iIdx}
@@ -1920,20 +1952,34 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                 />
                               </label>
                               <label className="flex flex-col gap-1">
-                                <span className="opacity-65">{activeUnit}</span>
+                                <span className="opacity-65">{fieldUnit}</span>
                                 <input
                                   type="number"
-                                  min={activeUnit === 'KG' ? 2.5 : 5}
-                                  max={activeUnit === 'KG' ? 91 : 200}
-                                  step={activeUnit === 'KG' ? 0.5 : 5}
-                                  value={shownItemWeight}
+                                  min={fieldUnit === 'KG' ? 2.5 : 5}
+                                  max={fieldUnit === 'KG' ? 91 : 200}
+                                  step={fieldUnit === 'KG' ? 0.5 : 5}
+                                  // AUTO steps (kiosk Auto-Adjust Weights) have no fixed weight: show AUTO, and
+                                  // entering a weight turns the step into a fixed weight
+                                  value={
+                                    draft?.text ?? (item.autoWeight ? '' : shownItemWeight)
+                                  }
+                                  placeholder={item.autoWeight ? 'AUTO' : undefined}
+                                  title={
+                                    item.autoWeight
+                                      ? `AUTO: lifters with Auto-Adjust Weights turned on in kiosk Settings (off by default) get their own weight, adjusted after each set. Everyone else gets the routine's stored weight (${shownItemWeight} ${activeUnit === 'KG' ? 'kg' : 'lb'}). Enter a weight to make it fixed.`
+                                      : undefined
+                                  }
                                   onChange={(e) => {
-                                    const val = Number(e.target.value);
-                                    const lb =
-                                      activeUnit === 'KG'
-                                        ? Math.min(200, Math.max(5, Math.round(val * KG_TO_LB * 2) / 2))
-                                        : Math.min(200, Math.max(5, val));
-                                    updateBlockItem(bIdx, iIdx, { targetWeightLb: lb });
+                                    const text = e.target.value;
+                                    const key = `${bIdx}-${iIdx}`;
+                                    setWeightDraft((prev) => ({
+                                      ...prev,
+                                      [key]: { text, unit: prev[key]?.unit ?? activeUnit },
+                                    }));
+                                  }}
+                                  onBlur={() => commitWeightDraft(bIdx, iIdx)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') commitWeightDraft(bIdx, iIdx);
                                   }}
                                   className="elevated-pill px-2 py-1.5 rounded-lg font-mono"
                                 />
