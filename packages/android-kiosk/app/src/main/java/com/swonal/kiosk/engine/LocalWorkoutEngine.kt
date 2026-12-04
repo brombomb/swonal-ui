@@ -504,10 +504,10 @@ class LocalWorkoutEngine(
      * prepared (the `prepared` column) and not needing sync, so a sync push that runs before the
      * check never exports it, and it is left out of [listSessions] (History, GET /api/sessions,
      * the JSON and CSV exports) and the restore bundle. It stays prepared until marked, its first
-     * set or finish, or dropped; one left by a run that stopped in between is resolved on the
-     * next start. [activatePreparedSession] makes them active; [persistActiveUser] then marks the
-     * session for sync and saves the active lifter as the one restored on the next launch. A
-     * refused start drops it with [discardPreparedSession].
+     * set or finish, or dropped; one left by a run that stopped in between is resolved by the
+     * startup sweep on the next app launch. [activatePreparedSession] makes them active;
+     * [persistActiveUser] then marks the session for sync and saves the active lifter as the one
+     * restored on the next launch. A refused start drops it with [discardPreparedSession].
      */
     suspend fun prepareSession(userId: String, templateId: String? = null): PreparedSession =
         PreparedSession(db.createSession(userId, templateId, dirty = false), db.getUserById(userId))
@@ -533,7 +533,8 @@ class LocalWorkoutEngine(
      * finishing later. No lifter is saved for a start with no lifter. The lifter is saved even if
      * marking the session fails; either failure is then thrown (the session stays active either way).
      * A session whose mark failed stays prepared (hidden, not exported) until its first set or
-     * finish admits it, or the next start drops it if it is still empty.
+     * finish admits it, or the startup sweep on the next app launch drops it if it is still empty
+     * (or admits it if a set reached it). Later workout starts in the same run leave it alone.
      */
     suspend fun persistActiveUser(prepared: PreparedSession) {
         try {

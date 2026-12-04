@@ -5609,7 +5609,8 @@ class SwonalRepository(
      * broadcast, even briefly: the new, empty session is just dropped. It is saved prepared and not
      * needing sync until then, so a sync push in that window can't export it and leave it behind,
      * and it is left out of History and the exports (listSessions) until marked, its first set or
-     * finish, or dropped; one left by a run that stopped in between is resolved on the next start. A
+     * finish, or dropped; one left by a run that stopped in between is resolved by the startup sweep
+     * on the next app launch. A
      * session for the lifter shown with no template (a client's first Free Lift set) isn't gated
      * and goes ahead: it keeps that lifter, but it does become the active session, replacing one
      * already active. "Shown" means the lifter on screen only: a server session_state can show
