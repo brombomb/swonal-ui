@@ -261,13 +261,21 @@ class ServerOwnRefusalTest {
         // The daemon's frames don't show the weight yet: a refusal of it would owe it.
         fake.weightLb.set(25.0)
         Thread.sleep(150)
+        // No more streamed frames: the one sent after the refusal below is the last the kiosk shows.
+        ticking.set(false)
+        ticker.join(2_000)
         messages.clear()
 
         // A load that isn't this kiosk's was refused, and the server relays that refusal marked.
         fake.socket!!.send(
             """{"type":"error","code":"ENGAGED","command":"set_weight","message":"Refused: weight is engaged","origin":"$origin"}"""
         )
-        Thread.sleep(300)
+        // The kiosk handles the server link's messages in order: once a frame sent after the refusal
+        // is shown, the refusal has been handled. A cached (snapshot) frame, so it delivers no weight.
+        fake.socket!!.send(
+            """{"type":"telemetry","weight_enabled":false,"target_weight_lb":25.5,"accessory":"${fake.accessory.get()}","snapshot":true}"""
+        )
+        waitUntil("the frame after the refusal handled") { repo.telemetryFlow.value.targetWeightLb == 25.5 }
         assertFalse(repo.loadRefusalBackoffForTest(), "a backoff started for $whose refusal")
         assertNull(repo.owedWeightForTest(), "a weight is owed for $whose refusal")
         assertEquals(emptyList<String>(), messages.toList())
