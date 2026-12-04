@@ -61,6 +61,8 @@ export interface SwonalServerHandle {
   server: http.Server;
   port: number;
   close: () => Promise<void>;
+  /** For tests: how many /ws clients the server still counts as connected (a closed one is dropped on its close). */
+  browserClientCount: () => number;
 }
 
 const DAEMON_FORWARD_TYPES = new Set([
@@ -945,6 +947,7 @@ export async function createSwonalServer(
     app,
     server: httpServer,
     port: boundPort,
+    browserClientCount: () => browserClients.size,
     close: async () => {
       closing = true;
       sessionCoordinator.off('state_changed', onStateChanged);

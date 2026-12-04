@@ -272,7 +272,8 @@ describe('remote set_weight forwarded to the daemon', () => {
         gone.ws.on('close', () => resolve());
         gone.ws.close();
       });
-      await new Promise((r) => setTimeout(r, 100)); // the server sees the close
+      // The server has handled the close: only this suite's own client is left.
+      await until('the server dropped the closed client', () => srv.browserClientCount() === 1);
       held.refuse!();
       await until('the refusal', () => received.some((m) => m.type === 'error'));
       expect(received.find((m) => m.type === 'error')).toMatchObject({ code: 'LINK_LOST', origin: 'other-client' });
