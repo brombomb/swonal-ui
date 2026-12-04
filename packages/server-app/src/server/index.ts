@@ -512,6 +512,9 @@ export async function createSwonalServer(
         }
 
         if (DAEMON_FORWARD_TYPES.has(type)) {
+          // A load the client flagged itself (an app-made load, which a kiosk owes when it is refused).
+          const clientFlagged =
+            (type === 'set_weight' || type === 'set_accessory') && msg.require_disengaged === true;
           if (type === 'set_weight') {
             // A remote set_weight never changes the resistance while the weight is engaged. An unflagged one
             // is refused here at once while telemetry shows the weight engaged, coded like the daemon's
@@ -564,6 +567,19 @@ export async function createSwonalServer(
             return;
           }
           const sent = sendToDaemon(msg);
+          if (!sent && clientFlagged) {
+            // No daemon link, so nothing reached the motor: answered like the daemon's LINK_LOST refusal, to the
+            // sender only, so a kiosk owes the load until the link is back. No snapshot shows it as applied.
+            client.send(
+              JSON.stringify({
+                type: 'error',
+                code: 'LINK_LOST',
+                command: type,
+                message: 'Refused: daemon not connected',
+              })
+            );
+            return;
+          }
           // A client's weight wins over a held Work-In rotation weight.
           if (sent && type === 'set_weight') {
             rotationWeightHold.otherSetWeightSent();
