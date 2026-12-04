@@ -4032,6 +4032,7 @@ class SwonalRepository(
                 if (user != null) saveAfterPublish("Active lifter not saved") { localEngine.persistCurrentActiveUser() }
                 true
             }
+            afterSwitchCommitSettledForTest?.invoke(userId)
             // Overtaken while it ran: the newer switch does the refresh and the weight suggestion.
             if (!current || switchUserSeq.get() != seq) return@launch
             if (workInWeight != null) {
@@ -4055,6 +4056,12 @@ class SwonalRepository(
 
     /** Runs in [switchUser] once the new lifter's default attachment is loaded, before they are published. */
     internal var afterSwitchAccessoriesLoadedForTest: (suspend () -> Unit)? = null
+
+    /**
+     * Runs in [switchUser]'s coroutine once its commit is done or skipped (overtaken), with the
+     * lifter it was for. Outside every lock.
+     */
+    internal var afterSwitchCommitSettledForTest: ((userId: String) -> Unit)? = null
 
     /**
      * Runs in [switchUser] just after the new lifter is published, before the rest of the commit

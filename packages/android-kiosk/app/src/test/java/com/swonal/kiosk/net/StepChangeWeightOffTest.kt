@@ -2677,8 +2677,14 @@ class StepChangeWeightOffTest {
         startRepo()
         val sessionId = workInFreeLift()
         repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true))
+        // Both taps' switches, once each has committed or been overtaken.
+        val settled = java.util.concurrent.CopyOnWriteArrayList<String>()
         // After the save, before the rotation's switch: the lifter taps Bea, then back to Alex.
+        val hookRan = CompletableDeferred<Unit>()
         repo.beforeRemoteRotationForTest = {
+            repo.beforeRemoteRotationForTest = null
+            hookRan.complete(Unit)
+            repo.afterSwitchCommitSettledForTest = { settled += it }
             repo.switchUser(userId("Bea"))
             repo.switchUser(userId("Alex"))
         }
@@ -2687,7 +2693,11 @@ class StepChangeWeightOffTest {
             assertEquals(201, code, "$body")
             assertTrue(body["partnerRotation"].let { it == null || it is JsonNull }, "no rotation started: $body")
         }
-        delay(500) // room for a switch to commit
+        // The hook runs before the response is sent, so it has run by now if it ever will.
+        assertTrue(hookRan.isCompleted, "the phone's log never reached its Work-In rotation")
+        withTimeout(5_000) { while (settled.size < 2) delay(10) }
+        repo.afterSwitchCommitSettledForTest = null
+        assertEquals(setOf(userId("Bea"), userId("Alex")), settled.toSet(), "both taps' switches settled")
         assertEquals(userId("Alex"), repo.uiStateFlow.value.activeUser?.id, "the lifter's last tap stands")
         assertEquals(userId("Alex"), repo.localEngine.getSessionState().activeUserId)
         assertNull(repo.owedWeightForTest(), "no partner weight owed")
@@ -2699,7 +2709,10 @@ class StepChangeWeightOffTest {
         val sessionId = workInFreeLift()
         repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true))
         // The lifter changes by a path other than a tap here (seq unchanged): the shown lifter is checked too.
+        val hookRan = CompletableDeferred<Unit>()
         repo.beforeRemoteRotationForTest = {
+            repo.beforeRemoteRotationForTest = null
+            hookRan.complete(Unit)
             repo.localEngine.setActiveUser(userId("Bea"))
             repo.refreshAppState()
             assertEquals(userId("Bea"), repo.uiStateFlow.value.activeUser?.id)
@@ -2709,6 +2722,7 @@ class StepChangeWeightOffTest {
             assertEquals(201, code, "$body")
             assertTrue(body["partnerRotation"].let { it == null || it is JsonNull }, "no rotation started: $body")
         }
+        assertTrue(hookRan.isCompleted, "the phone's log never reached its Work-In rotation")
         delay(500)
         assertNull(repo.owedWeightForTest(), "no partner weight owed")
     }
