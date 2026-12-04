@@ -2911,6 +2911,35 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a weight owed for a lifter switched to while a phone starts the lifter shown doesn't go out after it`() = withRepo {
+        startRepo()
+        startRoutine()
+        // The phone asks for a Free Lift session for Alex, the lifter shown. While it is made, the
+        // kiosk switches to Bea and a weight is owed for her: the start then switches back to Alex.
+        repo.afterWorkoutSessionCreatedForTest = {
+            repo.afterWorkoutSessionCreatedForTest = null
+            switchTo("Bea")
+            refuseLoads.set("ENGAGED")
+            repo.setWeight(100.0, allowWhileEngaged = false)
+            awaitOwedWeight(100.0)
+            refuseLoads.set(null)
+            freshOffFrame()
+            assertTrue(repo.loadRefusalBackoffForTest(), "the backoff is over: the weight went out before the start")
+        }
+        try {
+            val start = repo.createSessionUnlessLoaded(userId("Alex"), null)
+            assertTrue(start is SwonalRepository.RemoteStart.Created, "not created: $start")
+        } finally {
+            repo.afterWorkoutSessionCreatedForTest = null
+        }
+        assertEquals(userId("Alex"), repo.uiStateFlow.value.activeUser?.id)
+        clearCommands()
+        streamFrames(weightOn = false, forMs = 1_500)
+        assertTrue(motorLog().none { it.startsWith("set_weight:100.0") }, "Bea's owed weight went out for Alex: ${motorLog()}")
+        assertNull(repo.owedWeightForTest())
+    }
+
+    @Test
     fun `a weight suggested for a lifter while the board link is down doesn't go out for the next lifter`() = withRepo {
         startRepo()
         // Bea has a best of 100 lb on the exercise shown, so picking her suggests a weight; Cal has none.

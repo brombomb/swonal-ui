@@ -5927,9 +5927,10 @@ class SwonalRepository(
      * already active. "Shown" means the lifter on screen only: a server session_state can show
      * another lifter than the engine's, and a session for the engine's lifter would switch the
      * screen back to them once the router refreshes, so it is gated like any other lifter. If the
-     * lifter shown changes while an ungated session is created, the second check applies to it too.
-     * In the same locked step, a gated one ends the set shown ([resetSetRepsLocked]) and drops a
-     * weight a refusal left owed ([bumpWeightIntent]); an ungated one only closes an open rep prompt.
+     * lifter shown changes while an ungated session is created, it switches what is shown too, and
+     * is treated as gated from the second check on. In the same locked step, a start that switches
+     * what is shown ends the set shown ([resetSetRepsLocked]) and drops a weight a refusal left owed
+     * ([bumpWeightIntent]); one that keeps the lifter shown only closes an open rep prompt.
      */
     suspend fun createSessionUnlessLoaded(userId: String, templateId: String?): RemoteStart {
         val shown = _uiStateFlow.value.activeUser?.id
@@ -5940,10 +5941,13 @@ class SwonalRepository(
         // The same lock and check as a step or workout change's (applyExerciseChange); taken with
         // no other lock held, and nothing suspends under it.
         val refusal = synchronized(telemetryLock) {
-            val r = if (!gated && _uiStateFlow.value.activeUser?.id == shown) null else remoteChangeRefusal()
+            // Decided once here, for both the check and what the start ends: an ungated start
+            // switches what is shown too if the lifter shown changed while its session was made.
+            val switches = gated || _uiStateFlow.value.activeUser?.id != shown
+            val r = if (switches) remoteChangeRefusal() else null
             if (r == null) {
                 localEngine.activatePreparedSession(prepared)
-                if (gated) {
+                if (switches) {
                     // A workout start or another lifter's session replaces what is shown, in this
                     // step: the set shown ends (held reps dropped, an open rep prompt closed), and a
                     // weight a refusal left owed for it no longer goes out, as with the kiosk's Finish.
