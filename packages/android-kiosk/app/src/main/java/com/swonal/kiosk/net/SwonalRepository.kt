@@ -4026,11 +4026,14 @@ class SwonalRepository(
                     }
                     // A Work-In partner's weight still on its way (or owed) is theirs alone: ended
                     // before the new lifter is published, so no frame or engage puts it on them
-                    // meanwhile. (weightSendLock may be taken under telemetryLock.)
-                    endLifterWeightIntent(userId)
+                    // meanwhile. (weightSendLock may be taken under telemetryLock.) Only for a lifter
+                    // who is actually published: an unknown id leaves the current lifter, and their
+                    // weight, in place.
+                    if (user != null) endLifterWeightIntent(userId)
                     // An open "No reps counted" prompt asks about the previous lifter's set: it closes
-                    // as the next lifter is shown (its count is no longer logged).
-                    if (userId != _uiStateFlow.value.activeUser?.id) dismissRepPromptLocked()
+                    // as the next lifter is shown (its count is no longer logged). Not for an unknown
+                    // id, which leaves the current lifter, and their set, in place.
+                    if (user != null && userId != _uiStateFlow.value.activeUser?.id) dismissRepPromptLocked()
                     val nextState = user?.let { localEngine.activateUser(it) } ?: localEngine.getSessionState()
                     _uiStateFlow.update { it.copy(sessionState = nextState) }
                 }

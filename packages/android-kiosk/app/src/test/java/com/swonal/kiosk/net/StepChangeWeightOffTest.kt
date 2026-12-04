@@ -2706,6 +2706,33 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `an unknown lifter picked from a phone keeps the partner's owed Work-In weight`() = withRepo {
+        startRepo()
+        val sessionId = workInFreeLift()
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true))
+        withEmbeddedServer { port ->
+            assertEquals(201, postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 50.0).first)
+        }
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+        awaitOwedWeight(50.0)
+
+        // Past the commit section, where the weight intent is decided.
+        val published = CompletableDeferred<Unit>()
+        repo.afterSwitchPublishedForTest = {
+            repo.afterSwitchPublishedForTest = null
+            published.complete(Unit)
+        }
+        repo.switchUser("no-such-user")
+        withTimeout(5_000) { published.await() }
+        assertEquals(userId("Bea"), repo.uiStateFlow.value.activeUser?.id)
+        assertEquals(50.0, repo.owedWeightForTest())
+
+        clearCommands()
+        streamFrames(weightOn = false, forMs = 5_000) { commands("set_weight").isNotEmpty() }
+        assertEquals(listOf("set_weight:50.0!"), motorLog().filter { it.startsWith("set_weight") })
+    }
+
+    @Test
     fun `a partner's owed Work-In weight doesn't go out once the next lifter is shown`() = withRepo {
         startRepo()
         val sessionId = workInFreeLift()
