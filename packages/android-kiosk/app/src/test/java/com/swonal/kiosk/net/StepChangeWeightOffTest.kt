@@ -3693,6 +3693,22 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a flagged attachment pick the gate refuses declares nothing`() = withRepo {
+        startRoutine()
+        assertEquals("HANDLES", repo.localDaemon.accessoryDeclaration().second)
+        // The board link is down (the weight reads off): the gate can't send a flagged pick now.
+        daemonReports(weightOn = false, linkLost = true)
+        assertFalse(repo.loadBlockedNow(), "the weight reads on or an engage is unresolved")
+        clearCommands()
+        assertEquals(MotorSend.REFUSED, repo.setAccessoryUnlessLoaded("ROPE"))
+        // A later command on the same socket: once the daemon has it, every earlier one is in.
+        assertTrue(repo.localDaemon.resetRepsDirect())
+        withTimeout(5_000) { while ("reset_reps" !in commandTypes()) delay(10) }
+        assertEquals(emptyList<String>(), attachmentCommands(), "a refused pick was declared and undeclared")
+        assertEquals("HANDLES", repo.localDaemon.accessoryDeclaration().second)
+    }
+
+    @Test
     fun `a pick on the kiosk before the no-motor grace ends drops another client's held exercise`() = withRepo {
         repo.motorLinkGraceMs = 300L
         startRepo()

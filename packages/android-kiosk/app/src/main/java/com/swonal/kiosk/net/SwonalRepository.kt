@@ -3243,7 +3243,8 @@ class SwonalRepository(
      * and with require_disengaged ([MotorAccessoryGate.sendNowIfAllowed]), so the daemon refuses it
      * too if the weight came on before it runs. If the gate can't send it right now (telemetry
      * doesn't confirm the weight off, the board link is down, a refusal backoff, or no link took
-     * it), it is refused and nothing changes: the gate never holds it, since a held pick would go
+     * it), it is refused and nothing changes (checked before it is declared, so no declaration goes
+     * out for it either): the gate never holds it, since a held pick would go
      * out later without the flag ([MotorAccessoryGate.flush]), and the daemon would turn the weight
      * off for it after a Smart Handle press.
      */
@@ -3251,8 +3252,11 @@ class SwonalRepository(
         beforeSetAccessoryForTest?.invoke()
         if (_uiStateFlow.value.authRequired || loadBlockedNow()) return MotorSend.REFUSED
         synchronized(telemetryLock) {
+            // The gate's own check, first: a pick it would refuse is never declared (and undeclared).
+            if (!automaticLoadAllowed(monotonicNowMs())) return MotorSend.REFUSED
             val priorDeclaration = localDaemon.accessoryDeclaration().second
-            // What is shown once it goes out: declared before it is sent, like a step's.
+            // What is shown once it goes out: declared before it is sent, like a step's. Restored if
+            // the gate still refuses it (its check expired since, or no link took it).
             declareAccessory(accessory)
             if (!motorAccessoryGate.sendNowIfAllowed(accessory)) {
                 declareAccessory(priorDeclaration)
