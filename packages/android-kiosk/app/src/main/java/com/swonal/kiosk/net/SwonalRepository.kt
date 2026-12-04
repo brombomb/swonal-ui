@@ -3738,7 +3738,8 @@ class SwonalRepository(
      * Called by [handleTelemetryFrame], under [telemetryLock], for a live [frame] already made the
      * current one: sends the weight a refusal left owed ([owedWeight]) while it is still the newest
      * asked for, once the hardware is connected, the frame reads the weight off with the board link
-     * up and a refusal's backoff is over; a refusal of it owes it again. Not while reps are counted
+     * up, no engage request is unresolved ([loadBlockedNow]) and a refusal's backoff is over; a
+     * refusal of it owes it again. Not while reps are counted
      * on what is shown: that set was lifted at the weight the motor kept, and is logged at it (the
      * next one gets the owed weight, unless the step's advance sends its own). Still owed if no link
      * takes it after all. Nothing to do on most frames.
@@ -3754,7 +3755,9 @@ class SwonalRepository(
             if (sourceSwitched || frame.weightEnabled || frame.linkLost || _setRepCountFlow.value > 0) return
             val ui = _uiStateFlow.value
             if (ui.authRequired || !ui.hardwareConnected || monotonicNowMs() < loadRefusalRetryAtMs) return
-            if (isWeightCurrentlyEngaged() || motorBoardLinkLost()) return
+            // Nor while an engage request no frame has resolved may be turning the weight on
+            // ([loadBlockedNow], lock-free): the daemon would refuse it and the backoff would grow.
+            if (isWeightCurrentlyEngaged() || motorBoardLinkLost() || loadBlockedNow()) return
             val c = owed.command
             // Sent: the newest weight now, whose own refusal would owe it again.
             if (setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false) == MotorSend.SENT) {

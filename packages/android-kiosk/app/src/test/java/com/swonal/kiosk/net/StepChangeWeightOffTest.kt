@@ -2258,6 +2258,40 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `an owed weight waits out a Smart Handle press no frame has shown yet`() = withRepo {
+        startRepo()
+        // Frames come over the daemon's socket: only those stamp the local link fresh.
+        fun frame(linkLost: Boolean, tag: Double) =
+            """{"type":"telemetry","weight_enabled":false,"accessory":"HANDLES","link_lost":$linkLost,"applied_resistance_lb":$tag}"""
+        // A weight the kiosk makes while the daemon reports its board link down: owed.
+        daemonSends(frame(linkLost = true, tag = 1.0))
+        withTimeout(5_000) { while (!repo.telemetryFlow.value.linkLost) delay(10) }
+        repo.setWeight(40.0, allowWhileEngaged = false)
+        awaitOwedWeight(40.0)
+        clearCommands()
+        daemonSends(handlePress)
+        withTimeout(5_000) { while (!repo.loadBlockedNow()) delay(5) }
+        // The link is back with the weight off, in frames inside the press's settle window: the
+        // daemon may be engaging on the press, so the owed weight still waits. The second frame is
+        // handled only once the first is done.
+        daemonSends(frame(linkLost = false, tag = 2.0))
+        daemonSends(frame(linkLost = false, tag = 3.0))
+        withTimeout(5_000) { while (repo.telemetryFlow.value.appliedResistanceLb != 3.0) delay(5) }
+        assertTrue(repo.loadBlockedNow(), "the press resolved already: this tests nothing")
+        // A later command on the same socket: once the daemon has it, every earlier one is in.
+        assertTrue(repo.localDaemon.resetRepsDirect())
+        withTimeout(5_000) { while ("reset_reps" !in commandTypes()) delay(10) }
+        assertEquals(emptyList<String>(), motorLog().filter { it.startsWith("set_weight") }, "sent behind the press")
+        assertEquals(40.0, repo.owedWeightForTest())
+        // Frames past the settle window show the weight off: it goes out, flagged.
+        whileDaemonStreams(weightOn = false) {
+            withTimeoutOrNull(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+        }
+        assertEquals(listOf("set_weight:40.0!"), motorLog().filter { it.startsWith("set_weight") })
+        assertNull(repo.owedWeightForTest())
+    }
+
+    @Test
     fun `Weight On right after a Smart Handle press no frame has shown turns the weight off instead`() = withRepo {
         startRepo()
         startRoutine()
