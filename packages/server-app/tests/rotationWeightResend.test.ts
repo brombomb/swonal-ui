@@ -135,7 +135,7 @@ describe('a refused Work-In rotation weight, through the server', () => {
     expect(weights()).toHaveLength(1);
   });
 
-  it("relays the refusal it claims marked as the server's, and any other one as it came", async () => {
+  it("relays the refusal it claims marked as the server's, and any other one marked for a client that sent no set_weight", async () => {
     const relayed: Array<Record<string, unknown>> = [];
     const onMessage = (data: WebSocket.RawData) => {
       const msg = JSON.parse(data.toString()) as Record<string, unknown>;
@@ -146,10 +146,11 @@ describe('a refused Work-In rotation weight, through the server', () => {
       await logRefusedRotation();
       await until('the relayed refusal', () => relayed.length === 1);
       expect(relayed[0]).toMatchObject({ code: 'ENGAGED', command: 'set_weight', origin: 'server' });
-      // Not the rotation's (it is held, not sent again): relayed unmarked.
+      // Not the rotation's (it is held, not sent again), and attributed to no client: this client forwarded no
+      // set_weight in the last 5 s, so it can't be its own.
       fromDaemon({ type: 'error', code: 'ENGAGED', command: 'set_weight', message: 'Refused: weight is engaged' });
       await until('the second refusal', () => relayed.length === 2);
-      expect(relayed[1].origin).toBeUndefined();
+      expect(relayed[1]).toMatchObject({ code: 'ENGAGED', command: 'set_weight', origin: 'other-client' });
     } finally {
       client.off('message', onMessage);
     }
