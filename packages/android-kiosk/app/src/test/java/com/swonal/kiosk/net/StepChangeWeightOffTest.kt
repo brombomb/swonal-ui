@@ -2688,6 +2688,30 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a Work-In rotation from a phone while the board link is down owes the partner's weight and tells the lifter`() = withRepo {
+        startRepo()
+        val sessionId = workInFreeLift()
+        daemonReports(weightOn = false, linkLost = true)
+        clearCommands()
+        messages.clear()
+        withEmbeddedServer { port ->
+            val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 50.0)
+            assertEquals(201, code, "$body")
+            assertEquals(userId("Bea"), body["partnerRotation"]!!.jsonObject["rotatedToUserId"]!!.jsonPrimitive.content)
+        }
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+        awaitOwedWeight(50.0)
+        withTimeout(5_000) { while (LOAD_REFUSED_MOTOR_LINK !in messages) delay(20) }
+        assertEquals(emptyList<JsonObject>(), commands("set_weight"), "nothing goes out while the link is down")
+        val told = messages.size
+
+        // Delivered quietly once the link is back with the weight off.
+        streamFrames(weightOn = false, forMs = 5_000) { commands("set_weight").isNotEmpty() }
+        assertEquals(listOf("set_weight:50.0!"), motorLog().filter { it.startsWith("set_weight") })
+        assertEquals(told, messages.size, "$messages")
+    }
+
+    @Test
     fun `a lifter picked after a phone's Work-In rotation never gets the partner's weight`() = withRepo {
         startRepo()
         val sessionId = workInFreeLift()

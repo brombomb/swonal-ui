@@ -2922,10 +2922,12 @@ class SwonalRepository(
      * null if it no longer applies), sent if the weight reads off, else owed until it does
      * ([deliverOwedWeight]), as a refused weight is; for [userId] only ([lifterWeightSeq]). If the
      * latest frame already shows it, nothing is sent, but a weight owed before it is dropped. Owed
-     * quietly: the lifter isn't told the motor link is down for a weight they didn't ask for.
+     * and the lifter told while the daemon reports its board link down, as with the kiosk's own
+     * rotation ([oweWeightUntilLinkBack]); owed quietly under load.
      * Nothing if a newer switch was asked for since, or the kiosk is locked.
      */
     private fun applyWorkInWeight(seq: Long, userId: String, load: () -> WeightCommand?) {
+        var message: String? = null
         synchronized(telemetryLock) {
             synchronized(weightSendLock) {
                 if (switchUserSeq.get() != seq || _uiStateFlow.value.authRequired) return
@@ -2937,14 +2939,18 @@ class SwonalRepository(
                     owedWeight = null
                     weightIntentSeq.incrementAndGet()
                 } else {
-                    val sent = !isWeightCurrentlyEngaged() &&
-                        setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false) == MotorSend.SENT
-                    if (!sent) owedWeight = OwedWeight(weightIntentSeq.incrementAndGet(), c)
+                    val result = if (isWeightCurrentlyEngaged()) MotorSend.REFUSED
+                    else setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false)
+                    if (result != MotorSend.SENT) owedWeight = OwedWeight(weightIntentSeq.incrementAndGet(), c)
+                    if (result == MotorSend.NO_LINK && motorBoardLinkLost()) {
+                        message = loadRefusedMessage(LOAD_REFUSED_LINK_LOST, monotonicNowMs())
+                    }
                 }
                 lifterWeightSeq = weightIntentSeq.get()
                 lifterWeightUserId = userId
             }
         }
+        message?.let { _effectsFlow.tryEmit(KioskEffect.ShowMessage(it)) }
     }
 
     /**
@@ -3156,7 +3162,8 @@ class SwonalRepository(
      * @param owedIfLinkLost false for a weight whose caller deals with the board link being down
      *   itself: a step, exercise or workout change's own (see [sendAttachmentAndWeight]: the change
      *   is held, and the lifter told), the engine's Work-In partner weight (the set's log follows it
-     *   up), and one a refusal left owed ([deliverOwedWeight]).
+     *   up), a phone's Work-In partner weight ([applyWorkInWeight] owes it and tells the lifter
+     *   itself), and one a refusal left owed ([deliverOwedWeight]).
      * @return [MotorSend.REFUSED] if locked, or the weight reads on with `allowWhileEngaged = false`;
      *   [MotorSend.NO_LINK] if no link was up to carry it; [MotorSend.SENT] otherwise.
      */
