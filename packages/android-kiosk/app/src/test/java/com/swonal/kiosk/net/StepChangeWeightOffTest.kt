@@ -2316,6 +2316,61 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a stale frame showing the kiosk's last weight doesn't vouch for it after a send for another load`() = withRepo {
+        startRepo()
+        fun frame(on: Boolean, lb: Double) =
+            """{"type":"telemetry","weight_enabled":$on,"accessory":"HANDLES","target_weight_lb":$lb}"""
+        daemonSends(frame(on = false, lb = 50.0))
+        withTimeout(5_000) { while (repo.telemetryFlow.value.targetWeightLb != 50.0 || !repo.weightOffConfirmedForTest()) delay(10) }
+        clearCommands()
+        // Next (60), then Prev (50) within one frame: both go out flagged.
+        assertEquals(MotorSend.SENT, repo.setWeight(60.0, allowWhileEngaged = false))
+        assertEquals(MotorSend.SENT, repo.setWeight(50.0, allowWhileEngaged = false))
+        withTimeout(5_000) { while (commands("set_weight").size < 2) delay(10) }
+        assertEquals(listOf("set_weight:60.0!", "set_weight:50.0!"), motorLog().filter { it.startsWith("set_weight") })
+        // A frame built before the daemon ran either still shows 50; then the daemon applies 60 and
+        // a Smart Handle press engages.
+        daemonSends(frame(on = false, lb = 50.0))
+        daemonSends(frame(on = true, lb = 60.0))
+        withTimeout(5_000) { while (!repo.telemetryFlow.value.weightEnabled) delay(10) }
+        // The queued 50 is refused: the motor stays at 60 while 50 is shown, so it is owed.
+        daemonSends("""{"type":"error","code":"ENGAGED","command":"set_weight","message":"Refused: weight is engaged"}""")
+        awaitOwedWeight(50.0)
+    }
+
+    @Test
+    fun `a frame showing the kiosk's weight after its previous one showed in still retires it`() = withRepo {
+        startRepo()
+        fun frame(on: Boolean, lb: Double) =
+            """{"type":"telemetry","weight_enabled":$on,"accessory":"HANDLES","target_weight_lb":$lb}"""
+        daemonSends(frame(on = false, lb = 25.0))
+        withTimeout(5_000) { while (repo.telemetryFlow.value.targetWeightLb != 25.0 || !repo.weightOffConfirmedForTest()) delay(10) }
+        clearCommands()
+        assertEquals(MotorSend.SENT, repo.setWeight(50.0, allowWhileEngaged = false))
+        withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(10) }
+        daemonSends(frame(on = false, lb = 50.0))
+        // A frame showing 50 has gone through before the next send (the one after it is handled
+        // after it, in order).
+        daemonSends(frame(on = true, lb = 50.0))
+        withTimeout(5_000) { while (!repo.telemetryFlow.value.weightEnabled) delay(10) }
+        daemonSends(frame(on = false, lb = 50.0))
+        withTimeout(5_000) { while (repo.telemetryFlow.value.weightEnabled || !repo.weightOffConfirmedForTest()) delay(10) }
+        // The next weight (another load): a frame showing it, built after the one that showed 50, has
+        // it in. Then another client's pick (55) and an engage.
+        assertEquals(MotorSend.SENT, repo.setWeight(60.0, allowWhileEngaged = false))
+        withTimeout(5_000) { while (commands("set_weight").size < 2) delay(10) }
+        daemonSends(frame(on = false, lb = 60.0))
+        daemonSends(frame(on = false, lb = 55.0))
+        daemonSends(frame(on = true, lb = 55.0))
+        withTimeout(5_000) { while (!repo.telemetryFlow.value.weightEnabled) delay(10) }
+        assertTrue(!repo.loadRefusalBackoffForTest(), "a backoff ran before the refusal")
+        // Another client's refusal, unmarked: not the kiosk's 60, which went in.
+        daemonSends("""{"type":"error","code":"ENGAGED","command":"set_weight","message":"Refused: weight is engaged"}""")
+        withTimeout(5_000) { while (!repo.loadRefusalBackoffForTest()) delay(5) }
+        assertNull(repo.owedWeightForTest(), "the kiosk owes a weight that went in, over another client's newer pick")
+    }
+
+    @Test
     fun `a refusal of the kiosk's flagged weight no frame has shown yet still owes it`() = withRepo {
         startRepo()
         fun frame(on: Boolean, lb: Double) =

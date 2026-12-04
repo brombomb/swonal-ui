@@ -2989,7 +2989,8 @@ class SwonalRepository(
 
     /**
      * A `set_weight` that went out: its [weightIntentSeq], connection, time, whether it was flagged,
-     * and [lastWeightLoad] as it went out ([loadBefore]).
+     * and [lastWeightLoad] as it went out ([loadBefore]), with the link whose frame had shown that
+     * load go in by then ([loadBeforeShownOn], or null: see [lastWeightLoadShownOn]).
      */
     private class WeightSend(
         val seq: Long,
@@ -2997,7 +2998,8 @@ class SwonalRepository(
         val atMs: Long,
         val requireDisengaged: Boolean,
         val command: WeightCommand,
-        val loadBefore: WeightCommand?
+        val loadBefore: WeightCommand?,
+        val loadBeforeShownOn: WebSocket?
     )
 
     /** The last `set_weight` that went out ([setWeight], [carryOwedWeight]). Guarded by [weightSendLock]. */
@@ -3009,6 +3011,13 @@ class SwonalRepository(
      * Guarded by [weightSendLock].
      */
     private var lastWeightLoad: WeightCommand? = null
+
+    /**
+     * The link on which a live frame showed [lastWeightLoad]'s send go in ([retireShownWeightSend]),
+     * or null if none did yet. Every later frame on that link was built after it, so one showing
+     * another load shows a newer send. Guarded by [weightSendLock].
+     */
+    private var lastWeightLoadShownOn: WebSocket? = null
 
     /** A weight the daemon refused, owed while it is still the newest ([seq] = [weightIntentSeq]). */
     private class OwedWeight(val seq: Long, val command: WeightCommand)
@@ -3040,6 +3049,7 @@ class SwonalRepository(
             }
             lastWeightSend = null
             lastWeightLoad = sent.loadBefore
+            lastWeightLoadShownOn = sent.loadBeforeShownOn
             true
         }
     }
@@ -3071,8 +3081,12 @@ class SwonalRepository(
     private fun noteWeightSent(via: WebSocket, atMs: Long, command: WeightCommand, requireDisengaged: Boolean): Long {
         afterWeightSentForTest?.invoke()
         val seq = weightIntentSeq.incrementAndGet()
-        lastWeightSend = WeightSend(seq, via, atMs, requireDisengaged, command, loadBefore = lastWeightLoad)
+        lastWeightSend = WeightSend(
+            seq, via, atMs, requireDisengaged, command,
+            loadBefore = lastWeightLoad, loadBeforeShownOn = lastWeightLoadShownOn
+        )
         lastWeightLoad = command
+        lastWeightLoadShownOn = null
         return seq
     }
 
@@ -3714,9 +3728,14 @@ class SwonalRepository(
      * `set_weight` that link carried ([lastWeightSend]) whose load the frame shows has gone in (the
      * daemon runs commands in order; or the motor had that load already, and a refusal would cost
      * nothing), so no later refusal is its own. It is retired: an unmarked refusal of another
-     * client's load (`server-app` sends a second refusal to every client unmarked) owes nothing
-     * ([oweRefusedWeight]). Unflagged sends are kept for [takeUnflaggedWeightRefusal]. Takes
-     * [weightSendLock] (allowed under [telemetryLock]); no I/O.
+     * client's load (`server-app` can send a second refusal unmarked) owes nothing
+     * ([oweRefusedWeight]). Unflagged sends are kept for [takeUnflaggedWeightRefusal].
+     *
+     * The frame counts only if it can't predate the send before it ([WeightSend.loadBefore]): that
+     * one asked for the same load (or there was none), or a frame on this link had already shown it
+     * go in. Otherwise a frame built before both (Next, then Prev within one frame) can show the old
+     * load, while the motor takes the first send and refuses this one. Takes [weightSendLock]
+     * (allowed under [telemetryLock]); no I/O.
      */
     private fun retireShownWeightSend(frame: TelemetryFrame, source: TelemetrySource) {
         val via = when (source) {
@@ -3726,7 +3745,11 @@ class SwonalRepository(
         } ?: return
         synchronized(weightSendLock) {
             val sent = lastWeightSend ?: return
-            if (sent.requireDisengaged && sent.via === via && sent.command.isShownBy(frame)) lastWeightSend = null
+            if (!sent.requireDisengaged || sent.via !== via || !sent.command.isShownBy(frame)) return
+            val afterLoadBefore = sent.loadBefore?.isSameLoadAs(sent.command) != false || sent.loadBeforeShownOn === via
+            if (!afterLoadBefore) return
+            lastWeightSend = null
+            lastWeightLoadShownOn = via
         }
     }
 
@@ -3748,6 +3771,7 @@ class SwonalRepository(
         // Each send counts once. The motor kept the load it had.
         lastWeightSend = null
         lastWeightLoad = sent.loadBefore
+        lastWeightLoadShownOn = sent.loadBeforeShownOn
         if (sent.seq != weightIntentSeq.get()) return false
         // Not the optimistic copy shown (setWeight already put this load on it): the daemon's own.
         val reported = if (viaLocal) localDaemon.lastLocalTelemetry.value else lastServerLiveFrame
