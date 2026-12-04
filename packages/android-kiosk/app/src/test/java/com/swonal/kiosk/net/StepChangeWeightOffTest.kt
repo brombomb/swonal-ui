@@ -2846,6 +2846,38 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a lifter picked while the kiosk's own Work-In set saves keeps their turn, reps and weight`() = withRepo {
+        startRepo()
+        workInFreeLift()
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false))
+        clearCommands()
+        var picked = false
+        // After Alex's set is saved, before the engine decides the rotation: Bea is picked and
+        // counts 3 reps of her own.
+        repo.localEngine.beforeWorkInRotationForTest = {
+            repo.localEngine.beforeWorkInRotationForTest = null
+            repo.switchUser(userId("Bea"))
+            withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+            listOf(0, 1, 2, 3).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+            assertEquals(3, repo.setRepCountFlow.value)
+            picked = true
+        }
+        val finished = CompletableDeferred<Unit>()
+        repo.beforeLogSetFinishForTest = { finished.complete(Unit) }
+        repo.logCompletedSet(8)
+        withTimeout(5_000) { finished.await() }
+        assertTrue(picked, "the pick ran inside the log")
+        assertEquals(1, allSetLogs().size)
+        delay(300) // room for a rotation, a reset or a weight to go out
+        assertEquals(userId("Bea"), repo.uiStateFlow.value.activeUser?.id, "the pick stands")
+        assertEquals(userId("Bea"), repo.localEngine.getSessionState().activeUserId)
+        assertEquals(3, repo.setRepCountFlow.value, "Bea's reps are still hers")
+        assertTrue("reset_reps" !in commandTypes(), "${commandTypes()}")
+        assertEquals(emptyList<JsonObject>(), commands("set_weight"))
+        assertNull(repo.owedWeightForTest())
+    }
+
+    @Test
     fun `a lifter tapped while a phone's set is refreshing keeps the kiosk over the Work-In rotation`() = withRepo {
         startRepo()
         val sessionId = workInFreeLift()

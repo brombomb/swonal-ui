@@ -614,6 +614,62 @@ class LocalWorkoutEngineTest {
     }
 
     @Test
+    fun `a lifter picked while a Work-In set saves keeps their turn, with no weight or rep reset`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val state = engine.getAppState(daemonConnected = true)
+        val (alex, taylor) = state.users
+        val bench = state.exercises.first { it.name == "Bench Press" }
+        val session = engine.createSession(alex.id, templateId = null)
+        engine.setPartnerMode(true, listOf(alex.id, taylor.id))
+        val lifterWeights = mutableListOf<String>()
+        engine = LocalWorkoutEngine(
+            db = db,
+            daemonSetWeight = { w, p, m -> daemonWeights += Triple(w, p, m) },
+            daemonResetReps = { repsResetCount++ },
+            daemonSetLifterWeight = { id, _, _, _ -> lifterWeights += id }
+        )
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        // Not a partner.
+        val cal = engine.createUser("Cal")
+
+        for (picked in listOf(taylor, cal)) {
+            engine.activateUser(alex)
+            engine.setActiveSession(session.id, null)
+            engine.setPartnerMode(true, listOf(alex.id, taylor.id))
+            var hookRan = false
+            // The pick lands after the set is saved, before the rotation is decided.
+            engine.beforeWorkInRotationForTest = {
+                hookRan = true
+                engine.activateUser(picked)
+                engine.persistCurrentActiveUser()
+            }
+            val res = engine.logSet(
+                sessionId = session.id, userId = alex.id, exerciseId = bench.id, setNumber = 1,
+                weightLb = 85.0, repsCompleted = 8
+            )
+            assertTrue(hookRan)
+            assertNull(res.partnerRotation, picked.name)
+            assertEquals(picked.id, engine.getSessionState().activeUserId, picked.name)
+            assertEquals(picked.id, db.getSetting(LocalWorkoutEngine.SETTING_ACTIVE_USER_ID), picked.name)
+        }
+        assertTrue(lifterWeights.isEmpty())
+        assertTrue(daemonWeights.isEmpty())
+        assertEquals(0, repsResetCount)
+
+        // With no pick, the same log still rotates, sends the partner's weight and resets reps.
+        engine.beforeWorkInRotationForTest = null
+        engine.activateUser(alex)
+        val res = engine.logSet(
+            sessionId = session.id, userId = alex.id, exerciseId = bench.id, setNumber = 2,
+            weightLb = 85.0, repsCompleted = 8
+        )
+        assertEquals(taylor.id, res.partnerRotation?.rotatedToUserId)
+        assertEquals(taylor.id, engine.getSessionState().activeUserId)
+        assertEquals(listOf(taylor.id), lifterWeights)
+        assertEquals(1, repsResetCount)
+    }
+
+    @Test
     fun `a lifter saved late doesn't overwrite a newer remote start's lifter`() = runBlocking {
         engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
         val (alex, taylor) = engine.getAppState(daemonConnected = true).users

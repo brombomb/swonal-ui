@@ -400,6 +400,7 @@ class SwonalRepository(
         daemonResetReps = {
             // A set logged through the engine ends the held set even while the kiosk is locked
             // (e.g. the companion logs it); only the board reset itself needs the unlocked kiosk.
+            // The kiosk's own log passes its own reset, skipped once a newer set began (logCompletedSetInternal).
             resetSetReps()
             resetBoardReps()
         },
@@ -5124,6 +5125,18 @@ class SwonalRepository(
 
             val restSec = step?.restSeconds ?: 60
             val setNumber = step?.setNumber ?: 1
+            // The set this log ends: its reps (and the board's counter) are reset only while it is
+            // still the current one. A lifter picked while it saves (a tap or a Companion switch)
+            // starts their own set, and their reps stay.
+            val genAtLog = current.claim.generation
+            val endLoggedSet = {
+                synchronized(telemetryLock) {
+                    if (setRepTracker.generation == genAtLog) {
+                        resetSetRepsLocked()
+                        resetBoardReps()
+                    }
+                }
+            }
 
             // Once more right before the write (after any Free Lift session creation): narrows the
             // window in which the set can end elsewhere. Closing it fully needs the server to
@@ -5143,7 +5156,8 @@ class SwonalRepository(
                     modifierPct = telemetry.modifierPct,
                     weightLb = telemetry.targetWeightLb,
                     repsCompleted = reps,
-                    restSeconds = restSec
+                    restSeconds = restSec,
+                    resetReps = endLoggedSet
                 )
             }.getOrElse { err ->
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(err.message ?: "Failed to log set"))
@@ -5154,8 +5168,10 @@ class SwonalRepository(
             // Free Lift stays on this exercise, so a tap from now on is for its next set. A routine
             // step counts once the routine has advanced from it (or holds it as logged), below.
             if (loggedSteps.isEmpty()) synchronized(telemetryLock) { countCommitted() }
-            // Logged (counted, entered or auto-logged): the next set starts at 0.
-            resetSetReps()
+            // Logged (counted, entered or auto-logged): the next set starts at 0. The engine has
+            // ended it already (endLoggedSet) unless a newer set began while it saved; this only
+            // covers a log that didn't reach it.
+            synchronized(telemetryLock) { if (setRepTracker.generation == genAtLog) resetSetRepsLocked() }
 
             emitLocalBroadcast("set_logged") {
                 // Who lifted (the row's userId is the session owner, not a Work-In partner or a
