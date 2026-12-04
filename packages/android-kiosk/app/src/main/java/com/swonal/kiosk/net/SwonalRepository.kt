@@ -5440,8 +5440,10 @@ class SwonalRepository(
      *   same exercise) is still saved, as the phone's, but leaves the step shown alone. [save]'s own errors are thrown.
      *   The response names a rotation only if one was started: not if another lifter was picked,
      *   or another switch requested, since the log began (one started can still be dropped, if
-     *   such a change applies before it publishes the partner). The kiosk's state is refreshed
-     *   ([refreshAppState]) before it returns.
+     *   such a change applies before it publishes the partner). With Work-In on and no rotation
+     *   named, it says the partner's turn is held ([SetLogResponse.partnerTurnHeld]), so the
+     *   logging web client loads no next step. The kiosk's state is refreshed ([refreshAppState])
+     *   before it returns.
      */
     suspend fun logRemoteSet(
         sessionId: String,
@@ -5582,7 +5584,12 @@ class SwonalRepository(
                     !it.isShownBy(frame)
             }
         }
-        return Result.success(resp.copy(partnerRotation = rotation?.takeIf { rotated }))
+        val applied = rotation?.takeIf { rotated }
+        // Work-In is on, but this log moved no one (the lifter it logged for isn't the active one,
+        // say a second client's log of a set the first already rotated, or its rotation didn't
+        // apply): the logging web client must not load its next step over the partner's turn.
+        val turnHeld = applied == null && localEngine.getSessionState().let { it.partnerModeEnabled && it.partnerUserIds.size >= 2 }
+        return Result.success(resp.copy(partnerRotation = applied, partnerTurnHeld = turnHeld))
     }
 
     /** Runs in [logRemoteSet] once its locked check after the save is done, before the board's rep reset. */

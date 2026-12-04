@@ -367,7 +367,13 @@ data class SetLogResponse(
     val setLog: SetLog,
     val newPr: Boolean = false,
     val totalVolume: Double = 0.0,
-    val partnerRotation: PartnerRotation? = null
+    val partnerRotation: PartnerRotation? = null,
+    /**
+     * Work-In is on but this set made no rotation (another client's log of the same set rotated
+     * first, another lifter's set, or a rotation the kiosk didn't apply): the partner's turn may
+     * already be loaded, so the logging web client loads no next step. As `server-app` answers.
+     */
+    val partnerTurnHeld: Boolean = false
 )
 
 @Serializable

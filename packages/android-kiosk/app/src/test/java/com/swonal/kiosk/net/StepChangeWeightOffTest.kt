@@ -2662,6 +2662,32 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a phone's Work-In set that rotates no one tells the web client the partner's turn is held`() = withRepo {
+        startRepo()
+        val sessionId = workInFreeLift()
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true))
+        val exerciseId = shownExerciseId()
+        withEmbeddedServer { port ->
+            // Two clients auto-log Alex's set: the first rotates to Bea.
+            val (code, body) = postSet(port, sessionId, userId("Alex"), exerciseId, weightLb = 50.0)
+            assertEquals(201, code, "$body")
+            assertEquals(userId("Bea"), body["partnerRotation"]!!.jsonObject["rotatedToUserId"]!!.jsonPrimitive.content)
+            assertEquals(false, body["partnerTurnHeld"]?.jsonPrimitive?.booleanOrNull, "$body")
+            withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+            // The second is for Alex, no longer active: no rotation, and Bea's turn is held.
+            val (code2, body2) = postSet(port, sessionId, userId("Alex"), exerciseId, weightLb = 50.0, setNumber = 2)
+            assertEquals(201, code2, "$body2")
+            assertTrue(body2["partnerRotation"].let { it == null || it is JsonNull }, "no rotation: $body2")
+            assertEquals(true, body2["partnerTurnHeld"]?.jsonPrimitive?.booleanOrNull, "$body2")
+            // Without Work-In, nothing is held.
+            repo.localEngine.setPartnerMode(false)
+            val (code3, body3) = postSet(port, sessionId, userId("Alex"), exerciseId, weightLb = 50.0, setNumber = 3)
+            assertEquals(201, code3, "$body3")
+            assertEquals(false, body3["partnerTurnHeld"]?.jsonPrimitive?.booleanOrNull, "$body3")
+        }
+    }
+
+    @Test
     fun `a lifter picked after a phone's Work-In rotation never gets the partner's weight`() = withRepo {
         startRepo()
         val sessionId = workInFreeLift()
@@ -2747,6 +2773,8 @@ class StepChangeWeightOffTest {
             val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 50.0)
             assertEquals(201, code, "$body")
             assertTrue(body["partnerRotation"].let { it == null || it is JsonNull }, "no rotation started: $body")
+            // Work-In is still on: the logging web client loads no next step.
+            assertEquals(true, body["partnerTurnHeld"]?.jsonPrimitive?.booleanOrNull, "$body")
         }
         // The hook runs before the response is sent, so it has run by now if it ever will.
         assertTrue(hookRan.isCompleted, "the phone's log never reached its Work-In rotation")
