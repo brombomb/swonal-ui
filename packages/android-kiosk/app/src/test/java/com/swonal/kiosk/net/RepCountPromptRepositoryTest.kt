@@ -1613,20 +1613,24 @@ class RepCountPromptRepositoryTest {
         val r = newRepo(scope, daemon)
         try {
             val sessionId = activeWorkout(r, daemon)
+            // Another lifter's open session, not the active one.
+            val otherId = runBlocking { r.localDb.createSession("u-sam", null) }.id
+            assertNotEquals(otherId, r.localEngine.getSessionState().activeSessionId)
             r.afterRemoteFinishCommitForTest = {
                 r.afterRemoteFinishCommitForTest = null
                 failCompletionWrites(r)
             }
-            // A's write has failed; before A puts the session back, another phone finishes some
-            // other session, one the kiosk doesn't have: it has nothing to do with this workout.
+            // A's write has failed; before A puts the session back, another phone finishes that
+            // other session: it has nothing to do with this workout.
             var other: SwonalRepository.RemoteFinish? = null
             r.beforePutBackForTest = {
                 r.beforePutBackForTest = null
                 allowCompletionWrites(r)
-                other = r.completeSessionUnlessLoaded("some-other-session")
+                other = r.completeSessionUnlessLoaded(otherId)
             }
             failedRemoteFinish(r, sessionId)
-            assertEquals(SwonalRepository.RemoteFinish.NotFound, other)
+            assertTrue(other is SwonalRepository.RemoteFinish.Completed, "the other session's finish did not complete: $other")
+            assertNotNull(runBlocking { r.localDb.getSessionWithLogs(otherId) }!!.completedAt)
             assertNull(runBlocking { r.localDb.getSessionWithLogs(sessionId) }!!.completedAt)
             assertEquals(sessionId, r.localEngine.getSessionState().activeSessionId, "the open workout was not put back")
             assertEquals(sessionId, r.uiStateFlow.value.sessionState.activeSessionId, "the kiosk no longer shows the open workout")
@@ -1825,11 +1829,14 @@ class RepCountPromptRepositoryTest {
         val logSetMutex = SwonalRepository::class.java.getDeclaredField("logSetMutex")
             .apply { isAccessible = true }.get(repo) as Mutex
         assertTrue(logSetMutex.tryLock())
+        val busy = CountDownLatch(1)
+        repo.onLogSetBusyForTest = { busy.countDown() }
         try {
             listOf(0 to true, 2 to true, 3 to true, 0 to false).forEach { (reps, on) ->
                 repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = on, repCount = reps))
             }
-            Thread.sleep(300) // the auto-log found the lock busy and its retry waits for it
+            // The auto-log found the lock busy and its retry waits for it.
+            assertTrue(busy.await(15, TimeUnit.SECONDS), "the auto-log never found the set-log lock busy")
             // Meanwhile the workout ends and the same routine starts again: same lifter, step 0, exercise.
             repo.finishWorkout()
             awaitTrue("workout finished") { repo.uiStateFlow.value.sessionState.activeSessionId == null }
@@ -1840,6 +1847,7 @@ class RepCountPromptRepositoryTest {
             assertEquals("ex-bench", repo.uiStateFlow.value.activeExerciseId)
             assertEquals(0, repo.uiStateFlow.value.currentStepIdx)
         } finally {
+            repo.onLogSetBusyForTest = null
             logSetMutex.unlock()
         }
         awaitTrue("message saying nothing was logged") {
