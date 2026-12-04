@@ -4016,6 +4016,7 @@ class StepChangeWeightOffTest {
             assertEquals(emptyList<String>(), attachmentCommands())
             assertTrue("disable_weight" !in commandTypes(), "a Companion cut the weight: ${commandTypes()}")
             assertEquals(disablesBefore, disableRequests())
+            assertEquals("HANDLES", repo.localDaemon.accessoryDeclaration().second, "the refused pick was declared")
 
             // Weight off: the lifter's pick, as from the kiosk (declared, then sent), with no error.
             received.clear()
@@ -4028,6 +4029,17 @@ class StepChangeWeightOffTest {
             assertTrue("disable_weight" !in commandTypes(), "${commandTypes()}")
             delay(150)
             assertTrue(received.ofType("error").isEmpty(), "${received.ofType("error")}")
+
+            // Locked, with the weight off: refused too, and the code says why. The refusal is decided
+            // before the reply, so nothing for it can still be on its way.
+            setLocked(true)
+            ws.send("""{"type":"set_accessory","accessory":"BAR","require_disengaged":true}""")
+            val locked = received.awaitError()
+            assertEquals("set_accessory", locked.str("command"))
+            assertEquals(EmbeddedSwonalServer.REFUSED_LOCKED, locked.str("code"))
+            assertTrue(attachmentCommands().none { it.endsWith(":BAR") }, "${attachmentCommands()}")
+            assertTrue(repo.localDaemon.accessoryDeclaration().second != "BAR", "the refused pick was declared")
+            setLocked(false)
             ws.close(1000, null)
         }
     }
@@ -4065,6 +4077,29 @@ class StepChangeWeightOffTest {
             }
             assertTrue(commands("set_accessory").single().requiresDisengaged(), "${commands("set_accessory")}")
             assertTrue(received.ofType("error").isEmpty(), "${received.ofType("error")}")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a Companion weight while the board link is down gets no error and is owed until the link is back`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            daemonReports(weightOn = false, linkLost = true)
+            clearCommands()
+            ws.send("""{"type":"set_weight","weight_lb":60}""")
+            // The server handles one socket's frames in order: once the ping after it is answered,
+            // the set_weight has been handled.
+            ws.send("""{"type":"ping"}""")
+            withTimeout(5_000) { while (received.ofType("pong").isEmpty()) delay(20) }
+            assertTrue(received.ofType("error").isEmpty(), "${received.ofType("error")}")
+            assertEquals(emptyList<JsonObject>(), commands("set_weight"))
+            assertEquals(60.0, repo.owedWeightForTest())
+            // The link is back with the weight off: the owed weight goes out, once, flagged.
+            streamFrames(weightOn = false, forMs = 5_000) { motorChanges().isNotEmpty() }
+            assertEquals(listOf("set_weight:60.0!"), motorLog())
             ws.close(1000, null)
         }
     }
