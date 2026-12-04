@@ -1133,6 +1133,140 @@ class RepCountPromptRepositoryTest {
         }
     }
 
+    /**
+     * Work-In (Alex and Sam, Alex lifting) on a started repository whose session A holds one set of
+     * Alex's (5 reps), with a "No reps counted" prompt open for Alex's next set. [body] gets the
+     * repository, the prompt's id, session A's id and a routine a client can start for Alex. Partner
+     * mode is turned on only after the first set, so that set rotates no one and the prompt is Alex's.
+     */
+    private fun withWorkInPrompt(body: (r: SwonalRepository, promptId: String, sessionA: String, templateId: String) -> Unit) {
+        val daemon = newLocalDaemon(scope)
+        val r = newRepo(scope, daemon)
+        try {
+            r.start()
+            connectWeightOff(daemon)
+            val promptId = openPromptWithoutWeightOn(r)
+            val sessionA = r.localEngine.getSessionState().activeSessionId!!
+            r.localEngine.setPartnerMode(true, listOf("u-alex", "u-sam"))
+            val s = r.localEngine.getSessionState()
+            assertTrue(s.partnerModeEnabled)
+            assertEquals("u-alex", s.activeUserId)
+            assertEquals(0, s.activePartnerIndex)
+            val tpl = runBlocking { r.localEngine.createTemplate("u-alex", "Bench", null, twoStepRoutine().blocks) }
+            body(r, promptId, sessionA, tpl.id)
+        } finally {
+            r.localEngine.beforeWorkInRotationForTest = null
+            r.beforeConfirmedCountSaveForTest = null
+            r.beforeSetWeightForTest = null
+            r.beforeLogSetFinishForTest = null
+            daemon.stop()
+        }
+    }
+
+    /**
+     * As [remoteStart], from inside a hook of a running log, where an assertion would only be caught
+     * as a failed log: null if the start never went ahead.
+     */
+    private suspend fun remoteStartInHook(r: SwonalRepository, userId: String, templateId: String?): SwonalRepository.RemoteStart? {
+        val deadline = System.currentTimeMillis() + 15_000L
+        while (System.currentTimeMillis() < deadline) {
+            val result = r.createSessionUnlessLoaded(userId, templateId)
+            if (result !is SwonalRepository.RemoteStart.Refused) return result
+            delay(20)
+        }
+        return null
+    }
+
+    private fun logSetMutexOf(r: SwonalRepository): Mutex =
+        SwonalRepository::class.java.getDeclaredField("logSetMutex").apply { isAccessible = true }.get(r) as Mutex
+
+    private fun repsIn(r: SwonalRepository, sessionId: String): List<Int> =
+        runBlocking { r.localEngine.db.getSessionWithLogs(sessionId) }!!.setLogs.map { it.repsCompleted }
+
+    @Test
+    fun `with Work-In, a client's workout start before a confirmed count's last check saves nothing and rotates no one`() =
+        withWorkInPrompt { r, promptId, sessionA, templateId ->
+            val started = AtomicReference<SwonalRepository.RemoteStart?>(null)
+            val startRan = CountDownLatch(1)
+            val rotationReached = AtomicBoolean(false)
+            val weightSends = AtomicInteger(0)
+            r.localEngine.beforeWorkInRotationForTest = { rotationReached.set(true) }
+            r.beforeSetWeightForTest = { weightSends.incrementAndGet() }
+            // The confirmed count's log holds the set-log lock and its session (A) is ready; its last
+            // check (stillValidAtSave, under telemetryLock) has not run yet. A phone starts a workout
+            // for Alex now (session B): same lifter, so only the session tells the two sets apart.
+            // The start ends the set shown, which both the last check and the claim check after it
+            // then refuse.
+            r.beforeConfirmedCountSaveForTest = {
+                r.beforeConfirmedCountSaveForTest = null
+                try {
+                    started.set(remoteStartInHook(r, "u-alex", templateId))
+                } finally {
+                    startRan.countDown()
+                }
+            }
+            r.confirmRepCount(8, promptId)
+            assertTrue(startRan.await(20, TimeUnit.SECONDS), "the log never reached its last check")
+            val mutex = logSetMutexOf(r)
+            awaitTrue("the log finished") { !mutex.isLocked }
+
+            val start = started.get()
+            assertTrue(start is SwonalRepository.RemoteStart.Created, "the start did not go ahead: $start")
+            val sessionB = (start as SwonalRepository.RemoteStart.Created).session.id
+            assertNotEquals(sessionA, sessionB)
+            assertEquals(listOf(5), repsIn(r, sessionA), "Alex's prompted count was saved into session A")
+            assertEquals(emptyList<Int>(), repsIn(r, sessionB), "Alex's prompted count was saved into the new session")
+            assertEquals(listOf(5), loggedReps.toList())
+            assertFalse(rotationReached.get(), "a set was saved")
+            val s = r.localEngine.getSessionState()
+            assertEquals(sessionB, s.activeSessionId)
+            assertEquals("u-alex", s.activeUserId, "the Work-In turn rotated")
+            assertEquals(0, s.activePartnerIndex, "the Work-In turn rotated")
+            assertEquals(0, weightSends.get(), "a weight was sent")
+            awaitTrue("the kiosk saying nothing was logged") {
+                effects.any { it is KioskEffect.ShowMessage && it.message.contains("Nothing was logged") }
+            }
+        }
+
+    @Test
+    fun `with Work-In, a client's workout start while a confirmed count saves keeps the set in its session and rotates no one`() =
+        withWorkInPrompt { r, promptId, sessionA, templateId ->
+            val started = AtomicReference<SwonalRepository.RemoteStart?>(null)
+            val startRan = CountDownLatch(1)
+            val logFinishing = CountDownLatch(1)
+            val weightSends = AtomicInteger(0)
+            r.beforeSetWeightForTest = { weightSends.incrementAndGet() }
+            r.beforeLogSetFinishForTest = { logFinishing.countDown() }
+            // The confirmed count passed its last check and its set is saved in session A; the
+            // engine's Work-In rotation is next. A phone starts a workout for Alex now (session B).
+            r.localEngine.beforeWorkInRotationForTest = {
+                r.localEngine.beforeWorkInRotationForTest = null
+                try {
+                    started.set(remoteStartInHook(r, "u-alex", templateId))
+                } finally {
+                    startRan.countDown()
+                }
+            }
+            r.confirmRepCount(8, promptId)
+            assertTrue(startRan.await(20, TimeUnit.SECONDS), "the log never reached the Work-In rotation")
+            assertTrue(logFinishing.await(20, TimeUnit.SECONDS), "the log did not finish with its set saved")
+            val mutex = logSetMutexOf(r)
+            awaitTrue("the log finished") { !mutex.isLocked }
+
+            val start = started.get()
+            assertTrue(start is SwonalRepository.RemoteStart.Created, "the start did not go ahead: $start")
+            val sessionB = (start as SwonalRepository.RemoteStart.Created).session.id
+            assertNotEquals(sessionA, sessionB)
+            assertEquals(listOf(5, 8), repsIn(r, sessionA), "Alex's prompted count is not in session A")
+            assertEquals(emptyList<Int>(), repsIn(r, sessionB), "Alex's prompted count went into the new session")
+            awaitTrue("the set's broadcast") { loggedReps.toList() == listOf(5, 8) }
+            val s = r.localEngine.getSessionState()
+            assertEquals(sessionB, s.activeSessionId)
+            assertEquals("u-alex", s.activeUserId, "session A's set rotated session B's lifter")
+            assertEquals(0, s.activePartnerIndex, "session A's set rotated session B's lifter")
+            assertEquals(0, weightSends.get(), "a weight was sent for session A's set")
+        }
+
     @Test
     fun `a Log Set tap between a client's complete route and the engine's completion logs nothing`() {
         // Started (as on the Tonal), so the daemon's frames count as fresh for the route's weight check.
