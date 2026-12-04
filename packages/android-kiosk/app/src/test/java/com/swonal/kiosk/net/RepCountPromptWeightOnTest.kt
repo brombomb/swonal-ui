@@ -150,6 +150,28 @@ class RepCountPromptWeightOnTest {
     }
 
     @Test
+    fun `the set changes while the log waits for the weight to go off - no prompt for the old set`() {
+        logWhileWeightOnTapUnresolved {
+            // A phone's log of the set shown uses its reps up while the log waits.
+            repo.resetReps()
+        }
+        awaitTrue("message that the set changed") {
+            effects.any { it is KioskEffect.ShowMessage && it.message.contains("Nothing was logged") }
+        }
+        Thread.sleep(200)
+        assertTrue(effects.none { it is KioskEffect.ConfirmReps }, "prompt opened for a set that ended: $effects")
+        assertTrue(loggedReps.isEmpty())
+    }
+
+    @Test
+    fun `the set stays the same while the log waits for the weight to go off - the prompt opens`() {
+        logWhileWeightOnTapUnresolved {}
+        awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
+        assertEquals(0, nothingLoggedMessages(), "unexpected message: $effects")
+        assertTrue(loggedReps.isEmpty())
+    }
+
+    @Test
     fun `the weight comes on while the prompt is open - it closes and its count is not logged`() {
         connectStreamingOff()
         repo.logCompletedSet()
@@ -557,6 +579,31 @@ class RepCountPromptWeightOnTest {
         awaitTrue("the fresh frame in") { localDaemon.isLastTelemetryFresh(200L) }
         assertTrue(repo.repPromptMayStayOpen(), "fresh frames read the weight off: the prompt may stay open")
         assertTrue(effects.none { it is KioskEffect.DismissRepPrompt })
+    }
+
+    /**
+     * Taps Log Set with nothing counted right after a Weight On tap no frame has answered: the log
+     * waits for a frame past the engage settle window (disableWeightForChange). [meanwhile] runs
+     * during that wait, then a frame reading the weight off ends it.
+     */
+    private fun logWhileWeightOnTapUnresolved(meanwhile: () -> Unit) {
+        wsFrames = listOf(telemetry(weightEnabled = false))
+        repo.start()
+        awaitTrue("local link up and reconciled, and the kiosk confirms the weight off") {
+            localDaemon.connected.value && localDaemon.hasReconciledCurrentConnection() &&
+                localDaemon.lastLocalTelemetry.value != null && repo.weightOffConfirmedForTest()
+        }
+        repo.toggleWeight()
+        awaitTrue("enable_weight sent to the daemon") { received.any { "enable_weight" in it } }
+        val tappedAt = System.currentTimeMillis()
+        repo.logCompletedSet()
+        awaitTrue("disable_weight sent by the log") { received.any { "disable_weight" in it } }
+        Thread.sleep(150)
+        assertTrue(effects.isEmpty(), "the log did not wait for the engage to resolve: $effects")
+        meanwhile()
+        // Past the settle window, inside the log's wait: a frame reads the weight off.
+        Thread.sleep((MotorAccessoryGate.ENGAGE_SETTLE_MS + 150L - (System.currentTimeMillis() - tappedAt)).coerceAtLeast(0L))
+        sendFrame(telemetry(weightEnabled = false))
     }
 
     private fun sendFrame(frame: String) {

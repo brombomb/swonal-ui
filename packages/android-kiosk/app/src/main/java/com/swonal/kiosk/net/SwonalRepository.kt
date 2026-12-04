@@ -2410,6 +2410,18 @@ class SwonalRepository(
         }
 
     /**
+     * Whether the set [claim] was taken for has ended since: the set shown now (synced first, so a
+     * step or exercise change no frame has seen yet counts) has another generation, or the workout
+     * ended or was replaced. Never suspends; safe under [telemetryLock].
+     */
+    private fun setEndedSince(claim: SetClaim): Boolean =
+        synchronized(telemetryLock) {
+            val ui = _uiStateFlow.value
+            syncSetRepKey(ui).claim.generation != claim.generation ||
+                !SetRepTracker.isSameWorkout(claim.sessionId, ui.sessionState.activeSessionId)
+        }
+
+    /**
      * Start the next set's rep count at 0 (set logged, reps reset, workout ended). The set an open
      * "No reps counted" prompt asks about is used up too (e.g. logged from the companion): the prompt
      * closes ([dismissRepPromptLocked]: it is modal and covers WEIGHT OFF), and a count confirmed in
@@ -5231,6 +5243,10 @@ class SwonalRepository(
                             // may have engaged it since).
                             motorLinkExpected() && !weightOffConfirmed(monotonicNowMs()) && !localFrameFresh() ->
                                 WEIGHT_STATE_UNKNOWN_NO_PROMPT
+                            // The set ended or changed while the release was awaited (a step or
+                            // exercise change that waited for the weight to go off, a phone's log,
+                            // a workout started or finished): a prompt for it would only be refused.
+                            setEndedSince(current.claim) -> SET_CHANGED_BEFORE_PROMPT
                             else -> {
                                 // Claimed before the release: if the set ends meanwhile, the
                                 // entered count is not logged.
@@ -6738,6 +6754,7 @@ class SwonalRepository(
         /** safety_event reason for a button engage the daemon held (expect_accessory, see declareAccessory). */
         const val ACCESSORY_PENDING = "ACCESSORY_PENDING"
         private const val PROMPT_SET_CHANGED = "The set changed while the rep prompt was open. Nothing was logged."
+        private const val SET_CHANGED_BEFORE_PROMPT = "The set changed before the rep prompt opened. Nothing was logged."
         private const val RELEASE_FAILED = "Could not release the weight. Tap WEIGHT OFF, then log the set again."
         private const val NO_TELEMETRY =
             "Can't confirm the weight is off: no motor telemetry. Check the daemon, then log the set again."
