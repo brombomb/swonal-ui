@@ -3881,10 +3881,10 @@ class SwonalRepository(
             val current = switchUserMutex.withLock {
                 if (switchUserSeq.get() != seq) return@withLock false
                 // The new lifter's default can change the current exercise's attachment. Loaded
-                // before they are shown, so the commit below follows without waiting on anything:
-                // the step never shows their attachment while the motor and the daemon's
-                // declaration still have the previous lifter's. Also before the slower user-scoped
-                // refresh (music can take seconds).
+                // before they are shown, so the commit below follows without waiting on anything
+                // (their save for the next launch comes after the commit): the step never shows
+                // their attachment while the motor and the daemon's declaration still have the
+                // previous lifter's. Also before the slower user-scoped refresh (music can take seconds).
                 loadPreferredAccessories(listOf(userId))
                 afterSwitchAccessoriesLoadedForTest?.invoke()
                 if (switchUserSeq.get() != seq) return@withLock false
@@ -3908,9 +3908,6 @@ class SwonalRepository(
                     val nextState = user?.let { localEngine.activateUser(it) } ?: localEngine.getSessionState()
                     _uiStateFlow.update { it.copy(sessionState = nextState) }
                 }
-                // The new lifter is published: a failed save of them for the next launch must not stop
-                // the handover below (attachment commit, server notify, refresh) or crash the kiosk.
-                if (user != null) saveAfterPublish("Active lifter not saved") { localEngine.persistCurrentActiveUser() }
                 afterSwitchPublishedForTest?.invoke()
                 // The held count belongs to the previous user: drop it now, not on the next telemetry frame.
                 syncSetRepKey()
@@ -3943,6 +3940,12 @@ class SwonalRepository(
                         }
                     }
                 }
+                // Saved for the next launch only once the attachment is committed: the save can wait
+                // on the DB, and the motor and the daemon's declaration must not keep the previous
+                // lifter's attachment meanwhile. Saved even if a newer switch overtook the commit:
+                // this lifter was published. A failed save must not stop the rest of the handover
+                // (server notify, refresh) or crash the kiosk.
+                if (user != null) saveAfterPublish("Active lifter not saved") { localEngine.persistCurrentActiveUser() }
                 true
             }
             // Overtaken while it ran: the newer switch does the refresh and the weight suggestion.
@@ -3969,7 +3972,10 @@ class SwonalRepository(
     /** Runs in [switchUser] once the new lifter's default attachment is loaded, before they are published. */
     internal var afterSwitchAccessoriesLoadedForTest: (suspend () -> Unit)? = null
 
-    /** Runs in [switchUser] just after the new lifter is published, before the rest of the commit. */
+    /**
+     * Runs in [switchUser] just after the new lifter is published, before the rest of the commit
+     * (the attachment commit, then the lifter's save for the next launch).
+     */
     internal var afterSwitchPublishedForTest: (() -> Unit)? = null
 
     /** Identifies the routine step (or free lift) now: a routine ending or starting changes it too. */

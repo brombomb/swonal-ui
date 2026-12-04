@@ -1427,6 +1427,40 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a lifter switch declares the new lifter's attachment before it waits on their save`() = withRepo {
+        startRepo()
+        startRoutine()
+        // Bea defaults to the rope; the bench step shows the handles for Alex.
+        repo.localEngine.setPreferredAccessory(userId("Bea"), "ROPE")
+        whileDaemonStreams(weightOn = false) {
+            clearCommands()
+            val saveRan = CompletableDeferred<Unit>()
+            val shownDuringSave = AtomicReference<String?>(null)
+            val declaredDuringSave = AtomicBoolean(false)
+            // The save waits (a slow or contended DB write): the screen already shows Bea's rope,
+            // and the daemon must already have it declared, or an engage meanwhile would load it
+            // under the handles' declaration.
+            repo.localEngine.beforePersistActiveUserForTest = {
+                repo.localEngine.beforePersistActiveUserForTest = null
+                shownDuringSave.set(repo.uiStateFlow.value.activeAccessory)
+                declaredDuringSave.set(
+                    withTimeoutOrNull(2_000) { while ("expect:ROPE" !in attachmentCommands()) delay(20) } != null
+                )
+                saveRan.complete(Unit)
+            }
+            try {
+                repo.switchUser(userId("Bea"))
+                withTimeout(10_000) { saveRan.await() }
+            } finally {
+                repo.localEngine.beforePersistActiveUserForTest = null
+            }
+            assertEquals("ROPE", shownDuringSave.get())
+            assertTrue(declaredDuringSave.get(), "the rope wasn't declared while the save waited: ${attachmentCommands()}")
+            withTimeout(5_000) { while (savedLifter() != userId("Bea")) delay(20) }
+        }
+    }
+
+    @Test
     fun `a phone's session start whose saved-lifter write fails is still created and shown`() = withRepo {
         startRepo()
         startRoutine()
