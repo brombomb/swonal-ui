@@ -13,6 +13,7 @@ import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -512,6 +513,27 @@ class LocalWorkoutEngineTest {
         val ok = engine.createTemplate(alex.id, "Fine routine", null, singleItemBlock(valid.id))
         assertEquals(ok.id, engine.queueTemplate(ok.id, alex.id)?.templateId)
         assertEquals(ok.id, engine.getSessionState().queuedWorkout?.templateId)
+    }
+
+    @Test
+    fun `a routine queued twice in the same millisecond gets a distinct queuedAt, so clearing the first keeps the second`() = runBlocking<Unit> {
+        val frozenMs = 1_800_000_000_000L
+        engine = LocalWorkoutEngine(db = db, queuedAtClockMs = { frozenMs })
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val alex = engine.listUsers()[0]
+        val valid = engine.getAppState(daemonConnected = true).exercises.first()
+        val tpl = engine.createTemplate(alex.id, "Twice", null, singleItemBlock(valid.id))
+
+        val a = engine.queueTemplate(tpl.id, alex.id)!!
+        val b = engine.queueTemplate(tpl.id, alex.id)!!
+        assertNotEquals(a.queuedAt, b.queuedAt)
+        assertTrue(IsoTime.parseUtcMs(b.queuedAt) > IsoTime.parseUtcMs(a.queuedAt))
+
+        // The start of A clears only A: B, queued after it, stays.
+        assertFalse(engine.clearQueuedWorkoutIf(a))
+        assertEquals(b, engine.getSessionState().queuedWorkout)
+        assertTrue(engine.clearQueuedWorkoutIf(b))
+        assertNull(engine.getSessionState().queuedWorkout)
     }
 
     @Test

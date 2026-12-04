@@ -62,7 +62,9 @@ class LocalWorkoutEngine(
      * check that the logged set is still the one shown ([logSet]'s `partnerWeightStillValid`),
      * for the callee to check together with its send.
      */
-    private val daemonSetLifterWeight: ((userId: String, weightLb: Double, profile: String, modifierPct: Int, stillValid: () -> Boolean) -> Unit)? = null
+    private val daemonSetLifterWeight: ((userId: String, weightLb: Double, profile: String, modifierPct: Int, stillValid: () -> Boolean) -> Unit)? = null,
+    /** The clock [queueTemplate] stamps queuedAt from; tests fix it. */
+    private val queuedAtClockMs: () -> Long = { System.currentTimeMillis() }
 ) {
     private val stateLock = Any()
     /**
@@ -485,6 +487,24 @@ class LocalWorkoutEngine(
 
     suspend fun deleteTemplate(templateId: String): Boolean = db.deleteTemplate(templateId)
 
+    private val queuedAtLock = Any()
+    /** The last queuedAt [nextQueuedAt] issued, in ms. Guarded by [queuedAtLock]. */
+    private var lastQueuedAtMs = 0L
+
+    /**
+     * queuedAt is a queued workout's identity: [clearQueuedWorkoutIf] and the server's clear compare
+     * it. Two of the same routine queued in the same millisecond would be equal payloads, so each
+     * one issued is at least a millisecond after the last. Takes no other lock and does no I/O.
+     */
+    private fun nextQueuedAt(): String {
+        val ms = synchronized(queuedAtLock) {
+            val now = queuedAtClockMs()
+            lastQueuedAtMs = if (now > lastQueuedAtMs) now else lastQueuedAtMs + 1
+            lastQueuedAtMs
+        }
+        return IsoTime.formatUtc(ms)
+    }
+
     suspend fun queueTemplate(templateId: String, userIdOverride: String? = null): QueuedWorkoutPayload? {
         val template = db.getTemplateById(templateId) ?: return null
         // The routine may predate validation, or one of its exercises was deleted since it was saved.
@@ -497,7 +517,7 @@ class LocalWorkoutEngine(
             templateName = template.name,
             description = template.description,
             blocks = template.blocks,
-            queuedAt = IsoTime.nowIso()
+            queuedAt = nextQueuedAt()
         )
         queueWorkout(payload)
         onSessionEvent(
