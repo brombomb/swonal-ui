@@ -3,6 +3,8 @@ package com.swonal.kiosk.net
 import android.content.Context
 import android.content.SharedPreferences
 import androidx.sqlite.execSQL
+import com.swonal.kiosk.engine.LocalWorkoutEngine
+import com.swonal.kiosk.model.QueuedWorkoutPayload
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.WorkoutBlock
@@ -20,10 +22,12 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -868,6 +872,123 @@ class RepCountPromptRepositoryTest {
         } finally {
             daemon.stop()
         }
+    }
+
+    /**
+     * Runs [start] (a routine start for [lifterId]) with its lifter save held at [inSave], the window
+     * between the routine being shown and the start's save. Returns once the save is written, plus
+     * room for anything the start does after it. [inSave] records; it must not assert (a failure in
+     * the save is only logged). A save made before the routine is shown (an earlier Free Lift log's)
+     * passes through.
+     */
+    private fun startWithSaveHeld(r: SwonalRepository, lifterId: String, start: () -> Unit, inSave: suspend () -> Unit) {
+        val ran = AtomicBoolean(false)
+        r.localEngine.beforePersistActiveUserForTest = hook@{
+            if (r.uiStateFlow.value.routineSteps.isEmpty()) return@hook
+            r.localEngine.beforePersistActiveUserForTest = null
+            try {
+                inSave()
+            } finally {
+                ran.set(true)
+            }
+        }
+        try {
+            start()
+            awaitTrue("the start's lifter save") { ran.get() }
+            awaitTrue("the start's lifter saved") {
+                runBlocking { r.localEngine.db.getSetting(LocalWorkoutEngine.SETTING_ACTIVE_USER_ID) } == lifterId
+            }
+        } finally {
+            r.localEngine.beforePersistActiveUserForTest = null
+        }
+        Thread.sleep(200) // room for whatever the start does after its save
+    }
+
+    private fun samRoutine() = twoStepRoutine().copy(userId = "u-sam")
+
+    @Test
+    fun `reps counted while a workout start saves its lifter are kept`() {
+        startWithSaveHeld(repo, "u-sam", { repo.startWorkoutTemplate(samRoutine()) }) {
+            // Sam engages on step 0 as soon as it is shown and does 2 reps.
+            listOf(0 to true, 2 to true).forEach { (reps, on) ->
+                repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = on, repCount = reps))
+            }
+        }
+        assertEquals("u-sam", repo.uiStateFlow.value.activeUser?.id)
+        assertEquals(2, repo.setRepCountFlow.value, "the start's reset cleared the new set's reps")
+    }
+
+    @Test
+    fun `a workout start whose first step keeps the set key ends the previous held reps as it is shown`() {
+        // Free Lift, Alex: 8 reps held, not logged.
+        val shown = repo.uiStateFlow.value.activeExerciseId!!
+        listOf(0 to true, 8 to true, 0 to false).forEach { (reps, on) ->
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = on, repCount = reps))
+        }
+        assertEquals(8, repo.setRepCountFlow.value)
+        // Alex's routine starts on that exercise: same lifter, step index and exercise.
+        val routine = twoStepRoutine().copy(
+            blocks = listOf(WorkoutBlock(items = listOf(WorkoutBlockItem(shown, sets = 1, targetReps = 3))))
+        )
+        val heldAtSave = AtomicInteger(-1)
+        startWithSaveHeld(repo, "u-alex", { repo.startWorkoutTemplate(routine) }) {
+            heldAtSave.set(repo.setRepCountFlow.value)
+        }
+        assertEquals("Test", repo.uiStateFlow.value.activeTemplateName)
+        assertEquals(0, heldAtSave.get(), "the previous workout's reps were still held once the routine was shown")
+    }
+
+    @Test
+    fun `a rep prompt opened while a workout start saves its lifter stays open`() {
+        connectWeightOff()
+        val promptId = AtomicReference<String?>(null)
+        startWithSaveHeld(repo, "u-sam", { repo.startWorkoutTemplate(samRoutine()) }) {
+            // Sam taps Log Set on step 0 with nothing counted: the prompt asks about that set.
+            repo.logCompletedSet()
+            withTimeoutOrNull(10_000) { while (effects.none { it is KioskEffect.ConfirmReps }) delay(20) }
+            promptId.set(effects.filterIsInstance<KioskEffect.ConfirmReps>().lastOrNull()?.promptId)
+        }
+        val id = promptId.get()
+        assertNotNull(id, "no prompt opened")
+        assertTrue(effects.none { it is KioskEffect.DismissRepPrompt && it.promptId == id }, "the start closed the new set's prompt")
+        assertTrue(repo.repPromptMayStayOpen(id!!))
+    }
+
+    @Test
+    fun `a workout start closes an open rep prompt in the step that shows it`() {
+        connectWeightOff()
+        val promptId = openPromptWithoutWeightOn(repo)
+        val closedAtSave = AtomicBoolean(false)
+        startWithSaveHeld(repo, "u-alex", { repo.startWorkoutTemplate(twoStepRoutine()) }) {
+            // The close is emitted in the start's locked step; effects are collected on another thread.
+            withTimeoutOrNull(2_000) {
+                while (effects.none { it is KioskEffect.DismissRepPrompt && it.promptId == promptId }) delay(10)
+            }
+            closedAtSave.set(
+                effects.any { it is KioskEffect.DismissRepPrompt && it.promptId == promptId } &&
+                    !repo.repPromptMayStayOpen(promptId)
+            )
+        }
+        assertTrue(closedAtSave.get(), "the prompt was still open once the routine was shown")
+    }
+
+    @Test
+    fun `a workout queued while a start saves its lifter stays queued`() {
+        val one = QueuedWorkoutPayload(
+            userId = "u-sam", templateName = "One", blocks = samRoutine().blocks, queuedAt = "2026-01-01T00:00:00Z"
+        )
+        val two = one.copy(templateName = "Two", queuedAt = "2026-01-01T00:00:01Z")
+        repo.localEngine.queueWorkout(one)
+        runBlocking { repo.refreshAppState() }
+        assertEquals("One", repo.uiStateFlow.value.sessionState.queuedWorkout?.templateName)
+        startWithSaveHeld(repo, "u-sam", { repo.startQueuedWorkout() }) {
+            // A phone queues another workout: a routine is shown, so the router only queues it.
+            repo.localEngine.queueWorkout(two)
+            repo.refreshAppState()
+        }
+        assertEquals("One", repo.uiStateFlow.value.activeTemplateName)
+        assertEquals(two, repo.localEngine.getSessionState().queuedWorkout, "the start cleared the newer queued workout")
+        assertEquals(two, repo.uiStateFlow.value.sessionState.queuedWorkout)
     }
 
     @Test

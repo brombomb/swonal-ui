@@ -4371,7 +4371,8 @@ class SwonalRepository(
      *   again before its session is made and under [telemetryLock] as it applies. A weight refused
      *   after its attachment went out doesn't turn the weight off either: it stays owed. A remote
      *   start refused at any of these checks shows nothing on the kiosk: it stays queued.
-     * @param onStarted called once the workout is shown (its attachment and weight are sent first).
+     * @param onStarted called once the workout is shown (its attachment and weight are sent first),
+     *   before its session and lifter are saved.
      */
     private fun startWorkoutFromBlocks(
         templateId: String?,
@@ -4414,6 +4415,8 @@ class SwonalRepository(
             val prepared = runCatching { localEngine.prepareSession(uid, templateId) }.getOrNull()
             val step0 = steps[0]
             var sendResult = MotorSend.SENT
+            // The tracker's generation once this start ended the set shown (in its locked step).
+            var resetGen = -1L
             val applied = try {
                 afterWorkoutSessionCreatedForTest?.invoke()
                 // The routine may belong to a lifter who isn't active yet; their default must be loaded
@@ -4452,7 +4455,20 @@ class SwonalRepository(
                             } else it.sessionState.copy(activeUserId = uid)
                         )
                     },
-                    beforeApply = { prepared?.let { localEngine.activatePreparedSession(it) } }
+                    beforeApply = { prepared?.let { localEngine.activatePreparedSession(it) } },
+                    // The set shown ends in the same locked step that shows the routine: its held
+                    // reps, its countdown and an open "No reps counted" prompt for it. Not later: a
+                    // set counted, a prompt opened or a log claimed for step 0 after the routine is
+                    // shown is the new set's, and must not be cleared (nor the previous workout's
+                    // held reps logged into this one meanwhile, when step 0 has the same lifter
+                    // and exercise, which keeps the set key). The tracker takes the new set key
+                    // first, so the next frame doesn't end the set again.
+                    onApplied = {
+                        cancelAutoCompleteLocked()
+                        setRepTracker.onSetKey(setKeyOf(_uiStateFlow.value))
+                        resetSetRepsLocked()
+                        resetGen = setRepTracker.generation
+                    }
                 )
             } catch (e: CancellationException) {
                 // Cancelled before it applied (the repository stopping): don't leave the hidden row.
@@ -4474,11 +4490,16 @@ class SwonalRepository(
                 }
                 return@launch
             }
+            // The board's counter too, before anything suspends, but only for the set this start
+            // ended: once a newer set has begun, a late reset would zero the board under its reps.
+            // The send only queues on the socket (as in logRemoteSet).
+            synchronized(telemetryLock) { if (setRepTracker.generation == resetGen) resetBoardReps() }
+            // Before anything suspends too: a workout queued while the save below waits is a newer
+            // one, and must stay queued.
+            onStarted?.invoke()
             // Active and shown: mark its session for sync (and History) and save the lifter for the
             // next launch, outside every lock. A failed save leaves the start in effect.
             prepared?.let { p -> saveAfterPublish("Workout start not fully saved") { localEngine.persistActiveUser(p) } }
-            onStarted?.invoke()
-            resetReps()
             refreshOverload(uid, step0.exerciseId)
             notifyDirtySync()
         }
@@ -4623,13 +4644,17 @@ class SwonalRepository(
      * a caller whose [stillCurrent] is the default, so the change always applies once it has run.
      * It runs before the screen update so that a session mirror pass in between already reads the
      * new session and lifter, and can't write the old ones over the new routine.
+     *
+     * [onApplied] runs under the same lock once [change] is published (only if it applied): a
+     * workout start ends the set shown there. Same rules as [beforeApply].
      */
     private fun applyExerciseChange(
         request: Long,
         stillCurrent: (KioskUiState) -> Boolean = { true },
         send: () -> Boolean,
         change: (KioskUiState) -> KioskUiState,
-        beforeApply: () -> Unit = {}
+        beforeApply: () -> Unit = {},
+        onApplied: () -> Unit = {}
     ): Boolean = synchronized(telemetryLock) {
         if (exerciseChangeSeq.get() != request || loadBlockedNow()) return@synchronized false
         if (!stillCurrent(_uiStateFlow.value)) return@synchronized false
@@ -4650,6 +4675,7 @@ class SwonalRepository(
             loggedAwaitingAdvance = null
             dropPendingAutoCompleteFire()
             noteChangeAttachment()
+            onApplied()
         } else {
             // Sent, but no longer the change to show (the screen moved on meanwhile).
             disableWeight()
