@@ -5,7 +5,6 @@ import com.swonal.kiosk.audio.SwonalSoundEngine
 import com.swonal.kiosk.db.ExerciseCatalog
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.countDirtySyncRows
-import com.swonal.kiosk.db.history.keepWorkoutLive
 import com.swonal.kiosk.engine.LocalAiCoachEngine
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.integrations.LocalHomeAssistantClient
