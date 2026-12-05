@@ -157,6 +157,21 @@ class LifetimeQueriesDbTest {
     }
 
     @Test
+    fun `the year's PR count replays an exercise that became bodyweight`() = runBlocking {
+        // Lighter each time but more reps: no PRs by weight, two PRs by reps.
+        listOf(Triple(at(2026, 1, 5), 120.0, 10), Triple(at(2026, 2, 5), 110.0, 12), Triple(at(2026, 3, 5), 100.0, 14))
+            .forEachIndexed { i, (ms, w, reps) ->
+                session("w$i", alex, ms)
+                set("w$i", alex, ms + min, weight = w, reps = reps)
+            }
+        rebuildPrLog()
+        assertEquals(0, db.historyYearInReview(alex, 2026, utc).prs)
+
+        db.updateExercise(press, accessory = "BODYWEIGHT")
+        assertEquals(2, db.historyYearInReview(alex, 2026, utc).prs)
+    }
+
+    @Test
     fun `best month has the most workouts and volume breaks a tie`() = runBlocking {
         // March: 2 light workouts; May: 2 heavy workouts; June: 1 huge workout.
         var n = 0

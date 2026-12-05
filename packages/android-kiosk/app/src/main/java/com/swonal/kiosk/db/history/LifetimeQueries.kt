@@ -168,8 +168,11 @@ suspend fun SwonalDatabase.historyMostDoneExercise(
 /**
  * The lifter's PR events (firsts excluded) set in their workouts started in [fromMs, untilMs).
  * Bucketed by the workout's start like every other number here, and limited to live sets.
+ * Like the other PR-log readers, it first replays exercises marked stale (see [PrLog.replayMarkedUnlocked]).
  */
 suspend fun SwonalDatabase.historyPrCountInRange(userId: String, fromMs: Long, untilMs: Long): Int = withDb { c ->
+    // An exercise that switched to or from bodyweight is replayed first, so its events are current.
+    PrLog.replayMarkedUnlocked(c)
     c.prepare(
         """
         SELECT COUNT(*)
