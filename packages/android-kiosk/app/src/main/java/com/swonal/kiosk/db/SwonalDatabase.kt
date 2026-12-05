@@ -548,7 +548,7 @@ class SwonalDatabase(
         val out = mutableListOf<User>()
         c.prepare(
             """
-            SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, created_at, updated_at, week_start
+            SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, created_at, updated_at, week_start, updated_at_ms
             FROM users WHERE deleted_at_ms IS NULL ORDER BY created_at ASC
             """.trimIndent()
         ).useStmt { s ->
@@ -562,7 +562,7 @@ class SwonalDatabase(
     suspend fun getUserById(userId: String): User? = withDb { c ->
         c.prepare(
             """
-            SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, created_at, updated_at, week_start
+            SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, created_at, updated_at, week_start, updated_at_ms
             FROM users WHERE id = ? AND deleted_at_ms IS NULL
             """.trimIndent()
         ).useStmt { s ->
@@ -619,7 +619,7 @@ class SwonalDatabase(
         weekStart: Int? = null
     ): User? = withTx { c ->
         val existing = c.prepare(
-            "SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, created_at, updated_at, week_start FROM users WHERE id = ? AND deleted_at_ms IS NULL"
+            "SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, created_at, updated_at, week_start, updated_at_ms FROM users WHERE id = ? AND deleted_at_ms IS NULL"
         ).useStmt { s ->
             s.bindText(1, userId)
             if (s.step()) readUserFromRow(s) else null
@@ -696,10 +696,11 @@ class SwonalDatabase(
 
     suspend fun setDemoPip(userId: String, enabled: Boolean): Boolean = withTx { c ->
         val nowMs = nextUserRevisionUnlocked(c, userId)
-        c.prepare("UPDATE users SET demo_pip_enabled = ?, updated_at_ms = ?, dirty_sync = 1 WHERE id = ?").useStmt { s ->
+        c.prepare("UPDATE users SET demo_pip_enabled = ?, updated_at = ?, updated_at_ms = ?, dirty_sync = 1 WHERE id = ?").useStmt { s ->
             s.bindInt(1, if (enabled) 1 else 0)
-            s.bindLong(2, nowMs)
-            s.bindText(3, userId)
+            s.bindText(2, IsoTime.formatUtc(nowMs))
+            s.bindLong(3, nowMs)
+            s.bindText(4, userId)
             s.step()
         }
         enabled
@@ -1671,9 +1672,19 @@ class SwonalDatabase(
         accentColor = s.getText(5),
         weightUnit = s.getText(6),
         createdAt = s.getText(7),
-        updatedAt = s.getText(8),
+        updatedAt = userRevisionIso(s.getText(8), getNullableLong(s, 10)),
         weekStart = getNullableLong(s, 9)?.toInt()
     )
+
+    /**
+     * A profile's updatedAt as its revision: `updated_at_ms`, which sync, restore and the next save
+     * compare, so a refresh picks the same copy the database would. Older writes could move only
+     * `updated_at_ms` (e.g. the demo video setting), leaving `updated_at` behind; a missing or zero
+     * `updated_at_ms` keeps the stored text.
+     */
+    private fun userRevisionIso(updatedAt: String, updatedAtMs: Long?): String =
+        if (updatedAtMs == null || updatedAtMs <= 0L || IsoTime.parseUtcMs(updatedAt, -1L) == updatedAtMs) updatedAt
+        else IsoTime.formatUtc(updatedAtMs)
 
     /** Reads the [EXERCISE_COLUMNS] projection starting at [offset]. */
     internal fun readExerciseFromRow(s: SQLiteStatement, offset: Int = 0): Exercise {
