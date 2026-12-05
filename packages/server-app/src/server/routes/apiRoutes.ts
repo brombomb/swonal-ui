@@ -1066,9 +1066,10 @@ const PUBLIC_USER_SELECT = {
     try {
       const { userId, exerciseId } = req.params;
       const recentSets = await prisma.setLog.findMany({
+        // The set's own lifter (partner mode); an older set without one belongs to its session's owner.
         where: {
           exerciseId,
-          session: { userId },
+          OR: [{ userId }, { userId: null, session: { userId } }],
         },
         orderBy: { timestamp: 'desc' },
         take: 4,
