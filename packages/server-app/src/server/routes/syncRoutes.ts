@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { sessionCoordinator } from '../services/sessionState';
 import { z } from 'zod';
 import { prisma } from '../db';
 import { exerciseIdsInBlocks, findUnknownExerciseIds } from '../services/exerciseValidation';
@@ -157,13 +158,18 @@ const SyncTemplateSchema = z.object({
 // revisionMs is newer. A peer without revisionMs (an older kiosk) is append-only as before, so a
 // missing field never resets an edit or a mark.
 // Whole milliseconds only (truncated): kiosks decode both as integers (Long), so a fractional value
-// stored here would make every kiosk's pull of the bundle fail. Stored values are capped at the end of
-// year 9999 (no real clock gets there), far below the integers JSON numbers carry exactly: a kiosk
-// re-stamps a row it must keep (revision + 1, the workout in progress) and pushes it back, and that
-// bumped value must still be accepted, or every later push would be refused. A value past the exact
-// range is refused; pulls apply the same cap.
+// stored here would make every kiosk's pull of the bundle fail. A value past the exact JSON integer
+// range is refused. Below it, a value beyond the end of year 9999 (no real clock gets there) is
+// clamped to it, but HISTORY_MS_HEADROOM above it is kept exact: a kiosk re-stamps a row it must keep
+// (revision + 1, the workout in progress) and pushes it back, and that repair must store as newer
+// than the capped revision, not clamp back to an equal one (refused as not newer, the deletion stays).
+// Each repair adds 1 ms, so the headroom outlasts any real number of syncs.
 export const MAX_HISTORY_MS = 253402300799999; // 9999-12-31T23:59:59.999Z
-const wireMs = (v: number): number => Math.min(Math.trunc(v), MAX_HISTORY_MS);
+export const HISTORY_MS_HEADROOM = 1_000_000_000_000;
+const wireMs = (v: number): number => {
+  const ms = Math.trunc(v);
+  return ms > MAX_HISTORY_MS + HISTORY_MS_HEADROOM ? MAX_HISTORY_MS : ms;
+};
 const wholeMs = z.number().nonnegative().max(Number.MAX_SAFE_INTEGER).transform(wireMs);
 const historyEditFields = {
   deletedAtMs: wholeMs.nullable().optional(),
@@ -712,6 +718,18 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
           }
         }
       });
+
+      // A pushed deletion of the workout this server advertises as active ends it here too, without a
+      // completion event (a kiosk never deletes its own workout in progress, so this one is another
+      // client's, deleted from a kiosk's History).
+      const activeSessionId = sessionCoordinator.getState().activeSessionId;
+      if (activeSessionId && bundle.sessions.some((s) => s.id === activeSessionId && s.deletedAtMs != null)) {
+        const active = await prisma.workoutSession.findUnique({
+          where: { id: activeSessionId },
+          select: { deletedAtMs: true },
+        });
+        if (active?.deletedAtMs != null) sessionCoordinator.clearActiveSessionIf(activeSessionId);
+      }
 
       if (acceptedCounts.users > 0) deps.broadcastToClients({ type: 'users_updated' });
       if (acceptedCounts.exercises > 0) deps.broadcastToClients({ type: 'exercises_updated' });

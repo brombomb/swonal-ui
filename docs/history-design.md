@@ -193,12 +193,15 @@ would never reach the server or other devices.
   synced session to check against. The server stores a lifter when a set is created and fills in
   one it never stored on a later push, but never replaces a stored lifter; a kiosk never replaces a recorded (non-inferred) one.
   It does check that the lifter is a profile it has (soft-deleted ones count): an unknown one is
-  stored as none, so reads fall back to the session owner and a later push can still fill it.
+  stored as none, so reads fall back to the session owner and a later push can still fill it. A
+  kiosk therefore pushes the profile of every set lifter it pushes, changed or not; the server's
+  last-write-wins user merge leaves a profile it already has alone.
   The REST set route (`POST /sessions/:id/sets`, on both engines) refuses an explicit `userId`
   that isn't a live profile, the session owner included.
   Without a `userId`, both engines use the active lifter only for the active session, otherwise
   the session owner. On the server, an empty active user, or one who is active only because they
-  queued their next workout (and isn't a work-in partner), also falls back to the owner. An empty
+  queued their next workout (not chosen since, and not a work-in partner), also falls back to the
+  owner. An empty
   pulled or restored lifter counts as none.
 - **Server columns** are nullable so `prisma db push` (run by Docker on start) adds them without
   data loss. If brombomb/swonal-ui#103 lands first, use its startup column helper too.
@@ -213,7 +216,7 @@ would never reach the server or other devices.
   - Back up right before upgrading (`GET /api/admin/backup/db`). Rolling back means stopping the
     server and restoring that backup, which loses anything written to the server after the backup
     was taken. Kiosks keep their own copy, but they won't re-send workouts they already synced, so
-    those stay missing on the server unless a kiosk's data is exported and imported again.
+    those stay missing on the server.
   - Forcing `--accept-data-loss` instead drops the stored lifters (and week starts, edits' revisions
     and deletion marks: deleted sets and workouts show again on the server until kiosks re-send them).
 - **Known limit: two different recorded lifters for one set never converge.** The server keeps the
@@ -255,10 +258,12 @@ would never reach the server or other devices.
     missing field never reverts an edit or clears a mark. A server row synced before 14b has no
     revision; its set or start time stands in, so any later edit wins.
   - The workout in progress is never changed by a pull: the kiosk keeps its row, re-stamps it newer
-    and pushes it back.
+    and pushes it back. A workout being finished (no longer active, not yet completed) counts as in
+    progress too.
   - The push response says `historyEditSync: true`. The first time a server says so, the kiosk
-    re-sends every deleted row and every set edited more than a minute after it was logged, which an
-    older server would have dropped.
+    re-sends every deleted row and every set whose revision is later than the time it was logged (any
+    edit, however soon), which an older server would have dropped. The server applies each only if
+    it is newer than what it holds.
   - A workout made active again (a failed routine switch's recovery) is brought back if a pull or a
     History change marked it meanwhile, under the database lock, so the workout in progress is never
     deleted. Session writes never move a workout's revision back, even with the kiosk clock behind.
@@ -270,6 +275,9 @@ would never reach the server or other devices.
     updates the workout. Deleting it again settles it on every device.
   - Sync trusts every authorized kiosk (one trust level, as for set lifters): a sync client can edit
     or delete any profile's history on that server, the same scope as History on an unlocked kiosk.
+    With an app passcode set, `/api/sync` requires it like every other `/api` route; with none set,
+    the Home Server trusts its LAN, as it already does for every other write (profiles, routines,
+    workouts).
   - Server reads (REST sessions and overload, CSV/JSON exports, MCP, AI coach) skip deleted sets and
     workouts; REST refuses to add a set to or complete a deleted workout. Sync pull and the restore
     bundle still return deleted rows, with their marks, so every device learns of a deletion.

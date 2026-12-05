@@ -157,7 +157,7 @@ class CloudSyncManager(
             // Legacy upgrade import: pull server state before pushing initial seed records
             if (db.getSetting(LocalWorkoutEngine.SETTING_INITIAL_SERVER_IMPORT_DONE).isNullOrBlank()) {
                 val initialPull = fetchPullBundle(base, sinceMs = 0L)
-                db.applyPulledSync(initialPull, preferRemoteOnInitialImport = true, activeSession = ::activeSessionId)
+                db.applyPulledSync(initialPull, preferRemoteOnInitialImport = true, inProgress = ::inProgressSessionIds)
                 db.setSetting(LocalWorkoutEngine.SETTING_SYNC_CURSOR_MS, initialPull.serverTimeMs.toString())
                 db.setSetting(LocalWorkoutEngine.SETTING_INITIAL_SERVER_IMPORT_DONE, "true")
                 if (initialPull.pendingQueuedWorkout != null) {
@@ -174,7 +174,7 @@ class CloudSyncManager(
             // 2. Delta pull from server cursor
             val cursor = db.getSetting(LocalWorkoutEngine.SETTING_SYNC_CURSOR_MS)?.toLongOrNull() ?: 0L
             val pull = fetchPullBundle(base, sinceMs = cursor)
-            db.applyPulledSync(pull, activeSession = ::activeSessionId)
+            db.applyPulledSync(pull, inProgress = ::inProgressSessionIds)
             db.setSetting(LocalWorkoutEngine.SETTING_SYNC_CURSOR_MS, pull.serverTimeMs.toString())
 
             if (pull.pendingQueuedWorkout != null) {
@@ -215,8 +215,8 @@ class CloudSyncManager(
         return pushResp
     }
 
-    /** The workout in progress, which a pull never edits or deletes. */
-    private fun activeSessionId(): String? = engine.getSessionState().activeSessionId
+    /** The workouts in progress (active or being finished), which a pull never edits or deletes. */
+    private fun inProgressSessionIds(): Set<String> = engine.inProgressSessionIds()
 
     suspend fun restoreFromServer(): Result<Unit> = syncMutex.withLock {
         if (!isEnabled()) {
@@ -248,7 +248,7 @@ class CloudSyncManager(
                     friends = bundle.friends
                 ),
                 rebuildWholePrLog = true,
-                activeSession = ::activeSessionId
+                inProgress = ::inProgressSessionIds
             )
             db.setSetting(LocalWorkoutEngine.SETTING_SYNC_CURSOR_MS, now.toString())
             db.setSetting(LocalWorkoutEngine.SETTING_INITIAL_SERVER_IMPORT_DONE, "true")

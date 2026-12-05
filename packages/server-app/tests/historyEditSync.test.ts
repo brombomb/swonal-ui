@@ -1,10 +1,12 @@
 import { randomUUID } from 'crypto';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_USERS } from '../prisma/seed';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
 import { getUserStrengthHistory, getUserWorkouts } from '../src/server/mcp/mcpServer';
 import { MAX_HISTORY_MS } from '../src/server/routes/syncRoutes';
+import { homeAssistantBus } from '../src/server/integrations/homeAssistantBus';
+import { sessionCoordinator } from '../src/server/services/sessionState';
 
 // PR 14b: sync carries history edits and deletion marks (update-if-newer on each row's revision),
 // recomputes workout volume from live sets, and server reads leave deleted rows out.
@@ -345,16 +347,20 @@ describe('History edits and deletion marks over sync', () => {
 
     // The largest exact value is accepted and stored capped.
     await push({
-      sessions: [session(sid, { revisionMs: Number.MAX_SAFE_INTEGER })],
+      sessions: [session(sid, { revisionMs: Number.MAX_SAFE_INTEGER, deletedAtMs: Number.MAX_SAFE_INTEGER })],
       setLogs: [set(a, sid, { revisionMs: Number.MAX_SAFE_INTEGER, deletedAtMs: Number.MAX_SAFE_INTEGER })],
     });
     expect(await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).toMatchObject({
       revisionMs: MAX_HISTORY_MS,
       deletedAtMs: MAX_HISTORY_MS,
     });
-    expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id: sid } })).revisionMs).toBe(MAX_HISTORY_MS);
+    expect(await prisma.workoutSession.findUniqueOrThrow({ where: { id: sid } })).toMatchObject({
+      revisionMs: MAX_HISTORY_MS,
+      deletedAtMs: MAX_HISTORY_MS,
+    });
 
-    // A kiosk pulls the cap, keeps its workout in progress (revision + 1) and pushes it back: accepted.
+    // A kiosk pulls the cap, keeps its workout in progress (revision + 1) and pushes it back: accepted,
+    // stored as newer (not clamped back to an equal revision), so both deletion marks clear.
     const pulled = (await (await fetch(`${baseUrl}/api/sync/pull?since=0`)).json()) as {
       sessions: Array<{ id: string; revisionMs: number }>;
       setLogs: Array<{ id: string; deletedAtMs: number | null; revisionMs: number }>;
@@ -365,13 +371,68 @@ describe('History edits and deletion marks over sync', () => {
       sessions: [session(sid, { revisionMs: bumped, deletedAtMs: null })],
       setLogs: [set(a, sid, { revisionMs: bumped, deletedAtMs: null })],
     });
+    expect(await prisma.workoutSession.findUniqueOrThrow({ where: { id: sid } })).toMatchObject({
+      revisionMs: MAX_HISTORY_MS + 1,
+      deletedAtMs: null,
+    });
+    expect(await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).toMatchObject({
+      revisionMs: MAX_HISTORY_MS + 1,
+      deletedAtMs: null,
+    });
+    const repulled = (await (await fetch(`${baseUrl}/api/sync/pull?since=0`)).json()) as {
+      sessions: Array<{ id: string; deletedAtMs: number | null; revisionMs: number }>;
+    };
+    expect(repulled.sessions.find((x) => x.id === sid)).toMatchObject({ deletedAtMs: null, revisionMs: MAX_HISTORY_MS + 1 });
 
-    // A value stored some other way still goes out capped, and still deleted.
+    // A value stored some other way, past the headroom, still goes out capped, and still deleted.
     await prisma.setLog.update({ where: { id: a }, data: { revisionMs: 1e300, deletedAtMs: 1e300 } });
     const body = (await (await fetch(`${baseUrl}/api/sync/pull?since=0`)).json()) as {
       setLogs: Array<{ id: string; deletedAtMs: number | null; revisionMs: number }>;
     };
     expect(body.setLogs.find((x) => x.id === a)).toMatchObject({ deletedAtMs: MAX_HISTORY_MS, revisionMs: MAX_HISTORY_MS });
+  });
+
+  it('a synced deletion of the active workout ends it here without a completion event; another active one stays', async () => {
+    const completions = vi.spyOn(homeAssistantBus, 'publishSessionEvent');
+    try {
+      const start = async () => {
+        const res = await fetch(`${baseUrl}/api/sessions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ userId }),
+        });
+        expect(res.status).toBe(201);
+        const id = ((await res.json()) as { id: string }).id;
+        sessionIds.push(id);
+        return id;
+      };
+      const markDeleted = (id: string, revisionMs: number) =>
+        push({ sessions: [session(id, { completedAt: null, revisionMs, deletedAtMs: revisionMs })] });
+
+      // A deletion of another workout leaves the active one alone.
+      const active = await start();
+      sessionCoordinator.setRestTimer(Date.now() + 60_000);
+      const other = newSession('not-active');
+      await push({ sessions: [session(other, { revisionMs: t0 })] });
+      await markDeleted(other, stamp);
+      expect(sessionCoordinator.getState()).toMatchObject({ activeSessionId: active });
+
+      // Deleting the active workout clears it and its rest timer.
+      await markDeleted(active, Date.now() + 1_000);
+      expect(sessionCoordinator.getState()).toMatchObject({ activeSessionId: null, activeExerciseId: null, restTimerEndsAt: null });
+
+      // REST completion of a deleted workout the coordinator still names as active: 404, and cleared.
+      const stale = await start();
+      await prisma.workoutSession.update({ where: { id: stale }, data: { deletedAtMs: stamp } });
+      sessionCoordinator.setRestTimer(Date.now() + 60_000);
+      const res = await fetch(`${baseUrl}/api/sessions/${stale}/complete`, { method: 'POST' });
+      expect(res.status).toBe(404);
+      expect(sessionCoordinator.getState()).toMatchObject({ activeSessionId: null, restTimerEndsAt: null });
+
+      expect(completions.mock.calls.filter(([event]) => event === 'workout_completed')).toEqual([]);
+    } finally {
+      completions.mockRestore();
+    }
   });
 
   it('REST completion completes a live workout with only its live sets', async () => {

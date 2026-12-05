@@ -56,7 +56,8 @@ object WorkoutDetailRules {
 
     /** Bodyweight exercises compare and display reps only. */
     fun isBodyweight(accessory: String?, sets: List<HistorySet>): Boolean =
-        accessory.equals(Accessories.BODYWEIGHT, ignoreCase = true) || (sets.isNotEmpty() && sets.all { it.weightLb <= 0.0 })
+        accessory?.trim { it == ' ' || it == '\t' || it == '\n' || it == '\r' }
+            .equals(Accessories.BODYWEIGHT, ignoreCase = true) || (sets.isNotEmpty() && sets.all { it.weightLb <= 0.0 })
 
     /**
      * Compares two sets by the best-set rule (design §3): heaviest weight, more reps breaks a tie;
@@ -109,6 +110,13 @@ object WorkoutDetailRules {
     fun groupByExercise(sets: List<HistorySet>): List<List<HistorySet>> =
         sets.groupByTo(LinkedHashMap()) { it.exerciseId }.values.toList()
 }
+
+/**
+ * [column] (a stored ISO timestamp) in one exact UTC format, as HistoryQueries.kt does, so text
+ * comparison and ORDER BY follow time order even for one stored without milliseconds or with an
+ * offset (a JSON restore). NULL if unparseable.
+ */
+private fun utcIso(column: String) = "strftime('%Y-%m-%dT%H:%M:%fZ', $column)"
 
 /**
  * The lifter's live sets, as HistoryQueries.kt's OWN_SETS: a set belongs to COALESCE(sl.user_id, ws.user_id).
@@ -204,11 +212,11 @@ suspend fun SwonalDatabase.workoutDetail(sessionId: String, userId: String): Wor
 private suspend fun SwonalDatabase.workoutSessionRow(sessionId: String): SessionRow? = withDb { c ->
     c.prepare(
         """
-        SELECT wt.name, ws.template_id, ws.started_at, ws.completed_at,
-               (SELECT MAX(a.timestamp) FROM set_logs a WHERE a.session_id = ws.id AND a.deleted_at_ms IS NULL)
+        SELECT wt.name, ws.template_id, ${utcIso("ws.started_at")}, ${utcIso("ws.completed_at")},
+               (SELECT MAX(${utcIso("a.timestamp")}) FROM set_logs a WHERE a.session_id = ws.id AND a.deleted_at_ms IS NULL)
         FROM workout_sessions ws
         LEFT JOIN workout_templates wt ON wt.id = ws.template_id
-        WHERE ws.id = ? AND ws.deleted_at_ms IS NULL
+        WHERE ws.id = ? AND ws.deleted_at_ms IS NULL AND ${utcIso("ws.started_at")} IS NOT NULL
         """.trimIndent()
     ).useStmt { s ->
         s.bindText(1, sessionId)
@@ -237,7 +245,7 @@ suspend fun SwonalDatabase.workoutPartnerNames(sessionId: String, userId: String
         WHERE sl.session_id = ? AND COALESCE(sl.user_id, ws.user_id) <> ?
           AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
         GROUP BY u.id
-        ORDER BY MIN(sl.timestamp)
+        ORDER BY MIN(${utcIso("sl.timestamp")})
         """.trimIndent()
     ).useStmt { s ->
         s.bindText(1, sessionId)
@@ -262,10 +270,10 @@ private suspend fun SwonalDatabase.lastRoutineBests(
     val previous = withDb { c ->
         c.prepare(
             """
-            SELECT ws.id, ws.started_at
+            SELECT ws.id, ${utcIso("ws.started_at")}
             $LIFTER_SETS
-              AND ws.template_id = ? AND ws.id <> ? AND ws.started_at < ?
-            ORDER BY ws.started_at DESC, ws.id DESC
+              AND ws.template_id = ? AND ws.id <> ? AND ${utcIso("ws.started_at")} < ?
+            ORDER BY ${utcIso("ws.started_at")} DESC, ws.id DESC
             LIMIT 1
             """.trimIndent()
         ).useStmt { s ->
@@ -299,10 +307,10 @@ private suspend fun SwonalDatabase.lastExerciseBests(
     val out = HashMap<String, Triple<BestSet, String, Long>>()
     c.prepare(
         """
-        SELECT ws.id, ws.started_at
+        SELECT ws.id, ${utcIso("ws.started_at")}
         $LIFTER_SETS
-          AND sl.exercise_id = ? AND sl.reps_completed >= 1 AND ws.id <> ? AND ws.started_at < ?
-        ORDER BY ws.started_at DESC, ws.id DESC
+          AND sl.exercise_id = ? AND sl.reps_completed >= 1 AND ws.id <> ? AND ${utcIso("ws.started_at")} < ?
+        ORDER BY ${utcIso("ws.started_at")} DESC, ws.id DESC
         LIMIT 1
         """.trimIndent()
     ).useStmt { last ->
@@ -311,7 +319,7 @@ private suspend fun SwonalDatabase.lastExerciseBests(
             SELECT sl.id, sl.weight_lb, sl.reps_completed
             $LIFTER_SETS
               AND sl.session_id = ? AND sl.exercise_id = ?
-            ORDER BY sl.timestamp ASC, sl.rowid ASC
+            ORDER BY ${utcIso("sl.timestamp")} ASC, sl.rowid ASC
             """.trimIndent()
         ).useStmt { sets ->
             for (exerciseId in exerciseIds) {

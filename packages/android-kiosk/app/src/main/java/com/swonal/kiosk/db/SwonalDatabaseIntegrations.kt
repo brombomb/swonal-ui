@@ -10,6 +10,7 @@ import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.util.IsoTime
 import kotlinx.serialization.encodeToString
+import java.util.Calendar
 import java.util.UUID
 
 // --- Music Integrations ---
@@ -379,7 +380,12 @@ suspend fun SwonalDatabase.countDirtySyncRows(): Int = withDb { c ->
 suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kiosk"): SyncPushRequest = withDb { c ->
     val users = mutableListOf<StoredUserSyncRecord>()
     c.prepare(
-        "SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, nostr_pub_key_hex, nostr_npub, nostr_relays_json, share_workouts, demo_pip_enabled, created_at, updated_at, updated_at_ms, deleted_at_ms, week_start FROM users WHERE dirty_sync = 1"
+        "SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, nostr_pub_key_hex, nostr_npub, nostr_relays_json, share_workouts, demo_pip_enabled, created_at, updated_at, updated_at_ms, deleted_at_ms, week_start FROM users WHERE dirty_sync = 1" +
+            // Also every profile a pushed set records as its lifter, changed or not: the server stores
+            // a lifter only if it has that profile (it may never have had it, e.g. after a restore).
+            // The server's user merge is last-write-wins against its own write time, so a profile it
+            // already has is left alone.
+            " OR id IN (SELECT user_id FROM set_logs WHERE dirty_sync = 1 AND user_id_inferred = 0 AND user_id IS NOT NULL)"
     ).useStmt { s ->
         while (s.step()) {
             users += StoredUserSyncRecord(
@@ -389,7 +395,9 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
                 nostrRelays = getNullableText(s, 9), shareWorkouts = s.getInt(10) != 0,
                 demoPipEnabled = s.getInt(11) != 0, createdAt = s.getText(12), updatedAt = s.getText(13),
                 updatedAtMs = s.getLong(14), deletedAtMs = getNullableLong(s, 15),
-                weekStart = getNullableLong(s, 16)?.toInt()
+                // Only a valid day is pushed (the server rejects the whole push otherwise); an invalid
+                // stored value is sent as missing, which keeps the server's value.
+                weekStart = getNullableLong(s, 16)?.takeIf { it in Calendar.SUNDAY..Calendar.SATURDAY }?.toInt()
             )
         }
     }
@@ -740,10 +748,13 @@ suspend fun SwonalDatabase.applyPulledSync(
     pull: SyncPullResponse,
     preferRemoteOnInitialImport: Boolean = false,
     rebuildWholePrLog: Boolean = false,
-    /** The workout in progress (read inside the transaction): a pull never edits or deletes it. */
-    activeSession: () -> String? = { null }
+    /**
+     * The workouts in progress (read inside the transaction): the active one and any being finished.
+     * A pull never edits or deletes them.
+     */
+    inProgress: () -> Set<String> = { emptySet() }
 ) = withTx { c ->
-    val activeSessionId = activeSession()
+    val inProgressIds = inProgress()
     val historyChanges = PulledHistoryChanges()
     val exWins = if (preferRemoteOnInitialImport) "(exercises.dirty_sync = 0 OR excluded.updated_at_ms >= exercises.updated_at_ms)" else "excluded.updated_at_ms >= exercises.updated_at_ms"
     val userWins = if (preferRemoteOnInitialImport) "(users.dirty_sync = 0 OR excluded.updated_at_ms >= users.updated_at_ms)" else "excluded.updated_at_ms >= users.updated_at_ms"
@@ -895,7 +906,9 @@ suspend fun SwonalDatabase.applyPulledSync(
             s.bindText(13, u.createdAt.ifBlank { IsoTime.nowIso() })
             s.bindText(14, u.updatedAt.ifBlank { IsoTime.nowIso() })
             s.bindLong(15, u.updatedAtMs); bindNullableLong(s, 16, u.deletedAtMs)
-            bindNullableLong(s, 17, u.weekStart?.toLong())
+            // A value outside 1..7 (e.g. from an edited JSON backup) is dropped, so the local value is
+            // kept: stored, it would later make the server reject the whole sync push.
+            bindNullableLong(s, 17, u.weekStart?.takeIf { it in Calendar.SUNDAY..Calendar.SATURDAY }?.toLong())
             s.step()
         }
     }
@@ -980,7 +993,7 @@ suspend fun SwonalDatabase.applyPulledSync(
             bindNullableLong(s, 8, if (sess.revisionMs != null) sess.deletedAtMs else null)
             s.step()
         }
-        HistoryEditSync.applyPulledSessionMarkUnlocked(c, sess, before, activeSessionId, historyChanges)
+        HistoryEditSync.applyPulledSessionMarkUnlocked(c, sess, before, inProgressIds, historyChanges)
         historyChanges.sessions += sess.id
     }
 
@@ -1024,7 +1037,7 @@ suspend fun SwonalDatabase.applyPulledSync(
             bindNullableLong(s, 14, if (sl.revisionMs != null) sl.deletedAtMs else null)
             s.step()
         }
-        HistoryEditSync.applyPulledSetEditUnlocked(c, sl, activeSessionId, historyChanges)
+        HistoryEditSync.applyPulledSetEditUnlocked(c, sl, inProgressIds, historyChanges)
         historyChanges.sessions += sl.sessionId
     }
     if (rebuildWholePrLog) {

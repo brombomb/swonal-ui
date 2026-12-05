@@ -296,7 +296,7 @@ class EmbeddedApiRouter(
         }
         if (segs.size == 2 && m == Method.POST) {
             val b = parseJsonBody(session)
-            // Left out (or null): the region default, as before.
+            // Left out (or null): none stored, as on the server; each device shows its region's day.
             val weekStart = when (val w = weekStartField(b)) {
                 is WeekStartField.Invalid -> return server.jsonError(Status.BAD_REQUEST, WEEK_START_ERROR)
                 is WeekStartField.Value -> w.day
@@ -682,7 +682,7 @@ class EmbeddedApiRouter(
                     personalRecords = bundle.personalRecords,
                     friends = bundle.friends
                 )
-                repo.localDb.applyPulledSync(pull) { engine.getSessionState().activeSessionId }
+                repo.localDb.applyPulledSync(pull) { engine.inProgressSessionIds() }
                 repo.refreshAppState()
                 repo.notifyDirtySync()
                 server.broadcastWsEvent("users_updated")

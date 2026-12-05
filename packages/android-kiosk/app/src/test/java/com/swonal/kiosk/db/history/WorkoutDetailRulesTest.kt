@@ -34,6 +34,8 @@ class WorkoutDetailRulesTest {
         assertEquals("c", WorkoutDetailRules.bestSet(listOf(set("c", 5.0, 15), set("d", 10.0, 15)), bodyweight = true)?.setId)
         assertEquals(Trend.SAME, WorkoutDetailRules.trend(BestSet("t", 10.0, 15), BestSet("l", 5.0, 15), true))
         assertTrue(WorkoutDetailRules.isBodyweight("bodyweight", sets))
+        // Matched like the PR log: case and surrounding whitespace don't matter.
+        assertTrue(WorkoutDetailRules.isBodyweight(" Bodyweight\t\n", sets))
         assertTrue(WorkoutDetailRules.isBodyweight("HANDLES", listOf(set("x", 0.0, 5))))
         assertFalse(WorkoutDetailRules.isBodyweight("HANDLES", sets))
     }
