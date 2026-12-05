@@ -1,6 +1,7 @@
 package com.swonal.kiosk.db
 
 import androidx.sqlite.SQLiteConnection
+import com.swonal.kiosk.db.history.PrLog
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.SwonalJson
@@ -713,6 +714,12 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
         s.bindText(1, oldId)
         s.step()
     }
+    // The merged sets now replay as one exercise.
+    c.prepare("DELETE FROM pr_events WHERE exercise_id = ?").useStmt { s ->
+        s.bindText(1, oldId)
+        s.step()
+    }
+    PrLog.rebuildUnlocked(c, exerciseId = newId)
 }
 
 /** The record with the catalog part 3 columns as stored (null = no value yet). */
@@ -722,9 +729,14 @@ private fun StoredExerciseSyncRecord.withStoredFields(f: StoredExerciseFields) =
 /** A managedHash: 64 lowercase hex digits. */
 private val HASH_PATTERN = Regex("^[0-9a-f]{64}$")
 
+/**
+ * Merges [pull] into the local tables, then rebuilds the PR log for the (lifter, exercise) pairs
+ * of the pulled sets, or all of it when [rebuildWholePrLog] (a restore).
+ */
 suspend fun SwonalDatabase.applyPulledSync(
     pull: SyncPullResponse,
-    preferRemoteOnInitialImport: Boolean = false
+    preferRemoteOnInitialImport: Boolean = false,
+    rebuildWholePrLog: Boolean = false
 ) = withTx { c ->
     val exWins = if (preferRemoteOnInitialImport) "(exercises.dirty_sync = 0 OR excluded.updated_at_ms >= exercises.updated_at_ms)" else "excluded.updated_at_ms >= exercises.updated_at_ms"
     val userWins = if (preferRemoteOnInitialImport) "(users.dirty_sync = 0 OR excluded.updated_at_ms >= users.updated_at_ms)" else "excluded.updated_at_ms >= users.updated_at_ms"
@@ -960,6 +972,20 @@ suspend fun SwonalDatabase.applyPulledSync(
         }
     }
 
+    // The PR log changes only for a set that is new here or whose (lifter, exercise) the pull
+    // changes; a set already stored as it is changes nothing, so a repeated pull replays nothing.
+    fun storedPrPairs(): Map<String, Pair<String?, String>> = c.prepare(
+        "SELECT user_id, exercise_id FROM set_logs WHERE id = ?"
+    ).useStmt { s ->
+        val out = HashMap<String, Pair<String?, String>>()
+        for (sl in pull.setLogs) {
+            s.bindText(1, sl.id)
+            if (s.step()) out[sl.id] = (if (s.isNull(0)) null else s.getText(0)) to s.getText(1)
+            s.reset()
+        }
+        out
+    }
+    val prPairsBefore = if (rebuildWholePrLog) emptyMap() else storedPrPairs()
     val touchedSessions = mutableSetOf<String>()
     for (sl in pull.setLogs) {
         c.prepare(
@@ -986,6 +1012,19 @@ suspend fun SwonalDatabase.applyPulledSync(
             s.step()
         }
         touchedSessions += sl.sessionId
+    }
+    if (rebuildWholePrLog) {
+        PrLog.rebuildUnlocked(c)
+    } else {
+        val prPairs = LinkedHashSet<Pair<String, String>>()
+        for ((id, after) in storedPrPairs()) {
+            val before = prPairsBefore[id]
+            if (before == after) continue
+            for ((userId, exerciseId) in listOfNotNull(before, after)) {
+                if (userId != null) prPairs += userId to exerciseId
+            }
+        }
+        for ((userId, exerciseId) in prPairs) PrLog.rebuildUnlocked(c, userId, exerciseId)
     }
     for (sid in touchedSessions) {
         c.prepare(

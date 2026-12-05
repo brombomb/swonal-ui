@@ -123,7 +123,8 @@ class LocalWorkoutEngineTest {
         val bench = state.exercises.first { it.name == "Bench Press" }
 
         val session = engine.createSession(alex.id, templateId = null)
-        // Set 1: higher than Alex's seeded 65 lb PR -> new PR
+        // Set 1: Alex's first logged Bench Press set. The seeded 65 lb record isn't a set, so the
+        // PR log counts this as a "first", not a PR.
         val res1 = engine.logSet(
             sessionId = session.id,
             userId = alex.id,
@@ -134,7 +135,7 @@ class LocalWorkoutEngineTest {
             repsCompleted = 10,
             restSeconds = 45
         )
-        assertTrue(res1.newPr)
+        assertFalse(res1.newPr)
         assertEquals(900.0, res1.totalVolume, 0.01)
         assertNotNull(engine.getSessionState().restTimerEndsAt)
         assertEquals(1, repsResetCount)
@@ -355,12 +356,12 @@ class LocalWorkoutEngineTest {
         assertEquals(benchPrBefore.maxWeightLb, benchPrAfter.maxWeightLb, 0.001)
         assertEquals(benchPrBefore.oneRepMaxEst, benchPrAfter.oneRepMaxEst, 0.001)
 
-        // A real set on the fresh exercise still sets its first PR
+        // A real set on the fresh exercise creates its record; it's a "first", not a PR
         val real = engine.logSet(
             sessionId = session.id, userId = alex.id, exerciseId = fresh.id,
             setNumber = 2, weightLb = 40.0, repsCompleted = 8, restSeconds = 0
         )
-        assertTrue(real.newPr)
+        assertFalse(real.newPr)
         assertEquals(40.0, engine.getPrs(alex.id).first { it.exerciseId == fresh.id }.maxWeightLb, 0.001)
     }
 
