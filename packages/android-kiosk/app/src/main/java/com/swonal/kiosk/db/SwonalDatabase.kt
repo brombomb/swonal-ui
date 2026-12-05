@@ -4,6 +4,8 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
+import com.swonal.kiosk.db.history.PrLog
+import com.swonal.kiosk.db.history.PrRule
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.ExerciseFields
@@ -288,6 +290,8 @@ class SwonalDatabase(
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_user_time ON set_logs(user_id, timestamp);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_friends_user ON friends(user_id);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_friend_act_created ON friend_activities(created_at DESC);")
+        PrLog.createSchemaUnlocked(c)
+        PrLog.upgradeIfNeededUnlocked(c)
     }
 
     private fun ensureColumnUnlocked(c: SQLiteConnection, table: String, column: String, decl: String) {
@@ -1323,10 +1327,16 @@ class SwonalDatabase(
         return out
     }
 
+    /**
+     * [newPr]: the set wrote a `pr` event to the PR log. [firstTime]: the lifter's first counted set
+     * of this exercise (a `first` event, not a PR). [previousBest]: the best the set beat, if any.
+     */
     data class DbLoggedSetOutcome(
         val setLog: SetLog,
         val newPr: Boolean,
-        val totalVolume: Double
+        val totalVolume: Double,
+        val firstTime: Boolean = false,
+        val previousBest: PrRule.Best? = null
     )
 
     suspend fun insertSetAndEvaluatePr(
@@ -1388,15 +1398,21 @@ class SwonalDatabase(
             s.step()
         }
 
-        // Evaluate Personal Record (a set with no completed reps can't set a record)
+        val prOutcome = PrLog.recordUnlocked(
+            c,
+            PrLog.LoggedSet(setId, sessionId, effectiveUserId, exerciseId, mode, modifierPct, weightLb, repsCompleted, nowIso)
+        )
+
+        // The synced single-best record (overload hint, partner start weight, server) keeps its own
+        // rule. A set with no completed reps can't set a record.
         val existingPr = getPrForExerciseUnlocked(c, effectiveUserId, exerciseId)
-        val isNewPr = repsCompleted >= 1 && (
+        val raisesRecord = repsCompleted >= 1 && (
             existingPr == null ||
                 weightLb > existingPr.maxWeightLb ||
                 oneRepMaxEst > existingPr.oneRepMaxEst
             )
 
-        if (isNewPr) {
+        if (raisesRecord) {
             val nextMaxW = maxOf(weightLb, existingPr?.maxWeightLb ?: 0.0)
             val next1Rm = maxOf(oneRepMaxEst, existingPr?.oneRepMaxEst ?: 0.0)
             val prId = existingPr?.id ?: UUID.randomUUID().toString()
@@ -1438,7 +1454,13 @@ class SwonalDatabase(
             timestamp = nowIso,
             createdAt = nowIso
         )
-        DbLoggedSetOutcome(setLog, isNewPr, newTotalVolume)
+        DbLoggedSetOutcome(
+            setLog = setLog,
+            newPr = prOutcome.kind == PrLog.KIND_PR,
+            totalVolume = newTotalVolume,
+            firstTime = prOutcome.kind == PrLog.KIND_FIRST,
+            previousBest = prOutcome.previous?.takeIf { prOutcome.kind == PrLog.KIND_PR }
+        )
     }
 
     /**

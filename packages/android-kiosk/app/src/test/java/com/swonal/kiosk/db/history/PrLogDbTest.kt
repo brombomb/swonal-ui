@@ -1,0 +1,218 @@
+package com.swonal.kiosk.db.history
+
+import androidx.sqlite.execSQL
+import com.swonal.kiosk.db.StoredSetLogSyncRecord
+import com.swonal.kiosk.db.SwonalDatabase
+import com.swonal.kiosk.db.SyncPullResponse
+import com.swonal.kiosk.db.applyPulledSync
+import com.swonal.kiosk.db.markPushedClean
+import com.swonal.kiosk.db.collectSyncPushRequest
+import com.swonal.kiosk.db.useStmt
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
+
+class PrLogDbTest {
+
+    @TempDir
+    lateinit var tempDir: Path
+
+    private class Fixture(val db: SwonalDatabase, val alex: String, val taylor: String, val ex: String, val session: String)
+
+    private fun fixture(db: SwonalDatabase = SwonalDatabase(":memory:")) = runBlocking {
+        val alex = db.createUser("Alex").id
+        val taylor = db.createUser("Taylor").id
+        val ex = db.createExercise("PR Log Press", "Chest").id
+        Fixture(db, alex, taylor, ex, db.createSession(alex, null).id)
+    }
+
+    private fun Fixture.log(lifter: String, weightLb: Double, reps: Int, mode: String = "standard") = runBlocking {
+        Thread.sleep(2) // distinct millisecond timestamps, so replay order matches logging order
+        db.insertSetAndEvaluatePr(session, lifter, ex, 1, mode, 0, weightLb, reps, weightLb * reps, null, weightLb)!!
+    }
+
+    private fun SwonalDatabase.exec(sql: String) = runBlocking { withDb { it.execSQL(sql) } }
+
+    /** (set id, kind, weight, reps, prev weight, prev reps, mode) of every event, comparable across rebuilds. */
+    private fun SwonalDatabase.events(): List<List<Any?>> = runBlocking {
+        withDb { c ->
+            c.prepare(
+                "SELECT set_log_id, user_id, exercise_id, kind, weight_lb, reps, prev_weight_lb, prev_reps, mode FROM pr_events ORDER BY achieved_at_ms, set_log_id"
+            ).useStmt { s ->
+                val out = mutableListOf<List<Any?>>()
+                while (s.step()) out += (0 until 9).map { i -> if (s.isNull(i)) null else s.getText(i) }
+                out
+            }
+        }
+    }
+
+    private fun SwonalDatabase.rebuild(userId: String? = null, exerciseId: String? = null) =
+        runBlocking { withTx { c -> PrLog.rebuildUnlocked(c, userId, exerciseId) } }
+
+    @Test
+    fun `live logging writes firsts and prs with the previous best`() = runBlocking {
+        val f = fixture()
+        val first = f.log(f.alex, 100.0, 5)
+        assertTrue(first.firstTime)
+        assertFalse(first.newPr)
+
+        assertFalse(f.log(f.alex, 100.0, 5).newPr, "a tie is not a pr")
+        assertFalse(f.log(f.alex, 90.0, 12).newPr, "lighter is not a pr")
+        val more = f.log(f.alex, 100.0, 6)
+        assertTrue(more.newPr)
+        assertFalse(more.firstTime)
+        assertEquals(PrRule.Best(100.0, 5), more.previousBest)
+
+        val events = f.db.prEventsForSession(f.session)
+        assertEquals(listOf(PrLog.KIND_FIRST, PrLog.KIND_PR), events.map { it.kind })
+        assertNull(events[0].prevWeightLb)
+        assertEquals(5, events[1].prevReps)
+        assertEquals(PrRule.Best(100.0, 6), f.db.currentPrBest(f.alex, f.ex))
+        f.db.close()
+    }
+
+    @Test
+    fun `each lifter has their own record in a partner workout`() = runBlocking {
+        val f = fixture()
+        f.log(f.alex, 100.0, 5)
+        val partner = f.log(f.taylor, 60.0, 5)
+        assertTrue(partner.firstTime, "a partner's first set is their first, not a pr against the starter")
+        assertTrue(f.log(f.taylor, 65.0, 5).newPr)
+        assertEquals(PrRule.Best(100.0, 5), f.db.currentPrBest(f.alex, f.ex))
+        assertEquals(PrRule.Best(65.0, 5), f.db.currentPrBest(f.taylor, f.ex))
+        f.db.close()
+    }
+
+    @Test
+    fun `any mode counts with its base weight and is stored on the event`() = runBlocking {
+        val f = fixture()
+        f.log(f.alex, 100.0, 5)
+        assertTrue(f.log(f.alex, 105.0, 3, mode = "eccentric").newPr)
+        assertFalse(f.log(f.alex, 100.0, 8, mode = "chains").newPr)
+        val pr = f.db.prEventsForLifter(f.alex, 0L, Long.MAX_VALUE)
+        assertEquals(listOf("eccentric"), pr.map { it.mode })
+        assertEquals(2, f.db.prEventsForLifter(f.alex, 0L, Long.MAX_VALUE, includeFirsts = true).size)
+        assertEquals(
+            mapOf("eccentric" to PrRule.Best(105.0, 3), "standard" to PrRule.Best(100.0, 5), "chains" to PrRule.Best(100.0, 8)),
+            f.db.bestSetPerMode(f.alex, f.ex)
+        )
+        f.db.close()
+    }
+
+    @Test
+    fun `bodyweight sets record most reps`() = runBlocking {
+        val f = fixture()
+        assertTrue(f.log(f.alex, 0.0, 10).firstTime)
+        assertFalse(f.log(f.alex, 0.0, 9).newPr)
+        assertTrue(f.log(f.alex, 0.0, 11).newPr)
+        f.db.close()
+    }
+
+    @Test
+    fun `personal_records keeps its own rule`() = runBlocking {
+        val f = fixture()
+        f.log(f.alex, 100.0, 5)
+        // Lighter for many reps: not a pr in the log, but it raises the estimated 1RM as before.
+        assertFalse(f.db.insertSetAndEvaluatePr(f.session, f.alex, f.ex, 2, "standard", 0, 90.0, 15, 1350.0, null, 135.0)!!.newPr)
+        val record = f.db.getPrForExercise(f.alex, f.ex)!!
+        assertEquals(135.0, record.oneRepMaxEst)
+        assertEquals(100.0, record.maxWeightLb)
+        f.db.close()
+    }
+
+    @Test
+    fun `rebuild equals live logging`() = runBlocking {
+        val f = fixture()
+        listOf(80.0 to 8, 80.0 to 10, 90.0 to 5, 85.0 to 12, 90.0 to 6, 0.0 to 20).forEach { (w, r) -> f.log(f.alex, w, r) }
+        listOf(40.0 to 10, 45.0 to 8).forEach { (w, r) -> f.log(f.taylor, w, r) }
+        val live = f.db.events()
+        assertEquals(6, live.size)
+        f.db.rebuild()
+        assertEquals(live, f.db.events())
+        f.db.rebuild(f.alex, f.ex)
+        assertEquals(live, f.db.events())
+        f.db.close()
+    }
+
+    @Test
+    fun `pulled sets rebuild the affected lifter and exercise`() = runBlocking {
+        val f = fixture()
+        f.log(f.alex, 100.0, 5)
+        f.log(f.alex, 110.0, 5)
+        // Another device logged a heavier set for Alex earlier, between the two local ones.
+        val local = f.db.events()
+        val earlierTs = f.db.prEventsForSession(f.session)[1].achievedAtMs - 1
+        f.db.applyPulledSync(
+            SyncPullResponse(
+                setLogs = listOf(
+                    StoredSetLogSyncRecord(
+                        id = "remote-1", sessionId = f.session, exerciseId = f.ex, weightLb = 120.0, repsCompleted = 3,
+                        volumeLb = 360.0, timestamp = com.swonal.kiosk.util.IsoTime.formatUtc(earlierTs), updatedAtMs = 1, userId = f.alex
+                    )
+                )
+            )
+        )
+        val after = f.db.events()
+        assertEquals(local[0], after[0])
+        assertEquals(listOf("remote-1", PrLog.KIND_PR, "120.0"), after[1].let { listOf(it[0], it[3], it[4]) })
+        assertEquals(2, after.size, "the later 110 lb set is no longer a pr")
+        f.db.close()
+    }
+
+    @Test
+    fun `exercise merge replays both exercises as one`() = runBlocking {
+        val f = fixture()
+        val other = f.db.createExercise("PR Log Press Dupe", "Chest").id
+        f.log(f.alex, 100.0, 5)
+        Thread.sleep(2)
+        f.db.insertSetAndEvaluatePr(f.session, f.alex, other, 1, "standard", 0, 90.0, 5, 450.0, null, 90.0)
+        f.log(f.alex, 95.0, 5)
+        assertEquals(2, f.db.events().count { it[3] == PrLog.KIND_FIRST })
+
+        f.db.markPushedClean(f.db.collectSyncPushRequest(), exerciseIdRemap = mapOf(other to f.ex))
+        val merged = f.db.events()
+        assertEquals(listOf(PrLog.KIND_FIRST), merged.map { it[3] }, "the 90 and 95 lb sets don't beat 100 lb")
+        assertTrue(merged.all { it[2] == f.ex })
+        f.db.close()
+    }
+
+    @Test
+    fun `restore rebuilds the whole log`() = runBlocking {
+        val f = fixture()
+        f.log(f.alex, 100.0, 5)
+        f.log(f.taylor, 50.0, 5)
+        val live = f.db.events()
+        f.db.exec("DELETE FROM pr_events")
+        f.db.applyPulledSync(SyncPullResponse(), rebuildWholePrLog = true)
+        assertEquals(live, f.db.events())
+        f.db.close()
+    }
+
+    @Test
+    fun `upgrade replays existing sets once`() {
+        val path = tempDir.resolve("swonal.db").toString()
+        val f = fixture(SwonalDatabase(path))
+        f.log(f.alex, 100.0, 5)
+        f.log(f.alex, 105.0, 5)
+        val live = f.db.events()
+        // An install from before the PR log: no events, no version key.
+        f.db.exec("DELETE FROM pr_events")
+        f.db.exec("DELETE FROM app_settings WHERE key = '${PrLog.VERSION_SETTING_KEY}'")
+        f.db.close()
+
+        val upgraded = SwonalDatabase(path)
+        assertEquals(live, upgraded.events())
+        assertEquals(PrLog.VERSION.toString(), runBlocking { upgraded.getSetting(PrLog.VERSION_SETTING_KEY) })
+        upgraded.exec("DELETE FROM pr_events")
+        upgraded.close()
+
+        val reopened = SwonalDatabase(path)
+        assertEquals(emptyList<List<Any?>>(), reopened.events(), "the replay doesn't run again")
+        reopened.close()
+    }
+}
