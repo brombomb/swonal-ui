@@ -812,7 +812,11 @@ const PUBLIC_USER_SELECT = {
       }
 
       const activeState = sessionCoordinator.getState();
-      const effectiveUserId = parsed.userId ?? activeState.activeUserId ?? session.userId;
+      // The coordinator's active user only lifts in the coordinator's active session; a set posted
+      // to any other session without a userId belongs to that session's owner.
+      const coordinatorUserId =
+        activeState.activeSessionId === session.id ? activeState.activeUserId : null;
+      const effectiveUserId = parsed.userId ?? coordinatorUserId ?? session.userId;
       const volumeLb = Math.round(parsed.weightLb * parsed.repsCompleted * 10) / 10;
 
       const setLog = await prisma.setLog.create({

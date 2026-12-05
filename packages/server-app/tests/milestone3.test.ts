@@ -229,6 +229,28 @@ describe('Milestone 3: MCP Server Layer, HTTP SSE, REST API, & Partner Rotation'
     expect(await overload(DEFAULT_USERS.USER_TWO_ID)).toBe(40);
     expect(await overload(DEFAULT_USERS.USER_ONE_ID)).toBe(55);
 
+    // A newer session (USER_TWO) becomes the active one; a set posted to Alex's older session
+    // without a userId belongs to Alex, not to the coordinator's active user.
+    sessionCoordinator.setPartnerMode(false);
+    const otherResp = await fetch(`${baseUrl}/api/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: DEFAULT_USERS.USER_TWO_ID }),
+    });
+    const other = (await otherResp.json()) as { id: string };
+    try {
+      const lateResp = await fetch(`${baseUrl}/api/sessions/${session.id}/sets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ exerciseId: bench.id, setNumber: 2, mode: 'standard', weightLb: 50, repsCompleted: 5 }),
+      });
+      expect(lateResp.status).toBe(201);
+      const late = (await lateResp.json()) as { setLog: { userId: string | null } };
+      expect(late.setLog.userId).toBe(DEFAULT_USERS.USER_ONE_ID);
+    } finally {
+      await prisma.workoutSession.delete({ where: { id: other.id } }).catch(() => {});
+    }
+
     ws.close();
   });
 

@@ -85,10 +85,13 @@ export async function createSwonalServer(
   } catch (err) {
     console.error('[schema] adding Exercise columns failed:', err);
   }
+  // Fatal on failure: without SetLog.userId every set write and the overload query would fail
+  // until the next restart, so don't start serving at all.
   try {
     await ensureSetLogColumns(prisma);
   } catch (err) {
-    console.error('[schema] adding SetLog columns failed:', err);
+    console.error('[schema] adding SetLog columns failed; not starting:', err);
+    throw err;
   }
 
   // Bring built-in exercises up to date with packages/catalog on every start (idempotent).
