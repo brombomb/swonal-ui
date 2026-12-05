@@ -388,7 +388,7 @@ class HistoryEditSyncDbTest {
         val done = f.db.markSessionCompleted(f.workout, keepLive = true)
         assertNotNull(done)
         assertNull(f.db.long("SELECT deleted_at_ms FROM workout_sessions WHERE id = ?", f.workout))
-        assertNotNull(f.db.long("SELECT completed_at IS NOT NULL FROM workout_sessions WHERE id = ?", f.workout))
+        assertEquals(1L, f.db.long("SELECT completed_at IS NOT NULL FROM workout_sessions WHERE id = ?", f.workout), "completed")
         assertTrue(f.db.long("SELECT updated_at_ms FROM workout_sessions WHERE id = ?", f.workout)!! > del)
         assertEquals(PrRule.Best(100.0, 5), f.db.currentPrBest(f.alex, f.ex))
         f.db.close()

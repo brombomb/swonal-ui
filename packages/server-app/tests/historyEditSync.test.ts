@@ -325,6 +325,36 @@ describe('History edits and deletion marks over sync', () => {
     expect(body.setLogs.find((x) => x.id === a)).toMatchObject({ deletedAtMs: t0 + 60_000, revisionMs: t0 + 60_000 });
   });
 
+  it("refuses a push with a mark or revision outside the kiosk's integer range, and a pull clamps a stored one", async () => {
+    const sid = newSession('range');
+    const a = `edit-sync-range-${stamp}`;
+    for (const bad of [Number.MAX_SAFE_INTEGER + 2, 1e300]) {
+      const res = await fetch(`${baseUrl}/api/sync/push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'tonal-edit-test',
+          sessions: [session(sid, { revisionMs: t0 })],
+          setLogs: [set(a, sid, { revisionMs: bad, deletedAtMs: bad })],
+        }),
+      });
+      expect(res.status).toBe(400);
+    }
+    expect(await prisma.workoutSession.findUnique({ where: { id: sid } })).toBeNull();
+    expect(await prisma.setLog.findUnique({ where: { id: a } })).toBeNull();
+
+    // A value stored some other way still goes out within range, and still deleted.
+    await push({ sessions: [session(sid, { revisionMs: t0 })], setLogs: [set(a, sid, { revisionMs: t0 + 60_000 })] });
+    await prisma.setLog.update({ where: { id: a }, data: { revisionMs: 1e300, deletedAtMs: 1e300 } });
+    const body = (await (await fetch(`${baseUrl}/api/sync/pull?since=0`)).json()) as {
+      setLogs: Array<{ id: string; deletedAtMs: number | null; revisionMs: number }>;
+    };
+    expect(body.setLogs.find((x) => x.id === a)).toMatchObject({
+      deletedAtMs: Number.MAX_SAFE_INTEGER,
+      revisionMs: Number.MAX_SAFE_INTEGER,
+    });
+  });
+
   it('REST completion completes a live workout with only its live sets', async () => {
     const sid = newSession('complete');
     const del = t0 + 500_000;

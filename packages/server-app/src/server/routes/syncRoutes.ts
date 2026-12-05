@@ -156,9 +156,11 @@ const SyncTemplateSchema = z.object({
 // deletedAtMs is then authoritative (null = live), and its row wins over the stored one only when
 // revisionMs is newer. A peer without revisionMs (an older kiosk) is append-only as before, so a
 // missing field never resets an edit or a mark.
-// Whole milliseconds only (truncated): kiosks decode both as integers, so a fractional value stored
-// here would make every kiosk's pull of the bundle fail.
-const wholeMs = z.number().nonnegative().transform((v) => Math.trunc(v));
+// Whole milliseconds only (truncated), within the integers JSON numbers carry exactly (far inside a
+// kiosk's 64-bit Long): kiosks decode both as integers, so a fractional or out-of-range value stored
+// here would make every kiosk's pull of the bundle fail. A push with one is refused; pulls clamp too.
+const wholeMs = z.number().nonnegative().max(Number.MAX_SAFE_INTEGER).transform((v) => Math.trunc(v));
+const wireMs = (v: number): number => Math.min(Math.trunc(v), Number.MAX_SAFE_INTEGER);
 const historyEditFields = {
   deletedAtMs: wholeMs.nullable().optional(),
   revisionMs: wholeMs.nullable().optional(),
@@ -839,8 +841,8 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         completedAt: s.completedAt ? s.completedAt.toISOString() : null,
         totalVolume: s.totalVolume,
         updatedAtMs: Math.max(s.updatedAt.getTime(), (s.completedAt ?? s.startedAt).getTime()),
-        deletedAtMs: s.deletedAtMs == null ? null : Math.trunc(s.deletedAtMs),
-        revisionMs: Math.trunc(sessionRevisionMs(s)),
+        deletedAtMs: s.deletedAtMs == null ? null : wireMs(s.deletedAtMs),
+        revisionMs: wireMs(sessionRevisionMs(s)),
       })),
       setLogs: setLogs.map((l) => ({
         id: l.id,
@@ -856,8 +858,8 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         timestamp: l.timestamp.toISOString(),
         updatedAtMs: Math.max(l.updatedAt.getTime(), l.timestamp.getTime()),
         userId: l.userId,
-        deletedAtMs: l.deletedAtMs == null ? null : Math.trunc(l.deletedAtMs),
-        revisionMs: Math.trunc(setRevisionMs(l)),
+        deletedAtMs: l.deletedAtMs == null ? null : wireMs(l.deletedAtMs),
+        revisionMs: wireMs(setRevisionMs(l)),
       })),
       personalRecords: prs.map((p) => ({
         id: p.id,
