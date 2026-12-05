@@ -164,6 +164,41 @@ class PrLogDbTest {
     }
 
     @Test
+    fun `a bodyweight exercise compares reps whatever weight its sets carry`() = runBlocking {
+        val f = fixture()
+        val pullUps = f.db.createExercise("PR Log Pull-Up", "Back", accessory = "BODYWEIGHT").id
+        suspend fun log(weightLb: Double, reps: Int) =
+            f.db.insertSetAndEvaluatePr(f.session, f.alex, pullUps, 1, "standard", 0, weightLb, reps, weightLb * reps, null, weightLb)!!
+        assertTrue(log(100.0, 5).firstTime)
+        Thread.sleep(2)
+        assertTrue(log(95.0, 20).newPr, "lighter but more reps")
+        Thread.sleep(2)
+        assertFalse(log(110.0, 8).newPr, "heavier but fewer reps")
+        assertEquals(PrRule.Best(95.0, 20), f.db.currentPrBest(f.alex, pullUps))
+        assertEquals(mapOf("standard" to PrRule.Best(95.0, 20)), f.db.bestSetPerMode(f.alex, pullUps))
+        val live = f.db.events()
+        f.db.rebuild()
+        assertEquals(live, f.db.events())
+        f.db.close()
+    }
+
+    @Test
+    fun `an exercise that becomes bodyweight replays before the log is next read`() = runBlocking {
+        val f = fixture()
+        f.log(f.alex, 50.0, 10)
+        f.log(f.alex, 60.0, 5)
+        assertEquals(listOf(PrLog.KIND_FIRST, PrLog.KIND_PR), f.db.prEventsForSession(f.session).map { it.kind })
+
+        f.db.updateExercise(f.ex, accessory = "BODYWEIGHT")
+        assertEquals(listOf(PrLog.KIND_FIRST), f.db.prEventsForSession(f.session).map { it.kind }, "5 reps doesn't beat 10")
+        assertEquals(PrRule.Best(50.0, 10), f.db.currentPrBest(f.alex, f.ex))
+
+        f.db.updateExercise(f.ex, accessory = "HANDLES")
+        assertEquals(listOf(PrLog.KIND_FIRST, PrLog.KIND_PR), f.db.prEventsForSession(f.session).map { it.kind })
+        f.db.close()
+    }
+
+    @Test
     fun `personal_records keeps its own rule`() = runBlocking {
         val f = fixture()
         f.log(f.alex, 100.0, 5)

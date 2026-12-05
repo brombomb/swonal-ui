@@ -16,7 +16,7 @@ object PrLog {
     const val KIND_FIRST = "first"
 
     /** Bump to replay every set again on the next open (e.g. after a rule change). */
-    internal const val VERSION = 1
+    internal const val VERSION = 2
     internal const val VERSION_SETTING_KEY = "pr_log_version"
 
     internal fun createSchemaUnlocked(c: SQLiteConnection) {
@@ -45,7 +45,46 @@ object PrLog {
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_pr_events_session ON pr_events(session_id);")
         // Rebuilds replay one lifter + exercise at a time.
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_user_ex_time ON set_logs(user_id, exercise_id, timestamp);")
+        // An exercise that becomes (or stops being) bodyweight changes how its sets compare, whatever
+        // path edits it (local edit, sync pull, catalog update): mark it, and [replayMarkedUnlocked]
+        // replays it before the log is next read or written.
+        c.execSQL("CREATE TABLE IF NOT EXISTS pr_log_stale (exercise_id TEXT PRIMARY KEY);")
+        c.execSQL(
+            """
+            CREATE TRIGGER IF NOT EXISTS trg_pr_log_bodyweight AFTER UPDATE OF accessory ON exercises
+            WHEN (UPPER(OLD.accessory) = '$BODYWEIGHT') != (UPPER(NEW.accessory) = '$BODYWEIGHT')
+            BEGIN INSERT OR IGNORE INTO pr_log_stale(exercise_id) VALUES (NEW.id); END;
+            """.trimIndent()
+        )
     }
+
+    private const val BODYWEIGHT = "BODYWEIGHT"
+
+    /** Replays the exercises marked in `pr_log_stale` (see [createSchemaUnlocked]). Cheap when none are. */
+    internal fun replayMarkedUnlocked(c: SQLiteConnection) {
+        val marked = c.prepare("SELECT exercise_id FROM pr_log_stale").useStmt { s ->
+            val out = ArrayList<String>()
+            while (s.step()) out += s.getText(0)
+            out
+        }
+        if (marked.isEmpty()) return
+        c.execSQL("SAVEPOINT pr_log_marked;")
+        try {
+            for (exerciseId in marked) rebuildUnlocked(c, exerciseId = exerciseId)
+            c.execSQL("DELETE FROM pr_log_stale;")
+            c.execSQL("RELEASE pr_log_marked;")
+        } catch (t: Throwable) {
+            runCatching { c.execSQL("ROLLBACK TO pr_log_marked;"); c.execSQL("RELEASE pr_log_marked;") }
+            throw t
+        }
+    }
+
+    /** Whether [exerciseId]'s sets compare by reps only (a bodyweight exercise). */
+    internal fun isBodyweightUnlocked(c: SQLiteConnection, exerciseId: String): Boolean =
+        c.prepare("SELECT UPPER(accessory) = '$BODYWEIGHT' FROM exercises WHERE id = ?").useStmt { s ->
+            s.bindText(1, exerciseId)
+            s.step() && s.getLong(0) != 0L
+        }
 
     /** One-time replay of every set when [VERSION] is new to this database. Runs at open. */
     internal fun upgradeIfNeededUnlocked(c: SQLiteConnection) {
@@ -53,10 +92,14 @@ object PrLog {
             s.bindText(1, VERSION_SETTING_KEY)
             if (s.step()) s.getText(0) else null
         }
-        if (stored == VERSION.toString()) return
+        if (stored == VERSION.toString()) {
+            replayMarkedUnlocked(c)
+            return
+        }
         c.execSQL("SAVEPOINT pr_log_upgrade;")
         try {
             rebuildUnlocked(c)
+            c.execSQL("DELETE FROM pr_log_stale;")
             c.prepare(
                 "INSERT INTO app_settings(key, value_json, updated_at_ms) VALUES (?, ?, ?) " +
                     "ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at_ms = excluded.updated_at_ms"
@@ -82,6 +125,7 @@ object PrLog {
             if (userId != null) add("user_id = ?")
             if (exerciseId != null) add("exercise_id = ?")
         }
+        val setWhere = where.map { "sl.$it" } + "sl.user_id IS NOT NULL"
         val whereSql = if (where.isEmpty()) "" else " WHERE " + where.joinToString(" AND ")
         fun bindFilters(s: androidx.sqlite.SQLiteStatement) {
             var i = 1
@@ -92,9 +136,10 @@ object PrLog {
 
         val best = HashMap<Pair<String, String>, PrRule.Best>()
         c.prepare(
-            "SELECT id, session_id, user_id, exercise_id, mode, modifier_pct, weight_lb, reps_completed, timestamp " +
-                "FROM set_logs WHERE " + (where + "user_id IS NOT NULL").joinToString(" AND ") +
-                " ORDER BY timestamp, id"
+            "SELECT sl.id, sl.session_id, sl.user_id, sl.exercise_id, sl.mode, sl.modifier_pct, sl.weight_lb, " +
+                "sl.reps_completed, sl.timestamp, COALESCE(UPPER(e.accessory) = '$BODYWEIGHT', 0) " +
+                "FROM set_logs sl LEFT JOIN exercises e ON e.id = sl.exercise_id WHERE " + setWhere.joinToString(" AND ") +
+                " ORDER BY sl.timestamp, sl.id"
         ).useStmt { s ->
             bindFilters(s)
             c.prepare(INSERT_SQL).useStmt { ins ->
@@ -105,7 +150,7 @@ object PrLog {
                         exerciseId = key.second, mode = s.getText(4), modifierPct = s.getInt(5),
                         weightLb = s.getDouble(6), reps = s.getInt(7), timestamp = s.getText(8)
                     )
-                    val outcome = PrRule.evaluate(best[key], set.weightLb, set.reps)
+                    val outcome = PrRule.evaluate(best[key], set.weightLb, set.reps, bodyweight = s.getLong(9) != 0L)
                     if (outcome.kind != null) {
                         best[key] = PrRule.Best(set.weightLb, set.reps)
                         bindInsert(ins, set, outcome)
@@ -137,6 +182,7 @@ object PrLog {
      * a rebuild always agree.
      */
     internal fun recordUnlocked(c: SQLiteConnection, set: LoggedSet): PrRule.Outcome {
+        replayMarkedUnlocked(c)
         val sortsLast = c.prepare(
             "SELECT 1 FROM set_logs WHERE user_id = ? AND exercise_id = ? AND id != ? " +
                 "AND (timestamp > ? OR (timestamp = ? AND id > ?)) LIMIT 1"
@@ -154,7 +200,7 @@ object PrLog {
             }
         }
         val current = currentBestUnlocked(c, set.userId, set.exerciseId)
-        val outcome = PrRule.evaluate(current, set.weightLb, set.reps)
+        val outcome = PrRule.evaluate(current, set.weightLb, set.reps, isBodyweightUnlocked(c, set.exerciseId))
         if (outcome.kind != null) {
             c.prepare(INSERT_SQL).useStmt { s -> bindInsert(s, set, outcome); s.step() }
         }
@@ -204,8 +250,9 @@ object PrLog {
 /**
  * The PR rule (docs/history-design.md §2): a set with at least one rep is a new best for its
  * (lifter, exercise) when it is heavier than the current best, or the same top weight for more
- * reps. Bodyweight sets (weight 0) therefore compare reps only. The weight is the base weight
- * the lifter set, whatever the mode. The first counted set is a "first", not a PR.
+ * reps. The weight is the base weight the lifter set, whatever the mode. A bodyweight exercise
+ * (accessory BODYWEIGHT) compares reps only, whatever weight its sets carry. The first counted
+ * set is a "first", not a PR.
  */
 object PrRule {
     data class Best(val weightLb: Double, val reps: Int)
@@ -215,9 +262,10 @@ object PrRule {
 
     private const val WEIGHT_EPSILON = 1e-6
 
-    fun evaluate(current: Best?, weightLb: Double, reps: Int): Outcome {
+    fun evaluate(current: Best?, weightLb: Double, reps: Int, bodyweight: Boolean = false): Outcome {
         if (reps < 1 || weightLb.isNaN() || weightLb < 0.0) return Outcome(null, current)
         if (current == null) return Outcome(PrLog.KIND_FIRST, null)
+        if (bodyweight) return Outcome(if (reps > current.reps) PrLog.KIND_PR else null, current)
         val heavier = weightLb > current.weightLb + WEIGHT_EPSILON
         val sameWeight = kotlin.math.abs(weightLb - current.weightLb) <= WEIGHT_EPSILON
         return if (heavier || (sameWeight && reps > current.reps)) {
