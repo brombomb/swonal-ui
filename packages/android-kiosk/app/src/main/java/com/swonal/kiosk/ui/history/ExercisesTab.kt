@@ -54,12 +54,26 @@ class ExercisesTab : HistoryPage {
         }
 
         var items: List<ExerciseListItem>? = null
+        // True after a failed load, until the next load starts; filter changes keep the error showing.
+        var failed = false
+        // Assigned below; the error's retry button needs it before it can be declared.
+        var load: () -> Unit = {}
 
         fun renderList() {
             list.removeAllViews()
             val all = items
             if (all == null) {
-                list.addView(ExerciseUi.message(host, "Loading…"))
+                if (failed) {
+                    list.addView(ExerciseUi.message(host, "Couldn't load exercises."))
+                    list.addView(LinearLayout(ctx).apply {
+                        gravity = Gravity.CENTER_HORIZONTAL
+                        addView(ExerciseUi.pill(host, "Try again", active = false) { load() }.apply {
+                            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, host.dp(48))
+                        })
+                    })
+                } else {
+                    list.addView(ExerciseUi.message(host, "Loading…"))
+                }
                 return
             }
             val shown = filter?.let { f -> all.filter { it.displayGroup == f } } ?: all
@@ -101,18 +115,23 @@ class ExercisesTab : HistoryPage {
             }
         }
 
-        renderFilters()
-        renderList()
-        host.scope.launch {
-            val loaded = ExerciseUi.load { host.repo.localDb.historyExercises(lifterId) }
-            if (loaded == null) {
-                list.removeAllViews()
-                list.addView(ExerciseUi.message(host, "Couldn't load exercises."))
-                return@launch
-            }
-            items = loaded
+        var loading = false
+        load = start@{
+            if (loading) return@start
+            loading = true
+            failed = false
             renderList()
+            host.scope.launch {
+                val loaded = ExerciseUi.load { host.repo.localDb.historyExercises(lifterId) }
+                loading = false
+                items = loaded
+                failed = loaded == null
+                renderList()
+            }
         }
+
+        renderFilters()
+        load()
         return root
     }
 
