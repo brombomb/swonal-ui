@@ -23,8 +23,9 @@ This project also lays the data groundwork for a future achievements system (not
 - **Workout duration.** Start → finish. If the workout was never finished, or finished more than
   30 minutes after its last set, the last set's time is the end and the duration is marked approximate.
   Workouts with no sets are hidden.
-- **All-time means all-time.** History is queried by date range with totals summed in SQL — no more
-  "last 25/50 sessions" caps. Indexes on sets by (lifter, time) and (lifter, exercise, time).
+- **All-time means all-time.** History is queried by date range with each workout's sets, reps and
+  volume summed in SQL (one grouped query); period totals add those up in Kotlin, because time needs
+  each workout's duration rule — no more "last 25/50 sessions" caps. Indexes on sets by (lifter, time) and (lifter, exercise, time).
 - **Server copy.** server-app stores the same synced data (set lifter, week start, edits and
   deletion marks) so sync keeps working. No web screens yet. Today sync treats sets as
   append-only on both sides, so edits/deletes need sync changes (PR 14b).
