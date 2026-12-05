@@ -143,6 +143,25 @@ class ExerciseHistoryQueriesDbTest {
     }
 
     @Test
+    fun `bodyweight exercises pick the most reps even when sets carry a load`() = runBlocking {
+        session("w1", alex, t0)
+        set("a1", "w1", alex, t0 + min, weight = 25.0, reps = 5, exercise = pullUp)
+        set("a2", "w1", alex, t0 + 2 * min, weight = 0.0, reps = 15, exercise = pullUp)
+        set("a3", "w1", alex, t0 + 3 * min, weight = 10.0, reps = 8, exercise = pullUp, mode = "eccentric")
+        set("a4", "w1", alex, t0 + 4 * min, weight = 5.0, reps = 12, exercise = pullUp, mode = "eccentric")
+        session("w2", alex, t0 + day)
+        set("a5", "w2", alex, t0 + day + min, weight = 0.0, reps = 20, exercise = pullUp)
+        rebuildPrLog()
+
+        val entries = db.exerciseHistoryWorkouts(alex, pullUp).entries
+        assertEquals(listOf(PrRule.Best(0.0, 20), PrRule.Best(0.0, 15)), entries.map { it.best })
+        val h = db.exerciseHistoryHeader(alex, pullUp)
+        assertTrue(h.bodyweight)
+        assertEquals(listOf(ModeBest("eccentric", PrRule.Best(5.0, 12))), h.modeBests)
+        // h.pr comes from the PR log, whose rule (PrRule, PR #135) decides which sets become events.
+    }
+
+    @Test
     fun `workouts page 20 at a time, newest first, without repeats`() = runBlocking {
         for (i in 0 until 45) {
             session("w%02d".format(i), alex, t0 + i * day, routine = if (i % 2 == 0) "Push" else null)
@@ -200,8 +219,17 @@ class ExerciseHistoryQueriesDbTest {
             ExerciseHistoryRules.SetRow(100.0, 7, "standard"),
             ExerciseHistoryRules.SetRow(200.0, 0, "standard")
         )
-        assertEquals(ExerciseHistoryRules.SetRow(100.0, 7, "standard"), ExerciseHistoryRules.bestSet(rows))
-        assertNull(ExerciseHistoryRules.bestSet(listOf(ExerciseHistoryRules.SetRow(50.0, 0, "standard"))))
+        assertEquals(ExerciseHistoryRules.SetRow(100.0, 7, "standard"), ExerciseHistoryRules.bestSet(rows, bodyweight = false))
+        assertNull(ExerciseHistoryRules.bestSet(listOf(ExerciseHistoryRules.SetRow(50.0, 0, "standard")), bodyweight = false))
+        // Bodyweight: most reps first, then weight; the earliest wins a full tie.
+        val loaded = listOf(
+            ExerciseHistoryRules.SetRow(5.0, 15, "standard"),
+            ExerciseHistoryRules.SetRow(10.0, 8, "standard"),
+            ExerciseHistoryRules.SetRow(0.0, 15, "standard"),
+            ExerciseHistoryRules.SetRow(5.0, 15, "eccentric")
+        )
+        assertEquals(loaded[0], ExerciseHistoryRules.bestSet(loaded, bodyweight = true))
+        assertEquals(loaded[1], ExerciseHistoryRules.bestSet(loaded, bodyweight = false))
         assertEquals("Eccentric", ExerciseHistoryRules.modeLabel("eccentric"))
         assertEquals("Smart Flex", ExerciseHistoryRules.modeLabel("SMART_FLEX"))
         assertTrue(ExerciseHistoryRules.isStandardMode(" Standard "))
