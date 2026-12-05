@@ -610,7 +610,7 @@ class MainActivity : AppCompatActivity() {
             showDialogOnce("swocial") { SwocialDialog() }
         }
         binding.btnHistory.setOnClickListener {
-            showDialogOnce("history") { com.swonal.kiosk.ui.dialogs.HistoryDialog() }
+            com.swonal.kiosk.ui.history.HistoryEntry.show(supportFragmentManager, app)
         }
         binding.btnQuickPrefs.setOnClickListener { anchor ->
             KioskPopups.showQuickPreferences(
@@ -622,7 +622,7 @@ class MainActivity : AppCompatActivity() {
                 onOpenWebPath = { path, title ->
                     when (path) {
                         "/settings" -> showDialogOnce("app_settings") { com.swonal.kiosk.ui.dialogs.AppSettingsDialog() }
-                        "/history" -> showDialogOnce("history") { com.swonal.kiosk.ui.dialogs.HistoryDialog() }
+                        "/history" -> com.swonal.kiosk.ui.history.HistoryEntry.show(supportFragmentManager, app)
                         "/admin" -> showDialogOnce("admin") { com.swonal.kiosk.ui.dialogs.AdminDialog() }
                         else -> openServerWebPath(path, title)
                     }
@@ -1254,10 +1254,11 @@ class MainActivity : AppCompatActivity() {
     private fun findTodayScheduledRoutine(ui: KioskUiState): com.swonal.kiosk.model.WorkoutTemplate? {
         val todayDow = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_WEEK) - 1 // 0=Sun..6=Sat
         val activeUserId = ui.activeUser?.id
+        // Archived routines keep their schedule (for when they're restored) but are never today's pick.
         val matchingForUser = ui.templates.firstOrNull { tpl ->
-            todayDow in tpl.scheduleDays && (activeUserId == null || tpl.userId == activeUserId)
+            tpl.archivedAt == null && todayDow in tpl.scheduleDays && (activeUserId == null || tpl.userId == activeUserId)
         }
-        return matchingForUser ?: ui.templates.firstOrNull { tpl -> todayDow in tpl.scheduleDays }
+        return matchingForUser ?: ui.templates.firstOrNull { tpl -> tpl.archivedAt == null && todayDow in tpl.scheduleDays }
     }
 
     private fun renderDiscreteUiState(ui: KioskUiState, telemetry: TelemetryFrame) {
@@ -1461,7 +1462,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         val overload = ui.overloadSuggestion
-        if (overload != null && overload.ready) {
+        // On AUTO routine steps Auto-Adjust Weights already handles progression and the older +5 lb hint
+        // could contradict it. Everywhere else (Free Lift, fixed-weight steps) Auto-Adjust doesn't apply.
+        val autoAdjustHandles = ui.autoAdjustWeights && step?.autoWeight == true
+        if (overload != null && overload.ready && !autoAdjustHandles) {
             binding.overloadReadyPill.visibility = View.VISIBLE
             val bump = Units.formatCompactWeight(overload.recommendedBumpLb, ui.activeUnit)
             binding.tvOverloadReady.text = "+$bump ${ui.activeUnit} Ready"

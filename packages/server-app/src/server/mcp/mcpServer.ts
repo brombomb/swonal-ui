@@ -1,7 +1,19 @@
 import { McpServer, ResourceTemplate } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { AccessorySchema } from '../accessories';
+import {
+  ARCHIVED_FILTERS,
+  countPlannedSets,
+  listWorkoutTemplates,
+  ROUTINE_SORTS,
+  setTemplateArchived,
+} from '../services/routineList';
 import { prisma } from '../db';
+import {
+  getWorkoutHistory,
+  WORKOUT_HISTORY_TOOL_DESCRIPTION,
+  WorkoutHistoryArgsSchema,
+} from '../services/workoutHistory';
 import { formatWeight, toCanonicalLb, WeightUnit } from '../utils/units';
 import { toApiExerciseRow } from '../utils/exerciseFields';
 import { QueuedWorkoutPayload, sessionCoordinator } from '../services/sessionState';
@@ -22,6 +34,8 @@ export const WorkoutItemSchema = z.object({
       z.enum(['HANDLES', 'BAR', 'ROPE']).nullish()
     )
     .catch(null),
+  // Kiosk "AUTO" starting weight (Auto-Adjust Weights); kept so web edits don't turn AUTO steps into fixed weights.
+  autoWeight: z.boolean().optional().catch(undefined),
 });
 
 export const WorkoutBlockSchema = z.object({
@@ -154,9 +168,13 @@ export async function getUserProfileAndPrs(userId: string) {
 }
 
 export async function getUserWorkouts(userId: string) {
+  // Archived routines are left out (list_workout_templates with archived "only" lists them).
   const templates = await prisma.workoutTemplate.findMany({
-    where: { userId, deletedAt: null },
+    where: { userId, deletedAt: null, archivedAt: null },
     orderBy: { createdAt: 'desc' },
+  });
+  const archivedTemplateCount = await prisma.workoutTemplate.count({
+    where: { userId, deletedAt: null, archivedAt: { not: null } },
   });
   const sessions = await prisma.workoutSession.findMany({
     where: { userId },
@@ -175,6 +193,7 @@ export async function getUserWorkouts(userId: string) {
       ...t,
       blocks: JSON.parse(t.blocksJson),
     })),
+    archivedTemplateCount,
     sessions,
   };
 }
@@ -471,7 +490,9 @@ export function createSwonalMcpServer(): McpServer {
     }),
     {
       title: 'User Profile & Personal Records',
-      description: 'User profile preferences, 1RM estimates, max weights, and recent volume trends.',
+      description:
+        'User profile preferences, 1RM estimates, max weights, and recent volume trends. ' +
+        'For recent workouts with new records, next-weight hints and effort, call get_workout_history.',
       mimeType: 'application/json',
     },
     async (uri, variables) => {
@@ -567,6 +588,16 @@ export function createSwonalMcpServer(): McpServer {
     }
   );
 
+  // Tool 2b: get_workout_history (services/workoutHistory.ts)
+  registerZodTool(
+    server,
+    'get_workout_history',
+    { title: 'Get Workout History', description: WORKOUT_HISTORY_TOOL_DESCRIPTION, schema: WorkoutHistoryArgsSchema },
+    async (args) => ({
+      content: [{ type: 'text', text: JSON.stringify(await getWorkoutHistory(args)) }],
+    })
+  );
+
   // Tool 3: create_custom_workout
   registerZodTool(
     server,
@@ -574,7 +605,8 @@ export function createSwonalMcpServer(): McpServer {
     {
       title: 'Create Custom Workout',
       description:
-        'Design and store a new structured workout template for a user. Weights are converted to canonical pounds (5-200 lb) if unit is KG.',
+        'Design and store a new structured workout template for a user. Weights are converted to canonical pounds (5-200 lb) if unit is KG. ' +
+        'If you build a fresh one-off workout each time, archive old ones with archive_workout so the lifter\'s routine list stays short (archived ones keep their history and can be restored).',
       schema: z.object({
         userId: z.string().uuid(),
         name: z.string().min(1),
@@ -659,16 +691,105 @@ export function createSwonalMcpServer(): McpServer {
     },
     async ({ userId, templateId }) => {
       const queued = await queueWorkoutForSession({ userId, templateId });
+      // Queueing leaves an archived routine archived; say so, so the agent can unarchive it if wanted.
+      const archived = await prisma.workoutTemplate.count({ where: { id: templateId, archivedAt: { not: null } } });
       return {
         content: [
           {
             type: 'text',
-            text: JSON.stringify({ status: 'queued', ...queued }, null, 2),
+            text: JSON.stringify({ status: 'queued', ...queued, ...(archived > 0 ? { templateArchived: true } : {}) }, null, 2),
           },
         ],
       };
     }
   );
+
+  // Tool 6: list_workout_templates
+  registerZodTool(
+    server,
+    'list_workout_templates',
+    {
+      title: 'List Workout Templates',
+      description:
+        'List saved routines (workout templates), without archived ones unless asked. archived: exclude (default), only, include. ' +
+        'sort: newest (created, default), recent (last completed first, never-done after), name (A-Z). ' +
+        'Each entry has archivedAt and lastCompletedAt; set includeBlocks for the full blocks.',
+      schema: z.object({
+        userId: z.string().uuid().optional(),
+        archived: z.enum(ARCHIVED_FILTERS).default('exclude'),
+        sort: z.enum(ROUTINE_SORTS).default('newest'),
+        includeBlocks: z.boolean().default(false),
+      }),
+    },
+    async ({ userId, archived, sort, includeBlocks }) => {
+      const templates = await listWorkoutTemplates({ userId, archived, sort });
+      const rows = templates.map((t) => {
+        let blocks: unknown[] = [];
+        try {
+          const parsed = JSON.parse(t.blocksJson);
+          if (Array.isArray(parsed)) blocks = parsed;
+        } catch {
+          // Unreadable blocks: listed with no blocks.
+        }
+        return {
+          templateId: t.id,
+          userId: t.userId,
+          name: t.name,
+          description: t.description,
+          createdAt: t.createdAt.toISOString(),
+          archivedAt: t.archivedAt ? t.archivedAt.toISOString() : null,
+          lastCompletedAt: t.lastCompletedAt ? t.lastCompletedAt.toISOString() : null,
+          blockCount: blocks.length,
+          setCount: countPlannedSets(blocks),
+          ...(includeBlocks ? { blocks } : {}),
+        };
+      });
+      return {
+        content: [{ type: 'text', text: JSON.stringify({ count: rows.length, templates: rows }, null, 2) }],
+      };
+    }
+  );
+
+  // Tools 7-8: archive_workout / unarchive_workout
+  for (const [name, archived] of [
+    ['archive_workout', true],
+    ['unarchive_workout', false],
+  ] as const) {
+    registerZodTool(
+      server,
+      name,
+      {
+        title: archived ? 'Archive Workout' : 'Unarchive Workout',
+        description: archived
+          ? 'Archive a saved routine: it leaves the main routine list and the "today" pick, but is not deleted. ' +
+            'Its workout history stays, it can still be started or queued, and unarchive_workout restores it. ' +
+            'Use it to tidy up one-off workouts the lifter has done.'
+          : 'Restore an archived routine to the main routine list (and its schedule days, if it had any).',
+        schema: z.object({ templateId: z.string().uuid() }),
+      },
+      async ({ templateId }) => {
+        const updated = await setTemplateArchived(templateId, archived);
+        if (!updated) throw new Error(`Workout template not found: ${templateId}`);
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify(
+                {
+                  status: archived ? 'archived' : 'unarchived',
+                  templateId: updated.id,
+                  name: updated.name,
+                  archivedAt: updated.archivedAt ? updated.archivedAt.toISOString() : null,
+                },
+                null,
+                2
+              ),
+            },
+          ],
+        };
+      }
+    );
+  }
 
   return server;
 }

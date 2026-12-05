@@ -242,9 +242,15 @@ data class WorkoutBlockItem(
     val targetReps: Int = 10,
     val mode: String = "standard",
     val modifierPct: Int = 0,
+    /**
+     * The step's fixed weight, always loaded as typed. Ignored only on AUTO steps for lifters with
+     * Auto-Adjust ON, which use their remembered weight.
+     */
     val targetWeightLb: Double = 25.0,
     /** HANDLES / BAR / ROPE for this item; null = the lifter's default, else the exercise's accessory. */
-    val accessory: String? = null
+    val accessory: String? = null,
+    /** "Auto": Swonal picks the first-time starting weight for lifters with Auto-Adjust Weights ON. */
+    val autoWeight: Boolean = false
 )
 
 @Serializable
@@ -264,7 +270,11 @@ data class WorkoutTemplate(
     val blocks: List<WorkoutBlock> = emptyList(),
     val scheduleDays: List<Int> = emptyList(),
     val createdAt: String = "",
-    val updatedAt: String = ""
+    val updatedAt: String = "",
+    /** When it was archived (ISO): hidden from the main routine list, still startable, restorable. null = not archived. */
+    val archivedAt: String? = null,
+    /** When a session using it was last completed (ISO), for the "Recently done" sort. null = never. */
+    val lastCompletedAt: String? = null
 )
 
 data class RoutineStep(
@@ -280,7 +290,8 @@ data class RoutineStep(
     val modifierPct: Int,
     val restSeconds: Int,
     /** The routine item's accessory pick (see [WorkoutBlockItem.accessory]); null = not picked. */
-    val accessory: String? = null
+    val accessory: String? = null,
+    val autoWeight: Boolean = false
 )
 
 @Serializable

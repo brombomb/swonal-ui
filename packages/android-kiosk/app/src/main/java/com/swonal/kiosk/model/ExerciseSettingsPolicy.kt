@@ -15,12 +15,27 @@ data class ExerciseSettings(
     val accessoryRemembered: Boolean = false
 )
 
+/** How a finished set changed the lifter's remembered weight (Auto-Adjust ON, AUTO routine steps only). */
+sealed class WeightChange {
+    data class Adjusted(val newWeightLb: Double, val pctChange: Int, val repDelta: Int) : WeightChange()
+    data class AtMaximum(val weightLb: Double) : WeightChange()
+    data class AtMinimum(val weightLb: Double) : WeightChange()
+}
+
+/** What to remember after a finished AUTO set, and how the weight changed (null = unchanged). */
+data class SetOutcome(
+    val pref: ExercisePref,
+    val change: WeightChange?
+)
+
 /**
- * Pure decision rules for remembered settings (no I/O, unit-testable).
+ * Pure decision rules for remembered settings and Auto-Adjust Weights (no I/O, unit-testable).
  *
- * - A routine step's own prescription always loads: its weight, mode and modifier. Only its attachment
- *   can come from memory (the attachment row, [ExercisePref.SCOPE_ATTACHMENT]); Free Lift weights never
- *   carry into a routine.
+ * - A routine step's own prescription wins: its mode and modifier always load, and so does its weight
+ *   unless it is an AUTO step and the lifter has Auto-Adjust ON. Only then is the lifter's remembered
+ *   weight from their last AUTO set at the *same rep goal* used (adjusted by how that set went:
+ *   [autoStepAfterSet]). Otherwise only its attachment can come from memory (the attachment row,
+ *   [ExercisePref.SCOPE_ATTACHMENT]); Free Lift weights never carry into a routine.
  * - Free Lift restores what the lifter last did in Free Lift on that exercise. Free Lift and routine
  *   memories are kept apart, so a Free Lift weight never carries into a routine.
  * - A remembered attachment is never restored on an exercise whose catalog attachment is the BAR unless it
@@ -129,6 +144,146 @@ object ExerciseSettingsPolicy {
 
     private fun canonicalAccessory(raw: String): String =
         AccessoryCatalog.normalizeOrNull(raw) ?: raw.uppercase(Locale.US)
+
+    /**
+     * The weight a routine step loads for a lifter: its own (typed) weight, except on an AUTO step for a
+     * lifter with Auto-Adjust ON ([autoAdjustOn]). There it is their remembered weight at this rep goal
+     * ([pref], the [ExercisePref.routineScope] row), else a first-time weight from their history on the
+     * exercise ([prMaxWeightLb], [prOneRepMaxLb]; see [AutoAdjust.firstTimeWeightLb]). The step's mode and
+     * modifier always load as typed. A Work-In partner gets the rotation weight instead (DECISIONS.md §7).
+     */
+    fun routineStepWeightLb(
+        step: RoutineStep,
+        pref: ExercisePref?,
+        autoAdjustOn: Boolean,
+        prMaxWeightLb: Double?,
+        prOneRepMaxLb: Double? = null
+    ): Double {
+        val autoStep = step.autoWeight && autoAdjustOn
+        val remembered = pref?.takeIf { autoStep && it.scope == ExercisePref.routineScope(step.targetReps) }
+        if (remembered != null) return remembered.weightLb.coerceIn(Units.MIN_WEIGHT_LB, Units.MAX_WEIGHT_LB)
+        return AutoAdjust.firstTimeWeightLb(
+            step.targetWeightLb, step.autoWeight, autoAdjustOn, prMaxWeightLb, prOneRepMaxLb, step.targetReps
+        )
+    }
+
+    /**
+     * What to remember after a set on an AUTO routine step for a lifter with Auto-Adjust ON: the weight the
+     * next AUTO set at this rep goal ([routineTargetReps]) loads, adjusted by how this set went against its
+     * goal ([AutoAdjust.nextWeightLb], in the lifter's display [unit]).
+     *
+     * @param safetyCutout a safety cutout (e.g. bar tilt) ended the set: remember it, but don't treat it as a
+     *   missed goal (the weight stays)
+     * @param stepMode / [stepModifierPct] the step's own mode and modifier: the next AUTO set loads these (not
+     *   what this set was lifted at), so the motor ceiling for the adjusted weight is theirs. Null: [mode] /
+     *   [modifierPct].
+     */
+    fun autoStepAfterSet(
+        userId: String,
+        exerciseId: String,
+        weightLb: Double,
+        mode: String,
+        modifierPct: Int,
+        accessory: String,
+        reps: Int,
+        routineTargetReps: Int,
+        unit: String,
+        safetyCutout: Boolean = false,
+        stepMode: String? = null,
+        stepModifierPct: Int? = null
+    ): SetOutcome {
+        var savedLb = weightLb
+        var change: WeightChange? = null
+        if (!safetyCutout) {
+            val result = AutoAdjust.nextWeightLb(weightLb, reps, routineTargetReps, unit)
+            if (result.adjusted) {
+                // What the motor will actually accept at the next set (dynamic modes like chains lower the ceiling)
+                val nextMode = stepMode ?: mode
+                val nextPct = if (stepMode != null) stepModifierPct ?: 0 else modifierPct
+                val applied = Units.clampWeightForDynamicMode(result.weightLb, nextMode, Units.effectiveModifierPct(nextMode, nextPct))
+                change = when {
+                    // Lifted above the step's own ceiling (e.g. switched to standard on a chains step): the
+                    // ceiling is the most the next set loads, so that is what is saved and reported
+                    result.pctChange > 0 && applied <= weightLb -> {
+                        savedLb = applied
+                        WeightChange.AtMaximum(applied)
+                    }
+                    result.pctChange < 0 && applied >= weightLb -> WeightChange.AtMinimum(weightLb)
+                    else -> {
+                        savedLb = applied
+                        WeightChange.Adjusted(applied, result.pctChange, result.repDelta)
+                    }
+                }
+            }
+        }
+        return SetOutcome(
+            pref = ExercisePref(
+                userId = userId,
+                exerciseId = exerciseId,
+                weightLb = savedLb,
+                mode = mode,
+                modifierPct = modifierPct,
+                accessory = accessory,
+                lastReps = reps,
+                lastTargetReps = routineTargetReps,
+                scope = ExercisePref.routineScope(routineTargetReps)
+            ),
+            change = change
+        )
+    }
+
+    /**
+     * True when the next set really loads the weight just saved for this lifter, so a change can be announced
+     * as "Next set". Only when the same lifter lifts next (no Work-In rotation), the next step is this
+     * exercise's AUTO step with the same rep goal (it loads the same remembered weight), and it uses the same
+     * mode and mode-% as the step just lifted (a chains step can have a lower ceiling than a standard one).
+     */
+    fun nextSetLoadsSavedWeight(
+        nextStep: RoutineStep?,
+        exerciseId: String,
+        routineTargetReps: Int?,
+        liftedStepMode: String?,
+        liftedStepModifierPct: Int?,
+        sameLifterNext: Boolean
+    ): Boolean {
+        val next = nextStep ?: return false
+        return sameLifterNext &&
+            next.exerciseId == exerciseId &&
+            next.autoWeight &&
+            next.targetReps == routineTargetReps &&
+            liftedStepMode != null && next.mode.equals(liftedStepMode, ignoreCase = true) &&
+            next.modifierPct == (liftedStepModifierPct ?: 0)
+    }
+
+    /**
+     * Message for a weight change. [exerciseName] is shown when the next set isn't this exercise's AUTO set
+     * (superset, last set, end of workout), so the lifter never mistakes it for the weight that loads next.
+     * [lifterName] prefixes it when someone else lifts next.
+     */
+    fun changeMessage(
+        change: WeightChange,
+        unit: String,
+        exerciseName: String?,
+        nextSetIsSameExercise: Boolean,
+        lifterName: String? = null
+    ): String {
+        val prefix = if (nextSetIsSameExercise || exerciseName == null) null else exerciseName
+        val text = when (change) {
+            is WeightChange.Adjusted -> {
+                val reason = AutoAdjust.describe(AutoAdjust.Result(change.newWeightLb, change.pctChange, change.repDelta))
+                val head = if (prefix != null) "$prefix next time" else "Next set"
+                "$head: ${format(change.newWeightLb, unit)} ($reason)"
+            }
+            is WeightChange.AtMaximum ->
+                (if (prefix != null) "$prefix: m" else "M") + "aximum weight reached (${format(change.weightLb, unit)})"
+            is WeightChange.AtMinimum ->
+                (if (prefix != null) "$prefix: m" else "M") + "inimum weight reached (${format(change.weightLb, unit)})"
+        }
+        return if (lifterName != null) "$lifterName: $text" else text
+    }
+
+    fun format(weightLb: Double, unit: String): String =
+        "${Units.formatCompactWeight(weightLb, unit)} ${if (Units.isKg(unit)) "kg" else "lb"}"
 
     /** 85% of a best weight, rounded to 5 lb (the existing Work-In / profile-switch suggestion). */
     fun prBasedStartLb(prMaxWeightLb: Double): Double =

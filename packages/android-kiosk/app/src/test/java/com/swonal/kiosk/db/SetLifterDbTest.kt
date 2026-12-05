@@ -203,6 +203,47 @@ class SetLifterDbTest {
     }
 
     @Test
+    fun `a push carries the unchanged profile of every set's recorded lifter as a lifter profile`() = runBlocking {
+        val f = fixture(SwonalDatabase(":memory:"))
+        try {
+            val partner = f.logSet(f.taylor, 40.0).setLog
+            // A pulled set with no lifter is inferred (Alex); it doesn't pull Alex's profile into the push.
+            f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(f.pulledSet("pulled-inferred", null))))
+            f.db.exec("UPDATE users SET dirty_sync = 0")
+            f.db.exec("UPDATE set_logs SET dirty_sync = 1 WHERE id = 'pulled-inferred'")
+
+            val push = f.db.collectSyncPushRequest()
+            assertEquals(setOf(partner.id, "pulled-inferred"), push.setLogs.map { it.id }.toSet())
+            // Taylor's profile is clean, but the server needs it to store Taylor as the set's lifter. It
+            // goes as a lifter profile (create-only on the server), not as a changed user.
+            assertEquals(listOf(f.taylor), push.lifterProfiles.map { it.id })
+            assertEquals(emptyList<String>(), push.users.map { it.id })
+        } finally {
+            f.db.close()
+        }
+    }
+
+    @Test
+    fun `a restored lifter that names no profile is stored as the inferred owner`() = runBlocking {
+        val f = fixture(SwonalDatabase(":memory:"))
+        try {
+            f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(f.pulledSet("ghost-lifter", "no-such-profile"))))
+            val stored = f.db.storedLifters()["ghost-lifter"]!!.first
+            assertEquals(f.alex, stored)
+            val inferred = runBlocking {
+                f.db.withDb { c ->
+                    c.prepare("SELECT user_id_inferred FROM set_logs WHERE id = 'ghost-lifter'").useStmt { s -> s.step(); s.getInt(0) }
+                }
+            }
+            assertEquals(1, inferred)
+            // Never exported or pushed as a recorded lifter.
+            assertEquals(null, f.db.exportRestoreBundle().setLogs.first { it.id == "ghost-lifter" }.userId)
+        } finally {
+            f.db.close()
+        }
+    }
+
+    @Test
     fun `an empty pulled or restored lifter counts as none`() = runBlocking {
         val f = fixture(SwonalDatabase(":memory:"))
         try {

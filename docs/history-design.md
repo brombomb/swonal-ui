@@ -192,12 +192,18 @@ would never reach the server or other devices.
   synced session to check against. The server stores a lifter when a set is created and fills in
   one it never stored on a later push, but never replaces a stored lifter; a kiosk never replaces a recorded (non-inferred) one.
   It does check that the lifter is a profile it has (soft-deleted ones count): an unknown one is
-  stored as none, so reads fall back to the session owner and a later push can still fill it.
+  stored as none, so reads fall back to the session owner and a later push can still fill it. A
+  kiosk therefore sends the unchanged profile of every set lifter it pushes in `lifterProfiles`,
+  which the server only uses to create a missing profile, never to merge over one it has. The
+  created profile keeps the snapshot's version, and a pull adds the profile of every lifter its sets
+  name. A kiosk stores a pulled or restored lifter only if it has that profile; otherwise the set is
+  the inferred owner's.
   The REST set route (`POST /sessions/:id/sets`, on both engines) refuses an explicit `userId`
   that isn't a live profile, the session owner included.
   Without a `userId`, both engines use the active lifter only for the active session, otherwise
   the session owner. On the server, an empty active user, or one who is active only because they
-  queued their next workout (and isn't a work-in partner), also falls back to the owner. An empty
+  queued their next workout (not chosen since, and not a work-in partner), also falls back to the
+  owner. An empty
   pulled or restored lifter counts as none.
 - **Server columns** are nullable so `prisma db push` (run by Docker on start) adds them without
   data loss. If brombomb/swonal-ui#103 lands first, use its startup column helper too.
@@ -210,7 +216,8 @@ would never reach the server or other devices.
   guard refuses, so the container won't start.
   - Back up right before upgrading (`GET /api/admin/backup/db`). Rolling back means stopping the
     server and restoring that backup, which loses anything written to the server after the backup
-    was taken. Kiosks keep their own data.
+    was taken. Kiosks keep their own copy, but they won't re-send workouts they already synced, so
+    those stay missing on the server.
   - Forcing `--accept-data-loss` instead drops the stored lifters (and week starts).
 - **Known limit: two different recorded lifters for one set never converge.** The server keeps the
   first lifter it stores (a later push with another one is accepted but doesn't change it), and a
@@ -227,6 +234,9 @@ would never reach the server or other devices.
     belongs to the session. The server has no session-participant list (partner mode is coordinator
     state, not stored per session), and any authorized caller can already write any set. A
     wrongly attributed set stays as stored, like any other wrong set field.
+  - Likewise, an authenticated WebSocket client can set the active user or partners without a
+    participation check, and that decides the fallback lifter for sets logged without a `userId`.
+    Admitted clients are trusted at one level, and there is no participant model to check against.
 - **New kiosk columns** use the existing `ensureColumnUnlocked`; back-fills are idempotent
   (`WHERE … IS NULL`). The PR-log rebuild is guarded by a version flag in `app_settings`.
 - **History never reads `workout_sessions.total_volume` or `personal_records`.** Both are merged

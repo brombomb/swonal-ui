@@ -25,6 +25,8 @@ import com.swonal.kiosk.model.User
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutSession
 import com.swonal.kiosk.model.WorkoutTemplate
+import com.swonal.kiosk.model.ArchivedFilter
+import com.swonal.kiosk.model.RoutineSort
 import com.swonal.kiosk.util.CryptoCompat
 import com.swonal.kiosk.util.IsoTime
 import kotlinx.coroutines.CancellationException
@@ -448,7 +450,15 @@ class LocalWorkoutEngine(
 
     // --- Templates CRUD & Queue ---
 
-    suspend fun listTemplates(userId: String? = null): List<WorkoutTemplate> = db.listTemplates(userId)
+    suspend fun listTemplates(
+        userId: String? = null,
+        archived: ArchivedFilter = ArchivedFilter.INCLUDE,
+        sort: RoutineSort = RoutineSort.NEWEST
+    ): List<WorkoutTemplate> = db.listTemplates(userId, archived, sort)
+
+    /** Archive (hide from the main list, keep history) or restore a routine. Null = not found. */
+    suspend fun setTemplateArchived(templateId: String, archived: Boolean): WorkoutTemplate? =
+        db.setTemplateArchived(templateId, archived)
 
     suspend fun createTemplate(
         userId: String,
@@ -654,14 +664,17 @@ class LocalWorkoutEngine(
         val oneRepMaxEst = Units.estimateEpley1Rm(safeWeight, safeReps)
         val state = getSessionState()
         // An explicit lifter must be a live profile (the session owner included), as on the server.
-        // Without one, the active lifter applies only to the active session; a set posted to any
-        // other session belongs to that session's owner.
+        // Without one, the active lifter applies only to the active session, and only while it is
+        // a live profile (Work In can rotate to a partner deleted since); otherwise the set belongs
+        // to the session's owner.
         val explicitUserId = userId?.takeIf { it.isNotBlank() }
         if (explicitUserId != null && db.getUserById(explicitUserId) == null) {
             throw IllegalArgumentException("Unknown userId for this set")
         }
         val lifterUserId = explicitUserId
-            ?: state.activeUserId.takeIf { state.activeSessionId == sessionId && it.isNotBlank() }
+            ?: state.activeUserId
+                .takeIf { state.activeSessionId == sessionId && it.isNotBlank() }
+                ?.takeIf { db.getUserById(it) != null }
 
         val outcome = db.insertSetAndEvaluatePr(
             sessionId = sessionId,
@@ -880,6 +893,16 @@ class LocalWorkoutEngine(
                 lastTargetReps = pref.lastTargetReps?.coerceIn(1, 500)
             )
         )
+
+    /** Per-lifter "Auto-Adjust Weights" preference (default OFF). */
+    suspend fun getAutoAdjustWeights(userId: String): Boolean =
+        db.getSetting(autoAdjustSettingKey(userId)) == "true"
+
+    suspend fun setAutoAdjustWeights(userId: String, enabled: Boolean) {
+        db.setSetting(autoAdjustSettingKey(userId), if (enabled) "true" else "false")
+    }
+
+    private fun autoAdjustSettingKey(userId: String) = "$SETTING_AUTO_ADJUST_WEIGHTS_PREFIX$userId"
 
     /**
      * Progressive overload hint for the pill. [limits] is the daemon's weight range: at its top
@@ -1144,6 +1167,7 @@ class LocalWorkoutEngine(
 
     companion object {
         const val SETTING_ACTIVE_USER_ID = "active_user_id"
+        const val SETTING_AUTO_ADJUST_WEIGHTS_PREFIX = "auto_adjust_weights:"
         const val SETTING_AUTH_HASH = "auth_passcode_hash"
         const val SETTING_AUTH_TRUST_LOCALHOST = "auth_trust_localhost"
         const val SETTING_LOCAL_API_TOKEN = "local_api_token"

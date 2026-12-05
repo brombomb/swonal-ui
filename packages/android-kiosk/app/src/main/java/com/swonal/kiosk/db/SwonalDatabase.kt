@@ -12,6 +12,9 @@ import com.swonal.kiosk.model.MissingExercise
 import com.swonal.kiosk.model.ExercisePref
 import com.swonal.kiosk.model.PersonalRecord
 import com.swonal.kiosk.model.QueuedWorkoutPayload
+import com.swonal.kiosk.model.ArchivedFilter
+import com.swonal.kiosk.model.RoutineListOrder
+import com.swonal.kiosk.model.RoutineSort
 import com.swonal.kiosk.model.SessionTemplateSummary
 import com.swonal.kiosk.model.SetLog
 import com.swonal.kiosk.model.SetLogExerciseSummary
@@ -198,10 +201,13 @@ class SwonalDatabase(
                 updated_at TEXT NOT NULL,
                 updated_at_ms INTEGER NOT NULL,
                 deleted_at_ms INTEGER,
-                dirty_sync INTEGER NOT NULL DEFAULT 0
+                dirty_sync INTEGER NOT NULL DEFAULT 0,
+                archived_at_ms INTEGER
             );
             """.trimIndent()
         )
+        // Existing installs: archived routines (NULL = not archived; hidden from the main list, not deleted).
+        ensureColumnUnlocked(c, "workout_templates", "archived_at_ms", "INTEGER")
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS workout_sessions (
@@ -373,6 +379,8 @@ class SwonalDatabase(
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_exercise_settings_recent ON exercise_settings(user_id, updated_at_ms DESC);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_templates_user ON workout_templates(user_id);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_sessions_user_started ON workout_sessions(user_id, started_at DESC);")
+        // The routine list's "last completed" per routine (Recently done sort).
+        c.execSQL("CREATE INDEX IF NOT EXISTS idx_sessions_template ON workout_sessions(template_id, completed_at);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_session ON set_logs(session_id, timestamp ASC);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_exercise ON set_logs(exercise_id, timestamp DESC);")
         // Each set records its own lifter (partner mode logs several lifters into one session).
@@ -1089,33 +1097,51 @@ class SwonalDatabase(
 
     // --- Workout Templates ---
 
-    suspend fun listTemplates(userId: String? = null): List<WorkoutTemplate> = withDb { c ->
-        listTemplatesUnlocked(c, userId)
+    /**
+     * Live (not deleted) routines with archivedAt and lastCompletedAt. [archived] defaults to all,
+     * as before archiving existed (the UI filters); [sort] defaults to newest created first.
+     */
+    suspend fun listTemplates(
+        userId: String? = null,
+        archived: ArchivedFilter = ArchivedFilter.INCLUDE,
+        sort: RoutineSort = RoutineSort.NEWEST
+    ): List<WorkoutTemplate> = withDb { c ->
+        RoutineListOrder.sort(RoutineListOrder.filter(listTemplatesUnlocked(c, userId), archived), sort)
     }
 
     internal fun listTemplatesUnlocked(c: SQLiteConnection, userId: String? = null): List<WorkoutTemplate> {
         val sql = buildString {
-            append("SELECT id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at FROM workout_templates WHERE deleted_at_ms IS NULL")
-            if (!userId.isNullOrBlank()) append(" AND user_id = ?")
-            append(" ORDER BY created_at DESC")
+            append("SELECT $TEMPLATE_COLUMNS, $LAST_COMPLETED_COLUMN ")
+            append("FROM workout_templates wt WHERE wt.deleted_at_ms IS NULL")
+            if (!userId.isNullOrBlank()) append(" AND wt.user_id = ?")
+            append(" ORDER BY wt.created_at DESC")
         }
         val out = mutableListOf<WorkoutTemplate>()
         c.prepare(sql).useStmt { s ->
             if (!userId.isNullOrBlank()) s.bindText(1, userId)
             while (s.step()) {
-                out += readTemplateFromRow(s)
+                out += readTemplateFromRow(s).copy(lastCompletedAt = getNullableText(s, TEMPLATE_COLUMN_COUNT))
             }
         }
         return out
     }
 
-    suspend fun getTemplateById(templateId: String): WorkoutTemplate? = withDb { c ->
+    /**
+     * A live routine with its lastCompletedAt, as [listTemplatesUnlocked] reads it. The edit and
+     * archive results come from here too, so a caller that puts one back in the list (a schedule
+     * change, the embedded API's reply) keeps its "Recently done" time.
+     */
+    private fun liveTemplateUnlocked(c: SQLiteConnection, templateId: String): WorkoutTemplate? =
         c.prepare(
-            "SELECT id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at FROM workout_templates WHERE id = ? AND deleted_at_ms IS NULL"
+            "SELECT $TEMPLATE_COLUMNS, $LAST_COMPLETED_COLUMN FROM workout_templates wt WHERE wt.id = ? AND wt.deleted_at_ms IS NULL"
         ).useStmt { s ->
             s.bindText(1, templateId)
-            if (s.step()) readTemplateFromRow(s) else null
+            if (s.step()) readTemplateFromRow(s).copy(lastCompletedAt = getNullableText(s, TEMPLATE_COLUMN_COUNT)) else null
         }
+
+    /** A live routine, archived or not (an archived routine can still be started and queued). */
+    suspend fun getTemplateById(templateId: String): WorkoutTemplate? = withDb { c ->
+        liveTemplateUnlocked(c, templateId)
     }
 
     suspend fun createTemplate(
@@ -1167,12 +1193,7 @@ class SwonalDatabase(
         requireKnownExercises: Boolean = false
     ): WorkoutTemplate? = withTx { c ->
         if (requireKnownExercises && blocks != null) requireKnownExercisesUnlocked(c, blocks)
-        val existing = c.prepare(
-            "SELECT id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at FROM workout_templates WHERE id = ? AND deleted_at_ms IS NULL"
-        ).useStmt { s ->
-            s.bindText(1, templateId)
-            if (s.step()) readTemplateFromRow(s) else null
-        } ?: return@withTx null
+        val existing = liveTemplateUnlocked(c, templateId) ?: return@withTx null
 
         val nextBlocks = blocks ?: existing.blocks
         val nextBlocksJson = if (blocks != null) SwonalJson.encodeToString(blocks) else existing.blocksJson
@@ -1283,6 +1304,29 @@ class SwonalDatabase(
             }
         }
         ids.mapNotNull { byId[it] }
+    }
+
+    /**
+     * Archives ([archived] true) or restores a live routine: archived ones leave the main list but
+     * keep their history, schedule and blocks. Already in that state = returned unchanged (an
+     * archive keeps its first time). A real change is marked for sync like any edit. Null when the
+     * routine doesn't exist or was deleted.
+     */
+    suspend fun setTemplateArchived(templateId: String, archived: Boolean): WorkoutTemplate? = withTx { c ->
+        val existing = liveTemplateUnlocked(c, templateId) ?: return@withTx null
+        if ((existing.archivedAt != null) == archived) return@withTx existing
+        val nowMs = System.currentTimeMillis()
+        val nowIso = IsoTime.formatUtc(nowMs)
+        c.prepare(
+            "UPDATE workout_templates SET archived_at_ms = ?, updated_at = ?, updated_at_ms = ?, dirty_sync = 1 WHERE id = ?"
+        ).useStmt { s ->
+            if (archived) s.bindLong(1, nowMs) else s.bindNull(1)
+            s.bindText(2, nowIso)
+            s.bindLong(3, nowMs)
+            s.bindText(4, templateId)
+            s.step()
+        }
+        existing.copy(archivedAt = if (archived) nowIso else null, updatedAt = nowIso)
     }
 
     suspend fun deleteTemplate(templateId: String): Boolean = withTx { c ->
@@ -2039,6 +2083,16 @@ class SwonalDatabase(
         /** Number of columns in [EXERCISE_COLUMNS]. */
         const val EXERCISE_COLUMN_COUNT = 19
         val EXERCISE_COLUMNS_EX: String = EXERCISE_COLUMNS.split(", ").joinToString(", ") { "ex.$it" }
+        /** The workout_templates columns [readTemplateFromRow] reads, table aliased `wt`. */
+        const val TEMPLATE_COLUMNS =
+            "wt.id, wt.user_id, wt.name, wt.description, wt.blocks_json, wt.schedule_days_json, " +
+                "wt.created_at, wt.updated_at, wt.archived_at_ms"
+        /** The latest completed_at of a finished session that used the routine `wt` (null: never done). */
+        private const val LAST_COMPLETED_COLUMN =
+            "(SELECT MAX(ws.completed_at) FROM workout_sessions ws WHERE ws.template_id = wt.id AND ws.completed_at IS NOT NULL)"
+
+        /** Number of columns in [TEMPLATE_COLUMNS]. */
+        const val TEMPLATE_COLUMN_COUNT = 9
     }
 
     /**
@@ -2070,6 +2124,7 @@ class SwonalDatabase(
         return false
     }
 
+    /** Reads [TEMPLATE_COLUMNS] (in that order) from the start of a row. */
     private fun readTemplateFromRow(s: SQLiteStatement): WorkoutTemplate {
         val blocksJson = s.getText(4)
         val scheduleJson = getNullableText(s, 5)
@@ -2087,7 +2142,8 @@ class SwonalDatabase(
             blocks = blocks,
             scheduleDays = days,
             createdAt = s.getText(6),
-            updatedAt = s.getText(7)
+            updatedAt = s.getText(7),
+            archivedAt = getNullableLong(s, 8)?.let { IsoTime.formatUtc(it) }
         )
     }
 }

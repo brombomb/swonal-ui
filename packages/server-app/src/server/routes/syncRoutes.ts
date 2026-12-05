@@ -142,6 +142,14 @@ const SyncTemplateSchema = z.object({
   updatedAt: z.string().optional(),
   updatedAtMs: z.number().nonnegative().default(0),
   deletedAtMs: z.number().nullable().optional(),
+  // Archived (hidden from the main list, not deleted). null = not archived. Absent = a peer that
+  // predates archiving: the stored value is kept, so its edits never un-archive a routine. A
+  // negative value (the kiosk's "unknown" marker, never meant to be sent) counts as absent.
+  archivedAtMs: z
+    .number()
+    .nullable()
+    .optional()
+    .transform((v) => (typeof v === 'number' && v < 0 ? undefined : v)),
 });
 
 const SyncSessionSchema = z.object({
@@ -200,6 +208,8 @@ const SyncPushSchema = z.object({
   deviceId: z.string().max(120).default('tonal-kiosk'),
   pushedAtMs: z.number().nonnegative().default(0),
   users: z.array(SyncUserSchema).default([]),
+  // Unchanged profiles of lifters the pushed sets record: created when missing, never merged.
+  lifterProfiles: z.array(SyncUserSchema).default([]),
   exercises: z.array(SyncExerciseSchema).default([]),
   templates: z.array(SyncTemplateSchema).default([]),
   sessions: z.array(SyncSessionSchema).default([]),
@@ -306,29 +316,40 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
 
       await prisma.$transaction(async (tx) => {
         // 1. Users (LWW)
+        // keepVersion: store the snapshot's own version instead of the insert time, so it never wins
+        // last-write-wins over a newer edit on the kiosk that sent it.
+        const createUser = async (u: (typeof bundle.users)[number], keepVersion = false) => {
+          await tx.user.create({
+            data: {
+              // Capped at the server's now: a snapshot from a kiosk whose clock runs ahead must not
+              // set a future version that later real edits and deletions lose to.
+              ...(keepVersion ? { updatedAt: new Date(Math.min(u.updatedAtMs, Date.now())) } : {}),
+              id: u.id,
+              name: u.name,
+              avatarColor: u.avatarColor,
+              preferredMusicProvider: u.preferredMusicProvider,
+              themeMode: u.themeMode,
+              accentColor: u.accentColor,
+              weightUnit: u.weightUnit,
+              nostrPubKeyHex: u.nostrPubKeyHex ?? null,
+              nostrNpub: u.nostrNpub ?? null,
+              nostrRelays: u.nostrRelays ?? null,
+              shareWorkouts: u.shareWorkouts,
+              createdAt: toSafeDate(null, u.createdAt),
+              deletedAt: u.deletedAtMs ? new Date(u.deletedAtMs) : null,
+            },
+          });
+          // Demo-PiP lives in the runtime settings file. Written inside the transaction on purpose: if
+          // the write fails, the push rolls back and the kiosk's retry creates the profile and its
+          // setting together (after a commit, a retry would find the profile and skip it).
+          setDemoPipEnabled(u.id, u.demoPipEnabled);
+          acceptedCounts.users += 1;
+        };
         for (const u of bundle.users) {
           const existing = await tx.user.findUnique({ where: { id: u.id } });
           const deletedAt = u.deletedAtMs ? new Date(u.deletedAtMs) : null;
           if (!existing) {
-            await tx.user.create({
-              data: {
-                id: u.id,
-                name: u.name,
-                avatarColor: u.avatarColor,
-                preferredMusicProvider: u.preferredMusicProvider,
-                themeMode: u.themeMode,
-                accentColor: u.accentColor,
-                weightUnit: u.weightUnit,
-                nostrPubKeyHex: u.nostrPubKeyHex ?? null,
-                nostrNpub: u.nostrNpub ?? null,
-                nostrRelays: u.nostrRelays ?? null,
-                shareWorkouts: u.shareWorkouts,
-                createdAt: toSafeDate(null, u.createdAt),
-                deletedAt,
-              },
-            });
-            setDemoPipEnabled(u.id, u.demoPipEnabled);
-            acceptedCounts.users += 1;
+            await createUser(u);
           } else if (u.updatedAtMs >= existing.updatedAt.getTime()) {
             await tx.user.update({
               where: { id: u.id },
@@ -349,6 +370,12 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
             setDemoPipEnabled(u.id, u.demoPipEnabled);
             acceptedCounts.users += 1;
           }
+        }
+        // Lifter profiles: only a missing one is created (deleted ones included), at its own version,
+        // so a set can store its lifter; an unchanged snapshot never overwrites a profile the server
+        // has. Peers get it with the sets that name it (pull adds profiles its sets reference).
+        for (const u of bundle.lifterProfiles) {
+          if (!(await tx.user.findUnique({ where: { id: u.id }, select: { id: true } }))) await createUser(u, true);
         }
 
         // 2. Exercises (match by id, then unique name, then catalog key; build canonical remap)
@@ -439,6 +466,8 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
           const cleanBlocks = rewriteBlocksExerciseIds(tpl.blocksJson, exerciseIdRemap);
           const scheduleStr = JSON.stringify(tpl.scheduleDays);
           const deletedAt = tpl.deletedAtMs ? new Date(tpl.deletedAtMs) : null;
+          const archivedAt =
+            tpl.archivedAtMs === undefined ? undefined : tpl.archivedAtMs === null ? null : new Date(tpl.archivedAtMs);
           const missing = templateExerciseIds[tplIdx].filter((id) => unknownExerciseIds.has(id));
           const wouldWrite = !existing || tpl.updatedAtMs >= existing.updatedAt.getTime();
           if (wouldWrite && missing.length > 0) {
@@ -456,6 +485,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
                 scheduleDays: scheduleStr,
                 createdAt: toSafeDate(null, tpl.createdAt),
                 deletedAt,
+                archivedAt: archivedAt ?? null,
               },
             });
             acceptedCounts.templates += 1;
@@ -469,6 +499,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
                 blocksJson: cleanBlocks,
                 scheduleDays: scheduleStr,
                 deletedAt,
+                ...(archivedAt !== undefined ? { archivedAt } : {}),
               },
             });
             acceptedCounts.templates += 1;
@@ -737,10 +768,19 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         }),
         getPendingQueuedWorkout(),
       ]);
+    // A lifter profile created from a set push keeps its source version, which can be older than
+    // this cursor: add every profile a pulled set names that the delta doesn't already carry.
+    const pulledUserIds = new Set(users.map((u) => u.id));
+    const missingLifterIds = [
+      ...new Set(setLogs.map((l) => l.userId).filter((id): id is string => !!id && !pulledUserIds.has(id))),
+    ];
+    const lifterUsers = missingLifterIds.length > 0
+      ? await prisma.user.findMany({ where: { id: { in: missingLifterIds } } })
+      : [];
 
     return {
       serverTimeMs,
-      users: users.map((u) => ({
+      users: [...users, ...lifterUsers].map((u) => ({
         id: u.id,
         name: u.name,
         avatarColor: u.avatarColor,
@@ -794,6 +834,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         updatedAt: t.updatedAt.toISOString(),
         updatedAtMs: t.updatedAt.getTime(),
         deletedAtMs: t.deletedAt ? t.deletedAt.getTime() : null,
+        archivedAtMs: t.archivedAt ? t.archivedAt.getTime() : null,
       })),
       sessions: sessions.map((s) => ({
         id: s.id,

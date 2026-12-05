@@ -7,10 +7,12 @@ import com.swonal.kiosk.db.exportRestoreBundle
 import com.swonal.kiosk.db.getFriendActivityByEventId
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.model.AppStateResponse
+import com.swonal.kiosk.model.ArchivedFilter
 import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.NetworkInfo
 import com.swonal.kiosk.model.PersonalRecord
+import com.swonal.kiosk.model.RoutineSort
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutSession
@@ -449,7 +451,19 @@ class EmbeddedApiRouter(
 
     private suspend fun handleTemplates(session: IHTTPSession, m: Method, segs: List<String>): Response {
         if (segs.size == 2 && m == Method.GET) {
-            val list = engine.listTemplates(queryParam(session, "userId"))
+            // Same options as the server app: ?archived=exclude|only|include (default include, so
+            // older clients still list every routine) and ?sort=newest|recent|name.
+            val archivedRaw = queryParam(session, "archived")
+            val sortRaw = queryParam(session, "sort")
+            val archived = if (archivedRaw.isNullOrBlank()) ArchivedFilter.INCLUDE else ArchivedFilter.fromWireOrNull(archivedRaw)
+            val sort = if (sortRaw.isNullOrBlank()) RoutineSort.NEWEST else RoutineSort.fromWireOrNull(sortRaw)
+            if (archived == null || sort == null) {
+                return server.jsonError(
+                    Status.BAD_REQUEST,
+                    "Invalid query: archived must be exclude, only or include; sort must be newest, recent or name"
+                )
+            }
+            val list = engine.listTemplates(queryParam(session, "userId"), archived, sort)
             return jsonOk(SwonalJson.encodeToString(ListSerializer(WorkoutTemplate.serializer()), list))
         }
         if (segs.size == 2 && m == Method.POST) {
@@ -492,6 +506,14 @@ class EmbeddedApiRouter(
                 )
             }
             return jsonOk(SwonalJson.encodeToString(queued))
+        }
+        if (segs.size == 4 && (segs[3] == "archive" || segs[3] == "unarchive") && m == Method.POST) {
+            val updated = engine.setTemplateArchived(tplId, archived = segs[3] == "archive")
+                ?: return server.jsonError(Status.NOT_FOUND, "Template not found")
+            repo.refreshAppState()
+            repo.notifyDirtySync()
+            server.broadcastWsEvent("templates_updated")
+            return jsonOk(SwonalJson.encodeToString(WorkoutTemplate.serializer(), updated))
         }
         if (segs.size == 3 && (m == Method.PUT || m == Method.PATCH)) {
             val b = parseJsonBody(session)
