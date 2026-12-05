@@ -157,6 +157,50 @@ describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
     expect(pr?.oneRepMaxEst).toBeGreaterThanOrEqual(266.7);
   });
 
+  it("stores a pushed set's own lifter, keeps it null when an older kiosk omits it, and returns it on pull", async () => {
+    const bench = await prisma.exercise.findUniqueOrThrow({ where: { name: 'Bench Press' } });
+    const stamp = Date.now();
+    const sessId = `sync-lifter-sess-${stamp}`;
+    createdSessionIds.push(sessId);
+    const set = (id: string, extra: Record<string, unknown>) => ({
+      id,
+      sessionId: sessId,
+      exerciseId: bench.id,
+      setNumber: 1,
+      weightLb: 50,
+      repsCompleted: 5,
+      volumeLb: 250,
+      timestamp: new Date(stamp).toISOString(),
+      updatedAtMs: stamp,
+      ...extra,
+    });
+    const res = await fetch(`${baseUrl}/api/sync/push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'tonal-test-lifter',
+        sessions: [
+          { id: sessId, userId: DEFAULT_USERS.USER_ONE_ID, startedAt: new Date(stamp).toISOString(), updatedAtMs: stamp },
+        ],
+        setLogs: [
+          set(`sync-lifter-partner-${stamp}`, { userId: DEFAULT_USERS.USER_TWO_ID }),
+          set(`sync-lifter-old-${stamp}`, {}),
+          set(`sync-lifter-null-${stamp}`, { userId: null }),
+        ],
+      }),
+    });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { acceptedCounts: Record<string, number> }).acceptedCounts.setLogs).toBe(3);
+
+    const pull = await fetch(`${baseUrl}/api/sync/pull?since=0`);
+    expect(pull.status).toBe(200);
+    const pulled = (await pull.json()) as { setLogs: Array<{ id: string; userId?: string | null }> };
+    const byId = new Map(pulled.setLogs.map((l) => [l.id, l]));
+    expect(byId.get(`sync-lifter-partner-${stamp}`)?.userId).toBe(DEFAULT_USERS.USER_TWO_ID);
+    expect(byId.get(`sync-lifter-old-${stamp}`)?.userId).toBeNull();
+    expect(byId.get(`sync-lifter-null-${stamp}`)?.userId).toBeNull();
+  });
+
   it('persists MCP queued workouts while Tonal is offline and delivers via pull & /ws/sync', async () => {
     const seededTpl = await prisma.workoutTemplate.findFirst({ where: { deletedAt: null } });
     expect(seededTpl).not.toBeNull();

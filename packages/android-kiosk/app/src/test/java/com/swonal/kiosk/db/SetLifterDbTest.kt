@@ -1,0 +1,152 @@
+package com.swonal.kiosk.db
+
+import androidx.sqlite.execSQL
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
+import java.nio.file.Path
+
+/** Each set records its own lifter (partner "work-in" mode logs several lifters into one session). */
+class SetLifterDbTest {
+
+    @TempDir
+    lateinit var tempDir: Path
+
+    private class Fixture(val db: SwonalDatabase, val alex: String, val taylor: String, val exerciseId: String, val sessionId: String)
+
+    private fun fixture(db: SwonalDatabase): Fixture = runBlocking {
+        val alex = db.createUser("Alex").id
+        val taylor = db.createUser("Taylor").id
+        val ex = db.createExercise("Lifter Test Press", "Chest").id
+        val sess = db.createSession(alex, null).id
+        Fixture(db, alex, taylor, ex, sess)
+    }
+
+    private suspend fun Fixture.logSet(lifter: String, weightLb: Double, setNumber: Int = 1) =
+        db.insertSetAndEvaluatePr(sessionId, lifter, exerciseId, setNumber, "standard", 0, weightLb, 5, weightLb * 5, null, weightLb)!!
+
+    /** set id -> (user_id, dirty_sync) as stored. */
+    private fun SwonalDatabase.storedLifters(): Map<String, Pair<String?, Int>> = runBlocking {
+        withDb { c ->
+            c.prepare("SELECT id, user_id, dirty_sync FROM set_logs").useStmt { s ->
+                val out = mutableMapOf<String, Pair<String?, Int>>()
+                while (s.step()) out[s.getText(0)] = (if (s.isNull(1)) null else s.getText(1)) to s.getInt(2)
+                out
+            }
+        }
+    }
+
+    private fun SwonalDatabase.exec(sql: String) = runBlocking { withDb { it.execSQL(sql) } }
+
+    @Test
+    fun `partner sets in the starter's session record their own lifter`() = runBlocking {
+        val f = fixture(SwonalDatabase(":memory:"))
+        try {
+            val a = f.logSet(f.alex, 60.0)
+            val t = f.logSet(f.taylor, 40.0)
+            assertEquals(f.alex, a.setLog.userId)
+            assertEquals(f.taylor, t.setLog.userId)
+
+            val stored = f.db.storedLifters()
+            assertEquals(f.alex, stored[a.setLog.id]!!.first)
+            assertEquals(f.taylor, stored[t.setLog.id]!!.first)
+
+            val listed = f.db.getSessionWithLogs(f.sessionId)!!.setLogs.associate { it.id to it.userId }
+            assertEquals(mapOf(a.setLog.id to f.alex, t.setLog.id to f.taylor), listed)
+
+            // Sync push carries the set's lifter.
+            val pushed = f.db.collectSyncPushRequest().setLogs.associate { it.id to it.userId }
+            assertEquals(f.taylor, pushed[t.setLog.id])
+            assertEquals(f.alex, pushed[a.setLog.id])
+            // ...and so does the restore bundle.
+            val bundled = f.db.exportRestoreBundle().setLogs.associate { it.id to it.userId }
+            assertEquals(f.taylor, bundled[t.setLog.id])
+        } finally {
+            f.db.close()
+        }
+    }
+
+    @Test
+    fun `overload hint lists only the asked lifter's sets, not the session owner's`() = runBlocking {
+        val f = fixture(SwonalDatabase(":memory:"))
+        try {
+            val a = f.logSet(f.alex, 60.0)
+            val t = f.logSet(f.taylor, 40.0)
+            assertEquals(listOf(t.setLog.id), f.db.getRecentSetLogsForExercise(f.taylor, f.exerciseId).map { it.id })
+            assertEquals(listOf(a.setLog.id), f.db.getRecentSetLogsForExercise(f.alex, f.exerciseId).map { it.id })
+            assertEquals(f.taylor, f.db.getRecentSetLogsForExercise(f.taylor, f.exerciseId).single().userId)
+        } finally {
+            f.db.close()
+        }
+    }
+
+    @Test
+    fun `upgrade back-fills the session owner without marking rows dirty, once`() = runBlocking {
+        val path = tempDir.resolve("lifter.db").toFile().absolutePath
+        val f = fixture(SwonalDatabase(path))
+        val setId: String
+        try {
+            setId = f.logSet(f.taylor, 40.0).setLog.id
+            // As an install from before the column: no lifter stored, already synced.
+            f.db.exec("UPDATE set_logs SET user_id = NULL, dirty_sync = 0")
+        } finally {
+            f.db.close()
+        }
+
+        val reopened = SwonalDatabase(path)
+        try {
+            // Old data is not repaired: the set goes to its session's owner.
+            assertEquals(f.alex to 0, reopened.storedLifters()[setId])
+            assertEquals(f.alex, reopened.getSessionWithLogs(f.sessionId)!!.setLogs.single().userId)
+        } finally {
+            reopened.close()
+        }
+
+        // Idempotent: a lifter set after the back-fill is left alone on the next open.
+        SwonalDatabase(path).apply { exec("UPDATE set_logs SET user_id = '${f.taylor}'"); close() }
+        val again = SwonalDatabase(path)
+        try {
+            assertEquals(f.taylor to 0, again.storedLifters()[setId])
+        } finally {
+            again.close()
+        }
+    }
+
+    private fun Fixture.pulledSet(id: String, userId: String?) = StoredSetLogSyncRecord(
+        id = id, sessionId = sessionId, exerciseId = exerciseId, setNumber = 1, weightLb = 50.0,
+        repsCompleted = 5, volumeLb = 250.0, timestamp = "2026-12-01T10:00:00.000Z", updatedAtMs = 1_000L,
+        userId = userId
+    )
+
+    @Test
+    fun `pull - a missing lifter keeps the local one, a new set without one goes to the session owner`() = runBlocking {
+        val f = fixture(SwonalDatabase(":memory:"))
+        try {
+            val local = f.logSet(f.taylor, 40.0).setLog
+            f.db.exec("UPDATE set_logs SET dirty_sync = 0")
+
+            f.db.applyPulledSync(
+                SyncPullResponse(
+                    setLogs = listOf(
+                        f.pulledSet(local.id, null), // older server/kiosk: no lifter
+                        f.pulledSet("pulled-old", null),
+                        f.pulledSet("pulled-partner", f.taylor)
+                    )
+                )
+            )
+
+            val stored = f.db.storedLifters()
+            assertEquals(f.taylor to 0, stored[local.id])
+            assertEquals(f.alex to 0, stored["pulled-old"])
+            assertEquals(f.taylor to 0, stored["pulled-partner"])
+
+            // A pulled lifter fills in a row that has none, and pulling never marks rows dirty.
+            f.db.exec("UPDATE set_logs SET user_id = NULL WHERE id = 'pulled-old'")
+            f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(f.pulledSet("pulled-old", f.taylor))))
+            assertEquals(f.taylor to 0, f.db.storedLifters()["pulled-old"])
+        } finally {
+            f.db.close()
+        }
+    }
+}

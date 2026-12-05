@@ -826,6 +826,7 @@ const PUBLIC_USER_SELECT = {
           repsCompleted: parsed.repsCompleted,
           volumeLb,
           rpe: parsed.rpe ?? null,
+          userId: effectiveUserId,
         },
       });
 

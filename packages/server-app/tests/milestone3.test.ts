@@ -210,6 +210,18 @@ describe('Milestone 3: MCP Server Layer, HTTP SSE, REST API, & Partner Rotation'
     expect(setData.partnerRotation?.targetWeightLb).toBeGreaterThanOrEqual(100);
     expect(sessionCoordinator.getState().activeUserId).toBe(DEFAULT_USERS.USER_TWO_ID);
 
+    // Taylor's turn: the set is stored with Taylor as its lifter, in Alex's session.
+    const partnerSetResp = await fetch(`${baseUrl}/api/sessions/${session.id}/sets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exerciseId: bench.id, setNumber: 1, mode: 'standard', weightLb: 40, repsCompleted: 8 }),
+    });
+    expect(partnerSetResp.status).toBe(201);
+    const partnerSet = (await partnerSetResp.json()) as { setLog: { userId: string | null; sessionId: string } };
+    expect(partnerSet.setLog).toMatchObject({ userId: DEFAULT_USERS.USER_TWO_ID, sessionId: session.id });
+    const stored = await prisma.setLog.findMany({ where: { sessionId: session.id }, orderBy: { timestamp: 'asc' } });
+    expect(stored.map((l) => l.userId)).toEqual([DEFAULT_USERS.USER_ONE_ID, DEFAULT_USERS.USER_TWO_ID]);
+
     ws.close();
   });
 

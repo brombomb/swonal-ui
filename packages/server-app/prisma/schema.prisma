@@ -152,6 +152,9 @@ model SetLog {
   rpe           Float?
   timestamp     DateTime       @default(now())
   updatedAt     DateTime       @default(now()) @updatedAt
+  // The set's own lifter (partner mode logs several lifters into one session). Null = an older
+  // set or peer: the session's owner.
+  userId        String?
 }
 
 model PersonalRecord {

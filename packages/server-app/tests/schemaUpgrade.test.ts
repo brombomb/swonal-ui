@@ -5,7 +5,7 @@ import path from 'path';
 import { PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CATALOG_EXERCISES, reconcileExerciseCatalog } from '../src/server/services/exerciseCatalog';
-import { ensureExerciseColumns } from '../src/server/services/schemaUpgrade';
+import { ensureExerciseColumns, ensureSetLogColumns } from '../src/server/services/schemaUpgrade';
 
 const SERVER_DIR = path.resolve(__dirname, '..');
 const ADDED = ['catalogKey', 'catalogRev', 'catalogHash', 'catalogAppliedAt', 'muscleGroups', 'place', 'sides', 'tracking'];
@@ -26,6 +26,7 @@ describe('Exercise columns added at startup (no prisma db push)', () => {
     // Back to the Exercise table an older release created.
     await db.$executeRawUnsafe('DROP INDEX "Exercise_catalogKey_idx"');
     for (const c of ADDED) await db.$executeRawUnsafe(`ALTER TABLE "Exercise" DROP COLUMN "${c}"`);
+    await db.$executeRawUnsafe('ALTER TABLE "SetLog" DROP COLUMN "userId"');
     await db.$executeRawUnsafe(
       `INSERT INTO "Exercise" ("id", "name", "muscleGroup", "unilateral", "updatedAt") VALUES ('old-row', 'Old Row', 'Back', 1, 1000)`
     );
@@ -50,6 +51,11 @@ describe('Exercise columns added at startup (no prisma db push)', () => {
       catalogKey: null,
     });
     expect(await ensureExerciseColumns(db)).toEqual([]);
+  });
+
+  it('adds SetLog.userId once', async () => {
+    expect(await ensureSetLogColumns(db)).toBe(true);
+    expect(await ensureSetLogColumns(db)).toBe(false);
   });
 
   it('leaves nothing for `prisma db push` to change', () => {

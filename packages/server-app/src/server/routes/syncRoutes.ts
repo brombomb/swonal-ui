@@ -167,6 +167,8 @@ const SyncSetLogSchema = z.object({
   rpe: z.number().nullable().optional(),
   timestamp: z.string(),
   updatedAtMs: z.number().nonnegative().default(0),
+  // The set's own lifter; missing/null from older kiosks (= the session's owner).
+  userId: z.string().min(1).max(120).nullable().optional(),
 });
 
 const SyncPrSchema = z.object({
@@ -532,6 +534,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
               volumeLb: log.volumeLb,
               rpe: log.rpe ?? null,
               timestamp: toSafeDate(null, log.timestamp),
+              userId: log.userId ?? null,
             },
           });
           touchedSessions.add(log.sessionId);
@@ -787,6 +790,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         rpe: l.rpe,
         timestamp: l.timestamp.toISOString(),
         updatedAtMs: Math.max(l.updatedAt.getTime(), l.timestamp.getTime()),
+        userId: l.userId,
       })),
       personalRecords: prs.map((p) => ({
         id: p.id,
