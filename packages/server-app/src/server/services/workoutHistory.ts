@@ -337,8 +337,9 @@ export async function getWorkoutHistory(params: {
   if (!user) throw new Error(`User not found: ${params.userId}`);
   const unit: WeightUnit = params.unit ?? (user.weightUnit === 'KG' ? 'KG' : 'LB');
   const limit = Math.min(WORKOUT_HISTORY_MAX_LIMIT, Math.max(1, params.limit ?? WORKOUT_HISTORY_DEFAULT_LIMIT));
-  const since = params.sinceDate ? parseSinceDate(params.sinceDate) : null;
-  if (params.sinceDate && !since) throw new Error(`Invalid sinceDate "${params.sinceDate}": ${SINCE_DATE_FORMS}`);
+  // Only an absent sinceDate means "no filter": an empty or blank string is invalid, as in the schema.
+  const since = params.sinceDate !== undefined ? parseSinceDate(params.sinceDate) : null;
+  if (params.sinceDate !== undefined && !since) throw new Error(`Invalid sinceDate "${params.sinceDate}": ${SINCE_DATE_FORMS}`);
 
   const sessions = await prisma.workoutSession.findMany({
     where: {

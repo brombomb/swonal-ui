@@ -169,6 +169,13 @@ describe('MCP workout history (get_workout_history)', () => {
     }
     const u = await makeUser('History Since Date');
     await expect(getWorkoutHistory({ userId: u, sinceDate: '2026-02-30' })).rejects.toThrow(/Invalid sinceDate/);
+    // An empty or blank string is invalid too, not "no filter" (the schema refuses it as well).
+    await makeSession(u, T0, [['bench', 1, 50, 8]]);
+    for (const blank of ['', '   ']) {
+      expect(WorkoutHistoryArgsSchema.safeParse({ userId: u, sinceDate: blank }).success).toBe(false);
+      await expect(getWorkoutHistory({ userId: u, sinceDate: blank })).rejects.toThrow(/Invalid sinceDate/);
+    }
+    expect((await getWorkoutHistory({ userId: u, sinceDate: undefined })).sessions).toHaveLength(1);
   });
 
   it('pairs sets with steps in order when a move appears in two blocks, and prefers a set\'s own stepIndex', () => {
