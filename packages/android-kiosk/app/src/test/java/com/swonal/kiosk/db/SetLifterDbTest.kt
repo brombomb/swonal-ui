@@ -4,6 +4,7 @@ import androidx.sqlite.execSQL
 import com.swonal.kiosk.model.SwonalJson
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
 import java.nio.file.Path
@@ -191,10 +192,25 @@ class SetLifterDbTest {
 
             val bundled = f.db.exportRestoreBundle().setLogs.associate { it.id to it.userId }
             assertEquals(f.taylor, bundled[logged.id])
+            assertTrue("pulled-no-lifter" in bundled, "the inferred set is exported")
             assertEquals(null, bundled["pulled-no-lifter"])
             // Read paths still show the session owner.
             val listed = f.db.getSessionWithLogs(f.sessionId)!!.setLogs.associate { it.id to it.userId }
             assertEquals(f.alex, listed["pulled-no-lifter"])
+        } finally {
+            f.db.close()
+        }
+    }
+
+    @Test
+    fun `an empty pulled or restored lifter counts as none`() = runBlocking {
+        val f = fixture(SwonalDatabase(":memory:"))
+        try {
+            f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(f.pulledSet("empty-lifter", ""))))
+            // Stored as the inferred owner, so reads fall back and a later pulled lifter replaces it.
+            assertEquals(f.alex, f.db.storedLifters()["empty-lifter"]!!.first)
+            f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(f.pulledSet("empty-lifter", f.taylor, newer))))
+            assertEquals(f.taylor, f.db.storedLifters()["empty-lifter"]!!.first)
         } finally {
             f.db.close()
         }
