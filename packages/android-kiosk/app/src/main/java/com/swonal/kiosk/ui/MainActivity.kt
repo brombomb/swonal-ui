@@ -420,6 +420,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    fun pauseInlineVoiceForCall() {
+        if (inlineVoiceActive) {
+            stopInlineVoiceControl()
+        }
+    }
+
+    fun openAgentCallDialog() {
+        pauseInlineVoiceForCall()
+        showDialogOnce("agent_call") { com.swonal.kiosk.ui.dialogs.AgentCallDialog() }
+    }
+
     private fun stopInlineVoiceControl() {
         inlineVoiceActive = false
         inlineVoiceLoading = false
@@ -783,6 +794,9 @@ class MainActivity : AppCompatActivity() {
         binding.btnVoiceControl.setOnClickListener {
             toggleInlineVoiceControl()
         }
+        binding.btnCallAgent.setOnClickListener {
+            openAgentCallDialog()
+        }
         binding.btnCoachSuggestedAction.setOnClickListener {
             val act = repo.uiStateFlow.value.coachAction ?: return@setOnClickListener
             repo.executeCoachAction(act)
@@ -910,7 +924,8 @@ class MainActivity : AppCompatActivity() {
             binding.btnMusicNext,
             binding.btnMuteChimes,
             binding.btnMusicPicker,
-            binding.btnSelectSpeaker
+            binding.btnSelectSpeaker,
+            binding.btnCallAgent
         )
     }
 
@@ -1528,11 +1543,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderMusicDock(ui: KioskUiState) {
+        binding.musicDock.visibility = View.VISIBLE
         if (!ui.musicConfigured) {
-            binding.musicDock.visibility = View.GONE
+            binding.musicErrorRow.visibility = View.GONE
+            binding.ivMuteChimes.setImageResource(if (ui.soundMuted) R.drawable.ic_volume_x else R.drawable.ic_activity)
+            binding.ivMuteChimes.setColorFilter(if (ui.soundMuted) currentPalette.textMuted else currentPalette.accentInk)
+            syncDeviceVolumeSlider()
             return
         }
-        binding.musicDock.visibility = View.VISIBLE
         val ms = ui.musicState
 
         if (!ui.musicError.isNullOrBlank()) {
@@ -2028,6 +2046,9 @@ class MainActivity : AppCompatActivity() {
         binding.tvDeviceVolumePct.setTextColor(p.textPrimary)
 
         updateVoiceButtonStyle()
+        binding.btnCallAgent.background = p.accentMutedDrawable(d, 10f, 1.2f)
+        binding.ivCallAgent.setColorFilter(p.accentInk)
+        binding.tvCallAgent.setTextColor(p.textPrimary)
 
         binding.volumePill.background = p.elevatedPillDrawable(d, 10f, interactive = false)
         binding.ivVolume.setColorFilter(p.accentInk)

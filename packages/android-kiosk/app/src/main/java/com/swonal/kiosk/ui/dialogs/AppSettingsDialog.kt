@@ -31,6 +31,7 @@ import com.swonal.kiosk.net.UpdateCheckResult
 import com.swonal.kiosk.server.EmbeddedSwonalServer
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalThemeTokens
+import com.swonal.kiosk.ui.MainActivity
 import com.swonal.kiosk.ui.PressFeedback
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.ScreenSleepPolicy
@@ -708,6 +709,240 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(52))
         })
         bodyContainer.addView(coachCard)
+
+        // Live Agent Call (Conduit / Hermes + Multi-Provider Roadmap) Card
+        val callCard = createSurfaceCard()
+        callCard.addView(makeCardHeading(
+            "Converse with Agent (Conduit / Hermes)",
+            "Open a live hands-free call during workouts. Starts with Hermes Gateway; OpenAI Live, Grok Live, Gemini Live & Claude share the pluggable transport."
+        ))
+
+        val backends = com.swonal.kiosk.agent.AgentBackendType.entries
+        var selectedBackend = com.swonal.kiosk.agent.AgentBackendType.HERMES
+        val backendRow = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+        fun renderBackendPills() {
+            backendRow.removeAllViews()
+            backends.forEachIndexed { idx, b ->
+                val active = b == selectedBackend
+                val label = if (b.availableNow) b.displayName else "${b.displayName} (Soon)"
+                backendRow.addView(makePillButton(label, active = active) {
+                    if (!b.availableNow) {
+                        Toast.makeText(
+                            requireContext(),
+                            "${b.displayName}: ${b.roadmapNote} (coming next)",
+                            Toast.LENGTH_LONG
+                        ).show()
+                        return@makePillButton
+                    }
+                    selectedBackend = b
+                    renderBackendPills()
+                }.apply {
+                    textSize = 11.5f
+                    alpha = if (b.availableNow) 1.0f else 0.55f
+                    minHeight = dp(48)
+                    layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                        if (idx < backends.lastIndex) marginEnd = dp(6)
+                    }
+                })
+            }
+        }
+        callCard.addView(backendRow)
+
+        val hermesUrlInput = makeInput("Hermes Gateway URL (e.g. http://10.0.0.10:9119)", "").apply {
+            textSize = 15f
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)).apply {
+                bottomMargin = dp(10)
+            }
+        }
+        val hermesTokenInput = makeInput("Hermes Token or user:pass (e.g. admin:password)", "").apply {
+            textSize = 15f
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)).apply {
+                bottomMargin = dp(10)
+            }
+        }
+        val hermesSessionInput = makeInput("Session ID (default: current)", "current").apply {
+            textSize = 15f
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(50)).apply {
+                bottomMargin = dp(10)
+            }
+        }
+        callCard.addView(hermesUrlInput)
+        callCard.addView(hermesTokenInput)
+        callCard.addView(hermesSessionInput)
+
+        var ttsMode = com.swonal.kiosk.agent.StoredAgentCallConfig.TTS_MODE_HERMES_AUDIO
+        val ttsModeRow = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        fun renderTtsPills() {
+            ttsModeRow.removeAllViews()
+            val opts = listOf(
+                com.swonal.kiosk.agent.StoredAgentCallConfig.TTS_MODE_HERMES_AUDIO to "Hermes Voice (/v1/audio/speech + Fallback)",
+                com.swonal.kiosk.agent.StoredAgentCallConfig.TTS_MODE_DEVICE_TTS to "On-Device Android TTS Only"
+            )
+            opts.forEachIndexed { idx, (wire, title) ->
+                val isSel = ttsMode == wire
+                ttsModeRow.addView(makePillButton(title, active = isSel) {
+                    ttsMode = wire
+                    renderTtsPills()
+                }.apply {
+                    textSize = 12f
+                    minHeight = dp(48)
+                    layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                        if (idx == 0) marginEnd = dp(8)
+                    }
+                })
+            }
+        }
+        callCard.addView(ttsModeRow)
+
+        val handsFreeCheck = CheckBox(requireContext()).apply {
+            text = "Hands-free continuous listening (auto-resumes mic after agent finishes speaking)"
+            textSize = 13.5f
+            setTextColor(p.textPrimary)
+            isChecked = true
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(6)
+            }
+        }
+        val workoutCtxCheck = CheckBox(requireContext()).apply {
+            text = "Include live Tonal workout context (exercise, weight, mode, reps, VBT)"
+            textSize = 13.5f
+            setTextColor(p.textPrimary)
+            isChecked = true
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(12)
+            }
+        }
+        callCard.addView(handsFreeCheck)
+        callCard.addView(workoutCtxCheck)
+
+        val callStatusTv = TextView(requireContext()).apply {
+            textSize = 13f
+            setTextColor(p.textMuted)
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(10)
+            }
+        }
+        callCard.addView(callStatusTv)
+
+        viewLifecycleOwner.lifecycleScope.launch {
+            val cfg = runCatching { repo.agentCallConfigStore.getPublicConfig() }.getOrNull()
+            if (!isAdded) return@launch
+            if (cfg != null) {
+                selectedBackend = cfg.backend
+                hermesUrlInput.setText(cfg.hermesBaseUrl)
+                hermesSessionInput.setText(cfg.hermesSessionId)
+                if (cfg.hasToken && cfg.tokenHint != null) {
+                    hermesTokenInput.hint = "Hermes Auth Token (saved ${cfg.tokenHint})"
+                }
+                ttsMode = cfg.ttsMode
+                handsFreeCheck.isChecked = cfg.handsFree
+                workoutCtxCheck.isChecked = cfg.injectWorkoutContext
+            }
+            renderBackendPills()
+            renderTtsPills()
+        }
+
+        val callBtnRow = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        suspend fun persistCallConfig(): Result<com.swonal.kiosk.agent.PublicAgentCallConfig> = runCatching {
+            repo.agentCallConfigStore.saveConfig(
+                backend = selectedBackend.wireId,
+                hermesBaseUrl = hermesUrlInput.text.toString().trim(),
+                hermesToken = hermesTokenInput.text.toString().trim().takeIf { it.isNotEmpty() },
+                hermesSessionId = hermesSessionInput.text.toString().trim().ifEmpty { "current" },
+                ttsMode = ttsMode,
+                handsFree = handsFreeCheck.isChecked,
+                injectWorkoutContext = workoutCtxCheck.isChecked
+            )
+        }
+
+        val testBtn = makePillButton("Test Hermes") {
+            viewLifecycleOwner.lifecycleScope.launch {
+                val saved = persistCallConfig()
+                saved.onFailure { err ->
+                    callStatusTv.visibility = View.VISIBLE
+                    callStatusTv.setTextColor(p.criticalText)
+                    callStatusTv.text = err.message ?: "Invalid URL"
+                }.onSuccess {
+                    hermesTokenInput.setText("")
+                    callStatusTv.visibility = View.VISIBLE
+                    callStatusTv.setTextColor(p.textMuted)
+                    callStatusTv.text = "Testing Hermes Gateway..."
+                    val resolved = repo.agentCallConfigStore.getResolvedConfig()
+                    val (ok, msg) = com.swonal.kiosk.agent.HermesConduitTransport(app.tlsConfig)
+                        .testConnection(resolved)
+                    if (!isAdded) return@launch
+                    callStatusTv.setTextColor(if (ok) p.successText else p.criticalText)
+                    callStatusTv.text = msg
+                }
+            }
+        }.apply {
+            textSize = 14f
+            layoutParams = LinearLayout.LayoutParams(0, dp(50), 1f).apply { marginEnd = dp(8) }
+        }
+        val saveCallBtn = makeAccentButton("Save Agent Call") {
+            viewLifecycleOwner.lifecycleScope.launch {
+                persistCallConfig().onSuccess {
+                    hermesTokenInput.setText("")
+                    callStatusTv.visibility = View.VISIBLE
+                    callStatusTv.setTextColor(p.successText)
+                    callStatusTv.text = "Saved (${selectedBackend.displayName})"
+                    Toast.makeText(requireContext(), "Agent Call settings saved", Toast.LENGTH_SHORT).show()
+                }.onFailure { err ->
+                    callStatusTv.visibility = View.VISIBLE
+                    callStatusTv.setTextColor(p.criticalText)
+                    callStatusTv.text = err.message ?: "Failed to save"
+                }
+            }
+        }.apply {
+            textSize = 14f
+            layoutParams = LinearLayout.LayoutParams(0, dp(50), 1f).apply { marginEnd = dp(8) }
+        }
+        val startCallBtn = makePillButton("Start Call", active = true) {
+            viewLifecycleOwner.lifecycleScope.launch {
+                persistCallConfig().onSuccess {
+                    hermesTokenInput.setText("")
+                    if (!isAdded || isStateSaved || parentFragmentManager.isStateSaved) return@launch
+                    val fm = parentFragmentManager
+                    val hostActivity = activity as? MainActivity
+                    dismiss()
+                    if (hostActivity != null) {
+                        hostActivity.openAgentCallDialog()
+                    } else if (!fm.isStateSaved && fm.findFragmentByTag("agent_call") == null) {
+                        AgentCallDialog().show(fm, "agent_call")
+                    }
+                }.onFailure { err ->
+                    callStatusTv.visibility = View.VISIBLE
+                    callStatusTv.setTextColor(p.criticalText)
+                    callStatusTv.text = err.message ?: "Enter a valid Hermes Gateway URL first"
+                }
+            }
+        }.apply {
+            textSize = 14f
+            layoutParams = LinearLayout.LayoutParams(0, dp(50), 1f)
+        }
+        callBtnRow.addView(testBtn)
+        callBtnRow.addView(saveCallBtn)
+        callBtnRow.addView(startCallBtn)
+        callCard.addView(callBtnRow)
+        bodyContainer.addView(callCard)
 
         val voiceInfoCard = createSurfaceCard()
         voiceInfoCard.addView(makeCardHeading("On-Device Offline Voice (Vosk)"))
