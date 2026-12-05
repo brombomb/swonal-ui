@@ -109,7 +109,7 @@ Run after every change before committing or restarting the server:
 cd packages/android-kiosk && ./gradlew :app:assembleRelease --no-daemon
 
 # Installer / boot script syntax check
-bash -n scripts/*.sh && sh -n packages/tonal-daemon/start-daemon.sh
+bash -n scripts/*.sh && sh -n packages/tonal-daemon/start-daemon.sh && sh -n packages/tonal-daemon/supervise-daemon.sh
 ```
 
 - **GitHub Actions CI (`.github/workflows/ci.yml`):** Uses path-based change detection (`Detect Changed Packages`) so PRs run only the affected suites (`server-app`, `tonal-daemon` with Python 3.8 AST + Ruff target `py38`, `android-kiosk` `:app:testDebugUnitTest :app:assembleRelease`, `scripts` `bash -n` + `shellcheck`), aggregated into **`CI Gate`** (required by the `Protect Main` ruleset). Push events to `main` always run all checks.
