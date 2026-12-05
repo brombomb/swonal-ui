@@ -303,6 +303,21 @@ class SwonalDatabase(
             );
             """.trimIndent()
         )
+        // Signed Nostr deletion requests (NIP-09, kind 5): ours and those our friends published. The
+        // feed hides what they delete even when a relay keeps it; ours not yet sent are sent again.
+        c.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS nostr_deletions (
+                id TEXT PRIMARY KEY,
+                author_pubkey_hex TEXT NOT NULL,
+                created_at_sec INTEGER NOT NULL,
+                event_json TEXT NOT NULL,
+                own INTEGER NOT NULL DEFAULT 0,
+                relays_ok INTEGER NOT NULL DEFAULT 0,
+                received_at_ms INTEGER NOT NULL
+            );
+            """.trimIndent()
+        )
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS app_settings (

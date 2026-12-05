@@ -949,6 +949,17 @@ class EmbeddedApiRouter(
                 repo.notifyDirtySync()
                 jsonOk(SwonalJson.encodeToString(ev))
             }
+            // Retract the lifter's posts whose workout no longer exists here. Dry run unless the body
+            // says {"dryRun": false}; "sessionIds" limits a real run to the ids a dry run listed.
+            sub == "retract-orphans" && segs.size == 4 && m == Method.POST -> {
+                val b = parseJsonBody(session)
+                val dryRun = b["dryRun"]?.jsonPrimitive?.booleanOrNull ?: true
+                val only = (b["sessionIds"] as? JsonArray)
+                    ?.mapNotNull { it.jsonPrimitive.contentOrNull?.trim()?.takeIf { id -> id.isNotEmpty() } }
+                    ?.toSet()
+                val report = repo.localNostr.retractOrphanWorkoutPosts(segs[3], dryRun = dryRun, onlySessionIds = only)
+                jsonOk(SwonalJson.encodeToString(report))
+            }
             segs.size == 3 && m == Method.GET -> {
                 jsonOk(SwonalJson.encodeToString(repo.localNostr.listFriends(sub)))
             }
