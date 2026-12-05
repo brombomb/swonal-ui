@@ -234,7 +234,8 @@ class CloudSyncManager(
                     setLogs = bundle.setLogs,
                     personalRecords = bundle.personalRecords,
                     friends = bundle.friends
-                )
+                ),
+                rebuildWholePrLog = true
             )
             db.setSetting(LocalWorkoutEngine.SETTING_SYNC_CURSOR_MS, now.toString())
             db.setSetting(LocalWorkoutEngine.SETTING_INITIAL_SERVER_IMPORT_DONE, "true")
