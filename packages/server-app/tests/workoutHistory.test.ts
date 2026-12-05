@@ -8,7 +8,9 @@ import {
   flattenPlanSteps,
   getWorkoutHistory,
   matchSetsToPlan,
+  parseSinceDate,
   targetsForSet,
+  WorkoutHistoryArgsSchema,
 } from '../src/server/services/workoutHistory';
 
 type History = Awaited<ReturnType<typeof getWorkoutHistory>>;
@@ -121,6 +123,32 @@ describe('MCP workout history (get_workout_history)', () => {
     expect(steps[3].targetWeightLb).toBeNull(); // AUTO weight: no fixed plan weight
     expect(steps[2]).toMatchObject({ blockIndex: 1, restSeconds: 60, targetReps: 10, targetWeightLb: 50 });
     expect(flattenPlanSteps('not blocks')).toEqual([]);
+  });
+
+  it('takes sinceDate only as a real calendar date (UTC) or a date-time with Z or an offset', async () => {
+    expect(parseSinceDate('2026-12-01')?.toISOString()).toBe('2026-12-01T00:00:00.000Z');
+    expect(parseSinceDate('2028-02-29')?.toISOString()).toBe('2028-02-29T00:00:00.000Z');
+    expect(parseSinceDate('2026-12-01T06:30:00Z')?.toISOString()).toBe('2026-12-01T06:30:00.000Z');
+    expect(parseSinceDate('2026-12-01T06:30Z')?.toISOString()).toBe('2026-12-01T06:30:00.000Z');
+    expect(parseSinceDate('2026-12-01T06:30:00.25-05:00')?.toISOString()).toBe('2026-12-01T11:30:00.250Z');
+    expect(parseSinceDate('2026-12-01T00:00:00.123456+01:30')?.toISOString()).toBe('2026-11-30T22:30:00.123Z');
+    for (const bad of [
+      '2026-02-30', // Date.parse rolls this over to March 2
+      '2026-13-01',
+      '2027-02-29',
+      '2026-12-01T00:00:00', // no offset: would be read in the server's own zone
+      '2026-12-01T24:00:00Z',
+      '2026-12-01T10:60:00Z',
+      '2026-12-01T10:00:00+25:00',
+      '2026-02-30T00:00:00Z',
+      'Dec 1 2026',
+      'yesterday-ish',
+    ]) {
+      expect(parseSinceDate(bad), bad).toBeNull();
+      expect(WorkoutHistoryArgsSchema.safeParse({ userId: '00000000-0000-4000-8000-000000000000', sinceDate: bad }).success, bad).toBe(false);
+    }
+    const u = await makeUser('History Since Date');
+    await expect(getWorkoutHistory({ userId: u, sinceDate: '2026-02-30' })).rejects.toThrow(/Invalid sinceDate/);
   });
 
   it('pairs sets with steps in order when a move appears in two blocks, and prefers a set\'s own stepIndex', () => {

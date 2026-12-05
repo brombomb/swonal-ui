@@ -31,13 +31,53 @@ import {
 export const WORKOUT_HISTORY_DEFAULT_LIMIT = 5;
 export const WORKOUT_HISTORY_MAX_LIMIT = 20;
 
+const SINCE_DATE_FORMS =
+  'sinceDate must be a calendar date like 2026-12-01 (read as UTC) or a date-time with Z or an offset, ' +
+  'like 2026-12-01T06:00:00Z or 2026-12-01T06:00:00-05:00';
+
+const SINCE_DATE_RE =
+  /^(\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.(\d{1,9}))?)?(Z|([+-])(\d{2}):(\d{2})))?$/i;
+
+/**
+ * `sinceDate` as an instant, or null if it isn't one of the accepted forms: a real calendar date
+ * (YYYY-MM-DD, read as UTC midnight), or a date-time that ends in Z or an explicit offset. Date.parse
+ * alone would roll 2026-02-30 over to March 2 and read an offset-less time in the server's own zone.
+ */
+export function parseSinceDate(value: string): Date | null {
+  const m = SINCE_DATE_RE.exec(value.trim());
+  if (!m) return null;
+  const [, y, mo, d, h, mi, sec, frac, zone, sign, oh, om] = m;
+  const year = Number(y);
+  const month = Number(mo);
+  const day = Number(d);
+  const calendar = new Date(Date.UTC(year, month - 1, day));
+  if (calendar.getUTCFullYear() !== year || calendar.getUTCMonth() !== month - 1 || calendar.getUTCDate() !== day) {
+    return null;
+  }
+  if (h === undefined) return calendar;
+  if (!zone) return null;
+  const hour = Number(h);
+  const minute = Number(mi);
+  const second = sec === undefined ? 0 : Number(sec);
+  if (hour > 23 || minute > 59 || second > 59) return null;
+  let offsetMin = 0;
+  if (sign) {
+    const offH = Number(oh);
+    const offM = Number(om);
+    if (offH > 23 || offM > 59) return null;
+    offsetMin = (sign === '-' ? -1 : 1) * (offH * 60 + offM);
+  }
+  const ms = frac ? Number(frac.slice(0, 3).padEnd(3, '0')) : 0;
+  return new Date(Date.UTC(year, month - 1, day, hour, minute, second, ms) - offsetMin * 60_000);
+}
+
 export const WorkoutHistoryArgsSchema = z.object({
   userId: z.string().uuid(),
   limit: z.number().int().min(1).max(WORKOUT_HISTORY_MAX_LIMIT).default(WORKOUT_HISTORY_DEFAULT_LIMIT),
   unit: z.enum(['LB', 'KG']).optional(),
   sinceDate: z
     .string()
-    .refine((s) => !Number.isNaN(Date.parse(s)), 'sinceDate must be a date like 2026-12-01 or an ISO time')
+    .refine((s) => parseSinceDate(s) !== null, SINCE_DATE_FORMS)
     .optional(),
 });
 
@@ -278,8 +318,8 @@ export async function getWorkoutHistory(params: {
   if (!user) throw new Error(`User not found: ${params.userId}`);
   const unit: WeightUnit = params.unit ?? (user.weightUnit === 'KG' ? 'KG' : 'LB');
   const limit = Math.min(WORKOUT_HISTORY_MAX_LIMIT, Math.max(1, params.limit ?? WORKOUT_HISTORY_DEFAULT_LIMIT));
-  const since = params.sinceDate ? new Date(params.sinceDate) : null;
-  if (since && Number.isNaN(since.getTime())) throw new Error(`Invalid sinceDate: ${params.sinceDate}`);
+  const since = params.sinceDate ? parseSinceDate(params.sinceDate) : null;
+  if (params.sinceDate && !since) throw new Error(`Invalid sinceDate "${params.sinceDate}": ${SINCE_DATE_FORMS}`);
 
   const sessions = await prisma.workoutSession.findMany({
     where: {
