@@ -315,7 +315,9 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         const createUser = async (u: (typeof bundle.users)[number], keepVersion = false) => {
           await tx.user.create({
             data: {
-              ...(keepVersion ? { updatedAt: new Date(u.updatedAtMs) } : {}),
+              // Capped at the server's now: a snapshot from a kiosk whose clock runs ahead must not
+              // set a future version that later real edits and deletions lose to.
+              ...(keepVersion ? { updatedAt: new Date(Math.min(u.updatedAtMs, Date.now())) } : {}),
               id: u.id,
               name: u.name,
               avatarColor: u.avatarColor,
