@@ -24,7 +24,7 @@ import {
 } from '../services/runtimeSettings';
 import { homeAssistantBus } from '../integrations/homeAssistantBus';
 import { publishWorkout } from '../services/nostrFriendsService';
-import { LIVE_SESSION, LIVE_SET, recomputeSessionVolume } from '../services/historyEdits';
+import { LIVE_SESSION, LIVE_SET, recomputeSessionVolume, workingMaxWeightLb } from '../services/historyEdits';
 import {
   estimateOneRepMaxLb,
   formatWeight,
@@ -933,16 +933,10 @@ const PUBLIC_USER_SELECT = {
       if (activeState.partnerModeEnabled && activeState.partnerUserIds.length >= 2) {
         const nextState = sessionCoordinator.rotatePartner();
         const nextUserId = nextState.activeUserId;
-        const partnerPr = await prisma.personalRecord.findUnique({
-          where: {
-            userId_exerciseId: {
-              userId: nextUserId,
-              exerciseId: parsed.exerciseId,
-            },
-          },
-        });
-        const rawTarget = partnerPr
-          ? Math.round((partnerPr.maxWeightLb * 0.85) / 5) * 5
+        // From the partner's live sets, so an edited or deleted set (History, sync) can't raise it.
+        const partnerMaxLb = await workingMaxWeightLb(prisma, nextUserId, parsed.exerciseId);
+        const rawTarget = partnerMaxLb != null
+          ? Math.round((partnerMaxLb * 0.85) / 5) * 5
           : parsed.weightLb;
         const partnerTargetLb = Math.min(
           MAX_WEIGHT_LB,
@@ -1147,9 +1141,7 @@ const PUBLIC_USER_SELECT = {
         orderBy: { timestamp: 'desc' },
         take: 4,
       });
-      const pr = await prisma.personalRecord.findUnique({
-        where: { userId_exerciseId: { userId, exerciseId } },
-      });
+      const prMaxLb = await workingMaxWeightLb(prisma, userId, exerciseId);
       const latest = recentSets[0];
       const twoStrongSets =
         recentSets.length >= 2 &&
@@ -1160,8 +1152,8 @@ const PUBLIC_USER_SELECT = {
       const ready = Boolean(latest && (twoStrongSets || highRepLatest) && latest.weightLb < MAX_WEIGHT_LB);
       const recommendedWeightLb = latest
         ? Math.min(MAX_WEIGHT_LB, latest.weightLb + (ready ? 5 : 0))
-        : pr
-          ? Math.min(MAX_WEIGHT_LB, Math.max(MIN_WEIGHT_LB, Math.round((pr.maxWeightLb * 0.85) / 5) * 5))
+        : prMaxLb != null
+          ? Math.min(MAX_WEIGHT_LB, Math.max(MIN_WEIGHT_LB, Math.round((prMaxLb * 0.85) / 5) * 5))
           : 45;
 
       res.json({
