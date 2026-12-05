@@ -621,6 +621,16 @@ class LocalWorkoutEngine(
     suspend fun discardUnusedSession(sessionId: String) = db.discardUnusedSession(sessionId)
 
     /**
+     * The lifter of a set logged to [sessionId] without one: the active lifter, only for the active
+     * session and only while a live profile (Work In can rotate to a partner deleted since). Null
+     * otherwise: the set then belongs to the session's owner (see [logSet]).
+     */
+    suspend fun omittedSetLifter(sessionId: String, state: SharedSessionState = getSessionState()): String? =
+        state.activeUserId
+            .takeIf { state.activeSessionId == sessionId && it.isNotBlank() }
+            ?.takeIf { db.getUserById(it) != null }
+
+    /**
      * Saves a set. In partner "Work In" mode the lifter rotates to the next partner, with their
      * weight sent and the reps reset, all in here: the kiosk's own log follows that up. It rotates
      * only if the lifter who logged is still the active one, on the logged session (checked with
@@ -671,10 +681,7 @@ class LocalWorkoutEngine(
         if (explicitUserId != null && db.getUserById(explicitUserId) == null) {
             throw IllegalArgumentException("Unknown userId for this set")
         }
-        val lifterUserId = explicitUserId
-            ?: state.activeUserId
-                .takeIf { state.activeSessionId == sessionId && it.isNotBlank() }
-                ?.takeIf { db.getUserById(it) != null }
+        val lifterUserId = explicitUserId ?: omittedSetLifter(sessionId, state)
 
         val outcome = db.insertSetAndEvaluatePr(
             sessionId = sessionId,
