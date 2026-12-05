@@ -268,7 +268,15 @@ would never reach the server or other devices.
     progress too, for pulls and for History's own edits and deletes (they answer "in progress").
   - When a pushed deletion hits the workout the Home Server advertises as active (another client's),
     the server sends WEIGHT OFF to the daemon first, then ends that workout (no completion event).
-    REST completion of such a deleted workout does the same before answering 404.
+    REST completion of such a deleted workout does the same before answering 404. A set request
+    that finishes after that doesn't start a rest timer for the ended workout.
+  - Known limit: that WEIGHT OFF carries no workout identity (the daemon's commands have none) and
+    isn't confirmed (no daemon ack, as for every other server-side disable). It is sent only while
+    the deleted workout is still the active one, but if a new workout takes the motor in the
+    milliseconds before it lands, the new workout's weight turns off too. The daemon's heartbeat
+    watchdog, disconnect and inactivity cutoffs stay the backstop for a lost command.
+  - Revisions and deletion marks saturate at the end of year 9999 (no real clock gets there); at
+    that ceiling an equal revision wins, so a kiosk's +1 repair of a saturated row still applies.
   - The push response says `historyEditSync: true`. The first time a server says so, the kiosk
     re-sends every deleted row and every set whose revision is later than the time it was logged (any
     edit, however soon), which an older server would have dropped. The server applies each only if

@@ -51,6 +51,9 @@ class SessionCoordinator extends EventEmitter {
    */
   private activeUserFromQueue = false;
 
+  /** Workouts recently ended by [clearActiveSessionIf] (deleted elsewhere); newest last, bounded. */
+  private readonly endedSessionIds = new Set<string>();
+
   getState(): SharedSessionState {
     return { ...this.state };
   }
@@ -109,11 +112,25 @@ class SessionCoordinator extends EventEmitter {
    */
   clearActiveSessionIf(sessionId: string): boolean {
     if (this.state.activeSessionId !== sessionId) return false;
+    this.endedSessionIds.add(sessionId);
+    if (this.endedSessionIds.size > 100) {
+      this.endedSessionIds.delete(this.endedSessionIds.values().next().value as string);
+    }
     this.state.activeSessionId = null;
     this.state.activeExerciseId = null;
     this.state.restTimerEndsAt = null;
     this.emit('state_changed', this.getState());
     return true;
+  }
+
+  /**
+   * Starts the rest timer for a set just logged in [sessionId], unless that workout was ended here
+   * meanwhile because a sync deleted it: a request that logged the set before the deletion must not
+   * publish a timer for a workout that no longer owns the session state.
+   */
+  setRestTimerFor(sessionId: string, endsAt: number): SharedSessionState {
+    if (this.endedSessionIds.has(sessionId)) return this.getState();
+    return this.setRestTimer(endsAt);
   }
 
   setRestTimer(endsAt: number | null): SharedSessionState {

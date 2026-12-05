@@ -343,7 +343,7 @@ describe('History edits and deletion marks over sync', () => {
     expect(body.setLogs.find((x) => x.id === a)).toMatchObject({ deletedAtMs: t0 + 60_000, revisionMs: t0 + 60_000 });
   });
 
-  it('caps marks and revisions at year 9999, so a kiosk re-stamping a capped row (+1) is still accepted', async () => {
+  it("saturates marks and revisions at year 9999, where a kiosk's +1 repair of a saturated row still wins", async () => {
     const sid = newSession('range');
     const a = `edit-sync-range-${stamp}`;
     for (const bad of [Number.MAX_SAFE_INTEGER + 2, 1e300]) {
@@ -375,7 +375,7 @@ describe('History edits and deletion marks over sync', () => {
     });
 
     // A kiosk pulls the cap, keeps its workout in progress (revision + 1) and pushes it back: accepted,
-    // stored as newer (not clamped back to an equal revision), so both deletion marks clear.
+    // saturated back to the ceiling, where an equal revision wins, so both deletion marks clear.
     const pulled = (await (await fetch(`${baseUrl}/api/sync/pull?since=0`)).json()) as {
       sessions: Array<{ id: string; revisionMs: number }>;
       setLogs: Array<{ id: string; deletedAtMs: number | null; revisionMs: number }>;
@@ -387,19 +387,25 @@ describe('History edits and deletion marks over sync', () => {
       setLogs: [set(a, sid, { revisionMs: bumped, deletedAtMs: null })],
     });
     expect(await prisma.workoutSession.findUniqueOrThrow({ where: { id: sid } })).toMatchObject({
-      revisionMs: MAX_HISTORY_MS + 1,
+      revisionMs: MAX_HISTORY_MS,
       deletedAtMs: null,
     });
     expect(await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).toMatchObject({
-      revisionMs: MAX_HISTORY_MS + 1,
+      revisionMs: MAX_HISTORY_MS,
       deletedAtMs: null,
     });
     const repulled = (await (await fetch(`${baseUrl}/api/sync/pull?since=0`)).json()) as {
       sessions: Array<{ id: string; deletedAtMs: number | null; revisionMs: number }>;
     };
-    expect(repulled.sessions.find((x) => x.id === sid)).toMatchObject({ deletedAtMs: null, revisionMs: MAX_HISTORY_MS + 1 });
+    expect(repulled.sessions.find((x) => x.id === sid)).toMatchObject({ deletedAtMs: null, revisionMs: MAX_HISTORY_MS });
 
-    // A value stored some other way, past the headroom, still goes out capped, and still deleted.
+    // Again from the ceiling: a second repair (an ordinary client at exactly the ceiling) also wins.
+    await push({ setLogs: [set(a, sid, { revisionMs: MAX_HISTORY_MS, deletedAtMs: MAX_HISTORY_MS })] });
+    expect((await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).deletedAtMs).toBe(MAX_HISTORY_MS);
+    await push({ setLogs: [set(a, sid, { revisionMs: MAX_HISTORY_MS + 1, deletedAtMs: null })] });
+    expect((await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).deletedAtMs).toBeNull();
+
+    // A value stored some other way, past the ceiling, still goes out capped, and still deleted.
     await prisma.setLog.update({ where: { id: a }, data: { revisionMs: 1e300, deletedAtMs: 1e300 } });
     const body = (await (await fetch(`${baseUrl}/api/sync/pull?since=0`)).json()) as {
       setLogs: Array<{ id: string; deletedAtMs: number | null; revisionMs: number }>;
@@ -477,6 +483,25 @@ describe('History edits and deletion marks over sync', () => {
       daemonRefuses = false;
       errors.mockRestore();
     }
+  });
+
+  it("a set request that finishes after a sync deletion ended its workout doesn't start a rest timer for it", () => {
+    const ended = `edit-sync-ended-${stamp}`;
+    const next = `edit-sync-next-${stamp}`;
+    sessionCoordinator.setActiveSession(ended);
+    sessionCoordinator.setRestTimer(null);
+    // The set committed while the workout was live; then a sync deletion ended it here.
+    expect(sessionCoordinator.clearActiveSessionIf(ended)).toBe(true);
+    // The original request now reaches its rest-timer step.
+    sessionCoordinator.setRestTimerFor(ended, Date.now() + 60_000);
+    expect(sessionCoordinator.getState().restTimerEndsAt).toBeNull();
+    // Another workout's set still starts its timer.
+    sessionCoordinator.setActiveSession(next);
+    const endsAt = Date.now() + 60_000;
+    sessionCoordinator.setRestTimerFor(next, endsAt);
+    expect(sessionCoordinator.getState().restTimerEndsAt).toBe(endsAt);
+    sessionCoordinator.setActiveSession(null, null);
+    sessionCoordinator.setRestTimer(null);
   });
 
   it('REST completion completes a live workout with only its live sets', async () => {
