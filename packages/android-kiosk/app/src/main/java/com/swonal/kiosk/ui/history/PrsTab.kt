@@ -33,6 +33,12 @@ class PrsTab : HistoryPage {
     private var exerciseFilter: String? = null
     private var showFirsts: Boolean = false
 
+    /**
+     * Bumped by every [createView]. The tab outlives its views and loads run in the screen-wide
+     * scope, so a load from an older view (e.g. the previous lifter) must not touch the fields above.
+     */
+    private var generation = 0
+
     override fun createView(host: HistoryHost, lifterId: String): View {
         val ctx = host.context
         val ui = host.repo.uiStateFlow.value
@@ -59,12 +65,24 @@ class PrsTab : HistoryPage {
             })
         }
 
+        val myGeneration = ++generation
         var entries: List<PrTimelineEntry>? = null
+        var failed = false
         var shownLimit = PAGE_SIZE
+        // Assigned below; the error state's Retry button calls it.
+        var load: () -> Unit = {}
 
         fun renderList() {
             list.removeAllViews()
             val all = entries
+            if (failed) {
+                list.addView(message(host, "Couldn't load PRs."))
+                list.addView(pill(host, "Retry", active = false) { load() }.apply {
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, host.dp(48))
+                        .apply { gravity = Gravity.CENTER_HORIZONTAL }
+                })
+                return
+            }
             if (all == null) {
                 list.addView(message(host, "Loading…"))
                 return
@@ -130,26 +148,31 @@ class PrsTab : HistoryPage {
             }
         }
 
-        renderFilters()
-        renderList()
-        host.scope.launch {
-            val loaded = try {
-                withContext(Dispatchers.IO) { host.repo.localDb.prTimeline(lifterId) }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                null
-            }
-            if (loaded == null) {
-                list.removeAllViews()
-                list.addView(message(host, "Couldn't load PRs."))
-                return@launch
-            }
-            if (exerciseFilter != null && loaded.none { it.exerciseId == exerciseFilter }) exerciseFilter = null
-            entries = loaded
-            renderFilters()
+        load = {
+            failed = false
             renderList()
+            host.scope.launch {
+                val loaded = try {
+                    withContext(Dispatchers.IO) { host.repo.localDb.prTimeline(lifterId) }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    null
+                }
+                if (myGeneration != generation) return@launch // a newer view replaced this one
+                if (loaded == null) {
+                    failed = true
+                    renderList()
+                    return@launch
+                }
+                if (exerciseFilter != null && loaded.none { it.exerciseId == exerciseFilter }) exerciseFilter = null
+                entries = loaded
+                renderFilters()
+                renderList()
+            }
         }
+        renderFilters()
+        load()
         return root
     }
 
