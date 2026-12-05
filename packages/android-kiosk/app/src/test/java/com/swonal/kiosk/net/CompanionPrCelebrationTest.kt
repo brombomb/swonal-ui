@@ -136,6 +136,32 @@ class CompanionPrCelebrationTest {
                 assertEquals(shown, celebrations().size)
                 assertEquals(2, repo.uiStateFlow.value.sessionPrHits.size)
 
+                // The router's path: unlocked throughout, the PR celebrates ...
+                var lockedNow = false
+                fun logViaRouter(w: Double, lockDuringWrite: Boolean) = runBlocking {
+                    repo.logSetFromCompanion({ lockedNow }) {
+                        val res = engine.logSet(sessionId = session.id, userId = alex, exerciseId = bench,
+                            setNumber = 1, mode = "standard", weightLb = w, repsCompleted = 8, restSeconds = 0)
+                        second++
+                        val iso = String.format(java.util.Locale.US, "2026-01-01T00:00:%02d.000Z", second)
+                        repo.localDb.withDb { c ->
+                            c.execSQL("UPDATE set_logs SET timestamp = '$iso' WHERE id = '${res.setLog.id}'")
+                            c.execSQL("UPDATE pr_events SET achieved_at = '$iso', achieved_at_ms = ${IsoTime.parseUtcMs(iso)} WHERE set_log_id = '${res.setLog.id}'")
+                        }
+                        if (lockDuringWrite) lockedNow = true
+                        res
+                    }
+                }
+                val beforeRouter = celebrations().size
+                logViaRouter(125.0, lockDuringWrite = false)
+                assertEquals(beforeRouter + 1, celebrations().size)
+                // ... but a lock that engages while the set is written: nothing shown or announced,
+                // though the PR still joins the summary.
+                logViaRouter(130.0, lockDuringWrite = true)
+                assertEquals(beforeRouter + 1, celebrations().size)
+                assertEquals(4, repo.uiStateFlow.value.sessionPrHits.size)
+                lockedNow = false
+
                 // A heavier set added to an older, non-active workout: no overlay, not in this summary.
                 val before = celebrations().size
                 val old = engine.createSession(taylor, null) // becomes the active one ...
@@ -147,7 +173,7 @@ class CompanionPrCelebrationTest {
                 repo.refreshAppState()
                 repo.noteSetLoggedElsewhere(backDated, kioskLocked = false)
                 assertEquals(before, celebrations().size)
-                assertEquals(2, repo.uiStateFlow.value.sessionPrHits.size)
+                assertEquals(4, repo.uiStateFlow.value.sessionPrHits.size)
             }
         } finally {
             collector.cancel()

@@ -593,24 +593,23 @@ class EmbeddedApiRouter(
     private suspend fun logSetFromBody(sessionId: String, b: JsonObject): Response {
         val exerciseId = b["exerciseId"]?.jsonPrimitive?.contentOrNull
             ?: throw IllegalArgumentException("Missing exerciseId")
-        // Read before refreshAppState(), which clears the kiosk's lock flag.
-        val kioskLocked = repo.uiStateFlow.value.authRequired
-        val res = engine.logSet(
-            sessionId = sessionId,
-            userId = b["userId"]?.jsonPrimitive?.contentOrNull,
-            exerciseId = exerciseId,
-            setNumber = b["setNumber"]?.jsonPrimitive?.intOrNull ?: 1,
-            mode = b["mode"]?.jsonPrimitive?.contentOrNull ?: "standard",
-            modifierPct = b["modifierPct"]?.jsonPrimitive?.intOrNull ?: 0,
-            weightLb = b["weightLb"]?.jsonPrimitive?.doubleOrNull
-                ?: throw IllegalArgumentException("Missing weightLb"),
-            repsCompleted = b["repsCompleted"]?.jsonPrimitive?.intOrNull
-                ?: throw IllegalArgumentException("Missing repsCompleted"),
-            rpe = b["rpe"]?.jsonPrimitive?.doubleOrNull,
-            restSeconds = b["restSeconds"]?.jsonPrimitive?.intOrNull ?: 60
-        )
-        repo.refreshAppState()
-        repo.noteSetLoggedElsewhere(res, kioskLocked)
+        // Reads the kiosk's lock before and right after the write (refreshAppState() clears it).
+        val res = repo.logSetFromCompanion {
+            engine.logSet(
+                sessionId = sessionId,
+                userId = b["userId"]?.jsonPrimitive?.contentOrNull,
+                exerciseId = exerciseId,
+                setNumber = b["setNumber"]?.jsonPrimitive?.intOrNull ?: 1,
+                mode = b["mode"]?.jsonPrimitive?.contentOrNull ?: "standard",
+                modifierPct = b["modifierPct"]?.jsonPrimitive?.intOrNull ?: 0,
+                weightLb = b["weightLb"]?.jsonPrimitive?.doubleOrNull
+                    ?: throw IllegalArgumentException("Missing weightLb"),
+                repsCompleted = b["repsCompleted"]?.jsonPrimitive?.intOrNull
+                    ?: throw IllegalArgumentException("Missing repsCompleted"),
+                rpe = b["rpe"]?.jsonPrimitive?.doubleOrNull,
+                restSeconds = b["restSeconds"]?.jsonPrimitive?.intOrNull ?: 60
+            )
+        }
         repo.notifyDirtySync()
         return jsonOk(SwonalJson.encodeToString(res), Status.CREATED)
     }

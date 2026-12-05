@@ -4978,6 +4978,27 @@ class SwonalRepository(
      * (a refresh clears it): a locked kiosk shows and announces nothing, but the PR still joins the
      * summary list. MainActivity checks the lock again where the effect is shown.
      */
+    suspend fun logSetFromCompanion(log: suspend () -> SetLogResponse): SetLogResponse =
+        logSetFromCompanion({ _uiStateFlow.value.authRequired }, log)
+
+    /**
+     * A set logged by the companion (embedded API): runs [log], refreshes app state, then
+     * [noteSetLoggedElsewhere]. The kiosk counts as locked if [kioskLocked] is true before the set
+     * is logged or right after it (a lock that engaged during the write). Both reads come before
+     * refreshAppState(), which clears the flag.
+     */
+    internal suspend fun logSetFromCompanion(
+        kioskLocked: () -> Boolean,
+        log: suspend () -> SetLogResponse
+    ): SetLogResponse {
+        val lockedBefore = kioskLocked()
+        val res = log()
+        val locked = lockedBefore || kioskLocked()
+        refreshAppState()
+        noteSetLoggedElsewhere(res, locked)
+        return res
+    }
+
     fun noteSetLoggedElsewhere(resp: SetLogResponse, kioskLocked: Boolean) {
         if (!resp.newPr && !resp.firstTime) return
         val ui = _uiStateFlow.value
