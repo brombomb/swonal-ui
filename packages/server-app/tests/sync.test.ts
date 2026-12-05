@@ -398,6 +398,40 @@ describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
     }
   });
 
+  it('caps a future-dated lifter profile snapshot at the server time', async () => {
+    const stamp = Date.now();
+    const lifterId = `sync-future-lifter-${stamp}`;
+    try {
+      const res = await fetch(`${baseUrl}/api/sync/push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'tonal-test-future',
+          // A kiosk whose clock runs a year ahead.
+          lifterProfiles: [{ id: lifterId, name: `Future ${stamp}`, updatedAtMs: stamp + 365 * 86_400_000 }],
+        }),
+      });
+      expect(res.status).toBe(200);
+      const created = await prisma.user.findUniqueOrThrow({ where: { id: lifterId } });
+      expect(created.updatedAt.getTime()).toBeLessThanOrEqual(Date.now());
+      expect(created.updatedAt.getTime()).toBeGreaterThanOrEqual(stamp);
+
+      // A real edit stamped now still wins last-write-wins over it.
+      const edit = await fetch(`${baseUrl}/api/sync/push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'tonal-test-future',
+          users: [{ id: lifterId, name: `Renamed ${stamp}`, updatedAtMs: Date.now() + 1000 }],
+        }),
+      });
+      expect(edit.status).toBe(200);
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: lifterId } })).name).toBe(`Renamed ${stamp}`);
+    } finally {
+      await prisma.user.delete({ where: { id: lifterId } }).catch(() => {});
+    }
+  });
+
   it("MCP strength history lists a set under its own lifter, not the session's owner", async () => {
     const bench = await prisma.exercise.findUniqueOrThrow({ where: { name: 'Bench Press' } });
     const stamp = Date.now();
