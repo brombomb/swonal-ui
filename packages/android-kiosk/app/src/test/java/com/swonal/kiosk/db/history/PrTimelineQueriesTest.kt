@@ -188,6 +188,9 @@ class PrTimelineQueriesTest {
     fun `bodyweight is the catalog accessory, as in the PR log`() {
         assertTrue(PrTimelineRules.isBodyweight("bodyweight"))
         assertTrue(PrTimelineRules.isBodyweight(" BODYWEIGHT "))
+        assertTrue(PrTimelineRules.isBodyweight("\tBodyweight\r\n"))
+        // Same characters as the PR log's SQL TRIM: other whitespace isn't trimmed there either.
+        assertFalse(PrTimelineRules.isBodyweight("\u000BBODYWEIGHT"))
         assertFalse(PrTimelineRules.isBodyweight("HANDLES"))
         assertFalse(PrTimelineRules.isBodyweight(null))
     }

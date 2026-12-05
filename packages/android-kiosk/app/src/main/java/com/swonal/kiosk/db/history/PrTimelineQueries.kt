@@ -95,8 +95,12 @@ suspend fun SwonalDatabase.prTimeline(
 object PrTimelineRules {
     private const val WEIGHT_EPSILON = 1e-6
 
-    /** Same test as the PR log's replay (`UPPER(accessory) = 'BODYWEIGHT'`). */
-    fun isBodyweight(accessory: String?): Boolean = accessory?.trim().equals("BODYWEIGHT", ignoreCase = true)
+    /**
+     * Same test as the PR log's replay (`UPPER(TRIM(accessory, char(32, 9, 10, 13))) = 'BODYWEIGHT'`):
+     * only space, tab, LF and CR are trimmed, so the timeline and the PR log never disagree.
+     */
+    fun isBodyweight(accessory: String?): Boolean =
+        accessory?.trim(' ', '\t', '\n', '\r').equals("BODYWEIGHT", ignoreCase = true)
 
     /**
      * What [e] gained over the record it beat, following [PrRule]: a bodyweight exercise gains reps
