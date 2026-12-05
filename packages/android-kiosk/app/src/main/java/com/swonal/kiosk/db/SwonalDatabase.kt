@@ -4,6 +4,8 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
+import com.swonal.kiosk.db.history.PrLog
+import com.swonal.kiosk.db.history.PrRule
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.ExerciseFields
@@ -279,8 +281,19 @@ class SwonalDatabase(
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_sessions_user_started ON workout_sessions(user_id, started_at DESC);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_session ON set_logs(session_id, timestamp ASC);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_exercise ON set_logs(exercise_id, timestamp DESC);")
+        // Each set records its own lifter (partner mode logs several lifters into one session).
+        // Existing rows get their session's owner, flagged as inferred (user_id_inferred = 1) so a
+        // later pull that carries the real lifter can replace it; the back-fill doesn't mark rows dirty.
+        ensureColumnUnlocked(c, "set_logs", "user_id", "TEXT")
+        ensureColumnUnlocked(c, "set_logs", "user_id_inferred", "INTEGER NOT NULL DEFAULT 0")
+        c.execSQL(
+            "UPDATE set_logs SET user_id = (SELECT ws.user_id FROM workout_sessions ws WHERE ws.id = set_logs.session_id), user_id_inferred = 1 WHERE user_id IS NULL;"
+        )
+        c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_user_time ON set_logs(user_id, timestamp);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_friends_user ON friends(user_id);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_friend_act_created ON friend_activities(created_at DESC);")
+        PrLog.createSchemaUnlocked(c)
+        PrLog.upgradeIfNeededUnlocked(c)
     }
 
     private fun ensureColumnUnlocked(c: SQLiteConnection, table: String, column: String, decl: String) {
@@ -1277,7 +1290,7 @@ class SwonalDatabase(
         val out = mutableListOf<SetLog>()
         c.prepare(
             """
-            SELECT sl.id, sl.session_id, ws.user_id, sl.exercise_id, sl.set_number, sl.mode, sl.modifier_pct,
+            SELECT sl.id, sl.session_id, COALESCE(sl.user_id, ws.user_id), sl.exercise_id, sl.set_number, sl.mode, sl.modifier_pct,
                    sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.rpe, sl.timestamp,
                    ex.name, ex.muscle_group, ex.accessory
             FROM set_logs sl
@@ -1316,15 +1329,26 @@ class SwonalDatabase(
         return out
     }
 
+    /**
+     * [newPr]: the set wrote a `pr` event to the PR log. [firstTime]: the lifter's first counted set
+     * of this exercise (a `first` event, not a PR). [previousBest]: the best the set beat, if any.
+     */
     data class DbLoggedSetOutcome(
         val setLog: SetLog,
         val newPr: Boolean,
-        val totalVolume: Double
+        val totalVolume: Double,
+        val firstTime: Boolean = false,
+        val previousBest: PrRule.Best? = null
     )
+
+    /** The clock that stamps a logged set; tests set it so sets log in a known order. */
+    @Volatile
+    internal var setLogClockMs: () -> Long = { System.currentTimeMillis() }
 
     suspend fun insertSetAndEvaluatePr(
         sessionId: String,
-        effectiveUserId: String,
+        /** The set's lifter; null means the session owner. */
+        lifterUserId: String?,
         exerciseId: String,
         setNumber: Int,
         mode: String,
@@ -1335,12 +1359,13 @@ class SwonalDatabase(
         rpe: Double?,
         oneRepMaxEst: Double
     ): DbLoggedSetOutcome? = withTx { c ->
-        val sessionExists = c.prepare("SELECT user_id, total_volume FROM workout_sessions WHERE id = ?").useStmt { s ->
+        val sessionOwner = c.prepare("SELECT user_id FROM workout_sessions WHERE id = ?").useStmt { s ->
             s.bindText(1, sessionId)
             if (s.step()) s.getText(0) else null
         } ?: return@withTx null
+        val effectiveUserId = lifterUserId ?: sessionOwner
 
-        val nowMs = System.currentTimeMillis()
+        val nowMs = setLogClockMs()
         val nowIso = IsoTime.formatUtc(nowMs)
         val setId = UUID.randomUUID().toString()
 
@@ -1348,8 +1373,8 @@ class SwonalDatabase(
             """
             INSERT INTO set_logs(
                 id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb,
-                reps_completed, volume_lb, rpe, timestamp, updated_at_ms, dirty_sync
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                reps_completed, volume_lb, rpe, timestamp, updated_at_ms, dirty_sync, user_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, setId)
@@ -1364,6 +1389,7 @@ class SwonalDatabase(
             if (rpe != null) s.bindDouble(10, rpe) else s.bindNull(10)
             s.bindText(11, nowIso)
             s.bindLong(12, nowMs)
+            s.bindText(13, effectiveUserId)
             s.step()
         }
 
@@ -1380,15 +1406,21 @@ class SwonalDatabase(
             s.step()
         }
 
-        // Evaluate Personal Record (a set with no completed reps can't set a record)
+        val prOutcome = PrLog.recordUnlocked(
+            c,
+            PrLog.LoggedSet(setId, sessionId, effectiveUserId, exerciseId, mode, modifierPct, weightLb, repsCompleted, nowIso)
+        )
+
+        // The synced single-best record (overload hint, partner start weight, server) keeps its own
+        // rule. A set with no completed reps can't set a record.
         val existingPr = getPrForExerciseUnlocked(c, effectiveUserId, exerciseId)
-        val isNewPr = repsCompleted >= 1 && (
+        val raisesRecord = repsCompleted >= 1 && (
             existingPr == null ||
                 weightLb > existingPr.maxWeightLb ||
                 oneRepMaxEst > existingPr.oneRepMaxEst
             )
 
-        if (isNewPr) {
+        if (raisesRecord) {
             val nextMaxW = maxOf(weightLb, existingPr?.maxWeightLb ?: 0.0)
             val next1Rm = maxOf(oneRepMaxEst, existingPr?.oneRepMaxEst ?: 0.0)
             val prId = existingPr?.id ?: UUID.randomUUID().toString()
@@ -1418,7 +1450,7 @@ class SwonalDatabase(
         val setLog = SetLog(
             id = setId,
             sessionId = sessionId,
-            userId = sessionExists,
+            userId = effectiveUserId,
             exerciseId = exerciseId,
             setNumber = setNumber,
             mode = mode,
@@ -1430,7 +1462,13 @@ class SwonalDatabase(
             timestamp = nowIso,
             createdAt = nowIso
         )
-        DbLoggedSetOutcome(setLog, isNewPr, newTotalVolume)
+        DbLoggedSetOutcome(
+            setLog = setLog,
+            newPr = prOutcome.kind == PrLog.KIND_PR,
+            totalVolume = newTotalVolume,
+            firstTime = prOutcome.kind == PrLog.KIND_FIRST,
+            previousBest = prOutcome.previous?.takeIf { prOutcome.kind == PrLog.KIND_PR }
+        )
     }
 
     /**
@@ -1550,11 +1588,11 @@ class SwonalDatabase(
         val out = mutableListOf<SetLog>()
         c.prepare(
             """
-            SELECT sl.id, sl.session_id, ws.user_id, sl.exercise_id, sl.set_number, sl.mode, sl.modifier_pct,
+            SELECT sl.id, sl.session_id, COALESCE(sl.user_id, ws.user_id), sl.exercise_id, sl.set_number, sl.mode, sl.modifier_pct,
                    sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.rpe, sl.timestamp
             FROM set_logs sl
             JOIN workout_sessions ws ON ws.id = sl.session_id
-            WHERE ws.user_id = ? AND sl.exercise_id = ?
+            WHERE COALESCE(sl.user_id, ws.user_id) = ? AND sl.exercise_id = ?
             ORDER BY sl.timestamp DESC
             LIMIT ?
             """.trimIndent()
