@@ -668,8 +668,9 @@ class SwonalRepository(
     val uiStateFlow: StateFlow<KioskUiState> = _uiStateFlow.asStateFlow()
 
     /**
-     * Counts sets logged while this repository runs (here or by another client), so views that
-     * show past sets (the "Last time" line) can look again after each set.
+     * Bumped whenever sets may have changed: a set logged here or by another client, and every
+     * [refreshAppState] (which follows sync pulls, restores and imports). Views that show past sets
+     * (the "Last time" line) look again on each bump.
      */
     private val _setsLoggedFlow = MutableStateFlow(0L)
     val setsLoggedFlow: StateFlow<Long> = _setsLoggedFlow.asStateFlow()
@@ -1551,6 +1552,8 @@ class SwonalRepository(
                     authRequired = false
                 )
             }
+            // A refresh follows sync pulls, restores and imports, which can bring in sets.
+            _setsLoggedFlow.update { it + 1 }
             noteActiveLifterShown(_uiStateFlow.value.activeUser?.id)
             refreshAutoCompleteSettings(state.users)
             // Every lifter's default, so starting another lifter's routine or a partner rotation

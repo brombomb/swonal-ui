@@ -47,7 +47,8 @@ class LastTimeQueriesTest {
         // Distinct, ordered timestamps (several sets can land in the same millisecond in a test).
         val day = query("SELECT substr(started_at, 1, 10) FROM workout_sessions WHERE id = '$sessionId'")
         minute++
-        exec("UPDATE set_logs SET timestamp = '${day}T16:${pad(minute)}:00.000Z' WHERE id = '$id'")
+        // 16:00 plus one minute per set, valid for any number of sets in a day.
+        exec("UPDATE set_logs SET timestamp = '${day}T${pad(16 + minute / 60)}:${pad(minute % 60)}:00.000Z' WHERE id = '$id'")
         return id
     }
 
@@ -193,17 +194,20 @@ class LastTimeQueriesTest {
     }
 
     @Test
-    fun `finds the last workout through the lifter and exercise index`() = runBlocking {
+    fun `finds the last workout through the lifter and exercise index, in both lifter branches`() = runBlocking {
+        // The real query, with the deletion filter it gets once the columns exist.
+        exec("ALTER TABLE set_logs ADD COLUMN deleted_at_ms INTEGER")
+        exec("ALTER TABLE workout_sessions ADD COLUMN deleted_at_ms INTEGER")
+        val sql = LastTimeQueries.lastWorkoutSql(" AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL")
         val plan = db.withDb { c ->
-            c.prepare(
-                "EXPLAIN QUERY PLAN SELECT sl.session_id FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id " +
-                    "WHERE sl.user_id = ?1 AND sl.exercise_id = ?2 AND sl.session_id <> ?3 ORDER BY sl.timestamp DESC LIMIT 1"
-            ).useStmt { s ->
-                val out = StringBuilder()
-                while (s.step()) out.append(s.getText(3)).append('\n')
-                out.toString()
+            c.prepare("EXPLAIN QUERY PLAN $sql").useStmt { s ->
+                val out = mutableListOf<String>()
+                while (s.step()) out += s.getText(3)
+                out
             }
         }
-        assertTrue(plan.contains("idx_setlogs_user_ex_time"), plan)
+        val setScans = plan.filter { it.contains(" sl") }
+        assertEquals(2, setScans.size, plan.toString())
+        assertTrue(setScans.all { it.contains("idx_setlogs_user_ex_time") }, plan.toString())
     }
 }

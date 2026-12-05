@@ -436,7 +436,7 @@
                     android:ellipsize="end"
                     android:maxLines="1"
                     android:textSize="13sp"
-                    android:visibility="gone" />
+                    android:visibility="invisible" />
 
                 <!-- Routines & Exercises + 1-Click Today's Scheduled Routine Row -->
                 <LinearLayout

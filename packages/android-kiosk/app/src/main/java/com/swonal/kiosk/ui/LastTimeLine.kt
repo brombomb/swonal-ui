@@ -86,9 +86,13 @@ object LastTimeLine {
         )
     }.distinctUntilChanged()
 
+    /**
+     * Shows [text], or blanks the line. The line keeps its height either way (INVISIBLE, never
+     * GONE): it sits above the load dial, so showing or hiding it must never move WEIGHT OFF.
+     */
     fun render(view: TextView, text: String?) {
         if (text == null) {
-            if (view.visibility != View.GONE) view.visibility = View.GONE
+            if (view.visibility != View.INVISIBLE) view.visibility = View.INVISIBLE
         } else {
             if (view.text?.toString() != text) view.text = text
             if (view.visibility != View.VISIBLE) view.visibility = View.VISIBLE
@@ -127,12 +131,18 @@ object LastTimeFormat {
                 " · PR ${Units.formatCompactWeight(lastTime.prWeightLb, unit)} $unitLabel"
             else -> ""
         }
-        return "Last time (${formatDay(lastTime.startedAt, nowMs, timeZone, locale)}): $setsText$pr"
+        val day = formatDay(lastTime.startedAt, nowMs, timeZone, locale)
+        val label = if (day != null) "Last time ($day)" else "Last time"
+        return "$label: $setsText$pr"
     }
 
-    /** "Nov 28" in the kiosk's time zone; "Nov 28, 2025" when it isn't this year. */
-    fun formatDay(startedAtIso: String, nowMs: Long, timeZone: TimeZone, locale: Locale): String {
-        val ms = IsoTime.parseUtcMs(startedAtIso, fallbackMs = nowMs)
+    /**
+     * "Nov 28" in the kiosk's time zone; "Nov 28, 2025" when it isn't this year. Null when
+     * [startedAtIso] can't be read, so a bad timestamp never shows as today.
+     */
+    fun formatDay(startedAtIso: String, nowMs: Long, timeZone: TimeZone, locale: Locale): String? {
+        val ms = IsoTime.parseUtcMs(startedAtIso, fallbackMs = Long.MIN_VALUE)
+        if (ms == Long.MIN_VALUE) return null
         val then = Calendar.getInstance(timeZone, locale).apply { timeInMillis = ms }
         val now = Calendar.getInstance(timeZone, locale).apply { timeInMillis = nowMs }
         val pattern = if (then.get(Calendar.YEAR) == now.get(Calendar.YEAR)) "MMM d" else "MMM d, yyyy"

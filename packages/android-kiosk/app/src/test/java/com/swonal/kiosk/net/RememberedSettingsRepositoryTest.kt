@@ -249,7 +249,12 @@ class RememberedSettingsRepositoryTest {
             }
         }
         assertTrue(result.isSuccess)
-        assertEquals(before + 1, repo.setsLoggedFlow.value)
+        // Only ever grows; other refreshes may bump it too, so compare, don't count.
+        val afterLog = repo.setsLoggedFlow.value
+        assertTrue(afterLog > before, "phone log bumped the counter: $before -> $afterLog")
+        // A refresh (which follows every sync pull, restore and import) bumps it too
+        runBlocking { repo.refreshAppState() }
+        assertTrue(repo.setsLoggedFlow.value > afterLog, "refresh bumped the counter")
     }
 
     @Test

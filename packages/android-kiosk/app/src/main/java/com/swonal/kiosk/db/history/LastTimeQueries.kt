@@ -57,26 +57,7 @@ object LastTimeQueries {
         excludeSessionId: String?
     ): LastTime? {
         val live = liveFilter(c)
-        val last = c.prepare(
-            """
-            SELECT session_id, started_at, ts FROM (
-                SELECT sl.session_id AS session_id, ws.started_at AS started_at, sl.timestamp AS ts
-                FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
-                WHERE sl.user_id = ?1 AND sl.exercise_id = ?2 AND sl.session_id <> ?3
-                  AND ws.prepared = 0 AND sl.reps_completed >= 1$live
-                ORDER BY sl.timestamp DESC LIMIT 1
-            )
-            UNION ALL
-            SELECT session_id, started_at, ts FROM (
-                SELECT sl.session_id AS session_id, ws.started_at AS started_at, sl.timestamp AS ts
-                FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
-                WHERE sl.user_id IS NULL AND ws.user_id = ?1 AND sl.exercise_id = ?2 AND sl.session_id <> ?3
-                  AND ws.prepared = 0 AND sl.reps_completed >= 1$live
-                ORDER BY sl.timestamp DESC LIMIT 1
-            )
-            ORDER BY ts DESC LIMIT 1
-            """.trimIndent()
-        ).useStmt { s ->
+        val last = c.prepare(lastWorkoutSql(live)).useStmt { s ->
             s.bindText(1, userId)
             s.bindText(2, exerciseId)
             s.bindText(3, excludeSessionId ?: "")
@@ -111,6 +92,30 @@ object LastTimeQueries {
         val prReps = if (bodyweight) best?.toInt()?.takeIf { it >= 1 } else null
         return LastTime(last.first, last.second, sets, prWeight, prReps)
     }
+
+    /**
+     * The newest live set of the exercise by the lifter (?1 lifter, ?2 exercise, ?3 session to
+     * skip): one branch per index-friendly lifter test, newest of the two.
+     */
+    internal fun lastWorkoutSql(live: String): String =
+        """
+            SELECT session_id, started_at, ts FROM (
+                SELECT sl.session_id AS session_id, ws.started_at AS started_at, sl.timestamp AS ts
+                FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
+                WHERE sl.user_id = ?1 AND sl.exercise_id = ?2 AND sl.session_id <> ?3
+                  AND ws.prepared = 0 AND sl.reps_completed >= 1$live
+                ORDER BY sl.timestamp DESC LIMIT 1
+            )
+            UNION ALL
+            SELECT session_id, started_at, ts FROM (
+                SELECT sl.session_id AS session_id, ws.started_at AS started_at, sl.timestamp AS ts
+                FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
+                WHERE sl.user_id IS NULL AND ws.user_id = ?1 AND sl.exercise_id = ?2 AND sl.session_id <> ?3
+                  AND ws.prepared = 0 AND sl.reps_completed >= 1$live
+                ORDER BY sl.timestamp DESC LIMIT 1
+            )
+            ORDER BY ts DESC LIMIT 1
+        """.trimIndent()
 
     /**
      * The lifter's best on [exerciseId] over all their live sets with reps (the workout in

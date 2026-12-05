@@ -41,6 +41,11 @@ class LastTimeFormatTest {
     }
 
     @Test
+    fun `an unreadable start time shows no date rather than today`() {
+        assertEquals("Last time: 60×10", fmt(lt(60.0 to 10, startedAt = "not a time")))
+    }
+
+    @Test
     fun `long workouts are capped`() {
         val sets = Array(8) { 50.0 to 10 }
         assertEquals(
