@@ -606,7 +606,7 @@ class MainActivity : AppCompatActivity() {
             showDialogOnce("swocial") { SwocialDialog() }
         }
         binding.btnHistory.setOnClickListener {
-            showDialogOnce("history") { com.swonal.kiosk.ui.dialogs.HistoryDialog() }
+            com.swonal.kiosk.ui.history.HistoryEntry.show(supportFragmentManager, app)
         }
         binding.btnQuickPrefs.setOnClickListener { anchor ->
             KioskPopups.showQuickPreferences(
@@ -618,7 +618,7 @@ class MainActivity : AppCompatActivity() {
                 onOpenWebPath = { path, title ->
                     when (path) {
                         "/settings" -> showDialogOnce("app_settings") { com.swonal.kiosk.ui.dialogs.AppSettingsDialog() }
-                        "/history" -> showDialogOnce("history") { com.swonal.kiosk.ui.dialogs.HistoryDialog() }
+                        "/history" -> com.swonal.kiosk.ui.history.HistoryEntry.show(supportFragmentManager, app)
                         "/admin" -> showDialogOnce("admin") { com.swonal.kiosk.ui.dialogs.AdminDialog() }
                         else -> openServerWebPath(path, title)
                     }
