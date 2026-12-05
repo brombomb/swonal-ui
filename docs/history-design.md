@@ -276,10 +276,11 @@ would never reach the server or other devices.
     milliseconds before it lands, the new workout's weight turns off too. The daemon's heartbeat
     watchdog, disconnect and inactivity cutoffs stay the backstop for a lost command.
   - The stored `PersonalRecord` still only goes up (sync keeps the higher of two), so the server's
-    weight targets don't read it: partner rotation and the overload hint start from the lifter's
-    heaviest live set with a rep (`workingMaxWeightLb`, the kiosk's derived-record rule). The stored
-    record is used only where the lifter has no set of the exercise on the server at all (deleted
-    or 0-rep sets count too).
+    weight targets don't read it. Partner rotation starts from 85% of the next lifter's heaviest
+    live set with a rep (`workingMaxWeightLb`, the kiosk's derived-record rule). The overload hint
+    starts from the lifter's latest live set, whatever its reps, and uses 85% of
+    `workingMaxWeightLb` only when there is none. The stored record is used only where the lifter
+    has no set of the exercise at all (deleted or 0-rep sets count too), on the server and the kiosk.
   - Revisions and deletion marks saturate at the end of year 9999 (no real clock gets there); at
     that ceiling an equal revision wins, so a kiosk's +1 repair of a saturated row still applies.
   - The push response says `historyEditSync: true`. The first time a server says so, the kiosk
