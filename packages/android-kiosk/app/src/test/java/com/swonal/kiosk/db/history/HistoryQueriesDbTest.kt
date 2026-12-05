@@ -166,6 +166,53 @@ class HistoryQueriesDbTest {
     }
 
     @Test
+    fun `a restored start without milliseconds or in an offset still meets the cutoffs`() = runBlocking {
+        // 15:00:00Z, written as a JSON restore might: no millis, and 10:00 New York time.
+        exec("INSERT INTO workout_sessions(id, user_id, started_at, updated_at_ms) VALUES ('r1', '$alex', '2026-12-04T15:00:00Z', 0)")
+        exec("INSERT INTO workout_sessions(id, user_id, started_at, completed_at, updated_at_ms) VALUES ('r2', '$taylor', '2026-12-04T10:00:00-05:00', '2026-12-04T10:10:00-05:00', 0)")
+        exec("INSERT INTO workout_sessions(id, user_id, started_at, updated_at_ms) VALUES ('bad', '$alex', 'not a time', 0)")
+        set("s1", "r1", alex, t0 + 5 * min)
+        set("s2", "r2", taylor, t0 + 5 * min)
+        set("s3", "bad", alex, t0 + 5 * min)
+
+        assertEquals(listOf(20261204), db.historyWorkoutDayKeys(alex, ny, t0))
+        assertEquals(listOf(20261204), db.historyWorkoutDayKeys(taylor, ny, t0))
+        assertEquals(HistoryCalendar.Streak(1, 1), db.historyWeeklyStreak(alex, t0, ny))
+        assertEquals(emptyList<Int>(), db.historyWorkoutDayKeys(alex, ny, t0 - 1))
+        assertEquals(listOf("r1"), db.historyWorkouts(alex, t0, t0 + 1).map { it.sessionId })
+        val r2 = db.historyWorkouts(taylor, t0, t0 + 1).single()
+        assertEquals(listOf("r2", 10 * min, false), listOf(r2.sessionId, r2.durationMs, r2.approximate))
+        assertTrue(db.historyWorkouts(alex, t0 - day, t0).isEmpty())
+        assertEquals(mapOf("Chest" to 1), db.historySetsPerMuscleGroup(alex, t0, t0 + 1))
+    }
+
+    @Test
+    fun `a deleted workout takes no new sets`() = runBlocking {
+        session("live", alex, t0)
+        session("gone", alex, t0)
+        exec("UPDATE workout_sessions SET deleted_at_ms = 1 WHERE id = 'gone'")
+        fun log(sessionId: String) = runBlocking {
+            db.insertSetAndEvaluatePr(sessionId, alex, press, 1, "standard", 0, 100.0, 5, 500.0, null, 115.0)
+        }
+        assertEquals(null, log("gone"))
+        assertTrue(log("live")!!.newPr)
+        val count = db.withDb { c -> c.prepare("SELECT COUNT(*) FROM set_logs WHERE session_id = 'gone'").useStmt { s -> s.step(); s.getLong(0) } }
+        assertEquals(0L, count)
+    }
+
+    @Test
+    fun `a deleted workout is not marked finished`() = runBlocking {
+        session("live", alex, t0)
+        session("gone", alex, t0)
+        exec("UPDATE workout_sessions SET deleted_at_ms = 1, dirty_sync = 0 WHERE id = 'gone'")
+        // Still returned, so a caller can clear it as the active workout, but not stamped or queued for sync.
+        assertEquals(null, db.markSessionCompleted("gone")!!.completedAt)
+        val dirty = db.withDb { c -> c.prepare("SELECT dirty_sync FROM workout_sessions WHERE id = 'gone'").useStmt { s -> s.step(); s.getInt(0) } }
+        assertEquals(0, dirty)
+        assertTrue(db.markSessionCompleted("live")!!.completedAt != null)
+    }
+
+    @Test
     fun `deletion columns and history index exist`() = runBlocking {
         fun columns(table: String) = runBlocking {
             db.withDb { c -> c.prepare("PRAGMA table_info($table)").useStmt { s -> buildList { while (s.step()) add(s.getText(1)) } } }

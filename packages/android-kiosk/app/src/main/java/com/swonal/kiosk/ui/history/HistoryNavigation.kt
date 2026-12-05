@@ -43,28 +43,40 @@ interface HistoryNavigator {
     fun back(): Boolean
 }
 
-/** Sub-screen stack of the History screen (pure logic, unit-tested). */
+/**
+ * Sub-screen stack of the History screen (pure logic, unit-tested). Each entry keeps the page built
+ * for it, so going Back returns to the same page object with its fields (loaded range, scroll
+ * position) intact; popping, clearing or restoring drops those pages.
+ */
 class HistoryBackStack {
-    private val routes = ArrayList<HistoryRoute>()
+    private class Entry(val route: HistoryRoute) { var page: HistoryPage? = null }
 
-    val top: HistoryRoute? get() = routes.lastOrNull()
+    private val routes = ArrayList<Entry>()
+
+    val top: HistoryRoute? get() = routes.lastOrNull()?.route
     val isEmpty: Boolean get() = routes.isEmpty()
+
+    /** The page for the top entry, built by [create] the first time and reused after that. */
+    fun topPage(create: (HistoryRoute) -> HistoryPage): HistoryPage? {
+        val entry = routes.lastOrNull() ?: return null
+        return entry.page ?: create(entry.route).also { entry.page = it }
+    }
 
     /** Pushes [route] unless it is already on top (a double tap). Returns true if pushed. */
     fun push(route: HistoryRoute): Boolean {
-        if (routes.lastOrNull() == route) return false
-        routes.add(route)
+        if (top == route) return false
+        routes.add(Entry(route))
         return true
     }
 
-    fun pop(): HistoryRoute? = if (routes.isEmpty()) null else routes.removeAt(routes.lastIndex)
+    fun pop(): HistoryRoute? = if (routes.isEmpty()) null else routes.removeAt(routes.lastIndex).route
 
     fun clear() = routes.clear()
 
-    fun encode(): ArrayList<String> = routes.mapTo(ArrayList()) { it.encode() }
+    fun encode(): ArrayList<String> = routes.mapTo(ArrayList()) { it.route.encode() }
 
     fun restore(encoded: List<String>?) {
         routes.clear()
-        encoded?.mapNotNullTo(routes) { HistoryRoute.decode(it) }
+        encoded?.mapNotNullTo(routes) { raw -> HistoryRoute.decode(raw)?.let { Entry(it) } }
     }
 }
