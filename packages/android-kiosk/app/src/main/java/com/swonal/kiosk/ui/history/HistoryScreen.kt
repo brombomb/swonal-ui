@@ -1,0 +1,261 @@
+package com.swonal.kiosk.ui.history
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.LayoutInflater
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import androidx.fragment.app.DialogFragment
+import androidx.fragment.app.FragmentManager
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.swonal.kiosk.SwonalApp
+import com.swonal.kiosk.net.SwonalPreferences
+import com.swonal.kiosk.net.SwonalRepository
+import com.swonal.kiosk.theme.SwonalFonts
+import com.swonal.kiosk.theme.SwonalPalette
+import com.swonal.kiosk.theme.SwonalThemeTokens
+import com.swonal.kiosk.ui.dialogs.BaseSwonalDialog
+import com.swonal.kiosk.ui.dialogs.HistoryDialog
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+
+/** Opens the History screen chosen by the "Try new History" switch. */
+object HistoryEntry {
+    const val TAG = "history"
+
+    fun create(prefs: SwonalPreferences): DialogFragment =
+        if (prefs.tryNewHistory) HistoryScreen() else HistoryDialog()
+
+    /** Shows History once; the new screen is never presented over the dial while weight is engaged. */
+    fun show(fm: FragmentManager, app: SwonalApp) {
+        if (fm.isStateSaved || fm.findFragmentByTag(TAG) != null) return
+        if (blockedByWeight(app.prefs.tryNewHistory) { app.repository.isWeightCurrentlyEngaged() }) {
+            Toast.makeText(app, "Turn weight off to open History", Toast.LENGTH_SHORT).show()
+            return
+        }
+        create(app.prefs).show(fm, TAG)
+    }
+
+    /** Only the new screen is gated; the legacy dialog opens as before. */
+    internal fun blockedByWeight(tryNewHistory: Boolean, weightEngaged: () -> Boolean): Boolean =
+        tryNewHistory && weightEngaged()
+}
+
+/**
+ * New full-screen History (design §4): lifter pills that apply to every tab, the tab bar, and a
+ * stack of sub-screens opened through [HistoryNavigator]. Tabs and sub-screens are [HistoryPage]s.
+ *
+ * Safety: the header always has a WEIGHT OFF button that calls `disableWeight()` unconditionally,
+ * and the screen closes itself as soon as either telemetry stream reports weight engaged.
+ */
+class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
+
+    override val isFullScreen: Boolean = true
+
+    private val tabs: List<HistoryPage> = listOf(CalendarTab(), SummaryTab(), ExercisesTab(), PrsTab(), LifetimeTab())
+    private val backStack = HistoryBackStack()
+    private var selectedLifterId = ""
+    private var selectedTab = 0
+
+    private lateinit var headerContainer: LinearLayout
+    private lateinit var navBar: LinearLayout
+    private lateinit var content: FrameLayout
+
+    private val host = object : HistoryHost {
+        override val context: Context get() = requireContext()
+        override val palette: SwonalPalette get() = this@HistoryScreen.palette
+        override val repo: SwonalRepository get() = this@HistoryScreen.repo
+        override val scope: CoroutineScope get() = viewLifecycleOwner.lifecycleScope
+        override val navigator: HistoryNavigator get() = this@HistoryScreen
+        override fun dp(value: Int): Int = this@HistoryScreen.dp(value)
+    }
+
+    override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
+        val ui = repo.uiStateFlow.value
+        val defaultLifter = ui.activeUser?.id ?: ui.users.firstOrNull()?.id.orEmpty()
+        selectedLifterId = savedInstanceState?.getString(STATE_LIFTER) ?: defaultLifter
+        selectedTab = (savedInstanceState?.getInt(STATE_TAB) ?: 0).coerceIn(0, tabs.lastIndex)
+        backStack.restore(savedInstanceState?.getStringArrayList(STATE_STACK))
+
+        val root = createFullScreenRoot()
+        headerContainer = LinearLayout(requireContext()).apply { orientation = LinearLayout.VERTICAL }
+        navBar = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(24), dp(14), dp(24), dp(14))
+        }
+        content = FrameLayout(requireContext()).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+        }
+        root.addView(headerContainer)
+        root.addView(navBar)
+        root.addView(content)
+        renderHeader()
+        renderPage()
+        return root
+    }
+
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        dialog?.setOnKeyListener { _, keyCode, event ->
+            keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP && back()
+        }
+        // Safety: never cover the WEIGHT OFF dial while weight is engaged (watch both telemetry streams).
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch { repo.telemetryFlow.collect { if (it.weightEnabled) closeForWeight() } }
+                launch { repo.localDaemon.localTelemetry.collect { if (it.weightEnabled) closeForWeight() } }
+                if (repo.isWeightCurrentlyEngaged()) closeForWeight()
+            }
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_LIFTER, selectedLifterId)
+        outState.putInt(STATE_TAB, selectedTab)
+        outState.putStringArrayList(STATE_STACK, backStack.encode())
+    }
+
+    /** Closes even after state is saved, so a close is never dropped while weight is engaged. */
+    private fun closeForWeight() {
+        if (!isAdded || isRemoving) return
+        Toast.makeText(requireContext(), "Weight engaged — History closed", Toast.LENGTH_SHORT).show()
+        dismissAllowingStateLoss()
+    }
+
+    override fun openWorkout(sessionId: String) = open(HistoryRoute.Workout(sessionId))
+    override fun openExercise(exerciseId: String) = open(HistoryRoute.Exercise(exerciseId))
+    override fun openPeriod(kind: PeriodKind, anchorMs: Long) = open(HistoryRoute.Period(kind, anchorMs))
+
+    override fun back(): Boolean {
+        if (backStack.pop() == null) return false
+        renderPage()
+        return true
+    }
+
+    private fun open(route: HistoryRoute) {
+        if (backStack.push(route) && isAdded) renderPage()
+    }
+
+    private fun renderHeader() {
+        val ui = repo.uiStateFlow.value
+        val p = palette
+        val d = resources.displayMetrics.density
+        val pills = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            // Always-reachable stop, whatever telemetry says (stale, missing or an engage still pending).
+            addView(makePillButton("WEIGHT OFF") {
+                repo.disableWeight()
+                dismissAllowingStateLoss()
+            }.apply {
+                textSize = 14f
+                typeface = SwonalFonts.interExtraBold(requireContext())
+                setTextColor(p.criticalText)
+                background = p.criticalBannerDrawable(d, 12f, interactive = true)
+                setPadding(dp(18), dp(9), dp(18), dp(9))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48))
+                    .apply { marginEnd = dp(8) }
+            })
+            ui.users.forEach { u ->
+                val isSelected = u.id == selectedLifterId
+                addView(TextView(requireContext()).apply {
+                    text = u.name
+                    textSize = 14f
+                    typeface = SwonalFonts.interBold(requireContext())
+                    gravity = Gravity.CENTER
+                    setPadding(dp(18), dp(9), dp(18), dp(9))
+                    if (isSelected) {
+                        val accent = runCatching { Color.parseColor(u.accentColor) }.getOrDefault(p.accentPrimary)
+                        background = GradientDrawable().apply { setColor(accent); cornerRadius = 999f }
+                        setTextColor(SwonalThemeTokens.resolve(ui.activeThemeMode, u.accentColor, !p.isDark).accentTextColor)
+                    } else {
+                        background = p.elevatedPillDrawable(d, 999f)
+                        setTextColor(p.textPrimary)
+                        alpha = 0.8f
+                    }
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { selectLifter(u.id) }
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48))
+                        .apply { marginStart = dp(8) }
+                })
+            }
+        }
+        val name = ui.users.firstOrNull { it.id == selectedLifterId }?.name
+        headerContainer.removeAllViews()
+        headerContainer.addView(createFullScreenHeader(name?.let { "$it's History" } ?: "History", rightContent = pills))
+    }
+
+    /** A new lifter applies to every tab; sub-screens belong to the old lifter, so they close. */
+    private fun selectLifter(id: String) {
+        if (id == selectedLifterId) return
+        selectedLifterId = id
+        backStack.clear()
+        renderHeader()
+        renderPage()
+    }
+
+    private fun renderPage() {
+        val route = backStack.top
+        val page = if (route == null) tabs[selectedTab] else pageFor(route)
+        if (route == null) renderTabBar() else renderBackBar(page.title)
+        content.removeAllViews()
+        content.addView(page.createView(host, selectedLifterId))
+    }
+
+    private fun pageFor(route: HistoryRoute): HistoryPage = when (route) {
+        is HistoryRoute.Workout -> WorkoutDetailScreen(route.sessionId)
+        is HistoryRoute.Exercise -> ExerciseHistoryScreen(route.exerciseId)
+        is HistoryRoute.Period -> PeriodSummaryScreen(route.kind, route.anchorMs)
+    }
+
+    private fun renderTabBar() {
+        navBar.removeAllViews()
+        tabs.forEachIndexed { idx, tab ->
+            navBar.addView(makePillButton(tab.title, active = idx == selectedTab) {
+                if (selectedTab != idx) {
+                    selectedTab = idx
+                    renderPage()
+                }
+            }.apply {
+                textSize = 14f
+                layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply {
+                    if (idx < tabs.lastIndex) marginEnd = dp(10)
+                }
+            })
+        }
+    }
+
+    private fun renderBackBar(title: String) {
+        navBar.removeAllViews()
+        navBar.addView(makePillButton("← Back") { back() }.apply {
+            textSize = 14f
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48))
+                .apply { marginEnd = dp(16) }
+        })
+        navBar.addView(TextView(requireContext()).apply {
+            text = title
+            textSize = 18f
+            typeface = SwonalFonts.interBlack(requireContext())
+            setTextColor(palette.textPrimary)
+        })
+    }
+
+    private companion object {
+        const val STATE_LIFTER = "history_lifter"
+        const val STATE_TAB = "history_tab"
+        const val STATE_STACK = "history_stack"
+    }
+}

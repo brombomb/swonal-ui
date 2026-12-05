@@ -993,6 +993,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         renderVersionUpdateCard()
         renderScreenSleepCard()
         renderBootHandoffCard()
+        renderPreviewFeaturesCard()
         renderEmbeddedHardwareDiagnosticsCard()
         renderEmbeddedCloudSyncCard()
         renderEmbeddedExerciseCatalogCard()
@@ -1163,6 +1164,19 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             typeface = SwonalFonts.monoBold(requireContext())
             setTextColor(p.textPrimary)
         })
+        bodyContainer.addView(card)
+    }
+
+    private fun renderPreviewFeaturesCard() {
+        val card = createSurfaceCard()
+        card.addView(makeCardHeading("Preview Features", "Unfinished screens, on this kiosk only."))
+        fun onOff(value: Boolean) = if (value) "On" else "Off"
+        val (row, valueTv) = makeLargeToggleRow("Try new History", onOff(app.prefs.tryNewHistory))
+        row.setOnClickListener {
+            app.prefs.tryNewHistory = !app.prefs.tryNewHistory
+            valueTv.text = onOff(app.prefs.tryNewHistory)
+        }
+        card.addView(row)
         bodyContainer.addView(card)
     }
 
