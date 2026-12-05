@@ -173,7 +173,15 @@ data class StoredSessionSyncRecord(
     val startedAt: String = "",
     val completedAt: String? = null,
     val totalVolume: Double = 0.0,
-    val updatedAtMs: Long = 0L
+    val updatedAtMs: Long = 0L,
+    /** When the workout was deleted (null = live). Authoritative only when [revisionMs] is present. */
+    val deletedAtMs: Long? = null,
+    /**
+     * The row's revision for history edits (PR 14b): the kiosk's `updated_at_ms`, or the server's
+     * stored one. Present only from an edit-aware peer; null/missing = an older peer, whose row
+     * never changes an existing one's deletion mark (a missing field keeps the local value).
+     */
+    val revisionMs: Long? = null
 )
 
 @Serializable
@@ -191,7 +199,14 @@ data class StoredSetLogSyncRecord(
     val timestamp: String = "",
     val updatedAtMs: Long = 0L,
     /** The set's own lifter (partner mode). Null/missing = older peer: use the session owner. */
-    val userId: String? = null
+    val userId: String? = null,
+    /** When the set was deleted (null = live). Authoritative only when [revisionMs] is present. */
+    val deletedAtMs: Long? = null,
+    /**
+     * The row's revision for history edits (PR 14b), as in [StoredSessionSyncRecord.revisionMs]: an
+     * existing set takes the weight, reps, volume and mark of a row whose revision is newer.
+     */
+    val revisionMs: Long? = null
 )
 
 @Serializable
@@ -274,7 +289,9 @@ data class SyncPushResponse(
     val ok: Boolean = true,
     val serverTimeMs: Long = 0L,
     val exerciseIdRemap: Map<String, String> = emptyMap(),
-    val acceptedCounts: Map<String, Int> = emptyMap()
+    val acceptedCounts: Map<String, Int> = emptyMap(),
+    /** The server stores history edits and deletion marks (PR 14b); an older server omits it. */
+    val historyEditSync: Boolean = false
 )
 
 @Serializable

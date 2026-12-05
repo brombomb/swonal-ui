@@ -1,0 +1,224 @@
+package com.swonal.kiosk.db.history
+
+import androidx.sqlite.SQLiteConnection
+import com.swonal.kiosk.db.StoredSessionSyncRecord
+import com.swonal.kiosk.db.StoredSetLogSyncRecord
+import com.swonal.kiosk.db.SwonalDatabase
+import com.swonal.kiosk.db.useStmt
+
+// Sync of history edits and deletion marks (docs/history-design.md §13, PR 14b), kiosk side.
+//  - Push sends each set's and workout's deletion mark with its revision (`revisionMs` = the row's
+//    `updated_at_ms`), so the server applies it update-if-newer.
+//  - Pull applies a row from an edit-aware server (it sends `revisionMs`) only when that revision
+//    is newer than the local `updated_at_ms`: a set's weight, reps, volume and mark, a workout's mark.
+//    A row from an older server (no `revisionMs`) changes nothing here, so a missing field keeps the
+//    local value. Each change rebuilds the PR log of the (lifter, exercise) it touches.
+//  - The workout in progress is never changed by a pull: its local row wins, re-stamped newer and
+//    marked dirty so the server and other devices take it back.
+//  - A workout's stored total_volume becomes the sum of its live sets after a pull, so the MAX merge
+//    of totals never brings back a deleted set's volume.
+
+/** What a pull changed: PR-log pairs (lifter, exercise) to rebuild, and workouts to re-total. */
+internal class PulledHistoryChanges {
+    val prPairs = LinkedHashSet<Pair<String, String>>()
+    val sessions = LinkedHashSet<String>()
+}
+
+internal object HistoryEditSync {
+    /** app_settings key: "1" while the server last answered a push as edit-aware. */
+    internal const val SETTING_SERVER_EDIT_SYNC = "history_edit_sync_server"
+
+    /** A set counts as edited when its revision is more than this after the set's own time. */
+    private const val EDITED_AFTER_SET_MS = 60_000L
+
+    /** A workout's local mark and revision before a pull touches it. */
+    internal class SessionState(val deletedAtMs: Long?, val updatedAtMs: Long)
+
+    internal fun sessionStateUnlocked(c: SQLiteConnection, sessionId: String): SessionState? = c.prepare(
+        "SELECT deleted_at_ms, updated_at_ms FROM workout_sessions WHERE id = ?"
+    ).useStmt { s ->
+        s.bindText(1, sessionId)
+        if (s.step()) SessionState(if (s.isNull(0)) null else s.getLong(0), s.getLong(1)) else null
+    }
+
+    /** The revision to store with a pulled row: its own from an edit-aware peer, else the legacy stamp. */
+    internal fun storedRevision(revisionMs: Long?, updatedAtMs: Long): Long = revisionMs ?: updatedAtMs
+
+    /**
+     * Applies a pulled workout's deletion mark when its revision is newer than [before] (the row as it
+     * was before this pull's upsert; null = the upsert just inserted it, with the mark).
+     */
+    internal fun applyPulledSessionMarkUnlocked(
+        c: SQLiteConnection,
+        sess: StoredSessionSyncRecord,
+        before: SessionState?,
+        activeSessionId: String?,
+        out: PulledHistoryChanges
+    ) {
+        val revision = sess.revisionMs ?: return
+        if (before == null || revision <= before.updatedAtMs) return
+        if (before.deletedAtMs == sess.deletedAtMs) return
+        if (sess.id == activeSessionId) {
+            // The workout in progress stays as it is here; the newer stamp sends it back out.
+            c.prepare("UPDATE workout_sessions SET updated_at_ms = ?, dirty_sync = 1 WHERE id = ?").useStmt { s ->
+                s.bindLong(1, revision + 1); s.bindText(2, sess.id); s.step()
+            }
+            return
+        }
+        c.prepare("UPDATE workout_sessions SET deleted_at_ms = ?, updated_at_ms = MAX(updated_at_ms, ?) WHERE id = ?").useStmt { s ->
+            val mark = sess.deletedAtMs
+            if (mark != null) s.bindLong(1, mark) else s.bindNull(1)
+            s.bindLong(2, revision); s.bindText(3, sess.id); s.step()
+        }
+        out.prPairs += sessionPairsUnlocked(c, sess.id)
+        out.sessions += sess.id
+    }
+
+    /**
+     * Applies a pulled set's weight, reps, volume and mark when its revision is newer than the local
+     * row's. Only for the same set (same workout); a newly inserted row already holds the pulled values.
+     */
+    internal fun applyPulledSetEditUnlocked(
+        c: SQLiteConnection,
+        sl: StoredSetLogSyncRecord,
+        activeSessionId: String?,
+        out: PulledHistoryChanges
+    ) {
+        val revision = sl.revisionMs ?: return
+        class Local(
+            val sessionId: String, val weightLb: Double, val reps: Int, val volumeLb: Double,
+            val deletedAtMs: Long?, val updatedAtMs: Long, val lifterId: String?, val exerciseId: String
+        )
+        val local = c.prepare(
+            """
+            SELECT sl.session_id, sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.deleted_at_ms, sl.updated_at_ms,
+                   COALESCE(sl.user_id, ws.user_id), sl.exercise_id
+            FROM set_logs sl LEFT JOIN workout_sessions ws ON ws.id = sl.session_id
+            WHERE sl.id = ?
+            """.trimIndent()
+        ).useStmt { s ->
+            s.bindText(1, sl.id)
+            if (!s.step()) return@useStmt null
+            Local(
+                s.getText(0), s.getDouble(1), s.getInt(2), s.getDouble(3),
+                if (s.isNull(4)) null else s.getLong(4), s.getLong(5),
+                if (s.isNull(6)) null else s.getText(6), s.getText(7)
+            )
+        } ?: return
+        if (local.sessionId != sl.sessionId || revision <= local.updatedAtMs) return
+        val same = local.weightLb == sl.weightLb && local.reps == sl.repsCompleted &&
+            local.volumeLb == sl.volumeLb && local.deletedAtMs == sl.deletedAtMs
+        if (same) {
+            c.prepare("UPDATE set_logs SET updated_at_ms = ? WHERE id = ?").useStmt { s ->
+                s.bindLong(1, revision); s.bindText(2, sl.id); s.step()
+            }
+            return
+        }
+        if (local.sessionId == activeSessionId) {
+            c.prepare("UPDATE set_logs SET updated_at_ms = ?, dirty_sync = 1 WHERE id = ?").useStmt { s ->
+                s.bindLong(1, revision + 1); s.bindText(2, sl.id); s.step()
+            }
+            return
+        }
+        c.prepare(
+            "UPDATE set_logs SET weight_lb = ?, reps_completed = ?, volume_lb = ?, deleted_at_ms = ?, updated_at_ms = ? WHERE id = ?"
+        ).useStmt { s ->
+            s.bindDouble(1, sl.weightLb); s.bindInt(2, sl.repsCompleted); s.bindDouble(3, sl.volumeLb)
+            val mark = sl.deletedAtMs
+            if (mark != null) s.bindLong(4, mark) else s.bindNull(4)
+            s.bindLong(5, revision); s.bindText(6, sl.id)
+            s.step()
+        }
+        if (local.lifterId != null) out.prPairs += local.lifterId to local.exerciseId
+        out.sessions += local.sessionId
+    }
+
+    /**
+     * Sets each workout's total_volume to the sum of its live sets (rounded like logging). A workout
+     * with no set rows here keeps its total: its sets may not have arrived.
+     */
+    internal fun recomputeVolumesUnlocked(c: SQLiteConnection, sessionIds: Collection<String>) {
+        c.prepare(
+            """
+            UPDATE workout_sessions SET total_volume = ROUND(COALESCE(
+                (SELECT SUM(volume_lb) FROM set_logs WHERE session_id = ?1 AND deleted_at_ms IS NULL), 0.0), 1)
+            WHERE id = ?1 AND EXISTS (SELECT 1 FROM set_logs WHERE session_id = ?1)
+            """.trimIndent()
+        ).useStmt { s ->
+            for (id in sessionIds) {
+                s.bindText(1, id)
+                s.step()
+                s.reset()
+            }
+        }
+    }
+
+    /**
+     * Marks for push every row whose edit or deletion an older server dropped: deleted sets and
+     * workouts, and sets whose revision is well after their own time (edited). Run when a server first
+     * answers as edit-aware. Returns how many rows it marked.
+     */
+    internal fun markEditsForResyncUnlocked(c: SQLiteConnection): Int {
+        var marked = 0
+        c.prepare(
+            """
+            UPDATE set_logs SET dirty_sync = 1
+            WHERE dirty_sync = 0 AND (deleted_at_ms IS NOT NULL
+                OR updated_at_ms > CAST((julianday(timestamp) - 2440587.5) * 86400000.0 AS INTEGER) + ?)
+            """.trimIndent()
+        ).useStmt { s -> s.bindLong(1, EDITED_AFTER_SET_MS); s.step() }
+        marked += changesUnlocked(c)
+        c.prepare("UPDATE workout_sessions SET dirty_sync = 1 WHERE dirty_sync = 0 AND deleted_at_ms IS NOT NULL")
+            .useStmt { it.step() }
+        marked += changesUnlocked(c)
+        return marked
+    }
+
+    private fun changesUnlocked(c: SQLiteConnection): Int =
+        c.prepare("SELECT changes()").useStmt { s -> s.step(); s.getInt(0) }
+
+    /** (lifter, exercise) of every set in [sessionId], live or not. */
+    private fun sessionPairsUnlocked(c: SQLiteConnection, sessionId: String): Set<Pair<String, String>> = c.prepare(
+        """
+        SELECT DISTINCT COALESCE(sl.user_id, ws.user_id), sl.exercise_id
+        FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
+        WHERE sl.session_id = ?
+        """.trimIndent()
+    ).useStmt { s ->
+        s.bindText(1, sessionId)
+        val out = LinkedHashSet<Pair<String, String>>()
+        while (s.step()) out += s.getText(0) to s.getText(1)
+        out
+    }
+}
+
+/**
+ * Records whether the server answered the last push as edit-aware ([supported]). The first time it
+ * does (a new server, or one upgraded since), every deleted or edited row an older server dropped is
+ * marked for push again; returns how many rows that marked (0 otherwise).
+ */
+suspend fun SwonalDatabase.noteServerHistoryEditSync(supported: Boolean): Int = withTx { c ->
+    val wasSupported = c.prepare("SELECT value_json FROM app_settings WHERE key = ?").useStmt { s ->
+        s.bindText(1, HistoryEditSync.SETTING_SERVER_EDIT_SYNC)
+        s.step() && s.getText(0) == "1"
+    }
+    if (!supported) {
+        if (wasSupported) {
+            c.prepare("DELETE FROM app_settings WHERE key = ?").useStmt { s ->
+                s.bindText(1, HistoryEditSync.SETTING_SERVER_EDIT_SYNC); s.step()
+            }
+        }
+        return@withTx 0
+    }
+    if (wasSupported) return@withTx 0
+    val marked = HistoryEditSync.markEditsForResyncUnlocked(c)
+    c.prepare(
+        """
+        INSERT INTO app_settings(key, value_json, updated_at_ms) VALUES (?, '1', ?)
+        ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at_ms = excluded.updated_at_ms
+        """.trimIndent()
+    ).useStmt { s ->
+        s.bindText(1, HistoryEditSync.SETTING_SERVER_EDIT_SYNC); s.bindLong(2, System.currentTimeMillis()); s.step()
+    }
+    marked
+}

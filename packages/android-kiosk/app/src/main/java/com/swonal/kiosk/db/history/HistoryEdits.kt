@@ -18,7 +18,8 @@ import com.swonal.kiosk.model.Units
 //  - deletions are marks (deleted_at_ms), never row deletes, and undo clears only its own mark;
 //  - every change rebuilds the PR log of each affected (lifter, exercise), so deleting a PR set
 //    restores the earlier record;
-//  - changed rows are marked dirty for sync (PR 14b makes sync carry edits and marks).
+//  - changed rows are marked dirty; sync carries the edits and marks with each row's revision
+//    (updated_at_ms), applied update-if-newer on the server and other kiosks (HistoryEditSync.kt).
 
 enum class HistoryEditStatus {
     DONE,
@@ -119,7 +120,7 @@ private fun sessionPairsUnlocked(c: SQLiteConnection, sessionId: String): Set<Pa
 /**
  * Brings the workout row in line with its live sets and marks it dirty. Its revision never moves
  * back, so each later workout deletion mark is later than every earlier one. Its stored total_volume is
- * synced with MAX, so the server keeps the old value until PR 14b; kiosk readers derive it anyway.
+ * recomputed from live sets by the server and by every pull too, so a deleted set's volume never returns.
  */
 private fun touchSessionUnlocked(c: SQLiteConnection, sessionId: String, nowMs: Long) {
     c.update(

@@ -649,7 +649,7 @@ class EmbeddedApiRouter(
                     personalRecords = bundle.personalRecords,
                     friends = bundle.friends
                 )
-                repo.localDb.applyPulledSync(pull)
+                repo.localDb.applyPulledSync(pull) { engine.getSessionState().activeSessionId }
                 repo.refreshAppState()
                 repo.notifyDirtySync()
                 server.broadcastWsEvent("users_updated")
