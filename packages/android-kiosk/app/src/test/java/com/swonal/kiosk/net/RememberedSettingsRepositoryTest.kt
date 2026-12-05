@@ -270,6 +270,27 @@ class RememberedSettingsRepositoryTest {
     }
 
     @Test
+    fun `a phone set without a lifter is refused when no live lifter resolves`() {
+        val samSession = runBlocking {
+            val a = repo.localEngine.createSession("u-sam", null)
+            repo.refreshAppState()
+            a.id
+        }
+        // Sam owns and is active on the workout; Sam's profile is deleted (a sync pull, say)
+        runBlocking { repo.localDb.deleteUser("u-sam") }
+        val result = runBlocking {
+            repo.logRemoteSet(samSession, BENCH, null, setNumber = 1) { lifterId ->
+                repo.localEngine.logSet(
+                    sessionId = samSession, userId = lifterId, exerciseId = BENCH, setNumber = 1,
+                    weightLb = 55.0, repsCompleted = 9, remote = true
+                )
+            }
+        }
+        assertEquals(REMOTE_SET_NO_LIFTER, result.exceptionOrNull()?.message)
+        assertTrue(runBlocking { repo.localEngine.listSessions(null) }.first { it.id == samSession }.setLogs.isEmpty())
+    }
+
+    @Test
     fun `a set logged from the phone mid-lift is remembered with the weight in hand`() {
         val sessionId = runBlocking {
             val session = repo.localEngine.createSession("u-alex", null)

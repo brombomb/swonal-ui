@@ -294,6 +294,7 @@ const val REMOTE_START_WEIGHT_UNKNOWN =
 const val SET_LOGGED_REMOTE = "Set logged from another device. Tap Next when ready."
 /** A client tried to log the routine step shown again: it is already logged and waiting for Next. */
 const val REMOTE_SET_ALREADY_LOGGED = "This set is already logged. Tap Next on the kiosk first."
+const val REMOTE_SET_NO_LIFTER = "Choose who lifted this set."
 /** A step, exercise or workout change couldn't reach the motor, so nothing changed. */
 const val MOTOR_UNREACHABLE_NOT_CHANGED = "Can't reach the motor. Try again."
 /**
@@ -7053,6 +7054,9 @@ class SwonalRepository(
         var remoteExerciseName = ""
         val resp = try {
             lifterId = explicitLifterId ?: localEngine.setLifterForOmitted(sessionId)
+                // No live lifter to check and save it for (the owner's profile is deleted and no live
+                // one is active on it): refused, so the held-step check can't be skipped.
+                ?: return Result.failure(IllegalStateException(REMOTE_SET_NO_LIFTER))
             var liftAtLog = LiftAtLog.NONE
             // The lift as it was in hand at the log, read with liftAtLog: by the time the set is
             // saved the lifter may have let go and dialled the next set's load.
