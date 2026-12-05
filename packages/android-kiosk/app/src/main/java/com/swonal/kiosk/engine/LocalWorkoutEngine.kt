@@ -452,14 +452,17 @@ class LocalWorkoutEngine(
         val oneRepMaxEst = Units.estimateEpley1Rm(safeWeight, safeReps)
         val state = getSessionState()
         // An explicit lifter must be a live profile (the session owner included), as on the server.
-        // Without one, the active lifter applies only to the active session; a set posted to any
-        // other session belongs to that session's owner.
+        // Without one, the active lifter applies only to the active session, and only while it is
+        // a live profile (Work In can rotate to a partner deleted since); otherwise the set belongs
+        // to the session's owner.
         val explicitUserId = userId?.takeIf { it.isNotBlank() }
         if (explicitUserId != null && db.getUserById(explicitUserId) == null) {
             throw IllegalArgumentException("Unknown userId for this set")
         }
         val lifterUserId = explicitUserId
-            ?: state.activeUserId.takeIf { state.activeSessionId == sessionId && it.isNotBlank() }
+            ?: state.activeUserId
+                .takeIf { state.activeSessionId == sessionId && it.isNotBlank() }
+                ?.takeIf { db.getUserById(it) != null }
 
         val outcome = db.insertSetAndEvaluatePr(
             sessionId = sessionId,
