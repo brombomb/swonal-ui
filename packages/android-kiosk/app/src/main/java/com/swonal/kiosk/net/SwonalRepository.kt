@@ -382,24 +382,15 @@ class SwonalRepository(
     }
 
     private fun handleLocalSessionCompleted(completed: WorkoutSession) {
+        val sessionPrHits = _uiStateFlow.value.sessionPrHits
         // Partner mode: publish only the completing lifter's own PRs, as with their sets.
-        val prLabels = _uiStateFlow.value.sessionPrHits.ownedBy(completed.userId).map {
+        val prLabels = sessionPrHits.ownedBy(completed.userId).map {
             "${it.exerciseName}: ${round(it.oneRepMaxEst).toInt()} lb 1RM"
         }
         scope.launch {
             runCatching { localNostr.publishWorkout(completed, prLabels) }
             runCatching {
-                localHaClient.publishEvent(
-                    "workout_completed",
-                    buildJsonObject {
-                        put("sessionId", completed.id)
-                        put("userId", completed.userId)
-                        put("routineName", completed.template?.name ?: "Free Lift")
-                        put("totalVolumeLb", round(completed.totalVolume).toInt())
-                        put("setsCount", completed.setLogs.size)
-                        put("prCount", prLabels.size)
-                    }
-                )
+                localHaClient.publishEvent("workout_completed", workoutCompletedHaPayload(completed, sessionPrHits))
             }
             runCatching { localHaClient.getStatus() }.onSuccess { ha ->
                 _uiStateFlow.update { it.copy(haStatus = ha) }
@@ -5148,6 +5139,18 @@ class SwonalRepository(
 
     companion object {
         const val MAX_COACH_DELTA_LB = 20.0
+        /**
+         * Home Assistant's workout_completed event describes the whole session (every lifter's sets and
+         * volume), so its PR count is whole-session too; only the Nostr share is the owner's own.
+         */
+        fun workoutCompletedHaPayload(completed: WorkoutSession, sessionPrHits: List<PrHit>) = buildJsonObject {
+            put("sessionId", completed.id)
+            put("userId", completed.userId)
+            put("routineName", completed.template?.name ?: "Free Lift")
+            put("totalVolumeLb", round(completed.totalVolume).toInt())
+            put("setsCount", completed.setLogs.size)
+            put("prCount", sessionPrHits.size)
+        }
         /** safety_event reason for a button engage the daemon held (expect_accessory, see declareAccessory). */
         const val ACCESSORY_PENDING = "ACCESSORY_PENDING"
         private const val PROMPT_SET_CHANGED = "The set changed while the rep prompt was open. Nothing was logged."
