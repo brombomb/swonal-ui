@@ -15,6 +15,7 @@ model User {
   themeMode              String             @default("dark") // "dark" | "light" | "system"
   accentColor            String             @default("#00F0FF") // Custom hex accent color per user
   weightUnit             String             @default("LB") // "LB" | "KG"
+  weekStart              Int?               // java.util.Calendar day (1 = Sunday, 2 = Monday); null = kiosk region default
   nostrPrivKeyHex        String?
   nostrPubKeyHex         String?
   nostrNpub              String?
@@ -134,6 +135,10 @@ model WorkoutSession {
   completedAt DateTime?
   totalVolume Float            @default(0.0)
   updatedAt   DateTime         @default(now()) @updatedAt
+  // History edits (PR 14b): when the workout was deleted (null = live), and the pushing kiosk's
+  // revision of that mark (its updated_at_ms), compared update-if-newer. Null on rows synced before.
+  deletedAtMs Float?
+  revisionMs  Float?
   setLogs     SetLog[]
 }
 
@@ -152,6 +157,13 @@ model SetLog {
   rpe           Float?
   timestamp     DateTime       @default(now())
   updatedAt     DateTime       @default(now()) @updatedAt
+  // The set's own lifter (partner mode logs several lifters into one session). Null = an older
+  // set or peer: the session's owner.
+  userId        String?
+  // History edits (PR 14b): when the set was deleted (null = live), and the pushing kiosk's revision
+  // of the set's weight/reps/mark (its updated_at_ms), compared update-if-newer. Null on older rows.
+  deletedAtMs   Float?
+  revisionMs    Float?
 }
 
 model PersonalRecord {

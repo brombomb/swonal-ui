@@ -155,8 +155,11 @@ class LocalNostrSwocialEngine(
         val creds = db.getNostrCredentials(session.userId) ?: return null
         val privHex = creds.privKeyHex ?: return null
 
-        val setsCount = session.setLogs.size
-        val repsCount = session.setLogs.sumOf { it.repsCompleted }
+        // Partner mode: share only this lifter's sets (no lifter = older peer, counts as theirs).
+        val ownSets = session.setLogs.filter { it.userId.isEmpty() || it.userId == session.userId }
+        val setsCount = ownSets.size
+        val repsCount = ownSets.sumOf { it.repsCompleted }
+        val ownVolumeLb = if (ownSets.size == session.setLogs.size) session.totalVolume else ownSets.sumOf { it.volumeLb ?: (it.weightLb * it.repsCompleted) }
         val startedMs = IsoTime.parseUtcMs(session.startedAt, System.currentTimeMillis())
         val completedMs = session.completedAt?.let { IsoTime.parseUtcMs(it, System.currentTimeMillis()) } ?: System.currentTimeMillis()
         val durationSec = ((completedMs - startedMs) / 1000L).coerceAtLeast(0L)
@@ -168,14 +171,14 @@ class LocalNostrSwocialEngine(
             put("userName", ident.userName)
             put("routineName", routineName)
             put("templateName", routineName)
-            put("totalVolumeLb", round(session.totalVolume).toInt())
+            put("totalVolumeLb", round(ownVolumeLb).toInt())
             put("totalSets", setsCount)
             put("setsCount", setsCount)
             put("repsCount", repsCount)
             put("prCount", prs.size)
             put("durationSec", durationSec)
             put("prs", buildJsonArray { prs.forEach { add(JsonPrimitive(it)) } })
-            put("summaryText", "Completed $routineName: ${round(session.totalVolume).toInt()} lb across $setsCount sets! 💪")
+            put("summaryText", "Completed $routineName: ${round(ownVolumeLb).toInt()} lb across $setsCount sets! 💪")
             put("completedAt", IsoTime.formatUtc(completedMs))
         }
         val tags = listOf(

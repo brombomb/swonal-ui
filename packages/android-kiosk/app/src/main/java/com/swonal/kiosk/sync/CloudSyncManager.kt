@@ -6,6 +6,7 @@ import com.swonal.kiosk.db.applyPulledSync
 import com.swonal.kiosk.db.collectSyncPushRequest
 import com.swonal.kiosk.db.countDirtySyncRows
 import com.swonal.kiosk.db.markPushedClean
+import com.swonal.kiosk.db.history.noteServerHistoryEditSync
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.model.QueuedWorkoutPayload
 import com.swonal.kiosk.model.SwonalJson
@@ -156,7 +157,7 @@ class CloudSyncManager(
             // Legacy upgrade import: pull server state before pushing initial seed records
             if (db.getSetting(LocalWorkoutEngine.SETTING_INITIAL_SERVER_IMPORT_DONE).isNullOrBlank()) {
                 val initialPull = fetchPullBundle(base, sinceMs = 0L)
-                db.applyPulledSync(initialPull, preferRemoteOnInitialImport = true)
+                db.applyPulledSync(initialPull, preferRemoteOnInitialImport = true, inProgress = ::inProgressSessionIds)
                 db.setSetting(LocalWorkoutEngine.SETTING_SYNC_CURSOR_MS, initialPull.serverTimeMs.toString())
                 db.setSetting(LocalWorkoutEngine.SETTING_INITIAL_SERVER_IMPORT_DONE, "true")
                 if (initialPull.pendingQueuedWorkout != null) {
@@ -165,28 +166,15 @@ class CloudSyncManager(
                 onDataPulled()
             }
 
-            // 1. Push dirty local rows idempotently
-            val pushBundle = db.collectSyncPushRequest("tonal-kiosk")
-            val pushReq = buildAuthedRequest("$base/api/sync/push")
-                .post(SwonalJson.encodeToString(pushBundle).toRequestBody(jsonMediaType))
-                .build()
-            val pushRespText = withContext(Dispatchers.IO) {
-                client.newCall(pushReq).execute().use { resp ->
-                    val body = resp.body?.string().orEmpty()
-                    if (!resp.isSuccessful) throw IOException("Sync push HTTP ${resp.code}: ${body.take(160)}")
-                    body
-                }
-            }
-            val pushResp = SwonalJson.decodeFromString(
-                com.swonal.kiosk.db.SyncPushResponse.serializer(),
-                pushRespText
-            )
-            db.markPushedClean(pushBundle, pushResp.exerciseIdRemap)
+            // 1. Push dirty local rows idempotently. The first push a server answers as edit-aware
+            // (PR 14b) marks the history edits and deletions an older server dropped, and pushes them.
+            val pushResp = pushDirtyRows(base)
+            if (db.noteServerHistoryEditSync(pushResp.historyEditSync) > 0) pushDirtyRows(base)
 
             // 2. Delta pull from server cursor
             val cursor = db.getSetting(LocalWorkoutEngine.SETTING_SYNC_CURSOR_MS)?.toLongOrNull() ?: 0L
             val pull = fetchPullBundle(base, sinceMs = cursor)
-            db.applyPulledSync(pull)
+            db.applyPulledSync(pull, inProgress = ::inProgressSessionIds)
             db.setSetting(LocalWorkoutEngine.SETTING_SYNC_CURSOR_MS, pull.serverTimeMs.toString())
 
             if (pull.pendingQueuedWorkout != null) {
@@ -205,6 +193,30 @@ class CloudSyncManager(
         }
         return res
     }
+
+    /** Pushes every dirty row and marks the pushed ones clean. */
+    private suspend fun pushDirtyRows(base: String): com.swonal.kiosk.db.SyncPushResponse {
+        val pushBundle = db.collectSyncPushRequest("tonal-kiosk")
+        val pushReq = buildAuthedRequest("$base/api/sync/push")
+            .post(SwonalJson.encodeToString(pushBundle).toRequestBody(jsonMediaType))
+            .build()
+        val pushRespText = withContext(Dispatchers.IO) {
+            client.newCall(pushReq).execute().use { resp ->
+                val body = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) throw IOException("Sync push HTTP ${resp.code}: ${body.take(160)}")
+                body
+            }
+        }
+        val pushResp = SwonalJson.decodeFromString(
+            com.swonal.kiosk.db.SyncPushResponse.serializer(),
+            pushRespText
+        )
+        db.markPushedClean(pushBundle, pushResp.exerciseIdRemap)
+        return pushResp
+    }
+
+    /** The workouts in progress (active or being finished), which a pull never edits or deletes. */
+    private fun inProgressSessionIds(): Set<String> = engine.inProgressSessionIds()
 
     suspend fun restoreFromServer(): Result<Unit> = syncMutex.withLock {
         if (!isEnabled()) {
@@ -234,7 +246,9 @@ class CloudSyncManager(
                     setLogs = bundle.setLogs,
                     personalRecords = bundle.personalRecords,
                     friends = bundle.friends
-                )
+                ),
+                rebuildWholePrLog = true,
+                inProgress = ::inProgressSessionIds
             )
             db.setSetting(LocalWorkoutEngine.SETTING_SYNC_CURSOR_MS, now.toString())
             db.setSetting(LocalWorkoutEngine.SETTING_INITIAL_SERVER_IMPORT_DONE, "true")
