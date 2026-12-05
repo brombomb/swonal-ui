@@ -23,8 +23,9 @@ import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 
 /**
- * The first Free Lift set makes a session for itself. If that set then fails, the session is
- * dropped only while it is still empty: a set saved before the failure keeps it, and keeps it active.
+ * The first Free Lift set makes a session for itself and makes it active. If that set then fails,
+ * the session stays active (it is not deleted: sync may already have copied it), and the next set
+ * goes into it rather than starting another one.
  */
 class FreeLiftFirstSetFailureTest {
 
@@ -112,28 +113,44 @@ class FreeLiftFirstSetFailureTest {
         }
     }
 
-    private suspend fun awaitMessage(effects: List<KioskEffect>, part: String): String = withTimeout(5_000) {
+    /** Waits for the first message shown and returns it. */
+    private suspend fun awaitMessage(effects: List<KioskEffect>): String = withTimeout(5_000) {
         var found: String? = null
         while (found == null) {
-            found = effects.filterIsInstance<KioskEffect.ShowMessage>().firstOrNull { part in it.message }?.message
+            found = effects.filterIsInstance<KioskEffect.ShowMessage>().firstOrNull()?.message
             if (found == null) delay(20)
         }
         found
     }
 
+    private suspend fun awaitSetCount(repo: SwonalRepository, count: Int) = withTimeout(5_000) {
+        while (repo.localEngine.listSessions(null).sumOf { it.setLogs.size } < count) delay(20)
+    }
+
     @Test
-    fun `a refused first set leaves no empty Free Lift session behind`() = withRepo { repo, effects ->
+    fun `a refused first set keeps its session active and the next set goes into it`() = withRepo { repo, effects ->
         // The selected profile is deleted under the kiosk (its UI still shows Alex as active).
-        repo.localEngine.createUser("Sam")
+        val sam = repo.localEngine.createUser("Sam")
         assertTrue(repo.localEngine.deleteUser("u-alex"))
         assertEquals("u-alex", repo.uiStateFlow.value.activeUser?.id)
         assertNull(repo.uiStateFlow.value.sessionState.activeSessionId)
 
         repo.logCompletedSet(5) // first set: makes the session, then is refused
-        awaitMessage(effects, "userId")
-        assertNull(repo.uiStateFlow.value.sessionState.activeSessionId)
-        assertNull(repo.localEngine.getSessionState().activeSessionId)
-        assertEquals(emptyList<String>(), repo.localEngine.listSessions(null).map { it.id })
+        assertTrue("userId" in awaitMessage(effects), "the refusal is shown")
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId
+        assertNotNull(sessionId)
+        assertEquals(sessionId, repo.localEngine.getSessionState().activeSessionId)
+        assertEquals(listOf(sessionId to 0), repo.localEngine.listSessions(null).map { it.id to it.setLogs.size })
+
+        // Sam's set goes into that session, not a new one.
+        repo.refreshAppState()
+        repo.switchUser(sam.id)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != sam.id) delay(20) }
+        repo.logCompletedSet(6)
+        awaitSetCount(repo, 1)
+        val sessions = repo.localEngine.listSessions(null)
+        assertEquals(listOf(sessionId), sessions.map { it.id })
+        assertEquals(sam.id, sessions.single().setLogs.single().userId)
     }
 
     @Test
@@ -152,7 +169,7 @@ class FreeLiftFirstSetFailureTest {
         }
 
         repo.logCompletedSet(5)
-        awaitMessage(effects, "Failed to log set")
+        awaitMessage(effects) // the failure is reported (its text depends on the SQLite driver)
         val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId
         assertNotNull(sessionId, "the session holding the saved set stays active")
         assertEquals(sessionId, repo.localEngine.getSessionState().activeSessionId)
@@ -161,9 +178,7 @@ class FreeLiftFirstSetFailureTest {
         // The next set goes into the same session, not a new one.
         repo.localEngine.db.withTx { c -> c.execSQL("DROP TRIGGER fail_rotation") }
         repo.logCompletedSet(6)
-        withTimeout(5_000) {
-            while (repo.localEngine.listSessions(null).sumOf { it.setLogs.size } < 2) delay(20)
-        }
+        awaitSetCount(repo, 2)
         val sessions = repo.localEngine.listSessions(null)
         assertEquals(listOf(sessionId), sessions.map { it.id })
         assertEquals(2, sessions.single().setLogs.size)

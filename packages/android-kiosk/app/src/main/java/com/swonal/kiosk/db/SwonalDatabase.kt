@@ -1448,9 +1448,9 @@ class SwonalDatabase(
     /**
      * Removes session [sessionId] if it holds no sets and hasn't been synced yet (dirty_sync = 1).
      * For a workout start that never applied: no event, no sync, nothing in history. A row that
-     * already synced, or that a set reached, is left as it is. True if the row was deleted.
+     * already synced, or that a set reached, is left as it is.
      */
-    suspend fun discardUnusedSession(sessionId: String): Boolean = withTx { c ->
+    suspend fun discardUnusedSession(sessionId: String) = withTx { c ->
         c.prepare(
             """
             DELETE FROM workout_sessions
@@ -1462,7 +1462,7 @@ class SwonalDatabase(
             s.bindText(2, sessionId)
             s.step()
         }
-        queryLongUnlocked(c, "SELECT changes()") > 0L
+        Unit
     }
 
     suspend fun markSessionCompleted(sessionId: String): WorkoutSession? = withTx { c ->
