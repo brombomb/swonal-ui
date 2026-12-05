@@ -54,9 +54,11 @@ class UserWeekStartDbTest {
     fun `week start syncs both ways and a pull without it keeps the local value`() = runBlocking {
         val db = SwonalDatabase(":memory:")
         try {
+            // A new profile stores none, as on the server: each device shows its region's first day.
             val created = db.createUser("Lifter")
-            assertEquals(Calendar.getInstance().firstDayOfWeek, created.weekStart)
-            assertEquals(created.weekStart, db.getUserById(created.id)!!.weekStart)
+            assertNull(created.weekStart)
+            assertNull(db.getUserById(created.id)!!.weekStart)
+            assertNull(db.collectSyncPushRequest().users.single { it.id == created.id }.weekStart)
 
             db.updateUser(created.id, weekStart = Calendar.MONDAY)
             val pushed = db.collectSyncPushRequest().users.single { it.id == created.id }
