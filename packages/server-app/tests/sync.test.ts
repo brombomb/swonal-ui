@@ -276,6 +276,47 @@ describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
     expect(await stored()).toBe(DEFAULT_USERS.USER_TWO_ID);
   });
 
+  it('stores a lifter whose profile arrives in the same push (users are merged before sets)', async () => {
+    const bench = await prisma.exercise.findUniqueOrThrow({ where: { name: 'Bench Press' } });
+    const stamp = Date.now();
+    const sessId = `sync-newlifter-sess-${stamp}`;
+    createdSessionIds.push(sessId);
+    const lifterId = `sync-newlifter-user-${stamp}`;
+    const setId = `sync-newlifter-set-${stamp}`;
+    try {
+      const res = await fetch(`${baseUrl}/api/sync/push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'tonal-test-newlifter',
+          users: [{ id: lifterId, name: 'Partner', updatedAtMs: stamp }],
+          sessions: [
+            { id: sessId, userId: DEFAULT_USERS.USER_ONE_ID, startedAt: new Date(stamp).toISOString(), updatedAtMs: stamp },
+          ],
+          setLogs: [
+            {
+              id: setId,
+              sessionId: sessId,
+              exerciseId: bench.id,
+              setNumber: 1,
+              weightLb: 40,
+              repsCompleted: 5,
+              volumeLb: 200,
+              timestamp: new Date(stamp).toISOString(),
+              updatedAtMs: stamp,
+              userId: lifterId,
+            },
+          ],
+        }),
+      });
+      expect(res.status).toBe(200);
+      expect((await prisma.setLog.findUniqueOrThrow({ where: { id: setId } })).userId).toBe(lifterId);
+    } finally {
+      await prisma.setLog.deleteMany({ where: { id: setId } });
+      await prisma.user.delete({ where: { id: lifterId } }).catch(() => {});
+    }
+  });
+
   it("MCP strength history lists a set under its own lifter, not the session's owner", async () => {
     const bench = await prisma.exercise.findUniqueOrThrow({ where: { name: 'Bench Press' } });
     const stamp = Date.now();
