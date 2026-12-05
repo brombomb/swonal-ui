@@ -272,7 +272,13 @@ enum class MotorSend {
 
 sealed interface KioskEffect {
     data class PlayCue(val cue: SwonalSoundEngine.Cue) : KioskEffect
-    data class ShowWorkoutSummary(val session: WorkoutSession, val prHits: List<PrHit>) : KioskEffect
+    data class ShowWorkoutSummary(val session: WorkoutSession, val prHits: List<PrHit>) : KioskEffect {
+        companion object {
+            /** The summary is the owner's workout (its totals count only their sets), so it lists only their PRs. */
+            fun forOwner(session: WorkoutSession, sessionPrHits: List<PrHit>) =
+                ShowWorkoutSummary(session, sessionPrHits.ownedBy(session.userId))
+        }
+    }
     data class ShowMessage(val message: String) : KioskEffect
     /** "Complete & Log Set" with nothing counted: ask how many reps to log (issue #16). */
     data class ConfirmReps(val suggestedReps: Int) : KioskEffect
@@ -376,23 +382,15 @@ class SwonalRepository(
     }
 
     private fun handleLocalSessionCompleted(completed: WorkoutSession) {
-        val prLabels = _uiStateFlow.value.sessionPrHits.map {
+        val sessionPrHits = _uiStateFlow.value.sessionPrHits
+        // Partner mode: publish only the completing lifter's own PRs, as with their sets.
+        val prLabels = sessionPrHits.ownedBy(completed.userId).map {
             "${it.exerciseName}: ${round(it.oneRepMaxEst).toInt()} lb 1RM"
         }
         scope.launch {
             runCatching { localNostr.publishWorkout(completed, prLabels) }
             runCatching {
-                localHaClient.publishEvent(
-                    "workout_completed",
-                    buildJsonObject {
-                        put("sessionId", completed.id)
-                        put("userId", completed.userId)
-                        put("routineName", completed.template?.name ?: "Free Lift")
-                        put("totalVolumeLb", round(completed.totalVolume).toInt())
-                        put("setsCount", completed.setLogs.size)
-                        put("prCount", prLabels.size)
-                    }
-                )
+                localHaClient.publishEvent("workout_completed", workoutCompletedHaPayload(completed, sessionPrHits))
             }
             runCatching { localHaClient.getStatus() }.onSuccess { ha ->
                 _uiStateFlow.update { it.copy(haStatus = ha) }
@@ -4238,7 +4236,7 @@ class SwonalRepository(
                 _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.PERSONAL_RECORD))
                 duckMusicForCue(1800)
                 val est1Rm = Units.estimateEpley1Rm(telemetry.targetWeightLb, reps)
-                val hit = PrHit(exercise.name, est1Rm, telemetry.targetWeightLb, reps)
+                val hit = PrHit(exercise.name, est1Rm, telemetry.targetWeightLb, reps, userId = user.id)
                 _uiStateFlow.update {
                     it.copy(
                         lastPrBanner = exercise.name,
@@ -4608,7 +4606,7 @@ class SwonalRepository(
                     }
                 }
             }
-            _effectsFlow.tryEmit(KioskEffect.ShowWorkoutSummary(completed, prHits))
+            _effectsFlow.tryEmit(KioskEffect.ShowWorkoutSummary.forOwner(completed, prHits))
         }
     }
 
@@ -5065,6 +5063,18 @@ class SwonalRepository(
 
     companion object {
         const val MAX_COACH_DELTA_LB = 20.0
+        /**
+         * Home Assistant's workout_completed event describes the whole session (every lifter's sets and
+         * volume), so its PR count is whole-session too; only the Nostr share is the owner's own.
+         */
+        fun workoutCompletedHaPayload(completed: WorkoutSession, sessionPrHits: List<PrHit>) = buildJsonObject {
+            put("sessionId", completed.id)
+            put("userId", completed.userId)
+            put("routineName", completed.template?.name ?: "Free Lift")
+            put("totalVolumeLb", round(completed.totalVolume).toInt())
+            put("setsCount", completed.setLogs.size)
+            put("prCount", sessionPrHits.size)
+        }
         /** safety_event reason for a button engage the daemon held (expect_accessory, see declareAccessory). */
         const val ACCESSORY_PENDING = "ACCESSORY_PENDING"
         private const val PROMPT_SET_CHANGED = "The set changed while the rep prompt was open. Nothing was logged."
