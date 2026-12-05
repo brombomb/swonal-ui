@@ -65,12 +65,17 @@ suspend fun LocalWorkoutEngine.activateSessionIfLive(
     userId: String? = null,
 ): Boolean {
     val user = userId?.let { db.getUserById(it) }
-    return db.withTx { c ->
+    return db.withDb { c ->
         activeWorkoutGuard.activating {
-            if (!isLiveWorkoutUnlocked(c, sessionId)) return@activating false
-            user?.let { db.setSettingUnlocked(c, LocalWorkoutEngine.SETTING_ACTIVE_USER_ID, it.id) }
-            activateWorkout(sessionId, exerciseId, user?.id)
-            true
+            val live = db.inTxUnlocked(c) {
+                if (!isLiveWorkoutUnlocked(c, sessionId)) return@inTxUnlocked false
+                user?.let { db.setSettingUnlocked(c, LocalWorkoutEngine.SETTING_ACTIVE_USER_ID, it.id) }
+                activeWorkoutGuard.beforeActivationCommitForTest?.invoke()
+                true
+            }
+            // Published only once the writes are committed, still under the guard.
+            if (live) activateWorkout(sessionId, exerciseId, user?.id)
+            live
         }
     }
 }
@@ -89,12 +94,18 @@ suspend fun LocalWorkoutEngine.restoreActiveSessionIfStill(
     restoreUserId: String? = null,
 ): Boolean {
     val user = restoreUserId?.takeIf { it.isNotBlank() }?.let { db.getUserById(it) }
-    return db.withTx { c ->
+    return db.withDb { c ->
         activeWorkoutGuard.activating {
             if (getSessionState().activeSessionId != current) return@activating false
-            restoreTo?.let { HistoryEditSync.keepWorkoutLiveUnlocked(c, it) }
-            user?.let { db.setSettingUnlocked(c, LocalWorkoutEngine.SETTING_ACTIVE_USER_ID, it.id) }
-            activateWorkout(restoreTo?.takeIf { isLiveWorkoutUnlocked(c, it) }, null, user?.id)
+            val target = db.inTxUnlocked(c) {
+                restoreTo?.let { HistoryEditSync.keepWorkoutLiveUnlocked(c, it) }
+                user?.let { db.setSettingUnlocked(c, LocalWorkoutEngine.SETTING_ACTIVE_USER_ID, it.id) }
+                activeWorkoutGuard.beforeActivationCommitForTest?.invoke()
+                restoreTo?.takeIf { isLiveWorkoutUnlocked(c, it) }
+            }
+            // Published only once the undelete and the lifter are committed, still under the guard:
+            // a failed commit leaves the engine as it was, so a retry finds [current] still active.
+            activateWorkout(target, null, user?.id)
             true
         }
     }

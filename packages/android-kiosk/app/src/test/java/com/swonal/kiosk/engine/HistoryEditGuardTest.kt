@@ -173,6 +173,41 @@ class HistoryEditGuardTest {
     }
 
     @Test
+    fun `a restore whose commit fails publishes nothing, and a retry restores`() = runBlocking {
+        val f = fixture()
+        val shown = f.startWorkout()
+        val blair = f.db.createUser("Blair").id
+        val created = f.engine.createSession(blair).id
+        assertEquals(HistoryEditStatus.DONE, f.engine.deleteHistoryWorkout(shown).status) // as a pull would
+        f.engine.activeWorkoutGuard.beforeActivationCommitForTest = { throw IllegalStateException("disk full") }
+
+        assertTrue(runCatching { f.engine.restoreActiveSessionIfStill(created, shown, f.alex) }.isFailure)
+        // Rolled back in SQLite and never published by the engine.
+        assertEquals(created, f.engine.getSessionState().activeSessionId)
+        assertEquals(blair, f.engine.getSessionState().activeUserId)
+        assertEquals(blair, f.db.getSetting(LocalWorkoutEngine.SETTING_ACTIVE_USER_ID))
+        assertEquals(HistoryEditStatus.NOT_FOUND, f.engine.deleteHistoryWorkout(shown).status) // still deleted
+
+        f.engine.activeWorkoutGuard.beforeActivationCommitForTest = null
+        assertTrue(f.engine.restoreActiveSessionIfStill(created, shown, f.alex))
+        assertEquals(shown, f.engine.getSessionState().activeSessionId)
+        assertEquals(f.alex, f.engine.getSessionState().activeUserId)
+    }
+
+    @Test
+    fun `an activation whose commit fails publishes nothing`() = runBlocking {
+        val f = fixture()
+        val current = f.startWorkout()
+        val blair = f.db.createUser("Blair").id
+        f.engine.activeWorkoutGuard.beforeActivationCommitForTest = { throw IllegalStateException("disk full") }
+        assertTrue(runCatching { f.engine.createSession(blair) }.isFailure)
+        f.engine.activeWorkoutGuard.beforeActivationCommitForTest = null
+        assertEquals(current, f.engine.getSessionState().activeSessionId)
+        assertEquals(f.alex, f.engine.getSessionState().activeUserId)
+        assertEquals(f.alex, f.db.getSetting(LocalWorkoutEngine.SETTING_ACTIVE_USER_ID))
+    }
+
+    @Test
     fun `restoring a workout that doesn't exist leaves no active workout`() = runBlocking {
         val f = fixture()
         f.startWorkout()

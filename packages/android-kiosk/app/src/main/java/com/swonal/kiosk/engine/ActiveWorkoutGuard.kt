@@ -31,6 +31,10 @@ class ActiveWorkoutGuard {
     @Volatile
     internal var beforeActivatingForTest: (() -> Unit)? = null
 
+    /** Tests only: runs inside an activation's database transaction, after its writes, before it commits. */
+    @Volatile
+    internal var beforeActivationCommitForTest: (() -> Unit)? = null
+
     /** Runs [activate], a change of the active workout, never in the middle of a History change. */
     fun <T> activating(activate: () -> T): T {
         beforeActivatingForTest?.invoke()
