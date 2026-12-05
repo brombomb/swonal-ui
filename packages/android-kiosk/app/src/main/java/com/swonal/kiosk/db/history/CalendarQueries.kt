@@ -52,9 +52,10 @@ object CalendarShading {
     fun thresholds(baselineDayVolumes: Collection<Double>): ShadeThresholds? {
         if (baselineDayVolumes.size < MIN_BASELINE_DAYS) return null
         val sorted = baselineDayVolumes.sorted()
+        // Only a flat history can't be graded; equal quartiles with outliers still split light from heavy days.
+        if (sorted.last() <= sorted.first()) return null
         fun at(p: Double): Double = sorted[(p * (sorted.size - 1)).toInt()]
-        val t = ShadeThresholds(at(0.25), at(0.5), at(0.75))
-        return if (t.q3 <= t.q1) null else t
+        return ShadeThresholds(at(0.25), at(0.5), at(0.75))
     }
 
     /** 1 (light) .. [LEVELS] (heavy) for a workout day's volume; [SINGLE_LEVEL] without [thresholds]. */

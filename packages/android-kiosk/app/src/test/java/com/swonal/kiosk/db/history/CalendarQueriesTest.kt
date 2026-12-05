@@ -130,6 +130,9 @@ class CalendarQueriesTest {
         assertEquals(listOf(1, 1, 2, 2, 3, 3, 4, 4), (1..8).map { CalendarShading.level(it.toDouble(), t) })
         assertEquals(1, CalendarShading.level(0.0, t))
         assertEquals(CalendarShading.SINGLE_LEVEL, CalendarShading.level(9999.0, null))
+        // Equal quartiles but not a flat history: the heavy day still stands out.
+        val lumpy = CalendarShading.thresholds(listOf(100.0, 100.0, 100.0, 100.0, 100.0, 200.0))!!
+        assertEquals(listOf(1, 4), listOf(100.0, 200.0).map { CalendarShading.level(it, lumpy) })
     }
 
     @Test

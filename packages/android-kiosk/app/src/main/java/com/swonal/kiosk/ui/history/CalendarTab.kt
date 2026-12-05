@@ -66,6 +66,9 @@ class CalendarTab : HistoryPage {
         /** Bumped on every load so a slow, stale result never paints over a newer month. */
         private var loadToken = 0
 
+        /** The load whose month the grid shows; taps are ignored until it matches [loadToken]. */
+        private var renderedToken = 0
+
         init {
             val column = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
@@ -103,6 +106,8 @@ class CalendarTab : HistoryPage {
 
         private fun load() {
             closeOverlay()
+            // The old month stays visible (no layout jump) but dimmed and inert until the new one renders.
+            grid.alpha = 0.4f
             val now = System.currentTimeMillis()
             val anchor = monthAnchorMs ?: now
             val thisMonth = HistoryCalendar.startOfMonth(now, tz)
@@ -119,6 +124,8 @@ class CalendarTab : HistoryPage {
                 // A lifter or tab switch removes this view; its late result is dropped.
                 if (token != loadToken || root.parent == null) return@launch
                 renderGrid(month, shownMonth, now)
+                renderedToken = token
+                grid.alpha = 1f
             }
         }
 
@@ -184,6 +191,7 @@ class CalendarTab : HistoryPage {
         }
 
         private fun openDay(day: CalendarDay) {
+            if (renderedToken != loadToken) return // a tap on the previous month while the next one loads
             if (day.workouts.size == 1) {
                 host.navigator.openWorkout(day.workouts[0].sessionId)
                 return
@@ -198,11 +206,19 @@ class CalendarTab : HistoryPage {
             val dateLabel = SimpleDateFormat(DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEEMMMMd"), Locale.getDefault())
                 .apply { timeZone = tz }.format(Date(day.workouts[0].startMs))
             panel.addView(text("$dateLabel · ${day.workouts.size} workouts", 18f, SwonalFonts.interBlack(ctx), p.textPrimary))
+            val rows = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
             day.workouts.forEach { w ->
-                panel.addView(workoutRow(w), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                rows.addView(workoutRow(w), LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     topMargin = host.dp(10)
                 })
             }
+            // Many workouts scroll inside the panel; capped so the title and Close always stay on screen.
+            val maxRowsHeight = (root.height * 0.6f).toInt().coerceAtLeast(host.dp(240))
+            panel.addView(object : ScrollView(ctx) {
+                override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                    super.onMeasure(widthMeasureSpec, View.MeasureSpec.makeMeasureSpec(maxRowsHeight, View.MeasureSpec.AT_MOST))
+                }
+            }.apply { addView(rows) }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             panel.addView(button("Close") { closeOverlay() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, host.dp(52)).apply {
                 topMargin = host.dp(16)
             })
