@@ -439,6 +439,30 @@ class HistoryEditsDbTest {
     }
 
     @Test
+    fun `a deleted workout takes no sets and can't be completed`() = runBlocking {
+        val f = fixture()
+        f.log(f.alex, 50.0, 5)
+        f.db.deleteHistoryWorkout(f.old, null)
+        assertNull(f.db.insertSetAndEvaluatePr(f.old, f.alex, f.ex, 2, "standard", 0, 50.0, 5, 250.0, null, 50.0))
+        assertNull(f.db.markSessionCompleted(f.old))
+        assertNull(f.db.long("SELECT completed_at IS NOT NULL FROM workout_sessions WHERE id = ? AND completed_at IS NOT NULL", f.old))
+        assertEquals(1L, f.db.long("SELECT COUNT(*) FROM set_logs WHERE session_id = ?", f.old))
+        f.db.close()
+    }
+
+    @Test
+    fun `logging and completing never move the workout revision back`() = runBlocking {
+        val f = fixture()
+        val future = System.currentTimeMillis() + 60_000
+        f.db.exec("UPDATE workout_sessions SET updated_at_ms = $future WHERE id = '${f.old}'")
+        f.db.insertSetAndEvaluatePr(f.old, f.alex, f.ex, 1, "standard", 0, 50.0, 5, 250.0, null, 50.0)
+        assertEquals(future + 1, f.db.long("SELECT updated_at_ms FROM workout_sessions WHERE id = ?", f.old))
+        f.db.markSessionCompleted(f.old)
+        assertEquals(future + 2, f.db.long("SELECT updated_at_ms FROM workout_sessions WHERE id = ?", f.old))
+        f.db.close()
+    }
+
+    @Test
     fun `derived records keep the stored rule and date the last raise`() = runBlocking {
         val f = fixture()
         f.log(f.alex, 100.0, 5) // 1RM 116.7

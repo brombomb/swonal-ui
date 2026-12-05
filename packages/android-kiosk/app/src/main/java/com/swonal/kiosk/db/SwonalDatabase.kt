@@ -1370,7 +1370,8 @@ class SwonalDatabase(
         rpe: Double?,
         oneRepMaxEst: Double
     ): DbLoggedSetOutcome? = withTx { c ->
-        val sessionExists = c.prepare("SELECT user_id, total_volume FROM workout_sessions WHERE id = ?").useStmt { s ->
+        // A workout deleted from History (here or on a synced device) takes no more sets.
+        val sessionExists = c.prepare("SELECT user_id, total_volume FROM workout_sessions WHERE id = ? AND deleted_at_ms IS NULL").useStmt { s ->
             s.bindText(1, sessionId)
             if (s.step()) s.getText(0) else null
         } ?: return@withTx null
@@ -1403,13 +1404,14 @@ class SwonalDatabase(
             s.step()
         }
 
-        // Recompute authoritative session total_volume from set_logs to stay drift-free
+        // Recompute authoritative session total_volume from the live sets to stay drift-free
         val newTotalVolume = c.prepare("SELECT COALESCE(SUM(volume_lb), 0.0) FROM set_logs WHERE session_id = ? AND deleted_at_ms IS NULL").useStmt { s ->
             s.bindText(1, sessionId)
             if (s.step()) kotlin.math.round(s.getDouble(0) * 10.0) / 10.0 else volumeLb
         }
 
-        c.prepare("UPDATE workout_sessions SET total_volume = ?, updated_at_ms = ?, dirty_sync = 1 WHERE id = ?").useStmt { s ->
+        // The revision never moves back, even with the clock behind a stamp a pull left (history sync).
+        c.prepare("UPDATE workout_sessions SET total_volume = ?, updated_at_ms = MAX(?, updated_at_ms + 1), dirty_sync = 1 WHERE id = ?").useStmt { s ->
             s.bindDouble(1, newTotalVolume)
             s.bindLong(2, nowMs)
             s.bindText(3, sessionId)
@@ -1505,7 +1507,9 @@ class SwonalDatabase(
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
         c.prepare(
-            "UPDATE workout_sessions SET completed_at = COALESCE(completed_at, ?), updated_at_ms = ?, dirty_sync = 1 WHERE id = ?"
+            // Not a deleted workout; the revision never moves back (see insertSetAndEvaluatePr).
+            "UPDATE workout_sessions SET completed_at = COALESCE(completed_at, ?), updated_at_ms = MAX(?, updated_at_ms + 1), dirty_sync = 1 " +
+                "WHERE id = ? AND deleted_at_ms IS NULL"
         ).useStmt { s ->
             s.bindText(1, nowIso)
             s.bindLong(2, nowMs)
@@ -1517,7 +1521,7 @@ class SwonalDatabase(
             SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, $LIVE_SESSION_VOLUME_SQL, wt.name
             FROM workout_sessions ws
             LEFT JOIN workout_templates wt ON wt.id = ws.template_id
-            WHERE ws.id = ?
+            WHERE ws.id = ? AND ws.deleted_at_ms IS NULL
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, sessionId)
