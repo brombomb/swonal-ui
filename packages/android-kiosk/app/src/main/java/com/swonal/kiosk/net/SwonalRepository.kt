@@ -598,6 +598,12 @@ class SwonalRepository(
     private var activeTelemetrySource = TelemetrySource.NONE
     private var lastAutoLoggedStepKey: String? = null
     /**
+     * When ([monotonicNowMs]) the weight-off cue last played, or -1: a set-complete or PR chime
+     * right after it waits for it to end (see [RepCuePolicy.endOfSetCueDelayMs]).
+     */
+    @Volatile
+    private var weightOffCueAtMs = -1L
+    /**
      * A routine step whose set was logged but that could not advance: the weight didn't read off,
      * or a step, exercise or workout change asked for meanwhile is still waiting for it. While that
      * step is shown with the lifter who logged it active, no log path (the button, the Auto-Complete
@@ -1692,6 +1698,8 @@ class SwonalRepository(
             // the server replays from its cache (not [live]) can be the startup default or out of
             // date, so it never counts reps for the current set.
             val ui = _uiStateFlow.value
+            val repsBefore = setRepTracker.setReps
+            val generationBefore = setRepTracker.generation
             val setReps = if (live) setRepTracker.onFrame(frame.repCount, setKeyOf(ui)) else setRepTracker.setReps
             _setRepCountFlow.value = setReps
             _telemetryFlow.value = frame
@@ -1709,6 +1717,7 @@ class SwonalRepository(
                     _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.WEIGHT_ENGAGE))
                 } else if (wasEnabled && !frame.weightEnabled) {
                     _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.WEIGHT_DISENGAGE))
+                    weightOffCueAtMs = monotonicNowMs()
                     val step = ui.currentStep
                     val stepKey = "${ui.sessionState.activeSessionId}:${ui.currentStepIdx}:${step?.exerciseId}"
                     // The V1 board already reads 0 in this disengage frame: use the held set count.
@@ -1721,7 +1730,10 @@ class SwonalRepository(
                     }
                 }
                 if (frame.repCount > oldReps) {
-                    _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.REP_COMPLETE))
+                    // This frame may have started a new set: then it counts from 0.
+                    val previousReps = if (setRepTracker.generation == generationBefore) repsBefore else 0
+                    val cue = RepCuePolicy.cueFor(previousReps, setReps, repCueTarget(ui))
+                    _effectsFlow.tryEmit(KioskEffect.PlayCue(repCueSound(cue)))
                 }
                 autoCompleteFire = updateAutoCompleteTimer(frame, setReps)
             }
@@ -2017,6 +2029,42 @@ class SwonalRepository(
     /** A change of user, routine step or exercise starts a new set for [setRepTracker]. */
     private fun setKeyOf(ui: KioskUiState): String =
         SetRepTracker.setKeyOf(ui.activeUser?.id, ui.currentStepIdx, ui.activeExerciseId)
+
+    /**
+     * The target the rep cues count toward ([RepCuePolicy]): the routine step's, as for the weight-off
+     * auto-log. None in Free Lift, nor on a step whose set is already logged and waiting to advance
+     * (reps there are not for that set). Called under [telemetryLock].
+     */
+    private fun repCueTarget(ui: KioskUiState): Int? {
+        val step = ui.currentStep ?: return null
+        if (loggedAwaitingAdvance?.isShownIn(ui) == true) return null
+        return step.targetReps
+    }
+
+    private fun repCueSound(cue: RepCuePolicy.RepCue): SwonalSoundEngine.Cue = when (cue) {
+        RepCuePolicy.RepCue.REP -> SwonalSoundEngine.Cue.REP_COMPLETE
+        RepCuePolicy.RepCue.CLOSING_IN -> SwonalSoundEngine.Cue.REP_CLOSING_IN
+        RepCuePolicy.RepCue.TARGET_REACHED -> SwonalSoundEngine.Cue.REP_TARGET_REACHED
+    }
+
+    /**
+     * The end-of-set sound for a set just logged (set complete, or a new PR), with the music ducked
+     * for it. A log right after the weight turned off (the release auto-log, mostly) would otherwise
+     * play it on top of the weight-off cue, where the two blur into one; it waits for that cue to end.
+     */
+    private fun playEndOfSetCue(cue: SwonalSoundEngine.Cue, duckMs: Int) {
+        val wait = RepCuePolicy.endOfSetCueDelayMs(monotonicNowMs(), weightOffCueAtMs)
+        if (wait <= 0L) {
+            _effectsFlow.tryEmit(KioskEffect.PlayCue(cue))
+            duckMusicForCue(duckMs)
+            return
+        }
+        scope.launch {
+            delay(wait)
+            _effectsFlow.tryEmit(KioskEffect.PlayCue(cue))
+            duckMusicForCue(duckMs)
+        }
+    }
 
     /**
      * The set a queued log is for: the tracker's [SetRepTracker.generation] and the workout session
@@ -4235,8 +4283,7 @@ class SwonalRepository(
             notifyDirtySync()
 
             if (resp.newPr) {
-                _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.PERSONAL_RECORD))
-                duckMusicForCue(1800)
+                playEndOfSetCue(SwonalSoundEngine.Cue.PERSONAL_RECORD, 1800)
                 val est1Rm = Units.estimateEpley1Rm(telemetry.targetWeightLb, reps)
                 val hit = PrHit(exercise.name, est1Rm, telemetry.targetWeightLb, reps)
                 _uiStateFlow.update {
@@ -4251,8 +4298,7 @@ class SwonalRepository(
                     _uiStateFlow.update { it.copy(lastPrBanner = null) }
                 }
             } else {
-                _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.SET_COMPLETE))
-                duckMusicForCue(1200)
+                playEndOfSetCue(SwonalSoundEngine.Cue.SET_COMPLETE, 1200)
             }
 
             val effectiveUid = resp.partnerRotation?.rotatedToUserId ?: user.id

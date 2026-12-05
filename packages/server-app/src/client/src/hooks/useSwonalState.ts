@@ -28,6 +28,7 @@ import { soundEngine } from '../utils/soundEngine';
 import { hexToRgba, WeightUnit } from '../utils/units';
 import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
 import { findMissingExerciseId } from '../utils/missingExercise';
+import { endOfSetCueDelayMs, repCueFor } from '../utils/repCues';
 import {
   autoLogReps,
   decideRepsToLog,
@@ -352,6 +353,13 @@ export function useSwonalState() {
   });
   const setKeyRef = useRef(setKey);
   setKeyRef.current = setKey;
+  // The target the rep cues count toward (repCues.ts): the routine step's, as for the weight-off
+  // auto-log; none in Free Lift.
+  const repCueTargetRef = useRef<number | null>(null);
+  repCueTargetRef.current = activeTemplateName && currentStep ? currentStep.targetReps : null;
+  // When (performance.now()) the weight-off cue last played: a set-complete or PR chime right after
+  // it waits for it to end (endOfSetCueDelayMs).
+  const weightOffCueAtRef = useRef<number | null>(null);
   // For matching `set_logged` broadcasts against the current set (the WS handler is created once).
   const loggedSetMatchRef = useRef({ sessionId: sessionState.activeSessionId, exerciseId: activeExercise?.id });
   loggedSetMatchRef.current = { sessionId: sessionState.activeSessionId, exerciseId: activeExercise?.id };
@@ -681,6 +689,8 @@ export function useSwonalState() {
             // A frame the server replays from its cache (snapshot) is shown, but never counts reps,
             // plays cues or triggers the weight-off auto-log: it can be the startup default or out
             // of date (the kiosk treats it the same way).
+            const repsBefore = setRepTrackerRef.current.setReps;
+            const generationBefore = setRepTrackerRef.current.generation;
             const setReps = trackSetReps(setRepTrackerRef.current, frame, setKeyRef.current);
             publishSetReps(setReps);
             if (!frame.snapshot) {
@@ -688,13 +698,24 @@ export function useSwonalState() {
                 soundEngine.playWeightEngage();
               } else if (!frame.weight_enabled && prevWeightEnabledRef.current) {
                 soundEngine.playWeightDisengage();
+                weightOffCueAtRef.current = performance.now();
                 // The V1 board already reads 0 in this disengage frame: use the held set count.
                 if (setReps > 0) {
                   autoLogCallbackRef.current(setReps);
                 }
               }
               if (frame.rep_count > prevRepCountRef.current) {
-                soundEngine.playRepComplete();
+                // This frame may have started a new set: then it counts from 0.
+                const previousReps =
+                  setRepTrackerRef.current.generation === generationBefore ? repsBefore : 0;
+                const cue = repCueFor(previousReps, setReps, repCueTargetRef.current);
+                if (cue === 'target_reached') {
+                  soundEngine.playRepTargetReached();
+                } else if (cue === 'closing_in') {
+                  soundEngine.playRepClosingIn();
+                } else {
+                  soundEngine.playRepComplete();
+                }
                 const repPeak = Math.max(
                   currentRepPeakVelRef.current,
                   (Math.abs(frame.left_cable.velocity ?? 0) +
@@ -1102,8 +1123,15 @@ export function useSwonalState() {
       // a duplicate retry). It is then treated as no PR and a possible partner rotation.
       const result = loggedSetOutcome(await resp.json().catch(() => null));
 
+      // The end-of-set sound. A log right after the weight turned off (the release auto-log, mostly)
+      // would otherwise play it on top of the weight-off cue, where the two blur into one.
+      const playEndOfSetCue = (play: () => void) => {
+        const wait = endOfSetCueDelayMs(performance.now(), weightOffCueAtRef.current);
+        if (wait > 0) setTimeout(play, wait);
+        else play();
+      };
       if (result.newPr) {
-        soundEngine.playPersonalRecord(activeProviderId, activeUser.id);
+        playEndOfSetCue(() => soundEngine.playPersonalRecord(activeProviderId, activeUser.id));
         setLastPrBanner(`NEW PR! ${activeExercise.name}`);
         setTimeout(() => setLastPrBanner(null), 5000);
         const prIdx = sessionPrsRef.current.findIndex(
@@ -1125,7 +1153,7 @@ export function useSwonalState() {
           sessionPrsRef.current.push(prHit);
         }
       } else {
-        soundEngine.playSetComplete(activeProviderId, activeUser.id);
+        playEndOfSetCue(() => soundEngine.playSetComplete(activeProviderId, activeUser.id));
       }
 
       // Advance routine step if running a structured workout, unless another workout took over
