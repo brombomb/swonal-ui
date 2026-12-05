@@ -125,6 +125,29 @@ class WeekStartSaveTest {
     }
 
     @Test
+    fun `a refresh that read the users before a save can't undo it`() = withRepo { repo ->
+        val uid = repo.uiStateFlow.value.activeUser!!.id
+        repo.localEngine.updateUser(uid, weekStart = Calendar.SUNDAY)
+        repo.refreshAppState()
+        // A refresh reads the users (Sunday) ...
+        val readSeq = repo.currentUserWriteSeq()
+        val staleUsers = repo.localEngine.listUsers()
+        // ... then the save commits Monday before the refresh publishes.
+        val done = CountDownLatch(1)
+        repo.setWeekStart(uid, Calendar.MONDAY) { done.countDown() }
+        assertTrue(done.await(5, TimeUnit.SECONDS))
+        assertEquals(Calendar.SUNDAY, staleUsers.first { it.id == uid }.weekStart)
+        val published = repo.mergeRefreshedUsers(staleUsers, repo.uiStateFlow.value.users, readSeq)
+        assertEquals(Calendar.MONDAY, published.first { it.id == uid }.weekStart)
+        // A refresh that read after the save takes what it read.
+        val laterRead = repo.currentUserWriteSeq()
+        assertEquals(staleUsers, repo.mergeRefreshedUsers(staleUsers, repo.uiStateFlow.value.users, laterRead))
+        // And a real refresh leaves the saved day on screen.
+        repo.refreshAppState()
+        assertEquals(Calendar.MONDAY, repo.uiStateFlow.value.activeUser?.weekStart)
+    }
+
+    @Test
     fun `a save for a profile that is not active is refused and still completes`() = withRepo { repo ->
         val uid = repo.uiStateFlow.value.activeUser!!.id
         val before = repo.localEngine.listUsers().first { it.id == uid }.weekStart
