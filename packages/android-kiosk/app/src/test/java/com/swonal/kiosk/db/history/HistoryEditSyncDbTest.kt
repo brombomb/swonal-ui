@@ -29,7 +29,7 @@ class HistoryEditSyncDbTest {
     }
 
     private fun Fixture.log(weightLb: Double, reps: Int, session: String = workout) = runBlocking {
-        Thread.sleep(2)
+        Thread.sleep(2) // distinct millisecond timestamps, so replay order matches logging order
         db.insertSetAndEvaluatePr(session, alex, ex, 1, "standard", 0, weightLb, reps, weightLb * reps, null, weightLb)!!.setLog.id
     }
 

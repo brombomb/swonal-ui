@@ -172,6 +172,32 @@ describe('History edits and deletion marks over sync', () => {
     expect((await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).deletedAtMs).toBeNull();
   });
 
+  it('the newest change wins: a set edited after another kiosk deleted its workout brings the workout back', async () => {
+    const sid = newSession('edit-vs-delete');
+    const a = `edit-sync-evd-a-${stamp}`;
+    const b = `edit-sync-evd-b-${stamp}`;
+    await push({
+      sessions: [session(sid, { revisionMs: t0 })],
+      setLogs: [set(a, sid, { revisionMs: t0 + 60_000 }), set(b, sid, { revisionMs: t0 + 60_000 })],
+    });
+    // Kiosk B deletes the workout (its mark, and each live set's).
+    const del = t0 + 200_000;
+    await push({
+      sessions: [session(sid, { deletedAtMs: del, revisionMs: del })],
+      setLogs: [set(a, sid, { deletedAtMs: del, revisionMs: del }), set(b, sid, { deletedAtMs: del, revisionMs: del })],
+    });
+    // Kiosk A, not yet pulled, edits set a later: the edit also updates its workout.
+    const edit = t0 + 300_000;
+    await push({
+      sessions: [session(sid, { deletedAtMs: null, revisionMs: edit })],
+      setLogs: [set(a, sid, { repsCompleted: 6, volumeLb: 600, deletedAtMs: null, revisionMs: edit })],
+    });
+    expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id: sid } })).deletedAtMs).toBeNull();
+    expect(await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).toMatchObject({ repsCompleted: 6, deletedAtMs: null });
+    expect((await prisma.setLog.findUniqueOrThrow({ where: { id: b } })).deletedAtMs).toBe(del);
+    expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id: sid } })).totalVolume).toBe(600);
+  });
+
   it('pull gives a row stored before PR 14b its set or start time as the revision', async () => {
     const sid = newSession('pull-legacy');
     const a = `edit-sync-pull-legacy-${stamp}`;

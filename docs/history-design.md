@@ -247,6 +247,9 @@ would never reach the server or other devices.
   - Known limit: an Undo acknowledged by an older server (after the server was rolled back from 14b)
     isn't re-sent when it is upgraded again; only rows still marked deleted are. A kiosk that still
     holds the old mark can then delete the workout again.
+  - Known limit: the newest change wins. A set edited on one kiosk after another kiosk deleted its
+    workout, before the two sync, brings the workout back with just that set: the edit also
+    updates the workout. Deleting it again settles it on every device.
   - Sync trusts every authorized kiosk (one trust level, as for set lifters): a sync client can edit
     or delete any profile's history on that server, the same scope as History on an unlocked kiosk.
   - Server reads (REST sessions and overload, CSV/JSON exports, MCP, AI coach) skip deleted sets and
