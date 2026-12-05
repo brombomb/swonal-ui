@@ -150,6 +150,15 @@ class ExerciseChartQueriesDbTest {
     }
 
     @Test
+    fun `an accessory stored with stray spaces still charts as bodyweight, like the PR log`() = runBlocking {
+        exec("UPDATE exercises SET accessory = ' bodyweight	' WHERE id = '$press'")
+        session("w1", alex, t0)
+        set("a1", "w1", alex, t0 + min, weight = 25.0, reps = 5)
+        set("a2", "w1", alex, t0 + 2 * min, weight = 0.0, reps = 15)
+        assertEquals(PrRule.Best(0.0, 15), db.exerciseChartPoints(alex, press).single().best)
+    }
+
+    @Test
     fun `an exercise the lifter never did charts nothing`() = runBlocking {
         session("w1", alex, t0)
         set("a1", "w1", alex, t0 + min, weight = 100.0, reps = 8)
