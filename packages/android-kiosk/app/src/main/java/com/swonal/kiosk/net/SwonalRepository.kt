@@ -12,6 +12,7 @@ import com.swonal.kiosk.model.*
 import com.swonal.kiosk.music.LocalLanMusicProviders
 import com.swonal.kiosk.music.LocalSpotifyController
 import com.swonal.kiosk.social.LocalNostrSwocialEngine
+import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.PlaintextTestCipher
 import com.swonal.kiosk.util.SecretCipher
 import com.swonal.kiosk.util.WeightOffConfirmation
@@ -629,8 +630,6 @@ class SwonalRepository(
     // quick taps can't leave an older choice stored by finishing last.
     private val weekStartSaveMutex = Mutex()
     private val weekStartLatestChoice = HashMap<String, Int>()
-    private val userWriteSeq = AtomicLong(0)
-    private val userWrittenAtSeq = HashMap<String, Long>()
 
     /** Week start chosen for [userId] and not yet saved (tests). */
     internal fun pendingWeekStartChoice(userId: String): Int? =
@@ -1192,7 +1191,6 @@ class SwonalRepository(
         runCatching {
             ensureLocalDatabaseReady()
             val daemonOk = localDaemon.connected.value || _uiStateFlow.value.daemonConnected
-            val userReadSeq = currentUserWriteSeq()
             val state = localEngine.getAppState(daemonConnected = daemonOk)
             val current = _uiStateFlow.value
             // Keep a selection even when its exercise is gone from the library: swapping in another
@@ -1205,7 +1203,7 @@ class SwonalRepository(
             _uiStateFlow.update {
                 it.copy(
                     daemonConnected = daemonOk,
-                    users = mergeRefreshedUsers(state.users, it.users, userReadSeq),
+                    users = mergeRefreshedUsers(state.users, it.users),
                     exercises = state.exercises,
                     exercisesLoaded = true,
                     templates = state.templates,
@@ -3670,27 +3668,27 @@ class SwonalRepository(
     }
 
     private fun updateUserInState(updated: User) {
-        // Marked before publishing, so a refresh that read the users earlier keeps this copy.
-        val seq = userWriteSeq.incrementAndGet()
-        synchronized(userWrittenAtSeq) { userWrittenAtSeq[updated.id] = seq }
         _uiStateFlow.update { st ->
             st.copy(users = st.users.map { if (it.id == updated.id) updated else it })
         }
     }
 
-    /** Counter for [updateUserInState] writes, read by a refresh before it loads the users. */
-    internal fun currentUserWriteSeq(): Long = userWriteSeq.get()
-
     /**
-     * The users a refresh publishes: [fresh] (read when [userWriteSeq] was [readSeq]), except a
-     * user saved after that read keeps its [current] copy, so an older snapshot can't undo a save
-     * (e.g. Week Starts On flipping back until the next refresh).
+     * The users a refresh publishes: the rows it read ([fresh]), except where the on-screen copy
+     * ([current]) has a newer revision (its saved time, the same last-write-wins revision sync
+     * uses). That happens when a save committed after the refresh read its rows, so an older
+     * snapshot can't undo the save; a row the database already holds newer (e.g. a later sync
+     * winner) is published. A tie or an unreadable time takes the database row.
      */
-    internal fun mergeRefreshedUsers(fresh: List<User>, current: List<User>, readSeq: Long): List<User> {
-        val newer = synchronized(userWrittenAtSeq) { userWrittenAtSeq.filterValues { it > readSeq }.keys }
-        if (newer.isEmpty()) return fresh
+    internal fun mergeRefreshedUsers(fresh: List<User>, current: List<User>): List<User> {
+        if (current.isEmpty()) return fresh
         val currentById = current.associateBy { it.id }
-        return fresh.map { u -> if (u.id in newer) currentById[u.id] ?: u else u }
+        return fresh.map { u ->
+            val c = currentById[u.id] ?: return@map u
+            val currentRev = IsoTime.parseUtcMs(c.updatedAt, Long.MIN_VALUE)
+            val freshRev = IsoTime.parseUtcMs(u.updatedAt, Long.MIN_VALUE)
+            if (currentRev != Long.MIN_VALUE && currentRev > freshRev) c else u
+        }
     }
 
     // --- Workouts, Routines, Sets & Rest Timer ---
