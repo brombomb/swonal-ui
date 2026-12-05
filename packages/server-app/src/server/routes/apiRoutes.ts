@@ -1095,21 +1095,37 @@ const PUBLIC_USER_SELECT = {
 
   router.post('/sessions/:id/complete', async (req, res, next) => {
     try {
-      const completed = await prisma.workoutSession.update({
-        where: { id: req.params.id },
-        data: { completedAt: new Date() },
-        include: {
-          template: { select: { name: true } },
-          setLogs: {
-            include: {
-              exercise: { select: { name: true, muscleGroup: true, accessory: true } },
-            },
-            orderBy: { timestamp: 'asc' },
+      const include = {
+        template: { select: { name: true } },
+        setLogs: {
+          include: {
+            exercise: { select: { name: true, muscleGroup: true, accessory: true } },
           },
+          orderBy: { timestamp: 'asc' as const },
         },
+      };
+      // Only an unfinished session is marked finished. A Finish retried after a lost reply (or a second
+      // browser's Finish) then does not post the finished workout to Home Assistant and Nostr a second time.
+      // One conditional write also settles two Finishes that arrive together, so exactly one of them does the work.
+      const marked = await prisma.workoutSession.updateMany({
+        where: { id: req.params.id, completedAt: null },
+        data: { completedAt: new Date() },
       });
-      sessionCoordinator.setActiveSession(null, null);
-      sessionCoordinator.setRestTimer(null);
+      const completed = await prisma.workoutSession.findUniqueOrThrow({
+        where: { id: req.params.id },
+        include,
+      });
+      // The workout shown ends only if it is the one finished, whether this call marked it or it was already
+      // marked (a kiosk sync can mark it without ending it here). Finishing an older, unfinished workout leaves
+      // a workout started since active, with its rest timer.
+      if (sessionCoordinator.getState().activeSessionId === req.params.id) {
+        sessionCoordinator.setActiveSession(null, null);
+        sessionCoordinator.setRestTimer(null);
+      }
+      if (marked.count === 0) {
+        res.json(completed);
+        return;
+      }
       void homeAssistantBus.publishSessionEvent('workout_completed', {
         userId: completed.userId,
         sessionId: completed.id,
