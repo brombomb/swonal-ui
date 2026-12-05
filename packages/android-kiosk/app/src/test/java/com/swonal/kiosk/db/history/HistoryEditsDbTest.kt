@@ -121,6 +121,18 @@ class HistoryEditsDbTest {
     }
 
     @Test
+    fun `an edit can't exceed 200 lb with the mode's extra load`() = runBlocking {
+        val f = fixture()
+        val set = f.db.insertSetAndEvaluatePr(f.old, f.alex, f.ex, 1, "eccentric", 25, 100.0, 5, 500.0, null, 100.0)!!.setLog.id
+        assertEquals(HistoryEditStatus.INVALID, f.db.editHistorySet(set, 170.0, null, null).status, "170 + 25% = 212.5 lb")
+        assertEquals(HistoryEditStatus.DONE, f.db.editHistorySet(set, 160.0, null, null).status, "160 + 25% = 200 lb")
+        assertEquals(HistoryEditStatus.DONE, f.db.editHistorySet(set, null, 8, null).status, "reps alone are always fine")
+        val standard = f.log(f.alex, 100.0, 5)
+        assertEquals(HistoryEditStatus.DONE, f.db.editHistorySet(standard, 200.0, null, null).status)
+        f.db.close()
+    }
+
+    @Test
     fun `bad values are refused and change nothing`() = runBlocking {
         val f = fixture()
         val set = f.log(f.alex, 100.0, 5)

@@ -1731,7 +1731,6 @@ class SwonalDatabase(
                 "catalog_key, catalog_rev, muscle_groups, place, sides, tracking"
         /** Number of columns in [EXERCISE_COLUMNS]. */
         const val EXERCISE_COLUMN_COUNT = 19
-        val EXERCISE_COLUMNS_EX: String = EXERCISE_COLUMNS.split(", ").joinToString(", ") { "ex.$it" }
     }
 
     /**

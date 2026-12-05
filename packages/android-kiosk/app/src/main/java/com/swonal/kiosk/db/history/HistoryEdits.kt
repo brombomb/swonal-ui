@@ -29,7 +29,7 @@ enum class HistoryEditStatus {
     /** It belongs to the workout in progress. */
     IN_PROGRESS,
 
-    /** Bad values: no change asked for, weight outside 0–200 lb, or reps outside 1–500. */
+    /** Bad values: no change asked for, weight outside 0–200 lb (with the mode's extra load), or reps outside 1–500. */
     INVALID
 }
 
@@ -64,7 +64,9 @@ private class LiveSet(
     val weightLb: Double,
     val reps: Int,
     val volumeLb: Double,
-    val updatedAtMs: Long
+    val updatedAtMs: Long,
+    val mode: String,
+    val modifierPct: Int
 )
 
 /**
@@ -76,13 +78,14 @@ private fun stampAfter(lastChangeMs: Long): Long = maxOf(System.currentTimeMilli
 /** A live set in a live workout, with its lifter (a set with no lifter belongs to the workout's). */
 private fun liveSetUnlocked(c: SQLiteConnection, setLogId: String): LiveSet? = c.prepare(
     """
-    SELECT sl.session_id, COALESCE(sl.user_id, ws.user_id), sl.exercise_id, sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.updated_at_ms
+    SELECT sl.session_id, COALESCE(sl.user_id, ws.user_id), sl.exercise_id, sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.updated_at_ms,
+           sl.mode, sl.modifier_pct
     FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
     WHERE sl.id = ? AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
     """.trimIndent()
 ).useStmt { s ->
     s.bindText(1, setLogId)
-    if (s.step()) LiveSet(s.getText(0), s.getText(1), s.getText(2), s.getDouble(3), s.getInt(4), s.getDouble(5), s.getLong(6)) else null
+    if (s.step()) LiveSet(s.getText(0), s.getText(1), s.getText(2), s.getDouble(3), s.getInt(4), s.getDouble(5), s.getLong(6), s.getText(7), s.getInt(8)) else null
 }
 
 private fun SQLiteConnection.update(sql: String, vararg args: Any?): Int {
@@ -145,7 +148,8 @@ private fun sessionStateUnlocked(c: SQLiteConnection, sessionId: String): Boolea
 
 /**
  * Changes a set's weight and/or reps (null keeps it) and recomputes its volume. Weight is the base
- * weight the lifter set: 0–200 lb (0 = bodyweight). Reps are 1–[MAX_EDIT_REPS]; to remove a set, delete it.
+ * weight the lifter set: 0–200 lb (0 = bodyweight), less in a mode that adds load, so base plus the
+ * mode's extra stays within 200 lb. Reps are 1–[MAX_EDIT_REPS]; to remove a set, delete it.
  */
 suspend fun SwonalDatabase.editHistorySet(
     setLogId: String,
@@ -161,6 +165,11 @@ suspend fun SwonalDatabase.editHistorySet(
     if (reps != null && reps !in 1..MAX_EDIT_REPS) return@withTx HistoryEditResult(HistoryEditStatus.INVALID)
     val set = liveSetUnlocked(c, setLogId) ?: return@withTx HistoryEditResult(HistoryEditStatus.NOT_FOUND)
     if (set.sessionId == activeSessionId) return@withTx HistoryEditResult(HistoryEditStatus.IN_PROGRESS)
+    // A mode that adds load (eccentric, chains, ...) caps the base weight as logging does: base
+    // weight plus the mode's extra can't exceed 200 lb.
+    if (weightLb != null && weightLb * (1.0 + Units.effectiveModifierPct(set.mode, set.modifierPct) / 100.0) > Units.MAX_WEIGHT_LB + 1e-6) {
+        return@withTx HistoryEditResult(HistoryEditStatus.INVALID)
+    }
 
     val newWeight = weightLb ?: set.weightLb
     val newReps = reps ?: set.reps
