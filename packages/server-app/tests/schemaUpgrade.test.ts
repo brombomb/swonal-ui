@@ -5,7 +5,7 @@ import path from 'path';
 import { PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CATALOG_EXERCISES, reconcileExerciseCatalog } from '../src/server/services/exerciseCatalog';
-import { ensureExerciseColumns } from '../src/server/services/schemaUpgrade';
+import { ensureExerciseColumns, runStartupSchemaUpgrades } from '../src/server/services/schemaUpgrade';
 
 const SERVER_DIR = path.resolve(__dirname, '..');
 const ADDED = ['catalogKey', 'catalogRev', 'catalogHash', 'catalogAppliedAt', 'muscleGroups', 'place', 'sides', 'tracking'];
@@ -83,5 +83,28 @@ describe('Exercise columns added at startup (no prisma db push)', () => {
   it('the catalog then applies on the upgraded table', async () => {
     const result = await reconcileExerciseCatalog(db, { log: { log: () => {}, warn: () => {} } });
     expect(result).toMatchObject({ inserted: CATALOG_EXERCISES.length, errors: [] });
+  });
+});
+
+// Both entry points (HTTP and MCP stdio) run these; a User failure must stop startup in both.
+describe('runStartupSchemaUpgrades', () => {
+  const failingClient = (failOn: 'Exercise' | 'User') =>
+    ({
+      $queryRawUnsafe: async (sql: string) => {
+        if (sql.includes(`"${failOn}"`)) throw new Error(`locked: ${failOn}`);
+        return [{ name: 'id' }];
+      },
+      $executeRawUnsafe: async () => 0,
+    }) as unknown as PrismaClient;
+  const quiet = () => {};
+
+  it('rethrows a failed User upgrade', async () => {
+    await expect(runStartupSchemaUpgrades(failingClient('User'), quiet, quiet)).rejects.toThrow('locked: User');
+  });
+
+  it('logs a failed Exercise upgrade and carries on to User', async () => {
+    const errors: string[] = [];
+    await expect(runStartupSchemaUpgrades(failingClient('Exercise'), quiet, (m) => errors.push(m))).resolves.toBeUndefined();
+    expect(errors).toEqual(['[schema] adding Exercise columns failed:']);
   });
 });

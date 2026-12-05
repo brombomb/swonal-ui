@@ -68,3 +68,28 @@ export async function ensureUserColumns(
   if (added.length > 0) log(`[schema] added User columns: ${added.join(', ')}`);
   return added;
 }
+
+/**
+ * The startup column upgrades, shared by the HTTP server and the MCP stdio entry so they fail the
+ * same way. A failed Exercise upgrade is logged and startup continues (the server still runs on the
+ * columns it has). A failed User upgrade is fatal: Prisma selects User.weekStart on every user read,
+ * so without it /api/users, /api/state, sync pull/restore and MCP user lookups would fail until the
+ * next restart; it rethrows and the caller doesn't start.
+ */
+export async function runStartupSchemaUpgrades(
+  client: PrismaClient,
+  log: (message: string) => void = console.log,
+  logError: (message: string, err: unknown) => void = console.error
+): Promise<void> {
+  try {
+    await ensureExerciseColumns(client, log);
+  } catch (err) {
+    logError('[schema] adding Exercise columns failed:', err);
+  }
+  try {
+    await ensureUserColumns(client, log);
+  } catch (err) {
+    logError('[schema] adding User columns failed; not starting:', err);
+    throw err;
+  }
+}
