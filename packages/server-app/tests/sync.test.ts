@@ -2,12 +2,13 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import WebSocket from 'ws';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_USERS } from '../prisma/seed';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
-import { queueWorkoutForSession } from '../src/server/mcp/mcpServer';
+import { clearPendingQueuedWorkout, getUserStrengthHistory, queueWorkoutForSession } from '../src/server/mcp/mcpServer';
 import { createRotatingSqliteBackup } from '../src/server/services/backupService';
+import { sessionCoordinator } from '../src/server/services/sessionState';
 
 describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
   let srv: SwonalServerHandle;
@@ -157,6 +158,170 @@ describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
     expect(pr?.oneRepMaxEst).toBeGreaterThanOrEqual(266.7);
   });
 
+  it("stores a pushed set's own lifter, keeps it null when an older kiosk omits it, and returns it on pull", async () => {
+    const bench = await prisma.exercise.findUniqueOrThrow({ where: { name: 'Bench Press' } });
+    const stamp = Date.now();
+    const sessId = `sync-lifter-sess-${stamp}`;
+    createdSessionIds.push(sessId);
+    const set = (id: string, extra: Record<string, unknown>) => ({
+      id,
+      sessionId: sessId,
+      exerciseId: bench.id,
+      setNumber: 1,
+      weightLb: 50,
+      repsCompleted: 5,
+      volumeLb: 250,
+      timestamp: new Date(stamp).toISOString(),
+      updatedAtMs: stamp,
+      ...extra,
+    });
+    const res = await fetch(`${baseUrl}/api/sync/push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'tonal-test-lifter',
+        sessions: [
+          { id: sessId, userId: DEFAULT_USERS.USER_ONE_ID, startedAt: new Date(stamp).toISOString(), updatedAtMs: stamp },
+        ],
+        setLogs: [
+          set(`sync-lifter-partner-${stamp}`, { userId: DEFAULT_USERS.USER_TWO_ID }),
+          set(`sync-lifter-old-${stamp}`, {}),
+          set(`sync-lifter-null-${stamp}`, { userId: null }),
+        ],
+      }),
+    });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { acceptedCounts: Record<string, number> }).acceptedCounts.setLogs).toBe(3);
+
+    const pull = await fetch(`${baseUrl}/api/sync/pull?since=0`);
+    expect(pull.status).toBe(200);
+    const pulled = (await pull.json()) as { setLogs: Array<{ id: string; userId?: string | null }> };
+    const byId = new Map(pulled.setLogs.map((l) => [l.id, l]));
+    expect(byId.get(`sync-lifter-partner-${stamp}`)?.userId).toBe(DEFAULT_USERS.USER_TWO_ID);
+    expect(byId.get(`sync-lifter-old-${stamp}`)?.userId).toBeNull();
+    expect(byId.get(`sync-lifter-null-${stamp}`)?.userId).toBeNull();
+
+    // A push naming another session doesn't fill the lifter of an existing set.
+    const otherSession = `sync-lifter-other-${stamp}`;
+    await fetch(`${baseUrl}/api/sync/push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'tonal-test-lifter',
+        setLogs: [{ ...set(`sync-lifter-old-${stamp}`, { userId: DEFAULT_USERS.USER_ONE_ID }), sessionId: otherSession }],
+      }),
+    });
+    expect((await prisma.setLog.findUniqueOrThrow({ where: { id: `sync-lifter-old-${stamp}` } })).userId).toBeNull();
+
+    // A re-push fills in a lifter the server never stored, but never replaces a stored one.
+    const again = await fetch(`${baseUrl}/api/sync/push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'tonal-test-lifter',
+        setLogs: [
+          set(`sync-lifter-old-${stamp}`, { userId: DEFAULT_USERS.USER_TWO_ID }),
+          set(`sync-lifter-partner-${stamp}`, { userId: DEFAULT_USERS.USER_ONE_ID }),
+        ],
+      }),
+    });
+    expect(again.status).toBe(200);
+    const stored = await prisma.setLog.findMany({
+      where: { id: { in: [`sync-lifter-old-${stamp}`, `sync-lifter-partner-${stamp}`] } },
+      select: { id: true, userId: true },
+    });
+    const storedById = new Map(stored.map((l) => [l.id, l.userId]));
+    expect(storedById.get(`sync-lifter-old-${stamp}`)).toBe(DEFAULT_USERS.USER_TWO_ID);
+    expect(storedById.get(`sync-lifter-partner-${stamp}`)).toBe(DEFAULT_USERS.USER_TWO_ID);
+  });
+
+  it('stores an unknown pushed lifter as none, so a later push naming a known profile fills it', async () => {
+    const bench = await prisma.exercise.findUniqueOrThrow({ where: { name: 'Bench Press' } });
+    const stamp = Date.now();
+    const sessId = `sync-ghost-sess-${stamp}`;
+    createdSessionIds.push(sessId);
+    const setId = `sync-ghost-set-${stamp}`;
+    const set = (userId: string) => ({
+      id: setId,
+      sessionId: sessId,
+      exerciseId: bench.id,
+      setNumber: 1,
+      weightLb: 50,
+      repsCompleted: 5,
+      volumeLb: 250,
+      timestamp: new Date(stamp).toISOString(),
+      updatedAtMs: stamp,
+      userId,
+    });
+    const push = (body: Record<string, unknown>) =>
+      fetch(`${baseUrl}/api/sync/push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: 'tonal-test-ghost', ...body }),
+      });
+    const stored = async () => (await prisma.setLog.findUniqueOrThrow({ where: { id: setId } })).userId;
+
+    const first = await push({
+      sessions: [
+        { id: sessId, userId: DEFAULT_USERS.USER_ONE_ID, startedAt: new Date(stamp).toISOString(), updatedAtMs: stamp },
+      ],
+      setLogs: [set('missing-lifter')],
+    });
+    expect(first.status).toBe(200);
+    expect(await stored()).toBeNull();
+
+    // An unknown lifter doesn't fill it either; a known one does.
+    expect((await push({ setLogs: [set('still-missing')] })).status).toBe(200);
+    expect(await stored()).toBeNull();
+    expect((await push({ setLogs: [set(DEFAULT_USERS.USER_TWO_ID)] })).status).toBe(200);
+    expect(await stored()).toBe(DEFAULT_USERS.USER_TWO_ID);
+  });
+
+  it("MCP strength history lists a set under its own lifter, not the session's owner", async () => {
+    const bench = await prisma.exercise.findUniqueOrThrow({ where: { name: 'Bench Press' } });
+    const stamp = Date.now();
+    const sessId = `mcp-lifter-sess-${stamp}`;
+    createdSessionIds.push(sessId);
+    const set = (id: string, userId: string | null) => ({
+      id,
+      sessionId: sessId,
+      exerciseId: bench.id,
+      setNumber: 1,
+      weightLb: 50,
+      repsCompleted: 5,
+      volumeLb: 250,
+      timestamp: new Date(stamp).toISOString(),
+      updatedAtMs: stamp,
+      userId,
+    });
+    const res = await fetch(`${baseUrl}/api/sync/push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'tonal-test-mcp-lifter',
+        sessions: [
+          { id: sessId, userId: DEFAULT_USERS.USER_ONE_ID, startedAt: new Date(stamp).toISOString(), updatedAtMs: stamp },
+        ],
+        setLogs: [
+          set(`mcp-partner-${stamp}`, DEFAULT_USERS.USER_TWO_ID),
+          set(`mcp-owner-${stamp}`, DEFAULT_USERS.USER_ONE_ID),
+          set(`mcp-old-${stamp}`, null),
+        ],
+      }),
+    });
+    expect(res.status).toBe(200);
+
+    const historyIds = async (userId: string) =>
+      (await getUserStrengthHistory({ userId, exerciseId: bench.id, limit: 50 })).recentLogs.map((l) => l.id);
+    const partner = await historyIds(DEFAULT_USERS.USER_TWO_ID);
+    const owner = await historyIds(DEFAULT_USERS.USER_ONE_ID);
+    expect(partner).toContain(`mcp-partner-${stamp}`);
+    expect(partner).not.toContain(`mcp-old-${stamp}`);
+    expect(owner).not.toContain(`mcp-partner-${stamp}`);
+    // A set with no recorded lifter belongs to the session's owner.
+    expect(owner).toEqual(expect.arrayContaining([`mcp-owner-${stamp}`, `mcp-old-${stamp}`]));
+  });
+
   it('persists MCP queued workouts while Tonal is offline and delivers via pull & /ws/sync', async () => {
     const seededTpl = await prisma.workoutTemplate.findFirst({ where: { deletedAt: null } });
     expect(seededTpl).not.toBeNull();
@@ -221,6 +386,140 @@ describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
     const pullAfter = await fetch(`${baseUrl}/api/sync/pull?since=0`);
     const afterJson = (await pullAfter.json()) as { pendingQueuedWorkout: unknown };
     expect(afterJson.pendingQueuedWorkout).toBeNull();
+  });
+
+  it('clears a queued workout on /ws only when clear_queued_workout names it by queuedAt', async () => {
+    const seededTpl = await prisma.workoutTemplate.findFirst({ where: { deletedAt: null } });
+    expect(seededTpl).not.toBeNull();
+    const queue = () =>
+      queueWorkoutForSession({ userId: DEFAULT_USERS.USER_ONE_ID, templateId: seededTpl!.id });
+
+    // A starts on the kiosk; B is queued before A's clear reaches the server.
+    const a = await queue();
+    let b = await queue();
+    while (b.queuedAt === a.queuedAt) b = await queue();
+
+    const ws = new WebSocket(`${wsUrl}/ws`);
+    await new Promise<void>((resolve, reject) => {
+      ws.once('open', () => resolve());
+      ws.once('error', reject);
+    });
+    // The server handles /ws messages in order and answers ping at once, so the pong means the
+    // clear before it was handed to the queue lock; the no-op clear after it waits for that lock.
+    const send = async (msg: Record<string, unknown>) => {
+      const pong = new Promise<void>((resolve) => {
+        const onMessage = (raw: WebSocket.RawData) => {
+          if (raw.toString().includes('"pong"')) {
+            ws.off('message', onMessage);
+            resolve();
+          }
+        };
+        ws.on('message', onMessage);
+      });
+      ws.send(JSON.stringify(msg));
+      ws.send(JSON.stringify({ type: 'ping' }));
+      await pong;
+      await clearPendingQueuedWorkout('1999-01-01T00:00:00.000Z');
+    };
+    const pendingQueuedAt = async () => {
+      const res = await fetch(`${baseUrl}/api/sync/pull?since=0`);
+      const json = (await res.json()) as { pendingQueuedWorkout: { queuedAt: string } | null };
+      return json.pendingQueuedWorkout?.queuedAt ?? null;
+    };
+
+    try {
+      // A's clear leaves B queued, in the database and in the session state.
+      await send({ type: 'clear_queued_workout', queuedAt: a.queuedAt });
+      expect(await pendingQueuedAt()).toBe(b.queuedAt);
+      expect(sessionCoordinator.getState().queuedWorkout?.queuedAt).toBe(b.queuedAt);
+
+      // B's own clear clears it.
+      await send({ type: 'clear_queued_workout', queuedAt: b.queuedAt });
+      expect(await pendingQueuedAt()).toBeNull();
+      expect(sessionCoordinator.getState().queuedWorkout).toBeNull();
+
+      // A clear with no queuedAt (a user's dismiss, an older client) clears whatever is queued.
+      const c = await queue();
+      expect(await pendingQueuedAt()).toBe(c.queuedAt);
+      await send({ type: 'clear_queued_workout' });
+      expect(await pendingQueuedAt()).toBeNull();
+      expect(sessionCoordinator.getState().queuedWorkout).toBeNull();
+    } finally {
+      ws.close();
+    }
+  });
+
+  it('gives two workouts queued in the same millisecond different queuedAt, so a clear for one keeps the other', async () => {
+    const seededTpl = await prisma.workoutTemplate.findFirst({ where: { deletedAt: null } });
+    expect(seededTpl).not.toBeNull();
+    const queue = () =>
+      queueWorkoutForSession({ userId: DEFAULT_USERS.USER_ONE_ID, templateId: seededTpl!.id });
+
+    // Freeze only Date, at the real now so later queuedAt values stay near the real clock:
+    // prisma, sockets and the queue lock still run on real timers.
+    const frozenAt = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(frozenAt);
+      const a = await queue();
+      const b = await queue();
+      expect(b.queuedAt).not.toBe(a.queuedAt);
+      expect(Date.parse(b.queuedAt)).toBeGreaterThan(Date.parse(a.queuedAt));
+
+      // A delayed clear for A must not take B with it.
+      await clearPendingQueuedWorkout(a.queuedAt);
+      expect(sessionCoordinator.getState().queuedWorkout?.queuedAt).toBe(b.queuedAt);
+      const row = await prisma.appSetting.findUnique({ where: { key: 'pending_queued_workout' } });
+      expect((JSON.parse(row!.value) as { queuedAt: string }).queuedAt).toBe(b.queuedAt);
+
+      // A clear with no queuedAt (a user's dismiss, an older client) still clears whatever is queued.
+      await clearPendingQueuedWorkout();
+      expect(sessionCoordinator.getState().queuedWorkout).toBeNull();
+      expect(await prisma.appSetting.findUnique({ where: { key: 'pending_queued_workout' } })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('after a restart with the clock moved back, queues a later queuedAt than the pending one, so a clear for it keeps the new one', async () => {
+    const seededTpl = await prisma.workoutTemplate.findFirst({ where: { deletedAt: null } });
+    expect(seededTpl).not.toBeNull();
+    const queue = () =>
+      queueWorkoutForSession({ userId: DEFAULT_USERS.USER_ONE_ID, templateId: seededTpl!.id });
+
+    // A was queued before a restart at T, later than anything this process has issued. After the
+    // restart only the stored row is left: the in-memory queue is empty and the issue counter is
+    // below T, as a fresh one is. The clock now reads T, or before it.
+    const base = await queue();
+    const realNow = Date.now();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      for (const [hoursAhead, clockBackMs] of [
+        [1, 0],
+        [2, 5000],
+      ]) {
+        const t = realNow + hoursAhead * 60 * 60 * 1000;
+        const a = { ...base, queuedAt: new Date(t).toISOString() };
+        await prisma.appSetting.update({
+          where: { key: 'pending_queued_workout' },
+          data: { value: JSON.stringify(a) },
+        });
+        sessionCoordinator.clearQueuedWorkout();
+
+        vi.setSystemTime(t - clockBackMs);
+        const b = await queue();
+        expect(Date.parse(b.queuedAt)).toBeGreaterThan(Date.parse(a.queuedAt));
+
+        // A delayed clear for A must not take B with it.
+        await clearPendingQueuedWorkout(a.queuedAt);
+        expect(sessionCoordinator.getState().queuedWorkout?.queuedAt).toBe(b.queuedAt);
+        const row = await prisma.appSetting.findUnique({ where: { key: 'pending_queued_workout' } });
+        expect((JSON.parse(row!.value) as { queuedAt: string }).queuedAt).toBe(b.queuedAt);
+      }
+    } finally {
+      vi.useRealTimers();
+      await clearPendingQueuedWorkout();
+    }
   });
 
   it('propagates soft-delete tombstones via /api/sync/pull and /api/sync/restore-bundle and creates rotating SQLite backups', async () => {

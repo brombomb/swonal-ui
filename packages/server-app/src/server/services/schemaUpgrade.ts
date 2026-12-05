@@ -47,3 +47,52 @@ export async function ensureExerciseColumns(
   }
   return added;
 }
+
+/**
+ * Adds SetLog.userId (the set's own lifter, nullable) for installs that skipped `prisma db push`.
+ * Returns true when it was added. A database without a SetLog table is left alone. If the ALTER fails
+ * because another process (HTTP server and MCP stdio starting together) added the column first, that
+ * counts as done; any other failure rethrows.
+ */
+export async function ensureSetLogColumns(
+  client: PrismaClient,
+  log: (message: string) => void = console.log
+): Promise<boolean> {
+  const hasUserId = async (): Promise<boolean | null> => {
+    const columns = await client.$queryRawUnsafe<Array<{ name: string }>>('PRAGMA table_info("SetLog")');
+    return columns.length === 0 ? null : columns.some((c) => c.name === 'userId');
+  };
+  if ((await hasUserId()) !== false) return false;
+  try {
+    await client.$executeRawUnsafe('ALTER TABLE "SetLog" ADD COLUMN "userId" TEXT');
+  } catch (err) {
+    if (await hasUserId()) return false;
+    throw err;
+  }
+  log('[schema] added SetLog columns: userId');
+  return true;
+}
+
+/**
+ * The startup column upgrades, shared by the HTTP server and the MCP stdio entry so they fail the
+ * same way. A failed Exercise upgrade is logged and startup continues (the server still runs on the
+ * columns it has). A failed SetLog upgrade is fatal: without SetLog.userId every set read and write
+ * would fail until the next restart, so it rethrows and the caller doesn't start.
+ */
+export async function runStartupSchemaUpgrades(
+  client: PrismaClient,
+  log: (message: string) => void = console.log,
+  logError: (message: string, err: unknown) => void = console.error
+): Promise<void> {
+  try {
+    await ensureExerciseColumns(client, log);
+  } catch (err) {
+    logError('[schema] adding Exercise columns failed:', err);
+  }
+  try {
+    await ensureSetLogColumns(client, log);
+  } catch (err) {
+    logError('[schema] adding SetLog columns failed; not starting:', err);
+    throw err;
+  }
+}

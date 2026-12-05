@@ -186,7 +186,9 @@ data class StoredSetLogSyncRecord(
     val volumeLb: Double = 0.0,
     val rpe: Double? = null,
     val timestamp: String = "",
-    val updatedAtMs: Long = 0L
+    val updatedAtMs: Long = 0L,
+    /** The set's own lifter (partner mode). Null/missing = older peer: use the session owner. */
+    val userId: String? = null
 )
 
 @Serializable

@@ -9,6 +9,7 @@ import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.ExerciseName
 import com.swonal.kiosk.model.MissingExercise
+import com.swonal.kiosk.model.ExercisePref
 import com.swonal.kiosk.model.PersonalRecord
 import com.swonal.kiosk.model.QueuedWorkoutPayload
 import com.swonal.kiosk.model.SessionTemplateSummary
@@ -25,7 +26,9 @@ import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.PlaintextTestCipher
 import com.swonal.kiosk.util.SecretCipher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -49,24 +52,53 @@ class SwonalDatabase(
     private val driver = BundledSQLiteDriver()
     internal val dbMutex = Mutex()
 
+    /**
+     * Whether this instance's first open has already resolved prepared sessions left from an
+     * earlier run (see [sweepPreparedSessionsUnlocked]). Read and written only under [dbMutex].
+     */
+    private var preparedSweepDone = false
+
+    /** Test hook: runs inside [discardPreparedSession]'s transaction, before its DELETE. */
+    @Volatile
+    internal var beforePreparedDiscardForTest: (() -> Unit)? = null
+
+    /** Test hook: runs inside [markSessionDirty]'s transaction, before its UPDATE. */
+    @Volatile
+    internal var beforeMarkSessionDirtyForTest: (() -> Unit)? = null
+
+    /** Test hook: runs in [close] on the closing thread, right before it waits for [dbMutex]. */
+    @Volatile
+    internal var beforeCloseLockForTest: (() -> Unit)? = null
+
     @Volatile
     private var conn: SQLiteConnection? = null
 
-    internal suspend fun <T> withDb(block: (SQLiteConnection) -> T): T = dbMutex.withLock {
-        withContext(Dispatchers.IO) {
+    /**
+     * Set once by [close], under [dbMutex]. After it, [withDb] and [withTx] throw
+     * [DatabaseClosedException] instead of reopening: a closed instance never touches a
+     * connection again.
+     */
+    @Volatile
+    private var closed = false
+
+    // The lock is taken and released on Dispatchers.IO, so releasing it never waits for the
+    // caller's own thread: a [close] blocking that thread (the main thread, say) can't deadlock.
+    internal suspend fun <T> withDb(block: (SQLiteConnection) -> T): T = withContext(Dispatchers.IO) {
+        dbMutex.withLock {
             val c = ensureOpenUnlocked()
             block(c)
         }
     }
 
-    internal suspend fun <T> withTx(block: (SQLiteConnection) -> T): T = dbMutex.withLock {
-        withContext(Dispatchers.IO) {
+    internal suspend fun <T> withTx(block: (SQLiteConnection) -> T): T = withContext(Dispatchers.IO) {
+        dbMutex.withLock {
             val c = ensureOpenUnlocked()
             inTxUnlocked(c) { block(c) }
         }
     }
 
     private fun ensureOpenUnlocked(): SQLiteConnection {
+        if (closed) throw DatabaseClosedException()
         conn?.let { return it }
         if (dbPath != ":memory:") {
             File(dbPath).parentFile?.mkdirs()
@@ -77,6 +109,10 @@ class SwonalDatabase(
         opened.execSQL("PRAGMA foreign_keys = ON;")
         opened.execSQL("PRAGMA busy_timeout = 5000;")
         migrateSchemaUnlocked(opened)
+        if (!preparedSweepDone) {
+            preparedSweepDone = true
+            runCatching { sweepPreparedSessionsUnlocked(opened) }
+        }
         conn = opened
         return opened
     }
@@ -180,6 +216,8 @@ class SwonalDatabase(
             );
             """.trimIndent()
         )
+        // Existing installs: 1 = a prepared start not yet admitted (see createSession).
+        ensureColumnUnlocked(c, "workout_sessions", "prepared", "INTEGER NOT NULL DEFAULT 0")
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS set_logs (
@@ -275,13 +313,110 @@ class SwonalDatabase(
             );
             """.trimIndent()
         )
+        c.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS exercise_settings (
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                exercise_id TEXT NOT NULL REFERENCES exercises(id) ON DELETE CASCADE,
+                scope TEXT NOT NULL DEFAULT 'free',
+                weight_lb REAL NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'standard',
+                modifier_pct INTEGER NOT NULL DEFAULT 0,
+                accessory TEXT NOT NULL DEFAULT 'HANDLES',
+                last_reps INTEGER,
+                last_target_reps INTEGER,
+                updated_at TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(user_id, exercise_id, scope)
+            );
+            """.trimIndent()
+        )
+        // Pre-release builds of remembered settings used one row per (lifter, exercise) in exercise_prefs.
+        // Carry those rows over (Free Lift rows, and routine rows under their rep goal), then drop it.
+        if (tableExistsUnlocked(c, "exercise_prefs")) {
+            c.execSQL(
+                """
+                INSERT OR IGNORE INTO exercise_settings(
+                    user_id, exercise_id, scope, weight_lb, mode, modifier_pct, accessory,
+                    last_reps, last_target_reps, updated_at, updated_at_ms
+                )
+                SELECT user_id, exercise_id,
+                       CASE WHEN last_target_reps IS NULL THEN 'free' ELSE 'routine:' || last_target_reps END,
+                       weight_lb, mode, modifier_pct, accessory, last_reps, last_target_reps, updated_at, updated_at_ms
+                FROM exercise_prefs
+                WHERE user_id IN (SELECT id FROM users) AND exercise_id IN (SELECT id FROM exercises);
+                """.trimIndent()
+            )
+            // A routine row's attachment is the lifter's last one on the exercise too: the routine scope above
+            // doesn't feed the remembered attachment, so it also goes into the attachment scope (the newest such
+            // row per lifter and exercise; an attachment row already there wins).
+            c.execSQL(
+                """
+                INSERT OR IGNORE INTO exercise_settings(
+                    user_id, exercise_id, scope, weight_lb, mode, modifier_pct, accessory,
+                    last_reps, last_target_reps, updated_at, updated_at_ms
+                )
+                SELECT p.user_id, p.exercise_id, 'attachment', p.weight_lb, 'standard', 0, p.accessory,
+                       NULL, NULL, p.updated_at, p.updated_at_ms
+                FROM exercise_prefs p
+                WHERE p.last_target_reps IS NOT NULL AND TRIM(p.accessory) != ''
+                  AND p.user_id IN (SELECT id FROM users) AND p.exercise_id IN (SELECT id FROM exercises)
+                  AND p.updated_at_ms = (
+                      SELECT MAX(q.updated_at_ms) FROM exercise_prefs q
+                      WHERE q.user_id = p.user_id AND q.exercise_id = p.exercise_id
+                        AND q.last_target_reps IS NOT NULL AND TRIM(q.accessory) != ''
+                  );
+                """.trimIndent()
+            )
+            c.execSQL("DROP TABLE exercise_prefs;")
+        }
+        c.execSQL("CREATE INDEX IF NOT EXISTS idx_exercise_settings_recent ON exercise_settings(user_id, updated_at_ms DESC);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_templates_user ON workout_templates(user_id);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_sessions_user_started ON workout_sessions(user_id, started_at DESC);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_session ON set_logs(session_id, timestamp ASC);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_exercise ON set_logs(exercise_id, timestamp DESC);")
+        // Each set records its own lifter (partner mode logs several lifters into one session).
+        // Existing rows get their session's owner, flagged as inferred (user_id_inferred = 1) so a
+        // later pull that carries the real lifter can replace it; the back-fill doesn't mark rows dirty.
+        ensureColumnUnlocked(c, "set_logs", "user_id", "TEXT")
+        ensureColumnUnlocked(c, "set_logs", "user_id_inferred", "INTEGER NOT NULL DEFAULT 0")
+        c.execSQL(
+            "UPDATE set_logs SET user_id = (SELECT ws.user_id FROM workout_sessions ws WHERE ws.id = set_logs.session_id), user_id_inferred = 1 WHERE user_id IS NULL;"
+        )
+        c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_user_time ON set_logs(user_id, timestamp);")
+        // A lifter's sets of one exercise, newest last (the "Last time" line; same definition as the
+        // history data layer's, so whichever lands first creates it).
+        c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_user_ex_time ON set_logs(user_id, exercise_id, timestamp);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_friends_user ON friends(user_id);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_friend_act_created ON friend_activities(created_at DESC);")
     }
+
+    /**
+     * Resolves prepared sessions (`prepared = 1`) left by an earlier run that stopped between a
+     * start's prepare and its admit or discard: one with no sets is deleted, one with sets is
+     * admitted and marked for sync. Runs once per instance, on its first open under [dbMutex],
+     * before this instance can have created a prepared row of its own, so it never touches a start
+     * in flight. The active session is not restored at startup, so no swept row is active. If it
+     * fails, the rows stay hidden and the next launch retries.
+     */
+    private fun sweepPreparedSessionsUnlocked(c: SQLiteConnection) {
+        inTxUnlocked(c) {
+            c.execSQL(
+                """
+                DELETE FROM workout_sessions
+                WHERE prepared = 1
+                  AND NOT EXISTS (SELECT 1 FROM set_logs sl WHERE sl.session_id = workout_sessions.id)
+                """.trimIndent()
+            )
+            c.execSQL("UPDATE workout_sessions SET prepared = 0, dirty_sync = 1 WHERE prepared = 1")
+        }
+    }
+
+    private fun tableExistsUnlocked(c: SQLiteConnection, table: String): Boolean =
+        c.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").useStmt { s ->
+            s.bindText(1, table)
+            s.step()
+        }
 
     private fun ensureColumnUnlocked(c: SQLiteConnection, table: String, column: String, decl: String) {
         val exists = c.prepare("PRAGMA table_info($table)").useStmt { s ->
@@ -1164,8 +1299,18 @@ class SwonalDatabase(
 
     // --- Sessions, Set Logs, PRs & Overload ---
 
-    suspend fun createSession(userId: String, templateId: String?): WorkoutSession = withTx { c ->
-        val id = UUID.randomUUID().toString()
+    /**
+     * Saves a new, empty session for [userId]. [dirty] false saves it as a prepared session (a
+     * start that may still be refused): not marked for sync and with `prepared = 1`, written in the
+     * same INSERT. [listSessions] and the restore bundle leave a prepared session out, and a sync
+     * push never exports it. It stays prepared until [markSessionDirty] admits it once the start
+     * applies, its first set or finish admits it, or [discardPreparedSession] drops it. One left
+     * by a run that stopped in between is resolved on this database's next first open.
+     */
+    suspend fun createSession(userId: String, templateId: String?, dirty: Boolean = true): WorkoutSession =
+        insertSession(UUID.randomUUID().toString(), userId, templateId, dirty)
+
+    private suspend fun insertSession(id: String, userId: String, templateId: String?, dirty: Boolean): WorkoutSession = withTx { c ->
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
         val resolvedTemplateId = if (!templateId.isNullOrBlank()) {
@@ -1181,8 +1326,8 @@ class SwonalDatabase(
         val tplName = resolvedTemplateId.second
         c.prepare(
             """
-            INSERT INTO workout_sessions(id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, dirty_sync)
-            VALUES (?, ?, ?, ?, NULL, 0.0, ?, 1)
+            INSERT INTO workout_sessions(id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, dirty_sync, prepared)
+            VALUES (?, ?, ?, ?, NULL, 0.0, ?, ?, ?)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, id)
@@ -1190,6 +1335,8 @@ class SwonalDatabase(
             bindNullableText(s, 3, effectiveTemplateId)
             s.bindText(4, nowIso)
             s.bindLong(5, nowMs)
+            s.bindLong(6, if (dirty) 1L else 0L)
+            s.bindLong(7, if (dirty) 0L else 1L)
             s.step()
         }
         WorkoutSession(
@@ -1204,6 +1351,11 @@ class SwonalDatabase(
         )
     }
 
+    /**
+     * Lists sessions, newest first. A prepared session whose start is not yet admitted
+     * (`prepared = 1`, see [createSession]) is left out in SQL, before LIMIT, so a page still
+     * fills to [limit].
+     */
     suspend fun listSessions(userId: String? = null, limit: Int = 25): List<WorkoutSession> = withDb { c ->
         val sql = buildString {
             append(
@@ -1213,7 +1365,9 @@ class SwonalDatabase(
                 LEFT JOIN workout_templates wt ON wt.id = ws.template_id
                 """.trimIndent()
             )
-            if (!userId.isNullOrBlank()) append(" WHERE ws.user_id = ?")
+            val where = mutableListOf("ws.prepared = 0")
+            if (!userId.isNullOrBlank()) where += "ws.user_id = ?"
+            append(" WHERE ").append(where.joinToString(" AND "))
             append(" ORDER BY ws.started_at DESC LIMIT ?")
         }
         val rows = mutableListOf<WorkoutSession>()
@@ -1277,7 +1431,7 @@ class SwonalDatabase(
         val out = mutableListOf<SetLog>()
         c.prepare(
             """
-            SELECT sl.id, sl.session_id, ws.user_id, sl.exercise_id, sl.set_number, sl.mode, sl.modifier_pct,
+            SELECT sl.id, sl.session_id, COALESCE(sl.user_id, ws.user_id), sl.exercise_id, sl.set_number, sl.mode, sl.modifier_pct,
                    sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.rpe, sl.timestamp,
                    ex.name, ex.muscle_group, ex.accessory
             FROM set_logs sl
@@ -1324,7 +1478,8 @@ class SwonalDatabase(
 
     suspend fun insertSetAndEvaluatePr(
         sessionId: String,
-        effectiveUserId: String,
+        /** The set's lifter; null means the session owner. */
+        lifterUserId: String?,
         exerciseId: String,
         setNumber: Int,
         mode: String,
@@ -1335,10 +1490,11 @@ class SwonalDatabase(
         rpe: Double?,
         oneRepMaxEst: Double
     ): DbLoggedSetOutcome? = withTx { c ->
-        val sessionExists = c.prepare("SELECT user_id, total_volume FROM workout_sessions WHERE id = ?").useStmt { s ->
+        val sessionOwner = c.prepare("SELECT user_id FROM workout_sessions WHERE id = ?").useStmt { s ->
             s.bindText(1, sessionId)
             if (s.step()) s.getText(0) else null
         } ?: return@withTx null
+        val effectiveUserId = lifterUserId ?: sessionOwner
 
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
@@ -1348,8 +1504,8 @@ class SwonalDatabase(
             """
             INSERT INTO set_logs(
                 id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb,
-                reps_completed, volume_lb, rpe, timestamp, updated_at_ms, dirty_sync
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                reps_completed, volume_lb, rpe, timestamp, updated_at_ms, dirty_sync, user_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, setId)
@@ -1364,6 +1520,7 @@ class SwonalDatabase(
             if (rpe != null) s.bindDouble(10, rpe) else s.bindNull(10)
             s.bindText(11, nowIso)
             s.bindLong(12, nowMs)
+            s.bindText(13, effectiveUserId)
             s.step()
         }
 
@@ -1373,7 +1530,7 @@ class SwonalDatabase(
             if (s.step()) kotlin.math.round(s.getDouble(0) * 10.0) / 10.0 else volumeLb
         }
 
-        c.prepare("UPDATE workout_sessions SET total_volume = ?, updated_at_ms = ?, dirty_sync = 1 WHERE id = ?").useStmt { s ->
+        c.prepare("UPDATE workout_sessions SET total_volume = ?, updated_at_ms = ?, dirty_sync = 1, prepared = 0 WHERE id = ?").useStmt { s ->
             s.bindDouble(1, newTotalVolume)
             s.bindLong(2, nowMs)
             s.bindText(3, sessionId)
@@ -1418,7 +1575,7 @@ class SwonalDatabase(
         val setLog = SetLog(
             id = setId,
             sessionId = sessionId,
-            userId = sessionExists,
+            userId = effectiveUserId,
             exerciseId = exerciseId,
             setNumber = setNumber,
             mode = mode,
@@ -1436,13 +1593,14 @@ class SwonalDatabase(
     /**
      * Removes session [sessionId] if it holds no sets and hasn't been synced yet (dirty_sync = 1).
      * For a workout start that never applied: no event, no sync, nothing in history. A row that
-     * already synced, or that a set reached, is left as it is.
+     * already synced, that a set reached, or that a finish completed (a Finish that landed while a
+     * log was about to drop the session it made: the workout summary shows it), is left as it is.
      */
     suspend fun discardUnusedSession(sessionId: String) = withTx { c ->
         c.prepare(
             """
             DELETE FROM workout_sessions
-            WHERE id = ? AND dirty_sync = 1
+            WHERE id = ? AND dirty_sync = 1 AND completed_at IS NULL
               AND NOT EXISTS (SELECT 1 FROM set_logs WHERE session_id = ?)
             """.trimIndent()
         ).useStmt { s ->
@@ -1453,11 +1611,55 @@ class SwonalDatabase(
         Unit
     }
 
+    /**
+     * Removes a prepared session [sessionId] (saved with `createSession(dirty = false)`) whose start
+     * was refused, if it is still prepared, not marked for sync and holds no sets. Such a row was
+     * never exported, so it is gone from History and from sync alike. A prepared row that survives
+     * the delete (it holds a set) is admitted and marked for sync instead. A row that is no longer
+     * prepared is left as it is. One transaction: if it fails, the row stays prepared (hidden, not
+     * exported) and the next startup sweep resolves it.
+     */
+    suspend fun discardPreparedSession(sessionId: String) = withTx { c ->
+        beforePreparedDiscardForTest?.invoke()
+        c.prepare(
+            """
+            DELETE FROM workout_sessions
+            WHERE id = ? AND prepared = 1 AND dirty_sync = 0
+              AND NOT EXISTS (SELECT 1 FROM set_logs WHERE session_id = ?)
+            """.trimIndent()
+        ).useStmt { s ->
+            s.bindText(1, sessionId)
+            s.bindText(2, sessionId)
+            s.step()
+        }
+        c.prepare("UPDATE workout_sessions SET prepared = 0, dirty_sync = 1, updated_at_ms = ? WHERE id = ? AND prepared = 1").useStmt { s ->
+            s.bindLong(1, System.currentTimeMillis())
+            s.bindText(2, sessionId)
+            s.step()
+        }
+        Unit
+    }
+
+    /**
+     * Admits session [sessionId] (a prepared session once its start applied): marks it for the next
+     * sync push and clears `prepared`, in one UPDATE, so [listSessions] shows it. If this fails the
+     * row stays prepared; its first set or finish admits it, or the next startup sweep drops it.
+     */
+    suspend fun markSessionDirty(sessionId: String) = withTx { c ->
+        beforeMarkSessionDirtyForTest?.invoke()
+        c.prepare("UPDATE workout_sessions SET dirty_sync = 1, prepared = 0, updated_at_ms = ? WHERE id = ?").useStmt { s ->
+            s.bindLong(1, System.currentTimeMillis())
+            s.bindText(2, sessionId)
+            s.step()
+        }
+        Unit
+    }
+
     suspend fun markSessionCompleted(sessionId: String): WorkoutSession? = withTx { c ->
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
         c.prepare(
-            "UPDATE workout_sessions SET completed_at = COALESCE(completed_at, ?), updated_at_ms = ?, dirty_sync = 1 WHERE id = ?"
+            "UPDATE workout_sessions SET completed_at = COALESCE(completed_at, ?), updated_at_ms = ?, dirty_sync = 1, prepared = 0 WHERE id = ?"
         ).useStmt { s ->
             s.bindText(1, nowIso)
             s.bindLong(2, nowMs)
@@ -1546,15 +1748,132 @@ class SwonalDatabase(
         }
     }
 
+    private fun readExercisePref(s: SQLiteStatement): ExercisePref = ExercisePref(
+        userId = s.getText(0),
+        exerciseId = s.getText(1),
+        weightLb = s.getDouble(2),
+        mode = s.getText(3),
+        modifierPct = s.getLong(4).toInt(),
+        accessory = s.getText(5),
+        lastReps = if (s.isNull(6)) null else s.getLong(6).toInt(),
+        lastTargetReps = if (s.isNull(7)) null else s.getLong(7).toInt(),
+        updatedAt = s.getText(8),
+        scope = s.getText(9)
+    )
+
+    private val exercisePrefColumns =
+        "user_id, exercise_id, weight_lb, mode, modifier_pct, accessory, last_reps, last_target_reps, updated_at, scope"
+
+    /** The lifter's remembered settings for an exercise in one [scope] (Free Lift, or a routine rep goal). */
+    suspend fun getExercisePref(userId: String, exerciseId: String, scope: String): ExercisePref? = withDb { c ->
+        c.prepare(
+            "SELECT $exercisePrefColumns FROM exercise_settings WHERE user_id = ? AND exercise_id = ? AND scope = ?"
+        ).useStmt { s ->
+            s.bindText(1, userId)
+            s.bindText(2, exerciseId)
+            s.bindText(3, scope)
+            if (s.step()) readExercisePref(s) else null
+        }
+    }
+
+    /** Every remembered row, oldest save first (for the attachment memory every lifter's attachment resolves with). */
+    suspend fun listExercisePrefs(): List<ExercisePref> = withDb { c ->
+        c.prepare("SELECT $exercisePrefColumns FROM exercise_settings ORDER BY updated_at_ms ASC").useStmt { s ->
+            val out = ArrayList<ExercisePref>()
+            while (s.step()) out.add(readExercisePref(s))
+            out
+        }
+    }
+
+    /**
+     * The lifter's most recent remembered settings for an exercise (e.g. its last attachment): in any scope,
+     * or with [routineOnly] in a routine scope only (Free Lift memory never carries into a routine).
+     */
+    suspend fun getMostRecentExercisePref(
+        userId: String,
+        exerciseId: String,
+        routineOnly: Boolean = false
+    ): ExercisePref? = withDb { c ->
+        // Routine rep-goal rows only, or any weight-bearing row (never the attachment-only memory)
+        val scopeFilter = if (routineOnly) " AND scope LIKE 'routine:%'" else " AND scope <> ?"
+        c.prepare(
+            """
+            SELECT $exercisePrefColumns FROM exercise_settings
+            WHERE user_id = ? AND exercise_id = ?$scopeFilter ORDER BY updated_at_ms DESC LIMIT 1
+            """.trimIndent()
+        ).useStmt { s ->
+            s.bindText(1, userId)
+            s.bindText(2, exerciseId)
+            if (!routineOnly) s.bindText(3, ExercisePref.SCOPE_ATTACHMENT)
+            if (s.step()) readExercisePref(s) else null
+        }
+    }
+
+    /**
+     * The exercise this lifter most recently finished a Free Lift set on (still in the catalog), with those
+     * settings. Routine memory never counts: launch reopens Free Lift, and routine memory never feeds it.
+     */
+    suspend fun getLatestExercisePref(userId: String): ExercisePref? = withDb { c ->
+        c.prepare(
+            """
+            SELECT p.user_id, p.exercise_id, p.weight_lb, p.mode, p.modifier_pct, p.accessory, p.last_reps,
+                   p.last_target_reps, p.updated_at, p.scope
+            FROM exercise_settings p
+            JOIN exercises e ON e.id = p.exercise_id AND e.deleted_at_ms IS NULL
+            WHERE p.user_id = ? AND p.scope = ? ORDER BY p.updated_at_ms DESC LIMIT 1
+            """.trimIndent()
+        ).useStmt { s ->
+            s.bindText(1, userId)
+            s.bindText(2, ExercisePref.SCOPE_FREE_LIFT)
+            if (s.step()) readExercisePref(s) else null
+        }
+    }
+
+    suspend fun upsertExercisePref(pref: ExercisePref): ExercisePref = withTx { c ->
+        val nowMs = System.currentTimeMillis()
+        val nowIso = IsoTime.formatUtc(nowMs)
+        c.prepare(
+            """
+            INSERT INTO exercise_settings(
+                user_id, exercise_id, scope, weight_lb, mode, modifier_pct, accessory,
+                last_reps, last_target_reps, updated_at, updated_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id, exercise_id, scope) DO UPDATE SET
+                weight_lb = excluded.weight_lb,
+                mode = excluded.mode,
+                modifier_pct = excluded.modifier_pct,
+                accessory = excluded.accessory,
+                last_reps = excluded.last_reps,
+                last_target_reps = excluded.last_target_reps,
+                updated_at = excluded.updated_at,
+                updated_at_ms = excluded.updated_at_ms
+            """.trimIndent()
+        ).useStmt { s ->
+            s.bindText(1, pref.userId)
+            s.bindText(2, pref.exerciseId)
+            s.bindText(3, pref.scope)
+            s.bindDouble(4, pref.weightLb)
+            s.bindText(5, pref.mode)
+            s.bindLong(6, pref.modifierPct.toLong())
+            s.bindText(7, pref.accessory)
+            if (pref.lastReps != null) s.bindLong(8, pref.lastReps.toLong()) else s.bindNull(8)
+            if (pref.lastTargetReps != null) s.bindLong(9, pref.lastTargetReps.toLong()) else s.bindNull(9)
+            s.bindText(10, nowIso)
+            s.bindLong(11, nowMs)
+            s.step()
+        }
+        pref.copy(updatedAt = nowIso)
+    }
+
     suspend fun getRecentSetLogsForExercise(userId: String, exerciseId: String, limit: Int = 4): List<SetLog> = withDb { c ->
         val out = mutableListOf<SetLog>()
         c.prepare(
             """
-            SELECT sl.id, sl.session_id, ws.user_id, sl.exercise_id, sl.set_number, sl.mode, sl.modifier_pct,
+            SELECT sl.id, sl.session_id, COALESCE(sl.user_id, ws.user_id), sl.exercise_id, sl.set_number, sl.mode, sl.modifier_pct,
                    sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.rpe, sl.timestamp
             FROM set_logs sl
             JOIN workout_sessions ws ON ws.id = sl.session_id
-            WHERE ws.user_id = ? AND sl.exercise_id = ?
+            WHERE COALESCE(sl.user_id, ws.user_id) = ? AND sl.exercise_id = ?
             ORDER BY sl.timestamp DESC
             LIMIT ?
             """.trimIndent()
@@ -1595,9 +1914,29 @@ class SwonalDatabase(
         destFile
     }
 
+    /**
+     * Closes the connection between queries: waits under [dbMutex] for a [withDb] / [withTx]
+     * block already running (closing the native handle under a statement being prepared on it
+     * is a use-after-free in the bundled SQLite), then closes it for good; later blocks throw
+     * [DatabaseClosedException]. Blocks the calling thread until it gets [dbMutex], with no
+     * fixed deadline: the mutex is fair, so blocks already queued on it run before the close,
+     * and busy_timeout bounds only a wait for SQLite's file lock, not how long a query runs.
+     * Nothing in the app calls it today (only [com.swonal.kiosk.net.SwonalRepository.stop]
+     * does, and nothing calls that); a main-thread caller would have to allow for that wait.
+     *
+     * Must not be called from inside a [withDb] / [withTx] block or from a coroutine holding
+     * [dbMutex]: the mutex isn't reentrant, so that would deadlock. Calling it on a thread a
+     * running block's caller resumes on is fine: the block releases the lock on Dispatchers.IO.
+     */
     override fun close() {
-        runCatching { conn?.close() }
-        conn = null
+        runBlocking {
+            beforeCloseLockForTest?.invoke()
+            dbMutex.withLock {
+                closed = true
+                runCatching { conn?.close() }
+                conn = null
+            }
+        }
     }
 
     // --- Statement & Row Helpers ---
@@ -1760,3 +2099,10 @@ internal inline fun <R> SQLiteStatement.useStmt(block: (SQLiteStatement) -> R): 
         runCatching { close() }
     }
 }
+
+/**
+ * Thrown by [SwonalDatabase.withDb] / [SwonalDatabase.withTx] once the database is closed. A
+ * [CancellationException], so a background job still running after its owner closed the database
+ * (a repository stopped with work in flight) ends as cancelled rather than as an uncaught failure.
+ */
+class DatabaseClosedException : CancellationException("The local database is closed")
