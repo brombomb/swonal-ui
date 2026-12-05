@@ -1523,7 +1523,7 @@ class SwonalDatabase(
         val nowIso = IsoTime.formatUtc(nowMs)
         // A deleted workout isn't stamped finished; the row is still returned so the caller clears it if active.
         c.prepare(
-            // Not a deleted workout; the revision never moves back (see insertSetAndEvaluatePr).
+            // The revision never moves back (see insertSetAndEvaluatePr).
             "UPDATE workout_sessions SET completed_at = COALESCE(completed_at, ?), updated_at_ms = MAX(?, updated_at_ms + 1), dirty_sync = 1 " +
                 "WHERE id = ? AND deleted_at_ms IS NULL"
         ).useStmt { s ->
@@ -1747,7 +1747,6 @@ class SwonalDatabase(
                 "catalog_key, catalog_rev, muscle_groups, place, sides, tracking"
         /** Number of columns in [EXERCISE_COLUMNS]. */
         const val EXERCISE_COLUMN_COUNT = 19
-        val EXERCISE_COLUMNS_EX: String = EXERCISE_COLUMNS.split(", ").joinToString(", ") { "ex.$it" }
     }
 
     /**

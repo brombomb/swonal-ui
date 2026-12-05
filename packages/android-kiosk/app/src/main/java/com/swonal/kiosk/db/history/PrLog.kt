@@ -125,7 +125,7 @@ object PrLog {
             if (userId != null) add("user_id = ?")
             if (exerciseId != null) add("exercise_id = ?")
         }
-        val setWhere = where.map { "sl.$it" } + "sl.user_id IS NOT NULL"
+        val setWhere = where.map { "sl.$it" } + "sl.user_id IS NOT NULL" + liveSet("sl")
         val whereSql = if (where.isEmpty()) "" else " WHERE " + where.joinToString(" AND ")
         fun bindFilters(s: androidx.sqlite.SQLiteStatement) {
             var i = 1
@@ -138,7 +138,7 @@ object PrLog {
         c.prepare(
             "SELECT sl.id, sl.session_id, sl.user_id, sl.exercise_id, sl.mode, sl.modifier_pct, sl.weight_lb, " +
                 "sl.reps_completed, sl.timestamp, COALESCE(UPPER(e.accessory) = '$BODYWEIGHT', 0) " +
-                "FROM set_logs sl LEFT JOIN exercises e ON e.id = sl.exercise_id WHERE " + (setWhere + LIVE_SET.replace("set_logs.", "sl.")).joinToString(" AND ") +
+                "FROM set_logs sl LEFT JOIN exercises e ON e.id = sl.exercise_id WHERE " + setWhere.joinToString(" AND ") +
                 " ORDER BY sl.timestamp, sl.id"
         ).useStmt { s ->
             bindFilters(s)
@@ -164,8 +164,8 @@ object PrLog {
     }
 
     /** Deleted sets, and sets of deleted workouts, never count (history edits, §13). */
-    private const val LIVE_SET = "set_logs.deleted_at_ms IS NULL AND NOT EXISTS " +
-        "(SELECT 1 FROM workout_sessions ws WHERE ws.id = set_logs.session_id AND ws.deleted_at_ms IS NOT NULL)"
+    private fun liveSet(table: String) = "$table.deleted_at_ms IS NULL AND NOT EXISTS " +
+        "(SELECT 1 FROM workout_sessions ws WHERE ws.id = $table.session_id AND ws.deleted_at_ms IS NOT NULL)"
 
     internal data class LoggedSet(
         val setLogId: String,
@@ -195,7 +195,7 @@ object PrLog {
         if (exerciseMarked) return storedOutcomeUnlocked(c, set.setLogId)
         val sortsLast = c.prepare(
             "SELECT 1 FROM set_logs WHERE user_id = ? AND exercise_id = ? AND id != ? " +
-                "AND (timestamp > ? OR (timestamp = ? AND id > ?)) LIMIT 1"
+                "AND (timestamp > ? OR (timestamp = ? AND id > ?)) AND ${liveSet("set_logs")} LIMIT 1"
         ).useStmt { s ->
             s.bindText(1, set.userId); s.bindText(2, set.exerciseId); s.bindText(3, set.setLogId)
             s.bindText(4, set.timestamp); s.bindText(5, set.timestamp); s.bindText(6, set.setLogId)
