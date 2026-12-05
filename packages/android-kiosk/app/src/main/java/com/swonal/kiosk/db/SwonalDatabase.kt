@@ -1482,8 +1482,9 @@ class SwonalDatabase(
     suspend fun markSessionCompleted(sessionId: String): WorkoutSession? = withTx { c ->
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
+        // A deleted workout isn't stamped finished; the row is still returned so the caller clears it if active.
         c.prepare(
-            "UPDATE workout_sessions SET completed_at = COALESCE(completed_at, ?), updated_at_ms = ?, dirty_sync = 1 WHERE id = ?"
+            "UPDATE workout_sessions SET completed_at = COALESCE(completed_at, ?), updated_at_ms = ?, dirty_sync = 1 WHERE id = ? AND deleted_at_ms IS NULL"
         ).useStmt { s ->
             s.bindText(1, nowIso)
             s.bindLong(2, nowMs)

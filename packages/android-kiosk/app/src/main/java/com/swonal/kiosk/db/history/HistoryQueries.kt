@@ -29,8 +29,9 @@ private const val MAX_ISO_MS = 253_402_300_799_999L
 private fun isoBound(ms: Long): String = IsoTime.formatUtc(ms.coerceIn(0L, MAX_ISO_MS))
 
 /**
- * ws.started_at rewritten in [isoBound]'s exact format (completed_at is read the same way), so text comparison matches time order even
- * for a timestamp stored without milliseconds or with an offset (a JSON restore). NULL if unparseable.
+ * ws.started_at rewritten in [isoBound]'s exact format (completed_at is read the same way), so text
+ * comparison matches time order even for a timestamp stored without milliseconds or with an offset
+ * (a JSON restore). NULL if unparseable, so such a workout never matches a range.
  */
 private const val STARTED_AT = "strftime('%Y-%m-%dT%H:%M:%fZ', ws.started_at)"
 

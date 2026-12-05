@@ -201,6 +201,18 @@ class HistoryQueriesDbTest {
     }
 
     @Test
+    fun `a deleted workout is not marked finished`() = runBlocking {
+        session("live", alex, t0)
+        session("gone", alex, t0)
+        exec("UPDATE workout_sessions SET deleted_at_ms = 1, dirty_sync = 0 WHERE id = 'gone'")
+        // Still returned, so a caller can clear it as the active workout, but not stamped or queued for sync.
+        assertEquals(null, db.markSessionCompleted("gone")!!.completedAt)
+        val dirty = db.withDb { c -> c.prepare("SELECT dirty_sync FROM workout_sessions WHERE id = 'gone'").useStmt { s -> s.step(); s.getInt(0) } }
+        assertEquals(0, dirty)
+        assertTrue(db.markSessionCompleted("live")!!.completedAt != null)
+    }
+
+    @Test
     fun `deletion columns and history index exist`() = runBlocking {
         fun columns(table: String) = runBlocking {
             db.withDb { c -> c.prepare("PRAGMA table_info($table)").useStmt { s -> buildList { while (s.step()) add(s.getText(1)) } } }
