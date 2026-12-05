@@ -6,14 +6,22 @@ import { formatWeight, toCanonicalLb, WeightUnit } from '../utils/units';
 import { toApiExerciseRow } from '../utils/exerciseFields';
 import { QueuedWorkoutPayload, sessionCoordinator } from '../services/sessionState';
 import { assertExercisesExist } from '../services/exerciseValidation';
+import {
+  ITEM_ACCESSORY_DESCRIPTION,
+  MODE_FIELD_DESCRIPTION,
+  MODIFIER_PCT_DESCRIPTION,
+  RESISTANCE_MODES,
+  resistanceModesDocument,
+  TARGET_WEIGHT_DESCRIPTION,
+} from './resistanceModes';
 
 export const WorkoutItemSchema = z.object({
   exerciseId: z.string().uuid(),
   sets: z.number().int().min(1).max(20),
   targetReps: z.number().int().min(1).max(100),
-  mode: z.enum(['standard', 'eccentric', 'chains', 'spotter', 'burnout', 'smart_flex']).default('standard'),
-  modifierPct: z.number().int().min(0).max(100).default(0),
-  targetWeightLb: z.number().positive(),
+  mode: z.enum(RESISTANCE_MODES).default('standard').describe(MODE_FIELD_DESCRIPTION),
+  modifierPct: z.number().int().min(0).max(100).default(0).describe(MODIFIER_PCT_DESCRIPTION),
+  targetWeightLb: z.number().positive().describe(TARGET_WEIGHT_DESCRIPTION),
   // Per-item attachment; null/absent = the lifter's default, else the exercise's own. Case and
   // surrounding spaces are ignored (" rope " -> ROPE), as in normalizeAccessory; unknown values are dropped.
   accessory: z
@@ -21,7 +29,8 @@ export const WorkoutItemSchema = z.object({
       (v) => (typeof v === 'string' ? v.trim().toUpperCase() : v),
       z.enum(['HANDLES', 'BAR', 'ROPE']).nullish()
     )
-    .catch(null),
+    .catch(null)
+    .describe(ITEM_ACCESSORY_DESCRIPTION),
 });
 
 export const WorkoutBlockSchema = z.object({
@@ -31,6 +40,14 @@ export const WorkoutBlockSchema = z.object({
 });
 
 export type WorkoutBlockInput = z.infer<typeof WorkoutBlockSchema>;
+
+/** Appended to the tools that take workout blocks, so agents see the mode rules without reading the resource. */
+const WORKOUT_ITEM_TOOL_NOTE =
+  'Each item: targetWeightLb is the base weight on the Tonal dial (not per arm). mode defaults to standard (constant weight); ' +
+  'eccentric adds modifierPct % on the lowering half, chains adds up to modifierPct % by full extension, smart_flex adds up to modifierPct % at the strongest point; ' +
+  'spotter and burnout are motor-firmware assists that ignore modifierPct. Set modifierPct (e.g. 20-25) for eccentric/chains/smart_flex, since 0 adds nothing; ' +
+  'effective max 60 for eccentric/smart_flex, 100 for chains. The heaviest point is targetWeightLb x (1 + modifierPct/100) and must fit under the Tonal\'s maximum. ' +
+  'Read resource swonal://modes for details.';
 
 type McpToolTextResult = {
   content: Array<{ type: 'text'; text: string }>;
@@ -491,6 +508,28 @@ export function createSwonalMcpServer(): McpServer {
     }
   );
 
+  // Resource 4: what each resistance mode does, and how to program modifierPct
+  server.registerResource(
+    'resistance-modes',
+    'swonal://modes',
+    {
+      title: 'Resistance Modes Guide',
+      description:
+        'What each workout item mode (standard, eccentric, chains, spotter, burnout, smart_flex) really does on the Tonal, ' +
+        'what modifierPct means for it, when to use it, safety notes, and rules for programming them. Read before using any mode but standard.',
+      mimeType: 'application/json',
+    },
+    async (uri) => ({
+      contents: [
+        {
+          uri: uri.href,
+          mimeType: 'application/json',
+          text: JSON.stringify(resistanceModesDocument(), null, 2),
+        },
+      ],
+    })
+  );
+
   // Tool 1: list_exercises
   registerZodTool(
     server,
@@ -541,7 +580,8 @@ export function createSwonalMcpServer(): McpServer {
     {
       title: 'Create Custom Workout',
       description:
-        'Design and store a new structured workout template for a user. Weights are converted to canonical pounds (5-200 lb) if unit is KG.',
+        'Design and store a new structured workout template for a user. Weights are converted to canonical pounds (5-200 lb) if unit is KG. ' +
+        WORKOUT_ITEM_TOOL_NOTE,
       schema: z.object({
         userId: z.string().uuid(),
         name: z.string().min(1),
@@ -579,7 +619,9 @@ export function createSwonalMcpServer(): McpServer {
     'update_workout_template',
     {
       title: 'Update Workout Template',
-      description: 'Update blocks, name, or description of an existing workout template.',
+      description:
+        'Update blocks, name, or description of an existing workout template. Blocks replace the whole routine. ' +
+        WORKOUT_ITEM_TOOL_NOTE,
       schema: z.object({
         templateId: z.string().uuid(),
         name: z.string().min(1).optional(),
