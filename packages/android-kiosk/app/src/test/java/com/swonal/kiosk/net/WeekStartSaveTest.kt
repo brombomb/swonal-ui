@@ -141,6 +141,22 @@ class WeekStartSaveTest {
         // A tie takes the database row.
         assertEquals(Calendar.SUNDAY, repo.mergeRefreshedUsers(readSunday, listOf(at(Calendar.MONDAY, 1_000))).single().weekStart)
 
+        // Saves back to back (same millisecond or not) get strictly newer revisions, so a refresh
+        // that read Sunday just before a Monday save can't tie with it and keep Sunday.
+        repo.localEngine.updateUser(uid, weekStart = Calendar.SUNDAY)
+        val readBeforeSave = repo.localEngine.listUsers()
+        val saved = repo.localEngine.updateUser(uid, weekStart = Calendar.MONDAY)!!
+        assertTrue(
+            IsoTime.parseUtcMs(saved.updatedAt) > IsoTime.parseUtcMs(readBeforeSave.first { it.id == uid }.updatedAt)
+        )
+        assertEquals(Calendar.MONDAY, repo.mergeRefreshedUsers(readBeforeSave, listOf(saved)).first { it.id == uid }.weekStart)
+        var last = IsoTime.parseUtcMs(saved.updatedAt)
+        repeat(20) { i ->
+            val next = IsoTime.parseUtcMs(repo.localEngine.updateUser(uid, weekStart = Calendar.SUNDAY + i % 2)!!.updatedAt)
+            assertTrue(next > last)
+            last = next
+        }
+
         // End to end: a save, then a refresh, shows (and caches) what the database holds.
         val done = CountDownLatch(1)
         repo.setWeekStart(uid, Calendar.MONDAY) { done.countDown() }
