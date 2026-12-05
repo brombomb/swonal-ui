@@ -82,9 +82,13 @@ export async function createSwonalServer(
   // Existing installs that skipped `prisma db push`: add the newer Exercise columns first.
   try {
     await ensureExerciseColumns(prisma);
-    await ensureSetLogColumns(prisma);
   } catch (err) {
     console.error('[schema] adding Exercise columns failed:', err);
+  }
+  try {
+    await ensureSetLogColumns(prisma);
+  } catch (err) {
+    console.error('[schema] adding SetLog columns failed:', err);
   }
 
   // Bring built-in exercises up to date with packages/catalog on every start (idempotent).

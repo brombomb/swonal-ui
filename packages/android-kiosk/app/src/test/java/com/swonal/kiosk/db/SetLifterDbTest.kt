@@ -120,7 +120,7 @@ class SetLifterDbTest {
     )
 
     @Test
-    fun `pull - a missing lifter keeps the local one, a new set without one goes to the session owner`() = runBlocking {
+    fun `pull - the local lifter wins, a new set without one goes to the session owner`() = runBlocking {
         val f = fixture(SwonalDatabase(":memory:"))
         try {
             val local = f.logSet(f.taylor, 40.0).setLog
@@ -141,7 +141,12 @@ class SetLifterDbTest {
             assertEquals(f.alex to 0, stored["pulled-old"])
             assertEquals(f.taylor to 0, stored["pulled-partner"])
 
-            // A pulled lifter fills in a row that has none, and pulling never marks rows dirty.
+            // A pulled/restored lifter never replaces a known one (it may be another kiosk's
+            // session-owner fallback) ...
+            f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(f.pulledSet(local.id, f.alex))))
+            assertEquals(f.taylor to 0, f.db.storedLifters()[local.id])
+
+            // ... but fills in a row that has none, and pulling never marks rows dirty.
             f.db.exec("UPDATE set_logs SET user_id = NULL WHERE id = 'pulled-old'")
             f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(f.pulledSet("pulled-old", f.taylor))))
             assertEquals(f.taylor to 0, f.db.storedLifters()["pulled-old"])
