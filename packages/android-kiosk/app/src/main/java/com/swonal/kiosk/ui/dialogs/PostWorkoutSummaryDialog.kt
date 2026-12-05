@@ -67,16 +67,18 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
             ).apply { bottomMargin = dp(12) }
         })
 
-        // Compute KPIs (preferring server-computed volumeLb when present)
-        val totalSets = session.setLogs.size
-        val totalReps = session.setLogs.sumOf { it.repsCompleted }
-        val totalVolLb = if (session.totalVolume > 0) {
+        // Compute KPIs (preferring server-computed volumeLb when present). Partner mode: only the
+        // starter's own sets (a set with no lifter came from an older peer and counts as theirs).
+        val ownSets = session.setLogs.filter { it.userId.isEmpty() || it.userId == session.userId }
+        val totalSets = ownSets.size
+        val totalReps = ownSets.sumOf { it.repsCompleted }
+        val totalVolLb = if (session.totalVolume > 0 && ownSets.size == session.setLogs.size) {
             session.totalVolume
         } else {
-            session.setLogs.sumOf { it.volumeLb ?: (it.weightLb * it.repsCompleted) }
+            ownSets.sumOf { it.volumeLb ?: (it.weightLb * it.repsCompleted) }
         }
         val durationSec = computeDurationSec(session.startedAt, session.completedAt)
-        val rpeValues = session.setLogs.mapNotNull { it.rpe }
+        val rpeValues = ownSets.mapNotNull { it.rpe }
         val avgRpe = if (rpeValues.isNotEmpty()) String.format(Locale.US, "%.1f", rpeValues.average()) else "—"
 
         val kpis = listOf(
@@ -158,7 +160,7 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
             content.addView(prCard)
         }
 
-        val muscleVols = session.setLogs
+        val muscleVols = ownSets
             .groupBy { it.exercise?.muscleGroup ?: "Other" }
             .mapValues { (_, logs) ->
                 logs.size to logs.sumOf { it.volumeLb ?: (it.weightLb * it.repsCompleted) }

@@ -748,6 +748,7 @@ model User {
   themeMode               String             @default("dark") // "dark" | "light" | "system"
   accentColor             String             @default("#00F0FF") // Custom hex accent color per user
   weightUnit              String             @default("LB") // "LB" | "KG"
+  weekStart               Int?               // Calendar day (1 = Sunday, 2 = Monday); null = kiosk region default
   createdAt               DateTime           @default(now())
   updatedAt               DateTime           @updatedAt
   musicIntegrations       MusicIntegration[]
