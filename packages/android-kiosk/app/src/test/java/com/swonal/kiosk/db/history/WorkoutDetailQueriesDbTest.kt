@@ -211,4 +211,22 @@ class WorkoutDetailQueriesDbTest {
         assertEquals("b", detail("now")!!.exercises.single().comparison!!.lastSessionId)
         assertEquals("now", detail("free2")!!.exercises.single().comparison!!.lastSessionId)
     }
+
+    @Test
+    fun `a bodyweight exercise's PR badge lands on its best set`() {
+        // Sets of a bodyweight move carry whatever the dial held; only reps count, for the PR log and for BEST.
+        session("w1", t0)
+        set("a1", "w1", t0, 20.0, 8, exercise = pushup)
+        session("w2", t0 + day)
+        set("b1", "w2", t0 + day, 5.0, 15, exercise = pushup)
+        set("b2", "w2", t0 + day + min, 30.0, 12, exercise = pushup)
+        set("b3", "w2", t0 + day + 2 * min, 10.0, 15, exercise = pushup)
+        rebuildPrLog()
+
+        val ex = detail("w2")!!.exercises.single()
+        assertEquals("b1", ex.best?.setId)
+        // Heavier with fewer reps, or the same reps heavier, is neither best nor a PR.
+        assertEquals(setOf("b1"), ex.prSetIds)
+        assertEquals(Trend.UP, ex.comparison?.trend)
+    }
 }

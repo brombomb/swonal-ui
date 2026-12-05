@@ -29,6 +29,13 @@ private const val MAX_ISO_MS = 253_402_300_799_999L
 private fun isoBound(ms: Long): String = IsoTime.formatUtc(ms.coerceIn(0L, MAX_ISO_MS))
 
 /**
+ * ws.started_at rewritten in [isoBound]'s exact format (completed_at is read the same way), so text
+ * comparison matches time order even for a timestamp stored without milliseconds or with an offset
+ * (a JSON restore). NULL if unparseable, so such a workout never matches a range.
+ */
+private const val STARTED_AT = "strftime('%Y-%m-%dT%H:%M:%fZ', ws.started_at)"
+
+/**
  * The lifter's workouts started in [fromMs, untilMs), newest first. A workout appears only if the
  * lifter has at least one live set in it; the counts are that lifter's sets only. The duration
  * uses every live set in the workout (partners share its clock), per [HistoryRules.workoutTimes].
@@ -36,14 +43,14 @@ private fun isoBound(ms: Long): String = IsoTime.formatUtc(ms.coerceIn(0L, MAX_I
 suspend fun SwonalDatabase.historyWorkouts(userId: String, fromMs: Long, untilMs: Long): List<WorkoutSummary> = withDb { c ->
     c.prepare(
         """
-        SELECT ws.id, wt.name, ws.started_at, ws.completed_at,
+        SELECT ws.id, wt.name, $STARTED_AT, strftime('%Y-%m-%dT%H:%M:%fZ', ws.completed_at),
                COUNT(*), COALESCE(SUM(sl.reps_completed), 0), COALESCE(SUM(sl.volume_lb), 0.0),
                COUNT(DISTINCT sl.exercise_id),
                (SELECT MAX(a.timestamp) FROM set_logs a WHERE a.session_id = ws.id AND a.deleted_at_ms IS NULL)
         $OWN_SETS
-          AND ws.started_at >= ? AND ws.started_at < ?
+          AND $STARTED_AT >= ? AND $STARTED_AT < ?
         GROUP BY ws.id
-        ORDER BY ws.started_at DESC
+        ORDER BY $STARTED_AT DESC
         """.trimIndent()
     ).useStmt { s ->
         s.bindText(1, userId)
@@ -120,7 +127,7 @@ suspend fun SwonalDatabase.historySetsPerMuscleGroup(userId: String, fromMs: Lon
         """
         SELECT ex.muscle_group, COUNT(*)
         $OWN_SETS
-          AND ws.started_at >= ? AND ws.started_at < ?
+          AND $STARTED_AT >= ? AND $STARTED_AT < ?
         GROUP BY ex.muscle_group
         """.trimIndent()
     ).useStmt { s ->
@@ -139,7 +146,7 @@ suspend fun SwonalDatabase.historySetsPerMuscleGroup(userId: String, fromMs: Lon
  * a device whose clock runs ahead doesn't count early); one starting exactly at [untilMs] counts.
  */
 suspend fun SwonalDatabase.historyWorkoutDayKeys(userId: String, tz: TimeZone, untilMs: Long = Long.MAX_VALUE): List<Int> = withDb { c ->
-    c.prepare("SELECT DISTINCT ws.started_at $OWN_SETS AND ws.started_at <= ?").useStmt { s ->
+    c.prepare("SELECT DISTINCT $STARTED_AT $OWN_SETS AND $STARTED_AT <= ?").useStmt { s ->
         s.bindText(1, userId)
         s.bindText(2, isoBound(untilMs))
         val days = sortedSetOf<Int>()
