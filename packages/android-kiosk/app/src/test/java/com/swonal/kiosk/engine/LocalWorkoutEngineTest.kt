@@ -592,6 +592,41 @@ class LocalWorkoutEngineTest {
     }
 
     @Test
+    fun `completing a deleted workout runs no completion event or hook and drops it as active`() = runBlocking {
+        val events = mutableListOf<String>()
+        val hooks = mutableListOf<String>()
+        val hooked = LocalWorkoutEngine(
+            db = db,
+            onSessionEvent = { type, _ -> events += type },
+            onSessionCompletedHook = { session, _ -> hooks += session.id }
+        )
+        hooked.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        val alex = hooked.listUsers()[0]
+        fun delete(id: String) = runBlocking {
+            db.withDb { c -> c.prepare("UPDATE workout_sessions SET deleted_at_ms = 1 WHERE id = ?").useStmt { s -> s.bindText(1, id); s.step() } }
+        }
+
+        // Unfinished, then deleted while still the active workout.
+        val open = hooked.createSession(alex.id, templateId = null)
+        delete(open.id)
+        assertNull(hooked.completeSession(open.id))
+        assertNull(hooked.getSessionState().activeSessionId)
+
+        // Already finished, then deleted: completing it again isn't a success either.
+        val done = hooked.createSession(alex.id, templateId = null)
+        assertNotNull(hooked.completeSession(done.id)?.completedAt)
+        events.clear()
+        hooks.clear()
+        hooked.setActiveSession(done.id)
+        delete(done.id)
+        assertNull(hooked.completeSession(done.id))
+        assertNull(hooked.getSessionState().activeSessionId)
+
+        assertEquals(emptyList<String>(), events)
+        assertEquals(emptyList<String>(), hooks)
+    }
+
+    @Test
     fun `a slow session-state update cannot publish over a newer one`() {
         // Update A (e.g. an old session's completion) pauses between its change and its publication;
         // update B (e.g. a new routine's session) comes in meanwhile. The flow must end on B.
