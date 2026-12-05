@@ -44,12 +44,24 @@ class SessionCoordinator extends EventEmitter {
     restTimerEndsAt: null,
   };
 
+  /**
+   * True while the active user was set only by queueing their next workout, not chosen (set active,
+   * partner mode or rotation). Kept out of the shared state payload. A set logged without a userId
+   * doesn't count as that queued lifter's in another owner's active session.
+   */
+  private activeUserFromQueue = false;
+
   getState(): SharedSessionState {
     return { ...this.state };
   }
 
+  isActiveUserFromQueue(): boolean {
+    return this.activeUserFromQueue;
+  }
+
   setActiveUser(userId: string): SharedSessionState {
     this.state.activeUserId = userId;
+    this.activeUserFromQueue = false;
     const idx = this.state.partnerUserIds.indexOf(userId);
     if (idx >= 0) {
       this.state.activePartnerIndex = idx;
@@ -64,6 +76,7 @@ class SessionCoordinator extends EventEmitter {
       this.state.partnerUserIds = partnerUserIds;
       this.state.activePartnerIndex = 0;
       this.state.activeUserId = partnerUserIds[0];
+      this.activeUserFromQueue = false;
     }
     this.emit('state_changed', this.getState());
     return this.getState();
@@ -76,6 +89,7 @@ class SessionCoordinator extends EventEmitter {
     this.state.activePartnerIndex =
       (this.state.activePartnerIndex + 1) % this.state.partnerUserIds.length;
     this.state.activeUserId = this.state.partnerUserIds[this.state.activePartnerIndex];
+    this.activeUserFromQueue = false;
     this.emit('state_changed', this.getState());
     return this.getState();
   }
@@ -96,7 +110,12 @@ class SessionCoordinator extends EventEmitter {
   }
 
   queueWorkout(payload: QueuedWorkoutPayload): SharedSessionState {
-    this.state.activeUserId = payload.userId;
+    // Queueing for the lifter already active keeps how they were chosen (a deliberate selection
+    // stays deliberate); only a switch made by the queue counts as queue-only.
+    if (this.state.activeUserId !== payload.userId) {
+      this.state.activeUserId = payload.userId;
+      this.activeUserFromQueue = true;
+    }
     this.state.queuedWorkout = payload;
     this.emit('workout_queued', payload);
     this.emit('state_changed', this.getState());
