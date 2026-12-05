@@ -1,0 +1,115 @@
+package com.swonal.kiosk.db.history
+
+import com.swonal.kiosk.history.HistoryCalendar
+import java.util.Locale
+import java.util.TimeZone
+
+/** One workout as History lists it: only the selected lifter's own, non-deleted sets count. */
+data class WorkoutSummary(
+    val sessionId: String,
+    /** The routine's name, or null for a Free Lift. */
+    val routineName: String?,
+    val startMs: Long,
+    val endMs: Long,
+    val durationMs: Long,
+    /** True when [endMs] is the last set's time because the workout wasn't finished promptly (see [HistoryRules.workoutTimes]). */
+    val approximate: Boolean,
+    val sets: Int,
+    val reps: Int,
+    val volumeLb: Double,
+    val exerciseCount: Int
+)
+
+/** One of the lifter's sets in a workout, with its exercise as it is named now. */
+data class HistorySet(
+    val id: String,
+    val sessionId: String,
+    val exerciseId: String,
+    /** Null only if the exercise row is gone. */
+    val exerciseName: String?,
+    /** The catalog's muscle group (use [HistoryRules.displayMuscleGroup] to show it). */
+    val muscleGroup: String?,
+    val accessory: String?,
+    val setNumber: Int,
+    val mode: String,
+    val weightLb: Double,
+    val reps: Int,
+    val volumeLb: Double,
+    val timestampMs: Long
+)
+
+data class HistoryTotals(
+    val workouts: Int = 0,
+    val sets: Int = 0,
+    val reps: Int = 0,
+    val volumeLb: Double = 0.0,
+    val durationMs: Long = 0L
+) {
+    operator fun plus(w: WorkoutSummary): HistoryTotals = HistoryTotals(
+        workouts + 1, sets + w.sets, reps + w.reps, volumeLb + w.volumeLb, durationMs + w.durationMs
+    )
+}
+
+/** Totals for one local day ([dayKey] is yyyymmdd, see [HistoryCalendar.dayKey]). */
+data class DayTotals(val dayKey: Int, val totals: HistoryTotals)
+
+/** A workout's end and whether it was estimated. */
+data class WorkoutTimes(val endMs: Long, val durationMs: Long, val approximate: Boolean)
+
+/** Pure History rules, kept apart from SQL so they can be unit-tested. */
+object HistoryRules {
+
+    /** A finish more than this long after the last set means the workout was left open. */
+    const val MAX_FINISH_GAP_MS: Long = 30L * 60 * 1000
+
+    const val LEGS_SQUAT = "Legs (squat)"
+    const val LEGS_HINGE = "Legs (hinge)"
+    const val OTHER = "Other"
+
+    /** Display muscle groups in the order History shows them. */
+    val MUSCLE_GROUP_ORDER: List<String> =
+        listOf("Chest", "Back", "Shoulders", "Arms", "Core", LEGS_SQUAT, LEGS_HINGE, OTHER)
+
+    private val KEPT_GROUPS: Map<String, String> =
+        listOf("Chest", "Back", "Shoulders", "Arms", "Core").associateBy { it.lowercase(Locale.US) }
+
+    /**
+     * Duration rule: start to finish. If there's no finish, or the finish is more than
+     * [MAX_FINISH_GAP_MS] after the last set, the workout ends at the last set and is approximate.
+     */
+    fun workoutTimes(startMs: Long, finishMs: Long?, lastSetMs: Long): WorkoutTimes {
+        val approximate = finishMs == null || finishMs - lastSetMs > MAX_FINISH_GAP_MS
+        // A finish stamped before the last set (clock skew) still ends no earlier than that set.
+        val end = if (approximate) lastSetMs else maxOf(finishMs!!, lastSetMs)
+        val safeEnd = maxOf(end, startMs)
+        return WorkoutTimes(safeEnd, safeEnd - startMs, approximate)
+    }
+
+    /** The catalog's muscle group as History shows it; any custom group becomes [OTHER]. */
+    fun displayMuscleGroup(catalogGroup: String?): String {
+        val key = catalogGroup?.trim()?.lowercase(Locale.US) ?: return OTHER
+        return when (key) {
+            "legs" -> LEGS_SQUAT
+            "legs / posterior" -> LEGS_HINGE
+            else -> KEPT_GROUPS[key] ?: OTHER
+        }
+    }
+
+    /** Merges per-catalog-group set counts into display groups, in [MUSCLE_GROUP_ORDER], omitting empty ones. */
+    fun setsPerDisplayGroup(countsByCatalogGroup: Map<String?, Int>): Map<String, Int> {
+        val merged = HashMap<String, Int>()
+        for ((group, n) in countsByCatalogGroup) {
+            val display = displayMuscleGroup(group)
+            merged[display] = (merged[display] ?: 0) + n
+        }
+        return MUSCLE_GROUP_ORDER.filter { (merged[it] ?: 0) > 0 }.associateWith { merged.getValue(it) }
+    }
+
+    fun totalsOf(workouts: List<WorkoutSummary>): HistoryTotals = workouts.fold(HistoryTotals()) { t, w -> t + w }
+
+    /** Totals per local day, oldest first. A workout counts on the day it started, even if it crossed midnight. */
+    fun totalsByDay(workouts: List<WorkoutSummary>, tz: TimeZone): List<DayTotals> =
+        workouts.groupBy { HistoryCalendar.dayKey(it.startMs, tz) }
+            .toSortedMap()
+            .map { (day, ws) -> DayTotals(day, totalsOf(ws)) }
+}
