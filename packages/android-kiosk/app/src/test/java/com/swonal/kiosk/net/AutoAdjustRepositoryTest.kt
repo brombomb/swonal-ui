@@ -1,0 +1,388 @@
+package com.swonal.kiosk.net
+
+import android.content.Context
+import android.content.SharedPreferences
+import com.swonal.kiosk.model.ExercisePref
+import com.swonal.kiosk.model.SafetyEvent
+import com.swonal.kiosk.model.RoutineStep
+import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.TelemetryFrame
+import com.swonal.kiosk.model.WorkoutBlock
+import com.swonal.kiosk.model.WorkoutBlockItem
+import com.swonal.kiosk.model.WorkoutTemplate
+import com.swonal.kiosk.model.WsInboundMessage
+import com.swonal.kiosk.util.IdleActivityTracker
+import com.swonal.kiosk.util.PlaintextTestCipher
+import fi.iki.elonen.NanoHTTPD
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.double
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Test
+import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+
+/**
+ * Auto-Adjust Weights as SwonalRepository runs it: an AUTO routine step loads the lifter's adjusted weight
+ * (with Auto-Adjust ON), a logged set adjusts the next one, a fixed step and Auto-Adjust OFF load the typed
+ * weight, and a set with a safety cutout is never adjusted. Same harness as [RememberedSettingsRepositoryTest].
+ */
+class AutoAdjustRepositoryTest {
+
+    init {
+        IdleActivityTracker.clock = { System.nanoTime() / 1_000_000L }
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val loggedReps = CopyOnWriteArrayList<Int>()
+    private val rotationWeights = CopyOnWriteArrayList<Double>()
+    private val messages = CopyOnWriteArrayList<String>()
+    private lateinit var mockDaemon: NanoHTTPD
+    private lateinit var localDaemon: LocalDaemonFailSafeClient
+    private lateinit var repo: SwonalRepository
+
+    @BeforeEach
+    fun setUp() {
+        mockDaemon = object : NanoHTTPD("127.0.0.1", 0) {
+            override fun serve(session: IHTTPSession): Response =
+                newFixedLengthResponse(Response.Status.OK, "application/json", """{"ok":true}""")
+        }
+        mockDaemon.start(NanoHTTPD.SOCKET_READ_TIMEOUT, false)
+        localDaemon = LocalDaemonFailSafeClient(
+            daemonBaseUrlProvider = { "http://127.0.0.1:${mockDaemon.listeningPort}" },
+            scope = scope,
+            uiAliveCheck = { true }
+        )
+        val tempDir = Files.createTempDirectory("swonal-remembered-test-").toFile()
+        val prefs = SwonalPreferences(testContext(tempDir))
+        prefs.localDaemonUrl = "http://127.0.0.1:${mockDaemon.listeningPort}"
+        repo = SwonalRepository(
+            prefs = prefs,
+            scope = scope,
+            localDaemonOverride = localDaemon,
+            localDbPath = ":memory:",
+            seedCatalogJson = SEED,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        runBlocking {
+            repo.localEngine.initialize(SEED, includeDemoUsersAndRoutines = false)
+            repo.refreshAppState()
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            repo.effectsFlow.collect { if (it is KioskEffect.ShowMessage) messages += it.message }
+        }
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
+            repo.wsBroadcastFlow.collect { text ->
+                val obj = SwonalJson.parseToJsonElement(text).jsonObject
+                when (obj["type"]?.jsonPrimitive?.content) {
+                    "set_logged" -> loggedReps += obj["setLog"]!!.jsonObject["repsCompleted"]!!.jsonPrimitive.int
+                    "partner_rotated" -> rotationWeights += obj["targetWeightLb"]!!.jsonPrimitive.double
+                }
+            }
+        }
+        val ui = repo.uiStateFlow.value
+        assertEquals("u-alex", ui.activeUser?.id)
+        assertEquals(BENCH, ui.activeExercise?.id)
+    }
+
+    @AfterEach
+    fun tearDown() {
+        localDaemon.stop()
+        scope.cancel()
+        mockDaemon.stop()
+    }
+
+    private fun frame(on: Boolean, reps: Int = 0, lb: Double = 50.0, mode: String = "standard", pct: Int = 0) =
+        repo.handleLocalTelemetryFrame(
+            TelemetryFrame(weightEnabled = on, repCount = reps, targetWeightLb = lb, profileMode = mode, modifierPct = pct)
+        )
+
+    private fun savedPref(userId: String, exerciseId: String, scope: String = ExercisePref.SCOPE_FREE_LIFT): ExercisePref? =
+        runBlocking { repo.localEngine.getExercisePref(userId, exerciseId, scope) }
+
+    private fun remember(pref: ExercisePref) = runBlocking {
+        repo.localEngine.saveExercisePref(pref)
+        repo.refreshAppState()
+    }
+
+    private fun exercise(id: String) = repo.uiStateFlow.value.exercises.first { it.id == id }
+
+    private fun telemetry() = repo.latestTelemetryFrame()
+
+    private fun autoAdjust(on: Boolean) {
+        repo.setAutoAdjustWeights(on)
+        awaitTrue("Auto-Adjust saved") { runBlocking { repo.localEngine.getAutoAdjustWeights("u-alex") } == on }
+    }
+
+    private fun startBench(auto: Boolean, weightLb: Double = 45.0, sets: Int = 3) {
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "t-auto", userId = "u-alex", name = "Auto",
+                blocks = listOf(
+                    WorkoutBlock(
+                        items = listOf(WorkoutBlockItem(BENCH, sets = sets, targetReps = 10, targetWeightLb = weightLb, autoWeight = auto))
+                    )
+                )
+            )
+        )
+        awaitTrue("routine started") { repo.uiStateFlow.value.routineSteps.isNotEmpty() }
+    }
+
+    /** One lift of [reps] at [lb], released, with an optional safety cutout reported during it. */
+    private fun lift(reps: Int, lb: Double, cutout: Boolean = false) {
+        frame(on = false, lb = lb)
+        frame(on = true, lb = lb)
+        frame(on = true, reps = reps, lb = lb)
+        if (cutout) repo.handleServerMessageForTest(WsInboundMessage.Safety(SafetyEvent()))
+        frame(on = false, lb = lb)
+    }
+
+    @Test
+    fun `an AUTO step starts at the first-time weight and a missed goal lowers the next set`() {
+        autoAdjust(true)
+        frame(on = false, lb = 50.0)
+        startBench(auto = true)
+        // No history on bench: the first-time AUTO weight, not the routine's stored 45 lb
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        lift(reps = 8, lb = 20.0)
+        repo.logCompletedSet(8)
+        // 2 short of 10: -10% (floored to a whole lb), loaded for set 2 and remembered at this rep goal
+        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        awaitTrue("adjusted weight loaded") { telemetry().targetWeightLb == 18.0 }
+        awaitTrue("adjusted weight saved") { savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb == 18.0 }
+        // A routine set never becomes Free Lift memory
+        assertNull(savedPref("u-alex", BENCH))
+    }
+
+    @Test
+    fun `the remembered AUTO weight loads the next time the routine starts`() {
+        autoAdjust(true)
+        remember(ExercisePref("u-alex", BENCH, 62.0, scope = ExercisePref.routineScope(10)))
+        frame(on = false, lb = 50.0)
+        startBench(auto = true)
+        awaitTrue("remembered weight") { telemetry().targetWeightLb == 62.0 }
+    }
+
+    @Test
+    fun `with Auto-Adjust OFF an AUTO step loads the routine's weight and adjusts nothing`() {
+        autoAdjust(false)
+        remember(ExercisePref("u-alex", BENCH, 62.0, scope = ExercisePref.routineScope(10)))
+        frame(on = false, lb = 50.0)
+        startBench(auto = true, weightLb = 45.0)
+        awaitTrue("routine weight") { telemetry().targetWeightLb == 45.0 }
+        lift(reps = 6, lb = 45.0)
+        repo.logCompletedSet(6)
+        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        Thread.sleep(300)
+        assertEquals(45.0, telemetry().targetWeightLb)
+        assertEquals(62.0, savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb)
+    }
+
+    @Test
+    fun `a fixed step loads its typed weight with Auto-Adjust ON, whatever is remembered`() {
+        autoAdjust(true)
+        remember(ExercisePref("u-alex", BENCH, 62.0, scope = ExercisePref.routineScope(10)))
+        frame(on = false, lb = 50.0)
+        startBench(auto = false, weightLb = 40.0)
+        awaitTrue("typed weight") { telemetry().targetWeightLb == 40.0 }
+        lift(reps = 6, lb = 40.0)
+        repo.logCompletedSet(6)
+        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        Thread.sleep(300)
+        assertEquals(40.0, telemetry().targetWeightLb)
+        assertEquals(62.0, savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb)
+    }
+
+    @Test
+    fun `a set with a safety cutout is remembered but never adjusted`() {
+        autoAdjust(true)
+        frame(on = false, lb = 50.0)
+        startBench(auto = true)
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        lift(reps = 4, lb = 20.0, cutout = true)
+        repo.logCompletedSet(4)
+        awaitTrue("saved") { savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.lastReps == 4 }
+        assertEquals(20.0, savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb)
+    }
+
+    @Test
+    fun `a lifter switched to while the set saves gets their own AUTO weight on the next step`() {
+        autoAdjust(true)
+        runBlocking { repo.localEngine.setAutoAdjustWeights("u-sam", true) }
+        remember(ExercisePref("u-sam", BENCH, 33.0, scope = ExercisePref.routineScope(10)))
+        frame(on = false, lb = 50.0)
+        startBench(auto = true)
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        // Alex hits the goal: Alex's next set would stay at 20 lb
+        lift(reps = 10, lb = 20.0)
+        repo.beforeLogSetAdvanceForTest = {
+            repo.beforeLogSetAdvanceForTest = null
+            repo.switchUser("u-sam")
+            awaitTrue("Sam active") { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
+        }
+        repo.logCompletedSet(10)
+        awaitTrue("advanced") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        // Sam lifts the next step: Sam's remembered AUTO weight, not Alex's
+        awaitTrue("Sam's AUTO weight") { telemetry().targetWeightLb == 33.0 }
+    }
+
+    @Test
+    fun `the adjustment toast names the lifter when another lifter took over while the set saved`() {
+        autoAdjust(true)
+        frame(on = false, lb = 50.0)
+        startBench(auto = true)
+        awaitTrue("first-time weight") { telemetry().targetWeightLb == 20.0 }
+        lift(reps = 8, lb = 20.0)
+        // Sam takes over by hand (no Work-In rotation) while Alex's set saves
+        repo.beforeSetSaveForTest = {
+            repo.beforeSetSaveForTest = null
+            repo.switchUser("u-sam")
+            awaitTrue("Sam active") { repo.uiStateFlow.value.activeUser?.id == "u-sam" }
+        }
+        repo.logCompletedSet(8)
+        awaitTrue("adjusted weight saved") { savedPref("u-alex", BENCH, ExercisePref.routineScope(10))?.weightLb == 18.0 }
+        // Alex's change, named for Alex: Sam's next set loads Sam's own weight, not this one
+        awaitTrue("toast") { messages.any { "18 lb" in it } }
+        assertEquals(
+            listOf("Alex: Bench Press next time: 18 lb (↓10%, missed rep goal by 2 reps)"),
+            messages.filter { "18 lb" in it }
+        )
+    }
+
+    @Test
+    fun `a settings read that a saved Auto-Adjust toggle overtook doesn't undo it for the next step`() {
+        autoAdjust(false)
+        frame(on = false, lb = 50.0)
+        startBench(auto = true, weightLb = 45.0)
+        awaitTrue("routine weight") { telemetry().targetWeightLb == 45.0 }
+        // A refresh reads OFF; before it caches that, the lifter turns Auto-Adjust ON and the save lands
+        repo.afterAutoAdjustReadForTest = {
+            repo.afterAutoAdjustReadForTest = null
+            autoAdjust(true)
+            // The save's own cache update runs right after the database write
+            Thread.sleep(200)
+        }
+        runBlocking { repo.refreshAppState() }
+        assertNull(repo.afterAutoAdjustReadForTest)
+        assertTrue(repo.uiStateFlow.value.autoAdjustWeights)
+        // The next AUTO step loads with Auto-Adjust ON: the first-time weight (no history), not the stored 45 lb
+        repo.stepRoutine(1)
+        awaitTrue("next step") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        awaitTrue("AUTO weight") { telemetry().targetWeightLb == 20.0 }
+    }
+
+    @Test
+    fun `a toggle made just before a settings read and saved during it isn't undone for the next step`() {
+        autoAdjust(false)
+        frame(on = false, lb = 50.0)
+        startBench(auto = true, weightLb = 45.0)
+        awaitTrue("routine weight") { telemetry().targetWeightLb == 45.0 }
+        val saveMayRun = CompletableDeferred<Unit>()
+        // A refresh finds no toggle pending; the lifter then turns Auto-Adjust ON, but its save waits
+        repo.beforeAutoAdjustReadForTest = {
+            repo.beforeAutoAdjustReadForTest = null
+            repo.beforeAutoAdjustSaveForTest = {
+                repo.beforeAutoAdjustSaveForTest = null
+                saveMayRun.await()
+            }
+            repo.setAutoAdjustWeights(true)
+        }
+        // The refresh has read OFF; the save lands before the refresh caches what it read
+        repo.afterAutoAdjustReadForTest = {
+            repo.afterAutoAdjustReadForTest = null
+            saveMayRun.complete(Unit)
+            awaitTrue("Auto-Adjust saved") { runBlocking { repo.localEngine.getAutoAdjustWeights("u-alex") } }
+            // The save's own cache update runs right after the database write
+            Thread.sleep(200)
+        }
+        runBlocking { repo.refreshAppState() }
+        assertNull(repo.afterAutoAdjustReadForTest)
+        assertTrue(repo.uiStateFlow.value.autoAdjustWeights)
+        // The next AUTO step loads with Auto-Adjust ON: the first-time weight (no history), not the stored 45 lb
+        repo.stepRoutine(1)
+        awaitTrue("next step") { repo.uiStateFlow.value.currentStepIdx == 1 }
+        awaitTrue("AUTO weight") { telemetry().targetWeightLb == 20.0 }
+    }
+
+    private fun awaitTrue(what: String, condition: () -> Boolean) {
+        val deadline = System.currentTimeMillis() + 5_000L
+        while (System.currentTimeMillis() < deadline) {
+            if (condition()) return
+            Thread.sleep(20)
+        }
+        throw AssertionError("Timed out waiting for $what")
+    }
+
+    private class InMemorySharedPreferences : SharedPreferences {
+        private val data = mutableMapOf<String, Any?>()
+        override fun getAll(): MutableMap<String, *> = HashMap(data)
+        override fun getString(key: String?, defValue: String?): String? = data[key] as? String ?: defValue
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? = defValues
+        override fun getInt(key: String?, defValue: Int): Int = data[key] as? Int ?: defValue
+        override fun getLong(key: String?, defValue: Long): Long = data[key] as? Long ?: defValue
+        override fun getFloat(key: String?, defValue: Float): Float = data[key] as? Float ?: defValue
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean = data[key] as? Boolean ?: defValue
+        override fun contains(key: String?): Boolean = data.containsKey(key)
+        override fun registerOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun unregisterOnSharedPreferenceChangeListener(listener: SharedPreferences.OnSharedPreferenceChangeListener?) = Unit
+        override fun edit(): SharedPreferences.Editor = object : SharedPreferences.Editor {
+            private val pending = mutableMapOf<String, Any?>()
+            private var clearAll = false
+            override fun putString(key: String?, value: String?) = apply { if (key != null) pending[key] = value }
+            override fun putStringSet(key: String?, values: MutableSet<String>?) = apply { }
+            override fun putInt(key: String?, value: Int) = apply { if (key != null) pending[key] = value }
+            override fun putLong(key: String?, value: Long) = apply { if (key != null) pending[key] = value }
+            override fun putFloat(key: String?, value: Float) = apply { if (key != null) pending[key] = value }
+            override fun putBoolean(key: String?, value: Boolean) = apply { if (key != null) pending[key] = value }
+            override fun remove(key: String?) = apply { if (key != null) pending[key] = null }
+            override fun clear() = apply { clearAll = true }
+            override fun commit(): Boolean { apply(); return true }
+            override fun apply() {
+                if (clearAll) data.clear()
+                pending.forEach { (k, v) -> if (v == null) data.remove(k) else data[k] = v }
+            }
+        }
+    }
+
+    private fun testContext(dir: java.io.File): Context {
+        val prefs = InMemorySharedPreferences()
+        return object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): java.io.File = dir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefs
+            override fun getApplicationContext(): Context = this
+        }
+    }
+
+    private companion object {
+        const val BENCH = "ex-bench"
+        const val ROW = "ex-row"
+        const val PRESS = "ex-press"
+
+        val SEED = """
+            {
+              "users": [
+                { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" },
+                { "id": "u-sam", "name": "Sam", "avatarColor": "#F97316", "weightUnit": "LB" }
+              ],
+              "exercises": [
+                { "id": "ex-bench", "name": "Bench Press", "muscleGroup": "Arms", "accessory": "HANDLES", "defaultWeight": 45, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" },
+                { "id": "ex-row", "name": "Seated Row", "muscleGroup": "Back", "accessory": "HANDLES", "defaultWeight": 40, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "LOW" },
+                { "id": "ex-press", "name": "Overhead Press", "muscleGroup": "Shoulders", "accessory": "HANDLES", "defaultWeight": 20, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "LOW" }
+              ]
+            }
+        """.trimIndent()
+    }
+}

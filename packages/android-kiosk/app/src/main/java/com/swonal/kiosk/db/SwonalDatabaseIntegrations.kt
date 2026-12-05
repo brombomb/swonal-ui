@@ -425,7 +425,7 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
 
     val templates = mutableListOf<StoredTemplateSyncRecord>()
     c.prepare(
-        "SELECT id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at, updated_at_ms, deleted_at_ms FROM workout_templates WHERE dirty_sync = 1"
+        "SELECT id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at, updated_at_ms, deleted_at_ms, archived_at_ms FROM workout_templates WHERE dirty_sync = 1"
     ).useStmt { s ->
         while (s.step()) {
             val days = getNullableText(s, 5)?.let {
@@ -435,7 +435,8 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
                 id = s.getText(0), userId = s.getText(1), name = s.getText(2),
                 description = getNullableText(s, 3), blocksJson = s.getText(4), scheduleDays = days,
                 createdAt = s.getText(6), updatedAt = s.getText(7),
-                updatedAtMs = s.getLong(8), deletedAtMs = getNullableLong(s, 9)
+                updatedAtMs = s.getLong(8), deletedAtMs = getNullableLong(s, 9),
+                archivedAtMs = getNullableLong(s, 10)
             )
         }
     }
@@ -721,6 +722,38 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
         s.bindText(2, oldId)
         s.step()
     }
+    // Move remembered per-lifter settings to the canonical ID (keeping the newer row per lifter and scope on
+    // collision) before the old exercise is deleted, which would otherwise cascade-delete them.
+    c.prepare(
+        """
+        DELETE FROM exercise_settings WHERE exercise_id = ? AND EXISTS (
+            SELECT 1 FROM exercise_settings o
+            WHERE o.exercise_id = ? AND o.user_id = exercise_settings.user_id AND o.scope = exercise_settings.scope
+              AND o.updated_at_ms > exercise_settings.updated_at_ms
+        )
+        """.trimIndent()
+    ).useStmt { s ->
+        s.bindText(1, newId)
+        s.bindText(2, oldId)
+        s.step()
+    }
+    c.prepare(
+        """
+        DELETE FROM exercise_settings WHERE exercise_id = ? AND EXISTS (
+            SELECT 1 FROM exercise_settings n
+            WHERE n.exercise_id = ? AND n.user_id = exercise_settings.user_id AND n.scope = exercise_settings.scope
+        )
+        """.trimIndent()
+    ).useStmt { s ->
+        s.bindText(1, oldId)
+        s.bindText(2, newId)
+        s.step()
+    }
+    c.prepare("UPDATE exercise_settings SET exercise_id = ? WHERE exercise_id = ?").useStmt { s ->
+        s.bindText(1, newId)
+        s.bindText(2, oldId)
+        s.step()
+    }
     c.prepare("DELETE FROM exercises WHERE id = ?").useStmt { s ->
         s.bindText(1, oldId)
         s.step()
@@ -923,15 +956,18 @@ suspend fun SwonalDatabase.applyPulledSync(
         }
     }
 
-    // 3. Templates (LWW by updatedAtMs)
+    // 3. Templates (LWW by updatedAtMs). archived_at_ms follows the winner too, unless the sender
+    // predates archiving (field absent = ARCHIVED_UNKNOWN, ?12 = 0): then the local value stays.
     for (t in pull.templates) {
         val daysJson = SwonalJson.encodeToString(t.scheduleDays.filter { it in 0..6 }.distinct().sorted())
+        val archivedKnown = t.archivedAtMs == null || t.archivedAtMs >= 0
         c.prepare(
             """
             INSERT INTO workout_templates(
-                id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at, updated_at_ms, deleted_at_ms, dirty_sync
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at, updated_at_ms, deleted_at_ms, dirty_sync, archived_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
             ON CONFLICT(id) DO UPDATE SET
+                archived_at_ms = CASE WHEN $tplWins AND ?12 = 1 THEN excluded.archived_at_ms ELSE workout_templates.archived_at_ms END,
                 name = CASE WHEN $tplWins THEN excluded.name ELSE workout_templates.name END,
                 description = CASE WHEN $tplWins THEN excluded.description ELSE workout_templates.description END,
                 blocks_json = CASE WHEN $tplWins THEN excluded.blocks_json ELSE workout_templates.blocks_json END,
@@ -947,6 +983,8 @@ suspend fun SwonalDatabase.applyPulledSync(
             s.bindText(7, t.createdAt.ifBlank { IsoTime.nowIso() })
             s.bindText(8, t.updatedAt.ifBlank { IsoTime.nowIso() })
             s.bindLong(9, t.updatedAtMs); bindNullableLong(s, 10, t.deletedAtMs)
+            bindNullableLong(s, 11, t.archivedAtMs?.takeIf { archivedKnown })
+            s.bindInt(12, if (archivedKnown) 1 else 0)
             s.step()
         }
     }
@@ -1107,18 +1145,18 @@ suspend fun SwonalDatabase.exportRestoreBundle(): RestoreBundleDto = withDb { c 
         }
     }
     val templates = mutableListOf<StoredTemplateSyncRecord>()
-    c.prepare("SELECT id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at, updated_at_ms, deleted_at_ms FROM workout_templates").useStmt { s ->
+    c.prepare("SELECT id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at, updated_at_ms, deleted_at_ms, archived_at_ms FROM workout_templates").useStmt { s ->
         while (s.step()) {
             val days = getNullableText(s, 5)?.let { runCatching { SwonalJson.decodeFromString<List<Int>>(it) }.getOrDefault(emptyList()) }.orEmpty()
             templates += StoredTemplateSyncRecord(
                 id = s.getText(0), userId = s.getText(1), name = s.getText(2), description = getNullableText(s, 3),
                 blocksJson = s.getText(4), scheduleDays = days, createdAt = s.getText(6), updatedAt = s.getText(7),
-                updatedAtMs = s.getLong(8), deletedAtMs = getNullableLong(s, 9)
+                updatedAtMs = s.getLong(8), deletedAtMs = getNullableLong(s, 9), archivedAtMs = getNullableLong(s, 10)
             )
         }
     }
     val sessions = mutableListOf<StoredSessionSyncRecord>()
-    c.prepare("SELECT id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms FROM workout_sessions").useStmt { s ->
+    c.prepare("SELECT id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms FROM workout_sessions WHERE prepared = 0").useStmt { s ->
         while (s.step()) {
             sessions += StoredSessionSyncRecord(
                 id = s.getText(0), userId = s.getText(1), templateId = getNullableText(s, 2),

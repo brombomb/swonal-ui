@@ -51,10 +51,9 @@ class AppDrawerDialog : BaseSwonalDialog() {
         // Primary Swonal Views (100% native Android dialogs on-device — zero GeckoView overhead)
         root.addView(makeMenuCard("History & PRs", "Workout log, volume trends, and personal records", d) {
             val fm = parentFragmentManager
+            val swonalApp = app
             dismiss()
-            if (!fm.isStateSaved && fm.findFragmentByTag("history") == null) {
-                HistoryDialog().show(fm, "history")
-            }
+            com.swonal.kiosk.ui.history.HistoryEntry.show(fm, swonalApp)
         })
         root.addView(makeMenuCard("Application Settings", "Household lifters, AI Coach, Sync & system settings", d) {
             val fm = parentFragmentManager
