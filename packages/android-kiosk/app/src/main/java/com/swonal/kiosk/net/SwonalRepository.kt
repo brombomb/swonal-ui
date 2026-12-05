@@ -6996,12 +6996,13 @@ class SwonalRepository(
         }
         if (!owned) return Result.failure(IllegalStateException(LOG_SET_BUSY))
         // An omitted lifter follows the engine's rule, not simply the active one: the active lifter
-        // only for the active session (a set posted to another session is its owner's). The save gets
-        // the omission itself, so it stores the owner's attribution as unrecorded, as a kiosk log does.
+        // only for the active session (a set posted to another session is its owner's).
         val explicitLifterId = userId?.takeIf { it.isNotBlank() }
-        // The set's lifter as far as known before the save (null: the session's owner, not shown);
-        // the saved set's own lifter once saved.
-        var lifterId: String? = explicitLifterId ?: localEngine.omittedSetLifter(sessionId)
+        // The set's lifter: resolved once, at the log (below, inside the try that releases the mutex),
+        // and the one both the held-step check and the save use. Null: the session's owner, whose
+        // attribution the save stores as unrecorded, as a kiosk log does. The saved set's own lifter
+        // once saved.
+        var lifterId: String? = explicitLifterId
         var shown = false
         // The set shown is still the same occurrence of the set shown when the log began (no lifter,
         // step or exercise change and no reset since): not a routine step the lifter came back to
@@ -7036,6 +7037,7 @@ class SwonalRepository(
         var remoteNextStep: RoutineStep? = null
         var remoteExerciseName = ""
         val resp = try {
+            lifterId = explicitLifterId ?: localEngine.omittedSetLifter(sessionId)
             var liftAtLog = LiftAtLog.NONE
             // The lift as it was in hand at the log, read with liftAtLog: by the time the set is
             // saved the lifter may have let go and dialled the next set's load.
@@ -7057,7 +7059,9 @@ class SwonalRepository(
                     loggedAwaitingAdvance?.isShownFor(ui, lifterId) == true
             }
             if (alreadyLogged) return Result.failure(IllegalStateException(REMOTE_SET_ALREADY_LOGGED))
-            val saved = save(explicitLifterId)
+            // The lifter the held-step check above tested, not one resolved again at the write: a
+            // turn change in between must not log the set for a lifter that check didn't cover.
+            val saved = save(lifterId)
             lifterId = saved.setLog.userId
             synchronized(telemetryLock) {
                 val ui = _uiStateFlow.value
