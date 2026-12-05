@@ -144,6 +144,14 @@ const SyncTemplateSchema = z.object({
   updatedAt: z.string().optional(),
   updatedAtMs: z.number().nonnegative().default(0),
   deletedAtMs: z.number().nullable().optional(),
+  // Archived (hidden from the main list, not deleted). null = not archived. Absent = a peer that
+  // predates archiving: the stored value is kept, so its edits never un-archive a routine. A
+  // negative value (the kiosk's "unknown" marker, never meant to be sent) counts as absent.
+  archivedAtMs: z
+    .number()
+    .nullable()
+    .optional()
+    .transform((v) => (typeof v === 'number' && v < 0 ? undefined : v)),
 });
 
 const SyncSessionSchema = z.object({
@@ -315,7 +323,9 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         const createUser = async (u: (typeof bundle.users)[number], keepVersion = false) => {
           await tx.user.create({
             data: {
-              ...(keepVersion ? { updatedAt: new Date(u.updatedAtMs) } : {}),
+              // Capped at the server's now: a snapshot from a kiosk whose clock runs ahead must not
+              // set a future version that later real edits and deletions lose to.
+              ...(keepVersion ? { updatedAt: new Date(Math.min(u.updatedAtMs, Date.now())) } : {}),
               id: u.id,
               name: u.name,
               avatarColor: u.avatarColor,
@@ -460,6 +470,8 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
           const cleanBlocks = rewriteBlocksExerciseIds(tpl.blocksJson, exerciseIdRemap);
           const scheduleStr = JSON.stringify(tpl.scheduleDays);
           const deletedAt = tpl.deletedAtMs ? new Date(tpl.deletedAtMs) : null;
+          const archivedAt =
+            tpl.archivedAtMs === undefined ? undefined : tpl.archivedAtMs === null ? null : new Date(tpl.archivedAtMs);
           const missing = templateExerciseIds[tplIdx].filter((id) => unknownExerciseIds.has(id));
           const wouldWrite = !existing || tpl.updatedAtMs >= existing.updatedAt.getTime();
           if (wouldWrite && missing.length > 0) {
@@ -477,6 +489,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
                 scheduleDays: scheduleStr,
                 createdAt: toSafeDate(null, tpl.createdAt),
                 deletedAt,
+                archivedAt: archivedAt ?? null,
               },
             });
             acceptedCounts.templates += 1;
@@ -490,6 +503,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
                 blocksJson: cleanBlocks,
                 scheduleDays: scheduleStr,
                 deletedAt,
+                ...(archivedAt !== undefined ? { archivedAt } : {}),
               },
             });
             acceptedCounts.templates += 1;
@@ -825,6 +839,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         updatedAt: t.updatedAt.toISOString(),
         updatedAtMs: t.updatedAt.getTime(),
         deletedAtMs: t.deletedAt ? t.deletedAt.getTime() : null,
+        archivedAtMs: t.archivedAt ? t.archivedAt.getTime() : null,
       })),
       sessions: sessions.map((s) => ({
         id: s.id,

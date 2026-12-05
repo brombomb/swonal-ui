@@ -1,5 +1,5 @@
 import { CoachSuggestedAction, DynamicMode, Exercise } from '../types';
-import { formatDisplayWeight, KG_TO_LB, WeightUnit } from './units';
+import { dynamicModeDefaultPct, formatDisplayWeight, KG_TO_LB, WeightUnit } from './units';
 import type { LogSetResult } from './setReps';
 
 const NUMBER_WORDS: Record<string, number> = {
@@ -324,8 +324,7 @@ export function executeCoachSuggestedAction(
     }
     case 'set_mode': {
       const rawMode = (action.mode ?? 'STANDARD').toLowerCase() as DynamicMode;
-      const defaultPct = rawMode === 'eccentric' || rawMode === 'chains' ? 25 : 0;
-      handlers.setWeightMode(rawMode, defaultPct);
+      handlers.setWeightMode(rawMode, dynamicModeDefaultPct(rawMode));
       const modeName = rawMode.charAt(0).toUpperCase() + rawMode.slice(1);
       return `Switched to ${modeName} mode.`;
     }
