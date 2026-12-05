@@ -168,6 +168,8 @@ suspend fun SwonalDatabase.historyExercises(userId: String): List<ExerciseListIt
  * no longer counts, so the earlier record shows until the log is rebuilt.
  */
 suspend fun SwonalDatabase.exerciseHistoryHeader(userId: String, exerciseId: String): ExerciseHistoryHeader = withDb { c ->
+    // An exercise whose bodyweight class changed is replayed before its events are read (as PrLogQueries does).
+    PrLog.replayMarkedUnlocked(c)
     var name: String? = null
     var group: String? = null
     var accessory: String? = null
@@ -242,6 +244,7 @@ suspend fun SwonalDatabase.exerciseHistoryWorkouts(
     after: ExerciseHistoryCursor? = null,
     limit: Int = ExerciseHistoryRules.PAGE_SIZE
 ): ExerciseHistoryPage = withDb { c ->
+    PrLog.replayMarkedUnlocked(c)
     val pageSize = limit.coerceAtLeast(1)
     data class Row(val id: String, val routine: String?, val startedAt: String, val sets: Int, val reps: Int, val volume: Double, val pr: Boolean)
 
