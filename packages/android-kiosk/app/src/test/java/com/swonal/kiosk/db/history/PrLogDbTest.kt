@@ -95,6 +95,38 @@ class PrLogDbTest {
     }
 
     @Test
+    fun `a live set in the same millisecond with a lower id gives the rebuild's result`() = runBlocking {
+        val f = fixture()
+        val ts = com.swonal.kiosk.util.IsoTime.formatUtc(1_000L)
+        // Logged first: 50 x 5, id "set-z".
+        f.db.applyPulledSync(
+            SyncPullResponse(
+                setLogs = listOf(
+                    StoredSetLogSyncRecord(
+                        id = "set-z", sessionId = f.session, exerciseId = f.ex, weightLb = 50.0, repsCompleted = 5,
+                        volumeLb = 250.0, timestamp = ts, updatedAtMs = 1, userId = f.alex
+                    )
+                )
+            )
+        )
+        // Logged second, same millisecond, lower id: replay puts it first, so it is the "first"
+        // and the 50 lb set becomes a pr over it, live as after a rebuild.
+        val outcome = f.db.withTx { c ->
+            c.execSQL(
+                "INSERT INTO set_logs(id, session_id, exercise_id, set_number, weight_lb, reps_completed, volume_lb, timestamp, updated_at_ms, user_id) " +
+                    "VALUES ('set-a', '${f.session}', '${f.ex}', 2, 40.0, 5, 200.0, '$ts', 1, '${f.alex}')"
+            )
+            PrLog.recordUnlocked(c, PrLog.LoggedSet("set-a", f.session, f.alex, f.ex, "standard", 0, 40.0, 5, ts))
+        }
+        assertEquals(PrLog.KIND_FIRST, outcome.kind)
+        val live = f.db.events()
+        assertEquals(listOf("set-a" to PrLog.KIND_FIRST, "set-z" to PrLog.KIND_PR), live.map { it[0] to it[3] })
+        f.db.rebuild()
+        assertEquals(live, f.db.events())
+        f.db.close()
+    }
+
+    @Test
     fun `each lifter has their own record in a partner workout`() = runBlocking {
         val f = fixture()
         f.log(f.alex, 100.0, 5)
