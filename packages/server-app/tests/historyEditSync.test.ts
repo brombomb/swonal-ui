@@ -64,10 +64,12 @@ describe('History edits and deletion marks over sync', () => {
   // A stand-in daemon on loopback: counts WEIGHT OFF requests (POST /api/motor/disable).
   let daemon: Server;
   let motorDisables = 0;
+  let daemonRefuses = false;
 
   beforeAll(async () => {
     daemon = createServer((req, res) => {
       if (req.method === 'POST' && req.url === '/api/motor/disable') motorDisables += 1;
+      if (daemonRefuses) res.statusCode = 500;
       res.end('{}');
     });
     await new Promise<void>((resolve) => daemon.listen(0, '127.0.0.1', resolve));
@@ -449,6 +451,31 @@ describe('History edits and deletion marks over sync', () => {
       expect(completions.mock.calls.filter(([event]) => event === 'workout_completed')).toEqual([]);
     } finally {
       completions.mockRestore();
+    }
+  });
+
+  it('a refused WEIGHT OFF is logged loudly, and the deleted workout still stops being active', async () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+    daemonRefuses = true;
+    try {
+      const res = await fetch(`${baseUrl}/api/sessions`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ userId }),
+      });
+      const active = ((await res.json()) as { id: string }).id;
+      sessionIds.push(active);
+      const before = motorDisables;
+      const del = Date.now() + 1_000;
+      await push({ sessions: [session(active, { completedAt: null, revisionMs: del, deletedAtMs: del })] });
+      expect(sessionCoordinator.getState().activeSessionId).toBeNull();
+      await vi.waitFor(() => {
+        expect(motorDisables).toBe(before + 1);
+        expect(errors.mock.calls.some(([m]) => /WEIGHT OFF: daemon HTTP disable answered 500/.test(String(m)))).toBe(true);
+      });
+    } finally {
+      daemonRefuses = false;
+      errors.mockRestore();
     }
   });
 

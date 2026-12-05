@@ -307,7 +307,7 @@ export interface SyncRouterDeps {
   notifyTonalSyncPoke?: (originDeviceId?: string) => void;
   isTonalSyncConnected?: () => boolean;
   /** Fail-safe WEIGHT OFF, sent when a pushed deletion ends the active workout. */
-  disableResistance: () => void;
+  disableResistance: () => Promise<boolean>;
 }
 
 export function createSyncRouter(deps: SyncRouterDeps): Router {

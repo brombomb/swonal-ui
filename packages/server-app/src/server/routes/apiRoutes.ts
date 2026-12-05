@@ -54,7 +54,7 @@ export interface DaemonCommandSender {
   broadcastToClients: (msg: Record<string, unknown>) => void;
   isDaemonConnected: () => boolean;
   /** Fail-safe WEIGHT OFF (daemon socket and loopback HTTP), sent before an active workout ends abnormally. */
-  disableResistance: () => void;
+  disableResistance: () => Promise<boolean>;
 }
 
 const CreateUserSchema = z.object({
