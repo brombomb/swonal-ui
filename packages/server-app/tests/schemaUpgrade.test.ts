@@ -88,7 +88,7 @@ describe('Exercise columns added at startup (no prisma db push)', () => {
 
 // Both entry points (HTTP and MCP stdio) run these; a User failure must stop startup in both.
 describe('runStartupSchemaUpgrades', () => {
-  const failingClient = (failOn: 'Exercise' | 'User') =>
+  const failingClient = (failOn: 'Exercise' | 'WorkoutTemplate' | 'User') =>
     ({
       $queryRawUnsafe: async (sql: string) => {
         if (sql.includes(`"${failOn}"`)) throw new Error(`locked: ${failOn}`);
@@ -134,5 +134,13 @@ describe('runStartupSchemaUpgrades', () => {
     const errors: string[] = [];
     await expect(runStartupSchemaUpgrades(failingClient('Exercise'), quiet, (m) => errors.push(m))).resolves.toBeUndefined();
     expect(errors).toEqual(['[schema] adding Exercise columns failed:']);
+  });
+
+  it('logs a failed WorkoutTemplate upgrade and carries on to User', async () => {
+    const errors: string[] = [];
+    await expect(
+      runStartupSchemaUpgrades(failingClient('WorkoutTemplate'), quiet, (m) => errors.push(m))
+    ).resolves.toBeUndefined();
+    expect(errors).toEqual(['[schema] adding WorkoutTemplate columns failed:']);
   });
 });

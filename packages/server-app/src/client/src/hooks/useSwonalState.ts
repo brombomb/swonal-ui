@@ -25,9 +25,10 @@ import {
 } from '../types';
 import { resolveAccessory } from '../utils/accessories';
 import { soundEngine } from '../utils/soundEngine';
-import { hexToRgba, WeightUnit } from '../utils/units';
+import { dynamicModeDefaultPct, hexToRgba, setWeightCommand, WeightUnit } from '../utils/units';
 import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
 import { findMissingExerciseId } from '../utils/missingExercise';
+import { applyCompletedSession } from '../utils/routineList';
 import {
   autoLogReps,
   decideRepsToLog,
@@ -826,16 +827,13 @@ export function useSwonalState() {
   // Motor Actions
   const setWeight = useCallback(
     (weightLb: number, profile: DynamicMode = telemetry.profile_mode, modifierPct = telemetry.modifier_pct) => {
-      const clamped = Math.min(200, Math.max(5, Math.round(weightLb * 2) / 2));
-      const multiplier = 1 + (profile === 'eccentric' || profile === 'chains' ? modifierPct / 100 : 0);
-      const safeTarget =
-        clamped * multiplier > 200 ? Math.floor((200 / multiplier) * 2) / 2 : clamped;
+      const { weight_lb, modifier_pct } = setWeightCommand(weightLb, profile, modifierPct);
 
       sendWs({
         type: 'set_weight',
-        weight_lb: safeTarget,
+        weight_lb,
         profile,
-        modifier_pct: profile === 'standard' || profile === 'spotter' || profile === 'burnout' ? 0 : modifierPct,
+        modifier_pct,
       });
     },
     [sendWs, telemetry.profile_mode, telemetry.modifier_pct]
@@ -856,8 +854,7 @@ export function useSwonalState() {
 
   const setWeightMode = useCallback(
     (mode: DynamicMode, modifierPct?: number) => {
-      const defaultPct = mode === 'eccentric' || mode === 'chains' ? 25 : 0;
-      setWeight(telemetry.target_weight_lb, mode, modifierPct ?? defaultPct);
+      setWeight(telemetry.target_weight_lb, mode, modifierPct ?? dynamicModeDefaultPct(mode));
     },
     [setWeight, telemetry.target_weight_lb]
   );
@@ -1179,6 +1176,7 @@ export function useSwonalState() {
             : null;
           if (completed) {
             setLastCompletedWorkoutSummary(buildWorkoutSummary(completed, sessionPrs));
+            setTemplates((prev) => applyCompletedSession(prev, completed));
           }
         }
       }
@@ -1280,6 +1278,7 @@ export function useSwonalState() {
       if (resp.ok) {
         const completed = (await resp.json()) as WorkoutSession;
         setLastCompletedWorkoutSummary(buildWorkoutSummary(completed, sessionPrs));
+        setTemplates((prev) => applyCompletedSession(prev, completed));
       }
     }
     resetSetReps();

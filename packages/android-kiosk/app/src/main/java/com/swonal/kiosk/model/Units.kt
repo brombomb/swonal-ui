@@ -170,7 +170,8 @@ object Units {
                                 mode = item.mode,
                                 modifierPct = item.modifierPct,
                                 restSeconds = block.restSeconds,
-                                accessory = item.accessory
+                                accessory = item.accessory,
+                                autoWeight = item.autoWeight
                             )
                         }
                     }
@@ -190,7 +191,8 @@ object Units {
                             mode = item.mode,
                             modifierPct = item.modifierPct,
                             restSeconds = block.restSeconds,
-                            accessory = item.accessory
+                            accessory = item.accessory,
+                            autoWeight = item.autoWeight
                         )
                     }
                 }
