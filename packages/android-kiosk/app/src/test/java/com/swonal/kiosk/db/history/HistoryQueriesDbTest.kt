@@ -187,6 +187,21 @@ class HistoryQueriesDbTest {
     }
 
     @Test
+    fun `set times in an offset count by instant for the duration and the order`() = runBlocking {
+        session("w1", alex, t0)
+        set("early", "w1", alex, t0 + 5 * min)
+        // 10:40 New York = 15:40Z, the later set, though its text sorts first.
+        exec(
+            "INSERT INTO set_logs(id, session_id, exercise_id, set_number, weight_lb, reps_completed, volume_lb, timestamp, updated_at_ms, user_id) " +
+                "VALUES ('late', 'w1', '$press', 2, 100, 10, 1000, '2026-12-04T10:40:00-05:00', 0, '$alex')"
+        )
+        val w = workouts(alex).single()
+        assertEquals(listOf(40 * min, true), listOf(w.durationMs, w.approximate))
+        val sets = db.historyWorkoutSets("w1", alex)
+        assertEquals(listOf("early" to t0 + 5 * min, "late" to t0 + 40 * min), sets.map { it.id to it.timestampMs })
+    }
+
+    @Test
     fun `a deleted workout takes no new sets`() = runBlocking {
         session("live", alex, t0)
         session("gone", alex, t0)
