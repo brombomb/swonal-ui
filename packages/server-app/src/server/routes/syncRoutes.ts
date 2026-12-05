@@ -516,9 +516,16 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         for (const log of bundle.setLogs) {
           const exists = await tx.setLog.findUnique({
             where: { id: log.id },
-            select: { id: true },
+            select: { id: true, userId: true },
           });
-          if (exists) continue;
+          if (exists) {
+            // Sets are append-only, except a lifter the server never stored (e.g. the set came
+            // through a server without the column): fill it in, never replace a stored one.
+            if (exists.userId == null && log.userId) {
+              await tx.setLog.updateMany({ where: { id: log.id, userId: null }, data: { userId: log.userId } });
+            }
+            continue;
+          }
           const mappedExId = exerciseIdRemap[log.exerciseId] ?? log.exerciseId;
           const sessionExists = await tx.workoutSession.findUnique({
             where: { id: log.sessionId },

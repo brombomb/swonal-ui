@@ -165,8 +165,12 @@ Estimates are production lines / test lines.
 | 13 | PR celebration | 4 | 300 / 60 |
 | 14a | Edit/delete — kiosk data | 4, 5 | 420 / 280 |
 | 14b | Edit/delete — sync + server | 14a | 400 / 250 |
-| 15 | Edit/delete buttons | 9, 14a | 250 / 80 |
+| 15 | Edit/delete buttons | 9, 14a, 14b | 250 / 80 |
 | 16 | Switch over, remove old screen | all | +30 / −550 |
+
+PR 15 must not merge before 14b, even though the screen stays behind the "Try new History" switch
+until PR 16: an edit or deletion made on a kiosk without 14b's sync of edits and deletion marks
+would never reach the server or other devices.
 
 ### Implementation rules (from the feasibility review)
 
@@ -175,8 +179,23 @@ Estimates are production lines / test lines.
   synced field is nullable, and a missing value on pull keeps the local value
   (`COALESCE(excluded.x, local.x)`), never a default — users and sets merge whole rows, so a
   default would reset a week start or erase a set's lifter.
+  Example, a new kiosk syncing through an old server that drops `userId`: the server stores the
+  set with no lifter. Another device that pulls it stores the session owner, marked as inferred
+  (`set_logs.user_id_inferred = 1`; reads also fall back with `COALESCE(sl.user_id, ws.user_id)`).
+  This is the same fallback as old partner sets, which the upgrade back-fill also marks inferred.
+  An inferred lifter is replaced by the next pulled lifter, and push/export send it as NULL so a
+  fallback never travels as a recorded lifter. The pushing kiosk keeps its own lifter, because
+  pull never replaces a recorded one.
+- **The server trusts a pushed set's lifter**, like every other pushed field: the sync API has one
+  trust level (an authorized kiosk on the home network), and the server keeps no partner list for a
+  synced session to check against. The server stores a lifter when a set is created and fills in
+  one it never stored on a later push, but never replaces a stored lifter; a kiosk never replaces a recorded (non-inferred) one.
+  The REST set route (`POST /sessions/:id/sets`) does refuse a `userId` that isn't a live user.
 - **Server columns** are nullable so `prisma db push` (run by Docker on start) adds them without
   data loss. If brombomb/swonal-ui#103 lands first, use its startup column helper too.
+  Outside Docker (no `db push`), the startup helper adds them; if adding `SetLog.userId` fails,
+  HTTP startup stops rather than serving set writes that would fail (the MCP stdio entry point,
+  which doesn't write sets, only logs it).
 - **New kiosk columns** use the existing `ensureColumnUnlocked`; back-fills are idempotent
   (`WHERE … IS NULL`). The PR-log rebuild is guarded by a version flag in `app_settings`.
 - **History never reads `workout_sessions.total_volume` or `personal_records`.** Both are merged
