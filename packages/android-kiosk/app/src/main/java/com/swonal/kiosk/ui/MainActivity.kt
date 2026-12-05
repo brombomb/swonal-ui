@@ -189,6 +189,26 @@ class MainActivity : AppCompatActivity() {
         ) { _, _ ->
             maybeShowPendingAutoUpdate()
         }
+        app.youTubeMusicController.attachIfActive(binding.ytmGeckoView)
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : androidx.activity.OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                    val ytm = app.youTubeMusicController.stateFlow.value
+                    if (ytm.isActive && ytm.isExpanded) {
+                        if (ytm.canGoBack) {
+                            app.youTubeMusicController.goBack()
+                        } else {
+                            app.youTubeMusicController.minimize()
+                        }
+                    } else {
+                        isEnabled = false
+                        onBackPressedDispatcher.onBackPressed()
+                        isEnabled = true
+                    }
+                }
+            }
+        )
         observeStateFlows()
         renderBootMotorNotice()
         // The boot hook records its result after its root commands finish, which can be long after
@@ -453,12 +473,79 @@ class MainActivity : AppCompatActivity() {
         binding.tvVoiceControl.text = if (inlineVoiceLoading) "..." else "Voice"
     }
 
+    private fun updateYouTubeMusicButtonStyle() {
+        val p = currentPalette
+        val d = resources.displayMetrics.density
+        val ytm = app.youTubeMusicController.stateFlow.value
+        binding.btnYouTubeMusic.background = when {
+            ytm.isActive && ytm.isPlaying -> p.accentPillDrawable(d, 10f)
+            ytm.isActive -> p.accentMutedDrawable(d, 10f, 1.2f)
+            else -> p.elevatedPillDrawable(d, 10f)
+        }
+        val fg = if (ytm.isActive && ytm.isPlaying) p.accentTextColor else if (ytm.isActive) p.accentInk else p.textPrimary
+        binding.ivYouTubeMusic.setColorFilter(if (ytm.isActive && ytm.isPlaying) p.accentTextColor else p.accentInk)
+        binding.tvYouTubeMusic.setTextColor(fg)
+        binding.tvYouTubeMusic.text = if (ytm.isActive) {
+            if (ytm.isPlaying) "YT Playing" else "YT Music"
+        } else {
+            "YT Music"
+        }
+    }
+
+    private fun renderYouTubeMusicState(
+        ytm: com.swonal.kiosk.music.YouTubeMusicState,
+        @Suppress("UNUSED_PARAMETER") artwork: android.graphics.Bitmap?
+    ) {
+        updateYouTubeMusicButtonStyle()
+        val overlay = binding.ytmOverlayContainer
+        val canExpand = ytm.isExpanded && !app.repository.isWeightCurrentlyEngaged()
+        if (!ytm.isActive) {
+            overlay.visibility = View.GONE
+            binding.ytmLoadingOverlay.visibility = View.GONE
+        } else if (canExpand) {
+            val lp = overlay.layoutParams
+            if (lp.width != ViewGroup.LayoutParams.MATCH_PARENT || lp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
+                lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                lp.height = ViewGroup.LayoutParams.MATCH_PARENT
+                overlay.layoutParams = lp
+            }
+            overlay.alpha = 1f
+            overlay.isClickable = true
+            overlay.isFocusable = true
+            overlay.visibility = View.VISIBLE
+            binding.ytmTopBar.visibility = View.VISIBLE
+            binding.ytmProgressBar.progress = ytm.loadProgress
+            binding.ytmProgressBar.visibility = if (ytm.loadProgress in 1..99) View.VISIBLE else View.INVISIBLE
+            binding.ytmLoadingOverlay.visibility = if (ytm.isLoading && ytm.loadProgress < 80) View.VISIBLE else View.GONE
+            binding.btnYtmNavBack.alpha = if (ytm.canGoBack) 1.0f else 0.40f
+            binding.btnYtmNavBack.isEnabled = ytm.canGoBack
+            binding.tvYtmHeaderTitle.text = ytm.title.ifBlank { "YouTube Music" }
+        } else {
+            // Keep GeckoView attached at 1x1 invisible so audio continues playing in the background.
+            val lp = overlay.layoutParams
+            if (lp.width != 1 || lp.height != 1) {
+                lp.width = 1
+                lp.height = 1
+                overlay.layoutParams = lp
+            }
+            overlay.alpha = 0f
+            overlay.isClickable = false
+            overlay.isFocusable = false
+            overlay.visibility = View.VISIBLE
+            binding.ytmTopBar.visibility = View.GONE
+            binding.ytmProgressBar.visibility = View.GONE
+            binding.ytmLoadingOverlay.visibility = View.GONE
+        }
+        renderMusicDock(app.repository.uiStateFlow.value)
+    }
+
     override fun onDestroy() {
         bootMotorOutcomeListener?.let { app.prefs.unregisterBootMotorOutcomeListener(it) }
         bootMotorOutcomeListener = null
         stopInlineVoiceControl()
         runCatching { offlineVoiceRecognizer?.close() }
         offlineVoiceRecognizer = null
+        app.youTubeMusicController.detachView(binding.ytmGeckoView)
         super.onDestroy()
         statusDotAnimator?.cancel()
         releaseFormDemoVideo()
@@ -789,16 +876,93 @@ class MainActivity : AppCompatActivity() {
         }
 
         // Music Dock
-        binding.btnDismissMusicError.setOnClickListener { repo.clearMusicError() }
-        binding.btnMusicPrev.setOnClickListener { repo.musicPrevious() }
-        binding.btnMusicPlayPause.setOnClickListener { repo.toggleMusicPlayPause() }
-        binding.btnMusicNext.setOnClickListener { repo.musicNext() }
+        binding.btnDismissMusicError.setOnClickListener {
+            if (app.youTubeMusicController.stateFlow.value.isActive) {
+                app.youTubeMusicController.clearError()
+            }
+            repo.clearMusicError()
+        }
+        binding.btnMusicPrev.setOnClickListener {
+            if (app.youTubeMusicController.stateFlow.value.isActive) {
+                app.youTubeMusicController.previousTrack()
+            } else {
+                repo.musicPrevious()
+            }
+        }
+        binding.btnMusicPlayPause.setOnClickListener {
+            if (app.youTubeMusicController.stateFlow.value.isActive) {
+                val engaged = repo.isWeightCurrentlyEngaged()
+                if (!app.youTubeMusicController.hasMediaSession() && engaged) {
+                    Toast.makeText(
+                        this,
+                        "Disengage weight before opening YouTube Music (long-press YT Music to stop)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    app.youTubeMusicController.playPause(allowExpand = !engaged)
+                }
+            } else {
+                repo.toggleMusicPlayPause()
+            }
+        }
+        binding.btnMusicNext.setOnClickListener {
+            if (app.youTubeMusicController.stateFlow.value.isActive) {
+                app.youTubeMusicController.nextTrack()
+            } else {
+                repo.musicNext()
+            }
+        }
         binding.btnMuteChimes.setOnClickListener {
             repo.toggleSoundMuted()
             app.soundEngine.muted = repo.uiStateFlow.value.soundMuted
         }
         binding.btnMusicPicker.setOnClickListener {
-            showDialogOnce("music_picker") { MusicPickerDialog() }
+            if (app.youTubeMusicController.stateFlow.value.isActive) {
+                if (repo.isWeightCurrentlyEngaged()) {
+                    Toast.makeText(
+                        this,
+                        "Disengage weight before opening YouTube Music (long-press YT Music to stop)",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    app.youTubeMusicController.expand()
+                }
+            } else {
+                showDialogOnce("music_picker") { MusicPickerDialog() }
+            }
+        }
+        binding.btnYouTubeMusic.setOnClickListener {
+            if (repo.isWeightCurrentlyEngaged()) {
+                val hint = if (app.youTubeMusicController.stateFlow.value.isActive) {
+                    "Disengage weight to open YouTube Music (long-press to stop)"
+                } else {
+                    "Disengage weight before opening YouTube Music"
+                }
+                Toast.makeText(this, hint, Toast.LENGTH_SHORT).show()
+            } else {
+                app.youTubeMusicController.openAndExpand(binding.ytmGeckoView, currentPalette.isDark)
+            }
+        }
+        binding.btnYouTubeMusic.setOnLongClickListener {
+            if (app.youTubeMusicController.stateFlow.value.isActive) {
+                app.youTubeMusicController.stopAndRelease(binding.ytmGeckoView)
+                Toast.makeText(this, "YouTube Music stopped", Toast.LENGTH_SHORT).show()
+                true
+            } else {
+                false
+            }
+        }
+        binding.btnYtmBackToWorkout.setOnClickListener {
+            app.youTubeMusicController.minimize()
+        }
+        binding.btnYtmNavBack.setOnClickListener {
+            app.youTubeMusicController.goBack()
+        }
+        binding.btnYtmReload.setOnClickListener {
+            app.youTubeMusicController.reload()
+        }
+        binding.btnYtmStop.setOnClickListener {
+            app.youTubeMusicController.stopAndRelease(binding.ytmGeckoView)
         }
         binding.btnSelectSpeaker.setOnClickListener { anchor ->
             repo.refreshMusicNow()
@@ -910,7 +1074,12 @@ class MainActivity : AppCompatActivity() {
             binding.btnMusicNext,
             binding.btnMuteChimes,
             binding.btnMusicPicker,
-            binding.btnSelectSpeaker
+            binding.btnSelectSpeaker,
+            binding.btnYouTubeMusic,
+            binding.btnYtmBackToWorkout,
+            binding.btnYtmNavBack,
+            binding.btnYtmReload,
+            binding.btnYtmStop
         )
     }
 
@@ -940,6 +1109,9 @@ class MainActivity : AppCompatActivity() {
                     repo.telemetryFlow.collect { frame ->
                         renderTelemetryHotPath(frame, repo.uiStateFlow.value)
                         val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
+                        if (engagedNow && app.youTubeMusicController.stateFlow.value.isExpanded) {
+                            app.youTubeMusicController.minimize()
+                        }
                         if (lastObservedWeightEngaged && !engagedNow) {
                             if (!app.prefs.hasAcceptedSafetyDisclaimer) {
                                 maybeShowSafetyDisclaimer()
@@ -954,6 +1126,9 @@ class MainActivity : AppCompatActivity() {
                 launch {
                     repo.localDaemon.localTelemetry.collect { frame ->
                         val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
+                        if (engagedNow && app.youTubeMusicController.stateFlow.value.isExpanded) {
+                            app.youTubeMusicController.minimize()
+                        }
                         if (lastObservedWeightEngaged && !engagedNow) {
                             if (!app.prefs.hasAcceptedSafetyDisclaimer) {
                                 maybeShowSafetyDisclaimer()
@@ -1052,6 +1227,18 @@ class MainActivity : AppCompatActivity() {
                                 delay(AUTO_COMPLETE_REFRESH_MS)
                             }
                         }
+                }
+
+                // 6. Embedded YouTube Music GeckoView State & Artwork
+                launch {
+                    app.youTubeMusicController.stateFlow.collect { ytmState ->
+                        renderYouTubeMusicState(ytmState, app.youTubeMusicController.artworkBitmapFlow.value)
+                    }
+                }
+                launch {
+                    app.youTubeMusicController.artworkBitmapFlow.collect { bmp ->
+                        renderYouTubeMusicState(app.youTubeMusicController.stateFlow.value, bmp)
+                    }
                 }
             }
         }
@@ -1528,11 +1715,53 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderMusicDock(ui: KioskUiState) {
-        if (!ui.musicConfigured) {
-            binding.musicDock.visibility = View.GONE
+        binding.musicDock.visibility = View.VISIBLE
+        val ytmState = app.youTubeMusicController.stateFlow.value
+        if (ytmState.isActive) {
+            binding.musicPlayerRow.visibility = View.VISIBLE
+            binding.musicErrorRow.visibility = if (!ytmState.error.isNullOrBlank()) View.VISIBLE else View.GONE
+            if (!ytmState.error.isNullOrBlank()) {
+                binding.tvMusicError.text = ytmState.error
+            }
+            binding.tvTrackTitle.text = ytmState.title.ifBlank { "YouTube Music" }
+            binding.tvTrackSubtitle.text = ytmState.artist.ifBlank {
+                if (ytmState.isPlaying) "Playing via YouTube Music" else "YouTube Music"
+            }
+            binding.tvDuckedBadge.visibility = View.GONE
+            binding.musicProgressBar.progress = com.swonal.kiosk.music.YouTubeMusicPolicy.clampProgressPermille(
+                ytmState.positionMs,
+                ytmState.durationMs
+            )
+            val bmp = app.youTubeMusicController.artworkBitmapFlow.value
+            if (bmp != null) {
+                binding.ivAlbumArt.visibility = View.VISIBLE
+                binding.ivAlbumArt.setImageBitmap(bmp)
+            } else {
+                binding.ivAlbumArt.visibility = View.GONE
+            }
+            binding.ivMusicPlayPause.setImageResource(if (ytmState.isPlaying) R.drawable.ic_pause else R.drawable.ic_play)
+            binding.btnMusicPrev.alpha = 1.0f
+            binding.btnMusicPlayPause.alpha = 1.0f
+            binding.btnMusicNext.alpha = 1.0f
+            binding.btnMusicPrev.isEnabled = true
+            binding.btnMusicPlayPause.isEnabled = true
+            binding.btnMusicNext.isEnabled = true
+            binding.tvMusicPicker.text = "Open YTM"
+            binding.ivMuteChimes.setImageResource(if (ui.soundMuted) R.drawable.ic_volume_x else R.drawable.ic_activity)
+            binding.ivMuteChimes.setColorFilter(if (ui.soundMuted) currentPalette.textMuted else currentPalette.accentInk)
+            syncDeviceVolumeSlider()
             return
         }
-        binding.musicDock.visibility = View.VISIBLE
+
+        binding.musicPlayerRow.visibility = View.GONE
+        binding.tvMusicPicker.text = "Playlists"
+        if (!ui.musicConfigured) {
+            binding.musicErrorRow.visibility = View.GONE
+            binding.ivMuteChimes.setImageResource(if (ui.soundMuted) R.drawable.ic_volume_x else R.drawable.ic_activity)
+            binding.ivMuteChimes.setColorFilter(if (ui.soundMuted) currentPalette.textMuted else currentPalette.accentInk)
+            syncDeviceVolumeSlider()
+            return
+        }
         val ms = ui.musicState
 
         if (!ui.musicError.isNullOrBlank()) {
@@ -2028,6 +2257,24 @@ class MainActivity : AppCompatActivity() {
         binding.tvDeviceVolumePct.setTextColor(p.textPrimary)
 
         updateVoiceButtonStyle()
+        updateYouTubeMusicButtonStyle()
+
+        binding.ytmOverlayContainer.setBackgroundColor(p.bgCanvas)
+        binding.ytmTopBar.setBackgroundColor(p.bgSurfaceSolid)
+        binding.btnYtmBackToWorkout.background = p.accentPillDrawable(d, 10f)
+        binding.btnYtmBackToWorkout.setTextColor(p.accentTextColor)
+        binding.btnYtmNavBack.background = p.elevatedPillDrawable(d, 10f)
+        binding.btnYtmNavBack.setTextColor(p.textPrimary)
+        binding.tvYtmHeaderTitle.setTextColor(p.textPrimary)
+        binding.tvYtmHeaderSubtitle.setTextColor(p.textMuted)
+        binding.btnYtmReload.background = p.elevatedPillDrawable(d, 10f)
+        binding.btnYtmReload.setTextColor(p.textPrimary)
+        binding.btnYtmStop.background = p.criticalBannerDrawable(d, 10f, interactive = true)
+        binding.btnYtmStop.setTextColor(p.criticalText)
+        binding.ytmProgressBar.progressDrawable = createRoundedTrackDrawable(p.borderSubtle, barFillColor, 3f * d)
+        binding.ytmLoadingOverlay.setBackgroundColor(p.bgCanvas)
+        binding.ytmLoadingSpinner.indeterminateDrawable?.setTint(barFillColor)
+        binding.tvYtmLoadingLabel.setTextColor(p.textMuted)
 
         binding.volumePill.background = p.elevatedPillDrawable(d, 10f, interactive = false)
         binding.ivVolume.setColorFilter(p.accentInk)
