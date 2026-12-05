@@ -16,6 +16,7 @@ import com.swonal.kiosk.model.*
 import com.swonal.kiosk.music.LocalLanMusicProviders
 import com.swonal.kiosk.music.LocalSpotifyController
 import com.swonal.kiosk.social.LocalNostrSwocialEngine
+import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.PlaintextTestCipher
 import com.swonal.kiosk.util.SecretCipher
 import com.swonal.kiosk.util.WeightOffConfirmation
@@ -388,24 +389,15 @@ class SwonalRepository(
     }
 
     private fun handleLocalSessionCompleted(completed: WorkoutSession) {
+        val sessionPrHits = _uiStateFlow.value.sessionPrHits
         // Partner mode: publish only the completing lifter's own PRs, as with their sets.
-        val prLabels = _uiStateFlow.value.sessionPrHits.ownedBy(completed.userId).map {
+        val prLabels = sessionPrHits.ownedBy(completed.userId).map {
             "${it.exerciseName}: ${round(it.oneRepMaxEst).toInt()} lb 1RM"
         }
         scope.launch {
             runCatching { localNostr.publishWorkout(completed, prLabels) }
             runCatching {
-                localHaClient.publishEvent(
-                    "workout_completed",
-                    buildJsonObject {
-                        put("sessionId", completed.id)
-                        put("userId", completed.userId)
-                        put("routineName", completed.template?.name ?: "Free Lift")
-                        put("totalVolumeLb", round(completed.totalVolume).toInt())
-                        put("setsCount", completed.setLogs.size)
-                        put("prCount", prLabels.size)
-                    }
-                )
+                localHaClient.publishEvent("workout_completed", workoutCompletedHaPayload(completed, sessionPrHits))
             }
             runCatching { localHaClient.getStatus() }.onSuccess { ha ->
                 _uiStateFlow.update { it.copy(haStatus = ha) }
@@ -658,8 +650,6 @@ class SwonalRepository(
     // quick taps can't leave an older choice stored by finishing last.
     private val weekStartSaveMutex = Mutex()
     private val weekStartLatestChoice = HashMap<String, Int>()
-    private val userWriteSeq = AtomicLong(0)
-    private val userWrittenAtSeq = HashMap<String, Long>()
 
     /** Week start chosen for [userId] and not yet saved (tests). */
     internal fun pendingWeekStartChoice(userId: String): Int? =
@@ -1221,7 +1211,6 @@ class SwonalRepository(
         runCatching {
             ensureLocalDatabaseReady()
             val daemonOk = localDaemon.connected.value || _uiStateFlow.value.daemonConnected
-            val userReadSeq = currentUserWriteSeq()
             val state = localEngine.getAppState(daemonConnected = daemonOk)
             val current = _uiStateFlow.value
             // Keep a selection even when its exercise is gone from the library: swapping in another
@@ -1234,7 +1223,7 @@ class SwonalRepository(
             _uiStateFlow.update {
                 it.copy(
                     daemonConnected = daemonOk,
-                    users = mergeRefreshedUsers(state.users, it.users, userReadSeq),
+                    users = mergeRefreshedUsers(state.users, it.users),
                     exercises = state.exercises,
                     exercisesLoaded = true,
                     templates = state.templates,
@@ -3699,27 +3688,27 @@ class SwonalRepository(
     }
 
     private fun updateUserInState(updated: User) {
-        // Marked before publishing, so a refresh that read the users earlier keeps this copy.
-        val seq = userWriteSeq.incrementAndGet()
-        synchronized(userWrittenAtSeq) { userWrittenAtSeq[updated.id] = seq }
         _uiStateFlow.update { st ->
             st.copy(users = st.users.map { if (it.id == updated.id) updated else it })
         }
     }
 
-    /** Counter for [updateUserInState] writes, read by a refresh before it loads the users. */
-    internal fun currentUserWriteSeq(): Long = userWriteSeq.get()
-
     /**
-     * The users a refresh publishes: [fresh] (read when [userWriteSeq] was [readSeq]), except a
-     * user saved after that read keeps its [current] copy, so an older snapshot can't undo a save
-     * (e.g. Week Starts On flipping back until the next refresh).
+     * The users a refresh publishes: the rows it read ([fresh]), except where the on-screen copy
+     * ([current]) has a newer revision (its saved time, the same last-write-wins revision sync
+     * uses). That happens when a save committed after the refresh read its rows, so an older
+     * snapshot can't undo the save; a row the database already holds newer (e.g. a later sync
+     * winner) is published. A tie or an unreadable time takes the database row.
      */
-    internal fun mergeRefreshedUsers(fresh: List<User>, current: List<User>, readSeq: Long): List<User> {
-        val newer = synchronized(userWrittenAtSeq) { userWrittenAtSeq.filterValues { it > readSeq }.keys }
-        if (newer.isEmpty()) return fresh
+    internal fun mergeRefreshedUsers(fresh: List<User>, current: List<User>): List<User> {
+        if (current.isEmpty()) return fresh
         val currentById = current.associateBy { it.id }
-        return fresh.map { u -> if (u.id in newer) currentById[u.id] ?: u else u }
+        return fresh.map { u ->
+            val c = currentById[u.id] ?: return@map u
+            val currentRev = IsoTime.parseUtcMs(c.updatedAt, Long.MIN_VALUE)
+            val freshRev = IsoTime.parseUtcMs(u.updatedAt, Long.MIN_VALUE)
+            if (currentRev != Long.MIN_VALUE && currentRev > freshRev) c else u
+        }
     }
 
     // --- Workouts, Routines, Sets & Rest Timer ---
@@ -5205,6 +5194,18 @@ class SwonalRepository(
 
     companion object {
         const val MAX_COACH_DELTA_LB = 20.0
+        /**
+         * Home Assistant's workout_completed event describes the whole session (every lifter's sets and
+         * volume), so its PR count is whole-session too; only the Nostr share is the owner's own.
+         */
+        fun workoutCompletedHaPayload(completed: WorkoutSession, sessionPrHits: List<PrHit>) = buildJsonObject {
+            put("sessionId", completed.id)
+            put("userId", completed.userId)
+            put("routineName", completed.template?.name ?: "Free Lift")
+            put("totalVolumeLb", round(completed.totalVolume).toInt())
+            put("setsCount", completed.setLogs.size)
+            put("prCount", sessionPrHits.size)
+        }
         /** safety_event reason for a button engage the daemon held (expect_accessory, see declareAccessory). */
         const val ACCESSORY_PENDING = "ACCESSORY_PENDING"
         private const val PROMPT_SET_CHANGED = "The set changed while the rep prompt was open. Nothing was logged."
