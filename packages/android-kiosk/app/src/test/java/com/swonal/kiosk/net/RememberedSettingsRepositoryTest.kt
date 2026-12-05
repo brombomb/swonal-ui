@@ -232,6 +232,30 @@ class RememberedSettingsRepositoryTest {
     }
 
     @Test
+    fun `a phone log that fails after its set is saved still bumps the set counter`() {
+        val sessionId = runBlocking {
+            val session = repo.localEngine.createSession("u-alex", null)
+            repo.refreshAppState()
+            session.id
+        }
+        val before = repo.setsLoggedFlow.value
+        val failed = runCatching {
+            runBlocking {
+                repo.logRemoteSet(sessionId, ROW, "u-alex", setNumber = 1) { lifterId ->
+                    repo.localEngine.logSet(
+                        sessionId = sessionId, userId = lifterId, exerciseId = ROW, setNumber = 1,
+                        weightLb = 55.0, repsCompleted = 9, remote = true
+                    )
+                    // Saved; the work after it fails
+                    throw IllegalStateException("after the save")
+                }
+            }
+        }
+        assertEquals("after the save", failed.exceptionOrNull()?.message)
+        assertTrue(repo.setsLoggedFlow.value > before, "the saved set's readers look again")
+    }
+
+    @Test
     fun `every saved set bumps the set counter, phone logs for a set not shown included`() {
         val sessionId = runBlocking {
             val session = repo.localEngine.createSession("u-alex", null)

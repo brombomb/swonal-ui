@@ -6638,6 +6638,9 @@ class SwonalRepository(
                     }
                 )
             }.getOrElse { err ->
+                // The set may be saved even so: the engine's work after the save (rest timer, Work-In
+                // weight, the set_logged event) can still fail. A refresh too many costs one lookup.
+                _setsLoggedFlow.update { it + 1 }
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(err.message ?: "Failed to log set"))
                 return
             }
@@ -7063,8 +7066,12 @@ class SwonalRepository(
                     loggedAwaitingAdvance?.isShownFor(ui, lifterId) == true
             }
             if (alreadyLogged) return Result.failure(IllegalStateException(REMOTE_SET_ALREADY_LOGGED))
-            val saved = save(lifterId)
-            _setsLoggedFlow.update { it + 1 }
+            // Also when the save fails: the set may be saved even so (see logCompletedSetInternal's failure).
+            val saved = try {
+                save(lifterId)
+            } finally {
+                _setsLoggedFlow.update { it + 1 }
+            }
             synchronized(telemetryLock) {
                 val ui = _uiStateFlow.value
                 shown = ui.showsSet(sessionId, exerciseId, lifterId, setNumber)
