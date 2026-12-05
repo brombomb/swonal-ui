@@ -1515,7 +1515,7 @@ class SwonalDatabase(
      * Completes a live workout. [keepLive]: it is the workout in progress being finished, which the
      * engine has already stopped calling active, so a pull may have deleted it in between; it is
      * brought back in this same transaction (the workout in progress is never deleted). Without it,
-     * a deleted workout isn't stamped finished (completedAt stays null).
+     * a deleted workout is refused (null).
      */
     suspend fun markSessionCompleted(sessionId: String, keepLive: Boolean = false): WorkoutSession? = withTx { c ->
         if (keepLive) HistoryEditSync.keepWorkoutLiveUnlocked(c, sessionId)

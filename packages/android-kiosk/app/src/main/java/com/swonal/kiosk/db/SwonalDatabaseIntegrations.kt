@@ -748,10 +748,13 @@ suspend fun SwonalDatabase.applyPulledSync(
     pull: SyncPullResponse,
     preferRemoteOnInitialImport: Boolean = false,
     rebuildWholePrLog: Boolean = false,
-    /** The workout in progress (read inside the transaction): a pull never edits or deletes it. */
-    activeSession: () -> String? = { null }
+    /**
+     * The workouts in progress (read inside the transaction): the active one and any being finished.
+     * A pull never edits or deletes them.
+     */
+    inProgress: () -> Set<String> = { emptySet() }
 ) = withTx { c ->
-    val activeSessionId = activeSession()
+    val inProgressIds = inProgress()
     val historyChanges = PulledHistoryChanges()
     val exWins = if (preferRemoteOnInitialImport) "(exercises.dirty_sync = 0 OR excluded.updated_at_ms >= exercises.updated_at_ms)" else "excluded.updated_at_ms >= exercises.updated_at_ms"
     val userWins = if (preferRemoteOnInitialImport) "(users.dirty_sync = 0 OR excluded.updated_at_ms >= users.updated_at_ms)" else "excluded.updated_at_ms >= users.updated_at_ms"
@@ -990,7 +993,7 @@ suspend fun SwonalDatabase.applyPulledSync(
             bindNullableLong(s, 8, if (sess.revisionMs != null) sess.deletedAtMs else null)
             s.step()
         }
-        HistoryEditSync.applyPulledSessionMarkUnlocked(c, sess, before, activeSessionId, historyChanges)
+        HistoryEditSync.applyPulledSessionMarkUnlocked(c, sess, before, inProgressIds, historyChanges)
         historyChanges.sessions += sess.id
     }
 
@@ -1034,7 +1037,7 @@ suspend fun SwonalDatabase.applyPulledSync(
             bindNullableLong(s, 14, if (sl.revisionMs != null) sl.deletedAtMs else null)
             s.step()
         }
-        HistoryEditSync.applyPulledSetEditUnlocked(c, sl, activeSessionId, historyChanges)
+        HistoryEditSync.applyPulledSetEditUnlocked(c, sl, inProgressIds, historyChanges)
         historyChanges.sessions += sl.sessionId
     }
     if (rebuildWholePrLog) {

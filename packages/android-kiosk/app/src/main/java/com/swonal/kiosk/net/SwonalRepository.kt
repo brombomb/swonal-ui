@@ -4655,7 +4655,8 @@ class SwonalRepository(
             // Nor is a weight a refusal left owed for the workout's step (owedWeight).
             bumpWeightIntent()
             // The engine's state too (the UI mirrors it), so nothing puts this session back as active.
-            sessionId?.let { localEngine.clearActiveSessionIf(it) }
+            // Held first, until completed below: a pull in between treats it as in progress.
+            sessionId?.let { localEngine.holdSession(it); localEngine.clearActiveSessionIf(it) }
             _uiStateFlow.update {
                 it.copy(
                     activeTemplateName = null,
@@ -4695,6 +4696,7 @@ class SwonalRepository(
                 autoCompleteTickSec = 0
                 finishHolds--
             }
+            sessionId?.let { localEngine.releaseSession(it) }
             _uiStateFlow.update { it.copy(autoCompleteCountdown = null) }
         }
         resetSetReps()

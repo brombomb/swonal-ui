@@ -29,7 +29,6 @@ internal object HistoryEditSync {
     internal const val SETTING_SERVER_EDIT_SYNC = "history_edit_sync_server"
 
     /** A set counts as edited when its revision is more than this after the set's own time. */
-    private const val EDITED_AFTER_SET_MS = 60_000L
 
     /** A workout's local mark and revision before a pull touches it. */
     internal class SessionState(val deletedAtMs: Long?, val updatedAtMs: Long)
@@ -52,13 +51,13 @@ internal object HistoryEditSync {
         c: SQLiteConnection,
         sess: StoredSessionSyncRecord,
         before: SessionState?,
-        activeSessionId: String?,
+        inProgress: Set<String>,
         out: PulledHistoryChanges
     ) {
         val revision = sess.revisionMs ?: return
         if (before == null || revision <= before.updatedAtMs) return
         if (before.deletedAtMs == sess.deletedAtMs) return
-        if (sess.id == activeSessionId) {
+        if (sess.id in inProgress) {
             // The workout in progress stays as it is here; the newer stamp sends it back out.
             c.prepare("UPDATE workout_sessions SET updated_at_ms = ?, dirty_sync = 1 WHERE id = ?").useStmt { s ->
                 s.bindLong(1, revision + 1); s.bindText(2, sess.id); s.step()
@@ -81,7 +80,7 @@ internal object HistoryEditSync {
     internal fun applyPulledSetEditUnlocked(
         c: SQLiteConnection,
         sl: StoredSetLogSyncRecord,
-        activeSessionId: String?,
+        inProgress: Set<String>,
         out: PulledHistoryChanges
     ) {
         val revision = sl.revisionMs ?: return
@@ -114,7 +113,7 @@ internal object HistoryEditSync {
             }
             return
         }
-        if (local.sessionId == activeSessionId) {
+        if (local.sessionId in inProgress) {
             c.prepare("UPDATE set_logs SET updated_at_ms = ?, dirty_sync = 1 WHERE id = ?").useStmt { s ->
                 s.bindLong(1, revision + 1); s.bindText(2, sl.id); s.step()
             }
@@ -155,8 +154,11 @@ internal object HistoryEditSync {
 
     /**
      * Marks for push every row whose edit or deletion an older server dropped: deleted sets and
-     * workouts, and sets whose revision is well after their own time (edited). Run when a server first
-     * answers as edit-aware. Returns how many rows it marked.
+     * workouts, and every set whose revision is later than its own time at all (logging stamps both
+     * the same; any edit stamps after), however soon after logging it was edited. A set whose time
+     * can't be read is re-sent too. Run when a server first answers as edit-aware; the server applies
+     * a row only if it is newer than what it holds, so re-sending an unedited one changes nothing.
+     * Returns how many rows it marked.
      */
     internal fun markEditsForResyncUnlocked(c: SQLiteConnection): Int {
         var marked = 0
@@ -164,9 +166,10 @@ internal object HistoryEditSync {
             """
             UPDATE set_logs SET dirty_sync = 1
             WHERE dirty_sync = 0 AND (deleted_at_ms IS NOT NULL
-                OR updated_at_ms > CAST((julianday(timestamp) - 2440587.5) * 86400000.0 AS INTEGER) + ?)
+                OR julianday(timestamp) IS NULL
+                OR updated_at_ms > CAST(ROUND((julianday(timestamp) - 2440587.5) * 86400000.0) AS INTEGER))
             """.trimIndent()
-        ).useStmt { s -> s.bindLong(1, EDITED_AFTER_SET_MS); s.step() }
+        ).useStmt { it.step() }
         marked += changesUnlocked(c)
         c.prepare("UPDATE workout_sessions SET dirty_sync = 1 WHERE dirty_sync = 0 AND deleted_at_ms IS NOT NULL")
             .useStmt { it.step() }

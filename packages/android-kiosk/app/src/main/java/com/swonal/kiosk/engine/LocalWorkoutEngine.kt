@@ -534,6 +534,28 @@ class LocalWorkoutEngine(
      * Stops [sessionId] being the active session, if it still is; a newer session started since
      * stays active. Synchronous, so a caller can leave a session in the same step as its own state.
      */
+    /** Workouts being finished: no longer active, not yet completed (see [holdSession]). Guarded by [stateLock]. */
+    private val heldSessionIds = HashMap<String, Int>()
+
+    /**
+     * Marks [sessionId] as being finished, before it stops being active, until [releaseSession]:
+     * a pull treats it as in progress meanwhile, so it never edits or deletes its sets (history sync).
+     * Holds count, so overlapping finishes of one workout each release their own.
+     */
+    fun holdSession(sessionId: String) = synchronized(stateLock) {
+        heldSessionIds[sessionId] = (heldSessionIds[sessionId] ?: 0) + 1
+    }
+
+    fun releaseSession(sessionId: String) = synchronized(stateLock) {
+        val n = heldSessionIds[sessionId] ?: return@synchronized
+        if (n <= 1) heldSessionIds.remove(sessionId) else heldSessionIds[sessionId] = n - 1
+    }
+
+    /** The active workout and every workout being finished: a pull never edits or deletes them. */
+    fun inProgressSessionIds(): Set<String> = synchronized(stateLock) {
+        heldSessionIds.keys.toMutableSet().apply { sessionState.activeSessionId?.let { add(it) } }
+    }
+
     fun clearActiveSessionIf(sessionId: String): SharedSessionState = updateSessionState {
         if (activeSessionId == sessionId) copy(activeSessionId = null, activeExerciseId = null, restTimerEndsAt = null) else this
     }

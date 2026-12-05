@@ -258,10 +258,12 @@ would never reach the server or other devices.
     missing field never reverts an edit or clears a mark. A server row synced before 14b has no
     revision; its set or start time stands in, so any later edit wins.
   - The workout in progress is never changed by a pull: the kiosk keeps its row, re-stamps it newer
-    and pushes it back.
+    and pushes it back. A workout being finished (no longer active, not yet completed) counts as in
+    progress too.
   - The push response says `historyEditSync: true`. The first time a server says so, the kiosk
-    re-sends every deleted row and every set edited more than a minute after it was logged, which an
-    older server would have dropped.
+    re-sends every deleted row and every set whose revision is later than the time it was logged (any
+    edit, however soon), which an older server would have dropped. The server applies each only if
+    it is newer than what it holds.
   - A workout made active again (a failed routine switch's recovery) is brought back if a pull or a
     History change marked it meanwhile, under the database lock, so the workout in progress is never
     deleted. Session writes never move a workout's revision back, even with the kiosk clock behind.
@@ -273,6 +275,9 @@ would never reach the server or other devices.
     updates the workout. Deleting it again settles it on every device.
   - Sync trusts every authorized kiosk (one trust level, as for set lifters): a sync client can edit
     or delete any profile's history on that server, the same scope as History on an unlocked kiosk.
+    With an app passcode set, `/api/sync` requires it like every other `/api` route; with none set,
+    the Home Server trusts its LAN, as it already does for every other write (profiles, routines,
+    workouts).
   - Server reads (REST sessions and overload, CSV/JSON exports, MCP, AI coach) skip deleted sets and
     workouts; REST refuses to add a set to or complete a deleted workout. Sync pull and the restore
     bundle still return deleted rows, with their marks, so every device learns of a deletion.

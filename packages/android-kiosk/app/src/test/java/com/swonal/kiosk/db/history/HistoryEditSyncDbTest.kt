@@ -71,9 +71,9 @@ class HistoryEditSyncDbTest {
     private fun Fixture.pull(
         sessions: List<StoredSessionSyncRecord> = emptyList(),
         sets: List<StoredSetLogSyncRecord> = emptyList(),
-        active: String? = null
+        inProgress: Set<String> = emptySet()
     ) = runBlocking {
-        db.applyPulledSync(SyncPullResponse(serverTimeMs = 1, sessions = sessions, setLogs = sets)) { active }
+        db.applyPulledSync(SyncPullResponse(serverTimeMs = 1, sessions = sessions, setLogs = sets)) { inProgress }
     }
 
     private fun Fixture.weight(set: String) = db.double("SELECT weight_lb FROM set_logs WHERE id = ?", set)
@@ -217,7 +217,7 @@ class HistoryEditSyncDbTest {
         f.pull(
             sessions = listOf(sessions.getValue(f.workout).copy(deletedAtMs = del, revisionMs = del)),
             sets = listOf(sets.getValue(set).copy(weightLb = 50.0, volumeLb = 250.0, deletedAtMs = del, revisionMs = del)),
-            active = f.workout
+            inProgress = setOf(f.workout)
         )
         assertNull(f.db.long("SELECT deleted_at_ms FROM workout_sessions WHERE id = ?", f.workout))
         assertNull(f.db.long("SELECT deleted_at_ms FROM set_logs WHERE id = ?", set))
@@ -233,12 +233,55 @@ class HistoryEditSyncDbTest {
     }
 
     @Test
+    fun `a workout being finished is held from pulls like the active one, and released after`() = runBlocking {
+        val f = fixture()
+        val set = f.log(100.0, 5)
+        val engine = com.swonal.kiosk.engine.LocalWorkoutEngine(f.db)
+        engine.setActiveSession(f.workout)
+        // The finish flow: hold, stop calling it active, (a pull lands here), complete, release.
+        engine.holdSession(f.workout)
+        engine.clearActiveSessionIf(f.workout)
+        assertEquals(setOf(f.workout), engine.inProgressSessionIds())
+        val (_, sets) = f.records()
+        val edit = System.currentTimeMillis() + 10_000
+        val pulledEdit = sets.getValue(set).copy(weightLb = 50.0, volumeLb = 250.0, revisionMs = edit)
+        f.db.applyPulledSync(SyncPullResponse(serverTimeMs = 1, setLogs = listOf(pulledEdit))) { engine.inProgressSessionIds() }
+        assertEquals(100.0, f.weight(set), "a held workout's set is never overwritten")
+        assertTrue(f.db.long("SELECT updated_at_ms FROM set_logs WHERE id = ?", set)!! > edit)
+        assertEquals(1L, f.db.long("SELECT dirty_sync FROM set_logs WHERE id = ?", set))
+        engine.completeSession(f.workout, keepLive = true)
+        engine.releaseSession(f.workout)
+        assertEquals(emptySet<String>(), engine.inProgressSessionIds())
+
+        // Released (and neither active nor held): a newer edit applies again.
+        val later = f.db.long("SELECT updated_at_ms FROM set_logs WHERE id = ?", set)!! + 1_000
+        f.db.applyPulledSync(SyncPullResponse(serverTimeMs = 1, setLogs = listOf(pulledEdit.copy(revisionMs = later)))) {
+            engine.inProgressSessionIds()
+        }
+        assertEquals(50.0, f.weight(set))
+        f.db.close()
+    }
+
+    @Test
     fun `a pulled edit under another workout id is ignored`() = runBlocking {
         val f = fixture()
         val set = f.log(100.0, 5)
         val (_, sets) = f.records()
         f.pull(sets = listOf(sets.getValue(set).copy(sessionId = "elsewhere", weightLb = 10.0, revisionMs = Long.MAX_VALUE / 2)))
         assertEquals(100.0, f.weight(set))
+        f.db.close()
+    }
+
+    @Test
+    fun `a set edited seconds after it was logged is re-sent too, an unedited one isn't`() = runBlocking {
+        val f = fixture()
+        val untouched = f.log(100.0, 5)
+        val edited = f.log(110.0, 5)
+        f.db.editHistorySet(edited, 115.0, null, activeSessionId = null) // right after logging
+        f.db.clean()
+        assertEquals(1, f.db.noteServerHistoryEditSync(supported = true))
+        assertEquals(1L, f.db.long("SELECT dirty_sync FROM set_logs WHERE id = ?", edited))
+        assertEquals(0L, f.db.long("SELECT dirty_sync FROM set_logs WHERE id = ?", untouched))
         f.db.close()
     }
 
@@ -326,7 +369,7 @@ class HistoryEditSyncDbTest {
         f.pull(
             sessions = listOf(sessions.getValue(f.workout).copy(deletedAtMs = del, revisionMs = del)),
             sets = listOf(sets.getValue(set).copy(deletedAtMs = del, revisionMs = del)),
-            active = "the-new-routine"
+            inProgress = setOf("the-new-routine")
         )
         assertNull(f.db.currentPrBest(f.alex, f.ex))
 
@@ -362,7 +405,7 @@ class HistoryEditSyncDbTest {
         // A refused pulled deletion of the workout in progress left a stamp ahead of this clock.
         val (sessions, _) = f.records()
         val ahead = System.currentTimeMillis() + 3_600_000
-        f.pull(sessions = listOf(sessions.getValue(f.workout).copy(deletedAtMs = ahead, revisionMs = ahead)), active = f.workout)
+        f.pull(sessions = listOf(sessions.getValue(f.workout).copy(deletedAtMs = ahead, revisionMs = ahead)), inProgress = setOf(f.workout))
         val restamped = f.db.long("SELECT updated_at_ms FROM workout_sessions WHERE id = ?", f.workout)!!
         assertTrue(restamped > ahead)
 
