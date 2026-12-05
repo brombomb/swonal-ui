@@ -74,4 +74,29 @@ describe('User weekStart sync', () => {
     expect((await patch({ weekStart: 0 })).status).toBe(400);
     expect((await prisma.user.findUniqueOrThrow({ where: { id: userId } })).weekStart).toBe(1);
   });
+
+  it('POST /api/users takes a week start; left out or null stores none, as on the kiosk', async () => {
+    const created: string[] = [];
+    const post = async (body: Record<string, unknown>) => {
+      const res = await fetch(`${baseUrl}/api/users`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+      const json = (await res.json()) as { id?: string; weekStart?: number | null };
+      if (json.id) created.push(json.id);
+      return { status: res.status, json };
+    };
+    try {
+      expect(await post({ name: 'Week Seven', weekStart: 7 })).toMatchObject({ status: 201, json: { weekStart: 7 } });
+      expect(await post({ name: 'Week Spelled', weekStart: 2.0 })).toMatchObject({ status: 201, json: { weekStart: 2 } });
+      expect(await post({ name: 'Week Null', weekStart: null })).toMatchObject({ status: 201, json: { weekStart: null } });
+      expect(await post({ name: 'Week Omitted' })).toMatchObject({ status: 201, json: { weekStart: null } });
+      for (const bad of [0, 8, 2.5, '2']) {
+        expect((await post({ name: 'Week Bad', weekStart: bad })).status).toBe(400);
+      }
+    } finally {
+      await prisma.user.deleteMany({ where: { id: { in: created } } });
+    }
+  });
 });

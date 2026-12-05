@@ -61,15 +61,14 @@ const CreateUserSchema = z.object({
   themeMode: z.enum(['dark', 'light', 'system']).default('dark'),
   weightUnit: z.enum(['LB', 'KG']).default('LB'),
   preferredMusicProvider: z.string().default('spotify'),
-  // java.util.Calendar day (1 = Sunday, 2 = Monday). Left out = keep the stored value, as in /sync/push.
-  weekStart: z.number().int().min(1).max(7).optional(),
-});
-
-// null = keep the stored value too: reads return null for a profile with no week start, and the
-// kiosk route and /sync/push treat null the same way.
-const UpdateUserSchema = CreateUserSchema.partial().extend({
+  // java.util.Calendar day (1 = Sunday, 2 = Monday). On create, left out or null = no stored week
+  // start (the region default), as on the kiosk. On update (below), left out or null = keep the
+  // stored value: reads return null for a profile with no week start, and the kiosk route and
+  // /sync/push treat null the same way.
   weekStart: z.number().int().min(1).max(7).nullish(),
 });
+
+const UpdateUserSchema = CreateUserSchema.partial();
 
 const ScheduleDaysSchema = z.array(z.number().int().min(0).max(6)).max(7);
 
@@ -248,7 +247,7 @@ const PUBLIC_USER_SELECT = {
     try {
       const parsed = CreateUserSchema.parse(req.body);
       const user = await prisma.user.create({
-        data: parsed,
+        data: { ...parsed, weekStart: parsed.weekStart ?? undefined },
         select: PUBLIC_USER_SELECT,
       });
       bridge.broadcastToClients({ type: 'users_updated' });

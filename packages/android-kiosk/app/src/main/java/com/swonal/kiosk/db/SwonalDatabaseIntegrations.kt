@@ -7,6 +7,7 @@ import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.util.IsoTime
 import kotlinx.serialization.encodeToString
+import java.util.Calendar
 import java.util.UUID
 
 // --- Music Integrations ---
@@ -391,7 +392,9 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
                 nostrRelays = getNullableText(s, 9), shareWorkouts = s.getInt(10) != 0,
                 demoPipEnabled = s.getInt(11) != 0, createdAt = s.getText(12), updatedAt = s.getText(13),
                 updatedAtMs = s.getLong(14), deletedAtMs = getNullableLong(s, 15),
-                weekStart = getNullableLong(s, 16)?.toInt()
+                // Only a valid day is pushed (the server rejects the whole push otherwise); an invalid
+                // stored value is sent as missing, which keeps the server's value.
+                weekStart = getNullableLong(s, 16)?.takeIf { it in Calendar.SUNDAY..Calendar.SATURDAY }?.toInt()
             )
         }
     }
@@ -881,7 +884,9 @@ suspend fun SwonalDatabase.applyPulledSync(
             s.bindText(13, u.createdAt.ifBlank { IsoTime.nowIso() })
             s.bindText(14, u.updatedAt.ifBlank { IsoTime.nowIso() })
             s.bindLong(15, u.updatedAtMs); bindNullableLong(s, 16, u.deletedAtMs)
-            bindNullableLong(s, 17, u.weekStart?.toLong())
+            // A value outside 1..7 (e.g. from an edited JSON backup) is dropped, so the local value is
+            // kept: stored, it would later make the server reject the whole sync push.
+            bindNullableLong(s, 17, u.weekStart?.takeIf { it in Calendar.SUNDAY..Calendar.SATURDAY }?.toLong())
             s.step()
         }
     }
