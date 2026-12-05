@@ -28,7 +28,23 @@ internal object HistoryEditSync {
     /** app_settings key: "1" while the server last answered a push as edit-aware. */
     internal const val SETTING_SERVER_EDIT_SYNC = "history_edit_sync_server"
 
-    /** A set counts as edited when its revision is more than this after the set's own time. */
+    /**
+     * The latest history time the Home Server stores or sends: the end of year 9999 (no real clock
+     * reaches it); later values saturate to it (server `MAX_HISTORY_MS`).
+     */
+    internal const val MAX_HISTORY_MS = 253_402_300_799_999L
+
+    /**
+     * Whether a pulled [incoming] revision replaces a local one, as the server decides it
+     * (`isNewerRevision`): strictly newer, or, at the ceiling, where no later revision exists, equal.
+     * Both sides compare saturated, so a local repair stamped past the ceiling still takes another
+     * kiosk's equal one. Below the ceiling an equal revision changes nothing.
+     */
+    internal fun isNewerRevision(incoming: Long, local: Long): Boolean {
+        val i = minOf(incoming, MAX_HISTORY_MS)
+        val l = minOf(local, MAX_HISTORY_MS)
+        return i > l || (i == l && l >= MAX_HISTORY_MS)
+    }
 
     /** A workout's local mark and revision before a pull touches it. */
     internal class SessionState(val deletedAtMs: Long?, val updatedAtMs: Long)
@@ -55,12 +71,12 @@ internal object HistoryEditSync {
         out: PulledHistoryChanges
     ) {
         val revision = sess.revisionMs ?: return
-        if (before == null || revision <= before.updatedAtMs) return
+        if (before == null || !isNewerRevision(revision, before.updatedAtMs)) return
         if (before.deletedAtMs == sess.deletedAtMs) return
         if (sess.id in inProgress) {
             // The workout in progress stays as it is here; the newer stamp sends it back out.
             c.prepare("UPDATE workout_sessions SET updated_at_ms = ?, dirty_sync = 1 WHERE id = ?").useStmt { s ->
-                s.bindLong(1, revision + 1); s.bindText(2, sess.id); s.step()
+                s.bindLong(1, maxOf(revision, before.updatedAtMs) + 1); s.bindText(2, sess.id); s.step()
             }
             return
         }
@@ -104,23 +120,23 @@ internal object HistoryEditSync {
                 if (s.isNull(6)) null else s.getText(6), s.getText(7)
             )
         } ?: return
-        if (local.sessionId != sl.sessionId || revision <= local.updatedAtMs) return
+        if (local.sessionId != sl.sessionId || !isNewerRevision(revision, local.updatedAtMs)) return
         val same = local.weightLb == sl.weightLb && local.reps == sl.repsCompleted &&
             local.volumeLb == sl.volumeLb && local.deletedAtMs == sl.deletedAtMs
         if (same) {
-            c.prepare("UPDATE set_logs SET updated_at_ms = ? WHERE id = ?").useStmt { s ->
+            c.prepare("UPDATE set_logs SET updated_at_ms = MAX(updated_at_ms, ?) WHERE id = ?").useStmt { s ->
                 s.bindLong(1, revision); s.bindText(2, sl.id); s.step()
             }
             return
         }
         if (local.sessionId in inProgress) {
             c.prepare("UPDATE set_logs SET updated_at_ms = ?, dirty_sync = 1 WHERE id = ?").useStmt { s ->
-                s.bindLong(1, revision + 1); s.bindText(2, sl.id); s.step()
+                s.bindLong(1, maxOf(revision, local.updatedAtMs) + 1); s.bindText(2, sl.id); s.step()
             }
             return
         }
         c.prepare(
-            "UPDATE set_logs SET weight_lb = ?, reps_completed = ?, volume_lb = ?, deleted_at_ms = ?, updated_at_ms = ? WHERE id = ?"
+            "UPDATE set_logs SET weight_lb = ?, reps_completed = ?, volume_lb = ?, deleted_at_ms = ?, updated_at_ms = MAX(updated_at_ms, ?) WHERE id = ?"
         ).useStmt { s ->
             s.bindDouble(1, sl.weightLb); s.bindInt(2, sl.repsCompleted); s.bindDouble(3, sl.volumeLb)
             val mark = sl.deletedAtMs

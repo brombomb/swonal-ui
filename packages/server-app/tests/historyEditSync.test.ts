@@ -7,6 +7,7 @@ import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
 import { getUserStrengthHistory, getUserWorkouts } from '../src/server/mcp/mcpServer';
 import { MAX_HISTORY_MS } from '../src/server/routes/syncRoutes';
+import { isNewerRevision } from '../src/server/services/historyEdits';
 import { homeAssistantBus } from '../src/server/integrations/homeAssistantBus';
 import { sessionCoordinator } from '../src/server/services/sessionState';
 
@@ -156,6 +157,18 @@ describe('History edits and deletion marks over sync', () => {
     expect((await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).revisionMs).toBeNull();
     await push({ setLogs: [set(a, sid, { repsCompleted: 8, volumeLb: 800, revisionMs: t0 + 61_000 })] });
     expect((await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).repsCompleted).toBe(8);
+  });
+
+  it("a stored revision past the ceiling (a pre-14b row's own time) compares saturated, so a repair at the ceiling wins", () => {
+    // Prisma can't write such a date, but a stored row's fallback revision is compared saturated anyway.
+    const past = MAX_HISTORY_MS + 1_000_000_000;
+    expect(isNewerRevision(MAX_HISTORY_MS, past)).toBe(true);
+    expect(isNewerRevision(MAX_HISTORY_MS - 1, past)).toBe(false);
+    expect(isNewerRevision(MAX_HISTORY_MS, MAX_HISTORY_MS)).toBe(true);
+    // Below the ceiling an equal revision still changes nothing.
+    expect(isNewerRevision(t0, t0)).toBe(false);
+    expect(isNewerRevision(t0 + 1, t0)).toBe(true);
+    expect(isNewerRevision(null, t0)).toBe(false);
   });
 
   it('carries a workout deletion and its undo, and delta pulls return the marks', async () => {
