@@ -10,6 +10,8 @@ import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 
 /** What the History screen gives each page. */
 interface HistoryHost {
@@ -17,7 +19,10 @@ interface HistoryHost {
     val palette: SwonalPalette
     val repo: SwonalRepository
 
-    /** Tied to the screen's view: cancelled when it closes. Do DB work on Dispatchers.IO. */
+    /**
+     * This page's own scope: cancelled when the page is replaced (tab switch, sub-screen change,
+     * lifter change) or the screen closes, so a stale load never lands. Do DB work on Dispatchers.IO.
+     */
     val scope: CoroutineScope
     val navigator: HistoryNavigator
     fun dp(value: Int): Int
@@ -34,6 +39,18 @@ interface HistoryHost {
 interface HistoryPage {
     val title: String
     fun createView(host: HistoryHost, lifterId: String): View
+}
+
+/** One child scope per shown page: starting the next page cancels the previous page's work. */
+class PageScopes {
+    private var current: Job? = null
+
+    fun next(parent: CoroutineScope): CoroutineScope {
+        current?.cancel()
+        val job = SupervisorJob(parent.coroutineContext[Job])
+        current = job
+        return CoroutineScope(parent.coroutineContext + job)
+    }
 }
 
 /** Placeholder body for pages not built yet. */

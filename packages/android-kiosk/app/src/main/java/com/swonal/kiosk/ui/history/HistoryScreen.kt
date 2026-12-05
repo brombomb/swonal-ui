@@ -72,11 +72,14 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
     private lateinit var navBar: LinearLayout
     private lateinit var content: FrameLayout
 
-    private val host = object : HistoryHost {
+    private val pageScopes = PageScopes()
+
+    /** A host per rendered page, carrying that page's own scope. */
+    private fun hostFor(pageScope: CoroutineScope): HistoryHost = object : HistoryHost {
         override val context: Context get() = requireContext()
         override val palette: SwonalPalette get() = this@HistoryScreen.palette
         override val repo: SwonalRepository get() = this@HistoryScreen.repo
-        override val scope: CoroutineScope get() = viewLifecycleOwner.lifecycleScope
+        override val scope: CoroutineScope = pageScope
         override val navigator: HistoryNavigator get() = this@HistoryScreen
         override fun dp(value: Int): Int = this@HistoryScreen.dp(value)
     }
@@ -228,7 +231,9 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
         val page = if (route == null) tabs[selectedTab] else pageFor(route)
         if (route == null) renderTabBar() else renderBackBar(page.title)
         content.removeAllViews()
-        content.addView(page.createView(host, selectedLifterId))
+        // Cancels the previous page's loads (other tab, sub-screen or lifter) before building this one.
+        val pageScope = pageScopes.next(viewLifecycleOwner.lifecycleScope)
+        content.addView(page.createView(hostFor(pageScope), selectedLifterId))
     }
 
     private fun pageFor(route: HistoryRoute): HistoryPage = when (route) {
