@@ -36,7 +36,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.Closeable
 import java.io.File
-import java.util.Calendar
 import java.util.UUID
 
 /**
@@ -592,7 +591,8 @@ class SwonalDatabase(
         themeMode: String = "dark",
         weightUnit: String = "LB",
         preferredMusicProvider: String = "spotify",
-        weekStart: Int = Calendar.getInstance().firstDayOfWeek
+        /** A java.util.Calendar day; null (the default) = none stored, so each device shows its region's. */
+        weekStart: Int? = null
     ): User = withTx { c ->
         val id = UUID.randomUUID().toString()
         val nowMs = System.currentTimeMillis()
@@ -615,7 +615,7 @@ class SwonalDatabase(
             s.bindText(8, nowIso)
             s.bindText(9, nowIso)
             s.bindLong(10, nowMs)
-            s.bindInt(11, weekStart)
+            bindNullableLong(s, 11, weekStart?.toLong())
             s.step()
         }
         User(id, name, avatarColor, preferredMusicProvider, themeMode, accentColor, weightUnit, nowIso, nowIso, weekStart)
