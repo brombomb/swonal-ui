@@ -47,14 +47,15 @@ class WorkoutDetailQueriesDbTest {
         weight: Double,
         reps: Int,
         exercise: String = press,
-        lifter: String = alex,
+        lifter: String? = alex,
         mode: String = "standard",
         deleted: Boolean = false
     ) {
         val del = if (deleted) "1" else "NULL"
+        val who = lifter?.let { "'$it'" } ?: "NULL"
         exec(
             "INSERT INTO set_logs(id, session_id, exercise_id, set_number, mode, weight_lb, reps_completed, volume_lb, timestamp, updated_at_ms, user_id, deleted_at_ms) " +
-                "VALUES ('$id', '$sessionId', '$exercise', 1, '$mode', $weight, $reps, ${weight * reps}, '${IsoTime.formatUtc(atMs)}', 0, '$lifter', $del)"
+                "VALUES ('$id', '$sessionId', '$exercise', 1, '$mode', $weight, $reps, ${weight * reps}, '${IsoTime.formatUtc(atMs)}', 0, $who, $del)"
         )
     }
 
@@ -175,5 +176,57 @@ class WorkoutDetailQueriesDbTest {
         // The row wasn't in the last Push Day, so nothing to compare (the Pull Day doesn't count).
         assertNull(d.exercises[1].comparison)
         assertNull(detail("r1")!!.exercises[0].comparison)
+    }
+
+    @Test
+    fun `a pre-upgrade set without a lifter counts for its workout's owner only`() {
+        // Sets logged before sets recorded their lifter have user_id NULL: they belong to the workout's starter.
+        session("alexOld", t0)
+        set("o1", "alexOld", t0, 60.0, 10, lifter = null)
+        session("taylorOld", t0 + day, owner = taylor)
+        set("p1", "taylorOld", t0 + day, 150.0, 10, lifter = null)
+        session("now", t0 + 2 * day)
+        set("n1", "now", t0 + 2 * day, 65.0, 10)
+
+        val cmp = detail("now")!!.exercises.single().comparison!!
+        assertEquals(listOf("alexOld", 60.0, Trend.UP), listOf(cmp.lastSessionId, cmp.last.weightLb, cmp.trend))
+    }
+
+    @Test
+    fun `earlier workouts with the same start pick the same one every time`() {
+        routine("push", "Push Day")
+        session("a", t0, template = "push")
+        set("a1", "a", t0, 50.0, 10)
+        session("b", t0, template = "push")
+        set("b1", "b", t0, 70.0, 10)
+        session("now", t0 + day, template = "push")
+        set("n1", "now", t0 + day, 60.0, 10)
+        session("free", t0 + 2 * day)
+        set("f1", "free", t0 + 2 * day, 60.0, 10)
+        exec("UPDATE workout_sessions SET started_at = (SELECT started_at FROM workout_sessions WHERE id = 'now') WHERE id = 'free'")
+        session("free2", t0 + 3 * day)
+        set("g1", "free2", t0 + 3 * day, 60.0, 10)
+
+        // Same start: the larger id wins ("b" over "a"; "now" over "free"), whichever row came first.
+        assertEquals("b", detail("now")!!.exercises.single().comparison!!.lastSessionId)
+        assertEquals("now", detail("free2")!!.exercises.single().comparison!!.lastSessionId)
+    }
+
+    @Test
+    fun `a bodyweight exercise's PR badge lands on its best set`() {
+        // Sets of a bodyweight move carry whatever the dial held; only reps count, for the PR log and for BEST.
+        session("w1", t0)
+        set("a1", "w1", t0, 20.0, 8, exercise = pushup)
+        session("w2", t0 + day)
+        set("b1", "w2", t0 + day, 5.0, 15, exercise = pushup)
+        set("b2", "w2", t0 + day + min, 30.0, 12, exercise = pushup)
+        set("b3", "w2", t0 + day + 2 * min, 10.0, 15, exercise = pushup)
+        rebuildPrLog()
+
+        val ex = detail("w2")!!.exercises.single()
+        assertEquals("b1", ex.best?.setId)
+        // Heavier with fewer reps, or the same reps heavier, is neither best nor a PR.
+        assertEquals(setOf("b1"), ex.prSetIds)
+        assertEquals(Trend.UP, ex.comparison?.trend)
     }
 }

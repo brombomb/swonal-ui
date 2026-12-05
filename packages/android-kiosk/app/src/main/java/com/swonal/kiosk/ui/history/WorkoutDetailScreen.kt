@@ -3,6 +3,7 @@ package com.swonal.kiosk.ui.history
 import android.content.Context
 import android.text.TextUtils
 import android.text.format.DateFormat
+import android.util.Log
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -42,6 +43,10 @@ import kotlin.math.roundToLong
 class WorkoutDetailScreen(private val sessionId: String, private val scrollY: Int = 0) : HistoryPage {
     override val title: String = "Workout"
 
+    private companion object {
+        const val TAG = "WorkoutDetail"
+    }
+
     override fun createView(host: HistoryHost, lifterId: String): View {
         val ctx = host.context
         val body = LinearLayout(ctx).apply {
@@ -55,7 +60,8 @@ class WorkoutDetailScreen(private val sessionId: String, private val scrollY: In
                 withContext(Dispatchers.IO) { host.repo.localDb.workoutDetail(sessionId, lifterId) }
             } catch (e: CancellationException) {
                 throw e
-            } catch (_: Exception) {
+            } catch (e: Exception) {
+                Log.w(TAG, "Couldn't load workout detail", e)
                 body.removeAllViews()
                 body.addView(message(host, "Couldn't load this workout."))
                 return@launch
@@ -146,7 +152,6 @@ class WorkoutDetailScreen(private val sessionId: String, private val scrollY: In
         return card(host, p.elevatedPillDrawable(density(ctx), 18f, interactive = true)).apply {
             isClickable = true
             isFocusable = true
-            contentDescription = "Open ${ex.name ?: "exercise"} history"
             setOnClickListener { host.navigator.openExercise(ex.exerciseId) }
             addView(LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL

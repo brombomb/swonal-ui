@@ -290,9 +290,8 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
     }
 
     private fun renderPage() {
-        val route = backStack.top
-        val page = if (route == null) tabs[selectedTab] else pageFor(route)
-        if (route == null) renderTabBar() else renderBackBar(page.title)
+        val page = backStack.topPage(::pageFor) ?: tabs[selectedTab]
+        if (backStack.isEmpty) renderTabBar() else renderBackBar(page.title)
         content.removeAllViews()
         repo.uiStateFlow.value.let { renderedGate = HistoryEditGate(it.authRequired, it.sessionState.activeSessionId) }
         // Cancels the previous page's loads (other tab, sub-screen or lifter) before building this one.

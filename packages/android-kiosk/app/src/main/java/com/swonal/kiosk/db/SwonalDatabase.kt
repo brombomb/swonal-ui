@@ -1360,9 +1360,14 @@ class SwonalDatabase(
         val previousBest: PrRule.Best? = null
     )
 
+    /** The clock that stamps a logged set; tests set it so sets log in a known order. */
+    @Volatile
+    internal var setLogClockMs: () -> Long = { System.currentTimeMillis() }
+
     suspend fun insertSetAndEvaluatePr(
         sessionId: String,
-        effectiveUserId: String,
+        /** The set's lifter; null means the session owner. */
+        lifterUserId: String?,
         exerciseId: String,
         setNumber: Int,
         mode: String,
@@ -1373,12 +1378,14 @@ class SwonalDatabase(
         rpe: Double?,
         oneRepMaxEst: Double
     ): DbLoggedSetOutcome? = withTx { c ->
-        val sessionExists = c.prepare("SELECT user_id, total_volume FROM workout_sessions WHERE id = ?").useStmt { s ->
+        // A deleted workout takes no new sets (a stale session id), so it can't log a PR either.
+        val sessionOwner = c.prepare("SELECT user_id FROM workout_sessions WHERE id = ? AND deleted_at_ms IS NULL").useStmt { s ->
             s.bindText(1, sessionId)
             if (s.step()) s.getText(0) else null
         } ?: return@withTx null
+        val effectiveUserId = lifterUserId ?: sessionOwner
 
-        val nowMs = System.currentTimeMillis()
+        val nowMs = setLogClockMs()
         val nowIso = IsoTime.formatUtc(nowMs)
         val setId = UUID.randomUUID().toString()
 
@@ -1406,13 +1413,14 @@ class SwonalDatabase(
             s.step()
         }
 
-        // Recompute authoritative session total_volume from set_logs to stay drift-free
-        val newTotalVolume = c.prepare("SELECT COALESCE(SUM(volume_lb), 0.0) FROM set_logs WHERE session_id = ?").useStmt { s ->
+        // Recompute authoritative session total_volume from the live sets to stay drift-free
+        val newTotalVolume = c.prepare("SELECT COALESCE(SUM(volume_lb), 0.0) FROM set_logs WHERE session_id = ? AND deleted_at_ms IS NULL").useStmt { s ->
             s.bindText(1, sessionId)
             if (s.step()) kotlin.math.round(s.getDouble(0) * 10.0) / 10.0 else volumeLb
         }
 
-        c.prepare("UPDATE workout_sessions SET total_volume = ?, updated_at_ms = ?, dirty_sync = 1 WHERE id = ?").useStmt { s ->
+        // The revision never moves back, even with the clock behind a stamp a pull left (history sync).
+        c.prepare("UPDATE workout_sessions SET total_volume = ?, updated_at_ms = MAX(?, updated_at_ms + 1), dirty_sync = 1 WHERE id = ?").useStmt { s ->
             s.bindDouble(1, newTotalVolume)
             s.bindLong(2, nowMs)
             s.bindText(3, sessionId)
@@ -1507,8 +1515,11 @@ class SwonalDatabase(
     suspend fun markSessionCompleted(sessionId: String): WorkoutSession? = withTx { c ->
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
+        // A deleted workout isn't stamped finished; the row is still returned so the caller clears it if active.
         c.prepare(
-            "UPDATE workout_sessions SET completed_at = COALESCE(completed_at, ?), updated_at_ms = ?, dirty_sync = 1 WHERE id = ?"
+            // The revision never moves back (see insertSetAndEvaluatePr).
+            "UPDATE workout_sessions SET completed_at = COALESCE(completed_at, ?), updated_at_ms = MAX(?, updated_at_ms + 1), dirty_sync = 1 " +
+                "WHERE id = ? AND deleted_at_ms IS NULL"
         ).useStmt { s ->
             s.bindText(1, nowIso)
             s.bindLong(2, nowMs)
@@ -1730,7 +1741,6 @@ class SwonalDatabase(
                 "catalog_key, catalog_rev, muscle_groups, place, sides, tracking"
         /** Number of columns in [EXERCISE_COLUMNS]. */
         const val EXERCISE_COLUMN_COUNT = 19
-        val EXERCISE_COLUMNS_EX: String = EXERCISE_COLUMNS.split(", ").joinToString(", ") { "ex.$it" }
     }
 
     /**
