@@ -60,11 +60,12 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
         // Assigned below; showFooter's button needs it before it can be declared.
         var loadMore: () -> Unit = {}
 
-        fun showFooter(text: String? = null) {
+        /** [text] alone (loading, empty), or the Load more button; with [failed], the error and a retry button. */
+        fun showFooter(text: String? = null, failed: Boolean = false) {
             footer.removeAllViews()
-            when {
-                text != null -> footer.addView(ExerciseUi.message(host, text))
-                next != null -> footer.addView(ExerciseUi.pill(host, "Load more", active = false) { loadMore() }.apply {
+            if (text != null) footer.addView(ExerciseUi.message(host, text))
+            if ((text == null || failed) && next != null) {
+                footer.addView(ExerciseUi.pill(host, if (failed) "Try again" else "Load more", active = false) { loadMore() }.apply {
                     layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, host.dp(48))
                         .apply { topMargin = host.dp(4) }
                 })
@@ -93,7 +94,8 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
                 val page = ExerciseUi.load { host.repo.localDb.exerciseHistoryWorkouts(lifterId, exerciseId, after) }
                 loadingMore = false
                 if (page == null) {
-                    showFooter("Couldn't load more workouts.")
+                    // The cursor is unchanged, so the retry asks for the same page.
+                    showFooter("Couldn't load more workouts.", failed = true)
                     return@launch
                 }
                 next = page.next
