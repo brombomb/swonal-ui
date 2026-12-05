@@ -26,7 +26,9 @@ import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.theme.SwonalFonts
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Native Routines & Exercises Workout Library Dialog matching `KioskView.tsx`:
@@ -151,11 +153,19 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
 
     /** Archive or restore, then refresh the list. History, schedule and blocks are kept either way. */
     private fun setArchived(tpl: WorkoutTemplate, archived: Boolean) {
+        // Read now: once the write suspends, the dialog may be closed, and `repo` (requireActivity())
+        // would throw then.
+        val r = repo
         viewLifecycleOwner.lifecycleScope.launch {
-            val updated = runCatching { repo.localEngine.setTemplateArchived(tpl.id, archived) }.getOrNull()
-            repo.refreshAppState()
-            repo.notifyDirtySync()
-            repo.emitLocalBroadcast("templates_updated")
+            // Not cancelled by closing the dialog: the write commits either way, and the list and
+            // sync have to follow it.
+            val updated = withContext(NonCancellable) {
+                val result = runCatching { r.localEngine.setTemplateArchived(tpl.id, archived) }.getOrNull()
+                r.refreshAppState()
+                r.notifyDirtySync()
+                r.emitLocalBroadcast("templates_updated")
+                result
+            }
             if (!isAdded) return@launch
             val msg = when {
                 updated == null -> if (archived) "Could not archive \"${tpl.name}\"" else "Could not restore \"${tpl.name}\""
