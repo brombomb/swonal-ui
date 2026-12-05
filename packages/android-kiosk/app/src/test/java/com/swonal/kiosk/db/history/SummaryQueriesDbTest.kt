@@ -204,6 +204,19 @@ class SummaryQueriesDbTest {
     }
 
     @Test
+    fun `switching an exercise to bodyweight is reflected in the PR count at once`() = runBlocking {
+        session("w1", at("2026-12-01 09:00"))
+        set("c1", "w1", at("2026-12-01 09:05"), weight = 50, reps = 10)
+        set("c2", "w1", at("2026-12-01 09:10"), weight = 60, reps = 5)
+        rebuildPrLog()
+        val thisWeek = week(now)
+        assertEquals(1, db.historyPrCount(alex, thisWeek.startMs, thisWeek.endMs))
+        // Bodyweight compares reps only: 5 reps after 10 is no PR. The trigger only marks the exercise.
+        exec("UPDATE exercises SET accessory = 'BODYWEIGHT' WHERE id = '$press'")
+        assertEquals(0, db.historyPrCount(alex, thisWeek.startMs, thisWeek.endMs))
+    }
+
+    @Test
     fun `window compares a past or future period whole`() {
         val now = at("2026-12-04 10:00")
         val past = week(at("2026-11-10 12:00"))

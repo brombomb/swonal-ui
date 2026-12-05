@@ -89,6 +89,8 @@ object SummaryRules {
  * doesn't count for its old lifter, so the PR count agrees with the set totals).
  */
 suspend fun SwonalDatabase.historyPrCount(userId: String, fromMs: Long, untilMs: Long): Int = withDb { c ->
+    // An exercise switched to/from bodyweight is replayed first, like every other PR-log read.
+    PrLog.replayMarkedUnlocked(c)
     c.prepare(
         """
         SELECT COUNT(*)
