@@ -118,9 +118,12 @@ object ExerciseHistoryRules {
             word.lowercase(Locale.US).replaceFirstChar { it.titlecase(Locale.US) }
         }.ifEmpty { mode }
 
-    /** Bodyweight when the catalog says so, or when every set the lifter logged had no weight. */
-    fun isBodyweight(accessory: String?, maxWeightLb: Double?): Boolean =
-        accessory.equals(Accessories.BODYWEIGHT, ignoreCase = true) || (maxWeightLb != null && maxWeightLb <= 0.0)
+    /**
+     * Bodyweight is the exercise's accessory (`BODYWEIGHT`), as the PR log decides it, whatever
+     * weight its sets carry. A weighted exercise logged at 0 lb still picks the same best set,
+     * since equal weights fall back to reps.
+     */
+    fun isBodyweight(accessory: String?): Boolean = accessory.equals(Accessories.BODYWEIGHT, ignoreCase = true)
 }
 
 /** Every exercise the lifter has a live set of, most recently done first (ties by name). */
@@ -177,7 +180,7 @@ suspend fun SwonalDatabase.exerciseHistoryHeader(userId: String, exerciseId: Str
             firstMs = getNullableText(s, 1)?.let { IsoTime.parseUtcMs(it) }
         }
     }
-    val bodyweight = ExerciseHistoryRules.isBodyweight(accessory, maxLiveWeightUnlocked(c, userId, exerciseId))
+    val bodyweight = ExerciseHistoryRules.isBodyweight(accessory)
 
     val pr = c.prepare(
         """
@@ -289,7 +292,7 @@ suspend fun SwonalDatabase.exerciseHistoryWorkouts(
         s.bindText(1, exerciseId)
         if (s.step()) getNullableText(s, 0) else null
     }
-    val bodyweight = ExerciseHistoryRules.isBodyweight(accessory, maxLiveWeightUnlocked(c, userId, exerciseId))
+    val bodyweight = ExerciseHistoryRules.isBodyweight(accessory)
     val entries = page.map { r ->
         val best = ExerciseHistoryRules.bestSet(setsBySession[r.id].orEmpty(), bodyweight)
         ExerciseWorkoutEntry(
@@ -307,11 +310,3 @@ suspend fun SwonalDatabase.exerciseHistoryWorkouts(
     val last = page.lastOrNull()
     ExerciseHistoryPage(entries, if (hasMore && last != null) ExerciseHistoryCursor(last.startedAt, last.id) else null)
 }
-
-/** The heaviest live set the lifter logged of [exerciseId] (null before any): 0 means every set was bodyweight. */
-private fun SwonalDatabase.maxLiveWeightUnlocked(c: androidx.sqlite.SQLiteConnection, userId: String, exerciseId: String): Double? =
-    c.prepare("SELECT MAX(sl.weight_lb) $LIFTER_SETS AND sl.exercise_id = ?").useStmt { s ->
-        s.bindText(1, userId)
-        s.bindText(2, exerciseId)
-        if (s.step() && !s.isNull(0)) s.getDouble(0) else null
-    }

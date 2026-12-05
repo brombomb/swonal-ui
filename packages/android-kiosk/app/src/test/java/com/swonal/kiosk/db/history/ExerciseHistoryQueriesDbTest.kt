@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.util.Locale
 
 class ExerciseHistoryQueriesDbTest {
 
@@ -134,8 +135,9 @@ class ExerciseHistoryQueriesDbTest {
         assertTrue(h.bodyweight)
         assertEquals(PrRule.Best(0.0, 15), h.pr)
         assertEquals(PrRule.Best(0.0, 15), db.exerciseHistoryWorkouts(alex, pullUp).entries.single().best)
-        // Every set at 0 lb: treated as bodyweight even though the catalog says otherwise.
-        assertTrue(db.exerciseHistoryHeader(alex, squat).bodyweight)
+        // Bodyweight is the catalog accessory, as in the PR log: a weighted exercise logged at 0 lb isn't.
+        assertFalse(db.exerciseHistoryHeader(alex, squat).bodyweight)
+        assertEquals(PrRule.Best(0.0, 8), db.exerciseHistoryWorkouts(alex, squat).entries.single().best)
 
         val empty = db.exerciseHistoryHeader(taylor, press)
         assertEquals(listOf(null, 0, null), listOf(empty.pr, empty.timesDone, empty.firstDoneMs))
@@ -186,8 +188,8 @@ class ExerciseHistoryQueriesDbTest {
     @Test
     fun `workouts page 20 at a time, newest first, without repeats`() = runBlocking {
         for (i in 0 until 45) {
-            session("w%02d".format(i), alex, t0 + i * day, routine = if (i % 2 == 0) "Push" else null)
-            set("a$i", "w%02d".format(i), alex, t0 + i * day + min, weight = 50.0 + i)
+            session(String.format(Locale.US, "w%02d", i), alex, t0 + i * day, routine = if (i % 2 == 0) "Push" else null)
+            set("a$i", String.format(Locale.US, "w%02d", i), alex, t0 + i * day + min, weight = 50.0 + i)
         }
         // Two workouts starting at the same instant still page in a stable order.
         session("wtie", alex, t0 + 44 * day)
@@ -255,7 +257,8 @@ class ExerciseHistoryQueriesDbTest {
         assertEquals("Eccentric", ExerciseHistoryRules.modeLabel("eccentric"))
         assertEquals("Smart Flex", ExerciseHistoryRules.modeLabel("SMART_FLEX"))
         assertTrue(ExerciseHistoryRules.isStandardMode(" Standard "))
-        assertTrue(ExerciseHistoryRules.isBodyweight("bodyweight", 25.0))
-        assertFalse(ExerciseHistoryRules.isBodyweight("HANDLES", null))
+        assertTrue(ExerciseHistoryRules.isBodyweight("bodyweight"))
+        assertFalse(ExerciseHistoryRules.isBodyweight("HANDLES"))
+        assertFalse(ExerciseHistoryRules.isBodyweight(null))
     }
 }
