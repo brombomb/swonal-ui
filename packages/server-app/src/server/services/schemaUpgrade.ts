@@ -62,3 +62,27 @@ export async function ensureSetLogColumns(
   log('[schema] added SetLog columns: userId');
   return true;
 }
+
+/**
+ * The startup column upgrades, shared by the HTTP server and the MCP stdio entry so they fail the
+ * same way. A failed Exercise upgrade is logged and startup continues (the server still runs on the
+ * columns it has). A failed SetLog upgrade is fatal: without SetLog.userId every set read and write
+ * would fail until the next restart, so it rethrows and the caller doesn't start.
+ */
+export async function runStartupSchemaUpgrades(
+  client: PrismaClient,
+  log: (message: string) => void = console.log,
+  logError: (message: string, err: unknown) => void = console.error
+): Promise<void> {
+  try {
+    await ensureExerciseColumns(client, log);
+  } catch (err) {
+    logError('[schema] adding Exercise columns failed:', err);
+  }
+  try {
+    await ensureSetLogColumns(client, log);
+  } catch (err) {
+    logError('[schema] adding SetLog columns failed; not starting:', err);
+    throw err;
+  }
+}

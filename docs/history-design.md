@@ -180,19 +180,36 @@ would never reach the server or other devices.
   (`COALESCE(excluded.x, local.x)`), never a default — users and sets merge whole rows, so a
   default would reset a week start or erase a set's lifter.
   Example, a new kiosk syncing through an old server that drops `userId`: the server stores the
-  set with no lifter. Another device that pulls it stores the session owner (pull inserts
-  `COALESCE(pulled, session owner)`; reads also fall back with `COALESCE(sl.user_id, ws.user_id)`).
-  This is the same fallback as old partner sets. The pushing kiosk keeps its own lifter, because
-  pull never replaces a recorded one (`ON CONFLICT … SET user_id = COALESCE(set_logs.user_id, pulled)`).
+  set with no lifter. Another device that pulls it stores the session owner, marked as inferred
+  (`set_logs.user_id_inferred = 1`; reads also fall back with `COALESCE(sl.user_id, ws.user_id)`).
+  This is the same fallback as old partner sets, which the upgrade back-fill also marks inferred.
+  An inferred lifter is replaced by the next pulled lifter, and push/export send it as NULL so a
+  fallback never travels as a recorded lifter. The pushing kiosk keeps its own lifter, because
+  pull never replaces a recorded one.
 - **The server trusts a pushed set's lifter**, like every other pushed field: the sync API has one
   trust level (an authorized kiosk on the home network), and the server keeps no partner list for a
-  synced session to check against. A lifter is stored only when a set is first created, and a kiosk
-  never replaces a lifter it already recorded.
+  synced session to check against. The server stores a lifter when a set is created and fills in
+  one it never stored on a later push, but never replaces a stored lifter; a kiosk never replaces a recorded (non-inferred) one.
+  The REST set route (`POST /sessions/:id/sets`) does refuse a `userId` that isn't a live user.
 - **Server columns** are nullable so `prisma db push` (run by Docker on start) adds them without
   data loss. If brombomb/swonal-ui#103 lands first, use its startup column helper too.
   Outside Docker (no `db push`), the startup helper adds them; if adding `SetLog.userId` fails,
-  HTTP startup stops rather than serving set writes that would fail (the MCP stdio entry point,
-  which doesn't write sets, only logs it).
+  startup stops (HTTP server and MCP stdio entry alike, via `runStartupSchemaUpgrades`) rather than
+  serving set reads and writes that would fail.
+- **Rolling the server back past PR 1 is not supported without data loss.** The older image's start
+  command (`prisma db push --skip-generate`) sees the new columns (`SetLog.userId`, and any column a
+  later History PR adds, such as the week start from PR 2) as columns to drop. Prisma's data-loss
+  guard refuses, so the container won't start.
+  - Back up right before upgrading (`GET /api/admin/backup/db`). Rolling back means stopping the
+    server and restoring that backup, which loses anything written to the server after the backup
+    was taken. Kiosks keep their own data.
+  - Forcing `--accept-data-loss` instead drops the stored lifters (and week starts).
+- **Known limit: two different recorded lifters for one set never converge.** The server keeps the
+  first lifter it stores (a later push with another one is accepted but doesn't change it), and a
+  kiosk keeps a lifter it recorded. This needs two devices to record a lifter for the same set id
+  and session, which only happens if something upstream is already wrong (a set is recorded by the
+  device that logs it; every other device receives it, inferred until a real lifter arrives). So
+  there is no conflict resolution; PR 14b's update-if-newer sync is where one would go.
 - **New kiosk columns** use the existing `ensureColumnUnlocked`; back-fills are idempotent
   (`WHERE … IS NULL`). The PR-log rebuild is guarded by a version flag in `app_settings`.
 - **History never reads `workout_sessions.total_volume` or `personal_records`.** Both are merged
