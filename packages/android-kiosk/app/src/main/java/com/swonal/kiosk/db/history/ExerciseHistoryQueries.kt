@@ -133,7 +133,9 @@ object ExerciseHistoryRules {
      * weight its sets carry. A weighted exercise logged at 0 lb still picks the same best set,
      * since equal weights fall back to reps.
      */
-    fun isBodyweight(accessory: String?): Boolean = accessory.equals(Accessories.BODYWEIGHT, ignoreCase = true)
+    fun isBodyweight(accessory: String?): Boolean =
+        // Trims the same characters as PrLog's SQL check (a REST edit can store " bodyweight "), so the two agree.
+        accessory?.trim(' ', '\t', '\n', '\r').equals(Accessories.BODYWEIGHT, ignoreCase = true)
 }
 
 /** Every exercise the lifter has a live set of, most recently done first (ties by name). */
@@ -168,6 +170,8 @@ suspend fun SwonalDatabase.historyExercises(userId: String): List<ExerciseListIt
  * no longer counts, so the earlier record shows until the log is rebuilt.
  */
 suspend fun SwonalDatabase.exerciseHistoryHeader(userId: String, exerciseId: String): ExerciseHistoryHeader = withDb { c ->
+    // An exercise whose bodyweight class changed is replayed before its events are read (as PrLogQueries does).
+    PrLog.replayMarkedUnlocked(c)
     var name: String? = null
     var group: String? = null
     var accessory: String? = null
@@ -242,6 +246,7 @@ suspend fun SwonalDatabase.exerciseHistoryWorkouts(
     after: ExerciseHistoryCursor? = null,
     limit: Int = ExerciseHistoryRules.PAGE_SIZE
 ): ExerciseHistoryPage = withDb { c ->
+    PrLog.replayMarkedUnlocked(c)
     val pageSize = limit.coerceAtLeast(1)
     data class Row(val id: String, val routine: String?, val startedAt: String, val sets: Int, val reps: Int, val volume: Double, val pr: Boolean)
 

@@ -212,6 +212,26 @@ class ExerciseHistoryQueriesDbTest {
     }
 
     @Test
+    fun `an exercise that becomes bodyweight is replayed before its PR and badges are read`() = runBlocking {
+        session("w1", alex, t0)
+        set("a1", "w1", alex, t0 + min, weight = 50.0, reps = 10)
+        session("w2", alex, t0 + day)
+        set("a2", "w2", alex, t0 + day + min, weight = 60.0, reps = 5)
+        rebuildPrLog()
+        assertEquals(PrRule.Best(60.0, 5), db.exerciseHistoryHeader(alex, press).pr)
+        assertEquals(listOf(true, false), db.exerciseHistoryWorkouts(alex, press).entries.map { it.hadPr })
+
+        // Now bodyweight: reps only, so 60 × 5 never beat 50 × 10. Nothing else reads the log in between.
+        exec("UPDATE exercises SET accessory = 'BODYWEIGHT' WHERE id = '$press'")
+        assertEquals(listOf(false, false), db.exerciseHistoryWorkouts(alex, press).entries.map { it.hadPr })
+        exec("UPDATE exercises SET accessory = 'HANDLES' WHERE id = '$press'")
+        exec("UPDATE exercises SET accessory = 'BODYWEIGHT' WHERE id = '$press'")
+        val h = db.exerciseHistoryHeader(alex, press)
+        assertTrue(h.bodyweight)
+        assertEquals(PrRule.Best(50.0, 10), h.pr)
+    }
+
+    @Test
     fun `workouts page 20 at a time, newest first, without repeats`() = runBlocking {
         for (i in 0 until 45) {
             session(String.format(Locale.US, "w%02d", i), alex, t0 + i * day, routine = if (i % 2 == 0) "Push" else null)
@@ -286,5 +306,6 @@ class ExerciseHistoryQueriesDbTest {
         assertTrue(ExerciseHistoryRules.isBodyweight("bodyweight"))
         assertFalse(ExerciseHistoryRules.isBodyweight("HANDLES"))
         assertFalse(ExerciseHistoryRules.isBodyweight(null))
+        assertTrue(ExerciseHistoryRules.isBodyweight(" bodyweight\t\r\n"))
     }
 }
