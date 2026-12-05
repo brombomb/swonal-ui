@@ -18,9 +18,24 @@ export function sessionRevisionMs(row: { revisionMs: number | null; startedAt: D
   return row.revisionMs ?? row.startedAt.getTime();
 }
 
-/** Update-if-newer: equal revisions keep the stored row, so a repeated push changes nothing. */
+/**
+ * The latest history time (deletion mark or revision) stored or sent: the end of year 9999, which no
+ * real clock reaches. Later values saturate to it.
+ */
+export const MAX_HISTORY_MS = 253402300799999; // 9999-12-31T23:59:59.999Z
+
+/** Whole milliseconds (kiosks decode them as integers), saturated at [MAX_HISTORY_MS]. */
+export function clampHistoryMs(v: number): number {
+  return Math.min(Math.trunc(v), MAX_HISTORY_MS);
+}
+
+/**
+ * Update-if-newer: equal revisions keep the stored row, so a repeated push changes nothing. At the
+ * ceiling no later revision exists, so there an equal one wins: a kiosk re-stamping a row it must
+ * keep (revision + 1, saturated back to the ceiling) still takes effect instead of being refused.
+ */
 export function isNewerRevision(incoming: number | null | undefined, stored: number): boolean {
-  return incoming != null && incoming > stored;
+  return incoming != null && (incoming > stored || (incoming === stored && stored >= MAX_HISTORY_MS));
 }
 
 /** Where-clause for a live (not deleted) workout. */

@@ -9,7 +9,9 @@ import {
 } from '../mcp/mcpServer';
 import { getDemoPipEnabled, setDemoPipEnabled } from '../services/runtimeSettings';
 import {
+  clampHistoryMs,
   isNewerRevision,
+  MAX_HISTORY_MS,
   recomputeSessionVolume,
   sessionRevisionMs,
   setRevisionMs,
@@ -159,17 +161,11 @@ const SyncTemplateSchema = z.object({
 // missing field never resets an edit or a mark.
 // Whole milliseconds only (truncated): kiosks decode both as integers (Long), so a fractional value
 // stored here would make every kiosk's pull of the bundle fail. A value past the exact JSON integer
-// range is refused. Below it, a value beyond the end of year 9999 (no real clock gets there) is
-// clamped to it, but HISTORY_MS_HEADROOM above it is kept exact: a kiosk re-stamps a row it must keep
-// (revision + 1, the workout in progress) and pushes it back, and that repair must store as newer
-// than the capped revision, not clamp back to an equal one (refused as not newer, the deletion stays).
-// Each repair adds 1 ms, so the headroom outlasts any real number of syncs.
-export const MAX_HISTORY_MS = 253402300799999; // 9999-12-31T23:59:59.999Z
-export const HISTORY_MS_HEADROOM = 1_000_000_000_000;
-const wireMs = (v: number): number => {
-  const ms = Math.trunc(v);
-  return ms > MAX_HISTORY_MS + HISTORY_MS_HEADROOM ? MAX_HISTORY_MS : ms;
-};
+// range is refused; any other value past the end of year 9999 saturates to it (MAX_HISTORY_MS), where
+// an equal revision still wins (isNewerRevision), so a kiosk's +1 repair of a saturated row applies.
+// Pulls apply the same cap.
+export { MAX_HISTORY_MS };
+const wireMs = clampHistoryMs;
 const wholeMs = z.number().nonnegative().max(Number.MAX_SAFE_INTEGER).transform(wireMs);
 const historyEditFields = {
   deletedAtMs: wholeMs.nullable().optional(),

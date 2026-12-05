@@ -921,7 +921,7 @@ const PUBLIC_USER_SELECT = {
       }
 
       if (parsed.restSeconds > 0) {
-        sessionCoordinator.setRestTimer(Date.now() + parsed.restSeconds * 1000);
+        sessionCoordinator.setRestTimerFor(session.id, Date.now() + parsed.restSeconds * 1000);
       }
 
       // Partner "Work In" rotation: swap active lifter and load their working weight
