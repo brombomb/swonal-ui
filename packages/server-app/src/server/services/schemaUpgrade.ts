@@ -77,7 +77,15 @@ export async function ensureUserColumns(
   const added: string[] = [];
   for (const [name, sqlType] of USER_COLUMNS) {
     if (present.has(name)) continue;
-    await client.$executeRawUnsafe(`ALTER TABLE "User" ADD COLUMN "${name}" ${sqlType}`);
+    try {
+      await client.$executeRawUnsafe(`ALTER TABLE "User" ADD COLUMN "${name}" ${sqlType}`);
+    } catch (err) {
+      // Another process starting on the same database may have added it between our check and the
+      // ALTER (duplicate column). Startup only needs the column to exist, so check again.
+      const now = await client.$queryRawUnsafe<Array<{ name: string }>>('PRAGMA table_info("User")');
+      if (now.some((c) => c.name === name)) continue;
+      throw err;
+    }
     added.push(name);
   }
   if (added.length > 0) log(`[schema] added User columns: ${added.join(', ')}`);

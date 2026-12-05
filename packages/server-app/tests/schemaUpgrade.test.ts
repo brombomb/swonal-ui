@@ -108,6 +108,34 @@ describe('runStartupSchemaUpgrades', () => {
     await expect(runStartupSchemaUpgrades(failingClient('SetLog'), quiet, quiet)).rejects.toThrow('locked: SetLog');
   });
 
+  it('does not stop when another process added the User column first', async () => {
+    let pragmaCalls = 0;
+    const raced = {
+      $queryRawUnsafe: async (sql: string) => {
+        if (!sql.includes('"User"')) return [{ name: 'id' }];
+        pragmaCalls++;
+        // First look: missing. After the failed ALTER: the other process has added it.
+        return pragmaCalls === 1 ? [{ name: 'id' }] : [{ name: 'id' }, { name: 'weekStart' }];
+      },
+      $executeRawUnsafe: async (sql: string) => {
+        if (sql.includes('"User"')) throw new Error('duplicate column name: weekStart');
+        return 0;
+      },
+    } as unknown as PrismaClient;
+    await expect(runStartupSchemaUpgrades(raced, quiet, quiet)).resolves.toBeUndefined();
+  });
+
+  it('still stops when the User ALTER fails and the column is still missing', async () => {
+    const broken = {
+      $queryRawUnsafe: async () => [{ name: 'id' }],
+      $executeRawUnsafe: async (sql: string) => {
+        if (sql.includes('"User"')) throw new Error('disk I/O error');
+        return 0;
+      },
+    } as unknown as PrismaClient;
+    await expect(runStartupSchemaUpgrades(broken, quiet, quiet)).rejects.toThrow('disk I/O error');
+  });
+
   it('logs a failed Exercise upgrade and carries on to SetLog', async () => {
     const errors: string[] = [];
     const client = failingClient('Exercise');
