@@ -810,23 +810,24 @@ const PUBLIC_USER_SELECT = {
         res.status(404).json({ error: 'Workout session not found' });
         return;
       }
-      // SetLog.userId has no foreign key: refuse an unknown or deleted lifter before writing anything.
-      if (parsed.userId) {
-        const lifter = await prisma.user.findFirst({
-          where: { id: parsed.userId, deletedAt: null },
-          select: { id: true },
-        });
-        if (!lifter) {
-          res.status(400).json({ error: 'Unknown userId for this set' });
-          return;
-        }
+      // SetLog.userId has no foreign key, so every lifter other than the session owner is checked
+      // before anything is written.
+      const isLiveUser = async (id: string) =>
+        (await prisma.user.findFirst({ where: { id, deletedAt: null }, select: { id: true } })) !== null;
+      if (parsed.userId && parsed.userId !== session.userId && !(await isLiveUser(parsed.userId))) {
+        res.status(400).json({ error: 'Unknown userId for this set' });
+        return;
       }
 
       const activeState = sessionCoordinator.getState();
       // The coordinator's active user only lifts in the coordinator's active session; a set posted
-      // to any other session without a userId belongs to that session's owner.
-      const coordinatorUserId =
+      // to any other session without a userId belongs to that session's owner. So does one whose
+      // active user (set over the WebSocket, unchecked) isn't a live profile.
+      let coordinatorUserId =
         activeState.activeSessionId === session.id ? activeState.activeUserId : null;
+      if (coordinatorUserId && coordinatorUserId !== session.userId && !(await isLiveUser(coordinatorUserId))) {
+        coordinatorUserId = null;
+      }
       const effectiveUserId = parsed.userId ?? coordinatorUserId ?? session.userId;
       const volumeLb = Math.round(parsed.weightLb * parsed.repsCompleted * 10) / 10;
 

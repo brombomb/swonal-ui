@@ -247,6 +247,16 @@ describe('Milestone 3: MCP Server Layer, HTTP SSE, REST API, & Partner Rotation'
     expect(await prisma.setLog.count({ where: { sessionId: session.id } })).toBe(2);
     expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id: session.id } })).totalVolume).toBe(volumeBefore);
 
+    // An active user that isn't a live profile (set over the WebSocket) falls back to the session owner.
+    sessionCoordinator.setActiveUser('00000000-0000-4000-8000-000000000001');
+    const ghostResp = await fetch(`${baseUrl}/api/sessions/${session.id}/sets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exerciseId: bench.id, setNumber: 3, mode: 'standard', weightLb: 45, repsCompleted: 5 }),
+    });
+    expect(ghostResp.status).toBe(201);
+    expect(((await ghostResp.json()) as { setLog: { userId: string } }).setLog.userId).toBe(DEFAULT_USERS.USER_ONE_ID);
+
     // A newer session (USER_TWO) becomes the active one; a set posted to Alex's older session
     // without a userId belongs to Alex, not to the coordinator's active user.
     sessionCoordinator.setPartnerMode(false);
