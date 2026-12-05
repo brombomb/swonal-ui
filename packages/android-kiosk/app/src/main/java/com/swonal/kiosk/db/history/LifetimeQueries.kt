@@ -131,6 +131,12 @@ private const val LIFETIME_OWN_SETS = """
       AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
 """
 
+/**
+ * ws.started_at normalized as HistoryQueries does (kept private there): an offset or missing
+ * milliseconds (a JSON restore) still compares in time order; NULL if unparseable, so it never matches.
+ */
+private const val LIFETIME_STARTED_AT = "strftime('%Y-%m-%dT%H:%M:%fZ', ws.started_at)"
+
 /** 9999-12-31T23:59:59.999Z, as in HistoryQueries (kept private there; not restructured here). */
 private const val LIFETIME_MAX_ISO_MS = 253_402_300_799_999L
 
@@ -146,7 +152,7 @@ suspend fun SwonalDatabase.historyMostDoneExercise(
         """
         SELECT sl.exercise_id, ex.name, COUNT(DISTINCT ws.id) AS n_workouts, COUNT(*) AS n_sets
         $LIFETIME_OWN_SETS
-          AND ws.started_at >= ? AND ws.started_at < ?
+          AND $LIFETIME_STARTED_AT >= ? AND $LIFETIME_STARTED_AT < ?
         GROUP BY sl.exercise_id
         ORDER BY n_workouts DESC, n_sets DESC, ex.name COLLATE NOCASE ASC, sl.exercise_id ASC
         LIMIT 1
@@ -172,7 +178,7 @@ suspend fun SwonalDatabase.historyPrCountInRange(userId: String, fromMs: Long, u
         JOIN workout_sessions ws ON ws.id = sl.session_id
         WHERE pe.user_id = ? AND pe.kind = '${PrLog.KIND_PR}'
           AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
-          AND ws.started_at >= ? AND ws.started_at < ?
+          AND $LIFETIME_STARTED_AT >= ? AND $LIFETIME_STARTED_AT < ?
         """.trimIndent()
     ).useStmt { s ->
         s.bindText(1, userId)
@@ -190,11 +196,11 @@ suspend fun SwonalDatabase.historyExerciseWorkoutBests(userId: String, fromMs: L
     withDb { c ->
         c.prepare(
             """
-            SELECT sl.exercise_id, ex.name, ws.id, ws.started_at, MAX(sl.weight_lb)
+            SELECT sl.exercise_id, ex.name, ws.id, $LIFETIME_STARTED_AT, MAX(sl.weight_lb)
             $LIFETIME_OWN_SETS
               AND sl.reps_completed >= 1
               AND UPPER(COALESCE(ex.accessory, '')) <> '${Accessories.BODYWEIGHT}'
-              AND ws.started_at >= ? AND ws.started_at < ?
+              AND $LIFETIME_STARTED_AT >= ? AND $LIFETIME_STARTED_AT < ?
             GROUP BY sl.exercise_id, ws.id
             """.trimIndent()
         ).useStmt { s ->

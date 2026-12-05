@@ -235,6 +235,32 @@ class LifetimeQueriesDbTest {
     }
 
     @Test
+    fun `a restored start written with an offset counts in its UTC year`() = runBlocking {
+        // 2026-01-01T01:00Z stored as a JSON restore might: 2025-12-31 20:00 in New York.
+        val jan1 = at(2026, 1, 1) - 11 * 60 * min
+        exec("INSERT INTO workout_sessions(id, user_id, started_at, updated_at_ms) VALUES ('r1', '$alex', '2025-12-31T20:00:00-05:00', 0)")
+        set("r1", alex, jan1 + min, weight = 100.0)
+        exec("INSERT INTO workout_sessions(id, user_id, started_at, updated_at_ms) VALUES ('bad', '$alex', 'not a time', 0)")
+        set("bad", alex, jan1 + 2 * min, weight = 500.0, exercise = squat) // never in range
+        val old = at(2025, 6, 1)
+        session("w0", alex, old)
+        set("w0", alex, old + min, weight = 90.0) // first time
+        listOf(at(2026, 2, 1) to 110.0, at(2026, 3, 1) to 120.0).forEachIndexed { i, (ms, w) ->
+            session("w${i + 1}", alex, ms)
+            set("w${i + 1}", alex, ms + min, weight = w)
+        }
+        rebuildPrLog()
+
+        val y = db.historyYearInReview(alex, 2026, utc)
+        assertEquals(3, y.totals.workouts)
+        // r1's 100 lb beats 2025's 90 lb, so 2026 has three PRs.
+        assertEquals(3, y.prs)
+        val imp = y.mostImproved!!
+        assertEquals(listOf(100.0, 120.0, 3), listOf(imp.fromLb, imp.toLb, imp.workouts))
+        assertEquals(3, db.historyMostDoneExercise(alex, at(2026, 1, 1) - 12 * 60 * min, at(2027, 1, 1))?.workouts)
+    }
+
+    @Test
     fun `most improved tie goes to the bigger relative gain`() {
         fun rows(ex: String, vararg w: Double) = w.mapIndexed { i, lb -> ExerciseWorkoutBest(ex, ex, "$ex$i", i.toLong(), lb) }
         val pick = LifetimeRules.mostImproved(rows("Heavy", 200.0, 205.0, 210.0) + rows("Light", 20.0, 25.0, 30.0))
