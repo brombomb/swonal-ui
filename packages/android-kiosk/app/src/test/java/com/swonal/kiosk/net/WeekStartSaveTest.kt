@@ -157,6 +157,21 @@ class WeekStartSaveTest {
             last = next
         }
 
+        // A save's callback that runs after a refresh already published a newer row (Monday saved,
+        // then a later sync winner Saturday is refreshed in, then Monday's callback publishes):
+        // the older Monday doesn't replace Saturday on screen or in the cache.
+        val mondaySave = repo.localEngine.updateUser(uid, weekStart = Calendar.MONDAY)!!
+        repo.localEngine.updateUser(uid, weekStart = Calendar.SATURDAY)
+        repo.refreshAppState()
+        assertEquals(Calendar.SATURDAY, repo.uiStateFlow.value.activeUser?.weekStart)
+        repo.updateUserInState(mondaySave)
+        assertEquals(Calendar.SATURDAY, repo.uiStateFlow.value.activeUser?.weekStart)
+        repo.refreshAppState()
+        assertEquals(Calendar.SATURDAY, repo.uiStateFlow.value.activeUser?.weekStart)
+        // A newer save still publishes.
+        repo.updateUserInState(repo.localEngine.updateUser(uid, weekStart = Calendar.SUNDAY)!!)
+        assertEquals(Calendar.SUNDAY, repo.uiStateFlow.value.activeUser?.weekStart)
+
         // End to end: a save, then a refresh, shows (and caches) what the database holds.
         val done = CountDownLatch(1)
         repo.setWeekStart(uid, Calendar.MONDAY) { done.countDown() }
