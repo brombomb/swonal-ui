@@ -232,6 +232,17 @@ class LifetimeQueriesDbTest {
     }
 
     @Test
+    fun `most improved treats a padded bodyweight accessory as bodyweight`() = runBlocking {
+        // A REST edit can store the accessory with spaces or a line break around it.
+        val dips = db.createExercise("Lifetime Dip", "Chest", accessory = " bodyweight\n").id
+        listOf(at(2026, 1, 5) to 0.0, at(2026, 2, 5) to 40.0, at(2026, 3, 5) to 20.0).forEachIndexed { i, (ms, w) ->
+            session("w$i", alex, ms)
+            set("w$i", alex, ms + min, weight = w, exercise = dips)
+        }
+        assertNull(db.historyYearInReview(alex, 2026, utc).mostImproved)
+    }
+
+    @Test
     fun `most improved ignores other lifters, deleted sets and zero-rep sets`() = runBlocking {
         var n = 0
         fun workout(ms: Long) {

@@ -194,6 +194,7 @@ suspend fun SwonalDatabase.historyPrCountInRange(userId: String, fromMs: Long, u
 /**
  * Each exercise's heaviest completed set (reps >= 1) per workout started in [fromMs, untilMs).
  * Bodyweight exercises (by their catalog accessory) are left out: their logged weight isn't a load.
+ * Matched as the PR log does: case-insensitive, ignoring surrounding spaces, tabs and line breaks.
  */
 suspend fun SwonalDatabase.historyExerciseWorkoutBests(userId: String, fromMs: Long, untilMs: Long): List<ExerciseWorkoutBest> =
     withDb { c ->
@@ -202,7 +203,7 @@ suspend fun SwonalDatabase.historyExerciseWorkoutBests(userId: String, fromMs: L
             SELECT sl.exercise_id, ex.name, ws.id, $LIFETIME_STARTED_AT, MAX(sl.weight_lb)
             $LIFETIME_OWN_SETS
               AND sl.reps_completed >= 1
-              AND UPPER(COALESCE(ex.accessory, '')) <> '${Accessories.BODYWEIGHT}'
+              AND UPPER(TRIM(COALESCE(ex.accessory, ''), char(32, 9, 10, 13))) <> '${Accessories.BODYWEIGHT}'
               AND $LIFETIME_STARTED_AT >= ? AND $LIFETIME_STARTED_AT < ?
             GROUP BY sl.exercise_id, ws.id
             """.trimIndent()
