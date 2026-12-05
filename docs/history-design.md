@@ -227,6 +227,11 @@ would never reach the server or other devices.
   on both sides, and filters deleted rows from server reads (REST, exports, MCP, AI coach).
   Known limits: the web's existing PR cards may stay high after a delete until the web history
   is rebuilt; a workout already shared to friends (Nostr) isn't un-shared.
+- **Edits vs the workout in progress (15).** An edit reads the workouts in progress inside its
+  transaction and holds them still until the write is done: the engine changes its active workout
+  only under the same guard (`ActiveWorkoutGuard`). A workout start holds the workout it may put
+  back if the start doesn't apply, and putting a workout back checks that History hasn't deleted it
+  (no active workout then). Edit dialogs close themselves and History when weight engages.
 - **Testing.** Data PRs are covered by JVM unit tests (the kiosk DB runs on JVM SQLite). UI PRs
   have no automated UI tests in this repo, so each needs a check on a real kiosk.
 - **Follow `AGENTS.md`.** In particular the WEIGHT OFF rule: every History screen and dialog

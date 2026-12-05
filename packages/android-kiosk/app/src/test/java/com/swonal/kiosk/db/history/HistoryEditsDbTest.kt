@@ -53,6 +53,11 @@ class HistoryEditsDbTest {
         }
     }
 
+    /** In-progress workouts read when the change runs. */
+    private fun readsActive(active: () -> String?) = object : InProgressWorkouts {
+        override fun <T> whileHeld(block: (inProgress: Set<String>) -> T): T = block(setOfNotNull(active()))
+    }
+
     private fun SwonalDatabase.clean() {
         exec("UPDATE set_logs SET dirty_sync = 0")
         exec("UPDATE workout_sessions SET dirty_sync = 0")
@@ -368,7 +373,7 @@ class HistoryEditsDbTest {
             f.db.withTx { _ -> holding.complete(Unit); runBlocking { release.await() } }
         }
         holding.await()
-        val change = async(kotlinx.coroutines.Dispatchers.Default) { f.db.deleteHistoryWorkout(f.old) { active.get() } }
+        val change = async(kotlinx.coroutines.Dispatchers.Default) { f.db.deleteHistoryWorkout(f.old, readsActive { active.get() }) }
         kotlinx.coroutines.delay(100) // the change has been asked for and is waiting for the lock
         active.set(f.old)
         release.complete(Unit)

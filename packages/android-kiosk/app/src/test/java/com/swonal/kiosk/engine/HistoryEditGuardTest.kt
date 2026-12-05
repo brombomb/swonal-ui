@@ -1,0 +1,147 @@
+package com.swonal.kiosk.engine
+
+import com.swonal.kiosk.db.SwonalDatabase
+import com.swonal.kiosk.db.history.HistoryEditStatus
+import com.swonal.kiosk.db.history.InProgressWorkouts
+import com.swonal.kiosk.db.history.deleteHistoryWorkout
+import com.swonal.kiosk.db.history.undoHistoryEdit
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+
+/** History edits vs changes of the engine's active workout (design §13, PR 15). */
+class HistoryEditGuardTest {
+
+    private class Fixture(val engine: LocalWorkoutEngine, val alex: String, val ex: String) {
+        val db: SwonalDatabase get() = engine.db
+    }
+
+    private fun fixture(): Fixture = runBlocking {
+        val engine = LocalWorkoutEngine(SwonalDatabase(":memory:"))
+        val alex = engine.db.createUser("Alex").id
+        val ex = engine.db.createExercise("Guard Press", "Chest").id
+        Fixture(engine, alex, ex)
+    }
+
+    /** A workout with one set, made active (as a workout start does). */
+    private fun Fixture.startWorkout(): String = runBlocking {
+        val session = engine.createSession(alex)
+        engine.logSet(session.id, alex, ex, 1, weightLb = 100.0, repsCompleted = 5, restSeconds = 0)
+        session.id
+    }
+
+    @Test
+    fun `an activation waits for a History change in progress, which saw the workout before it`() = runBlocking {
+        val f = fixture()
+        val old = f.startWorkout()
+        val current = f.startWorkout() // old is a past workout now
+        val inside = CountDownLatch(1)
+        var activator: Thread? = null
+        // The engine's own guard, with a pause inside it: another thread makes the old workout active.
+        val paused = object : InProgressWorkouts {
+            override fun <T> whileHeld(block: (inProgress: Set<String>) -> T): T =
+                f.engine.inProgressWorkouts.whileHeld { ids ->
+                    activator = Thread {
+                        inside.countDown()
+                        f.engine.setActiveSession(old)
+                    }.apply { start() }
+                    assertTrue(inside.await(5, TimeUnit.SECONDS))
+                    activator!!.join(300)
+                    assertTrue(activator!!.isAlive, "the activation must wait for the History change")
+                    assertEquals(setOf(current), ids)
+                    block(ids)
+                }
+        }
+
+        assertEquals(HistoryEditStatus.DONE, f.db.deleteHistoryWorkout(old, paused).status)
+        activator!!.join(5_000)
+        assertFalse(activator!!.isAlive)
+        assertEquals(old, f.engine.getSessionState().activeSessionId)
+    }
+
+    @Test
+    fun `a History change after an activation sees the new active workout`() = runBlocking {
+        val f = fixture()
+        val old = f.startWorkout()
+        f.startWorkout()
+        f.engine.setActiveSession(old)
+        assertEquals(HistoryEditStatus.IN_PROGRESS, f.engine.deleteHistoryWorkout(old).status)
+    }
+
+    @Test
+    fun `a workout start holds the workout it may put back, then restores it`() = runBlocking {
+        val f = fixture()
+        val shown = f.startWorkout()
+        val hold = f.engine.holdActiveWorkout()
+        val created = f.engine.createSession(f.alex).id // the start made a new workout active
+
+        assertEquals(HistoryEditStatus.IN_PROGRESS, f.engine.deleteHistoryWorkout(shown).status)
+        assertTrue(f.engine.restoreActiveSessionIfStill(created, shown))
+        assertEquals(shown, f.engine.getSessionState().activeSessionId)
+        hold.release()
+        assertEquals(emptySet<String>(), f.engine.activeWorkoutGuard.heldIds())
+    }
+
+    @Test
+    fun `a released hold lets History change the old workout`() = runBlocking {
+        val f = fixture()
+        val shown = f.startWorkout()
+        val hold = f.engine.holdActiveWorkout()
+        f.engine.createSession(f.alex) // the start applied
+        hold.release()
+        hold.release() // a second release does nothing
+        assertEquals(HistoryEditStatus.DONE, f.engine.deleteHistoryWorkout(shown).status)
+    }
+
+    @Test
+    fun `restoring a workout History deleted leaves no active workout`() = runBlocking {
+        val f = fixture()
+        val shown = f.startWorkout()
+        val created = f.engine.createSession(f.alex).id // shown is not active (and not held)
+        assertEquals(HistoryEditStatus.DONE, f.engine.deleteHistoryWorkout(shown).status)
+
+        assertTrue(f.engine.restoreActiveSessionIfStill(created, shown))
+        assertNull(f.engine.getSessionState().activeSessionId)
+    }
+
+    @Test
+    fun `a restore after the deletion was undone puts the workout back`() = runBlocking {
+        val f = fixture()
+        val shown = f.startWorkout()
+        val created = f.engine.createSession(f.alex).id
+        val deleted = f.engine.deleteHistoryWorkout(shown)
+        assertEquals(HistoryEditStatus.DONE, f.db.undoHistoryEdit(deleted.undo!!, activeSessionId = created))
+
+        assertTrue(f.engine.restoreActiveSessionIfStill(created, shown))
+        assertEquals(shown, f.engine.getSessionState().activeSessionId)
+    }
+
+    @Test
+    fun `a restore does nothing once another workout became active`() = runBlocking {
+        val f = fixture()
+        val shown = f.startWorkout()
+        val created = f.engine.createSession(f.alex).id
+        val other = f.engine.createSession(f.alex).id
+        assertFalse(f.engine.restoreActiveSessionIfStill(created, shown))
+        assertEquals(other, f.engine.getSessionState().activeSessionId)
+    }
+
+    @Test
+    fun `holds count per workout and a hold of no workout holds nothing`() {
+        val guard = ActiveWorkoutGuard()
+        val none = guard.hold { null }
+        val a1 = guard.hold { "a" }
+        val a2 = guard.hold { "a" }
+        assertEquals(setOf("a", "b"), guard.whileHeld({ "b" }) { it })
+        a1.release()
+        assertEquals(setOf("a"), guard.heldIds())
+        a2.release()
+        none.release()
+        assertEquals(emptySet<String>(), guard.whileHeld({ null }) { it })
+    }
+}

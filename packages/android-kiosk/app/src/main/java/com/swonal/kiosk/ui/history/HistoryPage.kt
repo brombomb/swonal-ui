@@ -6,6 +6,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
+import androidx.fragment.app.DialogFragment
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
@@ -26,6 +27,12 @@ interface HistoryHost {
     val scope: CoroutineScope
     val navigator: HistoryNavigator
     fun dp(value: Int): Int
+
+    /**
+     * Shows [dialog] (a [HistoryModalDialog]) over History once per [tag]; never while weight is
+     * engaged or after state is saved.
+     */
+    fun showDialog(dialog: DialogFragment, tag: String)
 }
 
 /**

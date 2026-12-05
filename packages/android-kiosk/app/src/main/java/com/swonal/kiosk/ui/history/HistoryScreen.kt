@@ -12,6 +12,7 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.fragment.app.DialogFragment
@@ -71,6 +72,11 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
     private lateinit var headerContainer: LinearLayout
     private lateinit var navBar: LinearLayout
     private lateinit var content: FrameLayout
+    private lateinit var undoBar: HistoryUndoBar
+    private lateinit var editor: HistoryEditor
+
+    /** The scroll position the next rendered workout page restores (after an edit re-renders it). */
+    private var pendingScrollY = 0
 
     private val pageScopes = PageScopes()
 
@@ -82,6 +88,18 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
         override val scope: CoroutineScope = pageScope
         override val navigator: HistoryNavigator get() = this@HistoryScreen
         override fun dp(value: Int): Int = this@HistoryScreen.dp(value)
+        override fun showDialog(dialog: DialogFragment, tag: String) = this@HistoryScreen.showChildDialog(dialog, tag)
+    }
+
+    private fun showChildDialog(dialog: DialogFragment, tag: String) {
+        if (!isAdded || isRemoving) return
+        val fm = childFragmentManager
+        if (fm.isStateSaved || fm.findFragmentByTag(tag) != null) return
+        if (repo.isWeightCurrentlyEngaged()) {
+            closeForWeight()
+            return
+        }
+        dialog.show(fm, tag)
     }
 
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
@@ -104,6 +122,14 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
         root.addView(headerContainer)
         root.addView(navBar)
         root.addView(content)
+        undoBar = HistoryUndoBar(requireContext(), palette, ::dp)
+        root.addView(undoBar.view)
+        editor = HistoryEditor(
+            repo,
+            undoBar,
+            message = { msg -> if (isAdded) Toast.makeText(requireContext(), msg, Toast.LENGTH_SHORT).show() },
+            onChanged = ::afterEdit
+        )
         renderHeader()
         renderPage()
         return root
@@ -122,6 +148,24 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
                 if (repo.isWeightCurrentlyEngaged()) closeForWeight()
             }
         }
+        // Edits confirmed in a HistoryModalDialog (a child dialog, so only while this screen is shown).
+        childFragmentManager.setFragmentResultListener(HistoryEditor.REQUEST_KEY, viewLifecycleOwner) { _, result ->
+            editor.handle(viewLifecycleOwner.lifecycleScope, result)
+        }
+    }
+
+    /**
+     * After a change or undo: a deleted workout's page closes ([closeWorkout]); otherwise the page
+     * shown is read again (totals, PR badges) at the same scroll position.
+     */
+    private fun afterEdit(closeWorkout: String?) {
+        if (!isAdded || view == null) return
+        if (closeWorkout != null && backStack.top == HistoryRoute.Workout(closeWorkout)) {
+            back()
+            return
+        }
+        pendingScrollY = (content.getChildAt(0) as? ScrollView)?.scrollY ?: 0
+        renderPage()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -234,10 +278,11 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
         // Cancels the previous page's loads (other tab, sub-screen or lifter) before building this one.
         val pageScope = pageScopes.next(viewLifecycleOwner.lifecycleScope)
         content.addView(page.createView(hostFor(pageScope), selectedLifterId))
+        pendingScrollY = 0
     }
 
     private fun pageFor(route: HistoryRoute): HistoryPage = when (route) {
-        is HistoryRoute.Workout -> WorkoutDetailScreen(route.sessionId)
+        is HistoryRoute.Workout -> WorkoutDetailScreen(route.sessionId, pendingScrollY)
         is HistoryRoute.Exercise -> ExerciseHistoryScreen(route.exerciseId)
         is HistoryRoute.Period -> PeriodSummaryScreen(route.kind, route.anchorMs)
     }

@@ -7,6 +7,8 @@ import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.countDirtySyncRows
 import com.swonal.kiosk.engine.LocalAiCoachEngine
 import com.swonal.kiosk.engine.LocalWorkoutEngine
+import com.swonal.kiosk.engine.holdActiveWorkout
+import com.swonal.kiosk.engine.restoreActiveSessionIfStill
 import com.swonal.kiosk.integrations.LocalHomeAssistantClient
 import com.swonal.kiosk.model.*
 import com.swonal.kiosk.music.LocalLanMusicProviders
@@ -19,6 +21,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -411,6 +414,22 @@ class SwonalRepository(
 
     fun emitRawLocalBroadcast(jsonText: String) {
         _wsBroadcastFlow.tryEmit(jsonText)
+    }
+
+    /**
+     * After a History edit or undo (ui/history/HistoryEditor.kt): the shown lifter's PR badge,
+     * recent workouts and overload hint read the changed sets, and the changed rows sync.
+     */
+    suspend fun refreshAfterHistoryEdit() {
+        notifyDirtySync()
+        val uid = _uiStateFlow.value.activeUser?.id ?: return
+        runCatching { localEngine.getPrs(uid) }.onSuccess { prs ->
+            if (_uiStateFlow.value.activeUser?.id == uid) _uiStateFlow.update { it.copy(prs = prs) }
+        }
+        runCatching { localEngine.listSessions(uid) }.onSuccess { sessions ->
+            if (_uiStateFlow.value.activeUser?.id == uid) _uiStateFlow.update { it.copy(recentSessions = sessions) }
+        }
+        _uiStateFlow.value.activeExercise?.id?.let { refreshOverload(uid, it) }
     }
 
     fun notifyDirtySync() {
@@ -3760,6 +3779,10 @@ class SwonalRepository(
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(WEIGHT_ON_NOT_CHANGED))
                 return@launch
             }
+            // The workout shown may be put back if this start doesn't apply: History can't change it
+            // until this start is over (released when this coroutine ends, however it ends).
+            val inProgressHold = localEngine.holdActiveWorkout()
+            currentCoroutineContext()[Job]?.invokeOnCompletion { inProgressHold.release() }
             val before = localEngine.getSessionState()
             val session = runCatching { localEngine.createSession(uid, templateId) }.getOrNull()
             // The routine may belong to a lifter who isn't active yet; their default must be loaded
@@ -3818,11 +3841,11 @@ class SwonalRepository(
      * A workout start that didn't apply had already made session [createdId] (and its lifter) the
      * engine's active ones: restores the session and lifter of [before], unless something else has
      * made another session active since. Either way the unused session is removed while it is
-     * still empty and unsynced, so it doesn't show in History or sync as an empty workout.
+     * still empty and unsynced, so it doesn't show in History or sync as an empty workout. A
+     * workout History deleted meanwhile isn't made active again (no workout is active then).
      */
     private suspend fun restoreActiveSession(before: SharedSessionState, createdId: String) {
-        if (localEngine.getSessionState().activeSessionId == createdId) {
-            localEngine.setActiveSession(before.activeSessionId)
+        if (localEngine.restoreActiveSessionIfStill(createdId, before.activeSessionId)) {
             if (before.activeUserId.isNotBlank() && before.activeUserId != localEngine.getSessionState().activeUserId) {
                 runCatching { localEngine.setActiveUser(before.activeUserId) }
             }

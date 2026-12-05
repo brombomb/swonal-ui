@@ -36,9 +36,10 @@ import kotlin.math.roundToLong
 /**
  * Workout sub-screen (design §7): header with the workout's totals, then one card per exercise in
  * the order done. Only the selected lifter's sets show, so a partner workout is labelled as one.
- * Edit/delete controls (PR 15) go in the header's action row and at the end of each set row.
+ * Edit/delete controls (design §13) sit after the title and at the end of each set row; a workout
+ * in progress (or a locked kiosk) shows none. [scrollY] restores the position after a change.
  */
-class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
+class WorkoutDetailScreen(private val sessionId: String, private val scrollY: Int = 0) : HistoryPage {
     override val title: String = "Workout"
 
     override fun createView(host: HistoryHost, lifterId: String): View {
@@ -48,6 +49,7 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
             setPadding(host.dp(24), host.dp(8), host.dp(24), host.dp(32))
         }
         body.addView(message(host, "Loading…"))
+        val scroll = ScrollView(ctx)
         host.scope.launch {
             val detail = try {
                 withContext(Dispatchers.IO) { host.repo.localDb.workoutDetail(sessionId, lifterId) }
@@ -65,31 +67,44 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
             }
             val ui = host.repo.uiStateFlow.value
             val unit = ui.users.firstOrNull { it.id == lifterId }?.weightUnit ?: ui.activeUnit
-            body.addView(header(host, detail, unit))
-            detail.exercises.forEach { body.addView(exerciseCard(host, it, unit)) }
+            val active = ui.sessionState.activeSessionId == sessionId
+            val editable = HistoryEditRules.canEdit(sessionId, ui.sessionState.activeSessionId, ui.authRequired)
+            body.addView(header(host, detail, unit, editable, active))
+            detail.exercises.forEach { body.addView(exerciseCard(host, it, unit, editable)) }
+            if (scrollY > 0) scroll.post { scroll.scrollTo(0, scrollY) }
         }
-        return ScrollView(ctx).apply {
+        return scroll.apply {
             isFillViewport = true
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             addView(body)
         }
     }
 
-    private fun header(host: HistoryHost, detail: WorkoutDetail, unit: String): View {
+    private fun header(host: HistoryHost, detail: WorkoutDetail, unit: String, editable: Boolean, active: Boolean): View {
         val ctx = host.context
         val p = host.palette
         val s = detail.summary
         return card(host, p.surfaceCardDrawable(density(ctx))).apply {
-            // Title row: PR 15 adds the workout's edit/delete actions after the title.
+            val started = Date(s.startMs)
+            val date = SimpleDateFormat("EEEE, MMM d, yyyy", Locale.getDefault()).format(started)
+            // Title row, then the workout's delete action.
             addView(LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
                 addView(text(ctx, s.routineName ?: "Free Lift", 24f, SwonalFonts.interBlack(ctx), p.textPrimary).apply {
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 })
+                if (editable) {
+                    addView(actionButton(host, "Delete workout", destructive = true, description = "Delete this workout") {
+                        val partners = if (detail.partnerNames.isEmpty()) "" else ", ${joinNames(detail.partnerNames)}'s included"
+                        val name = s.routineName ?: "Free Lift"
+                        host.showDialog(
+                            HistoryDeleteDialog.forWorkout(sessionId, "$name · $date. Every set in it is deleted$partners."),
+                            HistoryDeleteDialog.TAG
+                        )
+                    })
+                }
             })
-            val started = Date(s.startMs)
-            val date = SimpleDateFormat("EEEE, MMM d, yyyy", Locale.getDefault()).format(started)
             addView(text(ctx, "$date · ${DateFormat.getTimeFormat(ctx).format(started)}", 15f, SwonalFonts.interSemiBold(ctx), p.textMuted).apply {
                 setPadding(0, host.dp(4), 0, 0)
             })
@@ -106,6 +121,11 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
                 addView(stat(host, "Sets", s.sets.toString()))
                 addView(stat(host, "PRs", detail.prCount.toString()))
             })
+            if (active) {
+                addView(text(ctx, "In progress: finish this workout to edit it.", 14f, SwonalFonts.interSemiBold(ctx), p.textMuted).apply {
+                    setPadding(0, host.dp(12), 0, 0)
+                })
+            }
         }
     }
 
@@ -120,7 +140,7 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
         }
     }
 
-    private fun exerciseCard(host: HistoryHost, ex: WorkoutDetailExercise, unit: String): View {
+    private fun exerciseCard(host: HistoryHost, ex: WorkoutDetailExercise, unit: String, editable: Boolean): View {
         val ctx = host.context
         val p = host.palette
         return card(host, p.elevatedPillDrawable(density(ctx), 18f, interactive = true)).apply {
@@ -141,7 +161,7 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
                 addView(text(ctx, "›", 26f, SwonalFonts.interBold(ctx), p.textMuted).apply { setPadding(host.dp(12), 0, 0, 0) })
             })
             ex.comparison?.let { cmp -> ex.best?.let { addView(comparisonLine(host, cmp, it.weightLb, it.reps, ex.bodyweight, unit)) } }
-            ex.sets.forEachIndexed { i, set -> addView(setRow(host, i + 1, set, ex, unit)) }
+            ex.sets.forEachIndexed { i, set -> addView(setRow(host, i + 1, set, ex, unit, editable)) }
         }
     }
 
@@ -171,7 +191,7 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
         }
     }
 
-    private fun setRow(host: HistoryHost, index: Int, set: HistorySet, ex: WorkoutDetailExercise, unit: String): View {
+    private fun setRow(host: HistoryHost, index: Int, set: HistorySet, ex: WorkoutDetailExercise, unit: String, editable: Boolean): View {
         val ctx = host.context
         val p = host.palette
         val d = density(ctx)
@@ -193,8 +213,41 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
             WorkoutDetailRules.modeTag(set.mode)?.let { addView(tag(host, it, p.elevatedPillDrawable(d, 8f, interactive = false), p.textMuted)) }
             if (isBest) addView(tag(host, "BEST", null, p.textPrimary))
             if (set.id in ex.prSetIds) addView(tag(host, "PR", p.successPillDrawable(d, 8f, interactive = false), p.successText))
-            // Spacer: PR 15 adds the set's edit/delete control after it.
             addView(View(ctx).apply { layoutParams = LinearLayout.LayoutParams(0, 1, 1f) })
+            if (editable) {
+                val label = "${ex.name ?: "Unknown exercise"} · Set $index"
+                addView(actionButton(host, "Edit", destructive = false, description = "Edit set $index") {
+                    host.showDialog(
+                        SetEditDialog.newInstance(set.id, set.weightLb, set.reps, ex.bodyweight, unit, label),
+                        SetEditDialog.TAG
+                    )
+                })
+                addView(actionButton(host, "Delete", destructive = true, description = "Delete set $index") {
+                    host.showDialog(
+                        HistoryDeleteDialog.forSet(set.id, "$label · ${full(set.weightLb, set.reps, ex.bodyweight, unit)}"),
+                        HistoryDeleteDialog.TAG
+                    )
+                })
+            }
+        }
+    }
+
+    /** A 48dp-tall action pill. */
+    private fun actionButton(host: HistoryHost, label: String, destructive: Boolean, description: String, onClick: () -> Unit): View {
+        val ctx = host.context
+        val p = host.palette
+        val d = density(ctx)
+        return text(ctx, label, 14f, SwonalFonts.interExtraBold(ctx), if (destructive) p.criticalText else p.textPrimary).apply {
+            gravity = Gravity.CENTER
+            background = if (destructive) p.criticalBannerDrawable(d, 10f, interactive = true) else p.elevatedPillDrawable(d, 10f)
+            setPadding(host.dp(16), 0, host.dp(16), 0)
+            minimumWidth = host.dp(64)
+            isClickable = true
+            isFocusable = true
+            contentDescription = description
+            setOnClickListener { onClick() }
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, host.dp(48))
+                .apply { marginStart = host.dp(8) }
         }
     }
 

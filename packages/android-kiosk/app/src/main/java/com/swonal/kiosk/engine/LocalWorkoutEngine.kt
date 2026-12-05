@@ -55,6 +55,9 @@ class LocalWorkoutEngine(
 ) {
     private val stateLock = Any()
 
+    /** Serializes active-workout changes with History edits (engine/HistoryEditing.kt). */
+    internal val activeWorkoutGuard = ActiveWorkoutGuard()
+
     @Volatile
     private var sessionState = SharedSessionState()
 
@@ -159,11 +162,14 @@ class LocalWorkoutEngine(
     }
 
     fun setActiveSession(sessionId: String?, exerciseId: String? = null): SharedSessionState {
-        return updateSessionState {
-            copy(
-                activeSessionId = sessionId,
-                activeExerciseId = exerciseId ?: this.activeExerciseId
-            )
+        // Never between a History edit's in-progress check and its write.
+        return activeWorkoutGuard.activating {
+            updateSessionState {
+                copy(
+                    activeSessionId = sessionId,
+                    activeExerciseId = exerciseId ?: this.activeExerciseId
+                )
+            }
         }
     }
 
