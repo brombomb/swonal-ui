@@ -78,6 +78,19 @@ object Units {
         else -> 0
     }
 
+    /** True for the modes whose modifier % adds load: eccentric, chains and smart_flex. */
+    fun supportsModifierPct(mode: String): Boolean = when (mode.lowercase(Locale.US)) {
+        "eccentric", "chains", "smart_flex" -> true
+        else -> false
+    }
+
+    /**
+     * The modifier % a routine item keeps when it is saved: its own (0-100; the motor command
+     * applies the mode's own cap, [effectiveModifierPct]) for the modes that add load, else 0.
+     */
+    fun routineItemModifierPct(mode: String, modifierPct: Int): Int =
+        if (supportsModifierPct(mode)) modifierPct.coerceIn(0, 100) else 0
+
     fun effectiveModifierPct(mode: String, modifierPct: Int): Int {
         return when (mode.lowercase(Locale.US)) {
             "eccentric", "smart_flex" -> modifierPct.coerceIn(0, 60)

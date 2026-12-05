@@ -402,12 +402,12 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                 })
                 val modes = listOf("standard", "chains", "eccentric", "spotter", "burnout", "smart_flex")
                 val modeLower = item.mode.lowercase(Locale.US)
-                val supportsModifierPct = modeLower == "chains" || modeLower == "eccentric"
+                val supportsModifierPct = Units.supportsModifierPct(modeLower)
                 paramsRow.addView(makeStepperButton(item.mode.uppercase(Locale.US)) {
                     val nextIdx = (modes.indexOf(modeLower) + 1) % modes.size
                     val nextMode = modes[nextIdx]
                     item.mode = nextMode
-                    if (nextMode == "chains" || nextMode == "eccentric") {
+                    if (Units.supportsModifierPct(nextMode)) {
                         if (item.modifierPct <= 0) item.modifierPct = 20
                     } else {
                         item.modifierPct = 0
@@ -558,18 +558,12 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
         val uid = repo.uiStateFlow.value.activeUser?.id ?: return
         val blocks = draftBlocks.mapNotNull { blk ->
             val validItems = blk.items.filter { it.exerciseId.isNotBlank() }.map { item ->
-                val cleanMode = item.mode.lowercase(Locale.US)
-                val preservedModifier = if (cleanMode == "chains" || cleanMode == "eccentric") {
-                    item.modifierPct.coerceIn(0, 100)
-                } else {
-                    0
-                }
                 WorkoutBlockItem(
                     exerciseId = item.exerciseId,
                     sets = item.sets.coerceIn(1, 20),
                     targetReps = item.targetReps.coerceIn(1, 200),
                     mode = item.mode,
-                    modifierPct = preservedModifier,
+                    modifierPct = Units.routineItemModifierPct(item.mode, item.modifierPct),
                     targetWeightLb = item.targetWeightDisplay,
                     accessory = Accessories.normalize(item.accessory)
                 )
