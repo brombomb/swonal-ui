@@ -183,6 +183,19 @@ class PrLogDbTest {
     }
 
     @Test
+    fun `a set logged while its exercise awaits a replay reports the replay's result`() = runBlocking {
+        val f = fixture()
+        f.log(f.alex, 50.0, 10)
+        f.db.updateExercise(f.ex, accessory = "BODYWEIGHT")
+        // No PR-log read in between: the replay runs inside the logging of the next set.
+        val next = f.log(f.alex, 50.0, 11)
+        assertTrue(next.newPr)
+        assertEquals(PrRule.Best(50.0, 10), next.previousBest)
+        assertEquals(listOf(PrLog.KIND_FIRST, PrLog.KIND_PR), f.db.prEventsForSession(f.session).map { it.kind })
+        f.db.close()
+    }
+
+    @Test
     fun `an exercise that becomes bodyweight replays before the log is next read`() = runBlocking {
         val f = fixture()
         f.log(f.alex, 50.0, 10)

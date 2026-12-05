@@ -179,10 +179,16 @@ object PrLog {
      * Live logging, called after [set] is inserted: evaluates it against the lifter's current best and
      * writes its event, if any. If another set of the pair sorts after it in replay order (a synced
      * set dated ahead, or the clock moved back), the pair is replayed instead, so live logging and
-     * a rebuild always agree.
+     * a rebuild always agree. If the exercise was marked for a replay, that replay already covers the
+     * new set, so its stored event is the answer.
      */
     internal fun recordUnlocked(c: SQLiteConnection, set: LoggedSet): PrRule.Outcome {
+        val exerciseMarked = c.prepare("SELECT 1 FROM pr_log_stale WHERE exercise_id = ?").useStmt { s ->
+            s.bindText(1, set.exerciseId)
+            s.step()
+        }
         replayMarkedUnlocked(c)
+        if (exerciseMarked) return storedOutcomeUnlocked(c, set.setLogId)
         val sortsLast = c.prepare(
             "SELECT 1 FROM set_logs WHERE user_id = ? AND exercise_id = ? AND id != ? " +
                 "AND (timestamp > ? OR (timestamp = ? AND id > ?)) LIMIT 1"
@@ -193,11 +199,7 @@ object PrLog {
         }
         if (!sortsLast) {
             rebuildUnlocked(c, set.userId, set.exerciseId)
-            return c.prepare("SELECT kind, prev_weight_lb, prev_reps FROM pr_events WHERE set_log_id = ?").useStmt { s ->
-                s.bindText(1, set.setLogId)
-                if (!s.step()) PrRule.Outcome(null, null)
-                else PrRule.Outcome(s.getText(0), if (s.isNull(1)) null else PrRule.Best(s.getDouble(1), s.getInt(2)))
-            }
+            return storedOutcomeUnlocked(c, set.setLogId)
         }
         val current = currentBestUnlocked(c, set.userId, set.exerciseId)
         val outcome = PrRule.evaluate(current, set.weightLb, set.reps, isBodyweightUnlocked(c, set.exerciseId))
@@ -206,6 +208,14 @@ object PrLog {
         }
         return outcome
     }
+
+    /** The outcome a replay stored for [setLogId]: its event's kind and previous best, or none. */
+    private fun storedOutcomeUnlocked(c: SQLiteConnection, setLogId: String): PrRule.Outcome =
+        c.prepare("SELECT kind, prev_weight_lb, prev_reps FROM pr_events WHERE set_log_id = ?").useStmt { s ->
+            s.bindText(1, setLogId)
+            if (!s.step()) PrRule.Outcome(null, null)
+            else PrRule.Outcome(s.getText(0), if (s.isNull(1)) null else PrRule.Best(s.getDouble(1), s.getInt(2)))
+        }
 
     /**
      * The latest event in replay order: each event beat the one before it by [PrRule], so the latest
