@@ -3387,6 +3387,11 @@ class SwonalRepository(
                 reply(StepLoadStatus(id, StepLoadStatus.DROPPED, reason, StepLoadStatus.reasonMessage(reason)))
                 return
             }
+            // The lifter's own step from a Companion, as its pick and weight were before step loads: a launch
+            // restore still waiting never loads over it, nor does a lifter switch's remembered or suggested
+            // weight ([lifterWeightChangeSeq]). Here, not under [weightSendLock] ([markLaunchRestoreTakenOver]).
+            noteLifterTookOverLaunchRestore()
+            if (weightLb != null) noteLifterWeightChange()
             val step = RemoteStepLoad(id, reply, activeUserId)
             supersedeRemoteStepLoadLocked()
             remoteStepLoad = step

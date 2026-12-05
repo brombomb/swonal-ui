@@ -4829,6 +4829,34 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a Companion's step load takes over a launch restore still waiting, which never loads over it once sent`() = withRepo {
+        startRepo()
+        // Alex last did Front Squat in Free Lift, at 70 lb: what the launch restore would reopen.
+        val squat = repo.uiStateFlow.value.exercises.first { it.name == "Front Squat" }.id
+        repo.localEngine.saveExercisePref(ExercisePref(userId("Alex"), squat, 70.0))
+        repo.refreshAppState()
+        val shownBefore = shownExerciseId()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            // The weight is on: the restore waits, and the Companion's step load is owed.
+            whileDaemonStreams(weightOn = true) {
+                clearCommands()
+                ws.send(stepLoad("s1", "ROPE", 45.0, userId = userId("Alex")))
+                received.awaitStepLoad("s1", "owed")
+            }
+            // Weight off: the step load goes out and is answered sent; the restore must not follow it.
+            whileDaemonStreams(weightOn = false) {
+                received.awaitStepLoad("s1", "sent")
+                delay(800)
+            }
+            assertTrue(motorLog().none { it.startsWith("set_weight:70.0") }, "the restore loaded over it: ${motorLog()}")
+            assertEquals(listOf("set_accessory:ROPE!", "set_weight:45.0!"), motorLog().filter { it.startsWith("set_") })
+            assertEquals(shownBefore, shownExerciseId())
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
     fun `a Companion's owed step attachment is declared at once, and undeclared if it is dropped`() = withRepo {
         startRepo()
         startRoutine()
