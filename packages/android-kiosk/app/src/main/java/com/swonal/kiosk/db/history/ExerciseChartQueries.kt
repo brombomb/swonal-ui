@@ -11,11 +11,18 @@ import java.util.TimeZone
 // COALESCE(sl.user_id, ws.user_id); deleted sets/workouts never count; nothing reads workout_sessions.total_volume
 // or personal_records. PR marks come from the PR log (pr_events), skipping events whose set or workout is deleted.
 
+/**
+ * ws.started_at in one exact format, as ExerciseHistoryQueries.kt reads it: a timestamp stored with an
+ * offset or without milliseconds (a JSON restore) still parses and sorts by time; NULL (left out, like
+ * the workout list does) when unparseable.
+ */
+private const val CHART_STARTED_AT = "strftime('%Y-%m-%dT%H:%M:%fZ', ws.started_at)"
+
 /** One workout on the chart: the lifter's best set of the exercise in it. Weights are base weights in lb. */
 data class ExerciseChartPoint(
     val sessionId: String,
     val startMs: Long,
-    /** The best set by [ExerciseHistoryRules.bestSet] (heaviest; more reps break a tie). */
+    /** The best set by [ExerciseHistoryRules.bestSet] (heaviest, more reps break a tie; bodyweight: most reps). */
     val best: PrRule.Best,
     val bestMode: String,
     /** The highest Epley estimate of any set in the workout (not only the best set's). */
@@ -38,12 +45,15 @@ object ExerciseChartRules {
     /** One live set with a rep, tagged with its workout. */
     data class SetInWorkout(val sessionId: String, val startMs: Long, val set: ExerciseHistoryRules.SetRow)
 
-    /** One point per workout, oldest first (ties by session id, so the order is stable). */
-    fun points(sets: List<SetInWorkout>, prSessions: Set<String>): List<ExerciseChartPoint> =
+    /**
+     * One point per workout, oldest first (ties by session id, so the order is stable). The best set
+     * follows [ExerciseHistoryRules.bestSet]: most reps first for a [bodyweight] exercise.
+     */
+    fun points(sets: List<SetInWorkout>, prSessions: Set<String>, bodyweight: Boolean): List<ExerciseChartPoint> =
         sets.filter { it.set.reps >= 1 }
             .groupBy { it.sessionId }
             .mapNotNull { (sessionId, rows) ->
-                val best = ExerciseHistoryRules.bestSet(rows.map { it.set }) ?: return@mapNotNull null
+                val best = ExerciseHistoryRules.bestSet(rows.map { it.set }, bodyweight) ?: return@mapNotNull null
                 // Ties go to the heavier set, then more reps, so the caption names a stable set.
                 val top = rows.map { it.set }.maxWithOrNull(
                     compareBy<ExerciseHistoryRules.SetRow> { Units.estimateEpley1Rm(it.weightLb, it.reps) }
@@ -94,13 +104,14 @@ suspend fun SwonalDatabase.exerciseChartPoints(userId: String, exerciseId: Strin
     val sets = ArrayList<ExerciseChartRules.SetInWorkout>()
     c.prepare(
         """
-        SELECT ws.id, ws.started_at, sl.weight_lb, sl.reps_completed, sl.mode
+        SELECT ws.id, $CHART_STARTED_AT, sl.weight_lb, sl.reps_completed, sl.mode
         FROM set_logs sl
         JOIN workout_sessions ws ON ws.id = sl.session_id
         WHERE COALESCE(sl.user_id, ws.user_id) = ?
           AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
           AND sl.exercise_id = ? AND sl.reps_completed >= 1
-        ORDER BY ws.started_at ASC, ws.id ASC
+          AND $CHART_STARTED_AT IS NOT NULL
+        ORDER BY $CHART_STARTED_AT ASC, ws.id ASC
         """.trimIndent()
     ).useStmt { s ->
         s.bindText(1, userId)
@@ -138,5 +149,6 @@ suspend fun SwonalDatabase.exerciseChartPoints(userId: String, exerciseId: Strin
         while (s.step()) prSessions += s.getText(0)
     }
 
-    ExerciseChartRules.points(sets, prSessions)
+    // Bodyweight is the catalog accessory, the same rule as the PR log and the exercise page header.
+    ExerciseChartRules.points(sets, prSessions, PrLog.isBodyweightUnlocked(c, exerciseId))
 }

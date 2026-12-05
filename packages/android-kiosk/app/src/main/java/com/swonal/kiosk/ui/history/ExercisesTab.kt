@@ -29,6 +29,10 @@ class ExercisesTab : HistoryPage {
     /** Selected display muscle group, or null for all. Kept across tab and lifter switches. */
     private var filter: String? = null
 
+    /** The list's scroll position, so Back from an exercise returns to the same place; reset for another lifter or filter. */
+    private var scrollY = 0
+    private var scrollLifterId: String? = null
+
     override fun createView(host: HistoryHost, lifterId: String): View {
         val ctx = host.context
         val filterRow = LinearLayout(ctx).apply {
@@ -47,11 +51,18 @@ class ExercisesTab : HistoryPage {
                 isHorizontalScrollBarEnabled = false
                 addView(filterRow)
             })
-            addView(ScrollView(ctx).apply {
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-                addView(list)
-            })
         }
+        if (scrollLifterId != lifterId) {
+            scrollLifterId = lifterId
+            scrollY = 0
+        }
+        val scroll = ScrollView(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            addView(list)
+            // View.setOnScrollChangeListener is API 23.
+            setOnScrollChangeListener { _, _, y, _, _ -> scrollY = y }
+        }
+        root.addView(scroll)
 
         var items: List<ExerciseListItem>? = null
         // True after a failed load, until the next load starts; filter changes keep the error showing.
@@ -106,6 +117,8 @@ class ExercisesTab : HistoryPage {
                         filter = group
                         renderFilters()
                         renderList()
+                        scrollY = 0
+                        scroll.scrollTo(0, 0)
                     }
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, host.dp(48)).apply {
@@ -127,6 +140,9 @@ class ExercisesTab : HistoryPage {
                 items = loaded
                 failed = loaded == null
                 renderList()
+                // Back to where the list was before an exercise was opened (0 on first view).
+                val restoreTo = scrollY
+                if (loaded != null && restoreTo > 0) scroll.post { scroll.scrollTo(0, restoreTo) }
             }
         }
 

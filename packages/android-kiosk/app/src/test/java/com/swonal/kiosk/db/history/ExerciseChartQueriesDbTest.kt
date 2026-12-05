@@ -121,6 +121,21 @@ class ExerciseChartQueriesDbTest {
     }
 
     @Test
+    fun `restored start times with an offset sort by time, and unparseable ones are left out`() = runBlocking {
+        session("w1", alex, t0)
+        set("a1", "w1", alex, t0 + min, weight = 100.0, reps = 5)
+        // 1 hour after t0, written with an offset and no milliseconds: sorts after w1, not by its text.
+        exec("INSERT INTO workout_sessions(id, user_id, started_at, updated_at_ms) VALUES ('w2', '$alex', '2026-12-04T10:00:00-06:00', 0)")
+        set("b1", "w2", alex, t0 + 61 * min, weight = 105.0, reps = 5)
+        exec("INSERT INTO workout_sessions(id, user_id, started_at, updated_at_ms) VALUES ('w3', '$alex', 'not a time', 0)")
+        set("c1", "w3", alex, t0 + 2 * day, weight = 110.0, reps = 5)
+
+        val points = db.exerciseChartPoints(alex, press)
+        assertEquals(listOf("w1", "w2"), points.map { it.sessionId })
+        assertEquals(t0 + 60 * min, points[1].startMs)
+    }
+
+    @Test
     fun `an exercise the lifter never did charts nothing`() = runBlocking {
         session("w1", alex, t0)
         set("a1", "w1", alex, t0 + min, weight = 100.0, reps = 8)

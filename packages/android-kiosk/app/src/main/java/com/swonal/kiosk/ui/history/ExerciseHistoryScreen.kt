@@ -29,13 +29,21 @@ import kotlinx.coroutines.launch
 class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
     override val title: String = "Exercise history"
 
+    // The shell keeps this object while it's on the back stack, so Back from a workout returns here:
+    // these fields bring back how many workouts were loaded and where the list was scrolled.
+    private var loadedCount = 0
+    private var scrollY = 0
+
+    /** The chart's range and metric; null until first shown (then the chart picks its defaults). */
+    private var chartState: ExerciseChartSection.State? = null
+
     override fun createView(host: HistoryHost, lifterId: String): View {
         val ctx = host.context
         val ui = host.repo.uiStateFlow.value
         val unit = ui.users.firstOrNull { it.id == lifterId }?.weightUnit ?: ui.activeUnit
 
         val headerBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        // The progress chart (ExerciseChartSection), shown once its points load.
+        // The progress chart (ExerciseChartSection); its space is reserved once the header loads.
         val chartSlot = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -44,6 +52,11 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
         val footer = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
+        }
+        val scroll = ScrollView(ctx).apply {
+            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            // View.setOnScrollChangeListener is API 23.
+            setOnScrollChangeListener { _, _, y, _, _ -> scrollY = y }
         }
         val body = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -101,11 +114,16 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
                     return@launch
                 }
                 next = page.next
+                loadedCount += page.entries.size
                 addEntries(page.entries)
                 showFooter()
             }
         }
 
+        // Shown again (Back from a workout): reload as many workouts as were loaded, so edits show, then
+        // return to the same scroll position.
+        val restoreCount = loadedCount
+        val restoreScroll = scrollY
         // The chart's points load alongside the header and first page, in their own load, so a slow or
         // failed all-time read never holds up or breaks the rest of the page.
         val chartPoints = host.scope.async { ExerciseUi.load { host.repo.localDb.exerciseChartPoints(lifterId, exerciseId) } }
@@ -113,7 +131,8 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
         host.scope.launch {
             val loaded = ExerciseUi.load {
                 val db = host.repo.localDb
-                db.exerciseHistoryHeader(lifterId, exerciseId) to db.exerciseHistoryWorkouts(lifterId, exerciseId)
+                db.exerciseHistoryHeader(lifterId, exerciseId) to
+                    db.exerciseHistoryWorkouts(lifterId, exerciseId, limit = maxOf(ExerciseHistoryRules.PAGE_SIZE, restoreCount))
             }
             headerBox.removeAllViews()
             if (loaded == null) {
@@ -124,12 +143,13 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
             bodyweight = header.bodyweight
             renderHeader(host, headerBox, header, unit)
             next = firstPage.next
+            loadedCount = firstPage.entries.size
             if (firstPage.entries.isEmpty()) {
                 showFooter("No workouts with this exercise yet.")
                 return@launch
             }
             // The chart's space is reserved before the list renders, so rows never shift under a tap
-            // when the chart arrives.
+            // (or under a restored scroll position) when the chart arrives.
             chartSlot.visibility = View.VISIBLE
             chartSlot.addView(sectionLabel(host, "Progress"))
             val chartBox = LinearLayout(ctx).apply {
@@ -140,19 +160,18 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
             chartBox.addView(ExerciseUi.message(host, "Loading chart…"))
             addEntries(firstPage.entries)
             showFooter()
+            if (restoreScroll > 0) scroll.post { scroll.scrollTo(0, restoreScroll) }
 
             val points = chartPoints.await()
             chartBox.removeAllViews()
             chartBox.addView(
                 if (points == null) ExerciseUi.message(host, "Couldn't load the chart.")
-                else ExerciseChartSection.build(host, points, header.bodyweight, unit)
+                else ExerciseChartSection.build(host, points, header.bodyweight, unit, chartState) { chartState = it }
             )
         }
 
-        return ScrollView(ctx).apply {
-            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            addView(body)
-        }
+        scroll.addView(body)
+        return scroll
     }
 
     private fun renderHeader(host: HistoryHost, box: LinearLayout, h: ExerciseHistoryHeader, unit: String) {

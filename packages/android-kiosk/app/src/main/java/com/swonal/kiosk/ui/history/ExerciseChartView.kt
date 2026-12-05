@@ -377,14 +377,32 @@ class ExerciseChartView(context: Context, private val palette: SwonalPalette) : 
  * range toggle (3 months / 1 year / All), a caption for the selected workout, and the chart.
  */
 internal object ExerciseChartSection {
-    fun build(host: HistoryHost, points: List<ExerciseChartPoint>, bodyweight: Boolean, unit: String): View {
+    /** The viewer's choices, kept by the page so Back from a workout returns to the same chart. */
+    data class State(val range: ExerciseChartRules.Range, val metric: ExerciseChartRules.Metric)
+
+    /**
+     * [initial] restores earlier choices (null: the shortest range with a workout, Best set);
+     * [onState] hears every change.
+     */
+    fun build(
+        host: HistoryHost,
+        points: List<ExerciseChartPoint>,
+        bodyweight: Boolean,
+        unit: String,
+        initial: State? = null,
+        onState: (State) -> Unit = {}
+    ): View {
         val ctx = host.context
         val p = host.palette
         val tz = TimeZone.getDefault()
         val nowMs = System.currentTimeMillis()
         val kg = Units.isKg(unit)
-        var range = ExerciseChartRules.defaultRange(points, nowMs, tz)
-        var metric = if (bodyweight) ExerciseChartRules.Metric.REPS else ExerciseChartRules.Metric.BEST_WEIGHT
+        var range = initial?.range ?: ExerciseChartRules.defaultRange(points, nowMs, tz)
+        var metric = when {
+            bodyweight -> ExerciseChartRules.Metric.REPS
+            initial != null && initial.metric != ExerciseChartRules.Metric.REPS -> initial.metric
+            else -> ExerciseChartRules.Metric.BEST_WEIGHT
+        }
         var shown: List<ExerciseChartPoint> = emptyList()
 
         val metricRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
@@ -421,14 +439,14 @@ internal object ExerciseChartSection {
                     ExerciseChartRules.Metric.ESTIMATED_1RM to "Est. 1RM"
                 ).forEach { (m, label) ->
                     metricRow.addView(ExerciseUi.pill(host, label, active = m == metric) {
-                        if (metric != m) { metric = m; render() }
+                        if (metric != m) { metric = m; onState(State(range, metric)); render() }
                     }.apply { layoutParams = pillParams(host) })
                 }
             }
             rangeRow.removeAllViews()
             ExerciseChartRules.Range.values().forEach { r ->
                 rangeRow.addView(ExerciseUi.pill(host, r.label, active = r == range) {
-                    if (range != r) { range = r; render() }
+                    if (range != r) { range = r; onState(State(range, metric)); render() }
                 }.apply { layoutParams = pillParams(host) })
             }
         }

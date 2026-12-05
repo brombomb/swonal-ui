@@ -31,7 +31,8 @@ class ExerciseChartRulesTest {
                 row("a", t, 300.0, 0),
                 row("c", t + 2000, 80.0, 0)
             ),
-            prSessions = setOf("b")
+            prSessions = setOf("b"),
+            bodyweight = false
         )
         assertEquals(listOf("a", "b"), points.map { it.sessionId })
         assertEquals(PrRule.Best(100.0, 7), points[0].best)
@@ -47,7 +48,8 @@ class ExerciseChartRulesTest {
         val t = ms(2026, 6, 1)
         val p = ExerciseChartRules.points(
             listOf(row("a", t, 110.0, 6, mode = "eccentric"), row("a", t, 90.0, 15)),
-            emptySet()
+            emptySet(),
+            bodyweight = false
         ).single()
         assertEquals("eccentric", p.bestMode)
         assertEquals(135.0, p.estimated1RmLb, 1e-9)
@@ -56,9 +58,19 @@ class ExerciseChartRulesTest {
     }
 
     @Test
+    fun `a bodyweight exercise's best set is the most reps, even with a load`() {
+        val t = ms(2026, 6, 1)
+        val sets = listOf(row("a", t, 25.0, 5), row("a", t, 0.0, 15, mode = "eccentric"))
+        val bw = ExerciseChartRules.points(sets, emptySet(), bodyweight = true).single()
+        assertEquals(PrRule.Best(0.0, 15), bw.best)
+        assertEquals("eccentric", bw.bestMode)
+        assertEquals(PrRule.Best(25.0, 5), ExerciseChartRules.points(sets, emptySet(), bodyweight = false).single().best)
+    }
+
+    @Test
     fun `bodyweight sets chart the most reps in one set`() {
         val t = ms(2026, 6, 1)
-        val p = ExerciseChartRules.points(listOf(row("a", t, 0.0, 12), row("a", t, 0.0, 15)), emptySet()).single()
+        val p = ExerciseChartRules.points(listOf(row("a", t, 0.0, 12), row("a", t, 0.0, 15)), emptySet(), bodyweight = true).single()
         assertEquals(15.0, ExerciseChartRules.value(p, ExerciseChartRules.Metric.REPS))
     }
 

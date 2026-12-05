@@ -11,13 +11,23 @@ import java.util.Locale
 // workout_sessions.total_volume or personal_records. Deleted exercises still show (their sets are history),
 // and a merged exercise's sets already point at the exercise it was merged into, so they show under its name.
 
-/** "This lifter's live sets" (aliases sl, ws, ex): bind the lifter first. Mirrors HistoryQueries.kt's private fragment. */
+/**
+ * ws.started_at in one exact format, as HistoryQueries.kt reads it, so text order is time order even for a
+ * timestamp stored with an offset or without milliseconds (a JSON restore). NULL when unparseable.
+ */
+private const val STARTED_AT = "strftime('%Y-%m-%dT%H:%M:%fZ', ws.started_at)"
+
+/**
+ * "This lifter's live sets" (aliases sl, ws, ex): bind the lifter first. Mirrors HistoryQueries.kt's private
+ * fragment, and also leaves out workouts whose start can't be parsed (they can't be placed in time).
+ */
 private const val LIFTER_SETS = """
     FROM set_logs sl
     JOIN workout_sessions ws ON ws.id = sl.session_id
     LEFT JOIN exercises ex ON ex.id = sl.exercise_id
     WHERE COALESCE(sl.user_id, ws.user_id) = ?
       AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
+      AND $STARTED_AT IS NOT NULL
 """
 
 /** One exercise the lifter has done, for the Exercises tab. */
@@ -74,23 +84,43 @@ data class ExerciseHistoryPage(val entries: List<ExerciseWorkoutEntry>, val next
 /** Pure rules for the exercise page, kept apart from SQL so they can be unit-tested. */
 object ExerciseHistoryRules {
     const val PAGE_SIZE = 20
+    private const val WEIGHT_EPSILON = 1e-6
 
     /** One logged set, as the best-set rule sees it. */
     data class SetRow(val weightLb: Double, val reps: Int, val mode: String)
 
     fun isStandardMode(mode: String): Boolean = mode.trim().equals("standard", ignoreCase = true)
 
-    /** Heaviest weight; more reps break a tie (bodyweight sets are all 0 lb, so reps decide). Sets with no rep never count. */
-    fun bestSet(sets: List<SetRow>): SetRow? =
-        sets.filter { it.reps >= 1 }
-            .maxWithOrNull(compareBy<SetRow> { it.weightLb }.thenBy { it.reps })
+    /**
+     * The best-set order (design §3): heaviest weight, more reps break a tie; for a [bodyweight]
+     * exercise, most reps, more weight breaks a tie (a bodyweight move can still be logged with a
+     * load). Same order as workout detail. Positive when [a] is better.
+     */
+    fun compare(a: SetRow, b: SetRow, bodyweight: Boolean): Int {
+        val weight = if (kotlin.math.abs(a.weightLb - b.weightLb) <= WEIGHT_EPSILON) 0 else a.weightLb.compareTo(b.weightLb)
+        val reps = a.reps.compareTo(b.reps)
+        return if (bodyweight) (if (reps != 0) reps else weight) else (if (weight != 0) weight else reps)
+    }
+
+    /** The best set by [compare]; sets with no rep never count, and the earliest wins a full tie. */
+    fun bestSet(sets: List<SetRow>, bodyweight: Boolean): SetRow? {
+        var best: SetRow? = null
+        for (s in sets) {
+            if (s.reps < 1) continue
+            if (best == null || compare(s, best, bodyweight) > 0) best = s
+        }
+        return best
+    }
 
     /** Best per non-Standard mode, heaviest first (ties by mode name, so the order is stable). */
-    fun modeBests(sets: List<SetRow>): List<ModeBest> =
+    fun modeBests(sets: List<SetRow>, bodyweight: Boolean): List<ModeBest> =
         sets.filter { !isStandardMode(it.mode) }
             .groupBy { it.mode.trim().lowercase(Locale.US) }
-            .mapNotNull { (_, rows) -> bestSet(rows)?.let { ModeBest(it.mode.trim(), PrRule.Best(it.weightLb, it.reps)) } }
-            .sortedWith(compareByDescending<ModeBest> { it.best.weightLb }.thenByDescending { it.best.reps }.thenBy { it.mode.lowercase(Locale.US) })
+            .mapNotNull { (_, rows) -> bestSet(rows, bodyweight)?.let { ModeBest(it.mode.trim(), PrRule.Best(it.weightLb, it.reps)) } }
+            .sortedWith { a, b ->
+                val byBest = compare(SetRow(b.best.weightLb, b.best.reps, b.mode), SetRow(a.best.weightLb, a.best.reps, a.mode), bodyweight)
+                if (byBest != 0) byBest else a.mode.lowercase(Locale.US).compareTo(b.mode.lowercase(Locale.US))
+            }
 
     /** "eccentric" → "Eccentric", "smart_flex" → "Smart Flex"; unknown modes keep their own words. */
     fun modeLabel(mode: String): String =
@@ -98,19 +128,22 @@ object ExerciseHistoryRules {
             word.lowercase(Locale.US).replaceFirstChar { it.titlecase(Locale.US) }
         }.ifEmpty { mode }
 
-    /** Bodyweight when the catalog says so, or when every set the lifter logged had no weight. */
-    fun isBodyweight(accessory: String?, maxWeightLb: Double?): Boolean =
-        accessory.equals(Accessories.BODYWEIGHT, ignoreCase = true) || (maxWeightLb != null && maxWeightLb <= 0.0)
+    /**
+     * Bodyweight is the exercise's accessory (`BODYWEIGHT`), as the PR log decides it, whatever
+     * weight its sets carry. A weighted exercise logged at 0 lb still picks the same best set,
+     * since equal weights fall back to reps.
+     */
+    fun isBodyweight(accessory: String?): Boolean = accessory.equals(Accessories.BODYWEIGHT, ignoreCase = true)
 }
 
 /** Every exercise the lifter has a live set of, most recently done first (ties by name). */
 suspend fun SwonalDatabase.historyExercises(userId: String): List<ExerciseListItem> = withDb { c ->
     c.prepare(
         """
-        SELECT sl.exercise_id, ex.name, ex.muscle_group, MAX(ws.started_at), COUNT(DISTINCT ws.id)
+        SELECT sl.exercise_id, ex.name, ex.muscle_group, MAX($STARTED_AT), COUNT(DISTINCT ws.id)
         $LIFTER_SETS
         GROUP BY sl.exercise_id
-        ORDER BY MAX(ws.started_at) DESC, ex.name COLLATE NOCASE ASC, sl.exercise_id ASC
+        ORDER BY MAX($STARTED_AT) DESC, ex.name COLLATE NOCASE ASC, sl.exercise_id ASC
         """.trimIndent()
     ).useStmt { s ->
         s.bindText(1, userId)
@@ -129,8 +162,10 @@ suspend fun SwonalDatabase.historyExercises(userId: String): List<ExerciseListIt
 }
 
 /**
- * The header of [exerciseId]'s page for the lifter. The PR is the best live event in the PR log
- * (a deleted set's event no longer counts, so the earlier record shows until the log is rebuilt).
+ * The header of [exerciseId]'s page for the lifter. The PR is the latest live event in the PR log:
+ * each event beats the one before it by the log's own rule (PrRule, which treats bodyweight
+ * differently), so the latest is the record, as in PrLog.currentBestUnlocked. A deleted set's event
+ * no longer counts, so the earlier record shows until the log is rebuilt.
  */
 suspend fun SwonalDatabase.exerciseHistoryHeader(userId: String, exerciseId: String): ExerciseHistoryHeader = withDb { c ->
     var name: String? = null
@@ -147,16 +182,15 @@ suspend fun SwonalDatabase.exerciseHistoryHeader(userId: String, exerciseId: Str
 
     var timesDone = 0
     var firstMs: Long? = null
-    var maxWeight: Double? = null
-    c.prepare("SELECT COUNT(DISTINCT ws.id), MIN(ws.started_at), MAX(sl.weight_lb) $LIFTER_SETS AND sl.exercise_id = ?").useStmt { s ->
+    c.prepare("SELECT COUNT(DISTINCT ws.id), MIN($STARTED_AT) $LIFTER_SETS AND sl.exercise_id = ?").useStmt { s ->
         s.bindText(1, userId)
         s.bindText(2, exerciseId)
         if (s.step()) {
             timesDone = s.getInt(0)
             firstMs = getNullableText(s, 1)?.let { IsoTime.parseUtcMs(it) }
-            maxWeight = if (s.isNull(2)) null else s.getDouble(2)
         }
     }
+    val bodyweight = ExerciseHistoryRules.isBodyweight(accessory)
 
     val pr = c.prepare(
         """
@@ -166,7 +200,7 @@ suspend fun SwonalDatabase.exerciseHistoryHeader(userId: String, exerciseId: Str
         JOIN workout_sessions ws ON ws.id = sl.session_id
         WHERE pe.user_id = ? AND pe.exercise_id = ?
           AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
-        ORDER BY pe.weight_lb DESC, pe.reps DESC
+        ORDER BY pe.achieved_at DESC, pe.set_log_id DESC
         LIMIT 1
         """.trimIndent()
     ).useStmt { s ->
@@ -189,9 +223,9 @@ suspend fun SwonalDatabase.exerciseHistoryHeader(userId: String, exerciseId: Str
         exerciseId = exerciseId,
         name = name,
         muscleGroup = group,
-        bodyweight = ExerciseHistoryRules.isBodyweight(accessory, maxWeight),
+        bodyweight = bodyweight,
         pr = pr,
-        modeBests = ExerciseHistoryRules.modeBests(modeRows),
+        modeBests = ExerciseHistoryRules.modeBests(modeRows, bodyweight),
         timesDone = timesDone,
         firstDoneMs = firstMs
     )
@@ -214,7 +248,7 @@ suspend fun SwonalDatabase.exerciseHistoryWorkouts(
     val rows = ArrayList<Row>()
     c.prepare(
         """
-        SELECT ws.id, wt.name, ws.started_at, COUNT(*), COALESCE(SUM(sl.reps_completed), 0), COALESCE(SUM(sl.volume_lb), 0.0),
+        SELECT ws.id, wt.name, $STARTED_AT, COUNT(*), COALESCE(SUM(sl.reps_completed), 0), COALESCE(SUM(sl.volume_lb), 0.0),
                EXISTS(SELECT 1 FROM pr_events pe JOIN set_logs ps ON ps.id = pe.set_log_id
                       WHERE pe.session_id = ws.id AND pe.user_id = ? AND pe.exercise_id = sl.exercise_id
                         AND pe.kind = '${PrLog.KIND_PR}' AND ps.deleted_at_ms IS NULL)
@@ -224,9 +258,10 @@ suspend fun SwonalDatabase.exerciseHistoryWorkouts(
         WHERE COALESCE(sl.user_id, ws.user_id) = ?
           AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
           AND sl.exercise_id = ?
-          ${if (after != null) "AND (ws.started_at < ? OR (ws.started_at = ? AND ws.id < ?))" else ""}
+          AND $STARTED_AT IS NOT NULL
+          ${if (after != null) "AND ($STARTED_AT < ? OR ($STARTED_AT = ? AND ws.id < ?))" else ""}
         GROUP BY ws.id
-        ORDER BY ws.started_at DESC, ws.id DESC
+        ORDER BY $STARTED_AT DESC, ws.id DESC
         LIMIT ?
         """.trimIndent()
     ).useStmt { s ->
@@ -264,8 +299,13 @@ suspend fun SwonalDatabase.exerciseHistoryWorkouts(
         }
     }
 
+    val accessory = c.prepare("SELECT accessory FROM exercises WHERE id = ?").useStmt { s ->
+        s.bindText(1, exerciseId)
+        if (s.step()) getNullableText(s, 0) else null
+    }
+    val bodyweight = ExerciseHistoryRules.isBodyweight(accessory)
     val entries = page.map { r ->
-        val best = ExerciseHistoryRules.bestSet(setsBySession[r.id].orEmpty())
+        val best = ExerciseHistoryRules.bestSet(setsBySession[r.id].orEmpty(), bodyweight)
         ExerciseWorkoutEntry(
             sessionId = r.id,
             routineName = r.routine,

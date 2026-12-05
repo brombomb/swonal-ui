@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.util.Locale
 
 class ExerciseHistoryQueriesDbTest {
 
@@ -134,8 +135,9 @@ class ExerciseHistoryQueriesDbTest {
         assertTrue(h.bodyweight)
         assertEquals(PrRule.Best(0.0, 15), h.pr)
         assertEquals(PrRule.Best(0.0, 15), db.exerciseHistoryWorkouts(alex, pullUp).entries.single().best)
-        // Every set at 0 lb: treated as bodyweight even though the catalog says otherwise.
-        assertTrue(db.exerciseHistoryHeader(alex, squat).bodyweight)
+        // Bodyweight is the catalog accessory, as in the PR log: a weighted exercise logged at 0 lb isn't.
+        assertFalse(db.exerciseHistoryHeader(alex, squat).bodyweight)
+        assertEquals(PrRule.Best(0.0, 8), db.exerciseHistoryWorkouts(alex, squat).entries.single().best)
 
         val empty = db.exerciseHistoryHeader(taylor, press)
         assertEquals(listOf(null, 0, null), listOf(empty.pr, empty.timesDone, empty.firstDoneMs))
@@ -143,10 +145,77 @@ class ExerciseHistoryQueriesDbTest {
     }
 
     @Test
+    fun `bodyweight exercises pick the most reps even when sets carry a load`() = runBlocking {
+        session("w1", alex, t0)
+        set("a1", "w1", alex, t0 + min, weight = 25.0, reps = 5, exercise = pullUp)
+        set("a2", "w1", alex, t0 + 2 * min, weight = 0.0, reps = 15, exercise = pullUp)
+        set("a3", "w1", alex, t0 + 3 * min, weight = 10.0, reps = 8, exercise = pullUp, mode = "eccentric")
+        set("a4", "w1", alex, t0 + 4 * min, weight = 5.0, reps = 12, exercise = pullUp, mode = "eccentric")
+        session("w2", alex, t0 + day)
+        set("a5", "w2", alex, t0 + day + min, weight = 0.0, reps = 20, exercise = pullUp)
+        rebuildPrLog()
+
+        val entries = db.exerciseHistoryWorkouts(alex, pullUp).entries
+        assertEquals(listOf(PrRule.Best(0.0, 20), PrRule.Best(0.0, 15)), entries.map { it.best })
+        val h = db.exerciseHistoryHeader(alex, pullUp)
+        assertTrue(h.bodyweight)
+        assertEquals(listOf(ModeBest("eccentric", PrRule.Best(5.0, 12))), h.modeBests)
+        // The header's PR is the PR log's current record, whatever rule the log uses for bodyweight.
+        assertEquals(db.currentPrBest(alex, pullUp), h.pr)
+    }
+
+    @Test
+    fun `header PR is the PR log's latest record, not the highest-ranked event`() = runBlocking {
+        session("w1", alex, t0)
+        set("a1", "w1", alex, t0 + min, weight = 0.0, reps = 15, exercise = pullUp)
+        set("a2", "w1", alex, t0 + 2 * min, weight = 25.0, reps = 5, exercise = pullUp)
+        rebuildPrLog()
+        assertEquals(db.currentPrBest(alex, pullUp), db.exerciseHistoryHeader(alex, pullUp).pr)
+
+        // A hand-written log where a later event ranks lower by reps still yields the later one.
+        exec("DELETE FROM pr_events")
+        exec(
+            "INSERT INTO pr_events(id, user_id, exercise_id, session_id, set_log_id, kind, weight_lb, reps, mode, modifier_pct, achieved_at, achieved_at_ms) VALUES " +
+                "('e1', '$alex', '$pullUp', 'w1', 'a1', 'first', 0, 15, 'standard', 0, '${IsoTime.formatUtc(t0 + min)}', ${t0 + min}), " +
+                "('e2', '$alex', '$pullUp', 'w1', 'a2', 'pr', 25, 5, 'standard', 0, '${IsoTime.formatUtc(t0 + 2 * min)}', ${t0 + 2 * min})"
+        )
+        assertEquals(PrRule.Best(25.0, 5), db.exerciseHistoryHeader(alex, pullUp).pr)
+        // Deleting the latest event's set falls back to the one before it.
+        exec("UPDATE set_logs SET deleted_at_ms = 1 WHERE id = 'a2'")
+        assertEquals(PrRule.Best(0.0, 15), db.exerciseHistoryHeader(alex, pullUp).pr)
+    }
+
+    @Test
+    fun `restored start times in other formats sort by time, and unparseable ones are left out`() = runBlocking {
+        // 15:00Z with milliseconds, 15:30Z written with an offset, 15:15Z without milliseconds.
+        session("w1", alex, t0)
+        set("a1", "w1", alex, t0 + min)
+        exec("INSERT INTO workout_sessions(id, user_id, started_at, updated_at_ms) VALUES ('w2', '$alex', '2026-12-04T10:30:00-05:00', 0)")
+        set("a2", "w2", alex, t0 + 31 * min)
+        exec("INSERT INTO workout_sessions(id, user_id, started_at, updated_at_ms) VALUES ('w3', '$alex', '2026-12-04T15:15:00Z', 0)")
+        set("a3", "w3", alex, t0 + 16 * min)
+        exec("INSERT INTO workout_sessions(id, user_id, started_at, updated_at_ms) VALUES ('bad', '$alex', 'not a time', 0)")
+        set("a4", "bad", alex, t0 + 40 * min)
+
+        assertEquals(listOf("w2", "w3", "w1"), db.exerciseHistoryWorkouts(alex, press).entries.map { it.sessionId })
+        val page1 = db.exerciseHistoryWorkouts(alex, press, limit = 1)
+        assertEquals(listOf("w2"), page1.entries.map { it.sessionId })
+        assertEquals(t0 + 30 * min, page1.entries.single().startMs)
+        assertEquals(listOf("w3"), db.exerciseHistoryWorkouts(alex, press, page1.next, limit = 1).entries.map { it.sessionId })
+
+        val item = db.historyExercises(alex).single()
+        assertEquals(t0 + 30 * min, item.lastDoneMs)
+        assertEquals(3, item.timesDone)
+        val h = db.exerciseHistoryHeader(alex, press)
+        assertEquals(3, h.timesDone)
+        assertEquals(t0, h.firstDoneMs)
+    }
+
+    @Test
     fun `workouts page 20 at a time, newest first, without repeats`() = runBlocking {
         for (i in 0 until 45) {
-            session("w%02d".format(i), alex, t0 + i * day, routine = if (i % 2 == 0) "Push" else null)
-            set("a$i", "w%02d".format(i), alex, t0 + i * day + min, weight = 50.0 + i)
+            session(String.format(Locale.US, "w%02d", i), alex, t0 + i * day, routine = if (i % 2 == 0) "Push" else null)
+            set("a$i", String.format(Locale.US, "w%02d", i), alex, t0 + i * day + min, weight = 50.0 + i)
         }
         // Two workouts starting at the same instant still page in a stable order.
         session("wtie", alex, t0 + 44 * day)
@@ -200,12 +269,22 @@ class ExerciseHistoryQueriesDbTest {
             ExerciseHistoryRules.SetRow(100.0, 7, "standard"),
             ExerciseHistoryRules.SetRow(200.0, 0, "standard")
         )
-        assertEquals(ExerciseHistoryRules.SetRow(100.0, 7, "standard"), ExerciseHistoryRules.bestSet(rows))
-        assertNull(ExerciseHistoryRules.bestSet(listOf(ExerciseHistoryRules.SetRow(50.0, 0, "standard"))))
+        assertEquals(ExerciseHistoryRules.SetRow(100.0, 7, "standard"), ExerciseHistoryRules.bestSet(rows, bodyweight = false))
+        assertNull(ExerciseHistoryRules.bestSet(listOf(ExerciseHistoryRules.SetRow(50.0, 0, "standard")), bodyweight = false))
+        // Bodyweight: most reps first, then weight; the earliest wins a full tie.
+        val loaded = listOf(
+            ExerciseHistoryRules.SetRow(5.0, 15, "standard"),
+            ExerciseHistoryRules.SetRow(10.0, 8, "standard"),
+            ExerciseHistoryRules.SetRow(0.0, 15, "standard"),
+            ExerciseHistoryRules.SetRow(5.0, 15, "eccentric")
+        )
+        assertEquals(loaded[0], ExerciseHistoryRules.bestSet(loaded, bodyweight = true))
+        assertEquals(loaded[1], ExerciseHistoryRules.bestSet(loaded, bodyweight = false))
         assertEquals("Eccentric", ExerciseHistoryRules.modeLabel("eccentric"))
         assertEquals("Smart Flex", ExerciseHistoryRules.modeLabel("SMART_FLEX"))
         assertTrue(ExerciseHistoryRules.isStandardMode(" Standard "))
-        assertTrue(ExerciseHistoryRules.isBodyweight("bodyweight", 25.0))
-        assertFalse(ExerciseHistoryRules.isBodyweight("HANDLES", null))
+        assertTrue(ExerciseHistoryRules.isBodyweight("bodyweight"))
+        assertFalse(ExerciseHistoryRules.isBodyweight("HANDLES"))
+        assertFalse(ExerciseHistoryRules.isBodyweight(null))
     }
 }
