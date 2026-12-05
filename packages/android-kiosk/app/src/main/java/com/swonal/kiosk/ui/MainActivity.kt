@@ -51,6 +51,10 @@ import com.swonal.kiosk.model.SymmetryStatus
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.VbtMetrics
+import com.swonal.kiosk.model.PrHit
+import com.swonal.kiosk.model.SwonalJson
+import com.swonal.kiosk.model.WorkoutSession
+import kotlinx.serialization.encodeToString
 import com.swonal.kiosk.net.KioskEffect
 import com.swonal.kiosk.net.KioskUiState
 import com.swonal.kiosk.net.MISSING_EXERCISE_HINT
@@ -73,6 +77,8 @@ import com.swonal.kiosk.ui.dialogs.SafetyDisclaimerDialog
 import com.swonal.kiosk.ui.dialogs.SwocialDialog
 import com.swonal.kiosk.ui.dialogs.WeightKeypadDialog
 import com.swonal.kiosk.ui.dialogs.WorkoutLibraryDialog
+import com.swonal.kiosk.ui.history.PrCelebrationOverlay
+import com.swonal.kiosk.ui.history.SummaryQueue
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -91,6 +97,12 @@ class MainActivity : AppCompatActivity() {
     private lateinit var app: SwonalApp
 
     private var currentPalette: SwonalPalette = SwonalThemeTokens.resolve("dark", "#00F0FF")
+    private var prCelebration: PrCelebrationOverlay? = null
+    /**
+     * Workout summaries waiting to show (locked, weight on, or another summary still up) and the one
+     * on screen, so a lock can take it back. Saved state.
+     */
+    private var workoutSummaries = SummaryQueue<KioskEffect.ShowWorkoutSummary>()
     private var lastPaletteKey: String = ""
     private var lastUsersKey: String = ""
     private var lastMediaUrl: String? = null
@@ -155,6 +167,20 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        savedInstanceState?.let {
+            workoutSummaries = SummaryQueue(
+                pending = restoreWorkoutSummaries(it, STATE_PENDING_SUMMARY),
+                shown = restoreWorkoutSummaries(it, STATE_SHOWN_SUMMARY).firstOrNull()
+            )
+        }
+        // A summary closed: the next waiting one (if any) may show now.
+        supportFragmentManager.registerFragmentLifecycleCallbacks(object : androidx.fragment.app.FragmentManager.FragmentLifecycleCallbacks() {
+            override fun onFragmentDestroyed(fm: androidx.fragment.app.FragmentManager, f: androidx.fragment.app.Fragment) {
+                if (f.tag == SUMMARY_TAG && !isFinishing && !isDestroyed && !isChangingConfigurations) {
+                    window.decorView.post { if (!isFinishing && !isDestroyed) maybeShowPendingWorkoutSummary() }
+                }
+            }
+        }, false)
         volumeControlStream = AudioManager.STREAM_MUSIC
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         applyImmersiveFullscreen()
@@ -172,6 +198,10 @@ class MainActivity : AppCompatActivity() {
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         binding = ActivityKioskBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        // PR 13: touch-through celebration layer that keeps clear of the WEIGHT OFF dial; under the
+        // auth-lock scrim so a locked kiosk shows nothing.
+        prCelebration = PrCelebrationOverlay(this, listOf(binding.loadDialView, binding.restTimerOverlay))
+            .also { it.attachTo(binding.rootContainer, below = binding.authLockScrim) }
 
         handleLaunchIntent(intent)
 
@@ -452,6 +482,54 @@ class MainActivity : AppCompatActivity() {
         binding.tvVoiceControl.text = if (inlineVoiceLoading) "..." else "Voice"
     }
 
+    /**
+     * Shows a summary held while the kiosk was locked, once it is unlocked and the weight is off: never
+     * a modal over the WEIGHT OFF dial. Re-checked on unlock and on every engaged-to-off transition.
+     */
+    private fun maybeShowPendingWorkoutSummary() {
+        val next = workoutSummaries.next() ?: return
+        if (app.repository.uiStateFlow.value.authRequired || app.repository.isWeightCurrentlyEngaged()) return
+        // Stays queued while it can't open (another summary still showing, state saved): retried on
+        // the next render, unlock, weight-off transition or when the open summary closes.
+        if (supportFragmentManager.isStateSaved || supportFragmentManager.findFragmentByTag(SUMMARY_TAG) != null) return
+        // showNow: added synchronously, so findFragmentByTag sees it before any other call here can
+        // open a second summary (show() would only queue the addition).
+        PostWorkoutSummaryDialog.newInstance(next.session, next.prHits).showNow(supportFragmentManager, SUMMARY_TAG)
+        // Recorded as shown only now that its dialog opened.
+        workoutSummaries.opened(next)
+    }
+
+    /** The lock engaged: a summary on screen sits in its own window above the scrim, so it goes back to pending. */
+    private fun hideWorkoutSummaryForLock() {
+        val open = supportFragmentManager.findFragmentByTag(SUMMARY_TAG) as? androidx.fragment.app.DialogFragment
+        workoutSummaries.takeBackForLock(dialogOpen = open != null)
+        open?.dismissAllowingStateLoss()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        saveWorkoutSummaries(outState, STATE_PENDING_SUMMARY, workoutSummaries.pending)
+        saveWorkoutSummaries(outState, STATE_SHOWN_SUMMARY, listOfNotNull(workoutSummaries.shown))
+    }
+
+    private fun saveWorkoutSummaries(out: Bundle, key: String, effects: List<KioskEffect.ShowWorkoutSummary>) {
+        out.putInt("$key.count", effects.size)
+        effects.forEachIndexed { i, effect ->
+            out.putString("$key.$i.session", SwonalJson.encodeToString(effect.session))
+            out.putString("$key.$i.prs", SwonalJson.encodeToString(effect.prHits))
+        }
+    }
+
+    private fun restoreWorkoutSummaries(state: Bundle, key: String): List<KioskEffect.ShowWorkoutSummary> =
+        (0 until state.getInt("$key.count", 0)).mapNotNull { i ->
+            val session = state.getString("$key.$i.session")
+                ?.let { runCatching { SwonalJson.decodeFromString<WorkoutSession>(it) }.getOrNull() }
+                ?: return@mapNotNull null
+            val prs = state.getString("$key.$i.prs")
+                ?.let { runCatching { SwonalJson.decodeFromString<List<PrHit>>(it) }.getOrNull() }.orEmpty()
+            KioskEffect.ShowWorkoutSummary(session, prs)
+        }
+
     override fun onDestroy() {
         bootMotorOutcomeListener?.let { app.prefs.unregisterBootMotorOutcomeListener(it) }
         bootMotorOutcomeListener = null
@@ -606,7 +684,7 @@ class MainActivity : AppCompatActivity() {
             showDialogOnce("swocial") { SwocialDialog() }
         }
         binding.btnHistory.setOnClickListener {
-            showDialogOnce("history") { com.swonal.kiosk.ui.dialogs.HistoryDialog() }
+            com.swonal.kiosk.ui.history.HistoryEntry.show(supportFragmentManager, app)
         }
         binding.btnQuickPrefs.setOnClickListener { anchor ->
             KioskPopups.showQuickPreferences(
@@ -618,7 +696,7 @@ class MainActivity : AppCompatActivity() {
                 onOpenWebPath = { path, title ->
                     when (path) {
                         "/settings" -> showDialogOnce("app_settings") { com.swonal.kiosk.ui.dialogs.AppSettingsDialog() }
-                        "/history" -> showDialogOnce("history") { com.swonal.kiosk.ui.dialogs.HistoryDialog() }
+                        "/history" -> com.swonal.kiosk.ui.history.HistoryEntry.show(supportFragmentManager, app)
                         "/admin" -> showDialogOnce("admin") { com.swonal.kiosk.ui.dialogs.AdminDialog() }
                         else -> openServerWebPath(path, title)
                     }
@@ -944,6 +1022,7 @@ class MainActivity : AppCompatActivity() {
                                 maybeShowSafetyDisclaimer()
                             }
                             maybeShowPendingAutoUpdate()
+                            maybeShowPendingWorkoutSummary()
                         }
                         lastObservedWeightEngaged = engagedNow
                     }
@@ -958,6 +1037,7 @@ class MainActivity : AppCompatActivity() {
                                 maybeShowSafetyDisclaimer()
                             }
                             maybeShowPendingAutoUpdate()
+                            maybeShowPendingWorkoutSummary()
                         }
                         lastObservedWeightEngaged = engagedNow
                     }
@@ -999,15 +1079,25 @@ class MainActivity : AppCompatActivity() {
                                 app.soundEngine.play(effect.cue)
                             }
                             is KioskEffect.ShowWorkoutSummary -> {
-                                showDialogOnce("summary") {
-                                    PostWorkoutSummaryDialog.newInstance(effect.session, effect.prHits)
-                                }
+                                // Queued, then shown at once if it can be. Locked: its own window would
+                                // sit above the scrim with the PRs, so it waits for the unlock
+                                // (renderDiscreteUiState); it also waits for weight off and for a summary
+                                // still on screen to close. Kept in saved state across recreation.
+                                workoutSummaries.enqueue(effect)
+                                maybeShowPendingWorkoutSummary()
                             }
                             is KioskEffect.ShowMessage -> {
                                 Toast.makeText(this@MainActivity, effect.message, Toast.LENGTH_SHORT).show()
                             }
                             is KioskEffect.ConfirmReps -> {
                                 showDialogOnce("rep_count") { RepCountDialog.newInstance(effect.suggestedReps) }
+                            }
+                            // Locked: nothing shown or announced (the scrim hides PRs; announcements would not be).
+                            is KioskEffect.CelebratePr -> if (!repo.uiStateFlow.value.authRequired) {
+                                val accent = effect.event.accentHex
+                                    ?.let { ColorMath.parseHexColor(it, currentPalette.accentPrimary) }
+                                    ?: currentPalette.accentPrimary
+                                prCelebration?.show(effect.event, currentPalette, accent)
                             }
                             is KioskEffect.DismissRepPrompt -> {
                                 val open = supportFragmentManager.findFragmentByTag("rep_count")
@@ -1238,6 +1328,12 @@ class MainActivity : AppCompatActivity() {
     private fun renderDiscreteUiState(ui: KioskUiState, telemetry: TelemetryFrame) {
         // 1. Opaque Auth Lock Privacy Scrim + Dialog
         binding.authLockScrim.visibility = if (ui.authRequired) View.VISIBLE else View.GONE
+        if (ui.authRequired) {
+            prCelebration?.dismiss()
+            hideWorkoutSummaryForLock()
+        } else {
+            maybeShowPendingWorkoutSummary()
+        }
         if (ui.authRequired) {
             showDialogOnce("auth_lock") { AuthLockDialog() }
         }
@@ -2271,6 +2367,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private companion object {
+        const val SUMMARY_TAG = "summary"
+        const val STATE_PENDING_SUMMARY = "pr13.pendingSummary"
+        const val STATE_SHOWN_SUMMARY = "pr13.shownSummary"
         const val COMPLETE_SET_LABEL = "Complete & Log Set"
         /** How often the Auto-Complete countdown label/drain is redrawn while it shows. */
         const val AUTO_COMPLETE_REFRESH_MS = 100L

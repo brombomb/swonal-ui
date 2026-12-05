@@ -116,7 +116,9 @@ data class User(
     val accentColor: String = "#00F0FF",
     val weightUnit: String = "LB",
     val createdAt: String = "",
-    val updatedAt: String = ""
+    val updatedAt: String = "",
+    /** First day of the week as a java.util.Calendar day constant; null = device region default. */
+    val weekStart: Int? = null
 )
 
 @Serializable
@@ -367,7 +369,12 @@ data class SetLogResponse(
     val setLog: SetLog,
     val newPr: Boolean = false,
     val totalVolume: Double = 0.0,
-    val partnerRotation: PartnerRotation? = null
+    val partnerRotation: PartnerRotation? = null,
+    /** The lifter's first counted set of this exercise (a "first", not a PR). Absent from older engines. */
+    val firstTime: Boolean = false,
+    /** The best set this PR beat (base weight / reps); null when not a PR or unknown. */
+    val previousBestWeightLb: Double? = null,
+    val previousBestReps: Int? = null
 )
 
 @Serializable
@@ -585,8 +592,13 @@ data class PrHit(
     val exerciseName: String,
     val oneRepMaxEst: Double,
     val weightLb: Double,
-    val reps: Int
+    val reps: Int,
+    /** Who set it (partner mode collects several lifters' PRs in one session); "" = unknown. */
+    val userId: String = ""
 )
+
+/** The PRs [userId] set themself; a hit with no recorded lifter counts as theirs. */
+fun List<PrHit>.ownedBy(userId: String): List<PrHit> = filter { it.userId.isEmpty() || it.userId == userId }
 
 /**
  * Field on set_weight / set_accessory: the daemon refuses the load if the weight is engaged, or its

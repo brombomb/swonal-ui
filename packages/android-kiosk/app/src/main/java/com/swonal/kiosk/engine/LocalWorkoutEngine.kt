@@ -185,11 +185,13 @@ class LocalWorkoutEngine(
         accentColor: String = "#00F0FF",
         themeMode: String = "dark",
         weightUnit: String = "LB",
-        preferredMusicProvider: String = "spotify"
+        preferredMusicProvider: String = "spotify",
+        /** A java.util.Calendar day; null = none stored (each device shows its region's), as on the server. */
+        weekStart: Int? = null
     ): User {
         val trimmed = name.trim()
         require(trimmed.isNotEmpty() && trimmed.length <= 40) { "Name must be 1..40 characters" }
-        val user = db.createUser(trimmed, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider)
+        val user = db.createUser(trimmed, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider, weekStart)
         val users = db.listUsers()
         if (users.size >= 2) {
             updateSessionState {
@@ -206,8 +208,12 @@ class LocalWorkoutEngine(
         accentColor: String? = null,
         themeMode: String? = null,
         weightUnit: String? = null,
-        preferredMusicProvider: String? = null
-    ): User? = db.updateUser(userId, name?.trim()?.takeIf { it.isNotEmpty() }, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider)
+        preferredMusicProvider: String? = null,
+        weekStart: Int? = null
+    ): User? {
+        require(weekStart == null || weekStart in java.util.Calendar.SUNDAY..java.util.Calendar.SATURDAY) { "Invalid week start" }
+        return db.updateUser(userId, name?.trim()?.takeIf { it.isNotEmpty() }, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider, weekStart)
+    }
 
     suspend fun deleteUser(userId: String): Boolean {
         val deleted = db.deleteUser(userId)
@@ -451,11 +457,19 @@ class LocalWorkoutEngine(
         val volumeLb = round(safeWeight * safeReps * 10.0) / 10.0
         val oneRepMaxEst = Units.estimateEpley1Rm(safeWeight, safeReps)
         val state = getSessionState()
-        val effectiveUserId = userId?.takeIf { it.isNotBlank() } ?: state.activeUserId
+        // An explicit lifter must be a live profile (the session owner included), as on the server.
+        // Without one, the active lifter applies only to the active session; a set posted to any
+        // other session belongs to that session's owner.
+        val explicitUserId = userId?.takeIf { it.isNotBlank() }
+        if (explicitUserId != null && db.getUserById(explicitUserId) == null) {
+            throw IllegalArgumentException("Unknown userId for this set")
+        }
+        val lifterUserId = explicitUserId
+            ?: state.activeUserId.takeIf { state.activeSessionId == sessionId && it.isNotBlank() }
 
         val outcome = db.insertSetAndEvaluatePr(
             sessionId = sessionId,
-            effectiveUserId = effectiveUserId,
+            lifterUserId = lifterUserId,
             exerciseId = exerciseId,
             setNumber = setNumber.coerceAtLeast(1),
             mode = mode.lowercase(Locale.US),
@@ -466,6 +480,7 @@ class LocalWorkoutEngine(
             rpe = rpe?.coerceIn(1.0, 10.0),
             oneRepMaxEst = oneRepMaxEst
         ) ?: throw IllegalArgumentException("Workout session not found: $sessionId")
+        val effectiveUserId = outcome.setLog.userId
 
         if (restSeconds > 0) {
             startRestTimerSeconds(restSeconds)
@@ -511,7 +526,10 @@ class LocalWorkoutEngine(
             setLog = outcome.setLog,
             newPr = outcome.newPr,
             totalVolume = outcome.totalVolume,
-            partnerRotation = rotation
+            partnerRotation = rotation,
+            firstTime = outcome.firstTime,
+            previousBestWeightLb = outcome.previousBest?.weightLb,
+            previousBestReps = outcome.previousBest?.reps
         )
     }
 
@@ -524,7 +542,12 @@ class LocalWorkoutEngine(
     }
 
     suspend fun completeSession(sessionId: String): WorkoutSession? {
-        val completed = db.markSessionCompleted(sessionId) ?: return null
+        val completed = db.markSessionCompleted(sessionId) ?: run {
+            // Missing or deleted: nothing to finish and no completion event or hook, but a stale
+            // reference to it as the active workout is still dropped.
+            clearActiveSessionIf(sessionId)
+            return null
+        }
         // Only if it is still the active one: completing an old session never clears a newer one.
         // [wasActive] is read in the same locked step as the clear: the hook can't tell afterwards, and
         // the repository's copy of the session state may already show no active session when it runs.

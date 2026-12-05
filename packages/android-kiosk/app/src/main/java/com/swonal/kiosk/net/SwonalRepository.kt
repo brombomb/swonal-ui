@@ -9,9 +9,11 @@ import com.swonal.kiosk.engine.LocalAiCoachEngine
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.integrations.LocalHomeAssistantClient
 import com.swonal.kiosk.model.*
+import com.swonal.kiosk.ui.history.PrCelebration
 import com.swonal.kiosk.music.LocalLanMusicProviders
 import com.swonal.kiosk.music.LocalSpotifyController
 import com.swonal.kiosk.social.LocalNostrSwocialEngine
+import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.PlaintextTestCipher
 import com.swonal.kiosk.util.SecretCipher
 import com.swonal.kiosk.util.WeightOffConfirmation
@@ -272,12 +274,20 @@ enum class MotorSend {
 
 sealed interface KioskEffect {
     data class PlayCue(val cue: SwonalSoundEngine.Cue) : KioskEffect
-    data class ShowWorkoutSummary(val session: WorkoutSession, val prHits: List<PrHit>) : KioskEffect
+    data class ShowWorkoutSummary(val session: WorkoutSession, val prHits: List<PrHit>) : KioskEffect {
+        companion object {
+            /** The summary is the owner's workout (its totals count only their sets), so it lists only their PRs. */
+            fun forOwner(session: WorkoutSession, sessionPrHits: List<PrHit>) =
+                ShowWorkoutSummary(session, sessionPrHits.ownedBy(session.userId))
+        }
+    }
     data class ShowMessage(val message: String) : KioskEffect
     /** "Complete & Log Set" with nothing counted: ask how many reps to log (issue #16). */
     data class ConfirmReps(val suggestedReps: Int) : KioskEffect
     /** The set an open "No reps counted" prompt asks about has ended (logged elsewhere, workout ended): close it. */
     object DismissRepPrompt : KioskEffect
+    /** A set was logged as a PR or a "first": play the celebration / note (never modal). */
+    data class CelebratePr(val event: PrCelebration.Event) : KioskEffect
 }
 
 class SwonalRepository(
@@ -376,23 +386,15 @@ class SwonalRepository(
     }
 
     private fun handleLocalSessionCompleted(completed: WorkoutSession) {
-        val prLabels = _uiStateFlow.value.sessionPrHits.map {
+        val sessionPrHits = _uiStateFlow.value.sessionPrHits
+        // Partner mode: publish only the completing lifter's own PRs, as with their sets.
+        val prLabels = sessionPrHits.ownedBy(completed.userId).map {
             "${it.exerciseName}: ${round(it.oneRepMaxEst).toInt()} lb 1RM"
         }
         scope.launch {
             runCatching { localNostr.publishWorkout(completed, prLabels) }
             runCatching {
-                localHaClient.publishEvent(
-                    "workout_completed",
-                    buildJsonObject {
-                        put("sessionId", completed.id)
-                        put("userId", completed.userId)
-                        put("routineName", completed.template?.name ?: "Free Lift")
-                        put("totalVolumeLb", round(completed.totalVolume).toInt())
-                        put("setsCount", completed.setLogs.size)
-                        put("prCount", prLabels.size)
-                    }
-                )
+                localHaClient.publishEvent("workout_completed", workoutCompletedHaPayload(completed, sessionPrHits))
             }
             runCatching { localHaClient.getStatus() }.onSuccess { ha ->
                 _uiStateFlow.update { it.copy(haStatus = ha) }
@@ -624,6 +626,20 @@ class SwonalRepository(
     /** The most recent choice per user; saves are serialized and always write this, so the last tap wins. */
     private val autoCompleteLatestChoice = HashMap<String, Int>()
     private val autoCompleteSaveMutex = Mutex()
+
+    // Week Starts On saves run one at a time; each writes the latest choice for its profile, so
+    // quick taps can't leave an older choice stored by finishing last.
+    private val weekStartSaveMutex = Mutex()
+    private val weekStartLatestChoice = HashMap<String, Int>()
+
+    /** Counts saves published by [updateUserInState]; a refresh notes it before it reads. */
+    private val userSaveSeq = AtomicLong()
+    /** The [userSaveSeq] of each profile's latest published save. Guarded by itself. */
+    private val userSavedAtSeq = HashMap<String, Long>()
+
+    /** Week start chosen for [userId] and not yet saved (tests). */
+    internal fun pendingWeekStartChoice(userId: String): Int? =
+        synchronized(weekStartLatestChoice) { weekStartLatestChoice[userId] }
 
     /**
      * Holds automatic attachment changes until resistance is off and the Kiosk is unlocked
@@ -1181,6 +1197,7 @@ class SwonalRepository(
         runCatching {
             ensureLocalDatabaseReady()
             val daemonOk = localDaemon.connected.value || _uiStateFlow.value.daemonConnected
+            val saveMark = userSaveMark()
             val state = localEngine.getAppState(daemonConnected = daemonOk)
             val current = _uiStateFlow.value
             // Keep a selection even when its exercise is gone from the library: swapping in another
@@ -1193,7 +1210,7 @@ class SwonalRepository(
             _uiStateFlow.update {
                 it.copy(
                     daemonConnected = daemonOk,
-                    users = state.users,
+                    users = mergeRefreshedUsers(state.users, it.users, usersSavedSince(saveMark)),
                     exercises = state.exercises,
                     exercisesLoaded = true,
                     templates = state.templates,
@@ -1212,8 +1229,9 @@ class SwonalRepository(
                 refreshUserScopedData(activeUid)
             }
             runCatching {
-                if (state.users.isNotEmpty()) {
-                    prefs.cachedUsersJson = SwonalJson.encodeToString(state.users)
+                val publishedUsers = _uiStateFlow.value.users
+                if (publishedUsers.isNotEmpty()) {
+                    prefs.cachedUsersJson = SwonalJson.encodeToString(publishedUsers)
                 }
                 if (state.exercises.isNotEmpty()) {
                     prefs.cachedExercisesJson = SwonalJson.encodeToString(state.exercises)
@@ -3475,6 +3493,51 @@ class SwonalRepository(
         }
     }
 
+    /**
+     * Saves the active profile's first day of the week (a java.util.Calendar day constant).
+     * [onDone] runs once the save has finished or was refused, on the repository's scope.
+     */
+    fun setWeekStart(forUserId: String?, day: Int, onDone: () -> Unit = {}) {
+        // Saves only to the profile the row was drawn for, and only while it is still the active one.
+        fun stillActive() = !_uiStateFlow.value.authRequired && forUserId != null &&
+            _uiStateFlow.value.activeUser?.id == forUserId
+        if (!stillActive()) {
+            onDone()
+            return
+        }
+        val uid = forUserId!!
+        synchronized(weekStartLatestChoice) { weekStartLatestChoice[uid] = day }
+        scope.launch {
+            try {
+                weekStartSaveMutex.withLock {
+                    // Take the pending choice and retire it, so a later queued save can't replay an
+                    // already stored choice over a newer write to this profile. None left: an earlier
+                    // queued save already stored the latest tap.
+                    val latest = synchronized(weekStartLatestChoice) { weekStartLatestChoice.remove(uid) }
+                    if (latest == null || !stillActive()) return@withLock
+                    try {
+                        localEngine.updateUser(uid, weekStart = latest)?.let { updated ->
+                            updateUserInState(updated)
+                            emitLocalBroadcast("user_updated") {
+                                put("user", SwonalJson.encodeToJsonElement(User.serializer(), updated))
+                            }
+                            notifyDirtySync()
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // A failed write (e.g. SQLite) must not escape the scope and end the kiosk;
+                        // the row then shows what is actually stored.
+                        runCatching { android.util.Log.w("SwonalRepo", "Week start save failed: ${e.message}", e) }
+                        _effectsFlow.tryEmit(KioskEffect.ShowMessage(e.message ?: "Failed to save week start"))
+                    }
+                }
+            } finally {
+                onDone()
+            }
+        }
+    }
+
     fun toggleTheme() {
         if (_uiStateFlow.value.authRequired) return
         val user = _uiStateFlow.value.activeUser ?: return
@@ -3611,9 +3674,48 @@ class SwonalRepository(
         _uiStateFlow.update { it.copy(developerMode = enabled) }
     }
 
-    private fun updateUserInState(updated: User) {
+    /**
+     * Publishes a saved profile, unless the copy on screen is already newer (e.g. a refresh
+     * published a later sync winner before this save's callback ran).
+     */
+    internal fun updateUserInState(updated: User) {
+        // Noted before the copy reaches the screen, so a refresh whose read began earlier sees it.
+        val seq = userSaveSeq.incrementAndGet()
+        synchronized(userSavedAtSeq) { userSavedAtSeq[updated.id] = seq }
         _uiStateFlow.update { st ->
-            st.copy(users = st.users.map { if (it.id == updated.id) updated else it })
+            st.copy(users = st.users.map { if (it.id == updated.id && !isNewerRevision(it, updated)) updated else it })
+        }
+    }
+
+    internal fun userSaveMark(): Long = userSaveSeq.get()
+
+    /** The profiles a save was published for after [mark]. */
+    internal fun usersSavedSince(mark: Long): Set<String> =
+        synchronized(userSavedAtSeq) { userSavedAtSeq.filterValues { it > mark }.keys.toSet() }
+
+    /**
+     * True when [a]'s revision is strictly newer than [b]'s. A profile's updatedAt is its stored
+     * `updated_at_ms` (see SwonalDatabase.readUserFromRow), the revision sync and restore compare.
+     */
+    private fun isNewerRevision(a: User, b: User): Boolean {
+        val aRev = IsoTime.parseUtcMs(a.updatedAt, Long.MIN_VALUE)
+        return aRev != Long.MIN_VALUE && aRev > IsoTime.parseUtcMs(b.updatedAt, Long.MIN_VALUE)
+    }
+
+    /**
+     * The users a refresh publishes: the rows it read ([fresh]). The on-screen copy ([current]) is
+     * kept only for a profile with a save published while the refresh was reading
+     * ([savedDuringRead]) and a newer revision than the row read, so a snapshot taken just before
+     * the save can't undo it. Otherwise the database row is published, even an older one (e.g. a
+     * first sync import that replaced an untouched local profile), and so is a newer row the
+     * database already holds (e.g. a later sync winner). A tie or an unreadable time takes the row.
+     */
+    internal fun mergeRefreshedUsers(fresh: List<User>, current: List<User>, savedDuringRead: Set<String>): List<User> {
+        if (current.isEmpty() || savedDuringRead.isEmpty()) return fresh
+        val currentById = current.associateBy { it.id }
+        return fresh.map { u ->
+            val c = currentById[u.id]?.takeIf { it.id in savedDuringRead } ?: return@map u
+            if (isNewerRevision(c, u)) c else u
         }
     }
 
@@ -4238,7 +4340,7 @@ class SwonalRepository(
                 _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.PERSONAL_RECORD))
                 duckMusicForCue(1800)
                 val est1Rm = Units.estimateEpley1Rm(telemetry.targetWeightLb, reps)
-                val hit = PrHit(exercise.name, est1Rm, telemetry.targetWeightLb, reps)
+                val hit = PrHit(exercise.name, est1Rm, telemetry.targetWeightLb, reps, userId = user.id)
                 _uiStateFlow.update {
                     it.copy(
                         lastPrBanner = exercise.name,
@@ -4253,6 +4355,11 @@ class SwonalRepository(
             } else {
                 _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.SET_COMPLETE))
                 duckMusicForCue(1200)
+            }
+            // PR 13: celebration overlay / "First time!" note (sound and music dip stay above).
+            // From the saved set: the engine clamps the weight and caps reps, and the PR log judged those.
+            celebrationFor(ui, user, exercise.name, exercise.accessory, resp.setLog.weightLb, resp.setLog.repsCompleted, resp)?.let {
+                _effectsFlow.tryEmit(KioskEffect.CelebratePr(it))
             }
 
             val effectiveUid = resp.partnerRotation?.rotatedToUserId ?: user.id
@@ -4608,7 +4715,7 @@ class SwonalRepository(
                     }
                 }
             }
-            _effectsFlow.tryEmit(KioskEffect.ShowWorkoutSummary(completed, prHits))
+            _effectsFlow.tryEmit(KioskEffect.ShowWorkoutSummary.forOwner(completed, prHits))
         }
     }
 
@@ -4863,6 +4970,89 @@ class SwonalRepository(
         _uiStateFlow.update { it.copy(musicError = null) }
     }
 
+    /**
+     * PR 13: a set logged outside the kiosk's own Complete Set path (the companion, through the
+     * embedded API) gets the same celebration or "First time!" note, and a PR of the active workout
+     * joins its summary list. The kiosk's own path does this in its set logging, so each set
+     * celebrates once. [kioskLocked] is the lock state from before the caller refreshed app state
+     * (a refresh clears it): a locked kiosk shows and announces nothing, but the PR still joins the
+     * summary list. MainActivity checks the lock again where the effect is shown.
+     */
+    suspend fun logSetFromCompanion(log: suspend () -> SetLogResponse): SetLogResponse =
+        logSetFromCompanion({ _uiStateFlow.value.authRequired }, log)
+
+    /**
+     * A set logged by the companion (embedded API): runs [log], refreshes app state, then
+     * [noteSetLoggedElsewhere]. The kiosk counts as locked if [kioskLocked] is true before the set
+     * is logged or right after it (a lock that engaged during the write). Both reads come before
+     * refreshAppState(), which clears the flag.
+     */
+    internal suspend fun logSetFromCompanion(
+        kioskLocked: () -> Boolean,
+        log: suspend () -> SetLogResponse
+    ): SetLogResponse {
+        val lockedBefore = kioskLocked()
+        val res = log()
+        val locked = lockedBefore || kioskLocked()
+        refreshAppState()
+        noteSetLoggedElsewhere(res, locked)
+        return res
+    }
+
+    fun noteSetLoggedElsewhere(resp: SetLogResponse, kioskLocked: Boolean) {
+        if (!resp.newPr && !resp.firstTime) return
+        val ui = _uiStateFlow.value
+        val set = resp.setLog
+        // A set added to an older workout isn't "just lifted": no overlay mid-way through today's.
+        if (set.sessionId != ui.sessionState.activeSessionId) return
+        val lifter = ui.users.firstOrNull { it.id == set.userId } ?: return
+        val exercise = ui.exercises.firstOrNull { it.id == set.exerciseId }
+        val exerciseName = exercise?.name ?: set.exercise?.name ?: return
+        val accessory = exercise?.accessory ?: set.exercise?.accessory
+        if (resp.newPr) {
+            val hit = PrHit(
+                exerciseName, Units.estimateEpley1Rm(set.weightLb, set.repsCompleted), set.weightLb,
+                set.repsCompleted, userId = lifter.id
+            )
+            // Re-checked inside the update: the workout may have finished (and another started) since.
+            _uiStateFlow.update {
+                if (it.sessionState.activeSessionId == set.sessionId) it.copy(sessionPrHits = it.sessionPrHits + hit) else it
+            }
+        }
+        if (kioskLocked) return
+        celebrationFor(ui, lifter, exerciseName, accessory, set.weightLb, set.repsCompleted, resp)?.let {
+            _effectsFlow.tryEmit(KioskEffect.CelebratePr(it))
+        }
+    }
+
+    /** PR 13: what to show for a logged set, judged by the PR log (null: an ordinary set). */
+    private fun celebrationFor(
+        ui: KioskUiState,
+        lifter: User,
+        exerciseName: String,
+        accessory: String?,
+        weightLb: Double,
+        reps: Int,
+        resp: SetLogResponse
+    ): PrCelebration.Event? {
+        val partner = ui.sessionState.partnerModeEnabled && ui.sessionState.partnerUserIds.size >= 2
+        return PrCelebration.eventFor(
+            PrCelebration.LoggedSet(
+                exerciseName = exerciseName,
+                bodyweight = PrCelebration.isBodyweight(accessory),
+                weightLb = weightLb,
+                reps = reps,
+                unit = lifter.weightUnit,
+                newPr = resp.newPr,
+                firstTime = resp.firstTime,
+                previousBestWeightLb = resp.previousBestWeightLb,
+                previousBestReps = resp.previousBestReps,
+                lifterName = lifter.name.takeIf { partner },
+                accentHex = lifter.accentColor
+            )
+        )
+    }
+
     private fun duckMusicForCue(durationMs: Int) {
         val ui = _uiStateFlow.value
         if (!ui.musicState.isPlaying || !ui.musicState.isConnected) return
@@ -5065,6 +5255,18 @@ class SwonalRepository(
 
     companion object {
         const val MAX_COACH_DELTA_LB = 20.0
+        /**
+         * Home Assistant's workout_completed event describes the whole session (every lifter's sets and
+         * volume), so its PR count is whole-session too; only the Nostr share is the owner's own.
+         */
+        fun workoutCompletedHaPayload(completed: WorkoutSession, sessionPrHits: List<PrHit>) = buildJsonObject {
+            put("sessionId", completed.id)
+            put("userId", completed.userId)
+            put("routineName", completed.template?.name ?: "Free Lift")
+            put("totalVolumeLb", round(completed.totalVolume).toInt())
+            put("setsCount", completed.setLogs.size)
+            put("prCount", sessionPrHits.size)
+        }
         /** safety_event reason for a button engage the daemon held (expect_accessory, see declareAccessory). */
         const val ACCESSORY_PENDING = "ACCESSORY_PENDING"
         private const val PROMPT_SET_CHANGED = "The set changed while the rep prompt was open. Nothing was logged."
