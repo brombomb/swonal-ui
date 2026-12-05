@@ -113,6 +113,7 @@ export function flattenTemplateBlocks(blocks: WorkoutBlock[]): RoutineStep[] {
               modifierPct: item.modifierPct,
               exerciseId: item.exerciseId,
               accessory: item.accessory ?? null,
+              autoWeight: item.autoWeight === true,
             });
           }
         });
@@ -133,6 +134,7 @@ export function flattenTemplateBlocks(blocks: WorkoutBlock[]): RoutineStep[] {
             modifierPct: item.modifierPct,
             exerciseId: item.exerciseId,
             accessory: item.accessory ?? null,
+            autoWeight: item.autoWeight === true,
           });
         }
       });

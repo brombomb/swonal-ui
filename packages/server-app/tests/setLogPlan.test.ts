@@ -251,4 +251,19 @@ describe('setPlanForStep (web kiosk)', () => {
     expect(setPlanForStep(null, 'a')).toEqual(empty);
     expect(setPlanForStep(flattenTemplateBlocks(blocks)[0], 'b')).toEqual(empty);
   });
+
+  it('has no planned weight for an AUTO step, whose weight depends on the lifter', () => {
+    const steps = flattenTemplateBlocks([
+      {
+        blockType: 'STRAIGHT_SET',
+        restSeconds: 60,
+        items: [
+          { exerciseId: 'a', sets: 1, targetReps: 10, mode: 'standard', modifierPct: 0, targetWeightLb: 45, autoWeight: true },
+          { exerciseId: 'b', sets: 1, targetReps: 8, mode: 'standard', modifierPct: 0, targetWeightLb: 50, autoWeight: false },
+        ],
+      },
+    ] as WorkoutBlock[]);
+    expect(setPlanForStep(steps[0], 'a')).toEqual({ targetReps: 10, targetWeightLb: null, blockIndex: 0, stepIndex: 0 });
+    expect(setPlanForStep(steps[1], 'b')).toEqual({ targetReps: 8, targetWeightLb: 50, blockIndex: 0, stepIndex: 1 });
+  });
 });

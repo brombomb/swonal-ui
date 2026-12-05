@@ -191,6 +191,23 @@ class SetLogPlanDbTest {
     }
 
     @Test
+    fun `forStep has no planned weight for an AUTO step`() {
+        val steps = Units.flattenTemplateBlocks(
+            listOf(
+                WorkoutBlock(
+                    items = listOf(
+                        WorkoutBlockItem("ex-1", sets = 1, targetReps = 10, targetWeightLb = 45.0, autoWeight = true),
+                        WorkoutBlockItem("ex-2", sets = 1, targetReps = 8, targetWeightLb = 50.0)
+                    )
+                )
+            )
+        )
+        // The stored 45 lb is not a fixed plan for an AUTO step; the weight lifted is the set's own weightLb.
+        assertEquals(SetPlan(10, null, 0, 0), SetPlan.forStep(steps[0], 0, "ex-1"))
+        assertEquals(SetPlan(8, 50.0, 0, 1), SetPlan.forStep(steps[1], 1, "ex-2"))
+    }
+
+    @Test
     fun `sanitized drops only out-of-range values`() {
         assertEquals(plan, plan.sanitized())
         assertEquals(

@@ -238,6 +238,8 @@ export interface RoutineStep {
   exerciseId: string;
   /** The routine item's accessory pick, if any. */
   accessory?: AccessoryType | null;
+  /** An AUTO item: the weight depends on the lifter (Auto-Adjust), so targetWeightLb is not a fixed plan. */
+  autoWeight?: boolean;
 }
 
 export interface HomeAssistantEventRecord {

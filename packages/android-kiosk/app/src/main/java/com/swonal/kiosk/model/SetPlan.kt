@@ -31,7 +31,10 @@ data class SetPlan(
 
         /**
          * The plan for a set of [exerciseId] logged on routine step [step] (index [stepIdx] in the
-         * routine's flattened steps). No step, or a set of another exercise, has no plan.
+         * routine's flattened steps). No step, or a set of another exercise, has no plan. An AUTO
+         * step ([RoutineStep.autoWeight]) has no fixed planned weight (null, as server-app's
+         * get_workout_history reports it): what it loads depends on the lifter's Auto-Adjust, and the
+         * set's own weightLb says what was lifted.
          */
         fun forStep(step: RoutineStep?, stepIdx: Int, exerciseId: String): SetPlan =
             if (step == null || step.exerciseId != exerciseId) {
@@ -39,7 +42,7 @@ data class SetPlan(
             } else {
                 SetPlan(
                     targetReps = step.targetReps,
-                    targetWeightLb = step.targetWeightLb,
+                    targetWeightLb = if (step.autoWeight) null else step.targetWeightLb,
                     blockIndex = step.blockIndex,
                     stepIndex = stepIdx
                 )
