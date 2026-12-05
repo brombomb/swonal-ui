@@ -1,10 +1,12 @@
 package com.swonal.kiosk.social
 
+import androidx.sqlite.execSQL
 import com.swonal.kiosk.db.ExerciseCatalogTest
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.getNostrCredentials
 import com.swonal.kiosk.db.listNostrDeletions
 import com.swonal.kiosk.db.saveNostrIdentity
+import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.model.User
 import com.swonal.kiosk.model.WorkoutSession
@@ -326,6 +328,33 @@ class SwocialRetractTest {
         }
         assertNull(social.retractWorkoutPostsBestEffort(alex.id, listOf(sessionIdOf(gone))))
         assertTrue(sends.isEmpty())
+    }
+
+    @Test
+    fun `a table from the first build (relays_ok only) is upgraded and its requests resent`() = runBlocking<Unit> {
+        val gone = post(session())
+        val path = tempDir.resolve("swocial_retract.db").toFile().absolutePath
+        val req = NostrDeletions.signDeletion(myPriv(), listOf(NostrDeletions.Target(gone.id, 30101, "swonal-session-${sessionIdOf(gone)}")), "deleted workout")
+        val json = com.swonal.kiosk.model.SwonalJson.encodeToString(NostrSignedEvent.serializer(), req)
+        db.withTx { c ->
+            c.execSQL("DROP TABLE nostr_deletions")
+            c.execSQL("CREATE TABLE nostr_deletions (id TEXT PRIMARY KEY, author_pubkey_hex TEXT NOT NULL, created_at_sec INTEGER NOT NULL, event_json TEXT NOT NULL, own INTEGER NOT NULL DEFAULT 0, relays_ok INTEGER NOT NULL DEFAULT 0, received_at_ms INTEGER NOT NULL)")
+            c.prepare("INSERT INTO nostr_deletions VALUES (?, ?, ?, ?, 1, 1, 0)").useStmt { s ->
+                s.bindText(1, req.id); s.bindText(2, selfPub); s.bindLong(3, req.created_at); s.bindText(4, json); s.step()
+            }
+        }
+        db.close()
+        db = SwonalDatabase(path)
+        social = LocalNostrSwocialEngine(db).also {
+            it.publishOverrideForTest = { relay, ev -> sends += relay to ev; "ok" }
+            it.queryOverrideForTest = { _, _ -> emptyList() }
+            it.clock = { now }
+        }
+        val stored = db.listNostrDeletions().single()
+        assertEquals(emptyMap<String, String>(), stored.relayStatus)
+        assertFalse(gone.id in feedIds())
+        social.syncFeed(alex.id)
+        assertEquals(listOf(r1, r2), sentTo(req.id))
     }
 
     @Test
