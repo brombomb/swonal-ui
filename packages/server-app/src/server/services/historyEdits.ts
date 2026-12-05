@@ -72,8 +72,8 @@ export async function recomputeSessionVolume(tx: Prisma.TransactionClient, sessi
  * The lifter's heaviest weight on an exercise for picking a working weight (partner rotation,
  * overload hint), from their live sets with at least one rep, like the kiosk's derived records.
  * The stored PersonalRecord only goes up (sync keeps the higher of two), so it can't follow an edited
- * or deleted set: it is used only where the lifter has no counted set of the exercise here, deleted
- * or not (seeded records, records synced without their sets). Null when there is no record.
+ * or deleted set: it is used only where the lifter has no set of the exercise here at all, deleted,
+ * 0-rep or not (seeded records, records synced without their sets). Null when there is no record.
  */
 export async function workingMaxWeightLb(
   db: Prisma.TransactionClient,
@@ -81,17 +81,18 @@ export async function workingMaxWeightLb(
   exerciseId: string,
 ): Promise<number | null> {
   // The set's own lifter (partner mode); an older set without one belongs to its session's owner.
-  const counted = {
+  const lifters = {
     exerciseId,
-    repsCompleted: { gte: 1 },
     OR: [{ userId }, { userId: null, session: { userId } }],
   } satisfies Prisma.SetLogWhereInput;
   const live = await db.setLog.aggregate({
-    where: { ...counted, ...LIVE_SET },
+    where: { ...lifters, repsCompleted: { gte: 1 }, ...LIVE_SET },
     _max: { weightLb: true },
   });
   if (live._max.weightLb != null) return live._max.weightLb;
-  if ((await db.setLog.count({ where: counted })) > 0) return null;
+  // Any set here, whatever its reps: a set synced as edited to 0 reps (sync takes it, though the
+  // kiosk's editor doesn't offer it) mustn't bring back the record it no longer earns.
+  if ((await db.setLog.count({ where: lifters })) > 0) return null;
   const stored = await db.personalRecord.findUnique({
     where: { userId_exerciseId: { userId, exerciseId } },
     select: { maxWeightLb: true },
