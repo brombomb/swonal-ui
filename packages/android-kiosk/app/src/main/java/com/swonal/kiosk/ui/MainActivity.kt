@@ -522,6 +522,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvRoutinePill.typeface = interExtraBold
         binding.tvMuscleGroup.typeface = interBold
         binding.tvExerciseSubtitle.typeface = interBold
+        binding.tvLastTime.typeface = interBold
         binding.btnCompleteSet.typeface = interBlack
         binding.btnFinishWorkout.typeface = interBold
         binding.tvUpNextTitle.typeface = interExtraBold
@@ -971,6 +972,13 @@ class MainActivity : AppCompatActivity() {
                 // its counter). A StateFlow, so this only runs when the count changes.
                 launch {
                     repo.setRepCountFlow.collect { reps -> renderCompletedReps(reps) }
+                }
+
+                // 1c. "Last time" line under the exercise: looked up off the main thread when the
+                // lifter, exercise, workout or logged-set count changes; a newer lookup drops an older one.
+                launch {
+                    LastTimeLine.texts(repo.localDb, repo.uiStateFlow, repo.setsLoggedFlow)
+                        .collect { text -> LastTimeLine.render(binding.tvLastTime, text) }
                 }
 
                 // 2. High-Frequency 30Hz VBT & Symmetry Metrics
@@ -1888,6 +1896,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvMuscleGroup.setTextColor(p.textMuted)
         binding.tvExerciseTitle.setTextColor(p.textPrimary)
         binding.tvExerciseSubtitle.setTextColor(p.textMuted)
+        binding.tvLastTime.setTextColor(p.textMuted)
         binding.btnWorkoutLibrary.background = p.elevatedPillDrawable(d, 10f)
         binding.ivWorkoutLibrary.setColorFilter(p.accentInk)
         binding.tvWorkoutLibrary.setTextColor(p.textPrimary)

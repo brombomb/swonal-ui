@@ -667,6 +667,13 @@ class SwonalRepository(
     )
     val uiStateFlow: StateFlow<KioskUiState> = _uiStateFlow.asStateFlow()
 
+    /**
+     * Counts sets logged while this repository runs (here or by another client), so views that
+     * show past sets (the "Last time" line) can look again after each set.
+     */
+    private val _setsLoggedFlow = MutableStateFlow(0L)
+    val setsLoggedFlow: StateFlow<Long> = _setsLoggedFlow.asStateFlow()
+
     private val _effectsFlow = MutableSharedFlow<KioskEffect>(extraBufferCapacity = 32)
     val effectsFlow: SharedFlow<KioskEffect> = _effectsFlow.asSharedFlow()
 
@@ -1975,6 +1982,7 @@ class SwonalRepository(
                 }
             }
             is WsInboundMessage.SetLogged -> {
+                _setsLoggedFlow.update { it + 1 }
                 val current = _uiStateFlow.value
                 if (SetRepTracker.isLoggedForCurrentSet(
                         msg.setLog.sessionId, msg.setLog.exerciseId,
@@ -6434,6 +6442,7 @@ class SwonalRepository(
                 return
             }
             committed = true
+            _setsLoggedFlow.update { it + 1 }
             loggedSetKey = setKeyOf(ui)
             synchronized(telemetryLock) {
                 rememberLoggedLocked(user.id, exercise, step, telemetry, liftAtLog.accessory, reps, liftAtLog, prompted, genAtLog)
