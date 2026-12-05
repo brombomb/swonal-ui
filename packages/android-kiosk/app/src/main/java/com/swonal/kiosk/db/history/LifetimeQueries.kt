@@ -68,6 +68,15 @@ object LifetimeRules {
     /** Local years holding a workout, from yyyymmdd day keys, oldest first. */
     fun yearsOf(dayKeys: Collection<Int>): List<Int> = dayKeys.mapTo(sortedSetOf()) { it / 10000 }.toList()
 
+    /**
+     * The earliest year the picker reaches: the first year with a workout, never after
+     * [currentYear] (a workout synced from a device whose clock runs ahead can't move it forward).
+     */
+    fun firstPickerYear(years: List<Int>, currentYear: Int): Int = minOf(years.firstOrNull() ?: currentYear, currentYear)
+
+    /** A kept selection (e.g. from another lifter) clamped into [firstYear]..[currentYear]. */
+    fun clampYear(year: Int, firstYear: Int, currentYear: Int): Int = year.coerceIn(minOf(firstYear, currentYear), currentYear)
+
     /** The year's half-open local range [Jan 1, next Jan 1). */
     fun yearPeriod(year: Int, tz: TimeZone): HistoryCalendar.Period {
         val jan1 = HistoryCalendar.startOfDayKey(year * 10000 + 101, tz)
@@ -92,9 +101,8 @@ object LifetimeRules {
     /**
      * Among exercises done in at least [MIN_WORKOUTS_FOR_IMPROVED] workouts, the biggest gain from
      * the best weight in the first of those workouts to the best weight of any of them. Only real
-     * gains count (bodyweight exercises are filtered out by the query; 0 lb sets never gain);
-     * a tie goes to the bigger relative gain,
-     * then the name. Null when nothing improved.
+     * gains count (bodyweight exercises are filtered out by the query; 0 lb sets never gain).
+     * A tie goes to the bigger relative gain, then the name. Null when nothing improved.
      */
     fun mostImproved(rows: List<ExerciseWorkoutBest>): MostImproved? =
         rows.groupBy { it.exerciseId }

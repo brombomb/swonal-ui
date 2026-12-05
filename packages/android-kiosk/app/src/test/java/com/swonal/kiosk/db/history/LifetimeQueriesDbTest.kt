@@ -242,6 +242,18 @@ class LifetimeQueriesDbTest {
     }
 
     @Test
+    fun `the year picker starts at the first workout year and clamps a kept year`() {
+        assertEquals(2024, LifetimeRules.firstPickerYear(listOf(2024, 2026), 2026))
+        // No workouts, or only future-dated ones: the picker starts at the current year.
+        assertEquals(2026, LifetimeRules.firstPickerYear(emptyList(), 2026))
+        assertEquals(2026, LifetimeRules.firstPickerYear(listOf(2027), 2026))
+        // 2019 kept from another lifter, but this lifter started in 2024 -> 2024.
+        assertEquals(2024, LifetimeRules.clampYear(2019, 2024, 2026))
+        assertEquals(2025, LifetimeRules.clampYear(2025, 2024, 2026))
+        assertEquals(2026, LifetimeRules.clampYear(2030, 2024, 2026))
+    }
+
+    @Test
     fun `years come from local day keys`() {
         assertEquals(listOf(2024, 2026), LifetimeRules.yearsOf(listOf(20261204, 20240101, 20260101)))
         val y = LifetimeRules.yearPeriod(2026, utc)

@@ -7,6 +7,7 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import com.swonal.kiosk.db.history.LifetimeRules
 import com.swonal.kiosk.db.history.LifetimeStats
 import com.swonal.kiosk.db.history.YearInReview
 import com.swonal.kiosk.db.history.historyLifetime
@@ -102,9 +103,9 @@ private class LifetimePanel(
             }
             renderLifetime(stats)
             // The picker reaches back to the first year with a workout.
-            firstYear = minOf(stats.years.firstOrNull() ?: currentYear, currentYear)
+            firstYear = LifetimeRules.firstPickerYear(stats.years, currentYear)
             // A year kept from another lifter can be before this lifter's first workout: clamp it.
-            val clamped = year.coerceIn(firstYear, currentYear)
+            val clamped = LifetimeRules.clampYear(year, firstYear, currentYear)
             if (clamped != year) {
                 year = clamped
                 onYearChange(if (year == currentYear) null else year)
