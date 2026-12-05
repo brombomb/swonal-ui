@@ -194,7 +194,8 @@ would never reach the server or other devices.
   one it never stored on a later push, but never replaces a stored lifter; a kiosk never replaces a recorded (non-inferred) one.
   It does check that the lifter is a profile it has (soft-deleted ones count): an unknown one is
   stored as none, so reads fall back to the session owner and a later push can still fill it.
-  The REST set route (`POST /sessions/:id/sets`) does refuse a `userId` that isn't a live user.
+  The REST set route (`POST /sessions/:id/sets`, on both engines) refuses an explicit `userId`
+  that isn't a live profile, the session owner included.
   Without a `userId`, both engines use the active lifter only for the active session, otherwise
   the session owner. On the server, an empty active user, or one who is active only because they
   queued their next workout (and isn't a work-in partner), also falls back to the owner. An empty
@@ -210,7 +211,8 @@ would never reach the server or other devices.
   guard refuses, so the container won't start.
   - Back up right before upgrading (`GET /api/admin/backup/db`). Rolling back means stopping the
     server and restoring that backup, which loses anything written to the server after the backup
-    was taken. Kiosks keep their own data.
+    was taken. Kiosks keep their own copy, but they won't re-send workouts they already synced, so
+    those stay missing on the server unless a kiosk's data is exported and imported again.
   - Forcing `--accept-data-loss` instead drops the stored lifters (and week starts).
 - **Known limit: two different recorded lifters for one set never converge.** The server keeps the
   first lifter it stores (a later push with another one is accepted but doesn't change it), and a
