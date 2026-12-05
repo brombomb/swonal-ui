@@ -824,13 +824,14 @@ const PUBLIC_USER_SELECT = {
       // to any other session without a userId belongs to that session's owner. So does one whose
       // active user (set over the WebSocket, unchecked) is empty or isn't a live profile, and one
       // whose active user only became active by queueing their next workout (queueWorkout switches
-      // the active user; the kiosk's queue doesn't), unless they're a work-in partner.
+      // the active user; the kiosk's queue doesn't), unless they're a work-in partner. A lifter
+      // chosen deliberately (set active, partner mode) does lift in the active session.
       let coordinatorUserId =
         activeState.activeSessionId === session.id && activeState.activeUserId ? activeState.activeUserId : null;
       if (
         coordinatorUserId &&
         coordinatorUserId !== session.userId &&
-        activeState.queuedWorkout?.userId === coordinatorUserId &&
+        sessionCoordinator.isActiveUserFromQueue() &&
         !(activeState.partnerModeEnabled && activeState.partnerUserIds.includes(coordinatorUserId))
       ) {
         coordinatorUserId = null;
