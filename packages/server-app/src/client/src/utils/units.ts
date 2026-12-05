@@ -27,6 +27,25 @@ export function stepDisplayWeight(
   return Math.min(200, Math.max(5, nextLb));
 }
 
+/** Modes whose modifier % adds load on top of the base weight (the daemon counts it toward the max). */
+const LOAD_ADDING_MODES = ['eccentric', 'chains', 'smart_flex'];
+
+/** Starting modifier % when switching into a mode (matches the kiosk's Units.dynamicModeDefaultPct). */
+export function dynamicModeDefaultPct(mode: string): number {
+  return LOAD_ADDING_MODES.includes(mode) ? 25 : 0;
+}
+
+/**
+ * Base weight to send for `profile`: within 5-200 lb, and lowered when the mode's added
+ * percentage would take the total (base x (1 + pct)) over 200 lb, which the daemon refuses.
+ * Matches the kiosk's Units.clampWeightForDynamicMode.
+ */
+export function safeBaseWeightLb(weightLb: number, profile: string, modifierPct: number): number {
+  const clamped = Math.min(200, Math.max(5, Math.round(weightLb * 2) / 2));
+  const multiplier = 1 + (LOAD_ADDING_MODES.includes(profile) ? modifierPct / 100 : 0);
+  return clamped * multiplier > 200 ? Math.max(5, Math.floor((200 / multiplier) * 2) / 2) : clamped;
+}
+
 export function hexToRgba(hex: string, alpha: number): string {
   const clean = hex.replace('#', '');
   const full =
