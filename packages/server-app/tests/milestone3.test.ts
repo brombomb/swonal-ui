@@ -298,6 +298,14 @@ describe('Milestone 3: MCP Server Layer, HTTP SSE, REST API, & Partner Rotation'
     try {
       expect(sessionCoordinator.getState().activeUserId).toBe(DEFAULT_USERS.USER_TWO_ID);
       expect(await postDefault(5)).toBe(DEFAULT_USERS.USER_ONE_ID);
+      // Still Alex's once the queued workout is acknowledged (cleared) and Taylor stays active.
+      sessionCoordinator.clearQueuedWorkout();
+      expect(sessionCoordinator.getState().activeUserId).toBe(DEFAULT_USERS.USER_TWO_ID);
+      expect(await postDefault(5)).toBe(DEFAULT_USERS.USER_ONE_ID);
+      // Choosing Taylor deliberately makes them the lifter.
+      sessionCoordinator.setActiveUser(DEFAULT_USERS.USER_TWO_ID);
+      expect(await postDefault(6)).toBe(DEFAULT_USERS.USER_TWO_ID);
+      sessionCoordinator.setActiveUser(DEFAULT_USERS.USER_ONE_ID);
     } finally {
       sessionCoordinator.clearQueuedWorkout();
     }
