@@ -1333,7 +1333,8 @@ class SwonalDatabase(
 
     suspend fun insertSetAndEvaluatePr(
         sessionId: String,
-        effectiveUserId: String,
+        /** The set's lifter; null means the session owner. */
+        lifterUserId: String?,
         exerciseId: String,
         setNumber: Int,
         mode: String,
@@ -1344,10 +1345,11 @@ class SwonalDatabase(
         rpe: Double?,
         oneRepMaxEst: Double
     ): DbLoggedSetOutcome? = withTx { c ->
-        val sessionExists = c.prepare("SELECT user_id, total_volume FROM workout_sessions WHERE id = ?").useStmt { s ->
+        val sessionOwner = c.prepare("SELECT user_id FROM workout_sessions WHERE id = ?").useStmt { s ->
             s.bindText(1, sessionId)
             if (s.step()) s.getText(0) else null
         } ?: return@withTx null
+        val effectiveUserId = lifterUserId ?: sessionOwner
 
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)

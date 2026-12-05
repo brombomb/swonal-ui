@@ -185,16 +185,21 @@ would never reach the server or other devices.
   This is the same fallback as old partner sets, which the upgrade back-fill also marks inferred.
   An inferred lifter is replaced by the next pulled lifter, and push/export send it as NULL so a
   fallback never travels as a recorded lifter. The pushing kiosk keeps its own lifter, because
-  pull never replaces a recorded one.
+  pull never replaces a recorded one. Known limit: once the server is upgraded it doesn't learn
+  those lifters, because a kiosk pushes only changed sets, so upgrade the server before the kiosks.
 - **The server trusts a pushed set's lifter**, like every other pushed field: the sync API has one
   trust level (an authorized kiosk on the home network), and the server keeps no partner list for a
   synced session to check against. The server stores a lifter when a set is created and fills in
   one it never stored on a later push, but never replaces a stored lifter; a kiosk never replaces a recorded (non-inferred) one.
+  It does check that the lifter is a profile it has (soft-deleted ones count): an unknown one is
+  stored as none, so reads fall back to the session owner and a later push can still fill it.
   The REST set route (`POST /sessions/:id/sets`) does refuse a `userId` that isn't a live user.
+  Without a `userId`, both engines use the active lifter only for the active session, otherwise
+  the session owner.
 - **Server columns** are nullable so `prisma db push` (run by Docker on start) adds them without
   data loss. If brombomb/swonal-ui#103 lands first, use its startup column helper too.
-  Outside Docker (no `db push`), the startup helper adds them; if adding `SetLog.userId` fails,
-  startup stops (HTTP server and MCP stdio entry alike, via `runStartupSchemaUpgrades`) rather than
+  Outside Docker (no `db push`), the startup helper adds them (another process adding the column
+  first counts as done); if adding `SetLog.userId` fails, startup stops (HTTP server and MCP stdio entry alike, via `runStartupSchemaUpgrades`) rather than
   serving set reads and writes that would fail.
 - **Rolling the server back past PR 1 is not supported without data loss.** The older image's start
   command (`prisma db push --skip-generate`) sees the new columns (`SetLog.userId`, and any column a
