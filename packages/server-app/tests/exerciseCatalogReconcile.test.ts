@@ -178,7 +178,7 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
     const row = await insertLegacyRow(current);
     expect((await run()).updated).toBe(0);
     const after = await db.exercise.findUniqueOrThrow({ where: { id: row.id } });
-    expect(after).toMatchObject({ catalogKey: 'bench-press', catalogRev: 1, catalogHash: targetHash('bench-press') });
+    expect(after).toMatchObject({ catalogKey: 'bench-press', catalogRev: entry('bench-press').rev, catalogHash: targetHash('bench-press') });
     expect(after.updatedAt.getTime()).toBe(row.updatedAt.getTime());
     expect(after.catalogAppliedAt).toBeNull();
   });
@@ -220,18 +220,22 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
     const benchId = entry('bench-press').id;
     await db.exercise.update({ where: { id: flyId }, data: { notes: 'Edited on this box', updatedAt: new Date(5_000) } });
     const bumped = CATALOG_EXERCISES.map((e) =>
-      e.key === 'bench-press' || e.key === 'cable-fly' ? { ...e, rev: 2, notes: `${e.notes} (rev 2)`, allowedRotations: [4, 5, 6] } : e
+      e.key === 'bench-press' || e.key === 'cable-fly' ? { ...e, rev: e.rev + 1, notes: `${e.notes} (bumped)`, allowedRotations: [4, 5, 6] } : e
     );
     const later = new Date(NOW.getTime() + 60_000);
     expect((await run(bumped, later)).updated).toBe(1);
 
     const bench = await db.exercise.findUniqueOrThrow({ where: { id: benchId } });
-    expect(bench).toMatchObject({ notes: 'Flat bench barbell press with Smart Bar. (rev 2)', allowedRotations: '4,5,6', catalogRev: 2 });
+    expect(bench).toMatchObject({
+      notes: `${entry('bench-press').notes} (bumped)`,
+      allowedRotations: '4,5,6',
+      catalogRev: entry('bench-press').rev + 1,
+    });
     expect(bench.updatedAt.getTime()).toBe(CATALOG_INSERT_UPDATED_AT_MS + 1);
     expect(bench.catalogAppliedAt?.getTime()).toBe(later.getTime());
 
     const fly = await db.exercise.findUniqueOrThrow({ where: { id: flyId } });
-    expect(fly).toMatchObject({ notes: 'Edited on this box', catalogRev: 1 });
+    expect(fly).toMatchObject({ notes: 'Edited on this box', catalogRev: entry('cable-fly').rev });
     expect(fly.updatedAt.getTime()).toBe(5_000);
 
     const settled = await snapshot();
@@ -317,7 +321,7 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
   });
 
   it('never downgrades: an older file leaves a newer rev alone', async () => {
-    await run(withEntry('bench-press', { rev: 2, notes: 'Rev 2 cue.' }));
+    await run(withEntry('bench-press', { rev: entry('bench-press').rev + 1, notes: 'Rev 2 cue.' }));
     const afterV2 = await snapshot();
     expect(await run(CATALOG_EXERCISES, new Date(NOW.getTime() + 60_000))).toMatchObject({ updated: 0, linked: 0, newer: 1 });
     expect(await snapshot()).toBe(afterV2);
@@ -328,9 +332,10 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
     const benchId = entry('bench-press').id;
     const v1 = await db.exercise.findUniqueOrThrow({ where: { id: benchId } });
     await db.exercise.update({ where: { id: benchId }, data: { updatedAt: new Date(9_000) } });
-    expect((await run(withEntry('bench-press', { rev: 2, notes: 'Rev 2 cue.' }))).updated).toBe(1);
+    const rev = entry('bench-press').rev + 1;
+    expect((await run(withEntry('bench-press', { rev, notes: 'Rev 2 cue.' }))).updated).toBe(1);
     const after = await db.exercise.findUniqueOrThrow({ where: { id: benchId } });
-    expect(after).toMatchObject({ notes: 'Rev 2 cue.', catalogRev: 2 });
+    expect(after).toMatchObject({ notes: 'Rev 2 cue.', catalogRev: rev });
     expect(after.catalogHash).not.toBe(v1.catalogHash);
     expect(after.updatedAt.getTime()).toBe(9_001);
   });
@@ -391,6 +396,7 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
     ...entry('bench-press'),
     id: '0f8e6a52-4c1d-5b7e-9a3f-2d5c8b1e7a90',
     key: 'zz-sled-push',
+    rev: 1,
     name: 'Sled Push (test)',
     notes: 'A move newer than the original seed.',
   };
@@ -495,7 +501,7 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
     expect(await run()).toMatchObject({ updated: 2 });
     expect(await db.exercise.findUniqueOrThrow({ where: { id: bench.id } })).toMatchObject({
       recommendedRotation: 4,
-      catalogRev: 1,
+      catalogRev: entry('bench-press').rev,
       mediaUrl: custom,
     });
     expect((await db.exercise.findUniqueOrThrow({ where: { id: fly.id } })).mediaUrl).toBe(entry('cable-fly').mediaUrl);
@@ -735,7 +741,7 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
     const later = new Date(NOW.getTime() + 60_000);
     const result = await run(CATALOG_EXERCISES, later);
     expect(result).toMatchObject({ inserted: NEWER.length, updated: 0, linked: 0, newer: 0, skipped: [], errors: [] });
-    expect(NEWER).toHaveLength(95);
+    expect(NEWER).toHaveLength(96);
     for (const row of before) {
       expect(await db.exercise.findUniqueOrThrow({ where: { id: row.id } }), row.name).toEqual(row);
     }
@@ -779,6 +785,63 @@ describe('Exercise catalog reconcile (every start, existing installs)', () => {
     // Still the user's on every later start.
     expect(await run()).toMatchObject({ inserted: 0, updated: 0, linked: 0 });
     expect(await db.exercise.findUniqueOrThrow({ where: { id: mine.id } })).toEqual(mine);
+  });
+
+  // ---- Attachment fix (rev 2): moves that use a different attachment on a real Tonal ----
+
+  /** The values these entries had at rev 1, before the attachment fix. */
+  const BEFORE_ATTACHMENT_FIX: Record<string, Partial<CatalogExercise>> = {
+    'bench-press': { accessory: 'BAR', notes: 'Flat bench barbell press with Smart Bar.' },
+    'standing-overhead-press': { accessory: 'BAR', notes: 'Strict vertical barbell press overhead.' },
+    'front-raise': { accessory: 'BAR', notes: 'Raise Smart Bar to eye level.' },
+    'upright-row': { accessory: 'BAR' },
+    'goblet-squat': { accessory: 'BAR', notes: 'Front-racked Smart Bar squat.' },
+    'rotational-lift': { accessory: 'HANDLES' },
+    'straight-arm-pulldown': { accessory: 'ROPE', notes: 'Lock elbows slightly and sweep rope to thighs.' },
+  };
+  /** The catalog file as it was before the fix (no Barbell Bench Press yet). */
+  const BEFORE_FIX_CATALOG = CATALOG_EXERCISES.filter((e) => e.key !== 'barbell-bench-press').map((e) =>
+    BEFORE_ATTACHMENT_FIX[e.key] ? { ...e, ...BEFORE_ATTACHMENT_FIX[e.key], rev: 1 } : e
+  );
+
+  it('the attachment fix reaches an install on the previous catalog; an edited move and an older file are left alone', async () => {
+    await run(BEFORE_FIX_CATALOG);
+    const frontRaiseId = entry('front-raise').id;
+    await db.exercise.update({ where: { id: frontRaiseId }, data: { notes: 'My own bar cue', updatedAt: new Date(5_000) } });
+    const before = await db.exercise.findMany();
+    const later = new Date(NOW.getTime() + 60_000);
+
+    const result = await run(CATALOG_EXERCISES, later);
+    expect(result).toMatchObject({ inserted: 1, updated: 6, linked: 0, newer: 0, skipped: [], errors: [] });
+    for (const key of Object.keys(BEFORE_ATTACHMENT_FIX).filter((k) => k !== 'front-raise')) {
+      const e = entry(key);
+      const row = await db.exercise.findUniqueOrThrow({ where: { id: e.id } }); // same id: routines and set logs still point at it
+      expect(row, key).toMatchObject({ accessory: e.accessory, notes: e.notes, catalogRev: 2, catalogHash: targetHash(key) });
+      expect(row.updatedAt.getTime(), key).toBe(CATALOG_INSERT_UPDATED_AT_MS + 1);
+      expect(row.catalogAppliedAt?.getTime(), key).toBe(later.getTime());
+    }
+    // The owner edited Front Raise: it keeps its content (and the bar) and stays at rev 1.
+    expect(await db.exercise.findUniqueOrThrow({ where: { id: frontRaiseId } })).toMatchObject({
+      accessory: 'BAR',
+      notes: 'My own bar cue',
+      catalogRev: 1,
+    });
+    expect(await db.exercise.findUniqueOrThrow({ where: { id: entry('barbell-bench-press').id } })).toMatchObject({
+      name: 'Barbell Bench Press',
+      accessory: 'BAR',
+      catalogRev: 1,
+    });
+    // Every other move is unchanged.
+    for (const old of before.filter((r) => !(r.catalogKey! in BEFORE_ATTACHMENT_FIX))) {
+      expect(await db.exercise.findUniqueOrThrow({ where: { id: old.id } }), old.name).toEqual(old);
+    }
+
+    const settled = await snapshot();
+    expect(await run(CATALOG_EXERCISES, new Date(later.getTime() + 60_000))).toMatchObject({ inserted: 0, updated: 0, linked: 0 });
+    expect(await snapshot()).toBe(settled);
+    // A peer still on the previous file (e.g. a kiosk not yet updated) never moves them back.
+    expect(await run(BEFORE_FIX_CATALOG, new Date(later.getTime() + 120_000))).toMatchObject({ updated: 0, linked: 0, newer: 6 });
+    expect(await snapshot()).toBe(settled);
   });
 
   it('does not apply an invalid catalog', async () => {

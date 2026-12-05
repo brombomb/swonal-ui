@@ -155,17 +155,15 @@ class FreeLiftFirstSetFailureTest {
 
     @Test
     fun `a first set saved before a later step fails keeps its session active for the next set`() = withRepo { repo, effects ->
-        // Work In with Taylor: after Alex's set is saved, rotation writes Taylor as the active lifter.
+        // Work In with Taylor: after Alex's set is saved, the Work-In rotation runs.
         val taylor = repo.localEngine.createUser("Taylor")
         repo.localEngine.setPartnerMode(true, listOf("u-alex", taylor.id))
         repo.refreshAppState()
-        // That write fails (after the set is committed in its own transaction).
-        repo.localEngine.db.withTx { c ->
-            c.execSQL(
-                "CREATE TRIGGER fail_rotation BEFORE INSERT ON app_settings " +
-                    "WHEN NEW.key = 'active_user_id' AND NEW.value_json LIKE '%${taylor.id}%' " +
-                    "BEGIN SELECT RAISE(ABORT, 'rotation failed'); END"
-            )
+        // That step fails once, after the set is committed in its own transaction. (A failed write of
+        // the rotated lifter is only logged, see LocalWorkoutEngine.persistCurrentActiveUser.)
+        repo.localEngine.beforeWorkInRotationForTest = {
+            repo.localEngine.beforeWorkInRotationForTest = null
+            throw IllegalStateException("rotation failed")
         }
 
         repo.logCompletedSet(5)
@@ -176,7 +174,6 @@ class FreeLiftFirstSetFailureTest {
         assertEquals(listOf(1), repo.localEngine.listSessions(null).map { it.setLogs.size })
 
         // The next set goes into the same session, not a new one.
-        repo.localEngine.db.withTx { c -> c.execSQL("DROP TRIGGER fail_rotation") }
         repo.logCompletedSet(6)
         awaitSetCount(repo, 2)
         val sessions = repo.localEngine.listSessions(null)
