@@ -92,6 +92,28 @@ describe('Exercise columns added at startup (no prisma db push)', () => {
   });
 });
 
+// HTTP and MCP stdio can start together on an old database: both see SetLog.userId missing.
+describe('ensureSetLogColumns when another process adds the column first', () => {
+  const racingClient = (columnAfterFailure: boolean) => {
+    let altered = false;
+    return {
+      $queryRawUnsafe: async () => [{ name: 'id' }, ...(altered && columnAfterFailure ? [{ name: 'userId' }] : [])],
+      $executeRawUnsafe: async () => {
+        altered = true;
+        throw new Error('duplicate column name: userId');
+      },
+    } as unknown as PrismaClient;
+  };
+
+  it('counts the column as added by the other process', async () => {
+    expect(await ensureSetLogColumns(racingClient(true), () => {})).toBe(false);
+  });
+
+  it('rethrows when the column is still missing', async () => {
+    await expect(ensureSetLogColumns(racingClient(false), () => {})).rejects.toThrow('duplicate column name');
+  });
+});
+
 // Both entry points (HTTP and MCP stdio) run these; a SetLog failure must stop startup in both.
 describe('runStartupSchemaUpgrades', () => {
   const failingClient = (failOn: 'Exercise' | 'SetLog') =>

@@ -50,15 +50,25 @@ export async function ensureExerciseColumns(
 
 /**
  * Adds SetLog.userId (the set's own lifter, nullable) for installs that skipped `prisma db push`.
- * Returns true when it was added. A database without a SetLog table is left alone.
+ * Returns true when it was added. A database without a SetLog table is left alone. If the ALTER fails
+ * because another process (HTTP server and MCP stdio starting together) added the column first, that
+ * counts as done; any other failure rethrows.
  */
 export async function ensureSetLogColumns(
   client: PrismaClient,
   log: (message: string) => void = console.log
 ): Promise<boolean> {
-  const columns = await client.$queryRawUnsafe<Array<{ name: string }>>('PRAGMA table_info("SetLog")');
-  if (columns.length === 0 || columns.some((c) => c.name === 'userId')) return false;
-  await client.$executeRawUnsafe('ALTER TABLE "SetLog" ADD COLUMN "userId" TEXT');
+  const hasUserId = async (): Promise<boolean | null> => {
+    const columns = await client.$queryRawUnsafe<Array<{ name: string }>>('PRAGMA table_info("SetLog")');
+    return columns.length === 0 ? null : columns.some((c) => c.name === 'userId');
+  };
+  if ((await hasUserId()) !== false) return false;
+  try {
+    await client.$executeRawUnsafe('ALTER TABLE "SetLog" ADD COLUMN "userId" TEXT');
+  } catch (err) {
+    if (await hasUserId()) return false;
+    throw err;
+  }
   log('[schema] added SetLog columns: userId');
   return true;
 }
