@@ -275,13 +275,18 @@ class EmbeddedApiRouter(
 
     /**
      * A body's `weekStart`: a java.util.Calendar day (1 = Sunday … 7 = Saturday). A supplied value
-     * that isn't a whole number 1..7 (2.5, "x", 2147483648, an object) is invalid, not silently
-     * ignored: intOrNull alone returns null for those.
+     * that isn't a whole number 1..7 (2.5, "2", 2147483648, true, an object) is invalid, not silently
+     * ignored.
      */
     private fun weekStartField(b: JsonObject): WeekStartField {
         val json = b["weekStart"]?.takeUnless { it is JsonNull } ?: return WeekStartField.Value(null)
-        val day = (json as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
-        return if (day != null && day in 1..7) WeekStartField.Value(day) else WeekStartField.Invalid
+        // An integral number in any JSON spelling (2, 2.0, 2e0) is accepted, as zod does on the server.
+        val n = (json as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull
+        return if (n != null && n >= 1.0 && n <= 7.0 && n == Math.floor(n)) {
+            WeekStartField.Value(n.toInt())
+        } else {
+            WeekStartField.Invalid
+        }
     }
 
     private suspend fun handleUsers(session: IHTTPSession, m: Method, segs: List<String>): Response {
