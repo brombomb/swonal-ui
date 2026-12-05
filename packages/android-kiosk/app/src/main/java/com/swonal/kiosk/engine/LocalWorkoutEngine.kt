@@ -23,6 +23,8 @@ import com.swonal.kiosk.model.User
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutSession
 import com.swonal.kiosk.model.WorkoutTemplate
+import com.swonal.kiosk.model.ArchivedFilter
+import com.swonal.kiosk.model.RoutineSort
 import com.swonal.kiosk.util.CryptoCompat
 import com.swonal.kiosk.util.IsoTime
 import kotlinx.coroutines.CancellationException
@@ -446,7 +448,15 @@ class LocalWorkoutEngine(
 
     // --- Templates CRUD & Queue ---
 
-    suspend fun listTemplates(userId: String? = null): List<WorkoutTemplate> = db.listTemplates(userId)
+    suspend fun listTemplates(
+        userId: String? = null,
+        archived: ArchivedFilter = ArchivedFilter.INCLUDE,
+        sort: RoutineSort = RoutineSort.NEWEST
+    ): List<WorkoutTemplate> = db.listTemplates(userId, archived, sort)
+
+    /** Archive (hide from the main list, keep history) or restore a routine. Null = not found. */
+    suspend fun setTemplateArchived(templateId: String, archived: Boolean): WorkoutTemplate? =
+        db.setTemplateArchived(templateId, archived)
 
     suspend fun createTemplate(
         userId: String,

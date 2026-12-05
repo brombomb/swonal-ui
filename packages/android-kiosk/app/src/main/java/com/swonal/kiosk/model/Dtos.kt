@@ -264,7 +264,11 @@ data class WorkoutTemplate(
     val blocks: List<WorkoutBlock> = emptyList(),
     val scheduleDays: List<Int> = emptyList(),
     val createdAt: String = "",
-    val updatedAt: String = ""
+    val updatedAt: String = "",
+    /** When it was archived (ISO): hidden from the main routine list, still startable, restorable. null = not archived. */
+    val archivedAt: String? = null,
+    /** When a session using it was last completed (ISO), for the "Recently done" sort. null = never. */
+    val lastCompletedAt: String? = null
 )
 
 data class RoutineStep(

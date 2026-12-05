@@ -1243,10 +1243,11 @@ class MainActivity : AppCompatActivity() {
     private fun findTodayScheduledRoutine(ui: KioskUiState): com.swonal.kiosk.model.WorkoutTemplate? {
         val todayDow = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_WEEK) - 1 // 0=Sun..6=Sat
         val activeUserId = ui.activeUser?.id
+        // Archived routines keep their schedule (for when they're restored) but are never today's pick.
         val matchingForUser = ui.templates.firstOrNull { tpl ->
-            todayDow in tpl.scheduleDays && (activeUserId == null || tpl.userId == activeUserId)
+            tpl.archivedAt == null && todayDow in tpl.scheduleDays && (activeUserId == null || tpl.userId == activeUserId)
         }
-        return matchingForUser ?: ui.templates.firstOrNull { tpl -> todayDow in tpl.scheduleDays }
+        return matchingForUser ?: ui.templates.firstOrNull { tpl -> tpl.archivedAt == null && todayDow in tpl.scheduleDays }
     }
 
     private fun renderDiscreteUiState(ui: KioskUiState, telemetry: TelemetryFrame) {

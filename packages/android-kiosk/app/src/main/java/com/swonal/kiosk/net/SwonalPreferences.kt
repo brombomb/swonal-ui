@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import com.swonal.kiosk.model.RoutineSort
 import com.swonal.kiosk.receiver.DaemonPresence
 import com.swonal.kiosk.receiver.MotorBootOutcome
 import com.swonal.kiosk.util.ScreenSleepPolicy
@@ -163,6 +164,13 @@ class SwonalPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_SOUND_MUTED, false)
         set(value) {
             prefs.edit().putBoolean(KEY_SOUND_MUTED, value).apply()
+        }
+
+    /** The Workout Library's routine sort, remembered on this device (default Newest). */
+    var routineSort: RoutineSort
+        get() = RoutineSort.fromWire(prefs.getString(KEY_ROUTINE_SORT, null))
+        set(value) {
+            prefs.edit().putString(KEY_ROUTINE_SORT, value.wireValue).apply()
         }
 
     /** "Sleep screen after inactivity" in minutes; 0 = Off (default). See [ScreenSleepPolicy]. */
@@ -356,6 +364,7 @@ class SwonalPreferences(context: Context) {
         private const val KEY_AUTH_ENABLED = "last_known_auth_enabled"
         private const val KEY_TELEMETRY_MODE = "telemetry_display_mode"
         private const val KEY_SOUND_MUTED = "sound_muted"
+        private const val KEY_ROUTINE_SORT = "routine_sort"
         private const val KEY_DEV_MODE = "developer_mode"
         private const val KEY_CACHED_USERS = "cached_users_json"
         private const val KEY_CACHED_EXERCISES = "cached_exercises_json"

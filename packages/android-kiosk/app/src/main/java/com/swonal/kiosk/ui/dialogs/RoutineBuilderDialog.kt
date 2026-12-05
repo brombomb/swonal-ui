@@ -201,7 +201,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
             footer.addView(makePillButton("Delete") {
                 AlertDialog.Builder(requireContext())
                     .setTitle("Delete '${existing.name}'?")
-                    .setMessage("This removes the saved routine from your library.")
+                    .setMessage("This removes the saved routine from your library. To only hide it from the list, use Archive in the Workout Library instead.")
                     .setPositiveButton("Delete") { _, _ ->
                         viewLifecycleOwner.lifecycleScope.launch {
                             repo.localEngine.deleteTemplate(existing.id)
