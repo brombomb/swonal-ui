@@ -446,7 +446,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
           const scheduleStr = JSON.stringify(tpl.scheduleDays);
           const deletedAt = tpl.deletedAtMs ? new Date(tpl.deletedAtMs) : null;
           const archivedAt =
-            tpl.archivedAtMs === undefined ? undefined : tpl.archivedAtMs ? new Date(tpl.archivedAtMs) : null;
+            tpl.archivedAtMs === undefined ? undefined : tpl.archivedAtMs === null ? null : new Date(tpl.archivedAtMs);
           const missing = templateExerciseIds[tplIdx].filter((id) => unknownExerciseIds.has(id));
           const wouldWrite = !existing || tpl.updatedAtMs >= existing.updatedAt.getTime();
           if (wouldWrite && missing.length > 0) {

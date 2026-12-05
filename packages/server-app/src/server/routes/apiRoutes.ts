@@ -15,6 +15,7 @@ import {
 } from '../mcp/mcpServer';
 import { sessionCoordinator } from '../services/sessionState';
 import {
+  lastCompletedByTemplate,
   listWorkoutTemplates,
   parseArchivedFilter,
   parseRoutineSort,
@@ -772,10 +773,13 @@ const PUBLIC_USER_SELECT = {
           return;
         }
         bridge.broadcastToClients({ type: 'templates_updated' });
+        // With lastCompletedAt, like the list and the kiosk's embedded API.
+        const lastCompleted = await lastCompletedByTemplate([updated.id]);
         res.json({
           ...updated,
           blocks: JSON.parse(updated.blocksJson),
           scheduleDays: parseScheduleDays(updated.scheduleDays),
+          lastCompletedAt: lastCompleted.get(updated.id) ?? null,
         });
       } catch (err) {
         next(err);

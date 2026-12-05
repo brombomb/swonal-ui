@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { AccessorySchema } from '../accessories';
 import {
   ARCHIVED_FILTERS,
+  countPlannedSets,
   listWorkoutTemplates,
   ROUTINE_SORTS,
   setTemplateArchived,
@@ -703,7 +704,7 @@ export function createSwonalMcpServer(): McpServer {
     async ({ userId, archived, sort, includeBlocks }) => {
       const templates = await listWorkoutTemplates({ userId, archived, sort });
       const rows = templates.map((t) => {
-        let blocks: Array<{ items?: Array<{ sets?: number }> }> = [];
+        let blocks: unknown[] = [];
         try {
           const parsed = JSON.parse(t.blocksJson);
           if (Array.isArray(parsed)) blocks = parsed;
@@ -719,10 +720,7 @@ export function createSwonalMcpServer(): McpServer {
           archivedAt: t.archivedAt ? t.archivedAt.toISOString() : null,
           lastCompletedAt: t.lastCompletedAt ? t.lastCompletedAt.toISOString() : null,
           blockCount: blocks.length,
-          setCount: blocks.reduce(
-            (acc, b) => acc + (b.items ?? []).reduce((n, i) => n + (Number(i.sets) || 0), 0),
-            0
-          ),
+          setCount: countPlannedSets(blocks),
           ...(includeBlocks ? { blocks } : {}),
         };
       });

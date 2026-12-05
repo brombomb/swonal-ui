@@ -12,6 +12,7 @@ import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
 import { ensureTemplateColumns } from '../src/server/services/schemaUpgrade';
 import {
+  countPlannedSets,
   parseArchivedFilter,
   parseRoutineSort,
   sortRoutines as serverSortRoutines,
@@ -97,6 +98,7 @@ describe('Routine sort orders (server and web share them)', () => {
     expect(names(visibleRoutines(list, { archivedView: false, sort: 'name' }))).toEqual(['Alpha', 'charlie 10']);
     expect(names(visibleRoutines(list, { archivedView: true, sort: 'name' }))).toEqual(['bravo']);
   });
+
 });
 
 describe('Routine archive: REST, sync and MCP', () => {
@@ -187,6 +189,8 @@ describe('Routine archive: REST, sync and MCP', () => {
     const body = (await res.json()) as ApiTemplate & { blocks: unknown[] };
     expect(body.archivedAt).not.toBeNull();
     expect(body.blocks).toHaveLength(1);
+    // With its last-done time, like the list (and the kiosk's embedded API).
+    expect(body.lastCompletedAt).toEqual(expect.any(String));
 
     const stored = await prisma.workoutTemplate.findUniqueOrThrow({ where: { id: ids.older } });
     expect(stored.deletedAt).toBeNull();
@@ -269,6 +273,13 @@ describe('Routine archive: REST, sync and MCP', () => {
       );
     });
 
+    it('archivedAtMs: 0 is a time (archived), not "not archived"', async () => {
+      const zeroId = randomUUID();
+      await pushTemplate(zeroId, { archivedAtMs: 0 });
+      expect((await prisma.workoutTemplate.findUniqueOrThrow({ where: { id: zeroId } })).archivedAt?.getTime()).toBe(0);
+      await prisma.workoutTemplate.delete({ where: { id: zeroId } }); // out of the later archived lists
+    });
+
     it('archivedAtMs: null unarchives, and pulls carry the field', async () => {
       const pulled = async () => {
         const res = await fetch(`${baseUrl}/api/sync/pull`);
@@ -337,6 +348,27 @@ describe('Routine archive: REST, sync and MCP', () => {
         await client.callTool({ name: 'queue_workout_for_session', arguments: { userId: USER_ID, templateId: ids.zulu } })
       );
       expect(queued).toMatchObject({ status: 'queued', templateId: ids.zulu, templateArchived: true });
+    });
+
+    it('list_workout_templates lists a routine with malformed synced blocks, counting 0 sets for them', async () => {
+      const otherUser = randomUUID();
+      await prisma.user.create({ data: { id: otherUser, name: 'Malformed blocks' } });
+      for (const [name, blocksJson] of [
+        ['null block', '[null]'],
+        ['items object', '[{"items":{}}]'],
+        ['null item', JSON.stringify([{ items: [null, { sets: 2 }] }])],
+      ] as const) {
+        await prisma.workoutTemplate.create({ data: { userId: otherUser, name, blocksJson } });
+      }
+      const res = await client.callTool({ name: 'list_workout_templates', arguments: { userId: otherUser, sort: 'name' } });
+      expect(res.isError).toBeFalsy();
+      const listed = textOf(res) as { count: number; templates: Array<{ name: string; setCount: number }> };
+      expect(listed.templates.map((t) => [t.name, t.setCount])).toEqual([
+        ['items object', 0],
+        ['null block', 0],
+        ['null item', 2],
+      ]);
+      expect(countPlannedSets([{ items: [{ sets: 3 }, { sets: '2' }] }, { items: [{}] }])).toBe(5);
     });
 
     it('unarchive_workout restores it; unknown ids are an error', async () => {

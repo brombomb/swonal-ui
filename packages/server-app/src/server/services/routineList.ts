@@ -84,6 +84,22 @@ export function sortRoutines<T extends Sortable>(list: readonly T[], sort: Routi
   return copy;
 }
 
+/**
+ * Sets planned in stored blocks. A routine's blocksJson comes from sync unchecked, so a malformed
+ * block or item (null, items not an array) counts 0 instead of throwing and failing the whole list.
+ */
+export function countPlannedSets(blocks: unknown[]): number {
+  let total = 0;
+  for (const b of blocks) {
+    const items = b && typeof b === 'object' ? (b as { items?: unknown }).items : undefined;
+    if (!Array.isArray(items)) continue;
+    for (const i of items) {
+      if (i && typeof i === 'object') total += Number((i as { sets?: unknown }).sets) || 0;
+    }
+  }
+  return total;
+}
+
 export type TemplateWithLastCompleted = WorkoutTemplate & { lastCompletedAt: Date | null };
 
 /** Live (not deleted) routines with lastCompletedAt, filtered by archive state and sorted. */
