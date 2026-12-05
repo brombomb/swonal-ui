@@ -3765,6 +3765,20 @@ class SwonalRepository(
     }
 
     /**
+     * A Free Lift session made for a first set that was then refused: no longer active (unless
+     * something else has made another session active since), and removed while still empty and unsynced.
+     */
+    private suspend fun discardRefusedFreeLiftSession(createdId: String) {
+        localEngine.clearActiveSessionIf(createdId)
+        _uiStateFlow.update {
+            if (it.sessionState.activeSessionId == createdId) {
+                it.copy(sessionState = it.sessionState.copy(activeSessionId = null))
+            } else it
+        }
+        runCatching { localEngine.discardUnusedSession(createdId) }
+    }
+
+    /**
      * A workout start that didn't apply had already made session [createdId] (and its lifter) the
      * engine's active ones: restores the session and lifter of [before], unless something else has
      * made another session active since. Either way the unused session is removed while it is
@@ -4176,9 +4190,12 @@ class SwonalRepository(
             val loggedExerciseId = ui.activeExerciseId
 
             var sessionId = ui.sessionState.activeSessionId
+            // A Free Lift session made just for this set (null if the set goes into an existing one).
+            var createdSessionId: String? = null
             if (sessionId == null) {
                 val created = runCatching { localEngine.createSession(user.id, null) }.getOrNull() ?: return
                 sessionId = created.id
+                createdSessionId = created.id
                 _uiStateFlow.update {
                     it.copy(sessionState = it.sessionState.copy(activeSessionId = sessionId))
                 }
@@ -4207,6 +4224,9 @@ class SwonalRepository(
                     restSeconds = restSec
                 )
             }.getOrElse { err ->
+                // The first set was refused (e.g. the selected profile was just deleted): drop the empty
+                // session made for it, so it isn't left active to sync or show as an empty workout.
+                createdSessionId?.let { discardRefusedFreeLiftSession(it) }
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(err.message ?: "Failed to log set"))
                 return
             }

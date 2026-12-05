@@ -25,6 +25,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -415,6 +416,25 @@ class RepCountPromptRepositoryTest {
         }
         Thread.sleep(200)
         assertTrue(loggedReps.isEmpty())
+    }
+
+    @Test
+    fun `a refused first set leaves no empty Free Lift session behind`() {
+        connectWeightOff()
+        // The selected profile is deleted under the kiosk (its UI still shows Alex as active).
+        runBlocking {
+            repo.localEngine.createUser("Sam")
+            assertTrue(repo.localEngine.deleteUser("u-alex"))
+        }
+        assertEquals("u-alex", repo.uiStateFlow.value.activeUser?.id)
+        assertNull(repo.uiStateFlow.value.sessionState.activeSessionId)
+
+        repo.logCompletedSet(5) // first set: would create the session
+        awaitTrue("refusal shown") { effects.any { it is KioskEffect.ShowMessage && "userId" in it.message } }
+        assertTrue(loggedReps.isEmpty())
+        assertNull(repo.uiStateFlow.value.sessionState.activeSessionId)
+        assertNull(repo.localEngine.getSessionState().activeSessionId)
+        assertEquals(emptyList<String>(), runBlocking { repo.localEngine.listSessions(null) }.map { it.id })
     }
 
     @Test
