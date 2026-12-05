@@ -109,8 +109,12 @@ object PrCelebration {
     fun repGainText(previousReps: Int?, reps: Int): String? =
         previousReps?.takeIf { reps > it }?.let { "+${repsText(reps - it)}" }
 
-    /** The PR log's bodyweight test: the exercise's attachment is BODYWEIGHT. */
-    fun isBodyweight(accessory: String?): Boolean = accessory.equals(Accessories.BODYWEIGHT, ignoreCase = true)
+    /**
+     * The PR log's bodyweight test: the exercise's attachment is BODYWEIGHT, ignoring case and the
+     * spaces, tabs and line breaks the PR log trims (`PrLog.isBodyweightSql`).
+     */
+    fun isBodyweight(accessory: String?): Boolean =
+        accessory?.trim(' ', '\t', '\n', '\r').equals(Accessories.BODYWEIGHT, ignoreCase = true)
 
     private fun formatGain(value: Double): String =
         String.format(Locale.US, "%.1f", value).removeSuffix(".0")

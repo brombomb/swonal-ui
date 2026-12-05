@@ -492,7 +492,9 @@ class MainActivity : AppCompatActivity() {
         // Stays queued while it can't open (another summary still showing, state saved): retried on
         // the next render, unlock, weight-off transition or when the open summary closes.
         if (supportFragmentManager.isStateSaved || supportFragmentManager.findFragmentByTag(SUMMARY_TAG) != null) return
-        PostWorkoutSummaryDialog.newInstance(next.session, next.prHits).show(supportFragmentManager, SUMMARY_TAG)
+        // showNow: added synchronously, so findFragmentByTag sees it before any other call here can
+        // open a second summary (show() would only queue the addition).
+        PostWorkoutSummaryDialog.newInstance(next.session, next.prHits).showNow(supportFragmentManager, SUMMARY_TAG)
         // Recorded as shown only now that its dialog opened.
         workoutSummaries.opened(next)
     }

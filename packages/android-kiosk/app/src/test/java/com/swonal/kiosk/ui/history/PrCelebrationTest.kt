@@ -137,5 +137,9 @@ class PrCelebrationTest {
         assertTrue(PrCelebration.isBodyweight("bodyweight"))
         assertTrue(!PrCelebration.isBodyweight("HANDLES"))
         assertTrue(!PrCelebration.isBodyweight(null))
+        // Padded as REST edits and database rows can keep it; the PR log trims the same characters.
+        assertTrue(PrCelebration.isBodyweight(" BODYWEIGHT "))
+        assertTrue(PrCelebration.isBodyweight("\tBodyweight\r\n"))
+        assertTrue(!PrCelebration.isBodyweight("BODY WEIGHT"))
     }
 }
