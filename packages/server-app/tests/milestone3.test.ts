@@ -61,11 +61,11 @@ describe('Milestone 3: MCP Server Layer, HTTP SSE, REST API, & Partner Rotation'
     // Tool 1: list_exercises
     const listRes = await client.callTool({
       name: 'list_exercises',
-      arguments: { accessory: 'BAR', muscleGroup: 'Chest' },
+      arguments: { accessory: 'HANDLES', muscleGroup: 'Chest' },
     });
-    const barChest = JSON.parse((listRes.content as Array<{ text: string }>)[0].text);
-    expect(barChest.some((e: { name: string }) => e.name === 'Bench Press')).toBe(true);
-    const benchId = barChest.find((e: { name: string }) => e.name === 'Bench Press').id;
+    const handlesChest = JSON.parse((listRes.content as Array<{ text: string }>)[0].text);
+    expect(handlesChest.some((e: { name: string }) => e.name === 'Bench Press')).toBe(true);
+    const benchId = handlesChest.find((e: { name: string }) => e.name === 'Bench Press').id;
 
     // Tool 2: get_user_strength_history in KG
     const histRes = await client.callTool({
@@ -305,6 +305,19 @@ describe('Milestone 3: MCP Server Layer, HTTP SSE, REST API, & Partner Rotation'
       // Choosing Taylor deliberately makes them the lifter.
       sessionCoordinator.setActiveUser(DEFAULT_USERS.USER_TWO_ID);
       expect(await postDefault(6)).toBe(DEFAULT_USERS.USER_TWO_ID);
+      // Taylor active only by queueing, then chosen deliberately while the workout is still queued:
+      // the set is Taylor's before the queue is cleared.
+      sessionCoordinator.setActiveUser(DEFAULT_USERS.USER_ONE_ID);
+      sessionCoordinator.queueWorkout({ userId: DEFAULT_USERS.USER_TWO_ID, templateId: 't', templateName: 'Next', blocks: [] });
+      expect(await postDefault(6)).toBe(DEFAULT_USERS.USER_ONE_ID);
+      sessionCoordinator.setActiveUser(DEFAULT_USERS.USER_TWO_ID);
+      expect(sessionCoordinator.getState().queuedWorkout?.userId).toBe(DEFAULT_USERS.USER_TWO_ID);
+      expect(await postDefault(6)).toBe(DEFAULT_USERS.USER_TWO_ID);
+      sessionCoordinator.clearQueuedWorkout();
+      // Queueing for Taylor while Taylor is already chosen keeps the choice, through acknowledgement.
+      sessionCoordinator.queueWorkout({ userId: DEFAULT_USERS.USER_TWO_ID, templateId: 't', templateName: 'Next', blocks: [] });
+      sessionCoordinator.clearQueuedWorkout();
+      expect(await postDefault(7)).toBe(DEFAULT_USERS.USER_TWO_ID);
       sessionCoordinator.setActiveUser(DEFAULT_USERS.USER_ONE_ID);
     } finally {
       sessionCoordinator.clearQueuedWorkout();

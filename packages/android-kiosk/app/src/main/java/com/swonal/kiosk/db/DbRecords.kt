@@ -159,8 +159,20 @@ data class StoredTemplateSyncRecord(
     val createdAt: String = "",
     val updatedAt: String = "",
     val updatedAtMs: Long = 0L,
-    val deletedAtMs: Long? = null
-)
+    val deletedAtMs: Long? = null,
+    /**
+     * When it was archived (hidden from the main list, not deleted); null = not archived. A peer
+     * that predates archiving leaves the field out: it then reads as [ARCHIVED_UNKNOWN] and the
+     * local value is kept (applyPulledSync), so a round trip through such a peer never drops it.
+     * Records built from this database always carry the stored value, never [ARCHIVED_UNKNOWN].
+     */
+    val archivedAtMs: Long? = ARCHIVED_UNKNOWN
+) {
+    companion object {
+        /** "The sender didn't say": the server also reads a negative value as absent. */
+        const val ARCHIVED_UNKNOWN = -1L
+    }
+}
 
 @Serializable
 data class StoredSessionSyncRecord(
@@ -263,7 +275,13 @@ data class SyncPushRequest(
     val sessions: List<StoredSessionSyncRecord> = emptyList(),
     val setLogs: List<StoredSetLogSyncRecord> = emptyList(),
     val personalRecords: List<StoredPrSyncRecord> = emptyList(),
-    val friends: List<StoredFriendRecord> = emptyList()
+    val friends: List<StoredFriendRecord> = emptyList(),
+    /**
+     * Unchanged profiles of lifters the pushed sets record. The server only creates one it doesn't
+     * have (so it can store the lifter); it never merges these over an existing profile. Older
+     * servers ignore the field.
+     */
+    val lifterProfiles: List<StoredUserSyncRecord> = emptyList()
 )
 
 @Serializable
