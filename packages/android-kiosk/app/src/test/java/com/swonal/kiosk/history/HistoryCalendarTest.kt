@@ -92,6 +92,21 @@ class HistoryCalendarTest {
     }
 
     @Test
+    fun `periods stay back to back when DST skips local midnight`() {
+        // Cuba springs forward at midnight: 2026-03-08 has no 00:00, so that week starts at 01:00.
+        val havana = TimeZone.getTimeZone("America/Havana")
+        val f = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).apply { timeZone = havana }
+        val gapWeek = HistoryCalendar.periodContaining(PeriodKind.WEEK, f.parse("2026-03-10 12:00")!!.time, havana, sun)
+        assertEquals("2026-03-08 01:00", f.format(gapWeek.startMs))
+        val following = HistoryCalendar.periodContaining(PeriodKind.WEEK, f.parse("2026-03-16 12:00")!!.time, havana, sun)
+        assertEquals("2026-03-15 00:00", f.format(gapWeek.endMs))
+        assertEquals(following.startMs, gapWeek.endMs)
+        assertEquals(following, HistoryCalendar.next(gapWeek, havana))
+        assertEquals(gapWeek, HistoryCalendar.previous(following, havana))
+        assertEquals(gapWeek.startMs, HistoryCalendar.previous(gapWeek, havana).endMs)
+    }
+
+    @Test
     fun `same point in the previous period keeps the local time and clamps short months`() {
         fun prev(kind: PeriodKind, local: String) = show(HistoryCalendar.samePointInPrevious(kind, at(local), ny))
         assertEquals("2026-12-01 15:00", prev(PeriodKind.WEEK, "2026-12-08 15:00"))

@@ -3475,17 +3475,27 @@ class SwonalRepository(
         }
     }
 
-    /** Saves the active profile's first day of the week (a java.util.Calendar day constant). */
-    fun setWeekStart(day: Int) {
-        if (_uiStateFlow.value.authRequired) return
-        val user = _uiStateFlow.value.activeUser ?: return
+    /**
+     * Saves the active profile's first day of the week (a java.util.Calendar day constant).
+     * [onDone] runs once the save has finished or was refused, on the repository's scope.
+     */
+    fun setWeekStart(day: Int, onDone: () -> Unit = {}) {
+        val user = _uiStateFlow.value.activeUser
+        if (_uiStateFlow.value.authRequired || user == null) {
+            onDone()
+            return
+        }
         scope.launch {
-            localEngine.updateUser(user.id, weekStart = day)?.let { updated ->
-                updateUserInState(updated)
-                emitLocalBroadcast("user_updated") {
-                    put("user", SwonalJson.encodeToJsonElement(User.serializer(), updated))
+            try {
+                localEngine.updateUser(user.id, weekStart = day)?.let { updated ->
+                    updateUserInState(updated)
+                    emitLocalBroadcast("user_updated") {
+                        put("user", SwonalJson.encodeToJsonElement(User.serializer(), updated))
+                    }
+                    notifyDirtySync()
                 }
-                notifyDirtySync()
+            } finally {
+                onDone()
             }
         }
     }
