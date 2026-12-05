@@ -416,6 +416,10 @@ class SwonalRepository(
     @Volatile
     private var lastHeartRateElapsedMs: Long = 0L
 
+    private val heartRateSeq = AtomicLong(0L)
+    @Volatile
+    private var heartRateExpiryJob: Job? = null
+
     private val heartRateRecorder = HeartRateRecorder(
         saved = prefs.heartRateDraft?.let { draft ->
             runCatching { SwonalJson.decodeFromString<Map<String, HeartRateCheckpoint>>(draft) }.getOrNull()
@@ -437,7 +441,8 @@ class SwonalRepository(
     fun freshLiveHeartRate(nowElapsedMs: Long = monotonicElapsedMs()): HeartRateLiveSnapshot? {
         val current = _liveHeartRateFlow.value ?: return null
         val age = nowElapsedMs - lastHeartRateElapsedMs
-        return if (age in 0 until HEART_RATE_STALE_MS) current else null
+        if (age < 0L || age >= HEART_RATE_STALE_MS) return null
+        return current.copy(expiresInMs = (HEART_RATE_STALE_MS - age).coerceAtLeast(1L))
     }
 
     fun recordHeartRateSample(
@@ -450,9 +455,15 @@ class SwonalRepository(
         if (bpm !in 25..250) return null
         val ui = _uiStateFlow.value
         val session = localEngine.getSessionState()
-        val resolvedUserId = explicitUserId?.takeIf { it.isNotBlank() }
-            ?: session.activeUserId
-            ?: ui.activeUser?.id
+        val activeUserId = session.activeUserId ?: ui.activeUser?.id
+        val explicit = explicitUserId?.takeIf { it.isNotBlank() }
+        // Ignore BLE/API samples owned by a different profile than the active lifter so one
+        // lifter's wearable never leaks into another lifter's HUD or workout summary.
+        if (explicit != null && activeUserId != null && explicit != activeUserId) {
+            heartRateRecorder.pause()
+            return null
+        }
+        val resolvedUserId = explicit ?: activeUserId
         val zones = heartRateZonesForUser(resolvedUserId)
         val zone = zones.zone(bpm)
         val snapshot = HeartRateLiveSnapshot(
@@ -462,8 +473,10 @@ class SwonalRepository(
             source = source,
             sensorName = sensorName?.takeIf { it.isNotBlank() },
             userId = resolvedUserId,
-            updatedAt = IsoTime.formatUtc(System.currentTimeMillis())
+            updatedAt = IsoTime.formatUtc(System.currentTimeMillis()),
+            expiresInMs = HEART_RATE_STALE_MS
         )
+        val seq = heartRateSeq.incrementAndGet()
         lastHeartRateElapsedMs = elapsedMs
         _liveHeartRateFlow.value = snapshot
 
@@ -476,14 +489,29 @@ class SwonalRepository(
             heartRateRecorder.pause()
         }
 
+        heartRateExpiryJob?.cancel()
+        heartRateExpiryJob = scope.launch {
+            delay(HEART_RATE_STALE_MS)
+            if (heartRateSeq.get() == seq) {
+                clearLiveHeartRate()
+            }
+        }
+
         broadcastHeartRateSnapshot(snapshot)
         return snapshot
     }
 
-    fun clearLiveHeartRate() {
+    fun clearLiveHeartRate(sourceFilter: String? = null) {
+        val current = _liveHeartRateFlow.value
+        if (sourceFilter != null && current != null && current.source != sourceFilter) {
+            return
+        }
+        heartRateExpiryJob?.cancel()
+        heartRateExpiryJob = null
+        heartRateSeq.incrementAndGet()
         heartRateRecorder.pause()
         lastHeartRateElapsedMs = 0L
-        if (_liveHeartRateFlow.value != null) {
+        if (current != null) {
             _liveHeartRateFlow.value = null
             broadcastHeartRateSnapshot(null)
         }
@@ -499,6 +527,7 @@ class SwonalRepository(
             }
         }
         _wsBroadcastFlow.tryEmit(SwonalJson.encodeToString(payload))
+        cloudSyncManager.forwardHeartRate(snapshot)
     }
 
     val localEngine: LocalWorkoutEngine = LocalWorkoutEngine(

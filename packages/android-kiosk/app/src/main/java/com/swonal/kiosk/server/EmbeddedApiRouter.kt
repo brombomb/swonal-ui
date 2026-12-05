@@ -203,12 +203,12 @@ class EmbeddedApiRouter(
         }
         if (m == Method.POST) {
             val body = parseJsonBody(session)
-            val bpm = body["bpm"]?.jsonPrimitive?.intOrNull
-                ?: body["bpm"]?.jsonPrimitive?.doubleOrNull?.toInt()
+            val rawBpm = body["bpm"]?.jsonPrimitive?.doubleOrNull
                 ?: return server.jsonError(Status.BAD_REQUEST, "bpm (25..250) is required")
-            if (bpm !in 25..250) {
+            if (!rawBpm.isFinite() || rawBpm < 25.0 || rawBpm > 250.0) {
                 return server.jsonError(Status.BAD_REQUEST, "bpm must be between 25 and 250")
             }
+            val bpm = kotlin.math.round(rawBpm).toInt()
             val source = body["source"]?.jsonPrimitive?.contentOrNull?.trim()?.take(32)?.ifBlank { "api" } ?: "api"
             val sensorName = body["sensorName"]?.jsonPrimitive?.contentOrNull?.trim()?.take(80)
             val userId = body["userId"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }

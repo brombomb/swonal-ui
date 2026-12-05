@@ -1025,7 +1025,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
             </button>
             {heartRate && (
               <span
-                className="px-2.5 py-1 rounded-xl text-xs font-mono font-black tabular-nums flex items-center gap-1.5 border"
+                className="elevated-pill px-2.5 py-1 rounded-xl text-xs font-mono font-black tabular-nums flex items-center gap-1.5 border"
                 title={
                   heartRate.sensorName
                     ? `${heartRate.sensorName} · Zone ${heartRate.zone} (${heartRate.zoneName})`
@@ -1042,19 +1042,24 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                           : heartRate.zone === 2
                             ? '#3B82F6'
                             : '#64748B',
-                  color:
-                    heartRate.zone === 5
-                      ? '#EF4444'
-                      : heartRate.zone === 4
-                        ? '#F59E0B'
-                        : heartRate.zone === 3
-                          ? '#10B981'
-                          : heartRate.zone === 2
-                            ? '#3B82F6'
-                            : '#94A3B8',
                 }}
               >
-                <Heart size={12} className="fill-current" />
+                <Heart
+                  size={12}
+                  className="fill-current"
+                  style={{
+                    color:
+                      heartRate.zone === 5
+                        ? '#EF4444'
+                        : heartRate.zone === 4
+                          ? '#D97706'
+                          : heartRate.zone === 3
+                            ? '#059669'
+                            : heartRate.zone === 2
+                              ? '#2563EB'
+                              : '#64748B',
+                  }}
+                />
                 <span>{heartRate.bpm}</span>
                 <span className="opacity-75">Z{heartRate.zone}</span>
               </span>

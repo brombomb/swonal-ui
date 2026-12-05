@@ -183,9 +183,12 @@ function jsonReferencesExercise(
   return blocksReferenceExercise(blocks, exerciseId, () => jsonMentions(parsed, exerciseId));
 }
 
-export function createApiRouter(bridge: DaemonCommandSender): Router {
+export function createApiRouter(
+  bridge: DaemonCommandSender,
+  liveHeartRateStore?: LiveHeartRateStore
+): Router {
   const router = Router();
-  const liveHeartRate = new LiveHeartRateStore();
+  const liveHeartRate = liveHeartRateStore ?? new LiveHeartRateStore();
 
   router.get('/health', (_req, res) => {
     res.json({
@@ -254,7 +257,7 @@ const PUBLIC_USER_SELECT = {
   router.get('/heart-rate', (_req, res) => {
     res.json({
       heartRate: liveHeartRate.getFresh(),
-      zones: heartRateZonesFromMaxHr(DEFAULT_MAX_HR_BPM),
+      zones: liveHeartRate.getFreshZones(),
     });
   });
 

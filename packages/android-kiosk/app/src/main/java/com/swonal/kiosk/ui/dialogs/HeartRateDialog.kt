@@ -37,6 +37,7 @@ class HeartRateDialog : BaseSwonalDialog() {
     override val maxDialogWidthDp: Int = 520
 
     private var pendingAutoReconnect: Pair<String, String>? = null
+    private var displayedUserId: String? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -46,7 +47,7 @@ class HeartRateDialog : BaseSwonalDialog() {
         if (monitor.missingPermissions().isEmpty()) {
             val target = pendingAutoReconnect
             pendingAutoReconnect = null
-            monitor.scan(target?.first, target?.second)
+            monitor.scan(target?.first, target?.second, displayedUserId)
         } else {
             pendingAutoReconnect = null
             Toast.makeText(requireContext(), "Bluetooth scan permission denied", Toast.LENGTH_SHORT).show()
@@ -62,6 +63,7 @@ class HeartRateDialog : BaseSwonalDialog() {
         val d = resources.displayMetrics.density
         val monitor = app.bleHeartRateMonitor
         val userId = activeUserId()
+        displayedUserId = userId
 
         val root = createCardRoot(20)
         root.addView(createDialogHeader("Heart Rate & Wearables"))
@@ -245,7 +247,7 @@ class HeartRateDialog : BaseSwonalDialog() {
             layoutParams = LinearLayout.LayoutParams(dp(96), dp(48)).apply { marginEnd = dp(8) }
         }
         val saveMaxHrBtn = makePillButton("Apply") {
-            val uid = activeUserId() ?: return@makePillButton
+            val uid = displayedUserId ?: return@makePillButton
             val parsed = maxHrInput.text?.toString()?.trim()?.toIntOrNull()
             if (parsed == null || parsed !in 110..230) {
                 Toast.makeText(requireContext(), "Enter Max HR between 110 and 230", Toast.LENGTH_SHORT).show()
@@ -323,7 +325,7 @@ class HeartRateDialog : BaseSwonalDialog() {
             pendingAutoReconnect = autoReconnect
             permissionLauncher.launch(missing)
         } else {
-            monitor.scan(autoReconnect?.first, autoReconnect?.second)
+            monitor.scan(autoReconnect?.first, autoReconnect?.second, displayedUserId)
         }
     }
 
@@ -336,11 +338,18 @@ class HeartRateDialog : BaseSwonalDialog() {
         if (live == null) {
             bpmText.text = "— BPM"
             zoneBadge.text = "NO SIGNAL"
+            zoneBadge.setTextColor(Color.WHITE)
             (zoneBadge.background as? GradientDrawable)?.setColor(Color.parseColor("#64748B"))
         } else {
             val srcTag = if (live.source == "api") " · API" else ""
             bpmText.text = "♥ ${live.bpm} BPM$srcTag"
             zoneBadge.text = "Z${live.zone} · ${live.zoneName.uppercase()}"
+            val badgeTextColor = if (live.zone == 3 || live.zone == 4) {
+                Color.parseColor("#0F172A")
+            } else {
+                Color.WHITE
+            }
+            zoneBadge.setTextColor(badgeTextColor)
             (zoneBadge.background as? GradientDrawable)?.setColor(
                 Color.parseColor(HeartRateZones.zoneColorHex(live.zone))
             )
@@ -381,7 +390,7 @@ class HeartRateDialog : BaseSwonalDialog() {
                     ViewGroup.LayoutParams.WRAP_CONTENT
                 ).apply { bottomMargin = dp(6) }
                 setOnClickListener {
-                    app.bleHeartRateMonitor.connect(dev)
+                    app.bleHeartRateMonitor.connect(dev, displayedUserId)
                 }
             }
             val label = TextView(requireContext()).apply {

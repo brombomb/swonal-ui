@@ -64,17 +64,19 @@ class SwonalApp : Application(), ImageLoaderFactory {
         )
         bleHeartRateMonitor = com.swonal.kiosk.heartrate.BleHeartRateMonitor(
             context = this,
-            onSample = { bpm, elapsedMs, sensorName ->
+            onSample = { bpm, elapsedMs, sensorName, ownerUserId ->
                 repository.recordHeartRateSample(
                     bpm = bpm,
                     elapsedMs = elapsedMs,
                     source = "ble",
-                    sensorName = sensorName
+                    sensorName = sensorName,
+                    explicitUserId = ownerUserId
                 )
             },
-            onGap = { repository.clearLiveHeartRate() },
-            onConnected = { address, name ->
-                val uid = repository.uiStateFlow.value.activeUser?.id
+            onGap = { repository.clearLiveHeartRate(sourceFilter = "ble") },
+            onConnected = { address, name, ownerUserId ->
+                val uid = ownerUserId?.takeIf { it.isNotBlank() }
+                    ?: repository.uiStateFlow.value.activeUser?.id
                     ?: repository.localEngine.getSessionState().activeUserId
                 if (!uid.isNullOrBlank()) {
                     prefs.setHeartRateSensor(uid, address, name)

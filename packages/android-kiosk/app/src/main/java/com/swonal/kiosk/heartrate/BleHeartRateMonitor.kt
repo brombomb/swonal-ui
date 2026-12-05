@@ -61,9 +61,9 @@ data class HeartRateStatus(
 @SuppressLint("MissingPermission")
 class BleHeartRateMonitor(
     private val context: Context,
-    private val onSample: (bpm: Int, elapsedMs: Long, sensorName: String) -> Unit,
+    private val onSample: (bpm: Int, elapsedMs: Long, sensorName: String, ownerUserId: String?) -> Unit,
     private val onGap: () -> Unit,
-    private val onConnected: (address: String, name: String) -> Unit = { _, _ -> }
+    private val onConnected: (address: String, name: String, ownerUserId: String?) -> Unit = { _, _, _ -> }
 ) {
     private val appContext = context.applicationContext
     private val handler = Handler(Looper.getMainLooper())
@@ -76,6 +76,7 @@ class BleHeartRateMonitor(
     private var gatt: BluetoothGatt? = null
     private var activeDeviceName: String = "Heart rate sensor"
     private var activeDeviceAddress: String? = null
+    private var activeOwnerUserId: String? = null
     private var lastReadingElapsedMs: Long? = null
     private var pendingBondAddress: String? = null
     private var bondReceiverRegistered = false
@@ -149,8 +150,9 @@ class BleHeartRateMonitor(
      * If [autoConnectAddress] or [autoConnectName] is provided, automatically connects to the
      * first matching peripheral (handling RPA rotation on Pixel Watch / Apple Watch).
      */
-    fun scan(autoConnectAddress: String? = null, autoConnectName: String? = null) {
+    fun scan(autoConnectAddress: String? = null, autoConnectName: String? = null, ownerUserId: String? = null) {
         disconnect()
+        activeOwnerUserId = ownerUserId?.takeIf { it.isNotBlank() }
         if (missingPermissions().isNotEmpty()) {
             disconnect("Allow Bluetooth scanning permission in Android settings")
             return
@@ -200,7 +202,7 @@ class BleHeartRateMonitor(
                     if (matchesAuto) {
                         autoConnectTargetAddress = null
                         autoConnectTargetName = null
-                        connect(HeartRateDevice(address, name, result.rssi))
+                        connect(HeartRateDevice(address, name, result.rssi), activeOwnerUserId)
                     }
                 }
             }
@@ -248,7 +250,7 @@ class BleHeartRateMonitor(
         )
     }
 
-    fun connect(device: HeartRateDevice) {
+    fun connect(device: HeartRateDevice, ownerUserId: String? = activeOwnerUserId) {
         val btDevice = found[device.address] ?: runCatching { adapter?.getRemoteDevice(device.address) }.getOrNull()
         if (btDevice == null) {
             disconnect("Sensor is no longer available. Scan again.")
@@ -266,6 +268,7 @@ class BleHeartRateMonitor(
 
         activeDeviceName = device.name
         activeDeviceAddress = device.address
+        activeOwnerUserId = ownerUserId?.takeIf { it.isNotBlank() }
         _status.value = HeartRateStatus(
             connection = HeartRateConnection.CONNECTING,
             message = "Connecting to ${device.name}…",
@@ -302,6 +305,7 @@ class BleHeartRateMonitor(
         gatt = null
         lastReadingElapsedMs = null
         activeDeviceAddress = null
+        activeOwnerUserId = null
         runCatching { connection?.disconnect() }
         runCatching { connection?.close() }
         found.clear()
@@ -374,7 +378,7 @@ class BleHeartRateMonitor(
                     BluetoothGatt.GATT_SUCCESS -> {
                         handler.removeCallbacks(connectTimeout)
                         val addr = activeDeviceAddress
-                        if (addr != null) onConnected(addr, activeDeviceName)
+                        if (addr != null) onConnected(addr, activeDeviceName, activeOwnerUserId)
                         _status.value = _status.value.copy(
                             connection = HeartRateConnection.STREAMING,
                             message = "Connected to $activeDeviceName — waiting for BPM"
@@ -438,7 +442,7 @@ class BleHeartRateMonitor(
                 return@onCurrent
             }
             lastReadingElapsedMs = elapsed
-            onSample(bpm, elapsed, activeDeviceName)
+            onSample(bpm, elapsed, activeDeviceName, activeOwnerUserId)
             _status.value = _status.value.copy(bpm = bpm, message = "Live from $activeDeviceName")
             val delayMs = (HEART_RATE_STALE_MS - (SystemClock.elapsedRealtime() - elapsed)).coerceAtLeast(100L)
             handler.postDelayed(staleTimeout, delayMs)

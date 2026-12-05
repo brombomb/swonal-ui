@@ -115,6 +115,7 @@ export interface HeartRateLive {
   sensorName?: string | null;
   userId?: string | null;
   updatedAt: string;
+  expiresInMs?: number;
 }
 
 export interface HeartRateSummary {

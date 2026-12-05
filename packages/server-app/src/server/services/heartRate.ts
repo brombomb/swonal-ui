@@ -13,6 +13,7 @@ export interface HeartRateLiveSnapshot {
   sensorName?: string | null;
   userId?: string | null;
   updatedAt: string;
+  expiresInMs?: number;
 }
 
 export interface HeartRateSummary {
@@ -87,6 +88,7 @@ export function parseHeartRateSummaryJson(raw: string | null | undefined): Heart
 /** In-memory live heart-rate state with monotonic freshness tracking (shared by REST + WebSocket). */
 export class LiveHeartRateStore {
   private current: HeartRateLiveSnapshot | null = null;
+  private currentZones: HeartRateZones = heartRateZonesFromMaxHr(DEFAULT_MAX_HR_BPM);
   private lastSampleAtMs = 0;
 
   record(
@@ -96,6 +98,8 @@ export class LiveHeartRateStore {
       sensorName?: string | null;
       userId?: string | null;
       maxHr?: number;
+      zone?: number;
+      zoneName?: string;
       nowMs?: number;
     } = {}
   ): HeartRateLiveSnapshot | null {
@@ -103,17 +107,22 @@ export class LiveHeartRateStore {
     if (!Number.isFinite(rounded) || rounded < 25 || rounded > 250) return null;
     const nowMs = options.nowMs ?? Date.now();
     const zones = heartRateZonesFromMaxHr(options.maxHr ?? DEFAULT_MAX_HR_BPM);
-    const zone = heartRateZoneForBpm(rounded, zones);
+    const zone =
+      typeof options.zone === 'number' && options.zone >= 1 && options.zone <= 5
+        ? Math.round(options.zone)
+        : heartRateZoneForBpm(rounded, zones);
     const snapshot: HeartRateLiveSnapshot = {
       bpm: rounded,
       zone,
-      zoneName: heartRateZoneName(zone),
+      zoneName: options.zoneName?.trim() || heartRateZoneName(zone),
       source: options.source?.trim() || 'api',
       sensorName: options.sensorName?.trim() || null,
       userId: options.userId?.trim() || null,
       updatedAt: new Date(nowMs).toISOString(),
+      expiresInMs: HEART_RATE_STALE_MS,
     };
     this.current = snapshot;
+    this.currentZones = zones;
     this.lastSampleAtMs = nowMs;
     return snapshot;
   }
@@ -122,11 +131,20 @@ export class LiveHeartRateStore {
     if (!this.current) return null;
     const age = nowMs - this.lastSampleAtMs;
     if (age < 0 || age >= HEART_RATE_STALE_MS) return null;
-    return this.current;
+    return {
+      ...this.current,
+      expiresInMs: Math.max(1, HEART_RATE_STALE_MS - age),
+    };
+  }
+
+  getFreshZones(nowMs = Date.now()): HeartRateZones {
+    if (this.getFresh(nowMs)) return this.currentZones;
+    return heartRateZonesFromMaxHr(DEFAULT_MAX_HR_BPM);
   }
 
   clear(): void {
     this.current = null;
+    this.currentZones = heartRateZonesFromMaxHr(DEFAULT_MAX_HR_BPM);
     this.lastSampleAtMs = 0;
   }
 }

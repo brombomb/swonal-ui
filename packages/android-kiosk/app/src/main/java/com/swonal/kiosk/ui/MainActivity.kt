@@ -2354,7 +2354,7 @@ class MainActivity : AppCompatActivity() {
         if (binding.btnHeartRatePill.text?.toString() != text) {
             binding.btnHeartRatePill.text = text
         }
-        val tagKey = accentHex ?: "idle_${p.bgElevated}"
+        val tagKey = "${accentHex ?: "idle"}_${p.bgElevated}_${p.textPrimary}"
         if (binding.btnHeartRatePill.tag != tagKey) {
             binding.btnHeartRatePill.tag = tagKey
             if (accentHex != null) {
@@ -2365,7 +2365,7 @@ class MainActivity : AppCompatActivity() {
                     setStroke((1.5f * d).toInt().coerceAtLeast(1), zoneColor)
                 }
                 binding.btnHeartRatePill.background = bg
-                binding.btnHeartRatePill.setTextColor(zoneColor)
+                binding.btnHeartRatePill.setTextColor(p.textPrimary)
             } else {
                 binding.btnHeartRatePill.background = p.elevatedPillDrawable(d, 12f, interactive = true)
                 binding.btnHeartRatePill.setTextColor(p.textMuted)

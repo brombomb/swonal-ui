@@ -1741,7 +1741,7 @@ class SwonalDatabase(
         if (finalSummary == null && heartRate != null && heartRate.first == row.userId) {
             val encoded = SwonalJson.encodeToString(heartRate.second)
             c.prepare(
-                "UPDATE workout_sessions SET heart_rate_summary_json = COALESCE(heart_rate_summary_json, ?), updated_at_ms = ?, dirty_sync = 1 WHERE id = ?"
+                "UPDATE workout_sessions SET heart_rate_summary_json = ?, updated_at_ms = ?, dirty_sync = 1 WHERE id = ?"
             ).useStmt { s ->
                 s.bindText(1, encoded)
                 s.bindLong(2, nowMs)

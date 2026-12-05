@@ -40,7 +40,14 @@ describe('heartRate service', () => {
     expect(snap?.sensorName).toBe('Google Pixel Watch');
 
     expect(store.getFresh(10_000 + HEART_RATE_STALE_MS - 1)?.bpm).toBe(142);
+    expect(store.getFresh(10_000 + HEART_RATE_STALE_MS - 1)?.expiresInMs).toBe(1);
     expect(store.getFresh(10_000 + HEART_RATE_STALE_MS)).toBeNull();
+
+    // Custom maxHr zones are retained while fresh and reset to defaults once stale
+    const customSnap = store.record(142, { maxHr: 160, nowMs: 20_000 });
+    expect(customSnap?.zone).toBe(4);
+    expect(store.getFreshZones(21_000)).toEqual(heartRateZonesFromMaxHr(160));
+    expect(store.getFreshZones(20_000 + HEART_RATE_STALE_MS)).toEqual(heartRateZonesFromMaxHr(DEFAULT_MAX_HR_BPM));
 
     store.clear();
     expect(store.getFresh(10_000)).toBeNull();
