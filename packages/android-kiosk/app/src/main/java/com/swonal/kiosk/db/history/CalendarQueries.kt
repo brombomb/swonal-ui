@@ -29,8 +29,8 @@ data class CalendarMonth(
     val graded: Boolean
 )
 
-/** Volume cut-offs between the shade levels: a day at or below [q1] is level 1, above [q3] level 4. */
-data class ShadeThresholds(val q1: Double, val q2: Double, val q3: Double)
+/** The baseline's daily volumes, sorted ascending, that a day's volume is ranked against. */
+class ShadeScale internal constructor(val sortedVolumes: List<Double>)
 
 /** How workout days are shaded (pure, unit-tested). */
 object CalendarShading {
@@ -46,25 +46,28 @@ object CalendarShading {
     const val MIN_BASELINE_DAYS = 6
 
     /**
-     * Quartile cut-offs of the baseline's daily volumes, or null when they can't grade days: fewer
-     * than [MIN_BASELINE_DAYS] workout days, or no spread (every day the same volume).
+     * The scale to grade days against, or null when it can't grade them: fewer than
+     * [MIN_BASELINE_DAYS] workout days, or a flat history (every day the same volume).
      */
-    fun thresholds(baselineDayVolumes: Collection<Double>): ShadeThresholds? {
+    fun scale(baselineDayVolumes: Collection<Double>): ShadeScale? {
         if (baselineDayVolumes.size < MIN_BASELINE_DAYS) return null
         val sorted = baselineDayVolumes.sorted()
-        // Only a flat history can't be graded; equal quartiles with outliers still split light from heavy days.
-        if (sorted.last() <= sorted.first()) return null
-        fun at(p: Double): Double = sorted[(p * (sorted.size - 1)).toInt()]
-        return ShadeThresholds(at(0.25), at(0.5), at(0.75))
+        return if (sorted.last() <= sorted.first()) null else ShadeScale(sorted)
     }
 
-    /** 1 (light) .. [LEVELS] (heavy) for a workout day's volume; [SINGLE_LEVEL] without [thresholds]. */
-    fun level(volumeLb: Double, thresholds: ShadeThresholds?): Int = when {
-        thresholds == null -> SINGLE_LEVEL
-        volumeLb <= thresholds.q1 -> 1
-        volumeLb <= thresholds.q2 -> 2
-        volumeLb <= thresholds.q3 -> 3
-        else -> 4
+    /**
+     * 1 (light) .. [LEVELS] (heavy) by the volume's mid-rank percentile in [scale] (days below it plus
+     * half the days equal to it), in quarters; [SINGLE_LEVEL] without a scale. Mid-rank keeps tied
+     * days together and still separates a lone light or heavy day from a run of equal ones, which
+     * fixed quartile cut-offs can't when they collapse onto one value.
+     */
+    fun level(volumeLb: Double, scale: ShadeScale?): Int {
+        if (scale == null) return SINGLE_LEVEL
+        val v = scale.sortedVolumes
+        val below = v.count { it < volumeLb }
+        val equal = v.count { it == volumeLb }
+        val percentile = (below + equal / 2.0) / v.size
+        return (1 + (percentile * LEVELS).toInt()).coerceIn(1, LEVELS)
     }
 
     /** [BASELINE_DAYS] local days ending with today, as [fromMs, untilMs). */
@@ -77,10 +80,10 @@ object CalendarShading {
     }
 
     /** Groups a month's workouts by local start day and shades each day. */
-    fun buildDays(monthWorkouts: List<WorkoutSummary>, thresholds: ShadeThresholds?, tz: TimeZone): Map<Int, CalendarDay> =
+    fun buildDays(monthWorkouts: List<WorkoutSummary>, scale: ShadeScale?, tz: TimeZone): Map<Int, CalendarDay> =
         monthWorkouts.groupBy { HistoryCalendar.dayKey(it.startMs, tz) }.mapValues { (day, ws) ->
             val volume = ws.sumOf { it.volumeLb }
-            CalendarDay(day, ws.sortedBy { it.startMs }, volume, level(volume, thresholds))
+            CalendarDay(day, ws.sortedBy { it.startMs }, volume, level(volume, scale))
         }
 }
 
@@ -92,7 +95,7 @@ suspend fun SwonalDatabase.calendarMonth(userId: String, anchorMs: Long, nowMs: 
     val month = HistoryCalendar.periodContaining(HistoryCalendar.PeriodKind.MONTH, anchorMs, tz, Calendar.SUNDAY)
     val (fromMs, untilMs) = CalendarShading.baselineRange(nowMs, tz)
     val baseline = historyDailyTotals(userId, fromMs, untilMs, tz).map { it.totals.volumeLb }
-    val thresholds = CalendarShading.thresholds(baseline)
+    val scale = CalendarShading.scale(baseline)
     val workouts = historyWorkouts(userId, month.startMs, month.endMs)
-    return CalendarMonth(month.startMs, month.endMs, CalendarShading.buildDays(workouts, thresholds, tz), thresholds != null)
+    return CalendarMonth(month.startMs, month.endMs, CalendarShading.buildDays(workouts, scale, tz), scale != null)
 }

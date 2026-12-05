@@ -105,11 +105,12 @@ class CalendarQueriesTest {
 
         val month = db.calendarMonth(alex, t0, t0, utc)
         assertTrue(month.graded)
-        assertEquals(1, month.days.getValue(20261201).level)
+        // Baseline (×100 lb): 1, 2, 2, 3, 4, 5, 6, 8.
+        assertEquals(2, month.days.getValue(20261201).level)
         assertEquals(4, month.days.getValue(20261203).level)
-        // An older month is shaded on the same recent scale (cut-offs 200 / 300 / 500 lb).
+        // An older month is shaded on the same recent scale.
         val nov = db.calendarMonth(alex, t0 - 30 * day, t0, utc)
-        assertEquals(mapOf(20261101 to 3, 20261102 to 2, 20261103 to 1, 20261104 to 1), nov.days.mapValues { it.value.level })
+        assertEquals(mapOf(20261101 to 3, 20261102 to 2, 20261103 to 2, 20261104 to 1), nov.days.mapValues { it.value.level })
     }
 
     @Test
@@ -122,17 +123,27 @@ class CalendarQueriesTest {
     }
 
     @Test
-    fun `thresholds need enough varied days`() {
-        assertNull(CalendarShading.thresholds(listOf(1.0, 2.0, 3.0, 4.0, 5.0)))
-        assertNull(CalendarShading.thresholds(List(10) { 500.0 }))
-        val t = CalendarShading.thresholds((1..8).map { it.toDouble() })!!
-        assertEquals(ShadeThresholds(2.0, 4.0, 6.0), t)
-        assertEquals(listOf(1, 1, 2, 2, 3, 3, 4, 4), (1..8).map { CalendarShading.level(it.toDouble(), t) })
-        assertEquals(1, CalendarShading.level(0.0, t))
+    fun `a scale needs enough days that aren't all the same`() {
+        assertNull(CalendarShading.scale(listOf(1.0, 2.0, 3.0, 4.0, 5.0)))
+        assertNull(CalendarShading.scale(List(10) { 500.0 }))
         assertEquals(CalendarShading.SINGLE_LEVEL, CalendarShading.level(9999.0, null))
-        // Equal quartiles but not a flat history: the heavy day still stands out.
-        val lumpy = CalendarShading.thresholds(listOf(100.0, 100.0, 100.0, 100.0, 100.0, 200.0))!!
-        assertEquals(listOf(1, 4), listOf(100.0, 200.0).map { CalendarShading.level(it, lumpy) })
+    }
+
+    @Test
+    fun `levels are quarters of the mid-rank percentile`() {
+        val even = CalendarShading.scale((1..8).map { it.toDouble() })!!
+        assertEquals(listOf(1, 1, 2, 2, 3, 3, 4, 4), (1..8).map { CalendarShading.level(it.toDouble(), even) })
+        // Outside the baseline's range (e.g. an older month): lightest / heaviest.
+        assertEquals(1, CalendarShading.level(0.0, even))
+        assertEquals(4, CalendarShading.level(100.0, even))
+    }
+
+    @Test
+    fun `a lone light or heavy day stands out from a run of equal days`() {
+        val heavyOutlier = CalendarShading.scale(listOf(100.0, 100.0, 100.0, 100.0, 100.0, 200.0))!!
+        assertEquals(listOf(2, 4), listOf(100.0, 200.0).map { CalendarShading.level(it, heavyOutlier) })
+        val lightOutlier = CalendarShading.scale(listOf(100.0, 200.0, 200.0, 200.0, 200.0, 200.0))!!
+        assertEquals(listOf(1, 3), listOf(100.0, 200.0).map { CalendarShading.level(it, lightOutlier) })
     }
 
     @Test
