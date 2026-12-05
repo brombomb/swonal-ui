@@ -2,10 +2,11 @@ package com.swonal.kiosk.server
 
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.LOAD_REFUSED_ENGAGED
-import com.swonal.kiosk.model.REQUIRE_DISENGAGED
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.UnknownExerciseException
+import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.net.MotorSend
+import com.swonal.kiosk.net.StepLoadStatus
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.util.CryptoCompat
 import com.swonal.kiosk.util.IdleActivityTracker
@@ -16,11 +17,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -498,6 +501,16 @@ class EmbeddedSwonalServer(
     override fun openWebSocket(handshake: IHTTPSession): WebSocket = SwonalWsClient(handshake)
 
     private inner class SwonalWsClient(handshake: IHTTPSession) : WebSocket(handshake) {
+        /**
+         * This client's own replies that the repository makes under its locks (step_load_status), sent
+         * in order from one coroutine: queueing never blocks, and a slow phone never holds a lock.
+         */
+        private val replies = Channel<String>(Channel.UNLIMITED)
+
+        init {
+            scope.launch { for (text in replies) runCatching { send(text) } }
+        }
+
         override fun onOpen() {
             sockets.add(this)
             val ui = repo.uiStateFlow.value
@@ -508,6 +521,8 @@ class EmbeddedSwonalServer(
                         buildJsonObject {
                             put("type", "daemon_status")
                             put("connected", ui.daemonConnected)
+                            // The kiosk holds a Companion's step loads (step_load); server-app doesn't.
+                            put("stepLoads", true)
                         }
                     )
                 )
@@ -555,6 +570,7 @@ class EmbeddedSwonalServer(
             initiatedByRemote: Boolean
         ) {
             sockets.remove(this)
+            replies.close()
             // Crucial Safety Boundary: never turn off Kiosk resistance when a phone Companion disconnects
             // while the Kiosk screen/UI heartbeat is actively running!
             if (sockets.isEmpty() && !repo.isUiAliveForWatchdog() && repo.isWeightCurrentlyEngaged()) {
@@ -611,16 +627,14 @@ class EmbeddedSwonalServer(
                     }
                 }
                 // A name the daemon would reject is ignored, not declared and kept as the lifter's pick.
-                // With require_disengaged it is refused while the weight may be on, and never turns
-                // the weight off; without it, it is a lifter's pick that turns the weight off first.
+                // Every attachment change from a /ws client is taken as if sent with require_disengaged,
+                // flag or not: refused while the weight may be on, and never turning the weight off. A
+                // remote client never cuts the weight for a switch; only the kiosk's own pick does.
                 "set_accessory" -> AccessoryCatalog.normalizeOrNull(obj["accessory"]?.jsonPrimitive?.contentOrNull)
                     ?.let { accessory ->
-                        if (obj[REQUIRE_DISENGAGED]?.jsonPrimitive?.booleanOrNull == true) {
-                            if (repo.setAccessoryUnlessLoaded(accessory) == MotorSend.REFUSED) sendRefusal("set_accessory")
-                        } else {
-                            repo.setAccessory(accessory)
-                        }
+                        if (repo.setAccessoryUnlessLoaded(accessory) == MotorSend.REFUSED) sendRefusal("set_accessory")
                     }
+                "step_load" -> handleStepLoad(obj)
                 "reset_reps" -> repo.resetReps()
                 "set_active_user" -> obj["userId"]?.jsonPrimitive?.contentOrNull?.let { repo.switchUser(it) }
                 "set_partner_mode" -> {
@@ -637,6 +651,63 @@ class EmbeddedSwonalServer(
                 "clear_queued_workout" -> repo.localEngine.clearQueuedWorkout()
                 "music_updated" -> broadcastRawWsFrame(rawText)
             }
+        }
+
+        /**
+         * A step_load: the next step's attachment and weight from a Companion that only asks. Checked
+         * here (a usable id; a known attachment; a weight in range, as a set_weight's); then the
+         * repository sends it now or owes it until the weight is off
+         * ([SwonalRepository.applyRemoteStepLoad]). This client alone hears back, with step_load_status.
+         */
+        private fun handleStepLoad(obj: JsonObject) {
+            val id = (obj["id"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+                ?.takeIf { it.isNotEmpty() && it.length <= StepLoadStatus.ID_MAX }
+            // Refused, but newer than the step load before it, which is dropped (see refuseRemoteStepLoad).
+            fun invalid(message: String) = repo.refuseRemoteStepLoad(
+                StepLoadStatus(id, StepLoadStatus.REFUSED, StepLoadStatus.REASON_INVALID, message), ::reply
+            )
+            if (id == null) return invalid("Invalid step load id: ${obj["id"]}")
+            val rawAccessory = obj["accessory"]?.takeIf { it !is JsonNull }
+            val accessory = rawAccessory?.let { raw ->
+                AccessoryCatalog.normalizeOrNull((raw as? JsonPrimitive)?.contentOrNull)
+                    ?: return invalid("Invalid accessory: $raw")
+            }
+            val hasWeight = listOf("weight_lb", "profile", "modifier_pct").any { obj[it] != null && obj[it] !is JsonNull }
+            var weightLb: Double? = null
+            var profile: String? = null
+            var mod: Int? = null
+            if (hasWeight) {
+                val w = (obj["weight_lb"] as? JsonPrimitive)?.doubleOrNull
+                // Invalid only outside the web client's own range: within it but past the daemon's configured
+                // range, capped to that range, as the kiosk's own step loads are, so the step's attachment still goes.
+                val rangeError = when {
+                    w == null || !w.isFinite() -> "Invalid weight_lb"
+                    else -> WeightLimits().remoteWeightError(w)
+                }
+                if (rangeError != null) return invalid(rangeError)
+                val rawProfile = (obj["profile"] as? JsonPrimitive)?.contentOrNull?.trim()
+                // As set_weight: validated in upper case, sent lower case.
+                profile = rawProfile?.uppercase(Locale.US)?.takeIf { it in VALID_WEIGHT_PROFILES }?.lowercase(Locale.US)
+                if (rawProfile != null && profile == null) return invalid("Invalid weight profile")
+                mod = (obj["modifier_pct"] as? JsonPrimitive)?.intOrNull?.coerceIn(0, 100)
+                weightLb = repo.uiStateFlow.value.weightLimits.clamp(w!!)
+            }
+            if (accessory == null && weightLb == null) return invalid("A step load needs an accessory or a weight_lb")
+            val userId = (obj["userId"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            repo.applyRemoteStepLoad(id, accessory, weightLb, profile, mod, userId, ::reply)
+        }
+
+        /** Queues [status] for this client alone (see [replies]); safe under the repository's locks. */
+        private fun reply(status: StepLoadStatus) {
+            replies.trySend(
+                SwonalJson.encodeToString(buildJsonObject {
+                    put("type", "step_load_status")
+                    put("id", status.id)
+                    put("state", status.state)
+                    status.reason?.let { put("reason", it) }
+                    put("message", status.message)
+                })
+            )
         }
 
         /**
@@ -659,6 +730,7 @@ class EmbeddedSwonalServer(
 
         override fun onException(exception: IOException?) {
             sockets.remove(this)
+            replies.close()
         }
     }
 

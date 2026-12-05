@@ -2906,7 +2906,10 @@ class StepChangeWeightOffTest {
         repo.setWeight(100.0, allowWhileEngaged = false)
         awaitOwedWeight(100.0)
         refuseLoads.set(null)
-        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, accessory = "HANDLES", targetWeightLb = 80.0))
+        // The daemon's own frame, over its socket: the kiosk takes a load as the motor's only from such a frame.
+        daemonSends("""{"type":"telemetry","weight_enabled":true,"accessory":"HANDLES","target_weight_lb":80.0,"link_lost":false}""")
+        withTimeout(5_000) { while (repo.localDaemon.lastLocalTelemetry.value?.targetWeightLb != 80.0) delay(20) }
+        withTimeout(5_000) { while (repo.telemetryFlow.value.targetWeightLb != 80.0) delay(20) }
         // A phone logs Alex's set at 80: Bea's partner weight is 80, the load the motor already has.
         withEmbeddedServer { port ->
             val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId(), weightLb = 80.0)
@@ -4734,7 +4737,7 @@ class StepChangeWeightOffTest {
     }
 
     @Test
-    fun `a Companion attachment pick without the flag still turns the weight off first`() = withRepo {
+    fun `a Companion attachment pick without the flag is refused under load and never cuts the weight`() = withRepo {
         startRoutine()
         withEmbeddedServer { port ->
             val (ws, received) = companion(port)
@@ -4742,11 +4745,479 @@ class StepChangeWeightOffTest {
             clearCommands()
             val disablesBefore = disableRequests()
             ws.send("""{"type":"set_accessory","accessory":"ROPE"}""")
-            withTimeout(5_000) {
-                while ("disable_weight" !in commandTypes() && disableRequests() == disablesBefore) delay(20)
+            val err = received.awaitError()
+            assertEquals("set_accessory", err.str("command"))
+            assertEquals(LOAD_REFUSED_ENGAGED, err.str("code"))
+            delay(200)
+            assertEquals(emptyList<String>(), attachmentCommands())
+            assertTrue("disable_weight" !in commandTypes(), "a Companion cut the weight: ${commandTypes()}")
+            assertEquals(disablesBefore, disableRequests())
+            ws.close(1000, null)
+        }
+    }
+
+    // --- A Companion's step loads (step_load) ---
+
+    /** The step_load_status [id] got with [state] (waits for it). */
+    private suspend fun MutableList<JsonObject>.awaitStepLoad(id: String, state: String): JsonObject =
+        withTimeout(5_000) {
+            while (ofType("step_load_status").none { it.str("id") == id && it.str("state") == state }) delay(20)
+            ofType("step_load_status").last { it.str("id") == id && it.str("state") == state }
+        }
+
+    private fun stepLoad(id: String, accessory: String, weightLb: Double, userId: String? = null): String =
+        """{"type":"step_load","id":"$id","accessory":"$accessory","weight_lb":$weightLb""" +
+            (userId?.let { ""","userId":"$it"""" } ?: "") + "}"
+
+    @Test
+    fun `the embedded server says it holds step loads`() = withRepo {
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            assertEquals(true, received.ofType("daemon_status").first()["stepLoads"]?.jsonPrimitive?.booleanOrNull)
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a Companion's step load with the weight off goes out flagged, attachment first, and is answered sent`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            whileDaemonStreams(weightOn = false) {
+                clearCommands()
+                ws.send(stepLoad("s1", "ROPE", 45.0))
+                val status = received.awaitStepLoad("s1", "sent")
+                assertNull(status["reason"])
+                withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
             }
-            delay(150)
-            assertTrue(received.ofType("error").isEmpty(), "${received.ofType("error")}")
+            assertEquals(listOf("set_accessory:ROPE!", "set_weight:45.0!"), motorLog().take(2))
+            assertTrue("disable_weight" !in commandTypes(), "${commandTypes()}")
+            assertTrue(received.ofType("step_load_status").none { it.str("state") != "sent" }, "${received.ofType("step_load_status")}")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a Companion's step load under load is owed, cuts nothing, and goes out once the weight is off`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            daemonReports(weightOn = true)
+            clearCommands()
+            val disablesBefore = disableRequests()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            val owed = received.awaitStepLoad("s1", "owed")
+            assertEquals("ENGAGED", owed.str("reason"))
+            delay(200)
+            assertEquals(emptyList<JsonObject>(), motorChanges())
+            assertTrue("disable_weight" !in commandTypes(), "a Companion cut the weight: ${commandTypes()}")
+            assertEquals(disablesBefore, disableRequests())
+            assertEquals(45.0, repo.owedWeightForTest())
+
+            // Weight off: the attachment, then the weight, flagged, once.
+            whileDaemonStreams(weightOn = false) {
+                withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+                received.awaitStepLoad("s1", "sent")
+                delay(300)
+            }
+            assertEquals(listOf("set_accessory:ROPE!", "set_weight:45.0!"), motorLog().filter { "ROPE" in it || "45.0" in it })
+            assertNull(repo.owedWeightForTest())
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a Companion's owed step attachment is declared at once, and undeclared if it is dropped`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            daemonReports(weightOn = true)
+            val before = repo.localDaemon.accessoryDeclaration()
+            clearCommands()
+            ws.send(stepLoad("s1", "BAR", 45.0, userId = userId("Alex")))
+            received.awaitStepLoad("s1", "owed")
+            // The daemon holds a button engage until BAR lands, though nothing was sent.
+            withTimeout(5_000) { while (declarations().isEmpty()) delay(20) }
+            assertEquals(listOf<String?>("BAR"), declarations())
+            assertEquals(emptyList<String>(), accessoriesSent())
+
+            // The lifter switches: the step load is dropped, and so is its declaration.
+            switchTo("Bea")
+            daemonReports(weightOn = true)
+            received.awaitStepLoad("s1", "dropped")
+            withTimeout(5_000) { while (declarations().last() == "BAR") delay(20) }
+            assertEquals(false, declarations().last() == "BAR", "${attachmentCommands()} (before: $before)")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a dropped Companion step attachment leaves a declaration the kiosk has since made for it`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            // Reps counted on the bench step, weight off: the Companion's squat step load is owed.
+            listOf(0, 1, 2, 3).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+            daemonReports(weightOn = false)
+            clearCommands()
+            ws.send(stepLoad("s1", "BAR", 45.0, userId = userId("Alex")))
+            received.awaitStepLoad("s1", "owed")
+            withTimeout(5_000) { while (declarations().isEmpty()) delay(20) }
+            assertEquals(listOf<String?>("BAR"), declarations())
+
+            // The lifter moves on at the kiosk to the same squat step: it sends BAR itself, and its own
+            // weight replaces the Companion's.
+            repo.resetReps()
+            repo.stepRoutine(1)
+            assertOnStep(1, "Front Squat")
+            withTimeout(5_000) { while ("BAR" !in accessoriesSent()) delay(20) }
+
+            // The next frame drops the Companion's step load; BAR is the kiosk's own declaration now.
+            daemonReports(weightOn = false, accessory = "BAR")
+            delay(300)
+            assertEquals("BAR", declarations().last(), "${declarations()}")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a Companion step attachment whose delivery found no link is still undeclared when it is dropped`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            daemonReports(weightOn = true)
+            clearCommands()
+            ws.send(stepLoad("s1", "BAR", 45.0, userId = userId("Alex")))
+            received.awaitStepLoad("s1", "owed")
+            withTimeout(5_000) { while (declarations().isEmpty()) delay(20) }
+            assertEquals(listOf<String?>("BAR"), declarations())
+
+            // Weight off, but the delivery finds no link: BAR stays owed.
+            val tries = AtomicInteger()
+            repo.companionPickFindsNoLinkForTest = { it == "BAR" && tries.incrementAndGet() > 0 }
+            try {
+                whileDaemonStreams(weightOn = false) {
+                    withTimeout(5_000) { while (tries.get() == 0) delay(20) }
+                }
+                assertEquals(emptyList<String>(), accessoriesSent())
+                // A newer step load drops it: the declaration from before it is put back.
+                whileDaemonStreams(weightOn = true) {
+                    ws.send("""{"type":"step_load","id":"s2","accessory":"HANDLES"}""")
+                    received.awaitStepLoad("s1", "superseded")
+                }
+            } finally {
+                repo.companionPickFindsNoLinkForTest = null
+            }
+            withTimeoutOrNull(5_000) { while (declarations().last() != "HANDLES") delay(20) }
+            assertEquals("HANDLES", declarations().last(), "${attachmentCommands()}")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a Companion's owed step load waits while reps are counted and while the kiosk is locked`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            listOf(0, 1, 2, 3).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+            assertEquals(3, repo.setRepCountFlow.value)
+            clearCommands()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+
+            // Off, with the set's reps still counted: that set was lifted at the weight the motor kept.
+            whileDaemonStreams(weightOn = false) { delay(500) }
+            assertEquals(3, repo.setRepCountFlow.value)
+            assertEquals(emptyList<JsonObject>(), motorChanges())
+
+            // The reps are reset, but the kiosk is locked: still nothing.
+            repo.resetReps()
+            assertEquals(0, repo.setRepCountFlow.value)
+            setLocked(true)
+            whileDaemonStreams(weightOn = false) { delay(500) }
+            assertEquals(emptyList<JsonObject>(), motorChanges())
+
+            setLocked(false)
+            whileDaemonStreams(weightOn = false) {
+                withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+            }
+            assertEquals(listOf("set_accessory:ROPE!", "set_weight:45.0!"), motorLog().take(2))
+            received.awaitStepLoad("s1", "sent")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a Companion's step load with the weight off waits while the set shown has reps not logged`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            listOf(0, 1, 2, 3).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+            whileDaemonStreams(weightOn = false) { delay(300) }
+            assertEquals(3, repo.setRepCountFlow.value)
+            val targetBefore = repo.telemetryFlow.value.targetWeightLb
+            clearCommands()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            // The set was lifted at the motor's load and is logged at the target shown: nothing changes it yet.
+            assertEquals("SET_UNLOGGED", received.awaitStepLoad("s1", "owed").str("reason"))
+            whileDaemonStreams(weightOn = false) { delay(300) }
+            assertEquals(emptyList<JsonObject>(), motorChanges())
+            assertEquals(targetBefore, repo.telemetryFlow.value.targetWeightLb)
+
+            // Logged (reps reset): it goes out.
+            repo.resetReps()
+            whileDaemonStreams(weightOn = false) {
+                withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+            }
+            assertEquals(listOf("set_accessory:ROPE!", "set_weight:45.0!"), motorLog().take(2))
+            received.awaitStepLoad("s1", "sent")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `an engage while a Companion's step attachment is owed sends that attachment ahead of the enable`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            // Reps counted on the bench's handles, weight off: the Companion's bar step is owed and declared.
+            listOf(0, 1, 2, 3).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+            whileDaemonStreams(weightOn = false) { delay(300) }
+            clearCommands()
+            ws.send(stepLoad("s1", "BAR", 45.0, userId = userId("Alex")))
+            assertEquals("SET_UNLOGGED", received.awaitStepLoad("s1", "owed").str("reason"))
+
+            // Weight On (not a button, which the declaration would hold): the set must start on the bar.
+            whileDaemonStreams(weightOn = false) {
+                repo.toggleWeight()
+                withTimeout(5_000) { while ("enable_weight" !in motorLog()) delay(20) }
+            }
+            val log = motorLog()
+            val enableAt = log.indexOf("enable_weight")
+            assertTrue(log.indexOfFirst { it.startsWith("set_accessory:BAR") } in 0 until enableAt, "$log")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a Companion's step attachment the motor has still replaces one the kiosk owes for its own step`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            // The kiosk's own step change to the bar is refused under load: BAR is owed, the motor stays on HANDLES.
+            refuseLoads.set(LOAD_REFUSED_ENGAGED)
+            repo.stepRoutine(1)
+            withTimeout(5_000) { while (repo.pendingAttachmentResendForTest() != "BAR") delay(20) }
+            refuseLoads.set(null)
+            daemonReports(weightOn = true)
+
+            // A Companion on a HANDLES step asks for HANDLES, which the motor reports: it is newer than the owed BAR.
+            clearCommands()
+            ws.send(stepLoad("s1", "HANDLES", 45.0))
+            received.awaitStepLoad("s1", "owed")
+            whileDaemonStreams(weightOn = false) {
+                withTimeout(10_000) { while (commands("set_weight").isEmpty()) delay(20) }
+                delay(500)
+            }
+            received.awaitStepLoad("s1", "sent")
+            assertTrue(accessoriesSent().none { it == "BAR" }, "the older BAR went out over the step's HANDLES: ${motorLog()}")
+            assertEquals("set_weight:45.0!", motorLog().last { it.startsWith("set_weight") })
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `attachment-only step loads never take over or drop a weight the kiosk owes`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            // The kiosk's own step change is refused under load: its weight (30 lb) is owed.
+            refuseLoads.set(LOAD_REFUSED_ENGAGED)
+            repo.stepRoutine(1)
+            awaitOwedWeight(30.0)
+            refuseLoads.set(null)
+            daemonReports(weightOn = true)
+
+            // A Companion picks two exercises with no suggested weight: attachment-only step loads.
+            ws.send("""{"type":"step_load","id":"a1","accessory":"ROPE"}""")
+            received.awaitStepLoad("a1", "owed")
+            ws.send("""{"type":"step_load","id":"a2","accessory":"HANDLES"}""")
+            received.awaitStepLoad("a1", "superseded")
+            received.awaitStepLoad("a2", "owed")
+            assertEquals(30.0, repo.owedWeightForTest(), "a step load with no weight dropped the kiosk's owed weight")
+
+            clearCommands()
+            whileDaemonStreams(weightOn = false, accessory = "BAR") {
+                withTimeout(10_000) { while (commands("set_weight").isEmpty()) delay(20) }
+                delay(300)
+            }
+            assertEquals(listOf("set_weight:30.0!"), motorLog().filter { it.startsWith("set_weight") })
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a step load repeating a weight the daemon just refused stays owed, not taken as on the motor`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            // A handle press engaged the weight just before the step's weight ran: the daemon refuses it. The kiosk
+            // shows 60 lb (it shows a weight as it sends it) though the motor kept its load.
+            // Live frames read the weight off; then none arrives until the end, so nothing replaces what is shown.
+            whileDaemonStreams(weightOn = false) { delay(100) }
+            refuseLoads.set(LOAD_REFUSED_ENGAGED)
+            clearCommands()
+            ws.send(stepLoad("s1", "HANDLES", 60.0))
+            awaitOwedWeight(60.0)
+            refuseLoads.set(null)
+            assertEquals(60.0, repo.telemetryFlow.value.targetWeightLb)
+
+            // The Companion asks for the same step again before the weight is reloaded.
+            ws.send(stepLoad("s2", "HANDLES", 60.0))
+            received.awaitStepLoad("s2", "owed")
+            assertEquals(60.0, repo.owedWeightForTest(), "the refused weight was taken as the motor's and dropped")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a newer step load or the lifter's own weight supersedes an owed step load`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            daemonReports(weightOn = true)
+            clearCommands()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+            ws.send(stepLoad("s2", "BAR", 50.0))
+            received.awaitStepLoad("s1", "superseded")
+            received.awaitStepLoad("s2", "owed")
+            assertEquals(50.0, repo.owedWeightForTest())
+
+            // The lifter's own +/- on the kiosk is newer than the step's load: none of it goes out.
+            repo.setWeight(35.0)
+            daemonReports(weightOn = true)
+            received.awaitStepLoad("s2", "superseded")
+            whileDaemonStreams(weightOn = false) { delay(500) }
+            val stale = motorLog().filter { "ROPE" in it || "BAR" in it || "45.0" in it || "50.0" in it }
+            assertEquals(emptyList<String>(), stale)
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a newer step load refused with no motor drops the owed one before it`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            daemonReports(weightOn = true)
+            clearCommands()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+            dropLink()
+            ws.send(stepLoad("s2", "BAR", 50.0))
+            assertEquals("NO_MOTOR", received.awaitStepLoad("s2", "refused").str("reason"))
+            received.awaitStepLoad("s1", "superseded")
+            assertNull(repo.owedWeightForTest())
+
+            // The link is back with the weight off: the older step's load never goes out.
+            restoreLink()
+            whileDaemonStreams(weightOn = false) { delay(500) }
+            val stale = motorLog().filter { "ROPE" in it || "BAR" in it || "45.0" in it || "50.0" in it }
+            assertEquals(emptyList<String>(), stale)
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a newer step load refused as invalid drops the owed one before it`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            daemonReports(weightOn = true)
+            clearCommands()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+            ws.send(stepLoad("s2", "NOT_AN_ATTACHMENT", 50.0))
+            assertEquals("INVALID", received.awaitStepLoad("s2", "refused").str("reason"))
+            received.awaitStepLoad("s1", "superseded")
+            assertNull(repo.owedWeightForTest())
+            whileDaemonStreams(weightOn = false) { delay(500) }
+            assertEquals(emptyList<String>(), motorLog().filter { "ROPE" in it || "45.0" in it })
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a lifter switch drops an owed step load, and one for another lifter is dropped at once`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            ws.send(stepLoad("s0", "ROPE", 45.0, userId = userId("Bea")))
+            assertEquals("USER_CHANGED", received.awaitStepLoad("s0", "dropped").str("reason"))
+
+            daemonReports(weightOn = true)
+            clearCommands()
+            ws.send(stepLoad("s1", "ROPE", 45.0, userId = userId("Alex")))
+            received.awaitStepLoad("s1", "owed")
+            switchTo("Bea")
+            daemonReports(weightOn = true)
+            assertEquals("USER_CHANGED", received.awaitStepLoad("s1", "dropped").str("reason"))
+            whileDaemonStreams(weightOn = false) { delay(500) }
+            assertEquals(emptyList<String>(), motorLog().filter { "ROPE" in it || "45.0" in it })
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a step load with a bad id, attachment or weight is refused as invalid`() = withRepo {
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            ws.send("""{"type":"step_load","accessory":"ROPE"}""")
+            ws.send("""{"type":"step_load","id":"a","accessory":"TRAPEZE"}""")
+            ws.send("""{"type":"step_load","id":"b","weight_lb":9999}""")
+            ws.send("""{"type":"step_load","id":"c"}""")
+            withTimeout(5_000) { while (received.ofType("step_load_status").size < 4) delay(20) }
+            val statuses = received.ofType("step_load_status")
+            assertEquals(listOf("refused"), statuses.map { it.str("state") }.distinct())
+            assertEquals(listOf("INVALID"), statuses.map { it.str("reason") }.distinct())
+            assertTrue(statuses.first()["id"] is JsonNull, "${statuses.first()}")
+            assertEquals(listOf("a", "b", "c"), statuses.drop(1).map { it.str("id") })
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a step load past the daemon's weight range is capped to it, and its attachment still goes out`() = withRepo {
+        // The daemon caps resistance at 60 lb; the Companion's step asks for 150.
+        healthJson.set("""{"minimum_resistance_lb":5,"maximum_resistance_lb":60}""")
+        startRepo()
+        withTimeout(5_000) { while (repo.uiStateFlow.value.weightLimits.maxLb != 60.0) delay(20) }
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            whileDaemonStreams(weightOn = false) {
+                clearCommands()
+                ws.send(stepLoad("s1", "BAR", 150.0))
+                received.awaitStepLoad("s1", "sent")
+                withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+            }
+            assertEquals(listOf("set_accessory:BAR!", "set_weight:60.0!"), motorLog().take(2))
             ws.close(1000, null)
         }
     }
