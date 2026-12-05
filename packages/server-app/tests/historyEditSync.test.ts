@@ -4,6 +4,7 @@ import { DEFAULT_USERS } from '../prisma/seed';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
 import { getUserStrengthHistory, getUserWorkouts } from '../src/server/mcp/mcpServer';
+import { MAX_HISTORY_MS } from '../src/server/routes/syncRoutes';
 
 // PR 14b: sync carries history edits and deletion marks (update-if-newer on each row's revision),
 // recomputes workout volume from live sets, and server reads leave deleted rows out.
@@ -325,7 +326,7 @@ describe('History edits and deletion marks over sync', () => {
     expect(body.setLogs.find((x) => x.id === a)).toMatchObject({ deletedAtMs: t0 + 60_000, revisionMs: t0 + 60_000 });
   });
 
-  it("refuses a push with a mark or revision outside the kiosk's integer range, and a pull clamps a stored one", async () => {
+  it('caps marks and revisions at year 9999, so a kiosk re-stamping a capped row (+1) is still accepted', async () => {
     const sid = newSession('range');
     const a = `edit-sync-range-${stamp}`;
     for (const bad of [Number.MAX_SAFE_INTEGER + 2, 1e300]) {
@@ -341,18 +342,36 @@ describe('History edits and deletion marks over sync', () => {
       expect(res.status).toBe(400);
     }
     expect(await prisma.workoutSession.findUnique({ where: { id: sid } })).toBeNull();
-    expect(await prisma.setLog.findUnique({ where: { id: a } })).toBeNull();
 
-    // A value stored some other way still goes out within range, and still deleted.
-    await push({ sessions: [session(sid, { revisionMs: t0 })], setLogs: [set(a, sid, { revisionMs: t0 + 60_000 })] });
+    // The largest exact value is accepted and stored capped.
+    await push({
+      sessions: [session(sid, { revisionMs: Number.MAX_SAFE_INTEGER })],
+      setLogs: [set(a, sid, { revisionMs: Number.MAX_SAFE_INTEGER, deletedAtMs: Number.MAX_SAFE_INTEGER })],
+    });
+    expect(await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).toMatchObject({
+      revisionMs: MAX_HISTORY_MS,
+      deletedAtMs: MAX_HISTORY_MS,
+    });
+    expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id: sid } })).revisionMs).toBe(MAX_HISTORY_MS);
+
+    // A kiosk pulls the cap, keeps its workout in progress (revision + 1) and pushes it back: accepted.
+    const pulled = (await (await fetch(`${baseUrl}/api/sync/pull?since=0`)).json()) as {
+      sessions: Array<{ id: string; revisionMs: number }>;
+      setLogs: Array<{ id: string; deletedAtMs: number | null; revisionMs: number }>;
+    };
+    expect(pulled.setLogs.find((x) => x.id === a)).toMatchObject({ deletedAtMs: MAX_HISTORY_MS, revisionMs: MAX_HISTORY_MS });
+    const bumped = pulled.sessions.find((x) => x.id === sid)!.revisionMs + 1;
+    await push({
+      sessions: [session(sid, { revisionMs: bumped, deletedAtMs: null })],
+      setLogs: [set(a, sid, { revisionMs: bumped, deletedAtMs: null })],
+    });
+
+    // A value stored some other way still goes out capped, and still deleted.
     await prisma.setLog.update({ where: { id: a }, data: { revisionMs: 1e300, deletedAtMs: 1e300 } });
     const body = (await (await fetch(`${baseUrl}/api/sync/pull?since=0`)).json()) as {
       setLogs: Array<{ id: string; deletedAtMs: number | null; revisionMs: number }>;
     };
-    expect(body.setLogs.find((x) => x.id === a)).toMatchObject({
-      deletedAtMs: Number.MAX_SAFE_INTEGER,
-      revisionMs: Number.MAX_SAFE_INTEGER,
-    });
+    expect(body.setLogs.find((x) => x.id === a)).toMatchObject({ deletedAtMs: MAX_HISTORY_MS, revisionMs: MAX_HISTORY_MS });
   });
 
   it('REST completion completes a live workout with only its live sets', async () => {

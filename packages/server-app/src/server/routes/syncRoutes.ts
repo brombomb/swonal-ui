@@ -156,11 +156,15 @@ const SyncTemplateSchema = z.object({
 // deletedAtMs is then authoritative (null = live), and its row wins over the stored one only when
 // revisionMs is newer. A peer without revisionMs (an older kiosk) is append-only as before, so a
 // missing field never resets an edit or a mark.
-// Whole milliseconds only (truncated), within the integers JSON numbers carry exactly (far inside a
-// kiosk's 64-bit Long): kiosks decode both as integers, so a fractional or out-of-range value stored
-// here would make every kiosk's pull of the bundle fail. A push with one is refused; pulls clamp too.
-const wholeMs = z.number().nonnegative().max(Number.MAX_SAFE_INTEGER).transform((v) => Math.trunc(v));
-const wireMs = (v: number): number => Math.min(Math.trunc(v), Number.MAX_SAFE_INTEGER);
+// Whole milliseconds only (truncated): kiosks decode both as integers (Long), so a fractional value
+// stored here would make every kiosk's pull of the bundle fail. Stored values are capped at the end of
+// year 9999 (no real clock gets there), far below the integers JSON numbers carry exactly: a kiosk
+// re-stamps a row it must keep (revision + 1, the workout in progress) and pushes it back, and that
+// bumped value must still be accepted, or every later push would be refused. A value past the exact
+// range is refused; pulls apply the same cap.
+export const MAX_HISTORY_MS = 253402300799999; // 9999-12-31T23:59:59.999Z
+const wireMs = (v: number): number => Math.min(Math.trunc(v), MAX_HISTORY_MS);
+const wholeMs = z.number().nonnegative().max(Number.MAX_SAFE_INTEGER).transform(wireMs);
 const historyEditFields = {
   deletedAtMs: wholeMs.nullable().optional(),
   revisionMs: wholeMs.nullable().optional(),
