@@ -124,10 +124,11 @@ export async function ensureUserColumns(
 
 /**
  * The startup column upgrades, shared by the HTTP server and the MCP stdio entry so they fail the
- * same way. A failed Exercise upgrade is logged and startup continues (the server still runs on the
- * columns it has). A failed SetLog, WorkoutSession or User upgrade is fatal: without the SetLog and
- * WorkoutSession columns every set and workout read and write would fail, and without User.weekStart
- * every user read would, until the next restart, so it rethrows and the caller doesn't start.
+ * same way. A failed Exercise or WorkoutTemplate upgrade is logged and startup continues (the
+ * server still runs on the columns it has). A failed SetLog, WorkoutSession or User upgrade is
+ * fatal: without the SetLog and WorkoutSession columns every set and workout read and write would
+ * fail, and without User.weekStart every user read would, until the next restart, so it rethrows
+ * and the caller doesn't start.
  */
 export async function runStartupSchemaUpgrades(
   client: PrismaClient,
@@ -138,6 +139,11 @@ export async function runStartupSchemaUpgrades(
     await ensureExerciseColumns(client, log);
   } catch (err) {
     logError('[schema] adding Exercise columns failed:', err);
+  }
+  try {
+    await ensureTemplateColumns(client, log);
+  } catch (err) {
+    logError('[schema] adding WorkoutTemplate columns failed:', err);
   }
   try {
     await ensureSetLogColumns(client, log);
@@ -157,4 +163,47 @@ export async function runStartupSchemaUpgrades(
     logError('[schema] adding User columns failed; not starting:', err);
     throw err;
   }
+}
+
+/** WorkoutTemplate columns added after the first release, as `prisma db push` creates them (nullable). */
+const TEMPLATE_COLUMNS: ReadonlyArray<readonly [name: string, sqlType: string]> = [['archivedAt', 'DATETIME']];
+
+/**
+ * Adds any missing WorkoutTemplate column from [TEMPLATE_COLUMNS], like [ensureExerciseColumns]:
+ * nullable, so existing routines read as "not archived". Never drops or changes a column. Returns
+ * the columns added. A database without the table is left alone.
+ */
+export async function ensureTemplateColumns(
+  client: PrismaClient,
+  log: (message: string) => void = console.log
+): Promise<string[]> {
+  const columns = await client.$queryRawUnsafe<Array<{ name: string }>>('PRAGMA table_info("WorkoutTemplate")');
+  if (columns.length === 0) return [];
+  const present = new Set(columns.map((c) => c.name));
+  const added: string[] = [];
+  for (const [name, sqlType] of TEMPLATE_COLUMNS) {
+    if (present.has(name)) continue;
+    try {
+      // Fixed names from the list above, never user input.
+      await client.$executeRawUnsafe(`ALTER TABLE "WorkoutTemplate" ADD COLUMN "${name}" ${sqlType}`);
+      added.push(name);
+    } catch (err) {
+      // The other process (HTTP server or MCP stdio) added it between the check and here.
+      if (!/duplicate column/i.test(String(err))) throw err;
+    }
+  }
+  if (added.length > 0) log(`[schema] added WorkoutTemplate columns: ${added.join(', ')}`);
+  // The index behind lastCompletedAt (WorkoutSession @@index([templateId, completedAt])), as
+  // `db push` names it. IF NOT EXISTS: the other process may add it at the same time.
+  const sessions = await client.$queryRawUnsafe<Array<{ name: string }>>('PRAGMA table_info("WorkoutSession")');
+  const index = await client.$queryRawUnsafe<Array<{ name: string }>>(
+    `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'WorkoutSession_templateId_completedAt_idx'`
+  );
+  if (sessions.length > 0 && index.length === 0) {
+    await client.$executeRawUnsafe(
+      'CREATE INDEX IF NOT EXISTS "WorkoutSession_templateId_completedAt_idx" ON "WorkoutSession"("templateId", "completedAt")'
+    );
+    log('[schema] added index WorkoutSession_templateId_completedAt_idx');
+  }
+  return added;
 }
