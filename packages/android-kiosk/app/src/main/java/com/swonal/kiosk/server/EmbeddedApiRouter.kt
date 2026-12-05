@@ -581,6 +581,7 @@ class EmbeddedApiRouter(
             restSeconds = b["restSeconds"]?.jsonPrimitive?.intOrNull ?: 60
         )
         repo.refreshAppState()
+        repo.noteSetLoggedElsewhere(res)
         repo.notifyDirtySync()
         return jsonOk(SwonalJson.encodeToString(res), Status.CREATED)
     }

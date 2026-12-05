@@ -4918,6 +4918,31 @@ class SwonalRepository(
         _uiStateFlow.update { it.copy(musicError = null) }
     }
 
+    /**
+     * PR 13: a set logged outside the kiosk's own Complete Set path (the companion, through the
+     * embedded API) gets the same celebration or "First time!" note, and a PR of the active workout
+     * joins its summary list. The kiosk's own path does this in its set logging, so each set
+     * celebrates once. The lock check is where the effect is shown (MainActivity).
+     */
+    fun noteSetLoggedElsewhere(resp: SetLogResponse) {
+        if (!resp.newPr && !resp.firstTime) return
+        val ui = _uiStateFlow.value
+        val set = resp.setLog
+        val lifter = ui.users.firstOrNull { it.id == set.userId } ?: return
+        val exerciseName = ui.exercises.firstOrNull { it.id == set.exerciseId }?.name
+            ?: set.exercise?.name ?: return
+        if (resp.newPr && set.sessionId == ui.sessionState.activeSessionId) {
+            val hit = PrHit(
+                exerciseName, Units.estimateEpley1Rm(set.weightLb, set.repsCompleted), set.weightLb,
+                set.repsCompleted, userId = lifter.id, lifterName = lifter.name
+            )
+            _uiStateFlow.update { it.copy(sessionPrHits = it.sessionPrHits + hit) }
+        }
+        celebrationFor(ui, lifter, exerciseName, set.weightLb, set.repsCompleted, resp)?.let {
+            _effectsFlow.tryEmit(KioskEffect.CelebratePr(it))
+        }
+    }
+
     /** PR 13: what to show for a logged set, judged by the PR log (null: an ordinary set). */
     private fun celebrationFor(
         ui: KioskUiState,

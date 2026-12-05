@@ -180,6 +180,8 @@ class LocalWorkoutEngineTest {
         val bench = state.exercises.first { it.name == "Bench Press" }
         val session = engine.createSession(alex.id, templateId = null)
         fun log(n: Int, w: Double, reps: Int, mode: String = "standard") = runBlocking {
+            // Sets in the same millisecond replay in set-id order (random): keep them in log order.
+            Thread.sleep(5)
             engine.logSet(sessionId = session.id, userId = alex.id, exerciseId = bench.id, setNumber = n,
                 mode = mode, weightLb = w, repsCompleted = reps, restSeconds = 0)
         }

@@ -93,6 +93,8 @@ class MainActivity : AppCompatActivity() {
 
     private var currentPalette: SwonalPalette = SwonalThemeTokens.resolve("dark", "#00F0FF")
     private var prCelebration: PrCelebrationOverlay? = null
+    /** A workout summary that arrived while the kiosk was locked; shown once it unlocks. */
+    private var pendingWorkoutSummary: KioskEffect.ShowWorkoutSummary? = null
     private var lastPaletteKey: String = ""
     private var lastUsersKey: String = ""
     private var lastMediaUrl: String? = null
@@ -456,6 +458,10 @@ class MainActivity : AppCompatActivity() {
             if (inlineVoiceActive && !inlineVoiceLoading) p.successText else p.textPrimary
         )
         binding.tvVoiceControl.text = if (inlineVoiceLoading) "..." else "Voice"
+    }
+
+    private fun showWorkoutSummary(effect: KioskEffect.ShowWorkoutSummary) {
+        showDialogOnce("summary") { PostWorkoutSummaryDialog.newInstance(effect.session, effect.prHits) }
     }
 
     override fun onDestroy() {
@@ -1005,8 +1011,12 @@ class MainActivity : AppCompatActivity() {
                                 app.soundEngine.play(effect.cue)
                             }
                             is KioskEffect.ShowWorkoutSummary -> {
-                                showDialogOnce("summary") {
-                                    PostWorkoutSummaryDialog.newInstance(effect.session, effect.prHits)
+                                // Locked: its own window would sit above the scrim with the PRs and
+                                // lifter names, so it waits for the unlock (renderDiscreteUiState).
+                                if (repo.uiStateFlow.value.authRequired) {
+                                    pendingWorkoutSummary = effect
+                                } else {
+                                    showWorkoutSummary(effect)
                                 }
                             }
                             is KioskEffect.ShowMessage -> {
@@ -1251,7 +1261,11 @@ class MainActivity : AppCompatActivity() {
     private fun renderDiscreteUiState(ui: KioskUiState, telemetry: TelemetryFrame) {
         // 1. Opaque Auth Lock Privacy Scrim + Dialog
         binding.authLockScrim.visibility = if (ui.authRequired) View.VISIBLE else View.GONE
-        if (ui.authRequired) prCelebration?.dismiss()
+        if (ui.authRequired) {
+            prCelebration?.dismiss()
+        } else {
+            pendingWorkoutSummary?.let { pendingWorkoutSummary = null; showWorkoutSummary(it) }
+        }
         if (ui.authRequired) {
             showDialogOnce("auth_lock") { AuthLockDialog() }
         }
