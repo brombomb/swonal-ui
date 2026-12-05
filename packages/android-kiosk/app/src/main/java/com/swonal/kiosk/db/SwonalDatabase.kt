@@ -642,7 +642,13 @@ class SwonalDatabase(
             if (s.step()) readUserFromRow(s) else null
         } ?: return@withTx null
 
-        val nowMs = System.currentTimeMillis()
+        // Strictly after the stored revision, so two saves in the same millisecond (or after the
+        // clock steps back) still order: a refresh compares revisions to keep the newer copy.
+        val storedMs = c.prepare("SELECT updated_at_ms FROM users WHERE id = ?").useStmt { s ->
+            s.bindText(1, userId)
+            if (s.step()) s.getLong(0) else 0L
+        }
+        val nowMs = maxOf(System.currentTimeMillis(), storedMs + 1)
         val nowIso = IsoTime.formatUtc(nowMs)
         val updated = existing.copy(
             name = name ?: existing.name,
