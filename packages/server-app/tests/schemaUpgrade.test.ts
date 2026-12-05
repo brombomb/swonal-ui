@@ -5,7 +5,7 @@ import path from 'path';
 import { PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CATALOG_EXERCISES, reconcileExerciseCatalog } from '../src/server/services/exerciseCatalog';
-import { ensureExerciseColumns, ensureSetLogColumns } from '../src/server/services/schemaUpgrade';
+import { ensureExerciseColumns, ensureSetLogColumns, runStartupSchemaUpgrades } from '../src/server/services/schemaUpgrade';
 
 const SERVER_DIR = path.resolve(__dirname, '..');
 const ADDED = ['catalogKey', 'catalogRev', 'catalogHash', 'catalogAppliedAt', 'muscleGroups', 'place', 'sides', 'tracking'];
@@ -89,5 +89,29 @@ describe('Exercise columns added at startup (no prisma db push)', () => {
   it('the catalog then applies on the upgraded table', async () => {
     const result = await reconcileExerciseCatalog(db, { log: { log: () => {}, warn: () => {} } });
     expect(result).toMatchObject({ inserted: CATALOG_EXERCISES.length, errors: [] });
+  });
+});
+
+// Both entry points (HTTP and MCP stdio) run these; a SetLog failure must stop startup in both.
+describe('runStartupSchemaUpgrades', () => {
+  const failingClient = (failOn: 'Exercise' | 'SetLog') =>
+    ({
+      $queryRawUnsafe: async (sql: string) => {
+        if (sql.includes(`"${failOn}"`)) throw new Error(`locked: ${failOn}`);
+        return [{ name: 'id' }];
+      },
+      $executeRawUnsafe: async () => 0,
+    }) as unknown as PrismaClient;
+  const quiet = () => {};
+
+  it('rethrows a failed SetLog upgrade', async () => {
+    await expect(runStartupSchemaUpgrades(failingClient('SetLog'), quiet, quiet)).rejects.toThrow('locked: SetLog');
+  });
+
+  it('logs a failed Exercise upgrade and carries on to SetLog', async () => {
+    const errors: string[] = [];
+    const client = failingClient('Exercise');
+    await expect(runStartupSchemaUpgrades(client, quiet, (m) => errors.push(m))).resolves.toBeUndefined();
+    expect(errors).toEqual(['[schema] adding Exercise columns failed:']);
   });
 });

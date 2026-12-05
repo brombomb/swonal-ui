@@ -194,8 +194,8 @@ would never reach the server or other devices.
 - **Server columns** are nullable so `prisma db push` (run by Docker on start) adds them without
   data loss. If brombomb/swonal-ui#103 lands first, use its startup column helper too.
   Outside Docker (no `db push`), the startup helper adds them; if adding `SetLog.userId` fails,
-  HTTP startup stops rather than serving set writes that would fail (the MCP stdio entry point,
-  which doesn't write sets, only logs it).
+  startup stops (HTTP server and MCP stdio entry alike, via `runStartupSchemaUpgrades`) rather than
+  serving set reads and writes that would fail.
 - **New kiosk columns** use the existing `ensureColumnUnlocked`; back-fills are idempotent
   (`WHERE … IS NULL`). The PR-log rebuild is guarded by a version flag in `app_settings`.
 - **History never reads `workout_sessions.total_volume` or `personal_records`.** Both are merged
