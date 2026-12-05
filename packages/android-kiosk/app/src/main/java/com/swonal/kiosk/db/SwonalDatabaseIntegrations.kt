@@ -967,7 +967,19 @@ suspend fun SwonalDatabase.applyPulledSync(
     }
 
     val touchedSessions = mutableSetOf<String>()
+    // A lifter must name a profile this kiosk has (deleted ones count; the pull's users are merged
+    // above, and the server sends the profile of every lifter its sets name). "" or an id with no
+    // profile is stored as no lifter, i.e. the inferred session owner, never as a recorded lifter.
+    val knownLifters = mutableMapOf<String, Boolean>()
+    fun knownLifter(id: String?): String? {
+        if (id.isNullOrBlank()) return null
+        val known = knownLifters.getOrPut(id) {
+            c.prepare("SELECT 1 FROM users WHERE id = ?").useStmt { q -> q.bindText(1, id); q.step() }
+        }
+        return id.takeIf { known }
+    }
     for (sl in pull.setLogs) {
+        val lifter = knownLifter(sl.userId)
         c.prepare(
             """
             INSERT INTO set_logs(
@@ -988,7 +1000,7 @@ suspend fun SwonalDatabase.applyPulledSync(
             s.bindInt(4, sl.setNumber); s.bindText(5, sl.mode); s.bindInt(6, sl.modifierPct)
             s.bindDouble(7, sl.weightLb); s.bindInt(8, sl.repsCompleted); s.bindDouble(9, sl.volumeLb)
             if (sl.rpe != null) s.bindDouble(10, sl.rpe) else s.bindNull(10)
-            s.bindText(11, sl.timestamp); s.bindLong(12, sl.updatedAtMs); bindNullableText(s, 13, sl.userId?.takeIf { it.isNotBlank() }) // "" means no lifter
+            s.bindText(11, sl.timestamp); s.bindLong(12, sl.updatedAtMs); bindNullableText(s, 13, lifter)
             s.step()
         }
         touchedSessions += sl.sessionId

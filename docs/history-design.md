@@ -194,7 +194,10 @@ would never reach the server or other devices.
   It does check that the lifter is a profile it has (soft-deleted ones count): an unknown one is
   stored as none, so reads fall back to the session owner and a later push can still fill it. A
   kiosk therefore sends the unchanged profile of every set lifter it pushes in `lifterProfiles`,
-  which the server only uses to create a missing profile, never to merge over one it has.
+  which the server only uses to create a missing profile, never to merge over one it has. The
+  created profile keeps the snapshot's version, and a pull adds the profile of every lifter its sets
+  name. A kiosk stores a pulled or restored lifter only if it has that profile; otherwise the set is
+  the inferred owner's.
   The REST set route (`POST /sessions/:id/sets`, on both engines) refuses an explicit `userId`
   that isn't a live profile, the session owner included.
   Without a `userId`, both engines use the active lifter only for the active session, otherwise

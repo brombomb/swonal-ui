@@ -224,6 +224,26 @@ class SetLifterDbTest {
     }
 
     @Test
+    fun `a restored lifter that names no profile is stored as the inferred owner`() = runBlocking {
+        val f = fixture(SwonalDatabase(":memory:"))
+        try {
+            f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(f.pulledSet("ghost-lifter", "no-such-profile"))))
+            val stored = f.db.storedLifters()["ghost-lifter"]!!.first
+            assertEquals(f.alex, stored)
+            val inferred = runBlocking {
+                f.db.withDb { c ->
+                    c.prepare("SELECT user_id_inferred FROM set_logs WHERE id = 'ghost-lifter'").useStmt { s -> s.step(); s.getInt(0) }
+                }
+            }
+            assertEquals(1, inferred)
+            // Never exported or pushed as a recorded lifter.
+            assertEquals(null, f.db.exportRestoreBundle().setLogs.first { it.id == "ghost-lifter" }.userId)
+        } finally {
+            f.db.close()
+        }
+    }
+
+    @Test
     fun `an empty pulled or restored lifter counts as none`() = runBlocking {
         val f = fixture(SwonalDatabase(":memory:"))
         try {

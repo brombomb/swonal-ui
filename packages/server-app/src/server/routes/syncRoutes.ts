@@ -305,12 +305,18 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         friends: 0,
       };
       const rejectedTemplates: Array<{ id: string; name: string; unknownExerciseIds: string[] }> = [];
+      // Demo-PiP lives in the runtime settings file, not the database: written only after the
+      // transaction commits, so a rolled-back push leaves it unchanged.
+      const demoPipWrites: Array<[string, boolean]> = [];
 
       await prisma.$transaction(async (tx) => {
         // 1. Users (LWW)
-        const createUser = async (u: (typeof bundle.users)[number]) => {
+        // keepVersion: store the snapshot's own version instead of the insert time, so it never wins
+        // last-write-wins over a newer edit on the kiosk that sent it.
+        const createUser = async (u: (typeof bundle.users)[number], keepVersion = false) => {
           await tx.user.create({
             data: {
+              ...(keepVersion ? { updatedAt: new Date(u.updatedAtMs) } : {}),
               id: u.id,
               name: u.name,
               avatarColor: u.avatarColor,
@@ -326,7 +332,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
               deletedAt: u.deletedAtMs ? new Date(u.deletedAtMs) : null,
             },
           });
-          setDemoPipEnabled(u.id, u.demoPipEnabled);
+          demoPipWrites.push([u.id, u.demoPipEnabled]);
           acceptedCounts.users += 1;
         };
         for (const u of bundle.users) {
@@ -351,14 +357,15 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
                 deletedAt,
               },
             });
-            setDemoPipEnabled(u.id, u.demoPipEnabled);
+            demoPipWrites.push([u.id, u.demoPipEnabled]);
             acceptedCounts.users += 1;
           }
         }
-        // Lifter profiles: only a missing one is created (deleted ones included), so a set can store
-        // its lifter; an unchanged snapshot never overwrites a profile the server has.
+        // Lifter profiles: only a missing one is created (deleted ones included), at its own version,
+        // so a set can store its lifter; an unchanged snapshot never overwrites a profile the server
+        // has. Peers get it with the sets that name it (pull adds profiles its sets reference).
         for (const u of bundle.lifterProfiles) {
-          if (!(await tx.user.findUnique({ where: { id: u.id }, select: { id: true } }))) await createUser(u);
+          if (!(await tx.user.findUnique({ where: { id: u.id }, select: { id: true } }))) await createUser(u, true);
         }
 
         // 2. Exercises (match by id, then unique name, then catalog key; build canonical remap)
@@ -667,6 +674,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
           }
         }
       });
+      for (const [userId, enabled] of demoPipWrites) setDemoPipEnabled(userId, enabled);
 
       if (acceptedCounts.users > 0) deps.broadcastToClients({ type: 'users_updated' });
       if (acceptedCounts.exercises > 0) deps.broadcastToClients({ type: 'exercises_updated' });
@@ -747,10 +755,19 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         }),
         getPendingQueuedWorkout(),
       ]);
+    // A lifter profile created from a set push keeps its source version, which can be older than
+    // this cursor: add every profile a pulled set names that the delta doesn't already carry.
+    const pulledUserIds = new Set(users.map((u) => u.id));
+    const missingLifterIds = [
+      ...new Set(setLogs.map((l) => l.userId).filter((id): id is string => !!id && !pulledUserIds.has(id))),
+    ];
+    const lifterUsers = missingLifterIds.length > 0
+      ? await prisma.user.findMany({ where: { id: { in: missingLifterIds } } })
+      : [];
 
     return {
       serverTimeMs,
-      users: users.map((u) => ({
+      users: [...users, ...lifterUsers].map((u) => ({
         id: u.id,
         name: u.name,
         avatarColor: u.avatarColor,

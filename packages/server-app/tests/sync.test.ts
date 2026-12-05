@@ -379,6 +379,13 @@ describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
           [`sync-lprof-two-${stamp}`, DEFAULT_USERS.USER_TWO_ID],
         ])
       );
+      // The created profile keeps the snapshot's version (not the insert time), so it never wins
+      // last-write-wins over a newer edit on the kiosk. A pull past that version still carries it,
+      // because a pulled set names it.
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: newLifter } })).updatedAt.getTime()).toBe(stamp);
+      const pull = await fetch(`${baseUrl}/api/sync/pull?since=${stamp + 1}`);
+      const pulled = (await pull.json()) as { users: Array<{ id: string; updatedAtMs: number }> };
+      expect(pulled.users.find((u) => u.id === newLifter)?.updatedAtMs).toBe(stamp);
       const after = await prisma.user.findUniqueOrThrow({ where: { id: DEFAULT_USERS.USER_TWO_ID } });
       expect({ name: after.name, shareWorkouts: after.shareWorkouts, deletedAt: after.deletedAt }).toEqual({
         name: before.name,
