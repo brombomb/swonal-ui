@@ -1,6 +1,7 @@
 package com.swonal.kiosk.db
 
 import androidx.sqlite.execSQL
+import com.swonal.kiosk.model.SwonalJson
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
@@ -96,9 +97,15 @@ class SetLifterDbTest {
 
         val reopened = SwonalDatabase(path)
         try {
-            // Old data is not repaired: the set goes to its session's owner.
+            // Old data goes to its session's owner, marked as inferred.
             assertEquals(f.alex to 0, reopened.storedLifters()[setId])
             assertEquals(f.alex, reopened.getSessionWithLogs(f.sessionId)!!.setLogs.single().userId)
+            assertEquals(null, reopened.exportRestoreBundle().setLogs.single().userId)
+            // A later pull (or full restore) carrying the real lifter replaces the back-filled owner.
+            reopened.applyPulledSync(
+                SyncPullResponse(setLogs = listOf(f.pulledSet(setId, f.taylor, updatedAtMs = newer)))
+            )
+            assertEquals(f.taylor to 0, reopened.storedLifters()[setId])
         } finally {
             reopened.close()
         }
@@ -113,9 +120,12 @@ class SetLifterDbTest {
         }
     }
 
-    private fun Fixture.pulledSet(id: String, userId: String?) = StoredSetLogSyncRecord(
+    /** Far newer than any local row, so a kept lifter can't be explained by an older record losing. */
+    private val newer = System.currentTimeMillis() + 86_400_000L
+
+    private fun Fixture.pulledSet(id: String, userId: String?, updatedAtMs: Long = 1_000L) = StoredSetLogSyncRecord(
         id = id, sessionId = sessionId, exerciseId = exerciseId, setNumber = 1, weightLb = 50.0,
-        repsCompleted = 5, volumeLb = 250.0, timestamp = "2026-12-01T10:00:00.000Z", updatedAtMs = 1_000L,
+        repsCompleted = 5, volumeLb = 250.0, timestamp = "2026-12-01T10:00:00.000Z", updatedAtMs = updatedAtMs,
         userId = userId
     )
 
@@ -143,15 +153,93 @@ class SetLifterDbTest {
 
             // A pulled/restored lifter never replaces a known one (it may be another kiosk's
             // session-owner fallback) ...
-            f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(f.pulledSet(local.id, f.alex))))
+            f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(f.pulledSet(local.id, f.alex, updatedAtMs = newer))))
             assertEquals(f.taylor to 0, f.db.storedLifters()[local.id])
 
-            // ... but fills in a row that has none, and pulling never marks rows dirty.
-            f.db.exec("UPDATE set_logs SET user_id = NULL WHERE id = 'pulled-old'")
+            // ... but replaces one inferred from the session owner: "pulled-old" came without a lifter,
+            // and a later pull carries the real one. Pulling never marks rows dirty.
             f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(f.pulledSet("pulled-old", f.taylor))))
             assertEquals(f.taylor to 0, f.db.storedLifters()["pulled-old"])
+            // A pulled record naming another session isn't this set: it doesn't take its lifter.
+            f.db.exec("UPDATE set_logs SET user_id_inferred = 1 WHERE id = 'pulled-old'")
+            f.db.applyPulledSync(
+                SyncPullResponse(setLogs = listOf(f.pulledSet("pulled-old", f.alex).copy(sessionId = "another-session")))
+            )
+            assertEquals(f.taylor, f.db.storedLifters()["pulled-old"]!!.first)
+            f.db.exec("UPDATE set_logs SET user_id_inferred = 0 WHERE id = 'pulled-old'")
+
+            // Once recorded, it's final.
+            f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(f.pulledSet("pulled-old", f.alex, updatedAtMs = newer))))
+            assertEquals(f.taylor to 0, f.db.storedLifters()["pulled-old"])
+
+            // A row with no lifter at all is filled in too.
+            f.db.exec("UPDATE set_logs SET user_id = NULL, user_id_inferred = 0 WHERE id = 'pulled-partner'")
+            f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(f.pulledSet("pulled-partner", f.taylor))))
+            assertEquals(f.taylor to 0, f.db.storedLifters()["pulled-partner"])
         } finally {
             f.db.close()
         }
+    }
+
+    @Test
+    fun `an inferred lifter is exported as unknown, a recorded one as itself`() = runBlocking {
+        val f = fixture(SwonalDatabase(":memory:"))
+        try {
+            val logged = f.logSet(f.taylor, 40.0).setLog
+            f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(f.pulledSet("pulled-no-lifter", null))))
+            assertEquals(f.alex to 0, f.db.storedLifters()["pulled-no-lifter"])
+
+            val bundled = f.db.exportRestoreBundle().setLogs.associate { it.id to it.userId }
+            assertEquals(f.taylor, bundled[logged.id])
+            assertEquals(null, bundled["pulled-no-lifter"])
+            // Read paths still show the session owner.
+            val listed = f.db.getSessionWithLogs(f.sessionId)!!.setLogs.associate { it.id to it.userId }
+            assertEquals(f.alex, listed["pulled-no-lifter"])
+        } finally {
+            f.db.close()
+        }
+    }
+
+    @Test
+    fun `a legacy JSON backup without lifters is restored as inferred, and a later pull replaces it`() = runBlocking {
+        val f = fixture(SwonalDatabase(":memory:"))
+        try {
+            // A backup written before sets carried a lifter: the setLogs entries have no "userId" key.
+            val bundle = RestoreBundleDto(setLogs = listOf(f.pulledSet("legacy-set", null)))
+            val legacyJson = SwonalJson.encodeToString(RestoreBundleDto.serializer(), bundle)
+                .replace(Regex(",?\"userId\":null"), "")
+            check("userId" !in legacyJson)
+            val restored = SwonalJson.decodeFromString(RestoreBundleDto.serializer(), legacyJson)
+            // The same path as the kiosk's JSON restore (EmbeddedApiRouter) and the server restore.
+            f.db.applyPulledSync(SyncPullResponse(setLogs = restored.setLogs))
+            assertEquals(f.alex to 0, f.db.storedLifters()["legacy-set"])
+            assertEquals(null, f.db.exportRestoreBundle().setLogs.single { it.id == "legacy-set" }.userId)
+
+            f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(f.pulledSet("legacy-set", f.taylor))))
+            assertEquals(f.taylor to 0, f.db.storedLifters()["legacy-set"])
+        } finally {
+            f.db.close()
+        }
+    }
+
+    @Test
+    fun `initial import keeps a partner whose only sets are in someone else's session`() = runBlocking {
+        val f = fixture(SwonalDatabase(":memory:"))
+        try {
+            f.logSet(f.taylor, 40.0)
+            f.db.exec("UPDATE users SET dirty_sync = 0")
+            f.db.exec("UPDATE set_logs SET dirty_sync = 0")
+            val alexRecord = f.db.exportRestoreBundle().users.first { it.id == f.alex }
+            // The server knows only Alex; Taylor has no session, template or friend of their own.
+            f.db.applyPulledSync(SyncPullResponse(users = listOf(alexRecord)), preferRemoteOnInitialImport = true)
+            val ids = f.db.storedUserIds()
+            assertEquals(true, f.taylor in ids)
+        } finally {
+            f.db.close()
+        }
+    }
+
+    private fun SwonalDatabase.storedUserIds(): Set<String> = runBlocking {
+        withDb { c -> c.prepare("SELECT id FROM users").useStmt { s -> buildSet { while (s.step()) add(s.getText(0)) } } }
     }
 }
