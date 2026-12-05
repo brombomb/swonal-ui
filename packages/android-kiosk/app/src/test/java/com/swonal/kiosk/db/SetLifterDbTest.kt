@@ -114,9 +114,12 @@ class SetLifterDbTest {
         }
     }
 
-    private fun Fixture.pulledSet(id: String, userId: String?) = StoredSetLogSyncRecord(
+    /** Far newer than any local row, so a kept lifter can't be explained by an older record losing. */
+    private val newer = System.currentTimeMillis() + 86_400_000L
+
+    private fun Fixture.pulledSet(id: String, userId: String?, updatedAtMs: Long = 1_000L) = StoredSetLogSyncRecord(
         id = id, sessionId = sessionId, exerciseId = exerciseId, setNumber = 1, weightLb = 50.0,
-        repsCompleted = 5, volumeLb = 250.0, timestamp = "2026-12-01T10:00:00.000Z", updatedAtMs = 1_000L,
+        repsCompleted = 5, volumeLb = 250.0, timestamp = "2026-12-01T10:00:00.000Z", updatedAtMs = updatedAtMs,
         userId = userId
     )
 
@@ -144,7 +147,7 @@ class SetLifterDbTest {
 
             // A pulled/restored lifter never replaces a known one (it may be another kiosk's
             // session-owner fallback) ...
-            f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(f.pulledSet(local.id, f.alex))))
+            f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(f.pulledSet(local.id, f.alex, updatedAtMs = newer))))
             assertEquals(f.taylor to 0, f.db.storedLifters()[local.id])
 
             // ... but replaces one inferred from the session owner: "pulled-old" came without a lifter,
@@ -152,7 +155,7 @@ class SetLifterDbTest {
             f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(f.pulledSet("pulled-old", f.taylor))))
             assertEquals(f.taylor to 0, f.db.storedLifters()["pulled-old"])
             // Once recorded, it's final.
-            f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(f.pulledSet("pulled-old", f.alex))))
+            f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(f.pulledSet("pulled-old", f.alex, updatedAtMs = newer))))
             assertEquals(f.taylor to 0, f.db.storedLifters()["pulled-old"])
 
             // A row with no lifter at all is filled in too.
