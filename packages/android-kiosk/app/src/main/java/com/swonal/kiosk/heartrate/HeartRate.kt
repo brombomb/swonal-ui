@@ -73,7 +73,8 @@ data class HeartRateLiveSnapshot(
     val sensorName: String? = null,
     val userId: String? = null,
     val updatedAt: String,
-    val expiresInMs: Long? = null
+    val expiresInMs: Long? = null,
+    val zones: HeartRateZones? = null
 )
 
 /** Persisted per-workout heart-rate summary stored on WorkoutSession and synced to server-app. */

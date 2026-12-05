@@ -413,11 +413,9 @@ class SwonalRepository(
     private val _liveHeartRateFlow = MutableStateFlow<HeartRateLiveSnapshot?>(null)
     val liveHeartRateFlow: StateFlow<HeartRateLiveSnapshot?> = _liveHeartRateFlow.asStateFlow()
 
-    @Volatile
+    private val heartRateLock = Any()
     private var lastHeartRateElapsedMs: Long = 0L
-
-    private val heartRateSeq = AtomicLong(0L)
-    @Volatile
+    private var heartRateSeq: Long = 0L
     private var heartRateExpiryJob: Job? = null
 
     private val heartRateRecorder = HeartRateRecorder(
@@ -438,12 +436,13 @@ class SwonalRepository(
     private fun monotonicElapsedMs(): Long =
         runCatching { android.os.SystemClock.elapsedRealtime() }.getOrElse { System.nanoTime() / 1_000_000L }
 
-    fun freshLiveHeartRate(nowElapsedMs: Long = monotonicElapsedMs()): HeartRateLiveSnapshot? {
-        val current = _liveHeartRateFlow.value ?: return null
-        val age = nowElapsedMs - lastHeartRateElapsedMs
-        if (age < 0L || age >= HEART_RATE_STALE_MS) return null
-        return current.copy(expiresInMs = (HEART_RATE_STALE_MS - age).coerceAtLeast(1L))
-    }
+    fun freshLiveHeartRate(nowElapsedMs: Long = monotonicElapsedMs()): HeartRateLiveSnapshot? =
+        synchronized(heartRateLock) {
+            val current = _liveHeartRateFlow.value ?: return@synchronized null
+            val age = nowElapsedMs - lastHeartRateElapsedMs
+            if (age < 0L || age >= HEART_RATE_STALE_MS) return@synchronized null
+            current.copy(expiresInMs = (HEART_RATE_STALE_MS - age).coerceAtLeast(1L))
+        }
 
     fun recordHeartRateSample(
         bpm: Int,
@@ -458,9 +457,8 @@ class SwonalRepository(
         val activeUserId = session.activeUserId ?: ui.activeUser?.id
         val explicit = explicitUserId?.takeIf { it.isNotBlank() }
         // Ignore BLE/API samples owned by a different profile than the active lifter so one
-        // lifter's wearable never leaks into another lifter's HUD or workout summary.
+        // lifter's wearable never leaks into another lifter's HUD or pauses their active recording.
         if (explicit != null && activeUserId != null && explicit != activeUserId) {
-            heartRateRecorder.pause()
             return null
         }
         val resolvedUserId = explicit ?: activeUserId
@@ -474,11 +472,20 @@ class SwonalRepository(
             sensorName = sensorName?.takeIf { it.isNotBlank() },
             userId = resolvedUserId,
             updatedAt = IsoTime.formatUtc(System.currentTimeMillis()),
-            expiresInMs = HEART_RATE_STALE_MS
+            expiresInMs = HEART_RATE_STALE_MS,
+            zones = zones
         )
-        val seq = heartRateSeq.incrementAndGet()
-        lastHeartRateElapsedMs = elapsedMs
-        _liveHeartRateFlow.value = snapshot
+        val seq = synchronized(heartRateLock) {
+            val nextSeq = ++heartRateSeq
+            lastHeartRateElapsedMs = elapsedMs
+            _liveHeartRateFlow.value = snapshot
+            heartRateExpiryJob?.cancel()
+            heartRateExpiryJob = scope.launch {
+                delay(HEART_RATE_STALE_MS)
+                clearLiveHeartRate(expectedSeq = nextSeq)
+            }
+            nextSeq
+        }
 
         val sessionId = session.activeSessionId
         if (!ui.authRequired && !session.partnerModeEnabled && sessionId != null &&
@@ -489,30 +496,35 @@ class SwonalRepository(
             heartRateRecorder.pause()
         }
 
-        heartRateExpiryJob?.cancel()
-        heartRateExpiryJob = scope.launch {
-            delay(HEART_RATE_STALE_MS)
-            if (heartRateSeq.get() == seq) {
-                clearLiveHeartRate()
-            }
+        // Only broadcast if still the newest sample
+        if (synchronized(heartRateLock) { heartRateSeq == seq }) {
+            broadcastHeartRateSnapshot(snapshot)
         }
-
-        broadcastHeartRateSnapshot(snapshot)
         return snapshot
     }
 
-    fun clearLiveHeartRate(sourceFilter: String? = null) {
-        val current = _liveHeartRateFlow.value
-        if (sourceFilter != null && current != null && current.source != sourceFilter) {
-            return
+    fun clearLiveHeartRate(sourceFilter: String? = null, expectedSeq: Long? = null) {
+        val cleared = synchronized(heartRateLock) {
+            if (expectedSeq != null && heartRateSeq != expectedSeq) return@synchronized false
+            val current = _liveHeartRateFlow.value
+            if (sourceFilter != null && current != null && current.source != sourceFilter) {
+                return@synchronized false
+            }
+            heartRateExpiryJob?.cancel()
+            heartRateExpiryJob = null
+            heartRateSeq++
+            lastHeartRateElapsedMs = 0L
+            if (current != null) {
+                _liveHeartRateFlow.value = null
+                true
+            } else {
+                false
+            }
         }
-        heartRateExpiryJob?.cancel()
-        heartRateExpiryJob = null
-        heartRateSeq.incrementAndGet()
-        heartRateRecorder.pause()
-        lastHeartRateElapsedMs = 0L
-        if (current != null) {
-            _liveHeartRateFlow.value = null
+        if (expectedSeq == null && sourceFilter == null || cleared) {
+            heartRateRecorder.pause()
+        }
+        if (cleared) {
             broadcastHeartRateSnapshot(null)
         }
     }

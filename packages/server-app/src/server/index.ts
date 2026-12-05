@@ -793,12 +793,24 @@ export async function createSwonalServer(
           } else if (typeof msg.heartRate === 'object' && msg.heartRate !== null) {
             const hr = msg.heartRate as Record<string, unknown>;
             if (typeof hr.bpm === 'number' && Number.isFinite(hr.bpm) && hr.bpm >= 25 && hr.bpm <= 250) {
+              const rawBounds = (hr.zones as { lowerBounds?: unknown } | undefined)?.lowerBounds;
+              const validZones =
+                Array.isArray(rawBounds) &&
+                rawBounds.length === 4 &&
+                rawBounds.every((n) => typeof n === 'number' && Number.isInteger(n) && n >= 40 && n <= 240) &&
+                rawBounds[0] < rawBounds[1] &&
+                rawBounds[1] < rawBounds[2] &&
+                rawBounds[2] < rawBounds[3]
+                  ? { lowerBounds: rawBounds as [number, number, number, number] }
+                  : undefined;
               const snap = liveHeartRate.record(hr.bpm, {
                 source: typeof hr.source === 'string' ? hr.source.slice(0, 32) : 'ble',
                 sensorName: typeof hr.sensorName === 'string' ? hr.sensorName.slice(0, 80) : null,
                 userId: typeof hr.userId === 'string' ? hr.userId.slice(0, 120) : null,
+                zones: validZones,
                 zone: typeof hr.zone === 'number' ? hr.zone : undefined,
                 zoneName: typeof hr.zoneName === 'string' ? hr.zoneName.slice(0, 32) : undefined,
+                expiresInMs: typeof hr.expiresInMs === 'number' ? hr.expiresInMs : undefined,
               });
               if (snap) {
                 broadcastToClients({ type: 'heart_rate', heartRate: snap });

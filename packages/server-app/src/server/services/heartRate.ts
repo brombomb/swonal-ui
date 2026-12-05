@@ -98,15 +98,22 @@ export class LiveHeartRateStore {
       sensorName?: string | null;
       userId?: string | null;
       maxHr?: number;
+      zones?: HeartRateZones;
       zone?: number;
       zoneName?: string;
       nowMs?: number;
+      expiresInMs?: number;
     } = {}
   ): HeartRateLiveSnapshot | null {
     const rounded = Math.round(bpm);
     if (!Number.isFinite(rounded) || rounded < 25 || rounded > 250) return null;
     const nowMs = options.nowMs ?? Date.now();
-    const zones = heartRateZonesFromMaxHr(options.maxHr ?? DEFAULT_MAX_HR_BPM);
+    const ttlMs =
+      typeof options.expiresInMs === 'number' && Number.isFinite(options.expiresInMs)
+        ? Math.min(HEART_RATE_STALE_MS, Math.max(1, Math.round(options.expiresInMs)))
+        : HEART_RATE_STALE_MS;
+    const effectiveSampleAtMs = nowMs - (HEART_RATE_STALE_MS - ttlMs);
+    const zones = options.zones ?? heartRateZonesFromMaxHr(options.maxHr ?? DEFAULT_MAX_HR_BPM);
     const zone =
       typeof options.zone === 'number' && options.zone >= 1 && options.zone <= 5
         ? Math.round(options.zone)
@@ -118,12 +125,12 @@ export class LiveHeartRateStore {
       source: options.source?.trim() || 'api',
       sensorName: options.sensorName?.trim() || null,
       userId: options.userId?.trim() || null,
-      updatedAt: new Date(nowMs).toISOString(),
-      expiresInMs: HEART_RATE_STALE_MS,
+      updatedAt: new Date(effectiveSampleAtMs).toISOString(),
+      expiresInMs: ttlMs,
     };
     this.current = snapshot;
     this.currentZones = zones;
-    this.lastSampleAtMs = nowMs;
+    this.lastSampleAtMs = effectiveSampleAtMs;
     return snapshot;
   }
 
