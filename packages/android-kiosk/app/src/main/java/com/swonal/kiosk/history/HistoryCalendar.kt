@@ -25,7 +25,8 @@ object HistoryCalendar {
     /** Weekly streak in weeks: [current] (still alive if only the current week is empty) and [longest]. */
     data class Streak(val current: Int, val longest: Int)
 
-    private const val DAY_MS = 24L * 60 * 60 * 1000
+    private const val HOUR_MS = 60L * 60 * 1000
+    private const val DAY_MS = 24 * HOUR_MS
     private val UTC: TimeZone = TimeZone.getTimeZone("UTC")
 
     /** The device region's first day of the week (Sunday in the US, Monday in most of Europe). */
@@ -44,6 +45,19 @@ object HistoryCalendar {
         set(Calendar.MINUTE, 0)
         set(Calendar.SECOND, 0)
         set(Calendar.MILLISECOND, 0)
+        // Where clocks fall back onto midnight (Cuba: 01:00 -> 00:00), 00:00 happens twice and
+        // Calendar picks the second one, leaving the day's first hour before its start. Use the first.
+        val ms = timeInMillis
+        val shift = timeZone.getOffset(ms - 6 * HOUR_MS) - timeZone.getOffset(ms)
+        if (shift > 0) {
+            val earlier = ms - shift
+            val c = cal(timeZone, earlier)
+            if (c.get(Calendar.HOUR_OF_DAY) == 0 && c.get(Calendar.MINUTE) == 0 && c.get(Calendar.SECOND) == 0 &&
+                c.get(Calendar.DAY_OF_MONTH) == get(Calendar.DAY_OF_MONTH)
+            ) {
+                timeInMillis = earlier
+            }
+        }
     }
 
     /** Days to step back from [dayOfWeek] to reach [weekStart] (0..6). */

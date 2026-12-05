@@ -2,7 +2,9 @@ package com.swonal.kiosk.ui.history
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotSame
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertSame
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
@@ -52,6 +54,31 @@ class HistoryBackStackTest {
         assertTrue(stack.isEmpty)
         stack.restore(null)
         assertTrue(stack.isEmpty)
+    }
+
+    @Test
+    fun `back returns to the same page object and a cleared stack builds fresh ones`() {
+        val stack = HistoryBackStack()
+        val built = mutableListOf<HistoryRoute>()
+        val make: (HistoryRoute) -> HistoryPage = { route -> built += route; FakePage(route) }
+        assertNull(stack.topPage(make))
+
+        stack.push(HistoryRoute.Exercise("bench"))
+        val exercise = stack.topPage(make)
+        stack.push(HistoryRoute.Workout("s21"))
+        stack.topPage(make)
+        stack.pop()
+        assertSame(exercise, stack.topPage(make))
+        assertEquals(listOf<HistoryRoute>(HistoryRoute.Exercise("bench"), HistoryRoute.Workout("s21")), built)
+
+        stack.clear() // lifter change
+        stack.push(HistoryRoute.Exercise("bench"))
+        assertNotSame(exercise, stack.topPage(make))
+    }
+
+    private class FakePage(route: HistoryRoute) : HistoryPage {
+        override val title = route.encode()
+        override fun createView(host: HistoryHost, lifterId: String): android.view.View = error("not used")
     }
 }
 
