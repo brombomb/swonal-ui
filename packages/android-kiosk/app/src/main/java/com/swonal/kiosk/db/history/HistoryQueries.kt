@@ -133,18 +133,23 @@ suspend fun SwonalDatabase.historySetsPerMuscleGroup(userId: String, fromMs: Lon
     }
 }
 
-/** Every local day (yyyymmdd key in [tz]) on which the lifter started a workout with a live set of theirs, sorted. */
-suspend fun SwonalDatabase.historyWorkoutDayKeys(userId: String, tz: TimeZone): List<Int> = withDb { c ->
-    c.prepare("SELECT DISTINCT ws.started_at $OWN_SETS").useStmt { s ->
+/**
+ * Every local day (yyyymmdd key in [tz]) on which the lifter started a workout with a live set of
+ * theirs, sorted. Workouts starting after [untilMs] are left out (pass now, so a workout synced from
+ * a device whose clock runs ahead doesn't count early); one starting exactly at [untilMs] counts.
+ */
+suspend fun SwonalDatabase.historyWorkoutDayKeys(userId: String, tz: TimeZone, untilMs: Long = Long.MAX_VALUE): List<Int> = withDb { c ->
+    c.prepare("SELECT DISTINCT ws.started_at $OWN_SETS AND ws.started_at <= ?").useStmt { s ->
         s.bindText(1, userId)
+        s.bindText(2, isoBound(untilMs))
         val days = sortedSetOf<Int>()
         while (s.step()) HistoryCalendar.dayKeyOfIso(s.getText(0), tz)?.let { days += it }
         days.toList()
     }
 }
 
-/** The lifter's current and longest weekly streak as of [nowMs], using their own week start. */
+/** The lifter's current and longest weekly streak as of [nowMs], using their own week start; later workouts don't count. */
 suspend fun SwonalDatabase.historyWeeklyStreak(userId: String, nowMs: Long, tz: TimeZone): HistoryCalendar.Streak {
     val weekStart = HistoryCalendar.resolveWeekStart(getUserById(userId)?.weekStart)
-    return HistoryCalendar.weeklyStreak(historyWorkoutDayKeys(userId, tz), HistoryCalendar.dayKey(nowMs, tz), weekStart)
+    return HistoryCalendar.weeklyStreak(historyWorkoutDayKeys(userId, tz, nowMs), HistoryCalendar.dayKey(nowMs, tz), weekStart)
 }

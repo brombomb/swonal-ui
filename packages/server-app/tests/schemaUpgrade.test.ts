@@ -5,7 +5,7 @@ import path from 'path';
 import { PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CATALOG_EXERCISES, reconcileExerciseCatalog } from '../src/server/services/exerciseCatalog';
-import { ensureExerciseColumns, ensureSetLogColumns } from '../src/server/services/schemaUpgrade';
+import { ensureExerciseColumns, ensureSetLogColumns, runStartupSchemaUpgrades } from '../src/server/services/schemaUpgrade';
 
 const SERVER_DIR = path.resolve(__dirname, '..');
 const ADDED = ['catalogKey', 'catalogRev', 'catalogHash', 'catalogAppliedAt', 'muscleGroups', 'place', 'sides', 'tracking'];
@@ -89,5 +89,61 @@ describe('Exercise columns added at startup (no prisma db push)', () => {
   it('the catalog then applies on the upgraded table', async () => {
     const result = await reconcileExerciseCatalog(db, { log: { log: () => {}, warn: () => {} } });
     expect(result).toMatchObject({ inserted: CATALOG_EXERCISES.length, errors: [] });
+  });
+});
+
+// Both entry points (HTTP and MCP stdio) run these; a SetLog or User failure must stop startup in both.
+describe('runStartupSchemaUpgrades', () => {
+  const failingClient = (failOn: 'Exercise' | 'SetLog' | 'User') =>
+    ({
+      $queryRawUnsafe: async (sql: string) => {
+        if (sql.includes(`"${failOn}"`)) throw new Error(`locked: ${failOn}`);
+        return [{ name: 'id' }];
+      },
+      $executeRawUnsafe: async () => 0,
+    }) as unknown as PrismaClient;
+  const quiet = () => {};
+
+  it('rethrows a failed SetLog upgrade', async () => {
+    await expect(runStartupSchemaUpgrades(failingClient('SetLog'), quiet, quiet)).rejects.toThrow('locked: SetLog');
+  });
+
+  it('does not stop when another process added the User column first', async () => {
+    let pragmaCalls = 0;
+    const raced = {
+      $queryRawUnsafe: async (sql: string) => {
+        if (!sql.includes('"User"')) return [{ name: 'id' }];
+        pragmaCalls++;
+        // First look: missing. After the failed ALTER: the other process has added it.
+        return pragmaCalls === 1 ? [{ name: 'id' }] : [{ name: 'id' }, { name: 'weekStart' }];
+      },
+      $executeRawUnsafe: async (sql: string) => {
+        if (sql.includes('"User"')) throw new Error('duplicate column name: weekStart');
+        return 0;
+      },
+    } as unknown as PrismaClient;
+    await expect(runStartupSchemaUpgrades(raced, quiet, quiet)).resolves.toBeUndefined();
+  });
+
+  it('still stops when the User ALTER fails and the column is still missing', async () => {
+    const broken = {
+      $queryRawUnsafe: async () => [{ name: 'id' }],
+      $executeRawUnsafe: async (sql: string) => {
+        if (sql.includes('"User"')) throw new Error('disk I/O error');
+        return 0;
+      },
+    } as unknown as PrismaClient;
+    await expect(runStartupSchemaUpgrades(broken, quiet, quiet)).rejects.toThrow('disk I/O error');
+  });
+
+  it('logs a failed Exercise upgrade and carries on to SetLog', async () => {
+    const errors: string[] = [];
+    const client = failingClient('Exercise');
+    await expect(runStartupSchemaUpgrades(client, quiet, (m) => errors.push(m))).resolves.toBeUndefined();
+    expect(errors).toEqual(['[schema] adding Exercise columns failed:']);
+  });
+
+  it('rethrows a failed User upgrade (user reads select weekStart)', async () => {
+    await expect(runStartupSchemaUpgrades(failingClient('User'), quiet, quiet)).rejects.toThrow('locked: User');
   });
 });

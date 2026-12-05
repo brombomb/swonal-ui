@@ -286,10 +286,12 @@ class SwonalDatabase(
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_session ON set_logs(session_id, timestamp ASC);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_exercise ON set_logs(exercise_id, timestamp DESC);")
         // Each set records its own lifter (partner mode logs several lifters into one session).
-        // Existing rows get their session's owner; the back-fill doesn't mark rows dirty.
+        // Existing rows get their session's owner, flagged as inferred (user_id_inferred = 1) so a
+        // later pull that carries the real lifter can replace it; the back-fill doesn't mark rows dirty.
         ensureColumnUnlocked(c, "set_logs", "user_id", "TEXT")
+        ensureColumnUnlocked(c, "set_logs", "user_id_inferred", "INTEGER NOT NULL DEFAULT 0")
         c.execSQL(
-            "UPDATE set_logs SET user_id = (SELECT ws.user_id FROM workout_sessions ws WHERE ws.id = set_logs.session_id) WHERE user_id IS NULL;"
+            "UPDATE set_logs SET user_id = (SELECT ws.user_id FROM workout_sessions ws WHERE ws.id = set_logs.session_id), user_id_inferred = 1 WHERE user_id IS NULL;"
         )
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_user_time ON set_logs(user_id, timestamp);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_user_ex_time ON set_logs(user_id, exercise_id, timestamp);")
