@@ -326,7 +326,13 @@ enum class MotorSend {
 
 sealed interface KioskEffect {
     data class PlayCue(val cue: SwonalSoundEngine.Cue) : KioskEffect
-    data class ShowWorkoutSummary(val session: WorkoutSession, val prHits: List<PrHit>) : KioskEffect
+    data class ShowWorkoutSummary(val session: WorkoutSession, val prHits: List<PrHit>) : KioskEffect {
+        companion object {
+            /** The summary is the owner's workout (its totals count only their sets), so it lists only their PRs. */
+            fun forOwner(session: WorkoutSession, sessionPrHits: List<PrHit>) =
+                ShowWorkoutSummary(session, sessionPrHits.ownedBy(session.userId))
+        }
+    }
     data class ShowMessage(val message: String) : KioskEffect
     /** "Complete & Log Set" with nothing counted: ask how many reps to log (issue #16). */
     data class ConfirmReps(val suggestedReps: Int, val promptId: String) : KioskEffect
@@ -7399,7 +7405,7 @@ class SwonalRepository(
                     }
                 }
             }
-            _effectsFlow.tryEmit(KioskEffect.ShowWorkoutSummary(completed, prHits))
+            _effectsFlow.tryEmit(KioskEffect.ShowWorkoutSummary.forOwner(completed, prHits))
         }
         afterFinishWorkoutForTest?.invoke()
     }

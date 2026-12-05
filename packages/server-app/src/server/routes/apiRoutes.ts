@@ -811,11 +811,11 @@ const PUBLIC_USER_SELECT = {
         res.status(404).json({ error: 'Workout session not found' });
         return;
       }
-      // SetLog.userId has no foreign key, so every lifter other than the session owner is checked
-      // before anything is written.
+      // SetLog.userId has no foreign key, so every explicitly supplied lifter (the session owner
+      // included) must be a live profile before anything is written. An omitted one falls back below.
       const isLiveUser = async (id: string) =>
         (await prisma.user.findFirst({ where: { id, deletedAt: null }, select: { id: true } })) !== null;
-      if (parsed.userId && parsed.userId !== session.userId && !(await isLiveUser(parsed.userId))) {
+      if (parsed.userId && !(await isLiveUser(parsed.userId))) {
         res.status(400).json({ error: 'Unknown userId for this set' });
         return;
       }
@@ -823,13 +823,23 @@ const PUBLIC_USER_SELECT = {
       const activeState = sessionCoordinator.getState();
       // The coordinator's active user only lifts in the coordinator's active session; a set posted
       // to any other session without a userId belongs to that session's owner. So does one whose
-      // active user (set over the WebSocket, unchecked) isn't a live profile.
+      // active user (set over the WebSocket, unchecked) is empty or isn't a live profile, and one
+      // whose active user only became active by queueing their next workout (queueWorkout switches
+      // the active user; the kiosk's queue doesn't), unless they're a work-in partner.
       let coordinatorUserId =
-        activeState.activeSessionId === session.id ? activeState.activeUserId : null;
+        activeState.activeSessionId === session.id && activeState.activeUserId ? activeState.activeUserId : null;
+      if (
+        coordinatorUserId &&
+        coordinatorUserId !== session.userId &&
+        activeState.queuedWorkout?.userId === coordinatorUserId &&
+        !(activeState.partnerModeEnabled && activeState.partnerUserIds.includes(coordinatorUserId))
+      ) {
+        coordinatorUserId = null;
+      }
       if (coordinatorUserId && coordinatorUserId !== session.userId && !(await isLiveUser(coordinatorUserId))) {
         coordinatorUserId = null;
       }
-      const effectiveUserId = parsed.userId ?? coordinatorUserId ?? session.userId;
+      const effectiveUserId = parsed.userId || coordinatorUserId || session.userId;
       const volumeLb = Math.round(parsed.weightLb * parsed.repsCompleted * 10) / 10;
 
       const setLog = await prisma.setLog.create({
