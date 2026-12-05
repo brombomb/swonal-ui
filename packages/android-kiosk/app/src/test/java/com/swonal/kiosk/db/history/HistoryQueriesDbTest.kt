@@ -164,7 +164,7 @@ class HistoryQueriesDbTest {
         assertTrue("deleted_at_ms" in columns("set_logs"))
         assertTrue("deleted_at_ms" in columns("workout_sessions"))
         val indexes = db.withDb { c -> c.prepare("PRAGMA index_list(set_logs)").useStmt { s -> buildList { while (s.step()) add(s.getText(1)) } } }
-        assertTrue("idx_setlogs_user_exercise_time" in indexes)
+        assertTrue("idx_setlogs_user_ex_time" in indexes)
         assertFalse(workouts(alex).any())
     }
 }
