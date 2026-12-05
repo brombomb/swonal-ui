@@ -17,7 +17,6 @@ import com.swonal.kiosk.db.history.exerciseHistoryHeader
 import com.swonal.kiosk.db.history.exerciseHistoryWorkouts
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.theme.SwonalFonts
-import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
 /**
@@ -124,10 +123,6 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
         // return to the same scroll position.
         val restoreCount = loadedCount
         val restoreScroll = scrollY
-        // The chart's points load alongside the header and first page, in their own load, so a slow or
-        // failed all-time read never holds up or breaks the rest of the page.
-        val chartPoints = host.scope.async { ExerciseUi.load { host.repo.localDb.exerciseChartPoints(lifterId, exerciseId) } }
-
         host.scope.launch {
             val loaded = ExerciseUi.load {
                 val db = host.repo.localDb
@@ -162,7 +157,9 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
             showFooter()
             if (restoreScroll > 0) scroll.post { scroll.scrollTo(0, restoreScroll) }
 
-            val points = chartPoints.await()
+            // The chart's all-time read starts only after the header and list reads (they share the
+            // database lock), and in its own load, so it never holds up or breaks the rest of the page.
+            val points = ExerciseUi.load { host.repo.localDb.exerciseChartPoints(lifterId, exerciseId) }
             chartBox.removeAllViews()
             chartBox.addView(
                 if (points == null) ExerciseUi.message(host, "Couldn't load the chart.")

@@ -136,6 +136,20 @@ class ExerciseChartQueriesDbTest {
     }
 
     @Test
+    fun `PR marks follow an accessory change to bodyweight without waiting for another write`() = runBlocking {
+        session("w1", alex, t0)
+        set("a1", "w1", alex, t0 + min, weight = 50.0, reps = 10) // first
+        session("w2", alex, t0 + day)
+        set("b1", "w2", alex, t0 + day + min, weight = 60.0, reps = 5) // heavier: a PR by weight
+        rebuildPrLog()
+        assertEquals(listOf(false, true), db.exerciseChartPoints(alex, press).map { it.hadPr })
+
+        // Now a bodyweight exercise: 5 reps is not more than 10, so w2 is no longer a PR.
+        exec("UPDATE exercises SET accessory = 'BODYWEIGHT' WHERE id = '$press'")
+        assertEquals(listOf(false, false), db.exerciseChartPoints(alex, press).map { it.hadPr })
+    }
+
+    @Test
     fun `an exercise the lifter never did charts nothing`() = runBlocking {
         session("w1", alex, t0)
         set("a1", "w1", alex, t0 + min, weight = 100.0, reps = 8)

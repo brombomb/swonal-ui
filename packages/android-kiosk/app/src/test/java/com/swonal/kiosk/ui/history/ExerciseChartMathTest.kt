@@ -1,11 +1,13 @@
 package com.swonal.kiosk.ui.history
 
 import com.swonal.kiosk.db.history.ExerciseChartPoint
+import com.swonal.kiosk.db.history.ExerciseChartRules
 import com.swonal.kiosk.db.history.ExerciseChartRules.Metric
 import com.swonal.kiosk.db.history.PrRule
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.util.TimeZone
 
 class ExerciseChartMathTest {
 
@@ -108,5 +110,22 @@ class ExerciseChartMathTest {
     fun `caption converts to kg and bodyweight shows reps without a mode`() {
         assertEquals("Nov 28 · 49.9 kg × 6 · Eccentric · PR", ExerciseChartMath.caption(point, Metric.BEST_WEIGHT, "KG", "Nov 28"))
         assertEquals("Nov 28 · 15 reps · PR", ExerciseChartMath.caption(point, Metric.REPS, "LB", "Nov 28"))
+    }
+
+    @Test
+    fun `initial chart state keeps saved choices, else picks the default range and Best set`() {
+        val utc = TimeZone.getTimeZone("UTC")
+        val now = 1_796_396_400_000L
+        val old = point.copy(startMs = now - 200L * 24 * 60 * 60 * 1000) // inside 1 year, outside 3 months
+        val saved = ExerciseChartSection.State(ExerciseChartRules.Range.THREE_MONTHS, Metric.ESTIMATED_1RM)
+        // First view: nothing saved, so the default; this is what gets published for Back.
+        assertEquals(
+            ExerciseChartSection.State(ExerciseChartRules.Range.ONE_YEAR, Metric.BEST_WEIGHT),
+            ExerciseChartSection.initialState(listOf(old), bodyweight = false, saved = null, nowMs = now, tz = utc)
+        )
+        // Back: the saved choice wins even if the default range would now differ.
+        assertEquals(saved, ExerciseChartSection.initialState(listOf(old), bodyweight = false, saved = saved, nowMs = now, tz = utc))
+        // Bodyweight always charts reps.
+        assertEquals(Metric.REPS, ExerciseChartSection.initialState(listOf(old), bodyweight = true, saved = saved, nowMs = now, tz = utc).metric)
     }
 }

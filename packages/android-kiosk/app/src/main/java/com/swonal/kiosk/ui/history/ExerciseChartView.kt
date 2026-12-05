@@ -381,6 +381,26 @@ internal object ExerciseChartSection {
     data class State(val range: ExerciseChartRules.Range, val metric: ExerciseChartRules.Metric)
 
     /**
+     * The choices the chart opens with: [saved] when the page kept some (bodyweight always charts reps),
+     * else the shortest range with a workout and Best set. Published at once, so Back restores exactly this.
+     */
+    fun initialState(
+        points: List<ExerciseChartPoint>,
+        bodyweight: Boolean,
+        saved: State?,
+        nowMs: Long,
+        tz: TimeZone
+    ): State {
+        val range = saved?.range ?: ExerciseChartRules.defaultRange(points, nowMs, tz)
+        val metric = when {
+            bodyweight -> ExerciseChartRules.Metric.REPS
+            saved != null && saved.metric != ExerciseChartRules.Metric.REPS -> saved.metric
+            else -> ExerciseChartRules.Metric.BEST_WEIGHT
+        }
+        return State(range, metric)
+    }
+
+    /**
      * [initial] restores earlier choices (null: the shortest range with a workout, Best set);
      * [onState] hears every change.
      */
@@ -397,12 +417,9 @@ internal object ExerciseChartSection {
         val tz = TimeZone.getDefault()
         val nowMs = System.currentTimeMillis()
         val kg = Units.isKg(unit)
-        var range = initial?.range ?: ExerciseChartRules.defaultRange(points, nowMs, tz)
-        var metric = when {
-            bodyweight -> ExerciseChartRules.Metric.REPS
-            initial != null && initial.metric != ExerciseChartRules.Metric.REPS -> initial.metric
-            else -> ExerciseChartRules.Metric.BEST_WEIGHT
-        }
+        val start = initialState(points, bodyweight, initial, nowMs, tz)
+        var range = start.range
+        var metric = start.metric
         var shown: List<ExerciseChartPoint> = emptyList()
 
         val metricRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
@@ -485,6 +502,8 @@ internal object ExerciseChartSection {
         chart.onSelect = { i -> shown.getOrNull(i)?.let { showCaption(it) } }
 
         render()
+        // Publish the starting choices too, so Back keeps them even if no toggle was touched.
+        onState(start)
         return LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             addView(metricRow)

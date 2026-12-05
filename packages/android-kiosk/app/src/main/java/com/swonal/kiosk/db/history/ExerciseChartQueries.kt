@@ -101,6 +101,9 @@ object ExerciseChartRules {
 
 /** Every workout in which the lifter did [exerciseId] with at least one rep, oldest first, as chart points. */
 suspend fun SwonalDatabase.exerciseChartPoints(userId: String, exerciseId: String): List<ExerciseChartPoint> = withDb { c ->
+    // Exercises marked stale (e.g. their accessory changed to or from BODYWEIGHT) are replayed first, so
+    // the PR marks below follow the current rule. A no-op when nothing is marked.
+    PrLog.replayMarkedUnlocked(c)
     val sets = ArrayList<ExerciseChartRules.SetInWorkout>()
     c.prepare(
         """
