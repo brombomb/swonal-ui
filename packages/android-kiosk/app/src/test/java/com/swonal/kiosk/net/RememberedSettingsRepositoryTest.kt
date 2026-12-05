@@ -228,6 +228,48 @@ class RememberedSettingsRepositoryTest {
     }
 
     @Test
+    fun `a phone set without a lifter is its owner's when the active lifter's profile is gone, and stays theirs if the session changes while it saves`() {
+        val alexSession = runBlocking {
+            val a = repo.localEngine.createSession("u-alex", null)
+            repo.refreshAppState()
+            a.id
+        }
+        // Sam takes over Alex's workout, then Sam's profile is deleted (a sync pull, say): the engine still has Sam active
+        runBlocking {
+            repo.localEngine.setActiveUser("u-sam")
+            repo.localDb.deleteUser("u-sam")
+        }
+        assertEquals("u-sam", repo.localEngine.getSessionState().activeUserId)
+        val first = runBlocking {
+            repo.logRemoteSet(alexSession, BENCH, null, setNumber = 1) { lifterId ->
+                assertEquals("u-alex", lifterId, "the owner is resolved before the save")
+                repo.localEngine.logSet(
+                    sessionId = alexSession, userId = lifterId, exerciseId = BENCH, setNumber = 1,
+                    weightLb = 55.0, repsCompleted = 9, remote = true
+                )
+            }.getOrThrow()
+        }
+        assertEquals("u-alex", first.setLog.userId)
+
+        // A set posted to Alex's workout while another is active; Alex's becomes active again, with a
+        // live lifter, while it saves: the set stays the owner's, the lifter checked at the log
+        val other = runBlocking {
+            repo.localEngine.createUser("Jo").also { repo.localEngine.createSession(it.id, null) }
+        }
+        val second = runBlocking {
+            repo.logRemoteSet(alexSession, BENCH, null, setNumber = 2) { lifterId ->
+                repo.localEngine.setActiveSession(alexSession)
+                assertEquals(other.id, repo.localEngine.getSessionState().activeUserId)
+                repo.localEngine.logSet(
+                    sessionId = alexSession, userId = lifterId, exerciseId = BENCH, setNumber = 2,
+                    weightLb = 55.0, repsCompleted = 9, remote = true
+                )
+            }.getOrThrow()
+        }
+        assertEquals("u-alex", second.setLog.userId)
+    }
+
+    @Test
     fun `a set logged from the phone mid-lift is remembered with the weight in hand`() {
         val sessionId = runBlocking {
             val session = repo.localEngine.createSession("u-alex", null)

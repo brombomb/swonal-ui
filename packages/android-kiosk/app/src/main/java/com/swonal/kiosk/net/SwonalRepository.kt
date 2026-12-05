@@ -7014,9 +7014,9 @@ class SwonalRepository(
         // only for the active session (a set posted to another session is its owner's).
         val explicitLifterId = userId?.takeIf { it.isNotBlank() }
         // The set's lifter: resolved once, at the log (below, inside the try that releases the mutex),
-        // and the one both the held-step check and the save use. Null: the session's owner, whose
-        // attribution the save stores as unrecorded, as a kiosk log does. The saved set's own lifter
-        // once saved.
+        // and the one both the held-step check and the save use: the active lifter for the active
+        // session, else the session's owner. Saved as named, as the kiosk's own logs are. The saved
+        // set's own lifter once saved.
         var lifterId: String? = explicitLifterId
         var shown = false
         // The set shown is still the same occurrence of the set shown when the log began (no lifter,
@@ -7052,7 +7052,7 @@ class SwonalRepository(
         var remoteNextStep: RoutineStep? = null
         var remoteExerciseName = ""
         val resp = try {
-            lifterId = explicitLifterId ?: localEngine.omittedSetLifter(sessionId)
+            lifterId = explicitLifterId ?: localEngine.setLifterForOmitted(sessionId)
             var liftAtLog = LiftAtLog.NONE
             // The lift as it was in hand at the log, read with liftAtLog: by the time the set is
             // saved the lifter may have let go and dialled the next set's load.
