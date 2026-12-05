@@ -60,7 +60,8 @@ object WorkoutDetailRules {
 
     /**
      * Compares two sets by the best-set rule (design §3): heaviest weight, more reps breaks a tie;
-     * bodyweight compares reps first. Positive when [a] is the better set.
+     * bodyweight compares reps only, as the PR rule does, so the best set and the PR badge agree.
+     * Positive when [a] is the better set.
      */
     fun compare(aWeight: Double, aReps: Int, bWeight: Double, bReps: Int, bodyweight: Boolean): Int {
         val weight = when {
@@ -69,7 +70,7 @@ object WorkoutDetailRules {
             else -> -1
         }
         val reps = aReps.compareTo(bReps)
-        return if (bodyweight) (if (reps != 0) reps else weight) else (if (weight != 0) weight else reps)
+        return if (bodyweight) reps else (if (weight != 0) weight else reps)
     }
 
     /** The best set among [sets] (sets without a rep never count); the earliest wins a full tie. */
