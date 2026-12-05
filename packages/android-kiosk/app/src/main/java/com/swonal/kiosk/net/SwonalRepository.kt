@@ -3873,10 +3873,12 @@ class SwonalRepository(
     private suspend fun restoreActiveSession(before: SharedSessionState, createdId: String) {
         // One guarded step: only if no newer start has taken over; a workout a pull deleted meanwhile
         // is brought back (the workout in progress is never deleted), and the lifter goes back too.
-        // If that fails, no workout is left active rather than the abandoned new one or one the
-        // database refuses sets and completion for.
-        val restored = runCatching {
-            localEngine.restoreActiveSessionIfStill(createdId, before.activeSessionId, before.activeUserId)
+        // If that fails twice, no workout is left active rather than the abandoned new one or one
+        // the database refuses sets and completion for.
+        val restore = suspend { localEngine.restoreActiveSessionIfStill(createdId, before.activeSessionId, before.activeUserId) }
+        val restored = runCatching { restore() }.let { first ->
+            if (first.exceptionOrNull().let { it == null || it is kotlinx.coroutines.CancellationException }) first
+            else runCatching { restore() }
         }
         restored.exceptionOrNull()?.let { e ->
             if (e is kotlinx.coroutines.CancellationException) throw e
