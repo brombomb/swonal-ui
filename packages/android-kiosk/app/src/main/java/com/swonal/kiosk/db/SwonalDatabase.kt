@@ -36,6 +36,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.Closeable
 import java.io.File
+import java.util.Calendar
 import java.util.UUID
 
 /**
@@ -102,7 +103,8 @@ class SwonalDatabase(
                 updated_at TEXT NOT NULL,
                 updated_at_ms INTEGER NOT NULL,
                 deleted_at_ms INTEGER,
-                dirty_sync INTEGER NOT NULL DEFAULT 0
+                dirty_sync INTEGER NOT NULL DEFAULT 0,
+                week_start INTEGER
             );
             """.trimIndent()
         )
@@ -149,6 +151,8 @@ class SwonalDatabase(
         ensureColumnUnlocked(c, "exercises", "place", "TEXT")
         ensureColumnUnlocked(c, "exercises", "sides", "TEXT")
         ensureColumnUnlocked(c, "exercises", "tracking", "TEXT")
+        // Existing installs: per-profile week start (Calendar day constant, NULL = region default).
+        ensureColumnUnlocked(c, "users", "week_start", "INTEGER")
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS workout_templates (
@@ -552,7 +556,7 @@ class SwonalDatabase(
         val out = mutableListOf<User>()
         c.prepare(
             """
-            SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, created_at, updated_at
+            SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, created_at, updated_at, week_start
             FROM users WHERE deleted_at_ms IS NULL ORDER BY created_at ASC
             """.trimIndent()
         ).useStmt { s ->
@@ -566,7 +570,7 @@ class SwonalDatabase(
     suspend fun getUserById(userId: String): User? = withDb { c ->
         c.prepare(
             """
-            SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, created_at, updated_at
+            SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, created_at, updated_at, week_start
             FROM users WHERE id = ? AND deleted_at_ms IS NULL
             """.trimIndent()
         ).useStmt { s ->
@@ -581,7 +585,8 @@ class SwonalDatabase(
         accentColor: String = "#00F0FF",
         themeMode: String = "dark",
         weightUnit: String = "LB",
-        preferredMusicProvider: String = "spotify"
+        preferredMusicProvider: String = "spotify",
+        weekStart: Int = Calendar.getInstance().firstDayOfWeek
     ): User = withTx { c ->
         val id = UUID.randomUUID().toString()
         val nowMs = System.currentTimeMillis()
@@ -590,8 +595,8 @@ class SwonalDatabase(
             """
             INSERT INTO users(
                 id, name, avatar_color, preferred_music_provider, theme_mode, accent_color,
-                weight_unit, share_workouts, demo_pip_enabled, created_at, updated_at, updated_at_ms, dirty_sync
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, 1)
+                weight_unit, share_workouts, demo_pip_enabled, created_at, updated_at, updated_at_ms, dirty_sync, week_start
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, 1, ?)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, id)
@@ -604,9 +609,10 @@ class SwonalDatabase(
             s.bindText(8, nowIso)
             s.bindText(9, nowIso)
             s.bindLong(10, nowMs)
+            s.bindInt(11, weekStart)
             s.step()
         }
-        User(id, name, avatarColor, preferredMusicProvider, themeMode, accentColor, weightUnit, nowIso, nowIso)
+        User(id, name, avatarColor, preferredMusicProvider, themeMode, accentColor, weightUnit, nowIso, nowIso, weekStart)
     }
 
     suspend fun updateUser(
@@ -616,10 +622,11 @@ class SwonalDatabase(
         accentColor: String? = null,
         themeMode: String? = null,
         weightUnit: String? = null,
-        preferredMusicProvider: String? = null
+        preferredMusicProvider: String? = null,
+        weekStart: Int? = null
     ): User? = withTx { c ->
         val existing = c.prepare(
-            "SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, created_at, updated_at FROM users WHERE id = ? AND deleted_at_ms IS NULL"
+            "SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, created_at, updated_at, week_start FROM users WHERE id = ? AND deleted_at_ms IS NULL"
         ).useStmt { s ->
             s.bindText(1, userId)
             if (s.step()) readUserFromRow(s) else null
@@ -634,13 +641,14 @@ class SwonalDatabase(
             themeMode = themeMode ?: existing.themeMode,
             accentColor = accentColor ?: existing.accentColor,
             weightUnit = weightUnit ?: existing.weightUnit,
+            weekStart = weekStart ?: existing.weekStart,
             updatedAt = nowIso
         )
         c.prepare(
             """
             UPDATE users SET
                 name = ?, avatar_color = ?, preferred_music_provider = ?, theme_mode = ?,
-                accent_color = ?, weight_unit = ?, updated_at = ?, updated_at_ms = ?, dirty_sync = 1
+                accent_color = ?, weight_unit = ?, updated_at = ?, updated_at_ms = ?, dirty_sync = 1, week_start = ?
             WHERE id = ?
             """.trimIndent()
         ).useStmt { s ->
@@ -652,7 +660,8 @@ class SwonalDatabase(
             s.bindText(6, updated.weightUnit)
             s.bindText(7, nowIso)
             s.bindLong(8, nowMs)
-            s.bindText(9, userId)
+            bindNullableLong(s, 9, updated.weekStart?.toLong())
+            s.bindText(10, userId)
             s.step()
         }
         updated
@@ -1657,7 +1666,8 @@ class SwonalDatabase(
         accentColor = s.getText(5),
         weightUnit = s.getText(6),
         createdAt = s.getText(7),
-        updatedAt = s.getText(8)
+        updatedAt = s.getText(8),
+        weekStart = getNullableLong(s, 9)?.toInt()
     )
 
     /** Reads the [EXERCISE_COLUMNS] projection starting at [offset]. */

@@ -30,7 +30,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { prisma } from './db';
 import { seedDatabase } from '../../prisma/seed';
 import { reconcileExerciseCatalog } from './services/exerciseCatalog';
-import { ensureExerciseColumns, ensureSetLogColumns } from './services/schemaUpgrade';
+import { ensureExerciseColumns, ensureSetLogColumns, ensureUserColumns } from './services/schemaUpgrade';
 import { createSwonalMcpServer, clearPendingQueuedWorkout, getPendingQueuedWorkout } from './mcp/mcpServer';
 import { UnknownExerciseError, unknownExerciseErrorBody } from './services/exerciseValidation';
 import { musicRegistry } from './music/Registry';
@@ -85,6 +85,11 @@ export async function createSwonalServer(
     await ensureSetLogColumns(prisma);
   } catch (err) {
     console.error('[schema] adding Exercise columns failed:', err);
+  }
+  try {
+    await ensureUserColumns(prisma);
+  } catch (err) {
+    console.error('[schema] adding User columns failed:', err);
   }
 
   // Bring built-in exercises up to date with packages/catalog on every start (idempotent).

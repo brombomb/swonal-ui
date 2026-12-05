@@ -376,7 +376,7 @@ suspend fun SwonalDatabase.countDirtySyncRows(): Int = withDb { c ->
 suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kiosk"): SyncPushRequest = withDb { c ->
     val users = mutableListOf<StoredUserSyncRecord>()
     c.prepare(
-        "SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, nostr_pub_key_hex, nostr_npub, nostr_relays_json, share_workouts, demo_pip_enabled, created_at, updated_at, updated_at_ms, deleted_at_ms FROM users WHERE dirty_sync = 1"
+        "SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, nostr_pub_key_hex, nostr_npub, nostr_relays_json, share_workouts, demo_pip_enabled, created_at, updated_at, updated_at_ms, deleted_at_ms, week_start FROM users WHERE dirty_sync = 1"
     ).useStmt { s ->
         while (s.step()) {
             users += StoredUserSyncRecord(
@@ -385,7 +385,8 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
                 weightUnit = s.getText(6), nostrPubKeyHex = getNullableText(s, 7), nostrNpub = getNullableText(s, 8),
                 nostrRelays = getNullableText(s, 9), shareWorkouts = s.getInt(10) != 0,
                 demoPipEnabled = s.getInt(11) != 0, createdAt = s.getText(12), updatedAt = s.getText(13),
-                updatedAtMs = s.getLong(14), deletedAtMs = getNullableLong(s, 15)
+                updatedAtMs = s.getLong(14), deletedAtMs = getNullableLong(s, 15),
+                weekStart = getNullableLong(s, 16)?.toInt()
             )
         }
     }
@@ -846,8 +847,8 @@ suspend fun SwonalDatabase.applyPulledSync(
             INSERT INTO users(
                 id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit,
                 nostr_pub_key_hex, nostr_npub, nostr_relays_json, share_workouts, demo_pip_enabled,
-                created_at, updated_at, updated_at_ms, deleted_at_ms, dirty_sync
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                created_at, updated_at, updated_at_ms, deleted_at_ms, dirty_sync, week_start
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = CASE WHEN $userWins THEN excluded.name ELSE users.name END,
                 avatar_color = CASE WHEN $userWins THEN excluded.avatar_color ELSE users.avatar_color END,
@@ -855,6 +856,7 @@ suspend fun SwonalDatabase.applyPulledSync(
                 theme_mode = CASE WHEN $userWins THEN excluded.theme_mode ELSE users.theme_mode END,
                 accent_color = CASE WHEN $userWins THEN excluded.accent_color ELSE users.accent_color END,
                 weight_unit = CASE WHEN $userWins THEN excluded.weight_unit ELSE users.weight_unit END,
+                week_start = CASE WHEN $userWins THEN COALESCE(excluded.week_start, users.week_start) ELSE users.week_start END,
                 nostr_pub_key_hex = CASE WHEN $userWins AND excluded.nostr_pub_key_hex IS NOT NULL THEN excluded.nostr_pub_key_hex ELSE users.nostr_pub_key_hex END,
                 nostr_npub = CASE WHEN $userWins AND excluded.nostr_npub IS NOT NULL THEN excluded.nostr_npub ELSE users.nostr_npub END,
                 nostr_relays_json = CASE WHEN $userWins AND excluded.nostr_relays_json IS NOT NULL THEN excluded.nostr_relays_json ELSE users.nostr_relays_json END,
@@ -874,6 +876,7 @@ suspend fun SwonalDatabase.applyPulledSync(
             s.bindText(13, u.createdAt.ifBlank { IsoTime.nowIso() })
             s.bindText(14, u.updatedAt.ifBlank { IsoTime.nowIso() })
             s.bindLong(15, u.updatedAtMs); bindNullableLong(s, 16, u.deletedAtMs)
+            bindNullableLong(s, 17, u.weekStart?.toLong())
             s.step()
         }
     }
@@ -1035,7 +1038,7 @@ suspend fun SwonalDatabase.applyPulledSync(
 suspend fun SwonalDatabase.exportRestoreBundle(): RestoreBundleDto = withDb { c ->
     // Collect all rows including tombstones so FK parents (users/exercises/templates) never dangle on restore
     val users = mutableListOf<StoredUserSyncRecord>()
-    c.prepare("SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, nostr_pub_key_hex, nostr_npub, nostr_relays_json, share_workouts, demo_pip_enabled, created_at, updated_at, updated_at_ms, deleted_at_ms FROM users").useStmt { s ->
+    c.prepare("SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, nostr_pub_key_hex, nostr_npub, nostr_relays_json, share_workouts, demo_pip_enabled, created_at, updated_at, updated_at_ms, deleted_at_ms, week_start FROM users").useStmt { s ->
         while (s.step()) {
             users += StoredUserSyncRecord(
                 id = s.getText(0), name = s.getText(1), avatarColor = s.getText(2),
@@ -1043,7 +1046,8 @@ suspend fun SwonalDatabase.exportRestoreBundle(): RestoreBundleDto = withDb { c 
                 weightUnit = s.getText(6), nostrPubKeyHex = getNullableText(s, 7), nostrNpub = getNullableText(s, 8),
                 nostrRelays = getNullableText(s, 9), shareWorkouts = s.getInt(10) != 0,
                 demoPipEnabled = s.getInt(11) != 0, createdAt = s.getText(12), updatedAt = s.getText(13),
-                updatedAtMs = s.getLong(14), deletedAtMs = getNullableLong(s, 15)
+                updatedAtMs = s.getLong(14), deletedAtMs = getNullableLong(s, 15),
+                weekStart = getNullableLong(s, 16)?.toInt()
             )
         }
     }

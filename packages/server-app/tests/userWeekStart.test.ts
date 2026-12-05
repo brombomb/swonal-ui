@@ -1,0 +1,50 @@
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { prisma } from '../src/server/db';
+import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
+import { ensureUserColumns } from '../src/server/services/schemaUpgrade';
+
+// Per-profile week start (history): synced from the kiosk, optional for older kiosks.
+describe('User weekStart sync', () => {
+  let srv: SwonalServerHandle;
+  let baseUrl: string;
+  const userId = `week-start-user-${Date.now()}`;
+
+  beforeAll(async () => {
+    srv = await createSwonalServer({ port: 0, connectDaemonWs: false });
+    baseUrl = `http://127.0.0.1:${srv.port}`;
+  });
+
+  afterAll(async () => {
+    await prisma.user.delete({ where: { id: userId } }).catch(() => {});
+    await srv.close();
+    await prisma.$disconnect();
+  });
+
+  const push = (user: Record<string, unknown>) =>
+    fetch(`${baseUrl}/api/sync/push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'week-start-test', users: [{ id: userId, name: 'Weeks', ...user }] }),
+    });
+  const pulledUser = async (path: string, init?: RequestInit) => {
+    const res = await fetch(`${baseUrl}${path}`, init);
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { users: Array<{ id: string; weekStart?: number | null }> };
+    return body.users.find((u) => u.id === userId);
+  };
+
+  it('stores it on push, returns it on pull and restore, and keeps it when a push omits it', async () => {
+    expect(await ensureUserColumns(prisma)).toEqual([]);
+    expect((await push({ weekStart: 2, updatedAtMs: Date.now() })).status).toBe(200);
+    expect((await pulledUser('/api/sync/pull?since=0'))?.weekStart).toBe(2);
+    expect((await pulledUser('/api/sync/restore-bundle'))?.weekStart).toBe(2);
+
+    // An older kiosk without the field renames the profile but leaves the week start alone.
+    expect((await push({ name: 'Renamed', updatedAtMs: Date.now() + 1000 })).status).toBe(200);
+    const kept = await prisma.user.findUniqueOrThrow({ where: { id: userId } });
+    expect(kept.name).toBe('Renamed');
+    expect(kept.weekStart).toBe(2);
+
+    expect((await push({ weekStart: 9, updatedAtMs: Date.now() + 2000 })).status).toBe(400);
+  });
+});

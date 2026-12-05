@@ -18,6 +18,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.swonal.kiosk.BuildConfig
+import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.AutoCompleteSetTimer
@@ -35,6 +36,9 @@ import com.swonal.kiosk.ui.PressFeedback
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.ScreenSleepPolicy
 import kotlinx.coroutines.launch
+import java.text.DateFormatSymbols
+import java.util.Calendar
+import java.util.Locale
 
 /**
  * Full-page native Kiosk Application Settings & Hardware Admin screen
@@ -322,6 +326,18 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             bodyContainer.postDelayed({ if (isAdded) renderBody() }, 120L)
         }
         prefsCard.addView(unitRow)
+
+        // History calendars and weekly totals start on this day (Sunday / Monday).
+        var localWeekStart = HistoryCalendar.resolveWeekStart(ui.activeUser?.weekStart)
+        // A region default other than Sunday/Monday (e.g. Saturday) shows by name until changed.
+        fun weekStartLabel(day: Int) = DateFormatSymbols(Locale.US).weekdays[day]
+        val (weekRow, weekValTv) = makeLargeToggleRow("Week Starts On", weekStartLabel(localWeekStart))
+        weekRow.setOnClickListener {
+            localWeekStart = if (localWeekStart == Calendar.SUNDAY) Calendar.MONDAY else Calendar.SUNDAY
+            weekValTv.text = weekStartLabel(localWeekStart)
+            repo.setWeekStart(localWeekStart)
+        }
+        prefsCard.addView(weekRow)
 
         val (demoRow, demoValTv) = makeLargeToggleRow("Form Demo Video (PiP)", if (localDemoPip) "Shown" else "Hidden")
         demoRow.setOnClickListener {

@@ -67,7 +67,9 @@ data class StoredUserSyncRecord(
     val createdAt: String,
     val updatedAt: String,
     val updatedAtMs: Long,
-    val deletedAtMs: Long? = null
+    val deletedAtMs: Long? = null,
+    /** Calendar day constant; null from an older peer keeps the local value on merge. */
+    val weekStart: Int? = null
 ) {
     fun toPublicUser(): User = User(
         id = id,
@@ -78,7 +80,8 @@ data class StoredUserSyncRecord(
         accentColor = accentColor,
         weightUnit = weightUnit,
         createdAt = createdAt,
-        updatedAt = updatedAt
+        updatedAt = updatedAt,
+        weekStart = weekStart
     )
 }
 
