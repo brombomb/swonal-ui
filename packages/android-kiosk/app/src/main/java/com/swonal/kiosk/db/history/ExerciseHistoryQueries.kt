@@ -133,7 +133,9 @@ object ExerciseHistoryRules {
      * weight its sets carry. A weighted exercise logged at 0 lb still picks the same best set,
      * since equal weights fall back to reps.
      */
-    fun isBodyweight(accessory: String?): Boolean = accessory.equals(Accessories.BODYWEIGHT, ignoreCase = true)
+    fun isBodyweight(accessory: String?): Boolean =
+        // Trims the same characters as PrLog's SQL check (a REST edit can store " bodyweight "), so the two agree.
+        accessory?.trim(' ', '\t', '\n', '\r').equals(Accessories.BODYWEIGHT, ignoreCase = true)
 }
 
 /** Every exercise the lifter has a live set of, most recently done first (ties by name). */

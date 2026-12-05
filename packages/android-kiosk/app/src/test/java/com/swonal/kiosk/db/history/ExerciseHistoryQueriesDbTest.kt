@@ -306,5 +306,6 @@ class ExerciseHistoryQueriesDbTest {
         assertTrue(ExerciseHistoryRules.isBodyweight("bodyweight"))
         assertFalse(ExerciseHistoryRules.isBodyweight("HANDLES"))
         assertFalse(ExerciseHistoryRules.isBodyweight(null))
+        assertTrue(ExerciseHistoryRules.isBodyweight(" bodyweight\t\r\n"))
     }
 }
