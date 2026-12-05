@@ -14,7 +14,10 @@ data class PrTimelineEntry(
     val exerciseId: String,
     /** Null only if the exercise row is gone. */
     val exerciseName: String?,
-    /** The catalog says bodyweight, or the set had no added weight: the record is reps. */
+    /**
+     * The catalog says bodyweight (accessory `BODYWEIGHT`): the PR rule compares reps only
+     * ([PrRule.evaluate] with `bodyweight = true`), so the gain is reps whatever the weight.
+     */
     val bodyweight: Boolean,
     val isFirst: Boolean,
     /** The base weight the lifter set, whatever the mode. */
@@ -26,7 +29,7 @@ data class PrTimelineEntry(
     val achievedAtMs: Long
 )
 
-/** What a PR beat the previous record by: more weight, or (at the same weight) more reps. */
+/** What a PR beat the previous record by: more weight, or more reps (same weight, or a bodyweight exercise). */
 sealed class PrGain {
     data class Weight(val lb: Double) : PrGain()
     data class Reps(val reps: Int) : PrGain()
@@ -45,6 +48,8 @@ suspend fun SwonalDatabase.prTimeline(
     includeFirsts: Boolean = true,
     exerciseId: String? = null
 ): List<PrTimelineEntry> = withDb { c ->
+    // Like every PR-log reader: first replay exercises whose bodyweight flag changed since the last read.
+    PrLog.replayMarkedUnlocked(c)
     c.prepare(
         """
         SELECT pe.id, pe.session_id, pe.exercise_id, ex.name, ex.accessory, pe.kind, pe.weight_lb, pe.reps,
@@ -72,7 +77,7 @@ suspend fun SwonalDatabase.prTimeline(
                 sessionId = s.getText(1),
                 exerciseId = s.getText(2),
                 exerciseName = getNullableText(s, 3),
-                bodyweight = PrTimelineRules.isBodyweight(getNullableText(s, 4), weight),
+                bodyweight = PrTimelineRules.isBodyweight(getNullableText(s, 4)),
                 isFirst = s.getText(5) == PrLog.KIND_FIRST,
                 weightLb = weight,
                 reps = s.getInt(7),
@@ -90,12 +95,20 @@ suspend fun SwonalDatabase.prTimeline(
 object PrTimelineRules {
     private const val WEIGHT_EPSILON = 1e-6
 
-    fun isBodyweight(accessory: String?, weightLb: Double): Boolean =
-        accessory?.trim().equals("BODYWEIGHT", ignoreCase = true) || weightLb <= WEIGHT_EPSILON
+    /** Same test as the PR log's replay (`UPPER(accessory) = 'BODYWEIGHT'`). */
+    fun isBodyweight(accessory: String?): Boolean = accessory?.trim().equals("BODYWEIGHT", ignoreCase = true)
 
-    /** What [e] gained over the record it beat, or null for a first (or an event with no gain). */
+    /**
+     * What [e] gained over the record it beat, following [PrRule]: a bodyweight exercise gains reps
+     * (even at a lower weight); otherwise weight first, then reps at the same weight. Null for a
+     * first, or an event with no gain.
+     */
     fun gain(e: PrTimelineEntry): PrGain? {
         if (e.isFirst) return null
+        if (e.bodyweight) {
+            val repsDelta = e.reps - (e.prevReps ?: return null)
+            return if (repsDelta > 0) PrGain.Reps(repsDelta) else null
+        }
         val prevWeight = e.prevWeightLb ?: return null
         val weightDelta = e.weightLb - prevWeight
         if (weightDelta > WEIGHT_EPSILON) return PrGain.Weight(weightDelta)
@@ -106,9 +119,9 @@ object PrTimelineRules {
 
     /**
      * The record as the row shows it, in [unit]: "185 lb (+10)", "185 lb × 8 (+2 reps)" when only
-     * reps went up, "15 reps (+3)" for a bodyweight set with no added weight, and no "(…)" for a
-     * first. A bodyweight move done with added weight reads like any weighted PR, so the weight is
-     * never hidden. Weight gains are the difference of the shown weights, so a kg row never reads
+     * reps went up, "15 reps (+3)" for a set with no added weight, and no "(…)" for a first. A
+     * bodyweight move done with added weight shows its weight ("20 lb × 16 (+1 rep)"), so the weight
+     * is never hidden. Weight gains are the difference of the shown weights, so a kg row never reads
      * "60 kg (+0)".
      */
     fun recordText(e: PrTimelineEntry, unit: String): String {
@@ -117,7 +130,7 @@ object PrTimelineRules {
         val weight = { lb: Double -> Units.formatDisplayWeight(lb, unit, exact = true) }
         fun fmt(v: Double) = String.format(Locale.US, "%.1f", v).removeSuffix(".0")
         val shownWeight = "${fmt(weight(e.weightLb))} $label"
-        val repsOnly = e.bodyweight && e.weightLb <= WEIGHT_EPSILON
+        val repsOnly = e.weightLb <= WEIGHT_EPSILON
         val base = when {
             repsOnly -> "${e.reps} ${if (e.reps == 1) "rep" else "reps"}"
             gain is PrGain.Reps -> "$shownWeight × ${e.reps}"

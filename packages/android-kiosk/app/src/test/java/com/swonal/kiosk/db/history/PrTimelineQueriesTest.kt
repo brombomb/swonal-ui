@@ -128,10 +128,16 @@ class PrTimelineQueriesTest {
         log(w, alex, deadlift, 185.0, 8)
         log(w, alex, pushUp, 0.0, 12)
         log(w, alex, pushUp, 0.0, 15)
-        log(w, alex, pushUp, 20.0, 5) // a bodyweight move with added weight: heavier, so a PR
+        // Bodyweight compares reps only (#135): heavier for fewer reps is no PR, more reps at a lower weight is.
+        log(w, alex, pushUp, 20.0, 5)
+        log(w, alex, pushUp, 20.0, 16)
+        log(w, alex, pushUp, 0.0, 18)
         val texts = timeline(alex).map { PrTimelineRules.recordText(it, "LB") }
         assertEquals(
-            listOf("20 lb (+20)", "15 reps (+3)", "12 reps", "185 lb × 8 (+3 reps)", "185 lb (+10)", "175 lb"),
+            listOf(
+                "18 reps (+2)", "20 lb × 16 (+1 rep)", "15 reps (+3)", "12 reps",
+                "185 lb × 8 (+3 reps)", "185 lb (+10)", "175 lb"
+            ),
             texts
         )
     }
@@ -162,6 +168,15 @@ class PrTimelineQueriesTest {
     }
 
     @Test
+    fun `bodyweight gain is reps whatever the weight`() {
+        assertEquals(PrGain.Reps(3), PrTimelineRules.gain(entry(0.0, 8, 20.0, 5, bodyweight = true)))
+        assertEquals(PrGain.Reps(1), PrTimelineRules.gain(entry(30.0, 6, 20.0, 5, bodyweight = true)))
+        assertNull(PrTimelineRules.gain(entry(30.0, 5, 20.0, 5, bodyweight = true)), "heavier, same reps")
+        // No added weight on a non-bodyweight exercise: the weight rule, and reps-only text.
+        assertEquals("12 reps (+2)", PrTimelineRules.recordText(entry(0.0, 12, 0.0, 10), "LB"))
+    }
+
+    @Test
     fun `kg rows show the gain between shown weights`() {
         // 100 lb = 45.4 kg, 110 lb = 49.9 kg.
         assertEquals("49.9 kg (+4.5)", PrTimelineRules.recordText(entry(110.0, 5, 100.0, 5), "KG"))
@@ -170,11 +185,11 @@ class PrTimelineQueriesTest {
     }
 
     @Test
-    fun `bodyweight is the catalog accessory or no added weight`() {
-        assertTrue(PrTimelineRules.isBodyweight("bodyweight", 25.0))
-        assertTrue(PrTimelineRules.isBodyweight("HANDLES", 0.0))
-        assertTrue(PrTimelineRules.isBodyweight(null, 0.0))
-        assertFalse(PrTimelineRules.isBodyweight("HANDLES", 5.0))
+    fun `bodyweight is the catalog accessory, as in the PR log`() {
+        assertTrue(PrTimelineRules.isBodyweight("bodyweight"))
+        assertTrue(PrTimelineRules.isBodyweight(" BODYWEIGHT "))
+        assertFalse(PrTimelineRules.isBodyweight("HANDLES"))
+        assertFalse(PrTimelineRules.isBodyweight(null))
     }
 
     @Test
