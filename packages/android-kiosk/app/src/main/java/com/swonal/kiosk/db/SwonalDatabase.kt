@@ -1357,7 +1357,8 @@ class SwonalDatabase(
         rpe: Double?,
         oneRepMaxEst: Double
     ): DbLoggedSetOutcome? = withTx { c ->
-        val sessionExists = c.prepare("SELECT user_id, total_volume FROM workout_sessions WHERE id = ?").useStmt { s ->
+        // A deleted workout takes no new sets (a stale session id), so it can't log a PR either.
+        val sessionExists = c.prepare("SELECT user_id, total_volume FROM workout_sessions WHERE id = ? AND deleted_at_ms IS NULL").useStmt { s ->
             s.bindText(1, sessionId)
             if (s.step()) s.getText(0) else null
         } ?: return@withTx null

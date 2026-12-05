@@ -166,6 +166,20 @@ class HistoryQueriesDbTest {
     }
 
     @Test
+    fun `a deleted workout takes no new sets`() = runBlocking {
+        session("live", alex, t0)
+        session("gone", alex, t0)
+        exec("UPDATE workout_sessions SET deleted_at_ms = 1 WHERE id = 'gone'")
+        fun log(sessionId: String) = runBlocking {
+            db.insertSetAndEvaluatePr(sessionId, alex, press, 1, "standard", 0, 100.0, 5, 500.0, null, 115.0)
+        }
+        assertEquals(null, log("gone"))
+        assertTrue(log("live")!!.newPr)
+        val count = db.withDb { c -> c.prepare("SELECT COUNT(*) FROM set_logs WHERE session_id = 'gone'").useStmt { s -> s.step(); s.getLong(0) } }
+        assertEquals(0L, count)
+    }
+
+    @Test
     fun `deletion columns and history index exist`() = runBlocking {
         fun columns(table: String) = runBlocking {
             db.withDb { c -> c.prepare("PRAGMA table_info($table)").useStmt { s -> buildList { while (s.step()) add(s.getText(1)) } } }
