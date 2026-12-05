@@ -38,23 +38,28 @@ import kotlin.math.roundToLong
  * Workout sub-screen (design §7): header with the workout's totals, then one card per exercise in
  * the order done. Only the selected lifter's sets show, so a partner workout is labelled as one.
  * Edit/delete controls (design §13) sit after the title and at the end of each set row; a workout
- * in progress (or a locked kiosk) shows none. [scrollY] restores the position after a change.
+ * in progress (or a locked kiosk) shows none. After a change the page is rebuilt at
+ * the same scroll position ([ScrollMemory]).
  */
-class WorkoutDetailScreen(private val sessionId: String, private val scrollY: Int = 0) : HistoryPage {
+class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
     override val title: String = "Workout"
 
     private companion object {
         const val TAG = "WorkoutDetail"
     }
 
+    /** This page lives on the back stack, so Back from an exercise returns to where the lifter had scrolled. */
+    private val scroll = ScrollMemory()
+
     override fun createView(host: HistoryHost, lifterId: String): View {
         val ctx = host.context
+        scroll.beginView()
+        val scroller = ScrollView(ctx)
         val body = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(host.dp(24), host.dp(8), host.dp(24), host.dp(32))
         }
         body.addView(message(host, "Loading…"))
-        val scroll = ScrollView(ctx)
         host.scope.launch {
             val detail = try {
                 withContext(Dispatchers.IO) { host.repo.localDb.workoutDetail(sessionId, lifterId) }
@@ -77,12 +82,14 @@ class WorkoutDetailScreen(private val sessionId: String, private val scrollY: In
             val editable = HistoryEditGate(ui.authRequired, ui.sessionState.activeSessionId).canEdit(sessionId)
             body.addView(header(host, detail, unit, editable, active))
             detail.exercises.forEach { body.addView(exerciseCard(host, it, unit, editable)) }
-            if (scrollY > 0) scroll.post { scroll.scrollTo(0, scrollY) }
+            // After layout, so the content is tall enough to scroll back to where it was.
+            scroller.post { scroller.scrollTo(0, scroll.restoreTarget()); scroll.restored() }
         }
-        return scroll.apply {
+        return scroller.apply {
             isFillViewport = true
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             addView(body)
+            setOnScrollChangeListener { _, _, y, _, _ -> scroll.onScrolled(y) }
         }
     }
 
@@ -317,4 +324,29 @@ internal object WorkoutDetailFormat {
     /** "Taylor", "Taylor and Sam", "Taylor, Sam and Jo". */
     fun joinNames(names: List<String>): String =
         if (names.size <= 1) names.joinToString() else names.dropLast(1).joinToString(", ") + " and " + names.last()
+}
+
+/**
+ * The scroll offset of a page that is rebuilt when shown again. While a rebuilt view is still loading
+ * (and too short to scroll), its scroll events don't overwrite the offset waiting to be restored.
+ */
+internal class ScrollMemory {
+    var y: Int = 0
+        private set
+    private var restoring = false
+
+    /** A new view was built: hold [y] until [restored]. */
+    fun beginView() {
+        restoring = true
+    }
+
+    fun restoreTarget(): Int = y
+
+    fun restored() {
+        restoring = false
+    }
+
+    fun onScrolled(newY: Int) {
+        if (!restoring) y = newY
+    }
 }

@@ -12,7 +12,6 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.fragment.app.DialogFragment
@@ -76,9 +75,6 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
     private lateinit var content: FrameLayout
     private lateinit var undoBar: HistoryUndoBar
     private lateinit var editor: HistoryEditor
-
-    /** The scroll position the next rendered workout page restores (after an edit re-renders it). */
-    private var pendingScrollY = 0
 
     /** The lock and active workout the page shown was rendered with (its edit controls follow them). */
     private var renderedGate: HistoryEditGate? = null
@@ -183,8 +179,7 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
 
     /** Renders the page shown again, read afresh, at the same scroll position. */
     private fun refreshPage() {
-        pendingScrollY = (content.getChildAt(0) as? ScrollView)?.scrollY ?: 0
-        renderPage()
+        renderPage() // the page keeps its own scroll position (ScrollMemory)
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -297,11 +292,10 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
         // Cancels the previous page's loads (other tab, sub-screen or lifter) before building this one.
         val pageScope = pageScopes.next(viewLifecycleOwner.lifecycleScope)
         content.addView(page.createView(hostFor(pageScope), selectedLifterId))
-        pendingScrollY = 0
     }
 
     private fun pageFor(route: HistoryRoute): HistoryPage = when (route) {
-        is HistoryRoute.Workout -> WorkoutDetailScreen(route.sessionId, pendingScrollY)
+        is HistoryRoute.Workout -> WorkoutDetailScreen(route.sessionId)
         is HistoryRoute.Exercise -> ExerciseHistoryScreen(route.exerciseId)
         is HistoryRoute.Period -> PeriodSummaryScreen(route.kind, route.anchorMs)
     }
