@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.14.0](https://github.com/brombomb/swonal-ui/compare/v2.13.0...v2.14.0) (2026-12-05)
+
+
+### New Features
+
+* **kiosk:** remember each lifter's settings per exercise ([#74](https://github.com/brombomb/swonal-ui/issues/74)) ([d79edc1](https://github.com/brombomb/swonal-ui/commit/d79edc1268a20f5af8bb2b58f661c1b7cdaf9858))
+
 ## [2.13.0](https://github.com/brombomb/swonal-ui/compare/v2.12.3...v2.13.0) (2026-12-05)
 
 
