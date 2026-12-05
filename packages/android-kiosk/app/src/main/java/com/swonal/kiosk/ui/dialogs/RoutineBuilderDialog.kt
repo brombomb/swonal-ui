@@ -377,6 +377,8 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                 }
                 itemRow.addView(nameRow)
 
+                // Sets, reps, weight, mode and % steppers: 48dp tall, the kiosk's touch-target minimum.
+                val paramHeight = dp(48)
                 val paramsRow = LinearLayout(requireContext()).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -385,20 +387,20 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     item.sets = if (item.sets >= 6) 1 else item.sets + 1
                     renderBlocks()
                 }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, dp(32), 1f).apply { marginEnd = dp(4) }
+                    layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1f).apply { marginEnd = dp(4) }
                 })
                 paramsRow.addView(makeStepperButton("${item.targetReps} reps") {
                     val steps = listOf(5, 6, 8, 10, 12, 15, 20)
                     item.targetReps = steps.firstOrNull { it > item.targetReps } ?: steps.first()
                     renderBlocks()
                 }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, dp(32), 1f).apply { marginEnd = dp(4) }
+                    layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1f).apply { marginEnd = dp(4) }
                 })
                 paramsRow.addView(makeStepperButton("${formatWeight(item.targetWeightDisplay)} $unit") {
                     item.targetWeightDisplay = ui.weightLimits.nextRoutineWeightDisplay(item.targetWeightDisplay, unit)
                     renderBlocks()
                 }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, dp(32), 1.2f).apply { marginEnd = dp(4) }
+                    layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1.2f).apply { marginEnd = dp(4) }
                 })
                 val modes = listOf("standard", "chains", "eccentric", "spotter", "burnout", "smart_flex")
                 val modeLower = item.mode.lowercase(Locale.US)
@@ -414,7 +416,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     }
                     renderBlocks()
                 }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, dp(32), 1.2f).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1.2f).apply {
                         if (supportsModifierPct) marginEnd = dp(4)
                     }
                 })
@@ -424,7 +426,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                         item.modifierPct = pctSteps.firstOrNull { it > item.modifierPct } ?: pctSteps.first()
                         renderBlocks()
                     }.apply {
-                        layoutParams = LinearLayout.LayoutParams(0, dp(32), 0.9f)
+                        layoutParams = LinearLayout.LayoutParams(0, paramHeight, 0.9f)
                     })
                 }
                 itemRow.addView(paramsRow)
