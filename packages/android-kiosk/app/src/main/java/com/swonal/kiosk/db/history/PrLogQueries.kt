@@ -53,7 +53,7 @@ suspend fun SwonalDatabase.prEventsForLifter(
     c.prepare(
         "SELECT $EVENT_COLUMNS FROM pr_events WHERE user_id = ? AND achieved_at_ms >= ? AND achieved_at_ms < ?" +
             (if (includeFirsts) "" else " AND kind = '${PrLog.KIND_PR}'") +
-            " ORDER BY achieved_at_ms, id"
+            " ORDER BY achieved_at_ms, set_log_id"
     ).useStmt { s ->
         s.bindText(1, userId)
         s.bindLong(2, fromMs)
@@ -64,7 +64,7 @@ suspend fun SwonalDatabase.prEventsForLifter(
 
 /** Every event (firsts included) from the sets of workout [sessionId], in the order achieved. */
 suspend fun SwonalDatabase.prEventsForSession(sessionId: String): List<PrEvent> = withDb { c ->
-    c.prepare("SELECT $EVENT_COLUMNS FROM pr_events WHERE session_id = ? ORDER BY achieved_at_ms, id").useStmt { s ->
+    c.prepare("SELECT $EVENT_COLUMNS FROM pr_events WHERE session_id = ? ORDER BY achieved_at_ms, set_log_id").useStmt { s ->
         s.bindText(1, sessionId)
         s.readEvents()
     }

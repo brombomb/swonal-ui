@@ -48,4 +48,20 @@ describe('User weekStart sync', () => {
 
     expect((await push({ weekStart: 9, updatedAtMs: Date.now() + 2000 })).status).toBe(400);
   });
+
+  it('PATCH /api/users/:id sets it, keeps it when omitted, and rejects out-of-range days', async () => {
+    const patch = (body: Record<string, unknown>) =>
+      fetch(`${baseUrl}/api/users/${userId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
+      });
+    const res = await patch({ weekStart: 1 });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { weekStart: number }).weekStart).toBe(1);
+    expect((await patch({ name: 'Weeks' })).status).toBe(200);
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: userId } })).weekStart).toBe(1);
+    expect((await patch({ weekStart: 0 })).status).toBe(400);
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: userId } })).weekStart).toBe(1);
+  });
 });
