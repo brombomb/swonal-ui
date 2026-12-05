@@ -573,6 +573,30 @@ class LocalWorkoutEngineTest {
     }
 
     @Test
+    fun `a set without a lifter never goes to a deleted partner Work In rotated to`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val (alex, taylor) = engine.listUsers().let { it[0] to it[1] }
+        val bench = engine.getAppState(daemonConnected = true).exercises.first { it.name == "Bench Press" }
+        engine.setActiveUser(alex.id)
+        val session = engine.createSession(alex.id, templateId = null)
+        engine.setPartnerMode(true, listOf(alex.id, taylor.id))
+        // Taylor is deleted while not active; the Work In list still names them.
+        assertTrue(engine.deleteUser(taylor.id))
+        assertEquals(alex.id, engine.getSessionState().activeUserId)
+
+        // Alex's set (no lifter given) is Alex's, and rotation then makes the deleted Taylor active.
+        val first = engine.logSet(session.id, null, bench.id, 1, "standard", 0, 50.0, 5, null, 0)
+        assertEquals(alex.id, first.setLog.userId)
+        assertEquals(taylor.id, engine.getSessionState().activeUserId)
+
+        // The next set without a lifter is not recorded as the deleted profile: it is the owner's.
+        val second = engine.logSet(session.id, null, bench.id, 2, "standard", 0, 50.0, 5, null, 0)
+        assertEquals(alex.id, second.setLog.userId)
+        val stored = db.getSessionWithLogs(session.id)!!.setLogs.map { it.userId }
+        assertEquals(listOf(alex.id, alex.id), stored)
+    }
+
+    @Test
     fun `completing an old session never clears a newer active session`() = runBlocking {
         engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
         val alex = engine.listUsers()[0]
