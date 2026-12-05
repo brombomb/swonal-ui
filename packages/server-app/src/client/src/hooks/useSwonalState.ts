@@ -3,6 +3,7 @@ import {
   AccessoryType,
   DynamicMode,
   Exercise,
+  HeartRateLive,
   MusicDevice,
   MusicPlaybackState,
   MusicPlaylist,
@@ -216,6 +217,30 @@ export function useSwonalState() {
 
   const [telemetry, setTelemetry] = useState<TelemetryFrame>(DEFAULT_TELEMETRY);
   const [daemonConnected, setDaemonConnected] = useState(false);
+  const [heartRate, setHeartRate] = useState<HeartRateLive | null>(null);
+  const heartRateStaleTimerRef = useRef<number | null>(null);
+
+  const applyHeartRate = useCallback((next: HeartRateLive | null) => {
+    if (heartRateStaleTimerRef.current !== null) {
+      window.clearTimeout(heartRateStaleTimerRef.current);
+      heartRateStaleTimerRef.current = null;
+    }
+    setHeartRate(next);
+    if (next) {
+      heartRateStaleTimerRef.current = window.setTimeout(() => {
+        setHeartRate(null);
+        heartRateStaleTimerRef.current = null;
+      }, 10_000);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (heartRateStaleTimerRef.current !== null) {
+        window.clearTimeout(heartRateStaleTimerRef.current);
+      }
+    };
+  }, []);
   const [wsConnected, setWsConnected] = useState(false);
   const [safetyEvent, setSafetyEvent] = useState<SafetyEvent | null>(null);
   const [lastPrBanner, setLastPrBanner] = useState<string | null>(null);
@@ -508,6 +533,7 @@ export function useSwonalState() {
       templates: WorkoutTemplate[];
       sessionState: SharedSessionState;
       daemonConnected: boolean;
+      heartRate?: HeartRateLive | null;
     };
     setUsers(data.users);
     setExercises(data.exercises);
@@ -516,6 +542,9 @@ export function useSwonalState() {
     applySharedSessionId(data.sessionState?.activeSessionId);
     setSessionState(data.sessionState);
     setDaemonConnected(data.daemonConnected);
+    if (data.heartRate !== undefined) {
+      applyHeartRate(data.heartRate ?? null);
+    }
 
     if (!selectedExerciseId && data.exercises.length > 0) {
       const bench = data.exercises.find((e) => e.name === 'Bench Press') ?? data.exercises[0];
@@ -758,6 +787,8 @@ export function useSwonalState() {
             }
           } else if (msg.type === 'daemon_status') {
             setDaemonConnected(Boolean(msg.connected));
+          } else if (msg.type === 'heart_rate') {
+            applyHeartRate((msg.heartRate as HeartRateLive | null | undefined) ?? null);
           } else if (msg.type === 'session_state') {
             applySharedSessionId((msg.state as SharedSessionState | undefined)?.activeSessionId);
             setSessionState(msg.state);
@@ -1652,6 +1683,7 @@ export function useSwonalState() {
     sessions,
     sessionState,
     telemetry,
+    heartRate,
     daemonConnected,
     wsConnected,
     safetyEvent,

@@ -160,6 +160,7 @@ const SyncSessionSchema = z.object({
   completedAt: z.string().nullable().optional(),
   totalVolume: z.number().default(0),
   updatedAtMs: z.number().nonnegative().default(0),
+  heartRateSummaryJson: z.string().max(4096).nullable().optional(),
 });
 
 const SyncSetLogSchema = z.object({
@@ -500,6 +501,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
                 startedAt: toSafeDate(null, s.startedAt),
                 completedAt: s.completedAt ? toSafeDate(null, s.completedAt) : null,
                 totalVolume: s.totalVolume,
+                heartRateSummaryJson: s.heartRateSummaryJson ?? null,
               },
             });
             acceptedCounts.sessions += 1;
@@ -511,6 +513,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
                   existing.completedAt ??
                   (s.completedAt ? toSafeDate(null, s.completedAt) : null),
                 totalVolume: Math.max(existing.totalVolume, s.totalVolume),
+                heartRateSummaryJson: existing.heartRateSummaryJson ?? s.heartRateSummaryJson ?? null,
               },
             });
             acceptedCounts.sessions += 1;
@@ -786,6 +789,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         completedAt: s.completedAt ? s.completedAt.toISOString() : null,
         totalVolume: s.totalVolume,
         updatedAtMs: Math.max(s.updatedAt.getTime(), (s.completedAt ?? s.startedAt).getTime()),
+        heartRateSummaryJson: s.heartRateSummaryJson ?? null,
       })),
       setLogs: setLogs.map((l) => ({
         id: l.id,

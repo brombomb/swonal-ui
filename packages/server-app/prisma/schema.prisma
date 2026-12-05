@@ -126,16 +126,17 @@ model WorkoutTemplate {
 }
 
 model WorkoutSession {
-  id          String           @id @default(uuid())
-  userId      String
-  user        User             @relation(fields: [userId], references: [id], onDelete: Cascade)
-  templateId  String?
-  template    WorkoutTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
-  startedAt   DateTime         @default(now())
-  completedAt DateTime?
-  totalVolume Float            @default(0.0)
-  updatedAt   DateTime         @default(now()) @updatedAt
-  setLogs     SetLog[]
+  id                   String           @id @default(uuid())
+  userId               String
+  user                 User             @relation(fields: [userId], references: [id], onDelete: Cascade)
+  templateId           String?
+  template             WorkoutTemplate? @relation(fields: [templateId], references: [id], onDelete: SetNull)
+  startedAt            DateTime         @default(now())
+  completedAt          DateTime?
+  totalVolume          Float            @default(0.0)
+  heartRateSummaryJson String?          // Optional JSON HeartRateSummary (avg/peak BPM, monitoredMs, 5-zone breakdown)
+  updatedAt            DateTime         @default(now()) @updatedAt
+  setLogs              SetLog[]
 
   // Each routine's last completed session ("Recently done", lastCompletedAt in every routine list).
   @@index([templateId, completedAt])

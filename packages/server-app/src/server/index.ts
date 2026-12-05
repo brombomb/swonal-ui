@@ -30,7 +30,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { prisma } from './db';
 import { seedDatabase } from '../../prisma/seed';
 import { reconcileExerciseCatalog } from './services/exerciseCatalog';
-import { ensureExerciseColumns, ensureTemplateColumns } from './services/schemaUpgrade';
+import { ensureExerciseColumns, ensureSessionColumns, ensureTemplateColumns } from './services/schemaUpgrade';
 import { createSwonalMcpServer, clearPendingQueuedWorkout, getPendingQueuedWorkout } from './mcp/mcpServer';
 import { UnknownExerciseError, unknownExerciseErrorBody } from './services/exerciseValidation';
 import { musicRegistry } from './music/Registry';
@@ -98,6 +98,7 @@ export async function createSwonalServer(
   }
   try {
     await ensureTemplateColumns(prisma);
+    await ensureSessionColumns(prisma);
   } catch (err) {
     console.error('[schema] adding WorkoutTemplate columns failed:', err);
   }

@@ -431,13 +431,14 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
 
     val sessions = mutableListOf<StoredSessionSyncRecord>()
     c.prepare(
-        "SELECT id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms FROM workout_sessions WHERE dirty_sync = 1"
+        "SELECT id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, heart_rate_summary_json FROM workout_sessions WHERE dirty_sync = 1"
     ).useStmt { s ->
         while (s.step()) {
             sessions += StoredSessionSyncRecord(
                 id = s.getText(0), userId = s.getText(1), templateId = getNullableText(s, 2),
                 startedAt = s.getText(3), completedAt = getNullableText(s, 4),
-                totalVolume = s.getDouble(5), updatedAtMs = s.getLong(6)
+                totalVolume = s.getDouble(5), updatedAtMs = s.getLong(6),
+                heartRateSummaryJson = getNullableText(s, 7)
             )
         }
     }
@@ -973,17 +974,19 @@ suspend fun SwonalDatabase.applyPulledSync(
     for (sess in pull.sessions) {
         c.prepare(
             """
-            INSERT INTO workout_sessions(id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, dirty_sync)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 0)
+            INSERT INTO workout_sessions(id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, heart_rate_summary_json, dirty_sync)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)
             ON CONFLICT(id) DO UPDATE SET
                 completed_at = COALESCE(workout_sessions.completed_at, excluded.completed_at),
                 total_volume = MAX(workout_sessions.total_volume, excluded.total_volume),
-                updated_at_ms = MAX(workout_sessions.updated_at_ms, excluded.updated_at_ms)
+                updated_at_ms = MAX(workout_sessions.updated_at_ms, excluded.updated_at_ms),
+                heart_rate_summary_json = COALESCE(workout_sessions.heart_rate_summary_json, excluded.heart_rate_summary_json)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, sess.id); s.bindText(2, sess.userId); bindNullableText(s, 3, sess.templateId)
             s.bindText(4, sess.startedAt); bindNullableText(s, 5, sess.completedAt)
             s.bindDouble(6, sess.totalVolume); s.bindLong(7, sess.updatedAtMs)
+            bindNullableText(s, 8, sess.heartRateSummaryJson)
             s.step()
         }
     }

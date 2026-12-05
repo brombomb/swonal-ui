@@ -30,6 +30,8 @@ class SwonalApp : Application(), ImageLoaderFactory {
         private set
     lateinit var localTlsCertManager: com.swonal.kiosk.server.LocalTlsCertManager
         private set
+    lateinit var bleHeartRateMonitor: com.swonal.kiosk.heartrate.BleHeartRateMonitor
+        private set
 
     override fun onCreate() {
         super.onCreate()
@@ -59,6 +61,25 @@ class SwonalApp : Application(), ImageLoaderFactory {
             seedCatalogJson = readAsset("seed/seed_catalog.json"),
             exerciseCatalogJson = readAsset(com.swonal.kiosk.db.ExerciseCatalog.ASSET_PATH),
             exerciseLegacySeedJson = readAsset(com.swonal.kiosk.db.ExerciseCatalog.LEGACY_ASSET_PATH)
+        )
+        bleHeartRateMonitor = com.swonal.kiosk.heartrate.BleHeartRateMonitor(
+            context = this,
+            onSample = { bpm, elapsedMs, sensorName ->
+                repository.recordHeartRateSample(
+                    bpm = bpm,
+                    elapsedMs = elapsedMs,
+                    source = "ble",
+                    sensorName = sensorName
+                )
+            },
+            onGap = { repository.clearLiveHeartRate() },
+            onConnected = { address, name ->
+                val uid = repository.uiStateFlow.value.activeUser?.id
+                    ?: repository.localEngine.getSessionState().activeUserId
+                if (!uid.isNullOrBlank()) {
+                    prefs.setHeartRateSensor(uid, address, name)
+                }
+            }
         )
         startEmbeddedCompanionServer()
 

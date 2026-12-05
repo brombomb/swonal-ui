@@ -7,6 +7,12 @@ import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.countDirtySyncRows
 import com.swonal.kiosk.engine.LocalAiCoachEngine
 import com.swonal.kiosk.engine.LocalWorkoutEngine
+import com.swonal.kiosk.heartrate.DEFAULT_MAX_HR_BPM
+import com.swonal.kiosk.heartrate.HEART_RATE_STALE_MS
+import com.swonal.kiosk.heartrate.HeartRateCheckpoint
+import com.swonal.kiosk.heartrate.HeartRateLiveSnapshot
+import com.swonal.kiosk.heartrate.HeartRateRecorder
+import com.swonal.kiosk.heartrate.HeartRateZones
 import com.swonal.kiosk.integrations.LocalHomeAssistantClient
 import com.swonal.kiosk.model.*
 import com.swonal.kiosk.music.LocalLanMusicProviders
@@ -37,7 +43,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import com.swonal.kiosk.util.IsoTime
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -402,8 +410,100 @@ class SwonalRepository(
     @Volatile
     var sessionEventListener: ((String, JsonObject) -> Unit)? = null
 
+    private val _liveHeartRateFlow = MutableStateFlow<HeartRateLiveSnapshot?>(null)
+    val liveHeartRateFlow: StateFlow<HeartRateLiveSnapshot?> = _liveHeartRateFlow.asStateFlow()
+
+    @Volatile
+    private var lastHeartRateElapsedMs: Long = 0L
+
+    private val heartRateRecorder = HeartRateRecorder(
+        saved = prefs.heartRateDraft?.let { draft ->
+            runCatching { SwonalJson.decodeFromString<Map<String, HeartRateCheckpoint>>(draft) }.getOrNull()
+        }.orEmpty(),
+        persist = { checkpoints ->
+            prefs.heartRateDraft = if (checkpoints.isEmpty()) null else SwonalJson.encodeToString(checkpoints)
+        }
+    )
+
+    fun heartRateZonesForUser(userId: String?): HeartRateZones {
+        if (userId.isNullOrBlank()) return HeartRateZones.fromMaxHr(DEFAULT_MAX_HR_BPM)
+        return HeartRateZones.parseCsvOrNull(prefs.getHeartRateZonesCsv(userId))
+            ?: HeartRateZones.fromMaxHr(prefs.getHeartRateMaxHr(userId))
+    }
+
+    private fun monotonicElapsedMs(): Long =
+        runCatching { android.os.SystemClock.elapsedRealtime() }.getOrElse { System.nanoTime() / 1_000_000L }
+
+    fun freshLiveHeartRate(nowElapsedMs: Long = monotonicElapsedMs()): HeartRateLiveSnapshot? {
+        val current = _liveHeartRateFlow.value ?: return null
+        val age = nowElapsedMs - lastHeartRateElapsedMs
+        return if (age in 0 until HEART_RATE_STALE_MS) current else null
+    }
+
+    fun recordHeartRateSample(
+        bpm: Int,
+        elapsedMs: Long = monotonicElapsedMs(),
+        source: String = "ble",
+        sensorName: String? = null,
+        explicitUserId: String? = null
+    ): HeartRateLiveSnapshot? {
+        if (bpm !in 25..250) return null
+        val ui = _uiStateFlow.value
+        val session = localEngine.getSessionState()
+        val resolvedUserId = explicitUserId?.takeIf { it.isNotBlank() }
+            ?: session.activeUserId
+            ?: ui.activeUser?.id
+        val zones = heartRateZonesForUser(resolvedUserId)
+        val zone = zones.zone(bpm)
+        val snapshot = HeartRateLiveSnapshot(
+            bpm = bpm,
+            zone = zone,
+            zoneName = HeartRateZones.zoneName(zone),
+            source = source,
+            sensorName = sensorName?.takeIf { it.isNotBlank() },
+            userId = resolvedUserId,
+            updatedAt = IsoTime.formatUtc(System.currentTimeMillis())
+        )
+        lastHeartRateElapsedMs = elapsedMs
+        _liveHeartRateFlow.value = snapshot
+
+        val sessionId = session.activeSessionId
+        if (!ui.authRequired && !session.partnerModeEnabled && sessionId != null &&
+            resolvedUserId != null && session.activeUserId == resolvedUserId
+        ) {
+            heartRateRecorder.record(sessionId, resolvedUserId, zones, bpm, elapsedMs)
+        } else {
+            heartRateRecorder.pause()
+        }
+
+        broadcastHeartRateSnapshot(snapshot)
+        return snapshot
+    }
+
+    fun clearLiveHeartRate() {
+        heartRateRecorder.pause()
+        lastHeartRateElapsedMs = 0L
+        if (_liveHeartRateFlow.value != null) {
+            _liveHeartRateFlow.value = null
+            broadcastHeartRateSnapshot(null)
+        }
+    }
+
+    private fun broadcastHeartRateSnapshot(snapshot: HeartRateLiveSnapshot?) {
+        val payload = buildJsonObject {
+            put("type", "heart_rate")
+            if (snapshot != null) {
+                put("heartRate", SwonalJson.encodeToJsonElement(HeartRateLiveSnapshot.serializer(), snapshot))
+            } else {
+                put("heartRate", JsonNull)
+            }
+        }
+        _wsBroadcastFlow.tryEmit(SwonalJson.encodeToString(payload))
+    }
+
     val localEngine: LocalWorkoutEngine = LocalWorkoutEngine(
         db = localDb,
+        heartRateForSession = heartRateRecorder::snapshot,
         // A Work-In partner's weight, inside the set's log: the log follows it up (a free lift sends it
         // again if it is still owed, a routine's advance holds the step), so it isn't owed here. It
         // goes out only while the partner ([lifterId], the lifter the engine rotated to) is still the
@@ -442,6 +542,7 @@ class SwonalRepository(
             // (completeSessionUnlessLoaded) leave the session before completing it, so they arrive
             // here as not active and reset in finishWorkoutInternal / completeSessionUnlessLoaded.
             if (wasActive) resetSetReps()
+            heartRateRecorder.clearSession(completed.id)
             handleLocalSessionCompleted(completed)
             sessionCompletedListener?.invoke(completed)
             notifyDirtySync()

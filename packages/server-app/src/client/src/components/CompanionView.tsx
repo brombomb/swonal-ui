@@ -11,6 +11,7 @@ import {
   Copy,
   Dumbbell,
   FastForward,
+  Heart,
   History,
   Info,
   ListPlus,
@@ -78,6 +79,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     sessions,
     sessionState,
     telemetry,
+    heartRate,
     daemonConnected,
     wsConnected,
     activeExercise,
@@ -1021,6 +1023,42 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
             >
               {isLightTheme ? <Moon size={15} /> : <Sun size={15} />}
             </button>
+            {heartRate && (
+              <span
+                className="px-2.5 py-1 rounded-xl text-xs font-mono font-black tabular-nums flex items-center gap-1.5 border"
+                title={
+                  heartRate.sensorName
+                    ? `${heartRate.sensorName} · Zone ${heartRate.zone} (${heartRate.zoneName})`
+                    : `Zone ${heartRate.zone} (${heartRate.zoneName})`
+                }
+                style={{
+                  borderColor:
+                    heartRate.zone === 5
+                      ? '#EF4444'
+                      : heartRate.zone === 4
+                        ? '#F59E0B'
+                        : heartRate.zone === 3
+                          ? '#10B981'
+                          : heartRate.zone === 2
+                            ? '#3B82F6'
+                            : '#64748B',
+                  color:
+                    heartRate.zone === 5
+                      ? '#EF4444'
+                      : heartRate.zone === 4
+                        ? '#F59E0B'
+                        : heartRate.zone === 3
+                          ? '#10B981'
+                          : heartRate.zone === 2
+                            ? '#3B82F6'
+                            : '#94A3B8',
+                }}
+              >
+                <Heart size={12} className="fill-current" />
+                <span>{heartRate.bpm}</span>
+                <span className="opacity-75">Z{heartRate.zone}</span>
+              </span>
+            )}
             <span
               className="elevated-pill p-2 rounded-xl flex items-center justify-center"
               title={daemonConnected ? 'Connected to Tonal' : 'Daemon waiting'}
