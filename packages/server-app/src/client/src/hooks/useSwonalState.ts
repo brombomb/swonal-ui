@@ -25,7 +25,7 @@ import {
 } from '../types';
 import { resolveAccessory } from '../utils/accessories';
 import { soundEngine } from '../utils/soundEngine';
-import { dynamicModeDefaultPct, hexToRgba, safeBaseWeightLb, WeightUnit } from '../utils/units';
+import { dynamicModeDefaultPct, hexToRgba, setWeightCommand, WeightUnit } from '../utils/units';
 import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
 import { findMissingExerciseId } from '../utils/missingExercise';
 import {
@@ -826,13 +826,13 @@ export function useSwonalState() {
   // Motor Actions
   const setWeight = useCallback(
     (weightLb: number, profile: DynamicMode = telemetry.profile_mode, modifierPct = telemetry.modifier_pct) => {
-      const safeTarget = safeBaseWeightLb(weightLb, profile, modifierPct);
+      const { weight_lb, modifier_pct } = setWeightCommand(weightLb, profile, modifierPct);
 
       sendWs({
         type: 'set_weight',
-        weight_lb: safeTarget,
+        weight_lb,
         profile,
-        modifier_pct: profile === 'standard' || profile === 'spotter' || profile === 'burnout' ? 0 : modifierPct,
+        modifier_pct,
       });
     },
     [sendWs, telemetry.profile_mode, telemetry.modifier_pct]

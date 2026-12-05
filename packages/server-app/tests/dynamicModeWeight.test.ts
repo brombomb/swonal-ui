@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DynamicMode } from '../src/client/src/types';
-import { dynamicModeDefaultPct, safeBaseWeightLb } from '../src/client/src/utils/units';
+import { dynamicModeDefaultPct, effectiveModifierPct, safeBaseWeightLb, setWeightCommand } from '../src/client/src/utils/units';
 import { executeCoachSuggestedAction, type VoiceActionHandlers } from '../src/client/src/utils/voiceCommands';
 
 describe('safeBaseWeightLb (companion setWeight)', () => {
@@ -24,6 +24,40 @@ describe('safeBaseWeightLb (companion setWeight)', () => {
     expect(safeBaseWeightLb(2, 'standard', 0)).toBe(5);
     expect(safeBaseWeightLb(250, 'standard', 0)).toBe(200);
     expect(safeBaseWeightLb(50.3, 'smart_flex', 25)).toBe(50.5);
+  });
+});
+
+describe('setWeightCommand (what the companion sends)', () => {
+  it('sizes the base with the effective modifier and sends that modifier, like the kiosk', () => {
+    // Smart Flex and Eccentric use at most 60%: 150 lb at 80% is 150 x 1.6 = 240, so the base is 125 (125 x 1.6 = 200).
+    // Sizing it with 80% gave 111 lb, which the kiosk then kept at 60%: 14 lb less than it gives.
+    expect(setWeightCommand(150, 'smart_flex', 80)).toEqual({ weight_lb: 125, modifier_pct: 60 });
+    expect(setWeightCommand(150, 'eccentric', 80)).toEqual({ weight_lb: 125, modifier_pct: 60 });
+    // Chains goes to 100%.
+    expect(setWeightCommand(150, 'chains', 80)).toEqual({ weight_lb: 111, modifier_pct: 80 });
+    expect(setWeightCommand(180, 'smart_flex', 25)).toEqual({ weight_lb: 160, modifier_pct: 25 });
+  });
+
+  it('sends 0% for modes without an added percentage, and keeps the total within 200 lb', () => {
+    expect(setWeightCommand(180, 'standard', 25)).toEqual({ weight_lb: 180, modifier_pct: 0 });
+    expect(setWeightCommand(180, 'burnout', 40)).toEqual({ weight_lb: 180, modifier_pct: 0 });
+    expect(setWeightCommand(180, 'spotter', 40)).toEqual({ weight_lb: 180, modifier_pct: 0 });
+    for (const mode of ['eccentric', 'chains', 'smart_flex']) {
+      for (const pct of [0, 25, 60, 80, 100, 150, -10]) {
+        const c = setWeightCommand(200, mode, pct);
+        expect(c.weight_lb * (1 + c.modifier_pct / 100)).toBeLessThanOrEqual(200);
+        expect(c.modifier_pct).toBe(effectiveModifierPct(mode, pct));
+      }
+    }
+  });
+
+  it('clamps the modifier per mode like the kiosk Units.effectiveModifierPct', () => {
+    expect(effectiveModifierPct('smart_flex', 80)).toBe(60);
+    expect(effectiveModifierPct('eccentric', 61)).toBe(60);
+    expect(effectiveModifierPct('chains', 120)).toBe(100);
+    expect(effectiveModifierPct('chains', -5)).toBe(0);
+    expect(effectiveModifierPct('spotter', 25)).toBe(0);
+    expect(effectiveModifierPct('smart_flex', Number.NaN)).toBe(0);
   });
 });
 
