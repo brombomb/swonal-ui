@@ -61,6 +61,8 @@ const CreateUserSchema = z.object({
   themeMode: z.enum(['dark', 'light', 'system']).default('dark'),
   weightUnit: z.enum(['LB', 'KG']).default('LB'),
   preferredMusicProvider: z.string().default('spotify'),
+  // java.util.Calendar day (1 = Sunday, 2 = Monday). Left out = keep the stored value, as in /sync/push.
+  weekStart: z.number().int().min(1).max(7).optional(),
 });
 
 const UpdateUserSchema = CreateUserSchema.partial();

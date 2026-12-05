@@ -301,6 +301,11 @@ class EmbeddedApiRouter(
         }
         if (segs.size == 3 && (m == Method.PATCH || m == Method.PUT)) {
             val b = parseJsonBody(session)
+            // java.util.Calendar day (1 = Sunday … 7 = Saturday); left out keeps the stored value.
+            val weekStart = b["weekStart"]?.jsonPrimitive?.intOrNull
+            if (weekStart != null && weekStart !in 1..7) {
+                return server.jsonError(Status.BAD_REQUEST, "weekStart must be 1-7")
+            }
             val updated = engine.updateUser(
                 userId = uid,
                 name = b["name"]?.jsonPrimitive?.contentOrNull,
@@ -308,7 +313,8 @@ class EmbeddedApiRouter(
                 accentColor = b["accentColor"]?.jsonPrimitive?.contentOrNull,
                 themeMode = b["themeMode"]?.jsonPrimitive?.contentOrNull,
                 weightUnit = b["weightUnit"]?.jsonPrimitive?.contentOrNull,
-                preferredMusicProvider = b["preferredMusicProvider"]?.jsonPrimitive?.contentOrNull
+                preferredMusicProvider = b["preferredMusicProvider"]?.jsonPrimitive?.contentOrNull,
+                weekStart = weekStart
             ) ?: return server.jsonError(Status.NOT_FOUND, "User not found")
             repo.refreshAppState()
             repo.notifyDirtySync()
