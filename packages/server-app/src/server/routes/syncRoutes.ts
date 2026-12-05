@@ -513,6 +513,19 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
 
         // 5. Append-only SetLogs (idempotent on UUID, recompute session totalVolume if newly inserted)
         const touchedSessions = new Set<string>();
+        // A lifter is stored only if the server has that profile (soft-deleted ones count, so old
+        // attribution stays valid). An unknown one is stored as none: reads fall back to the session
+        // owner, and since a stored lifter is final, a later push naming a known profile can still fill it.
+        const knownLifters = new Map<string, boolean>();
+        const knownLifter = async (id: string | null | undefined): Promise<string | null> => {
+          if (!id) return null;
+          let known = knownLifters.get(id);
+          if (known === undefined) {
+            known = (await tx.user.findUnique({ where: { id }, select: { id: true } })) != null;
+            knownLifters.set(id, known);
+          }
+          return known ? id : null;
+        };
         for (const log of bundle.setLogs) {
           const exists = await tx.setLog.findUnique({
             where: { id: log.id },
@@ -522,10 +535,13 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
             // Sets are append-only, except a lifter the server never stored (e.g. the set came
             // through a server without the column): fill it in, never replace a stored one, and only
             // from a push that describes the same set (same session).
-            if (exists.userId == null && log.userId && exists.sessionId === log.sessionId) {
+            const lifter = exists.userId == null && exists.sessionId === log.sessionId
+              ? await knownLifter(log.userId)
+              : null;
+            if (lifter) {
               await tx.setLog.updateMany({
                 where: { id: log.id, userId: null, sessionId: log.sessionId },
-                data: { userId: log.userId },
+                data: { userId: lifter },
               });
             }
             continue;
@@ -549,7 +565,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
               volumeLb: log.volumeLb,
               rpe: log.rpe ?? null,
               timestamp: toSafeDate(null, log.timestamp),
-              userId: log.userId ?? null,
+              userId: await knownLifter(log.userId),
             },
           });
           touchedSessions.add(log.sessionId);
