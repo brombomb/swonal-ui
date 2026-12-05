@@ -30,7 +30,8 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { prisma } from './db';
 import { seedDatabase } from '../../prisma/seed';
 import { reconcileExerciseCatalog } from './services/exerciseCatalog';
-import { ensureExerciseColumns, ensureTemplateColumns } from './services/schemaUpgrade';
+import { ensureExerciseColumns, ensureSessionColumns, ensureTemplateColumns } from './services/schemaUpgrade';
+import { LiveHeartRateStore } from './services/heartRate';
 import { createSwonalMcpServer, clearPendingQueuedWorkout, getPendingQueuedWorkout } from './mcp/mcpServer';
 import { UnknownExerciseError, unknownExerciseErrorBody } from './services/exerciseValidation';
 import { musicRegistry } from './music/Registry';
@@ -98,6 +99,7 @@ export async function createSwonalServer(
   }
   try {
     await ensureTemplateColumns(prisma);
+    await ensureSessionColumns(prisma);
   } catch (err) {
     console.error('[schema] adding WorkoutTemplate columns failed:', err);
   }
@@ -784,6 +786,37 @@ export async function createSwonalServer(
         } else if (type === 'ack_queued_workout') {
           const queuedAt = typeof msg.queuedAt === 'string' ? msg.queuedAt : undefined;
           void clearPendingQueuedWorkout(queuedAt);
+        } else if (type === 'heart_rate') {
+          if (msg.heartRate === null) {
+            liveHeartRate.clear();
+            broadcastToClients({ type: 'heart_rate', heartRate: null });
+          } else if (typeof msg.heartRate === 'object' && msg.heartRate !== null) {
+            const hr = msg.heartRate as Record<string, unknown>;
+            if (typeof hr.bpm === 'number' && Number.isFinite(hr.bpm) && hr.bpm >= 25 && hr.bpm <= 250) {
+              const rawBounds = (hr.zones as { lowerBounds?: unknown } | undefined)?.lowerBounds;
+              const validZones =
+                Array.isArray(rawBounds) &&
+                rawBounds.length === 4 &&
+                rawBounds.every((n) => typeof n === 'number' && Number.isInteger(n) && n >= 40 && n <= 240) &&
+                rawBounds[0] < rawBounds[1] &&
+                rawBounds[1] < rawBounds[2] &&
+                rawBounds[2] < rawBounds[3]
+                  ? { lowerBounds: rawBounds as [number, number, number, number] }
+                  : undefined;
+              const snap = liveHeartRate.record(hr.bpm, {
+                source: typeof hr.source === 'string' ? hr.source.slice(0, 32) : 'ble',
+                sensorName: typeof hr.sensorName === 'string' ? hr.sensorName.slice(0, 80) : null,
+                userId: typeof hr.userId === 'string' ? hr.userId.slice(0, 120) : null,
+                zones: validZones,
+                zone: typeof hr.zone === 'number' ? hr.zone : undefined,
+                zoneName: typeof hr.zoneName === 'string' ? hr.zoneName.slice(0, 32) : undefined,
+                expiresInMs: typeof hr.expiresInMs === 'number' ? hr.expiresInMs : undefined,
+              });
+              if (snap) {
+                broadcastToClients({ type: 'heart_rate', heartRate: snap });
+              }
+            }
+          }
         }
       } catch {
         // Ignore invalid /ws/sync messages
@@ -794,6 +827,8 @@ export async function createSwonalServer(
       tonalSyncClients.delete(client);
     });
   });
+
+  const liveHeartRate = new LiveHeartRateStore();
 
   // REST Routes
   app.use('/api/auth', createAuthRouter());
@@ -821,11 +856,14 @@ export async function createSwonalServer(
   );
   app.use(
     '/api',
-    createApiRouter({
-      sendToDaemon,
-      broadcastToClients,
-      isDaemonConnected: () => daemonConnected,
-    })
+    createApiRouter(
+      {
+        sendToDaemon,
+        broadcastToClients,
+        isDaemonConnected: () => daemonConnected,
+      },
+      liveHeartRate
+    )
   );
   app.use('/api/music', createMusicRouter(broadcastToClients));
   app.use('/api/spotify', createSpotifyRouter(broadcastToClients));

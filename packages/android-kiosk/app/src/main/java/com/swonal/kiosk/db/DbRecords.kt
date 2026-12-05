@@ -182,7 +182,8 @@ data class StoredSessionSyncRecord(
     val startedAt: String = "",
     val completedAt: String? = null,
     val totalVolume: Double = 0.0,
-    val updatedAtMs: Long = 0L
+    val updatedAtMs: Long = 0L,
+    val heartRateSummaryJson: String? = null
 )
 
 @Serializable

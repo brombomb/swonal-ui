@@ -23,6 +23,7 @@ import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.model.User
 import com.swonal.kiosk.model.WorkoutBlock
+import com.swonal.kiosk.heartrate.HeartRateSummary
 import com.swonal.kiosk.model.WorkoutSession
 import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.model.ArchivedFilter
@@ -68,7 +69,9 @@ class LocalWorkoutEngine(
      */
     private val daemonSetLifterWeight: ((userId: String, weightLb: Double, profile: String, modifierPct: Int, stillValid: () -> Boolean) -> Unit)? = null,
     /** The clock [queueTemplate] stamps queuedAt from; tests fix it. */
-    private val queuedAtClockMs: () -> Long = { System.currentTimeMillis() }
+    private val queuedAtClockMs: () -> Long = { System.currentTimeMillis() },
+    /** Optional supplier returning (userId, HeartRateSummary) for a completing session. */
+    private val heartRateForSession: (String) -> Pair<String, HeartRateSummary>? = { null }
 ) {
     private val stateLock = Any()
     /**
@@ -824,7 +827,7 @@ class LocalWorkoutEngine(
      * session back) from a later step failing (the workout is finished, leave it so).
      */
     suspend fun completeSession(sessionId: String, onSaved: () -> Unit = {}): WorkoutSession? {
-        val completed = db.markSessionCompleted(sessionId) ?: return null
+        val completed = db.markSessionCompleted(sessionId, heartRateForSession(sessionId)) ?: return null
         onSaved()
         // Only if it is still the active one: completing an old session never clears a newer one.
         // [wasActive] is read in the same locked step as the clear: the hook can't tell afterwards, and
