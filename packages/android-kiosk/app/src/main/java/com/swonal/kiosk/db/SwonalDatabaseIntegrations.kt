@@ -162,7 +162,7 @@ suspend fun SwonalDatabase.saveNostrIdentity(
     relays: List<String>,
     shareWorkouts: Boolean? = null
 ) = withTx { c ->
-    val nowMs = System.currentTimeMillis()
+    val nowMs = nextUserRevisionUnlocked(c, userId)
     val nowIso = IsoTime.formatUtc(nowMs)
     val privEnc = privKeyHex?.takeIf { it.isNotBlank() }?.let { cipher.encrypt(it) }
     val relaysJson = SwonalJson.encodeToString(relays)

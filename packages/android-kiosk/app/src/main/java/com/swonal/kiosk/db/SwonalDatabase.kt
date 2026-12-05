@@ -646,7 +646,7 @@ class SwonalDatabase(
             if (s.step()) readUserFromRow(s) else null
         } ?: return@withTx null
 
-        val nowMs = System.currentTimeMillis()
+        val nowMs = nextUserRevisionUnlocked(c, userId)
         val nowIso = IsoTime.formatUtc(nowMs)
         val updated = existing.copy(
             name = name ?: existing.name,
@@ -681,10 +681,23 @@ class SwonalDatabase(
         updated
     }
 
+    /**
+     * The revision for the next write to a profile: strictly after the stored one (both
+     * `updated_at_ms` and `updated_at`), so two writes in the same millisecond, or after the device
+     * clock steps back, still order. A refresh and sync both compare revisions to pick the newer copy.
+     */
+    internal fun nextUserRevisionUnlocked(c: SQLiteConnection, userId: String): Long {
+        val stored = c.prepare("SELECT updated_at_ms, updated_at FROM users WHERE id = ?").useStmt { s ->
+            s.bindText(1, userId)
+            if (s.step()) maxOf(s.getLong(0), IsoTime.parseUtcMs(s.getText(1), 0L)) else 0L
+        }
+        return maxOf(System.currentTimeMillis(), stored + 1)
+    }
+
     suspend fun deleteUser(userId: String): Boolean = withTx { c ->
         val count = queryLongUnlocked(c, "SELECT COUNT(*) FROM users WHERE deleted_at_ms IS NULL")
         if (count <= 1L) return@withTx false
-        val nowMs = System.currentTimeMillis()
+        val nowMs = nextUserRevisionUnlocked(c, userId)
         c.prepare("UPDATE users SET deleted_at_ms = ?, updated_at_ms = ?, dirty_sync = 1 WHERE id = ? AND deleted_at_ms IS NULL")
             .useStmt { s ->
                 s.bindLong(1, nowMs)
@@ -703,7 +716,7 @@ class SwonalDatabase(
     }
 
     suspend fun setDemoPip(userId: String, enabled: Boolean): Boolean = withTx { c ->
-        val nowMs = System.currentTimeMillis()
+        val nowMs = nextUserRevisionUnlocked(c, userId)
         c.prepare("UPDATE users SET demo_pip_enabled = ?, updated_at_ms = ?, dirty_sync = 1 WHERE id = ?").useStmt { s ->
             s.bindInt(1, if (enabled) 1 else 0)
             s.bindLong(2, nowMs)
