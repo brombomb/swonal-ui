@@ -43,6 +43,9 @@ suspend fun LocalWorkoutEngine.undoHistoryEdit(undo: HistoryUndo): HistoryEditSt
 fun LocalWorkoutEngine.holdActiveWorkout(): Pair<ActiveWorkoutGuard.Hold, SharedSessionState> =
     activeWorkoutGuard.hold({ getSessionState() }) { it.activeSessionId }
 
+/** Holds [sessionId] (a workout being finished) safe from History until released. */
+fun LocalWorkoutEngine.holdWorkout(sessionId: String?): ActiveWorkoutGuard.Hold = activeWorkoutGuard.hold { sessionId }
+
 /**
  * Makes [sessionId] the active workout unless History deleted it (or it doesn't exist), in one step
  * with History edits. Returns whether it is active now.

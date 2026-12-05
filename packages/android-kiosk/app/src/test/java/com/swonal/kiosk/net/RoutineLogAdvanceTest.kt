@@ -2,6 +2,7 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.db.history.deleteHistoryWorkout
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.model.WorkoutTemplate
@@ -313,6 +314,62 @@ class RoutineLogAdvanceTest {
             assertEquals(1, session.setLogs.size)
         } finally {
             pause.release()
+        }
+    }
+
+    @Test
+    fun `a start whose new workout is deleted before it activates changes nothing`() = withRepo { repo ->
+        val (alexId, sessionId) = startRoutine(repo, sets = 3)
+        val taylor = repo.localEngine.createUser("Taylor")
+        repo.refreshAppState()
+        val benchId = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }.id
+        val deleted = kotlinx.coroutines.CompletableDeferred<String>()
+        // History deletes the new workout between its insert and its activation.
+        repo.localEngine.afterSessionCreatedForTest = { id ->
+            repo.localDb.deleteHistoryWorkout(id, activeSessionId = sessionId)
+            deleted.complete(id)
+        }
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "",
+                userId = taylor.id,
+                name = "Taylor Bench",
+                blocks = listOf(
+                    WorkoutBlock(
+                        blockType = "STRAIGHT_SET",
+                        restSeconds = 60,
+                        items = listOf(WorkoutBlockItem(exerciseId = benchId, sets = 1, targetReps = 10, targetWeightLb = 30.0))
+                    )
+                )
+            )
+        )
+        val newId = withTimeout(5_000) { deleted.await() }
+        delay(500) // the start, if it (wrongly) went on, publishes its routine meanwhile
+
+        val state = repo.localEngine.getSessionState()
+        assertEquals(sessionId, state.activeSessionId, "the workout shown stays active")
+        assertEquals(alexId, state.activeUserId, "the lifter the start switched to is put back")
+        assertTrue(newId != state.activeSessionId)
+        assertEquals("Bench", repo.uiStateFlow.value.activeTemplateName, "the new routine isn't published")
+        assertEquals(3, repo.uiStateFlow.value.routineSteps.size)
+    }
+
+    @Test
+    fun `finish holds its workout from leaving it until it is complete`() = withRepo { repo ->
+        val (alexId, sessionId) = startRoutine(repo, sets = 3)
+        val engine = repo.localEngine
+        val heldWhenLeft = kotlinx.coroutines.CompletableDeferred<Set<String>>()
+        engine.beforeSessionStatePublishForTest = {
+            if (engine.getSessionState().activeSessionId == null) heldWhenLeft.complete(engine.activeWorkoutGuard.heldIds())
+        }
+        repo.finishWorkout()
+        assertEquals(setOf(sessionId), withTimeout(5_000) { heldWhenLeft.await() })
+        engine.beforeSessionStatePublishForTest = null
+        withTimeout(5_000) {
+            while (engine.listSessions(alexId).first { it.id == sessionId }.completedAt == null) delay(20)
+        }
+        withTimeout(5_000) {
+            while (engine.activeWorkoutGuard.heldIds().isNotEmpty()) delay(20)
         }
     }
 

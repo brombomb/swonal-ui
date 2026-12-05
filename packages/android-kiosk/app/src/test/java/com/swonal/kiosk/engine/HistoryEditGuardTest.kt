@@ -190,6 +190,28 @@ class HistoryEditGuardTest {
     }
 
     @Test
+    fun `a workout held by id is refused until released`() = runBlocking {
+        val f = fixture()
+        val old = f.startWorkout()
+        f.startWorkout()
+        val hold = f.engine.holdWorkout(old)
+        assertEquals(HistoryEditStatus.IN_PROGRESS, f.engine.deleteHistoryWorkout(old).status)
+        hold.release()
+        assertEquals(HistoryEditStatus.DONE, f.engine.deleteHistoryWorkout(old).status)
+        f.engine.holdWorkout(null).release() // no workout: holds nothing
+    }
+
+    @Test
+    fun `createSession fails, without activating, when its workout is deleted first`() = runBlocking {
+        val f = fixture()
+        val current = f.startWorkout()
+        f.engine.afterSessionCreatedForTest = { id -> f.db.deleteHistoryWorkout(id, activeSessionId = current) }
+        val thrown = runCatching { f.engine.createSession(f.alex) }.exceptionOrNull()
+        assertTrue(thrown is IllegalStateException)
+        assertEquals(current, f.engine.getSessionState().activeSessionId)
+    }
+
+    @Test
     fun `holds count per workout and a hold of no workout holds nothing`() {
         val guard = ActiveWorkoutGuard()
         val none = guard.hold { null }

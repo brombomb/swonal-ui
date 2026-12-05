@@ -96,6 +96,10 @@ class LocalWorkoutEngine(
 
     fun getSessionState(): SharedSessionState = synchronized(stateLock) { sessionState }
 
+    /** Tests only: runs after [createSession] inserts its workout, before it activates it. */
+    @Volatile
+    internal var afterSessionCreatedForTest: (suspend (sessionId: String) -> Unit)? = null
+
     /** Tests only: runs between a session-state change and its publication. */
     @Volatile
     internal var beforeSessionStatePublishForTest: (() -> Unit)? = null
@@ -436,6 +440,7 @@ class LocalWorkoutEngine(
 
     suspend fun createSession(userId: String, templateId: String? = null): WorkoutSession {
         val sess = db.createSession(userId, templateId)
+        afterSessionCreatedForTest?.invoke(sess.id)
         setActiveUser(userId)
         // Only if History hasn't deleted it meanwhile: a deleted workout is never made active.
         check(activateSessionIfLive(sess.id)) { "The new workout was deleted before it started" }

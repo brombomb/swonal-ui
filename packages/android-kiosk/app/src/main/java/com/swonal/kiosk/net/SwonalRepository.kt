@@ -7,7 +7,9 @@ import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.countDirtySyncRows
 import com.swonal.kiosk.engine.LocalAiCoachEngine
 import com.swonal.kiosk.engine.LocalWorkoutEngine
+import com.swonal.kiosk.engine.ActiveWorkoutGuard
 import com.swonal.kiosk.engine.holdActiveWorkout
+import com.swonal.kiosk.engine.holdWorkout
 import com.swonal.kiosk.engine.restoreActiveSessionIfStill
 import com.swonal.kiosk.integrations.LocalHomeAssistantClient
 import com.swonal.kiosk.model.*
@@ -239,6 +241,7 @@ const val MISSING_EXERCISE_NOT_LOGGED = "Set not logged: this movement was delet
 const val NO_EXERCISE_NOT_LOGGED = "Set not logged: select a movement first."
 /** A step, exercise or workout change couldn't confirm the weight off, so nothing changed. */
 const val WEIGHT_ON_NOT_CHANGED = "Turn the weight off first, then try again."
+const val WORKOUT_NOT_STARTED = "Couldn't start the workout. Try again."
 /** A routine set was logged, but the weight couldn't be confirmed off to show the next step. */
 const val SET_LOGGED_WEIGHT_ON = "Set logged. Turn the weight off, then tap Next."
 /** A step, exercise or workout change couldn't reach the motor, so nothing changed. */
@@ -3785,6 +3788,16 @@ class SwonalRepository(
             val (inProgressHold, before) = localEngine.holdActiveWorkout()
             currentCoroutineContext()[Job]?.invokeOnCompletion { inProgressHold.release() }
             val session = runCatching { localEngine.createSession(uid, templateId) }.getOrNull()
+            if (session == null) {
+                // No new workout (History deleted it before it became active, or the database
+                // failed): publishing the routine would log its sets into the workout still active.
+                // Put back the lifter the start may already have switched to, and stop.
+                restoreActiveUser(before)
+                if (exerciseChangeSeq.get() == request && !_uiStateFlow.value.authRequired) {
+                    _effectsFlow.tryEmit(KioskEffect.ShowMessage(WORKOUT_NOT_STARTED))
+                }
+                return@launch
+            }
             // The routine may belong to a lifter who isn't active yet; their default must be loaded
             // before the first step resolves its attachment.
             loadPreferredAccessories(listOf(uid))
@@ -3845,12 +3858,15 @@ class SwonalRepository(
      * workout History deleted meanwhile isn't made active again (no workout is active then).
      */
     private suspend fun restoreActiveSession(before: SharedSessionState, createdId: String) {
-        if (localEngine.restoreActiveSessionIfStill(createdId, before.activeSessionId)) {
-            if (before.activeUserId.isNotBlank() && before.activeUserId != localEngine.getSessionState().activeUserId) {
-                runCatching { localEngine.setActiveUser(before.activeUserId) }
-            }
-        }
+        if (localEngine.restoreActiveSessionIfStill(createdId, before.activeSessionId)) restoreActiveUser(before)
         runCatching { localEngine.discardUnusedSession(createdId) }
+    }
+
+    /** Puts back the active lifter of [before] if a workout start changed it. */
+    private suspend fun restoreActiveUser(before: SharedSessionState) {
+        if (before.activeUserId.isNotBlank() && before.activeUserId != localEngine.getSessionState().activeUserId) {
+            runCatching { localEngine.setActiveUser(before.activeUserId) }
+        }
     }
 
     fun selectFreeExercise(exercise: Exercise) {
@@ -4607,9 +4623,9 @@ class SwonalRepository(
         // attachment resolves for the lifter active at that moment.
         var sessionId: String? = null
         var prHits: List<PrHit> = emptyList()
-        // Taken while the workout is still the active one and kept until its completion is written,
-        // so History can't delete it once it is no longer active but not yet complete.
-        val (finishHold, _) = localEngine.holdActiveWorkout()
+        // The workout this finish completes, held from when it is chosen (still active, under
+        // telemetryLock) until its completion is written: History can't delete it in between.
+        var finishHold: ActiveWorkoutGuard.Hold? = null
         val left = synchronized(telemetryLock) {
             val cur = _uiStateFlow.value
             if (expectedStep != null) {
@@ -4622,6 +4638,7 @@ class SwonalRepository(
             // counter are handed to the finished workout (below), so only a new rep arms the countdown.
             finishHolds++
             sessionId = expectedSessionId ?: cur.sessionState.activeSessionId
+            finishHold = localEngine.holdWorkout(sessionId)
             prHits = cur.sessionPrHits
             val wasInRoutine = cur.routineSteps.isNotEmpty()
             // What the step shown had (a pick made on it included), to tell whether leaving changes it.
@@ -4658,7 +4675,7 @@ class SwonalRepository(
             true
         }
         if (!left) {
-            finishHold.release()
+            finishHold?.release()
             return
         }
         cancelAutoComplete()
@@ -4667,7 +4684,7 @@ class SwonalRepository(
             skipRestTimer()
             sessionId?.let { id -> runCatching { localEngine.completeSession(id) }.getOrNull() }
         } finally {
-            finishHold.release()
+            finishHold?.release()
             // The routine is cleared now, so a later weight-off frame has no step to auto-log.
             synchronized(telemetryLock) {
                 autoCompleteTimer.discardReps()
