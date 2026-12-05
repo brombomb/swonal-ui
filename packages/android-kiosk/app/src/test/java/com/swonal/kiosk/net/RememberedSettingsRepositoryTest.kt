@@ -1222,7 +1222,7 @@ class RememberedSettingsRepositoryTest {
         runBlocking {
             val samSession = repo.localDb.createSession("u-sam", null)
             repo.localDb.insertSetAndEvaluatePr(
-                sessionId = samSession.id, effectiveUserId = "u-sam", exerciseId = BENCH, setNumber = 1,
+                sessionId = samSession.id, lifterUserId = "u-sam", exerciseId = BENCH, setNumber = 1,
                 mode = "standard", modifierPct = 0, weightLb = 100.0, repsCompleted = 5, volumeLb = 500.0,
                 rpe = null, oneRepMaxEst = 116.7
             )
