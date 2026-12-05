@@ -5,6 +5,7 @@ import com.swonal.kiosk.audio.SwonalSoundEngine
 import com.swonal.kiosk.db.ExerciseCatalog
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.countDirtySyncRows
+import com.swonal.kiosk.db.history.keepWorkoutLive
 import com.swonal.kiosk.engine.LocalAiCoachEngine
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.integrations.LocalHomeAssistantClient
@@ -3823,6 +3824,9 @@ class SwonalRepository(
     private suspend fun restoreActiveSession(before: SharedSessionState, createdId: String) {
         if (localEngine.getSessionState().activeSessionId == createdId) {
             localEngine.setActiveSession(before.activeSessionId)
+            // A pull or History change that saw [createdId] active may have deleted the workout
+            // being restored; the workout in progress is never deleted, so bring it back.
+            before.activeSessionId?.let { restored -> runCatching { localDb.keepWorkoutLive(restored) } }
             if (before.activeUserId.isNotBlank() && before.activeUserId != localEngine.getSessionState().activeUserId) {
                 runCatching { localEngine.setActiveUser(before.activeUserId) }
             }

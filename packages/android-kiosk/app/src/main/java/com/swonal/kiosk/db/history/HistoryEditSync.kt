@@ -177,6 +177,11 @@ internal object HistoryEditSync {
     private fun changesUnlocked(c: SQLiteConnection): Int =
         c.prepare("SELECT changes()").useStmt { s -> s.step(); s.getInt(0) }
 
+    /** Adds the (lifter, exercise) of every set in [sessionId] to [out]. */
+    internal fun collectSessionPairsUnlocked(c: SQLiteConnection, sessionId: String, out: PulledHistoryChanges) {
+        out.prPairs += sessionPairsUnlocked(c, sessionId)
+    }
+
     /** (lifter, exercise) of every set in [sessionId], live or not. */
     private fun sessionPairsUnlocked(c: SQLiteConnection, sessionId: String): Set<Pair<String, String>> = c.prepare(
         """
@@ -221,4 +226,34 @@ suspend fun SwonalDatabase.noteServerHistoryEditSync(supported: Boolean): Int = 
         s.bindText(1, HistoryEditSync.SETTING_SERVER_EDIT_SYNC); s.bindLong(2, System.currentTimeMillis()); s.step()
     }
     marked
+}
+
+/**
+ * Brings back a workout that is about to be (or just was) made active again but carries a deletion
+ * mark: the workout in progress is never deleted. Run after the engine re-activates a workout (a failed
+ * routine switch's recovery): the engine's state lock doesn't serialize with the database, so a pull
+ * or History change that read another active workout can have marked it meanwhile; this runs under
+ * the database lock, after any such write. Clears the workout's mark and the marks its sets share
+ * with it (a set deleted on its own stays deleted), stamps them newer and dirty so the undelete
+ * syncs, and rebuilds their records. Returns true when the workout was brought back.
+ */
+suspend fun SwonalDatabase.keepWorkoutLive(sessionId: String): Boolean = withTx { c ->
+    val state = HistoryEditSync.sessionStateUnlocked(c, sessionId) ?: return@withTx false
+    val mark = state.deletedAtMs ?: return@withTx false
+    var latest = state.updatedAtMs
+    c.prepare("SELECT MAX(updated_at_ms) FROM set_logs WHERE session_id = ?").useStmt { s ->
+        s.bindText(1, sessionId)
+        if (s.step() && !s.isNull(0)) latest = maxOf(latest, s.getLong(0))
+    }
+    val nowMs = maxOf(System.currentTimeMillis(), maxOf(latest, mark) + 1)
+    c.prepare(
+        "UPDATE set_logs SET deleted_at_ms = NULL, updated_at_ms = ?, dirty_sync = 1 WHERE session_id = ? AND deleted_at_ms = ?"
+    ).useStmt { s -> s.bindLong(1, nowMs); s.bindText(2, sessionId); s.bindLong(3, mark); s.step() }
+    c.prepare("UPDATE workout_sessions SET deleted_at_ms = NULL, updated_at_ms = ?, dirty_sync = 1 WHERE id = ?")
+        .useStmt { s -> s.bindLong(1, nowMs); s.bindText(2, sessionId); s.step() }
+    val changes = PulledHistoryChanges()
+    HistoryEditSync.collectSessionPairsUnlocked(c, sessionId, changes)
+    for ((lifter, exercise) in changes.prPairs) PrLog.rebuildUnlocked(c, lifter, exercise)
+    HistoryEditSync.recomputeVolumesUnlocked(c, listOf(sessionId))
+    true
 }

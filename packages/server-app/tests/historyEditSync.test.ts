@@ -255,4 +255,26 @@ describe('History edits and deletion marks over sync', () => {
     const complete = await fetch(`${baseUrl}/api/sessions/${deadSid}/complete`, { method: 'POST' });
     expect(complete.status).toBe(404);
   });
+
+  it('a REST-logged set re-totals the workout from its live sets in the same transaction', async () => {
+    const sid = newSession('rest-total');
+    const del = t0 + 400_000;
+    await push({
+      sessions: [session(sid, { revisionMs: t0 })],
+      setLogs: [
+        set(`edit-sync-rest-live-${stamp}`, sid, { revisionMs: t0 + 60_000 }),
+        set(`edit-sync-rest-dead-${stamp}`, sid, { revisionMs: del, deletedAtMs: del }),
+      ],
+    });
+    // A stale stored total (e.g. one a racing write left) is replaced, not incremented.
+    await prisma.workoutSession.update({ where: { id: sid }, data: { totalVolume: 9999 } });
+    const res = await fetch(`${baseUrl}/api/sessions/${sid}/sets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exerciseId, setNumber: 3, weightLb: 50, repsCompleted: 4 }),
+    });
+    expect(res.status).toBe(201);
+    expect(((await res.json()) as { totalVolume: number }).totalVolume).toBe(700);
+    expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id: sid } })).totalVolume).toBe(700);
+  });
 });

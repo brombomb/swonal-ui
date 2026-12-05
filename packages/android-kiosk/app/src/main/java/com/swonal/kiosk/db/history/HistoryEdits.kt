@@ -244,28 +244,38 @@ suspend fun SwonalDatabase.undoHistoryEdit(undo: HistoryUndo, activeSession: () 
             rebuildPairsUnlocked(c, listOf(set.lifterId to set.exerciseId))
         }
         is HistoryUndo.SetDelete -> {
-            val nowMs = stampAfter(undo.deletedAtMs)
             val row = c.prepare(
-                "SELECT sl.session_id, COALESCE(sl.user_id, ws.user_id), sl.exercise_id " +
+                "SELECT sl.session_id, COALESCE(sl.user_id, ws.user_id), sl.exercise_id, sl.updated_at_ms " +
                     "FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id " +
                     // A set can't come back inside a deleted workout: undo the workout first.
                     "WHERE sl.id = ? AND ws.deleted_at_ms IS NULL"
             ).useStmt { s ->
                 s.bindText(1, undo.setLogId)
-                if (s.step()) Triple(s.getText(0), s.getText(1), s.getText(2)) else null
+                if (s.step()) Triple(s.getText(0), s.getText(1), s.getText(2)) to s.getLong(3) else null
             } ?: return@withTx HistoryEditStatus.NOT_FOUND
-            if (row.first == activeSessionId) return@withTx HistoryEditStatus.IN_PROGRESS
+            val (ids, revision) = row
+            if (ids.first == activeSessionId) return@withTx HistoryEditStatus.IN_PROGRESS
+            // After the row's current revision too: a pull can advance it while keeping the mark.
+            val nowMs = stampAfter(maxOf(undo.deletedAtMs, revision))
             val changed = c.update(
                 "UPDATE set_logs SET deleted_at_ms = NULL, updated_at_ms = ?, dirty_sync = 1 WHERE id = ? AND deleted_at_ms = ?",
                 nowMs, undo.setLogId, undo.deletedAtMs
             )
             if (changed == 0) return@withTx HistoryEditStatus.NOT_FOUND
-            touchSessionUnlocked(c, row.first, nowMs)
-            rebuildPairsUnlocked(c, listOf(row.second to row.third))
+            touchSessionUnlocked(c, ids.first, nowMs)
+            rebuildPairsUnlocked(c, listOf(ids.second to ids.third))
         }
         is HistoryUndo.WorkoutDelete -> {
             if (undo.sessionId == activeSessionId) return@withTx HistoryEditStatus.IN_PROGRESS
-            val nowMs = stampAfter(undo.deletedAtMs)
+            // After every current revision of the workout and its sets: a pull can advance them.
+            val latest = c.prepare(
+                "SELECT MAX(updated_at_ms) FROM (SELECT updated_at_ms FROM workout_sessions WHERE id = ?1 " +
+                    "UNION ALL SELECT updated_at_ms FROM set_logs WHERE session_id = ?1)"
+            ).useStmt { s ->
+                s.bindText(1, undo.sessionId)
+                if (s.step() && !s.isNull(0)) s.getLong(0) else 0L
+            }
+            val nowMs = stampAfter(maxOf(undo.deletedAtMs, latest))
             val changed = c.update(
                 "UPDATE workout_sessions SET deleted_at_ms = NULL, updated_at_ms = ?, dirty_sync = 1 WHERE id = ? AND deleted_at_ms = ?",
                 nowMs, undo.sessionId, undo.deletedAtMs

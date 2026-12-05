@@ -199,12 +199,14 @@ would never reach the server or other devices.
   serving set reads and writes that would fail.
 - **Rolling the server back past PR 1 is not supported without data loss.** The older image's start
   command (`prisma db push --skip-generate`) sees the new columns (`SetLog.userId`, and any column a
-  later History PR adds, such as the week start from PR 2) as columns to drop. Prisma's data-loss
+  later History PR adds, such as the week start from PR 2 and PR 14b's `deletedAtMs`/`revisionMs` on
+  sets and workouts) as columns to drop. Prisma's data-loss
   guard refuses, so the container won't start.
   - Back up right before upgrading (`GET /api/admin/backup/db`). Rolling back means stopping the
     server and restoring that backup, which loses anything written to the server after the backup
     was taken. Kiosks keep their own data.
-  - Forcing `--accept-data-loss` instead drops the stored lifters (and week starts).
+  - Forcing `--accept-data-loss` instead drops the stored lifters (and week starts, edits' revisions
+    and deletion marks: deleted sets and workouts show again on the server until kiosks re-send them).
 - **Known limit: two different recorded lifters for one set never converge.** The server keeps the
   first lifter it stores (a later push with another one is accepted but doesn't change it), and a
   kiosk keeps a lifter it recorded. This needs two devices to record a lifter for the same set id
@@ -239,6 +241,14 @@ would never reach the server or other devices.
   - The push response says `historyEditSync: true`. The first time a server says so, the kiosk
     re-sends every deleted row and every set edited more than a minute after it was logged, which an
     older server would have dropped.
+  - A workout made active again (a failed routine switch's recovery) is brought back if a pull or a
+    History change marked it meanwhile, under the database lock, so the workout in progress is never
+    deleted. Session writes never move a workout's revision back, even with the kiosk clock behind.
+  - Known limit: an Undo acknowledged by an older server (after the server was rolled back from 14b)
+    isn't re-sent when it is upgraded again; only rows still marked deleted are. A kiosk that still
+    holds the old mark can then delete the workout again.
+  - Sync trusts every authorized kiosk (one trust level, as for set lifters): a sync client can edit
+    or delete any profile's history on that server, the same scope as History on an unlocked kiosk.
   - Server reads (REST sessions and overload, CSV/JSON exports, MCP, AI coach) skip deleted sets and
     workouts; REST refuses to add a set to or complete a deleted workout. Sync pull and the restore
     bundle still return deleted rows, with their marks, so every device learns of a deletion.

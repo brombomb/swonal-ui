@@ -24,7 +24,7 @@ import {
 } from '../services/runtimeSettings';
 import { homeAssistantBus } from '../integrations/homeAssistantBus';
 import { publishWorkout } from '../services/nostrFriendsService';
-import { LIVE_SESSION, LIVE_SET } from '../services/historyEdits';
+import { LIVE_SESSION, LIVE_SET, recomputeSessionVolume } from '../services/historyEdits';
 import {
   estimateOneRepMaxLb,
   formatWeight,
@@ -836,25 +836,34 @@ const PUBLIC_USER_SELECT = {
       const effectiveUserId = parsed.userId ?? coordinatorUserId ?? session.userId;
       const volumeLb = Math.round(parsed.weightLb * parsed.repsCompleted * 10) / 10;
 
-      const setLog = await prisma.setLog.create({
-        data: {
-          sessionId: session.id,
-          exerciseId: parsed.exerciseId,
-          setNumber: parsed.setNumber,
-          mode: parsed.mode,
-          modifierPct: parsed.modifierPct,
-          weightLb: parsed.weightLb,
-          repsCompleted: parsed.repsCompleted,
-          volumeLb,
-          rpe: parsed.rpe ?? null,
-          userId: effectiveUserId,
-        },
+      // The set and the workout total in one transaction, the total summed from the live sets: a
+      // sync push that re-totals the workout can't land between them and count the set twice, and a
+      // workout deleted meanwhile takes no set.
+      const written = await prisma.$transaction(async (tx) => {
+        const live = await tx.workoutSession.findFirst({ where: { id: session.id, ...LIVE_SESSION }, select: { id: true } });
+        if (!live) return null;
+        const created = await tx.setLog.create({
+          data: {
+            sessionId: session.id,
+            exerciseId: parsed.exerciseId,
+            setNumber: parsed.setNumber,
+            mode: parsed.mode,
+            modifierPct: parsed.modifierPct,
+            weightLb: parsed.weightLb,
+            repsCompleted: parsed.repsCompleted,
+            volumeLb,
+            rpe: parsed.rpe ?? null,
+            userId: effectiveUserId,
+          },
+        });
+        await recomputeSessionVolume(tx, session.id);
+        return { setLog: created, updatedSession: await tx.workoutSession.findUniqueOrThrow({ where: { id: session.id } }) };
       });
-
-      const updatedSession = await prisma.workoutSession.update({
-        where: { id: session.id },
-        data: { totalVolume: { increment: volumeLb } },
-      });
+      if (!written) {
+        res.status(404).json({ error: 'Workout session not found' });
+        return;
+      }
+      const { setLog, updatedSession } = written;
 
       // Evaluate PR (a set with no completed reps can't set a record)
       let newPr = false;

@@ -289,4 +289,89 @@ class HistoryEditSyncDbTest {
         assertEquals(rec.updatedAtMs, rec.revisionMs)
         f.db.close()
     }
+
+    @Test
+    fun `an undo after a pull advanced the row's revision is stamped after it`() = runBlocking {
+        val f = fixture()
+        val set = f.log(100.0, 5)
+        val other = f.log(110.0, 5)
+        val setUndo = f.db.deleteHistorySet(set, activeSessionId = null).undo!!
+        // A pull of the same values from a peer with a later revision keeps the mark, advances the stamp.
+        val (_, sets) = f.records()
+        val ahead = System.currentTimeMillis() + 3_600_000
+        f.pull(sets = listOf(sets.getValue(set).copy(revisionMs = ahead)))
+        assertEquals(ahead, f.db.long("SELECT updated_at_ms FROM set_logs WHERE id = ?", set))
+        assertEquals(HistoryEditStatus.DONE, f.db.undoHistoryEdit(setUndo, activeSessionId = null))
+        assertTrue(f.db.long("SELECT updated_at_ms FROM set_logs WHERE id = ?", set)!! > ahead)
+
+        val workoutUndo = f.db.deleteHistoryWorkout(f.workout, activeSessionId = null).undo!!
+        val (sessions, _) = f.records()
+        val later = ahead + 3_600_000
+        f.pull(sessions = listOf(sessions.getValue(f.workout).copy(revisionMs = later)))
+        assertEquals(HistoryEditStatus.DONE, f.db.undoHistoryEdit(workoutUndo, activeSessionId = null))
+        assertTrue(f.db.long("SELECT updated_at_ms FROM workout_sessions WHERE id = ?", f.workout)!! > later)
+        assertTrue(f.db.long("SELECT updated_at_ms FROM set_logs WHERE id = ?", other)!! > later)
+        f.db.close()
+    }
+
+    @Test
+    fun `a workout made active again after a pull deleted it is brought back, its own set deletions kept`() = runBlocking {
+        val f = fixture()
+        val set = f.log(100.0, 5)
+        val deletedAlone = f.log(120.0, 5)
+        f.db.deleteHistorySet(deletedAlone, activeSessionId = null)
+        val (sessions, sets) = f.records()
+        val del = System.currentTimeMillis() + 10_000
+        // The pull saw another workout active (a routine switch in flight) and applied the deletion.
+        f.pull(
+            sessions = listOf(sessions.getValue(f.workout).copy(deletedAtMs = del, revisionMs = del)),
+            sets = listOf(sets.getValue(set).copy(deletedAtMs = del, revisionMs = del)),
+            active = "the-new-routine"
+        )
+        assertNull(f.db.currentPrBest(f.alex, f.ex))
+
+        assertTrue(f.db.keepWorkoutLive(f.workout))
+        assertNull(f.db.long("SELECT deleted_at_ms FROM workout_sessions WHERE id = ?", f.workout))
+        assertNull(f.db.long("SELECT deleted_at_ms FROM set_logs WHERE id = ?", set))
+        assertNotNull(f.db.long("SELECT deleted_at_ms FROM set_logs WHERE id = ?", deletedAlone))
+        assertTrue(f.db.long("SELECT updated_at_ms FROM workout_sessions WHERE id = ?", f.workout)!! > del)
+        assertEquals(1L, f.db.long("SELECT dirty_sync FROM workout_sessions WHERE id = ?", f.workout))
+        assertEquals(PrRule.Best(100.0, 5), f.db.currentPrBest(f.alex, f.ex))
+        assertEquals(500.0, f.storedVolume())
+        assertEquals(false, f.db.keepWorkoutLive(f.workout), "already live")
+        f.db.close()
+    }
+
+    @Test
+    fun `a deleted workout takes no sets and can't be completed`() = runBlocking {
+        val f = fixture()
+        f.log(100.0, 5)
+        f.db.deleteHistoryWorkout(f.workout, activeSessionId = null)
+        assertNull(f.db.insertSetAndEvaluatePr(f.workout, f.alex, f.ex, 2, "standard", 0, 50.0, 5, 250.0, null, 50.0))
+        assertNull(f.db.markSessionCompleted(f.workout))
+        assertNull(f.db.long("SELECT completed_at FROM workout_sessions WHERE id = ?", f.workout))
+        f.db.close()
+    }
+
+    @Test
+    fun `logging a set totals only live sets and never moves the workout revision back`() = runBlocking {
+        val f = fixture()
+        f.log(100.0, 5)
+        val gone = f.log(200.0, 5)
+        f.db.deleteHistorySet(gone, activeSessionId = null)
+        // A refused pulled deletion of the workout in progress left a stamp ahead of this clock.
+        val (sessions, _) = f.records()
+        val ahead = System.currentTimeMillis() + 3_600_000
+        f.pull(sessions = listOf(sessions.getValue(f.workout).copy(deletedAtMs = ahead, revisionMs = ahead)), active = f.workout)
+        val restamped = f.db.long("SELECT updated_at_ms FROM workout_sessions WHERE id = ?", f.workout)!!
+        assertTrue(restamped > ahead)
+
+        f.log(50.0, 4)
+        assertEquals(700.0, f.storedVolume())
+        val afterLog = f.db.long("SELECT updated_at_ms FROM workout_sessions WHERE id = ?", f.workout)!!
+        assertTrue(afterLog > restamped)
+        assertNotNull(f.db.markSessionCompleted(f.workout))
+        assertTrue(f.db.long("SELECT updated_at_ms FROM workout_sessions WHERE id = ?", f.workout)!! > afterLog)
+        f.db.close()
+    }
 }
