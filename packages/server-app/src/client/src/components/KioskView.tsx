@@ -37,6 +37,8 @@ const DialTickRing: React.FC<{ enabled: boolean }> = React.memo(({ enabled }) =>
 import {
   Activity,
   AlertTriangle,
+  Archive,
+  ArchiveRestore,
   Bot,
   Check,
   CheckCircle2,
@@ -84,6 +86,8 @@ import { useSwonalState } from '../hooks/useSwonalState';
 import { PostWorkoutSummaryModal } from './PostWorkoutSummaryModal';
 import { RepCountDialog } from './RepCountDialog';
 import { MusicPickerDialog } from './MusicPickerDialog';
+import { RoutineListControls, useRoutineSort } from './RoutineListControls';
+import { archiveRoutine, isArchived, visibleRoutines } from '../utils/routineList';
 import {
   AiCoachPublicConfig,
   CoachSuggestedAction,
@@ -250,6 +254,9 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
   const [libraryTab, setLibraryTab] = useState<'routines' | 'exercises'>('routines');
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [routineUserFilter, setRoutineUserFilter] = useState<string>('ACTIVE');
+  const [routineSort, setRoutineSort] = useRoutineSort();
+  const [showArchivedRoutines, setShowArchivedRoutines] = useState(false);
+  const [routineArchiveError, setRoutineArchiveError] = useState<string | null>(null);
   const [exerciseSearch, setExerciseSearch] = useState('');
   const [muscleFilter, setMuscleFilter] = useState<string>('ALL');
   const [accessoryFilter, setAccessoryFilter] = useState<string>('ALL');
@@ -992,6 +999,17 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
       return true;
     });
   }, [exercises, muscleFilter, accessoryFilter, exerciseSearch]);
+
+  // Library routines: the lifter filter, then the main list or the Archived view, sorted.
+  const lifterTemplates = useMemo(() => {
+    if (routineUserFilter === 'ALL') return templates;
+    const targetUserId = routineUserFilter === 'ACTIVE' ? activeUser?.id : routineUserFilter;
+    return templates.filter((t) => t.userId === targetUserId);
+  }, [templates, routineUserFilter, activeUser?.id]);
+  const listedTemplates = useMemo(
+    () => visibleRoutines(lifterTemplates, { archivedView: showArchivedRoutines, sort: routineSort }),
+    [lifterTemplates, showArchivedRoutines, routineSort]
+  );
 
   const groupedCatalogExercises = useMemo(() => {
     const groups = new Map<string, Exercise[]>();
@@ -2518,7 +2536,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                     : undefined
                 }
               >
-                Saved Routines ({templates.length})
+                Saved Routines ({templates.filter((t) => !isArchived(t)).length})
               </button>
               <button
                 type="button"
@@ -2547,7 +2565,14 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
 
         {libraryTab === 'routines' ? (
           <div className="space-y-4">
-            <div className="flex items-center justify-end">
+            <div className="flex flex-wrap items-center justify-end gap-2">
+              <RoutineListControls
+                sort={routineSort}
+                onSortChange={setRoutineSort}
+                archivedView={showArchivedRoutines}
+                onArchivedViewChange={setShowArchivedRoutines}
+                archivedCount={lifterTemplates.filter(isArchived).length}
+              />
               <select
                 aria-label="Filter routines by lifter"
                 value={routineUserFilter}
@@ -2567,15 +2592,20 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                   ))}
               </select>
             </div>
+            {routineArchiveError && (
+              <p role="alert" className="text-sm font-bold rounded-2xl px-4 py-3 bg-red-500/15 border border-red-500/40 text-red-300">
+                {routineArchiveError}
+              </p>
+            )}
+            {listedTemplates.length === 0 && (
+              <p className="text-sm opacity-70 elevated-pill rounded-2xl p-4">
+                {showArchivedRoutines
+                  ? 'No archived routines. Archive one-off workouts you have done to keep the list short.'
+                  : 'No saved routines for this lifter yet.'}
+              </p>
+            )}
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {(routineUserFilter === 'ALL'
-              ? templates
-              : templates.filter(
-                  (t) =>
-                    t.userId ===
-                    (routineUserFilter === 'ACTIVE' ? activeUser?.id : routineUserFilter)
-                )
-            ).map((tpl) => {
+            {listedTemplates.map((tpl) => {
               const owner = users.find((u) => u.id === tpl.userId);
               const totalSets = tpl.blocks.reduce(
                 (acc, b) => acc + b.items.reduce((s, i) => s + i.sets, 0),
@@ -2610,17 +2640,33 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                       ))}
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void startWorkoutTemplate(tpl);
-                      libraryDialogRef.current?.close();
-                    }}
-                    className="w-full py-3 rounded-xl font-extrabold text-slate-950"
-                    style={{ backgroundColor: 'var(--accent-primary)' }}
-                  >
-                    Start Routine
-                  </button>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void (async () => {
+                          setRoutineArchiveError(null);
+                          setRoutineArchiveError(await archiveRoutine(tpl.id, !isArchived(tpl), refreshBootstrap));
+                        })();
+                      }}
+                      className="elevated-pill px-4 py-3 rounded-xl text-sm font-bold flex items-center gap-1.5"
+                      title={isArchived(tpl) ? 'Restore to saved routines' : 'Hide from saved routines (history is kept)'}
+                    >
+                      {isArchived(tpl) ? <ArchiveRestore size={16} /> : <Archive size={16} />}
+                      <span>{isArchived(tpl) ? 'Unarchive' : 'Archive'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void startWorkoutTemplate(tpl);
+                        libraryDialogRef.current?.close();
+                      }}
+                      className="flex-1 py-3 rounded-xl font-extrabold text-slate-950"
+                      style={{ backgroundColor: 'var(--accent-primary)' }}
+                    >
+                      Start Routine
+                    </button>
+                  </div>
                 </div>
               );
             })}

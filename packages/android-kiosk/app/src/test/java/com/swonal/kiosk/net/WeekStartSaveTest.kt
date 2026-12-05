@@ -2,6 +2,8 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.sqlite.execSQL
+import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.PlaintextTestCipher
 import kotlinx.coroutines.CoroutineScope
@@ -133,13 +135,16 @@ class WeekStartSaveTest {
         // The refresh read Sunday (revision 1000); a save then put Monday (2000) on screen.
         val readSunday = listOf(at(Calendar.SUNDAY, 1_000))
         val onScreenMonday = listOf(at(Calendar.MONDAY, 2_000))
-        assertEquals(Calendar.MONDAY, repo.mergeRefreshedUsers(readSunday, onScreenMonday).single().weekStart)
+        val saving = setOf(uid)
+        assertEquals(Calendar.MONDAY, repo.mergeRefreshedUsers(readSunday, onScreenMonday, saving).single().weekStart)
+        // With no save published during the read, the database row is published, even an older one.
+        assertEquals(Calendar.SUNDAY, repo.mergeRefreshedUsers(readSunday, onScreenMonday, emptySet()).single().weekStart)
         // The refresh read a later winner (Saturday, 3000), e.g. a newer sync write: it's published,
         // although the Monday save reached the screen after the refresh started.
         val readSaturday = listOf(at(Calendar.SATURDAY, 3_000))
-        assertEquals(Calendar.SATURDAY, repo.mergeRefreshedUsers(readSaturday, onScreenMonday).single().weekStart)
+        assertEquals(Calendar.SATURDAY, repo.mergeRefreshedUsers(readSaturday, onScreenMonday, saving).single().weekStart)
         // A tie takes the database row.
-        assertEquals(Calendar.SUNDAY, repo.mergeRefreshedUsers(readSunday, listOf(at(Calendar.MONDAY, 1_000))).single().weekStart)
+        assertEquals(Calendar.SUNDAY, repo.mergeRefreshedUsers(readSunday, listOf(at(Calendar.MONDAY, 1_000)), saving).single().weekStart)
 
         // Saves back to back (same millisecond or not) get strictly newer revisions, so a refresh
         // that read Sunday just before a Monday save can't tie with it and keep Sunday.
@@ -149,7 +154,7 @@ class WeekStartSaveTest {
         assertTrue(
             IsoTime.parseUtcMs(saved.updatedAt) > IsoTime.parseUtcMs(readBeforeSave.first { it.id == uid }.updatedAt)
         )
-        assertEquals(Calendar.MONDAY, repo.mergeRefreshedUsers(readBeforeSave, listOf(saved)).first { it.id == uid }.weekStart)
+        assertEquals(Calendar.MONDAY, repo.mergeRefreshedUsers(readBeforeSave, listOf(saved), saving).first { it.id == uid }.weekStart)
         var last = IsoTime.parseUtcMs(saved.updatedAt)
         repeat(20) { i ->
             val next = IsoTime.parseUtcMs(repo.localEngine.updateUser(uid, weekStart = Calendar.SUNDAY + i % 2)!!.updatedAt)
@@ -190,6 +195,70 @@ class WeekStartSaveTest {
         assertTrue(done.await(5, TimeUnit.SECONDS))
         repo.refreshAppState()
         assertEquals(Calendar.MONDAY, repo.uiStateFlow.value.activeUser?.weekStart)
+    }
+
+    @Test
+    fun `a save after the clock moves back is still the newest revision`() = withRepo { repo ->
+        val uid = repo.uiStateFlow.value.activeUser!!.id
+        // The stored row (and the screen) carry a time a day ahead of the clock, as after the device
+        // clock is set back.
+        val ahead = System.currentTimeMillis() + 24L * 60 * 60 * 1000
+        repo.localDb.withDb { c ->
+            c.execSQL("UPDATE users SET week_start = 1, updated_at_ms = $ahead, updated_at = '${IsoTime.formatUtc(ahead)}' WHERE id = '$uid'")
+        }
+        repo.refreshAppState()
+        assertEquals(Calendar.SUNDAY, repo.uiStateFlow.value.activeUser?.weekStart)
+
+        // A profile edit through the same path as PATCH /api/users/:id, then a refresh: shown.
+        val saved = repo.localEngine.updateUser(uid, weekStart = Calendar.MONDAY)!!
+        assertTrue(IsoTime.parseUtcMs(saved.updatedAt) > ahead)
+        repo.refreshAppState()
+        assertEquals(Calendar.MONDAY, repo.uiStateFlow.value.activeUser?.weekStart)
+
+        // Other profile writes (demo video here) also move the revision forward, never back, so the
+        // next edit still wins over the screen.
+        repo.localDb.setDemoPip(uid, false)
+        repo.localEngine.updateUser(uid, weekStart = Calendar.SATURDAY)
+        repo.refreshAppState()
+        assertEquals(Calendar.SATURDAY, repo.uiStateFlow.value.activeUser?.weekStart)
+    }
+
+    @Test
+    fun `a refresh picks the copy the database would`() = withRepo { repo ->
+        val uid = repo.uiStateFlow.value.activeUser!!.id
+        val t1 = 1_700_000_000_000L
+        val t2 = t1 + 1_000
+        val t3 = t1 + 2_000
+        // A row whose updated_at_ms moved without updated_at (an older demo video write, or a
+        // backup holding one): its revision is updated_at_ms, the one sync and restore compare.
+        repo.localDb.withDb { c ->
+            c.execSQL("UPDATE users SET week_start = 7, updated_at_ms = $t3, updated_at = '${IsoTime.formatUtc(t1)}' WHERE id = '$uid'")
+        }
+        val read = repo.localEngine.listUsers()
+        assertEquals(IsoTime.formatUtc(t3), read.first { it.id == uid }.updatedAt)
+        // A save at t2 on screen during the read doesn't hide the newer t3 row.
+        val onScreen = read.map { if (it.id == uid) it.copy(weekStart = Calendar.MONDAY, updatedAt = IsoTime.formatUtc(t2)) else it }
+        assertEquals(Calendar.SATURDAY, repo.mergeRefreshedUsers(read, onScreen, setOf(uid)).first { it.id == uid }.weekStart)
+        repo.refreshAppState()
+        assertEquals(Calendar.SATURDAY, repo.uiStateFlow.value.activeUser?.weekStart)
+
+        // The database moves to an older revision without a save here (as a first sync import
+        // replaces an untouched local profile): the next refresh shows it, not the newer copy on screen.
+        repo.localDb.withDb { c ->
+            c.execSQL("UPDATE users SET week_start = 2, updated_at_ms = $t1, updated_at = '${IsoTime.formatUtc(t1)}' WHERE id = '$uid'")
+        }
+        repo.refreshAppState()
+        assertEquals(Calendar.MONDAY, repo.uiStateFlow.value.activeUser?.weekStart)
+        assertEquals(IsoTime.formatUtc(t1), repo.uiStateFlow.value.activeUser?.updatedAt)
+
+        // A demo video write keeps both fields in step.
+        repo.localDb.setDemoPip(uid, false)
+        val row = repo.localDb.withDb { c ->
+            c.prepare("SELECT updated_at, updated_at_ms FROM users WHERE id = '$uid'").useStmt { s ->
+                s.step(); s.getText(0) to s.getLong(1)
+            }
+        }
+        assertEquals(IsoTime.formatUtc(row.second), row.first)
     }
 
     @Test
