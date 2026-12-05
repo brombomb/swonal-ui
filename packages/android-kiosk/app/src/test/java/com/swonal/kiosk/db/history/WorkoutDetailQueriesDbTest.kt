@@ -229,4 +229,20 @@ class WorkoutDetailQueriesDbTest {
         assertEquals(setOf("b1"), ex.prSetIds)
         assertEquals(Trend.UP, ex.comparison?.trend)
     }
+
+    @Test
+    fun `last time follows real time for workouts stored with an offset`() {
+        // A JSON restore can keep offsets: compared as text, these two would swap places.
+        session("now", t0) // 15:00Z
+        set("n1", "now", t0, 65.0, 10)
+        exec("INSERT INTO workout_sessions(id, user_id, started_at, updated_at_ms) VALUES ('earlier', '$alex', '2026-12-04T16:00:00+02:00', 0)") // 14:00Z
+        set("e1", "earlier", t0 - 60 * min, 60.0, 10)
+        exec("INSERT INTO workout_sessions(id, user_id, started_at, updated_at_ms) VALUES ('later', '$alex', '2026-12-04T14:30:00-02:00', 0)") // 16:30Z
+        set("l1", "later", t0 + 90 * min, 100.0, 10)
+
+        val cmp = detail("now")!!.exercises.single().comparison!!
+        assertEquals(listOf("earlier", 60.0), listOf(cmp.lastSessionId, cmp.last.weightLb))
+        assertEquals(t0 - 60 * min, cmp.lastStartMs)
+        assertEquals(t0 - 60 * min, detail("earlier")!!.summary.startMs)
+    }
 }
