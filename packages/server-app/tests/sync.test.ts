@@ -200,6 +200,18 @@ describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
     expect(byId.get(`sync-lifter-old-${stamp}`)?.userId).toBeNull();
     expect(byId.get(`sync-lifter-null-${stamp}`)?.userId).toBeNull();
 
+    // A push naming another session doesn't fill the lifter of an existing set.
+    const otherSession = `sync-lifter-other-${stamp}`;
+    await fetch(`${baseUrl}/api/sync/push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'tonal-test-lifter',
+        setLogs: [{ ...set(`sync-lifter-old-${stamp}`, { userId: DEFAULT_USERS.USER_ONE_ID }), sessionId: otherSession }],
+      }),
+    });
+    expect((await prisma.setLog.findUniqueOrThrow({ where: { id: `sync-lifter-old-${stamp}` } })).userId).toBeNull();
+
     // A re-push fills in a lifter the server never stored, but never replaces a stored one.
     const again = await fetch(`${baseUrl}/api/sync/push`, {
       method: 'POST',
