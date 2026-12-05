@@ -273,7 +273,13 @@ enum class MotorSend {
 
 sealed interface KioskEffect {
     data class PlayCue(val cue: SwonalSoundEngine.Cue) : KioskEffect
-    data class ShowWorkoutSummary(val session: WorkoutSession, val prHits: List<PrHit>) : KioskEffect
+    data class ShowWorkoutSummary(val session: WorkoutSession, val prHits: List<PrHit>) : KioskEffect {
+        companion object {
+            /** The summary is the owner's workout (its totals count only their sets), so it lists only their PRs. */
+            fun forOwner(session: WorkoutSession, sessionPrHits: List<PrHit>) =
+                ShowWorkoutSummary(session, sessionPrHits.ownedBy(session.userId))
+        }
+    }
     data class ShowMessage(val message: String) : KioskEffect
     /** "Complete & Log Set" with nothing counted: ask how many reps to log (issue #16). */
     data class ConfirmReps(val suggestedReps: Int) : KioskEffect
@@ -631,6 +637,10 @@ class SwonalRepository(
     // quick taps can't leave an older choice stored by finishing last.
     private val weekStartSaveMutex = Mutex()
     private val weekStartLatestChoice = HashMap<String, Int>()
+
+    /** Week start chosen for [userId] and not yet saved (tests). */
+    internal fun pendingWeekStartChoice(userId: String): Int? =
+        synchronized(weekStartLatestChoice) { weekStartLatestChoice[userId] }
 
     /**
      * Holds automatic attachment changes until resistance is off and the Kiosk is unlocked
@@ -3499,8 +3509,11 @@ class SwonalRepository(
         scope.launch {
             try {
                 weekStartSaveMutex.withLock {
-                    if (!stillActive()) return@withLock
-                    val latest = synchronized(weekStartLatestChoice) { weekStartLatestChoice[uid] } ?: day
+                    // Take the pending choice and retire it, so a later queued save can't replay an
+                    // already stored choice over a newer write to this profile. None left: an earlier
+                    // queued save already stored the latest tap.
+                    val latest = synchronized(weekStartLatestChoice) { weekStartLatestChoice.remove(uid) }
+                    if (latest == null || !stillActive()) return@withLock
                     try {
                         localEngine.updateUser(uid, weekStart = latest)?.let { updated ->
                             updateUserInState(updated)
@@ -4671,7 +4684,7 @@ class SwonalRepository(
                     }
                 }
             }
-            _effectsFlow.tryEmit(KioskEffect.ShowWorkoutSummary(completed, prHits))
+            _effectsFlow.tryEmit(KioskEffect.ShowWorkoutSummary.forOwner(completed, prHits))
         }
     }
 

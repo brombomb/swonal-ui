@@ -50,6 +50,7 @@ suspend fun SwonalDatabase.prEventsForLifter(
     toMs: Long,
     includeFirsts: Boolean = false
 ): List<PrEvent> = withDb { c ->
+    PrLog.replayMarkedUnlocked(c)
     c.prepare(
         "SELECT $EVENT_COLUMNS FROM pr_events WHERE user_id = ? AND achieved_at_ms >= ? AND achieved_at_ms < ?" +
             (if (includeFirsts) "" else " AND kind = '${PrLog.KIND_PR}'") +
@@ -64,6 +65,7 @@ suspend fun SwonalDatabase.prEventsForLifter(
 
 /** Every event (firsts included) from the sets of workout [sessionId], in the order achieved. */
 suspend fun SwonalDatabase.prEventsForSession(sessionId: String): List<PrEvent> = withDb { c ->
+    PrLog.replayMarkedUnlocked(c)
     c.prepare("SELECT $EVENT_COLUMNS FROM pr_events WHERE session_id = ? ORDER BY achieved_at_ms, set_log_id").useStmt { s ->
         s.bindText(1, sessionId)
         s.readEvents()
@@ -72,16 +74,21 @@ suspend fun SwonalDatabase.prEventsForSession(sessionId: String): List<PrEvent> 
 
 /** The lifter's current best set of [exerciseId] by the PR rule, or null before their first set. */
 suspend fun SwonalDatabase.currentPrBest(userId: String, exerciseId: String): PrRule.Best? = withDb { c ->
+    PrLog.replayMarkedUnlocked(c)
     PrLog.currentBestUnlocked(c, userId, exerciseId)
 }
 
-/** The lifter's best set of [exerciseId] in each mode they used (base weight, then reps). */
+/**
+ * The lifter's best set of [exerciseId] in each mode they used: base weight, then reps (a bodyweight
+ * exercise: most reps, then weight).
+ */
 suspend fun SwonalDatabase.bestSetPerMode(userId: String, exerciseId: String): Map<String, PrRule.Best> = withDb { c ->
+    val order = if (PrLog.isBodyweightUnlocked(c, exerciseId)) "sl.reps_completed DESC, sl.weight_lb DESC" else "sl.weight_lb DESC, sl.reps_completed DESC"
     c.prepare(
         "SELECT sl.mode, sl.weight_lb, sl.reps_completed FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id " +
             "WHERE sl.user_id = ? AND sl.exercise_id = ? AND sl.reps_completed >= 1 " +
             "AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL " +
-            "ORDER BY sl.weight_lb DESC, sl.reps_completed DESC"
+            "ORDER BY $order"
     ).useStmt { s ->
         s.bindText(1, userId)
         s.bindText(2, exerciseId)

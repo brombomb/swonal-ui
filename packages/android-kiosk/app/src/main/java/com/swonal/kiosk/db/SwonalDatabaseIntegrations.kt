@@ -1020,7 +1020,7 @@ suspend fun SwonalDatabase.applyPulledSync(
             s.bindDouble(7, sl.weightLb); s.bindInt(8, sl.repsCompleted); s.bindDouble(9, sl.volumeLb)
             if (sl.rpe != null) s.bindDouble(10, sl.rpe) else s.bindNull(10)
             s.bindText(11, sl.timestamp); s.bindLong(12, HistoryEditSync.storedRevision(sl.revisionMs, sl.updatedAtMs))
-            bindNullableText(s, 13, sl.userId)
+            bindNullableText(s, 13, sl.userId?.takeIf { it.isNotBlank() }) // "" means no lifter
             bindNullableLong(s, 14, if (sl.revisionMs != null) sl.deletedAtMs else null)
             s.step()
         }

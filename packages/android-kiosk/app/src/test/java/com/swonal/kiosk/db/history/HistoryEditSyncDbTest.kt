@@ -348,7 +348,7 @@ class HistoryEditSyncDbTest {
         f.log(100.0, 5)
         f.db.deleteHistoryWorkout(f.workout, activeSessionId = null)
         assertNull(f.db.insertSetAndEvaluatePr(f.workout, f.alex, f.ex, 2, "standard", 0, 50.0, 5, 250.0, null, 50.0))
-        assertNull(f.db.markSessionCompleted(f.workout))
+        assertNull(f.db.markSessionCompleted(f.workout)!!.completedAt, "returned (so it can be cleared if active) but not stamped")
         assertNull(f.db.long("SELECT completed_at FROM workout_sessions WHERE id = ?", f.workout))
         f.db.close()
     }
@@ -383,7 +383,7 @@ class HistoryEditSyncDbTest {
         val del = System.currentTimeMillis() + 10_000
         // The finish flow cleared the active workout first; a pull then saw no workout in progress.
         f.pull(sessions = listOf(sessions.getValue(f.workout).copy(deletedAtMs = del, revisionMs = del)))
-        assertNull(f.db.markSessionCompleted(f.workout), "a plain completion refuses a deleted workout")
+        assertNull(f.db.markSessionCompleted(f.workout)!!.completedAt, "a plain completion doesn't finish a deleted workout")
 
         val done = f.db.markSessionCompleted(f.workout, keepLive = true)
         assertNotNull(done)
