@@ -407,7 +407,7 @@ class HistoryEditsDbTest {
         // UNDISPATCHED: the change runs here until it suspends waiting for the lock, so an
         // implementation reading the active workout before taking the lock would see null.
         val change = async(kotlinx.coroutines.Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
-            f.db.deleteHistoryWorkout(f.old) { active.get() }
+            f.db.deleteHistoryWorkout(f.old) { setOfNotNull(active.get()) }
         }
         active.set(f.old)
         release.complete(Unit)

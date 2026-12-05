@@ -295,6 +295,13 @@ export async function createSwonalServer(
     return false;
   };
 
+  // Fail-safe WEIGHT OFF: over the daemon socket and its loopback HTTP endpoint, whether or not
+  // either is up and whatever the last telemetry said (never trust it to mean "off").
+  const disableResistance = (): void => {
+    sendToDaemon({ type: 'disable_weight' });
+    fetch(`${daemonHttpUrl}/api/motor/disable`, { method: 'POST' }).catch(() => {});
+  };
+
   let activeUserCache: { id: string; name: string; accentColor: string; themeMode: string; weightUnit: string } | null = null;
   const syncActiveUserCache = async (userId: string) => {
     const u = await prisma.user.findUnique({ where: { id: userId } });
@@ -561,8 +568,7 @@ export async function createSwonalServer(
         latestTelemetry.weight_enabled
       ) {
         console.warn('[SwonalServer] Legacy WS watchdog: last client disconnected while weight engaged — disabling resistance.');
-        sendToDaemon({ type: 'disable_weight' });
-        fetch(`${daemonHttpUrl}/api/motor/disable`, { method: 'POST' }).catch(() => {});
+        disableResistance();
       }
     });
   });
@@ -634,6 +640,7 @@ export async function createSwonalServer(
       broadcastToClients,
       notifyTonalSyncPoke: () => broadcastToSyncClients({ type: 'sync_poke' }),
       isTonalSyncConnected: () => tonalSyncClients.size > 0,
+      disableResistance,
     })
   );
   app.use(
@@ -642,6 +649,7 @@ export async function createSwonalServer(
       sendToDaemon,
       broadcastToClients,
       isDaemonConnected: () => daemonConnected,
+      disableResistance,
     })
   );
   app.use('/api/music', createMusicRouter(broadcastToClients));

@@ -143,3 +143,15 @@ class SessionCoordinator extends EventEmitter {
 }
 
 export const sessionCoordinator = new SessionCoordinator();
+
+/**
+ * Ends the active workout when [sessionId] (a workout deleted by a sync or found deleted on
+ * completion) is still the one advertised as active: WEIGHT OFF first, since a web client may still
+ * have resistance engaged for it, then its state is cleared. No completion event. Any other active
+ * workout is left alone (and so is its weight).
+ */
+export function endDeletedActiveSession(sessionId: string, disableResistance: () => void): boolean {
+  if (sessionCoordinator.getState().activeSessionId !== sessionId) return false;
+  disableResistance();
+  return sessionCoordinator.clearActiveSessionIf(sessionId);
+}

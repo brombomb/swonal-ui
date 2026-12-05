@@ -156,16 +156,16 @@ suspend fun SwonalDatabase.editHistorySet(
     setLogId: String,
     weightLb: Double?,
     reps: Int?,
-    activeSession: () -> String?
+    inProgress: () -> Set<String>
 ): HistoryEditResult = withTx { c ->
-    val activeSessionId = activeSession()
+    val inProgressIds = inProgress()
     if (weightLb == null && reps == null) return@withTx HistoryEditResult(HistoryEditStatus.INVALID)
     if (weightLb != null && (weightLb.isNaN() || weightLb < 0.0 || weightLb > Units.MAX_WEIGHT_LB)) {
         return@withTx HistoryEditResult(HistoryEditStatus.INVALID)
     }
     if (reps != null && reps !in 1..MAX_EDIT_REPS) return@withTx HistoryEditResult(HistoryEditStatus.INVALID)
     val set = liveSetUnlocked(c, setLogId) ?: return@withTx HistoryEditResult(HistoryEditStatus.NOT_FOUND)
-    if (set.sessionId == activeSessionId) return@withTx HistoryEditResult(HistoryEditStatus.IN_PROGRESS)
+    if (set.sessionId in inProgressIds) return@withTx HistoryEditResult(HistoryEditStatus.IN_PROGRESS)
     // A mode that adds load (eccentric, chains, ...) caps the base weight as logging does: base
     // weight plus the mode's extra can't exceed 200 lb.
     if (weightLb != null && weightLb * (1.0 + Units.effectiveModifierPct(set.mode, set.modifierPct) / 100.0) > Units.MAX_WEIGHT_LB + 1e-6) {
@@ -188,10 +188,10 @@ suspend fun SwonalDatabase.editHistorySet(
 }
 
 /** Marks one set deleted. */
-suspend fun SwonalDatabase.deleteHistorySet(setLogId: String, activeSession: () -> String?): HistoryEditResult = withTx { c ->
-    val activeSessionId = activeSession()
+suspend fun SwonalDatabase.deleteHistorySet(setLogId: String, inProgress: () -> Set<String>): HistoryEditResult = withTx { c ->
+    val inProgressIds = inProgress()
     val set = liveSetUnlocked(c, setLogId) ?: return@withTx HistoryEditResult(HistoryEditStatus.NOT_FOUND)
-    if (set.sessionId == activeSessionId) return@withTx HistoryEditResult(HistoryEditStatus.IN_PROGRESS)
+    if (set.sessionId in inProgressIds) return@withTx HistoryEditResult(HistoryEditStatus.IN_PROGRESS)
     val nowMs = stampAfter(set.updatedAtMs)
     c.update("UPDATE set_logs SET deleted_at_ms = ?, updated_at_ms = ?, dirty_sync = 1 WHERE id = ?", nowMs, nowMs, setLogId)
     touchSessionUnlocked(c, set.sessionId, nowMs)
@@ -200,10 +200,10 @@ suspend fun SwonalDatabase.deleteHistorySet(setLogId: String, activeSession: () 
 }
 
 /** Marks a whole workout and its live sets deleted (every lifter's sets in it, partners included). */
-suspend fun SwonalDatabase.deleteHistoryWorkout(sessionId: String, activeSession: () -> String?): HistoryEditResult = withTx { c ->
-    val activeSessionId = activeSession()
+suspend fun SwonalDatabase.deleteHistoryWorkout(sessionId: String, inProgress: () -> Set<String>): HistoryEditResult = withTx { c ->
+    val inProgressIds = inProgress()
     if (sessionStateUnlocked(c, sessionId) != true) return@withTx HistoryEditResult(HistoryEditStatus.NOT_FOUND)
-    if (sessionId == activeSessionId) return@withTx HistoryEditResult(HistoryEditStatus.IN_PROGRESS)
+    if (sessionId in inProgressIds) return@withTx HistoryEditResult(HistoryEditStatus.IN_PROGRESS)
     val marked = ArrayList<String>()
     var lastChangeMs = 0L
     c.prepare(
@@ -235,12 +235,12 @@ suspend fun SwonalDatabase.deleteHistoryWorkout(sessionId: String, activeSession
  * changed again since (any later change to an edited set, even back to the same values; or the
  * mark is no longer this change's).
  */
-suspend fun SwonalDatabase.undoHistoryEdit(undo: HistoryUndo, activeSession: () -> String?): HistoryEditStatus = withTx { c ->
-    val activeSessionId = activeSession()
+suspend fun SwonalDatabase.undoHistoryEdit(undo: HistoryUndo, inProgress: () -> Set<String>): HistoryEditStatus = withTx { c ->
+    val inProgressIds = inProgress()
     when (undo) {
         is HistoryUndo.SetEdit -> {
             val set = liveSetUnlocked(c, undo.setLogId) ?: return@withTx HistoryEditStatus.NOT_FOUND
-            if (set.sessionId == activeSessionId) return@withTx HistoryEditStatus.IN_PROGRESS
+            if (set.sessionId in inProgressIds) return@withTx HistoryEditStatus.IN_PROGRESS
             if (set.updatedAtMs != undo.revisionMs) return@withTx HistoryEditStatus.NOT_FOUND
             val nowMs = stampAfter(set.updatedAtMs)
             val changed = c.update(
@@ -263,7 +263,7 @@ suspend fun SwonalDatabase.undoHistoryEdit(undo: HistoryUndo, activeSession: () 
                 if (s.step()) Triple(s.getText(0), s.getText(1), s.getText(2)) to s.getLong(3) else null
             } ?: return@withTx HistoryEditStatus.NOT_FOUND
             val (ids, revision) = row
-            if (ids.first == activeSessionId) return@withTx HistoryEditStatus.IN_PROGRESS
+            if (ids.first in inProgressIds) return@withTx HistoryEditStatus.IN_PROGRESS
             // After the row's current revision too: a pull can advance it while keeping the mark.
             val nowMs = stampAfter(maxOf(undo.deletedAtMs, revision))
             val changed = c.update(
@@ -275,7 +275,7 @@ suspend fun SwonalDatabase.undoHistoryEdit(undo: HistoryUndo, activeSession: () 
             rebuildPairsUnlocked(c, listOf(ids.second to ids.third))
         }
         is HistoryUndo.WorkoutDelete -> {
-            if (undo.sessionId == activeSessionId) return@withTx HistoryEditStatus.IN_PROGRESS
+            if (undo.sessionId in inProgressIds) return@withTx HistoryEditStatus.IN_PROGRESS
             // After every current revision of the workout and its sets: a pull can advance them.
             val latest = c.prepare(
                 "SELECT MAX(updated_at_ms) FROM (SELECT updated_at_ms FROM workout_sessions WHERE id = ?1 " +
@@ -304,19 +304,19 @@ suspend fun SwonalDatabase.undoHistoryEdit(undo: HistoryUndo, activeSession: () 
     HistoryEditStatus.DONE
 }
 
-// The same operations with the in-progress workout given as a value (tests, callers holding no engine).
+// The same operations with the active workout given as a value (tests, callers holding no engine).
 
 suspend fun SwonalDatabase.editHistorySet(setLogId: String, weightLb: Double?, reps: Int?, activeSessionId: String?) =
-    editHistorySet(setLogId, weightLb, reps) { activeSessionId }
+    editHistorySet(setLogId, weightLb, reps) { setOfNotNull(activeSessionId) }
 
 suspend fun SwonalDatabase.deleteHistorySet(setLogId: String, activeSessionId: String?) =
-    deleteHistorySet(setLogId) { activeSessionId }
+    deleteHistorySet(setLogId) { setOfNotNull(activeSessionId) }
 
 suspend fun SwonalDatabase.deleteHistoryWorkout(sessionId: String, activeSessionId: String?) =
-    deleteHistoryWorkout(sessionId) { activeSessionId }
+    deleteHistoryWorkout(sessionId) { setOfNotNull(activeSessionId) }
 
 suspend fun SwonalDatabase.undoHistoryEdit(undo: HistoryUndo, activeSessionId: String?) =
-    undoHistoryEdit(undo) { activeSessionId }
+    undoHistoryEdit(undo) { setOfNotNull(activeSessionId) }
 
 /** Same rounding as logging a set. */
 private fun volumeOf(weightLb: Double, reps: Int): Double = kotlin.math.round(weightLb * reps * 10.0) / 10.0

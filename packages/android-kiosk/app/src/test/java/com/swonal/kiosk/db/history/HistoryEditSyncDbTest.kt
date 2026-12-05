@@ -9,6 +9,10 @@ import com.swonal.kiosk.db.applyPulledSync
 import com.swonal.kiosk.db.collectSyncPushRequest
 import com.swonal.kiosk.db.exportRestoreBundle
 import com.swonal.kiosk.db.useStmt
+import com.swonal.kiosk.engine.deleteHistorySet
+import com.swonal.kiosk.engine.deleteHistoryWorkout
+import com.swonal.kiosk.engine.editHistorySet
+import com.swonal.kiosk.engine.undoHistoryEdit
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -259,6 +263,30 @@ class HistoryEditSyncDbTest {
             engine.inProgressSessionIds()
         }
         assertEquals(50.0, f.weight(set))
+        f.db.close()
+    }
+
+    @Test
+    fun `history can't delete or edit a workout while it is being finished`() = runBlocking {
+        val f = fixture()
+        val set = f.log(100.0, 5)
+        val engine = com.swonal.kiosk.engine.LocalWorkoutEngine(f.db)
+        engine.setActiveSession(f.workout)
+        // The finish flow: hold, stop calling it active, (History acts here), complete, release.
+        engine.holdSession(f.workout)
+        engine.clearActiveSessionIf(f.workout)
+        assertEquals(HistoryEditStatus.IN_PROGRESS, engine.deleteHistoryWorkout(f.workout).status)
+        assertEquals(HistoryEditStatus.IN_PROGRESS, engine.deleteHistorySet(set).status)
+        assertEquals(HistoryEditStatus.IN_PROGRESS, engine.editHistorySet(set, 90.0, null).status)
+        assertNull(f.db.long("SELECT deleted_at_ms FROM workout_sessions WHERE id = ?", f.workout))
+        assertNotNull(engine.completeSession(f.workout, keepLive = true))
+        engine.releaseSession(f.workout)
+
+        // Finished: History can delete it now, and the delete sticks.
+        val deleted = engine.deleteHistoryWorkout(f.workout)
+        assertEquals(HistoryEditStatus.DONE, deleted.status)
+        assertNotNull(f.db.long("SELECT deleted_at_ms FROM workout_sessions WHERE id = ?", f.workout))
+        assertEquals(HistoryEditStatus.DONE, engine.undoHistoryEdit(deleted.undo!!))
         f.db.close()
     }
 
