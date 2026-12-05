@@ -117,7 +117,9 @@ class CalendarQueriesTest {
     fun `days older than 90 days don't count toward the scale`() = runBlocking {
         listOf(1, 2, 3, 4, 5).forEachIndexed { i, reps -> workoutDaysAgo("r$i", 10 + i, reps) }
         listOf(6, 7, 8).forEachIndexed { i, reps -> workoutDaysAgo("o$i", 95 + i, reps) }
-        assertFalse(db.calendarMonth(alex, t0, t0, utc).graded)
+        val tooFew = db.calendarMonth(alex, t0, t0, utc)
+        assertFalse(tooFew.graded)
+        assertEquals(5, tooFew.baselineDays)
         workoutDaysAgo("r5", 89, reps = 6)
         assertTrue(db.calendarMonth(alex, t0, t0, utc).graded)
     }

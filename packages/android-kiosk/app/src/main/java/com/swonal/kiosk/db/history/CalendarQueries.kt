@@ -26,7 +26,9 @@ data class CalendarMonth(
     val endMs: Long,
     val days: Map<Int, CalendarDay>,
     /** False when there's too little recent history to compare days, so every workout day gets one shade. */
-    val graded: Boolean
+    val graded: Boolean,
+    /** Workout days in the baseline (see [CalendarShading.BASELINE_DAYS]); tells "too few" from "all the same". */
+    val baselineDays: Int
 )
 
 /** The baseline's daily volumes, sorted ascending, that a day's volume is ranked against. */
@@ -97,5 +99,5 @@ suspend fun SwonalDatabase.calendarMonth(userId: String, anchorMs: Long, nowMs: 
     val baseline = historyDailyTotals(userId, fromMs, untilMs, tz).map { it.totals.volumeLb }
     val scale = CalendarShading.scale(baseline)
     val workouts = historyWorkouts(userId, month.startMs, month.endMs)
-    return CalendarMonth(month.startMs, month.endMs, CalendarShading.buildDays(workouts, scale, tz), scale != null)
+    return CalendarMonth(month.startMs, month.endMs, CalendarShading.buildDays(workouts, scale, tz), scale != null, baseline.size)
 }

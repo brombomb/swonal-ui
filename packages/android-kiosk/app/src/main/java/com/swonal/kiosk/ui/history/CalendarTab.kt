@@ -5,6 +5,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.text.format.DateFormat
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -19,6 +20,7 @@ import com.swonal.kiosk.db.history.calendarMonth
 import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.theme.SwonalFonts
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
 import java.text.DateFormatSymbols
 import java.text.NumberFormat
@@ -120,7 +122,13 @@ class CalendarTab : HistoryPage {
             val token = ++loadToken
             host.scope.launch {
                 // calendarMonth's queries run on Dispatchers.IO (withDb); the result is posted back here.
-                val month = runCatching { host.repo.localDb.calendarMonth(lifterId, anchor, now, tz) }.getOrNull()
+                val month = try {
+                    host.repo.localDb.calendarMonth(lifterId, anchor, now, tz)
+                } catch (e: CancellationException) {
+                    throw e // History closed: stop, don't treat it as a load failure
+                } catch (e: Exception) {
+                    null
+                }
                 // A lifter or tab switch removes this view; its late result is dropped.
                 if (token != loadToken || root.parent == null) return@launch
                 renderGrid(month, shownMonth, now)
@@ -151,12 +159,7 @@ class CalendarTab : HistoryPage {
                 }
                 grid.addView(row)
             }
-            footnote.text = when {
-                month == null -> "Couldn't load this month."
-                month.days.isEmpty() -> "No workouts this month."
-                month.graded -> "Darker days had more volume than your usual day over the last ${CalendarShading.BASELINE_DAYS} days."
-                else -> "Shading by volume starts once you have a few more workouts in the last ${CalendarShading.BASELINE_DAYS} days."
-            }
+            footnote.text = CalendarGrid.footnote(month)
         }
 
         private fun dayCell(dayKey: Int?, day: CalendarDay?, todayKey: Int): View {
@@ -175,7 +178,10 @@ class CalendarTab : HistoryPage {
             }
             if (isFuture) label.alpha = 0.35f
             if (day != null) {
-                label.contentDescription = "${label.text}: ${day.workouts.size} workout(s)"
+                val date = SimpleDateFormat(DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEEMMMMd"), Locale.getDefault())
+                    .apply { timeZone = tz }.format(Date(day.workouts[0].startMs))
+                val n = day.workouts.size
+                label.contentDescription = "$date, $n ${if (n == 1) "workout" else "workouts"}"
                 label.isClickable = true
                 label.isFocusable = true
                 label.setOnClickListener { openDay(day) }
@@ -226,12 +232,22 @@ class CalendarTab : HistoryPage {
                 setBackgroundColor(Color.argb(140, 0, 0, 0))
                 isClickable = true
                 setOnClickListener { closeOverlay() }
+                // Back closes just this list. The History dialog's key listener only handles Back with a
+                // sub-screen open; otherwise the event reaches the focused view before the dialog would close.
+                isFocusable = true
+                isFocusableInTouchMode = true
+                setOnKeyListener { _, keyCode, event ->
+                    if (keyCode != KeyEvent.KEYCODE_BACK) return@setOnKeyListener false
+                    if (event.action == KeyEvent.ACTION_UP) closeOverlay()
+                    true
+                }
                 addView(panel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER).apply {
                     setMargins(host.dp(48), host.dp(24), host.dp(48), host.dp(24))
                 })
             }
             overlay = scrim
             root.addView(scrim, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+            scrim.requestFocus()
         }
 
         private fun workoutRow(w: WorkoutSummary): View {
@@ -286,8 +302,21 @@ class CalendarTab : HistoryPage {
     }
 }
 
-/** Month grid layout (pure, unit-tested). */
+/** Month grid layout and text (pure, unit-tested). */
 internal object CalendarGrid {
+    /** The line under the grid: load failure, empty month, or how (or why not) days are shaded. */
+    fun footnote(month: CalendarMonth?): String {
+        val days = CalendarShading.BASELINE_DAYS
+        return when {
+            month == null -> "Couldn't load this month."
+            month.days.isEmpty() -> "No workouts this month."
+            month.graded -> "Darker days had more volume than your usual day over the last $days days."
+            month.baselineDays < CalendarShading.MIN_BASELINE_DAYS ->
+                "Shading by volume starts once you have a few more workouts in the last $days days."
+            else -> "Your workout days over the last $days days all had the same volume, so they share one shade."
+        }
+    }
+
     /**
      * The grid cells for the month starting at [monthStartMs], whole weeks starting on [weekStart]:
      * day keys for the month's days, null for the padding before the 1st and after the last day.
