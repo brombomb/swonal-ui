@@ -99,7 +99,7 @@ class CompanionPrCelebrationTest {
                 engine.setPartnerMode(true, listOf(alex, taylor))
                 repo.refreshAppState()
                 var second = 0
-                fun log(user: String, w: Double, reps: Int) = runBlocking {
+                fun log(user: String, w: Double, reps: Int, locked: Boolean = false) = runBlocking {
                     val res = engine.logSet(sessionId = session.id, userId = user, exerciseId = bench,
                         setNumber = 1, mode = "standard", weightLb = w, repsCompleted = reps, restSeconds = 0)
                     // Sets in one millisecond replay in set-id order (random): give each its own past
@@ -111,7 +111,7 @@ class CompanionPrCelebrationTest {
                         c.execSQL("UPDATE pr_events SET achieved_at = '$iso', achieved_at_ms = ${IsoTime.parseUtcMs(iso)} WHERE set_log_id = '${res.setLog.id}'")
                     }
                     repo.refreshAppState()
-                    repo.noteSetLoggedElsewhere(res)
+                    repo.noteSetLoggedElsewhere(res, kioskLocked = locked)
                 }
                 fun celebrations() = effects.filterIsInstance<KioskEffect.CelebratePr>().map { it.event }
 
@@ -131,6 +131,12 @@ class CompanionPrCelebrationTest {
                 assertEquals("Alex", hits.single().lifterName)
                 assertTrue(effects.none { it is KioskEffect.ShowMessage })
 
+                // Locked kiosk: nothing shown or announced, but the PR still joins the workout's summary.
+                val shown = celebrations().size
+                log(alex, 120.0, 8, locked = true)
+                assertEquals(shown, celebrations().size)
+                assertEquals(2, repo.uiStateFlow.value.sessionPrHits.size)
+
                 // A heavier set added to an older, non-active workout: no overlay, not in this summary.
                 val before = celebrations().size
                 val old = engine.createSession(taylor, null) // becomes the active one ...
@@ -140,9 +146,9 @@ class CompanionPrCelebrationTest {
                     setNumber = 1, mode = "standard", weightLb = 150.0, repsCompleted = 8, restSeconds = 0)
                 assertTrue(backDated.newPr)
                 repo.refreshAppState()
-                repo.noteSetLoggedElsewhere(backDated)
+                repo.noteSetLoggedElsewhere(backDated, kioskLocked = false)
                 assertEquals(before, celebrations().size)
-                assertEquals(1, repo.uiStateFlow.value.sessionPrHits.size)
+                assertEquals(2, repo.uiStateFlow.value.sessionPrHits.size)
             }
         } finally {
             collector.cancel()

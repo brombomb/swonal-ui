@@ -566,6 +566,8 @@ class EmbeddedApiRouter(
     private suspend fun logSetFromBody(sessionId: String, b: JsonObject): Response {
         val exerciseId = b["exerciseId"]?.jsonPrimitive?.contentOrNull
             ?: throw IllegalArgumentException("Missing exerciseId")
+        // Read before refreshAppState(), which clears the kiosk's lock flag.
+        val kioskLocked = repo.uiStateFlow.value.authRequired
         val res = engine.logSet(
             sessionId = sessionId,
             userId = b["userId"]?.jsonPrimitive?.contentOrNull,
@@ -581,7 +583,7 @@ class EmbeddedApiRouter(
             restSeconds = b["restSeconds"]?.jsonPrimitive?.intOrNull ?: 60
         )
         repo.refreshAppState()
-        repo.noteSetLoggedElsewhere(res)
+        repo.noteSetLoggedElsewhere(res, kioskLocked)
         repo.notifyDirtySync()
         return jsonOk(SwonalJson.encodeToString(res), Status.CREATED)
     }
