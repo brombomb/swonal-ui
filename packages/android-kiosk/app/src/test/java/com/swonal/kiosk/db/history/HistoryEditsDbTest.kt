@@ -451,12 +451,13 @@ class HistoryEditsDbTest {
     }
 
     @Test
-    fun `a deleted workout takes no sets and can't be completed`() = runBlocking {
+    fun `a deleted workout takes no sets and isn't marked finished`() = runBlocking {
         val f = fixture()
         f.log(f.alex, 50.0, 5)
         f.db.deleteHistoryWorkout(f.old, null)
         assertNull(f.db.insertSetAndEvaluatePr(f.old, f.alex, f.ex, 2, "standard", 0, 50.0, 5, 250.0, null, 50.0))
-        assertNull(f.db.markSessionCompleted(f.old))
+        // Still returned so the caller can clear it if active (#136), but not stamped finished.
+        assertNull(f.db.markSessionCompleted(f.old)!!.completedAt)
         assertNull(f.db.long("SELECT completed_at IS NOT NULL FROM workout_sessions WHERE id = ? AND completed_at IS NOT NULL", f.old))
         assertEquals(1L, f.db.long("SELECT COUNT(*) FROM set_logs WHERE session_id = ?", f.old))
         f.db.close()
