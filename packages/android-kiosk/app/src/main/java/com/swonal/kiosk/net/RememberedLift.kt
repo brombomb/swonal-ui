@@ -1,0 +1,80 @@
+package com.swonal.kiosk.net
+
+import com.swonal.kiosk.model.ExercisePref
+import com.swonal.kiosk.model.ExerciseSettingsPolicy
+import com.swonal.kiosk.model.SetOutcome
+
+/**
+ * One lift to remember for a lifter on an exercise: what was on the motor, the reps, and which lift it was.
+ *
+ * Built under the repository's telemetry lock, at the release (the raw save: the counted reps) or at the
+ * set's log (the logged save: the logged reps), and then saved in that order ([ReleaseSaveQueue]).
+ *
+ * @param routineTargetReps the routine step's rep goal when the lift was a routine step, null in Free Lift.
+ *   A routine lift remembers only its attachment: fixed routine steps load their own prescription.
+ * @param accessory the attachment the kiosk had on the motor for the exercise (the lifter's own pick for it,
+ *   else the one it resolves to), never the frame's reported field, which reads HANDLES by default.
+ * @param liftId the repository's lift number ([NewestReleaseTracker]): a higher one is a newer lift.
+ * @param logged the save holds the logged reps, so within one lift it wins over the raw release save.
+ * @param autoStep the lift was an AUTO routine step for a lifter with Auto-Adjust Weights ON: it also saves
+ *   the weight the next AUTO set at this rep goal loads ([autoStepOutcome]).
+ * @param stepMode / [stepModifierPct] the AUTO step's own mode and modifier (the next set loads these).
+ * @param unit the lifter's display unit, which the adjustment rounds in.
+ * @param safetyCutout a safety cutout counted for this lift ([CutoutAttribution]): never adjusted.
+ */
+data class RememberedLift(
+    val lifterId: String,
+    val exerciseId: String,
+    val routineTargetReps: Int?,
+    val weightLb: Double,
+    val mode: String,
+    val modifierPct: Int,
+    val accessory: String,
+    val reps: Int,
+    val liftId: Long,
+    val logged: Boolean,
+    val autoStep: Boolean = false,
+    val stepMode: String? = null,
+    val stepModifierPct: Int? = null,
+    val unit: String = "LB",
+    val safetyCutout: Boolean = false
+) {
+    /** The Free Lift row to save for this lift, or null for a routine step (see [ExerciseSettingsPolicy.afterSet]). */
+    fun freeLiftPref(): ExercisePref? = ExerciseSettingsPolicy.afterSet(
+        userId = lifterId,
+        exerciseId = exerciseId,
+        weightLb = weightLb,
+        mode = mode,
+        modifierPct = modifierPct,
+        accessory = accessory,
+        reps = reps,
+        routineTargetReps = routineTargetReps
+    )
+
+    /**
+     * The AUTO weight row to save for this lift (its rep goal's [ExercisePref.routineScope]) and how the weight
+     * changed, or null unless it was an AUTO step for a lifter with Auto-Adjust ON ([autoStep]).
+     */
+    fun autoStepOutcome(): SetOutcome? {
+        val target = routineTargetReps ?: return null
+        if (!autoStep) return null
+        return ExerciseSettingsPolicy.autoStepAfterSet(
+            userId = lifterId,
+            exerciseId = exerciseId,
+            weightLb = weightLb,
+            mode = mode,
+            modifierPct = modifierPct,
+            accessory = accessory,
+            reps = reps,
+            routineTargetReps = target,
+            unit = unit,
+            safetyCutout = safetyCutout,
+            stepMode = stepMode,
+            stepModifierPct = stepModifierPct
+        )
+    }
+
+    /** The attachment row to save for this lift (Free Lift or routine), or null with no attachment. */
+    fun attachmentPref(): ExercisePref? =
+        ExerciseSettingsPolicy.attachmentAfterSet(lifterId, exerciseId, weightLb, accessory)
+}
