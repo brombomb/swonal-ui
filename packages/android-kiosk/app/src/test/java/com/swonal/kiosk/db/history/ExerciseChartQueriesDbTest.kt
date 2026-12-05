@@ -105,6 +105,22 @@ class ExerciseChartQueriesDbTest {
     }
 
     @Test
+    fun `bodyweight PR marks follow the most-reps rule, not the heaviest set`() = runBlocking {
+        val pullUp = db.createExercise("Chart Pull-up", "Back", accessory = "BODYWEIGHT").id
+        session("w1", alex, t0)
+        set("a1", "w1", alex, t0 + min, weight = 10.0, reps = 5, exercise = pullUp) // first
+        session("w2", alex, t0 + day)
+        set("b1", "w2", alex, t0 + day + min, weight = 0.0, reps = 20, exercise = pullUp) // more reps: a PR
+        session("w3", alex, t0 + 2 * day)
+        set("c1", "w3", alex, t0 + 2 * day + min, weight = 25.0, reps = 8, exercise = pullUp) // heavier, fewer reps
+        rebuildPrLog()
+
+        val points = db.exerciseChartPoints(alex, pullUp)
+        assertEquals(listOf(false, true, false), points.map { it.hadPr })
+        assertEquals(listOf(5, 20, 8), points.map { it.maxReps })
+    }
+
+    @Test
     fun `an exercise the lifter never did charts nothing`() = runBlocking {
         session("w1", alex, t0)
         set("a1", "w1", alex, t0 + min, weight = 100.0, reps = 8)
