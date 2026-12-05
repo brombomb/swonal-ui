@@ -85,4 +85,33 @@ class UserWeekStartDbTest {
             db.close()
         }
     }
+
+    @Test
+    fun `an out-of-range week start from a backup is never stored or pushed`() = runBlocking {
+        val db = SwonalDatabase(":memory:")
+        try {
+            val created = db.createUser("Lifter")
+            db.updateUser(created.id, weekStart = Calendar.MONDAY)
+            fun pull(id: String, weekStart: Int, updatedAtMs: Long) = SwonalJson.decodeFromString(
+                SyncPullResponse.serializer(),
+                """{"serverTimeMs":1,"users":[{"id":"$id","name":"Restored","avatarColor":"#111111","preferredMusicProvider":"spotify","themeMode":"dark","accentColor":"#111111","weightUnit":"LB","createdAt":"","updatedAt":"","updatedAtMs":$updatedAtMs,"weekStart":$weekStart}]}"""
+            )
+            // A newer row with weekStart 9 (e.g. an edited JSON backup): other fields win, the local day stays.
+            db.applyPulledSync(pull(created.id, 9, Long.MAX_VALUE / 2))
+            assertEquals("Restored", db.getUserById(created.id)!!.name)
+            assertEquals(Calendar.MONDAY, db.getUserById(created.id)!!.weekStart)
+            // A new profile with weekStart 0 is created with none (the region default).
+            db.applyPulledSync(pull("restored-user", 0, 1))
+            assertNull(db.getUserById("restored-user")!!.weekStart)
+
+            // An invalid value already stored (older build) is sent as missing, so the server keeps its own.
+            db.withDb { c -> c.execSQL("UPDATE users SET week_start = 9 WHERE id = '${created.id}'") }
+            db.updateUser(created.id, name = "Edited")
+            val pushed = db.collectSyncPushRequest().users.single { it.id == created.id }
+            assertEquals("Edited", pushed.name)
+            assertNull(pushed.weekStart)
+        } finally {
+            db.close()
+        }
+    }
 }
