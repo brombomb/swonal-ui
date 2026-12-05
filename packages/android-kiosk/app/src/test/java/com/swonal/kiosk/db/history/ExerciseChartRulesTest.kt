@@ -18,7 +18,7 @@ class ExerciseChartRulesTest {
         ExerciseChartRules.SetInWorkout(session, startMs, ExerciseHistoryRules.SetRow(weight, reps, mode))
 
     private fun point(session: String, startMs: Long) =
-        ExerciseChartPoint(session, startMs, PrRule.Best(100.0, 5), "standard", 116.7, 5, hadPr = false)
+        ExerciseChartPoint(session, startMs, PrRule.Best(100.0, 5), "standard", 116.7, PrRule.Best(100.0, 5), "standard", 5, hadPr = false)
 
     @Test
     fun `points use the best-set rule, skip rep-less sets and order by time`() {
@@ -40,6 +40,19 @@ class ExerciseChartRulesTest {
         assertEquals(7.0, ExerciseChartRules.value(points[0], ExerciseChartRules.Metric.REPS))
         assertEquals(100.0, ExerciseChartRules.value(points[0], ExerciseChartRules.Metric.BEST_WEIGHT))
         assertEquals(123.3, ExerciseChartRules.value(points[0], ExerciseChartRules.Metric.ESTIMATED_1RM), 1e-9)
+    }
+
+    @Test
+    fun `the estimate keeps the set and mode it came from, not the best set's`() {
+        val t = ms(2026, 6, 1)
+        val p = ExerciseChartRules.points(
+            listOf(row("a", t, 110.0, 6, mode = "eccentric"), row("a", t, 90.0, 15)),
+            emptySet()
+        ).single()
+        assertEquals("eccentric", p.bestMode)
+        assertEquals(135.0, p.estimated1RmLb, 1e-9)
+        assertEquals(PrRule.Best(90.0, 15), p.estimated1RmSet)
+        assertEquals("standard", p.estimated1RmMode)
     }
 
     @Test

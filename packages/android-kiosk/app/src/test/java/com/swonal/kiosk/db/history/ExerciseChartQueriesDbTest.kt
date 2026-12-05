@@ -79,6 +79,7 @@ class ExerciseChartQueriesDbTest {
         assertEquals("eccentric", points[1].bestMode)
         // 90 × 15 estimates 135, above the best set's 110 × 6 (132).
         assertEquals(135.0, points[1].estimated1RmLb, 1e-9)
+        assertEquals("standard", points[1].estimated1RmMode)
         assertEquals(15, points[1].maxReps)
         assertEquals(listOf(PrRule.Best(150.0, 5)), db.exerciseChartPoints(taylor, press).map { it.best })
     }

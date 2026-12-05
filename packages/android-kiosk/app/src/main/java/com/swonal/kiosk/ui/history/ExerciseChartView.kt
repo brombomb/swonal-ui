@@ -54,9 +54,16 @@ object ExerciseChartMath {
     /**
      * An axis that covers [min]..[max] on step boundaries, never below 0. A flat series (one point, or
      * the same value every time) gets room above and below so it sits mid-chart instead of on an edge.
-     * Whole-number data (reps) never gets a fractional step.
+     * Whole-number data (reps) never gets a fractional step; no step is finer than [minStep], so two
+     * close weights never spread across an axis of meaningless hundredths.
      */
-    fun scale(min: Double, max: Double, targetTicks: Int = 4, wholeNumbers: Boolean = false): Scale {
+    fun scale(
+        min: Double,
+        max: Double,
+        targetTicks: Int = 4,
+        wholeNumbers: Boolean = false,
+        minStep: Double = WEIGHT_MIN_STEP
+    ): Scale {
         var lo = min.coerceAtLeast(0.0)
         var hi = max.coerceAtLeast(lo)
         if (hi - lo < 1e-9) {
@@ -64,7 +71,7 @@ object ExerciseChartMath {
             lo = (lo - pad).coerceAtLeast(0.0)
             hi += pad
         }
-        var step = niceStep(hi - lo, targetTicks)
+        var step = niceStep(hi - lo, targetTicks).coerceAtLeast(minStep)
         if (wholeNumbers) step = ceil(step).coerceAtLeast(1.0)
         return Scale(floor(lo / step) * step, ceil(hi / step) * step, step)
     }
@@ -93,10 +100,23 @@ object ExerciseChartMath {
         return best
     }
 
-    /** A tick label: "105", "2.5", "47.5". */
-    fun tickLabel(value: Double): String =
-        if (abs(value - Math.round(value)) < 1e-6) Math.round(value).toString()
-        else String.format(Locale.US, "%.1f", value)
+    /** The finest step the axis uses for weights: half a pound or kilogram. */
+    const val WEIGHT_MIN_STEP = 0.5
+
+    /** Decimal places that show every multiple of [step] exactly (0 for 5, 1 for 2.5, 2 for 0.25), at most 3. */
+    fun decimalsFor(step: Double): Int {
+        for (d in 0..2) {
+            val scaled = step * 10.0.pow(d)
+            if (abs(scaled - Math.round(scaled)) < 1e-6) return d
+        }
+        return 3
+    }
+
+    /** A tick label with as many decimals as [step] needs, so adjacent labels always differ: "105", "47.5", "0.25". */
+    fun tickLabel(value: Double, step: Double): String {
+        val decimals = decimalsFor(step)
+        return if (decimals == 0) Math.round(value).toString() else String.format(Locale.US, "%.${decimals}f", value)
+    }
 }
 
 /**
@@ -200,7 +220,7 @@ class ExerciseChartView(context: Context, private val palette: SwonalPalette) : 
         if (count == 0) lo = 0.0
         scale = ExerciseChartMath.scale(lo, hi, wholeNumbers = wholeNumbers)
         val ticks = scale.ticks
-        tickLabels = ticks.map { ExerciseChartMath.tickLabel(it) }
+        tickLabels = ticks.map { ExerciseChartMath.tickLabel(it, scale.step) }
         tickYs = FloatArray(ticks.size)
         xs = FloatArray(count)
         ys = FloatArray(count)
@@ -337,11 +357,16 @@ internal object ExerciseChartSection {
                 ExerciseChartRules.Metric.BEST_WEIGHT ->
                     "${Units.formatCompactWeight(pt.best.weightLb, unit, exact = true)} $unitLabel × ${pt.best.reps}"
                 ExerciseChartRules.Metric.ESTIMATED_1RM ->
-                    "Est. 1RM ${Units.formatCompactWeight(pt.estimated1RmLb, unit, exact = true)} $unitLabel"
+                    "Est. 1RM ${Units.formatCompactWeight(pt.estimated1RmLb, unit, exact = true)} $unitLabel " +
+                        "(${Units.formatCompactWeight(pt.estimated1RmSet.weightLb, unit, exact = true)} × ${pt.estimated1RmSet.reps})"
             }
-            if (!ExerciseHistoryRules.isStandardMode(pt.bestMode) && metric == ExerciseChartRules.Metric.BEST_WEIGHT) {
-                parts += ExerciseHistoryRules.modeLabel(pt.bestMode)
+            // The mode of the set the shown value came from (bodyweight's reps are mode-free).
+            val mode = when (metric) {
+                ExerciseChartRules.Metric.BEST_WEIGHT -> pt.bestMode
+                ExerciseChartRules.Metric.ESTIMATED_1RM -> pt.estimated1RmMode
+                ExerciseChartRules.Metric.REPS -> null
             }
+            if (mode != null && !ExerciseHistoryRules.isStandardMode(mode)) parts += ExerciseHistoryRules.modeLabel(mode)
             if (pt.hadPr) parts += "PR"
             return parts.joinToString(" · ")
         }

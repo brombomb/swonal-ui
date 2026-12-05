@@ -60,8 +60,24 @@ class ExerciseChartMathTest {
     }
 
     @Test
-    fun `tick labels drop a needless decimal`() {
-        assertEquals("105", ExerciseChartMath.tickLabel(105.0))
-        assertEquals("2.5", ExerciseChartMath.tickLabel(2.5))
+    fun `tick labels carry as many decimals as the step needs`() {
+        assertEquals("105", ExerciseChartMath.tickLabel(105.0, 5.0))
+        assertEquals("47.5", ExerciseChartMath.tickLabel(47.5, 2.5))
+        assertEquals("100.0", ExerciseChartMath.tickLabel(100.0, 2.5))
+        assertEquals("0.25", ExerciseChartMath.tickLabel(0.25, 0.25))
+        assertEquals(3, ExerciseChartMath.decimalsFor(0.001))
+    }
+
+    @Test
+    fun `two close weights never make a sub-half-unit axis or repeated labels`() {
+        val s = ExerciseChartMath.scale(99.0, 99.08)
+        assertEquals(0.5, s.step, 1e-9)
+        assertTrue(s.lo <= 99.0 && s.hi >= 99.08)
+        val labels = s.ticks.map { ExerciseChartMath.tickLabel(it, s.step) }
+        assertEquals(labels.size, labels.toSet().size)
+        // With no floor on the step, labels still follow it and stay distinct.
+        val fine = ExerciseChartMath.scale(99.0, 99.08, minStep = 0.0)
+        val fineLabels = fine.ticks.map { ExerciseChartMath.tickLabel(it, fine.step) }
+        assertEquals(fineLabels.size, fineLabels.toSet().size)
     }
 }

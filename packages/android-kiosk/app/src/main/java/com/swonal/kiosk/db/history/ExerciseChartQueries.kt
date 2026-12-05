@@ -20,6 +20,9 @@ data class ExerciseChartPoint(
     val bestMode: String,
     /** The highest Epley estimate of any set in the workout (not only the best set's). */
     val estimated1RmLb: Double,
+    /** The set that gave [estimated1RmLb], and its mode. */
+    val estimated1RmSet: PrRule.Best,
+    val estimated1RmMode: String,
     /** Most reps in one set: what a bodyweight exercise charts. */
     val maxReps: Int,
     /** True when the PR log has a PR (not a "first") from this workout. */
@@ -41,12 +44,19 @@ object ExerciseChartRules {
             .groupBy { it.sessionId }
             .mapNotNull { (sessionId, rows) ->
                 val best = ExerciseHistoryRules.bestSet(rows.map { it.set }) ?: return@mapNotNull null
+                // Ties go to the heavier set, then more reps, so the caption names a stable set.
+                val top = rows.map { it.set }.maxWithOrNull(
+                    compareBy<ExerciseHistoryRules.SetRow> { Units.estimateEpley1Rm(it.weightLb, it.reps) }
+                        .thenBy { it.weightLb }.thenBy { it.reps }
+                ) ?: best
                 ExerciseChartPoint(
                     sessionId = sessionId,
                     startMs = rows.first().startMs,
                     best = PrRule.Best(best.weightLb, best.reps),
                     bestMode = best.mode,
-                    estimated1RmLb = rows.maxOf { Units.estimateEpley1Rm(it.set.weightLb, it.set.reps) },
+                    estimated1RmLb = Units.estimateEpley1Rm(top.weightLb, top.reps),
+                    estimated1RmSet = PrRule.Best(top.weightLb, top.reps),
+                    estimated1RmMode = top.mode,
                     maxReps = rows.maxOf { it.set.reps },
                     hadPr = sessionId in prSessions
                 )
