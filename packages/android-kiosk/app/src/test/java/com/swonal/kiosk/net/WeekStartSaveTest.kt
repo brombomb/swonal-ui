@@ -2,6 +2,7 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.sqlite.execSQL
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.PlaintextTestCipher
 import kotlinx.coroutines.CoroutineScope
@@ -190,6 +191,32 @@ class WeekStartSaveTest {
         assertTrue(done.await(5, TimeUnit.SECONDS))
         repo.refreshAppState()
         assertEquals(Calendar.MONDAY, repo.uiStateFlow.value.activeUser?.weekStart)
+    }
+
+    @Test
+    fun `a save after the clock moves back is still the newest revision`() = withRepo { repo ->
+        val uid = repo.uiStateFlow.value.activeUser!!.id
+        // The stored row (and the screen) carry a time a day ahead of the clock, as after the device
+        // clock is set back.
+        val ahead = System.currentTimeMillis() + 24L * 60 * 60 * 1000
+        repo.localDb.withDb { c ->
+            c.execSQL("UPDATE users SET week_start = 1, updated_at_ms = $ahead, updated_at = '${IsoTime.formatUtc(ahead)}' WHERE id = '$uid'")
+        }
+        repo.refreshAppState()
+        assertEquals(Calendar.SUNDAY, repo.uiStateFlow.value.activeUser?.weekStart)
+
+        // A profile edit through the same path as PATCH /api/users/:id, then a refresh: shown.
+        val saved = repo.localEngine.updateUser(uid, weekStart = Calendar.MONDAY)!!
+        assertTrue(IsoTime.parseUtcMs(saved.updatedAt) > ahead)
+        repo.refreshAppState()
+        assertEquals(Calendar.MONDAY, repo.uiStateFlow.value.activeUser?.weekStart)
+
+        // Other profile writes (demo video here) also move the revision forward, never back, so the
+        // next edit still wins over the screen.
+        repo.localDb.setDemoPip(uid, false)
+        repo.localEngine.updateUser(uid, weekStart = Calendar.SATURDAY)
+        repo.refreshAppState()
+        assertEquals(Calendar.SATURDAY, repo.uiStateFlow.value.activeUser?.weekStart)
     }
 
     @Test
