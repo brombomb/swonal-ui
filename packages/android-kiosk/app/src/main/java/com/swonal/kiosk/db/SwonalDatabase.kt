@@ -4,7 +4,9 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
+import com.swonal.kiosk.db.history.LIVE_SESSION_VOLUME_SQL
 import com.swonal.kiosk.db.history.PrLog
+import com.swonal.kiosk.db.history.derivedPrsUnlocked
 import com.swonal.kiosk.db.history.PrRule
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.Exercise
@@ -1232,12 +1234,13 @@ class SwonalDatabase(
         val sql = buildString {
             append(
                 """
-                SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, ws.total_volume, wt.name
+                SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, $LIVE_SESSION_VOLUME_SQL, wt.name
                 FROM workout_sessions ws
                 LEFT JOIN workout_templates wt ON wt.id = ws.template_id
                 """.trimIndent()
             )
-            if (!userId.isNullOrBlank()) append(" WHERE ws.user_id = ?")
+            append(" WHERE ws.deleted_at_ms IS NULL")
+            if (!userId.isNullOrBlank()) append(" AND ws.user_id = ?")
             append(" ORDER BY ws.started_at DESC LIMIT ?")
         }
         val rows = mutableListOf<WorkoutSession>()
@@ -1271,7 +1274,7 @@ class SwonalDatabase(
     suspend fun getSessionWithLogs(sessionId: String): WorkoutSession? = withDb { c ->
         val sess = c.prepare(
             """
-            SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, ws.total_volume, wt.name
+            SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, $LIVE_SESSION_VOLUME_SQL, wt.name
             FROM workout_sessions ws
             LEFT JOIN workout_templates wt ON wt.id = ws.template_id
             WHERE ws.id = ?
@@ -1307,7 +1310,7 @@ class SwonalDatabase(
             FROM set_logs sl
             JOIN workout_sessions ws ON ws.id = sl.session_id
             LEFT JOIN exercises ex ON ex.id = sl.exercise_id
-            WHERE sl.session_id = ?
+            WHERE sl.session_id = ? AND sl.deleted_at_ms IS NULL
             ORDER BY sl.timestamp ASC
             """.trimIndent()
         ).useStmt { s ->
@@ -1509,7 +1512,7 @@ class SwonalDatabase(
         }
         val row = c.prepare(
             """
-            SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, ws.total_volume, wt.name
+            SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, $LIVE_SESSION_VOLUME_SQL, wt.name
             FROM workout_sessions ws
             LEFT JOIN workout_templates wt ON wt.id = ws.template_id
             WHERE ws.id = ?
@@ -1535,37 +1538,15 @@ class SwonalDatabase(
         row.copy(setLogs = listSetLogsForSessionUnlocked(c, sessionId))
     }
 
-    suspend fun listPrs(userId: String): List<PersonalRecord> = withDb { c ->
-        val out = mutableListOf<PersonalRecord>()
-        c.prepare(
-            """
-            SELECT pr.id, pr.user_id, pr.exercise_id, pr.one_rep_max_est, pr.max_weight_lb, pr.updated_at,
-                   $EXERCISE_COLUMNS_EX
-            FROM personal_records pr
-            LEFT JOIN exercises ex ON ex.id = pr.exercise_id
-            WHERE pr.user_id = ?
-            ORDER BY pr.updated_at DESC
-            """.trimIndent()
-        ).useStmt { s ->
-            s.bindText(1, userId)
-            while (s.step()) {
-                val exercise = if (!s.isNull(6)) readExerciseFromRow(s, offset = 6) else null
-                out += PersonalRecord(
-                    id = s.getText(0),
-                    userId = s.getText(1),
-                    exerciseId = s.getText(2),
-                    oneRepMaxEst = s.getDouble(3),
-                    maxWeightLb = s.getDouble(4),
-                    updatedAt = s.getText(5),
-                    exercise = exercise
-                )
-            }
-        }
-        out
-    }
+    /**
+     * The lifter's records, derived from their live sets (an edited or deleted set stops counting);
+     * see [derivedPrsUnlocked]. The stored personal_records rows are for sync.
+     */
+    suspend fun listPrs(userId: String): List<PersonalRecord> = withDb { c -> derivedPrsUnlocked(c, userId) }
 
+    /** One exercise's derived record, as in [listPrs] (overload hint, partner start weight). */
     suspend fun getPrForExercise(userId: String, exerciseId: String): PersonalRecord? = withDb { c ->
-        getPrForExerciseUnlocked(c, userId, exerciseId)
+        derivedPrsUnlocked(c, userId, exerciseId).firstOrNull()
     }
 
     internal fun getPrForExerciseUnlocked(c: SQLiteConnection, userId: String, exerciseId: String): PersonalRecord? {
