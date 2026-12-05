@@ -7,6 +7,7 @@ import { computeOverloadSuggestion } from '../src/server/services/overloadSugges
 import {
   flattenPlanSteps,
   getWorkoutHistory,
+  MAX_PLAN_STEPS,
   matchSetsToPlan,
   parseSinceDate,
   targetsForSet,
@@ -123,6 +124,25 @@ describe('MCP workout history (get_workout_history)', () => {
     expect(steps[3].targetWeightLb).toBeNull(); // AUTO weight: no fixed plan weight
     expect(steps[2]).toMatchObject({ blockIndex: 1, restSeconds: 60, targetReps: 10, targetWeightLb: 50 });
     expect(flattenPlanSteps('not blocks')).toEqual([]);
+  });
+
+  it('refuses to expand a routine past MAX_PLAN_STEPS sets and reports it as unreadable', async () => {
+    const straight = (sets: number) => [{ blockType: 'STRAIGHT_SET', items: [{ exerciseId: 'a', sets: sets - 1 }, { exerciseId: 'b', sets: 1 }] }];
+    const circuit = (sets: number) => [{ blockType: 'CIRCUIT', items: [{ exerciseId: 'a', sets }] }];
+    expect(flattenPlanSteps(straight(MAX_PLAN_STEPS))).toHaveLength(MAX_PLAN_STEPS);
+    expect(() => flattenPlanSteps(straight(MAX_PLAN_STEPS + 1))).toThrow(RangeError);
+    expect(() => flattenPlanSteps(circuit(MAX_PLAN_STEPS + 1))).toThrow(RangeError);
+    // Checked before anything is expanded: a billion sets returns at once.
+    expect(() => flattenPlanSteps(circuit(1_000_000_000))).toThrow(RangeError);
+    expect(() => flattenPlanSteps(straight(1_000_000_000))).toThrow(RangeError);
+
+    const u = await makeUser('History Huge Routine');
+    const huge = await makeTemplate(u, 'Huge', [{ blockType: 'STRAIGHT_SET', items: [item('bench', 5000, 8, 50)] }]);
+    await makeSession(u, T0, [['bench', 1, 50, 8]], { templateId: huge.id });
+    const [s] = (await getWorkoutHistory({ userId: u })).sessions;
+    expect(s.effort.planSource).toBe('routine-unreadable');
+    expect(s.effort.setsPlanned).toBeNull();
+    expect(exerciseOf(s, 'Bench Press').sets[0]).toEqual({ set: 1, weight: 50, reps: 8, mode: 'standard' });
   });
 
   it('takes sinceDate only as a real calendar date (UTC) or a date-time with Z or an offset', async () => {

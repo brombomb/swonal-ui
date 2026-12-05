@@ -103,7 +103,8 @@ const NOTES = {
   nextWeight: `appRule is the app's simple rule (same as the kiosk "+5 lb ready" hint and GET /api/overload), as of right after that workout: ${OVERLOAD_RULE_TEXT} It is a hint, not a coaching verdict. current=false means the exercise was done again later, so the hint has moved on.`,
   targets:
     'targetReps/targetWeight come from the routine. planSource says how sure that is: set (stored with the set), ' +
-    'routine (unchanged since), routine-edited-later or routine-deleted (its last version, may differ), none (Free Lift).',
+    'routine (unchanged since), routine-edited-later or routine-deleted (its last version, may differ), ' +
+    'routine-unreadable (the stored routine is not valid or too large to expand), none (Free Lift).',
   timing:
     'medianSecondsBetweenSetLogs is the time from one logged set to the next, so it includes the set itself ' +
     'and any setup, not just rest. plannedRestSeconds is the routine\'s rest.',
@@ -141,14 +142,33 @@ interface RawBlock {
 const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
 /**
+ * Most steps a routine may expand to here. Routines the apps build stay far below it (the MCP tools
+ * allow 20 sets per item); a stored routine whose set counts add up to more is reported as
+ * unreadable instead of being expanded, so one bad `sets` value can't stall the server.
+ */
+export const MAX_PLAN_STEPS = 1000;
+
+const setsOf = (item: RawItem) => Math.max(0, Math.floor(num(item.sets) ?? 0));
+const itemsOf = (rawBlock: RawBlock): RawItem[] =>
+  Array.isArray(rawBlock?.items) ? (rawBlock.items as RawItem[]) : [];
+
+/**
  * A routine's steps in the order the kiosk and web run them (Units.flattenTemplateBlocks /
  * useSwonalState.flattenTemplateBlocks): straight sets item by item, supersets and circuits by round.
+ * Throws a RangeError, before expanding anything, if the plan has more than [MAX_PLAN_STEPS] steps.
  */
 export function flattenPlanSteps(blocks: unknown): PlanStep[] {
   if (!Array.isArray(blocks)) return [];
+  let total = 0;
+  for (const rawBlock of blocks as RawBlock[]) {
+    for (const item of itemsOf(rawBlock)) {
+      total += setsOf(item);
+      if (total > MAX_PLAN_STEPS) throw new RangeError(`Routine has more than ${MAX_PLAN_STEPS} sets`);
+    }
+  }
   const steps: PlanStep[] = [];
   blocks.forEach((rawBlock: RawBlock, blockIndex) => {
-    const items = Array.isArray(rawBlock?.items) ? (rawBlock.items as RawItem[]) : [];
+    const items = itemsOf(rawBlock);
     if (items.length === 0) return;
     const blockType = typeof rawBlock.blockType === 'string' ? rawBlock.blockType : 'STRAIGHT_SET';
     const restSeconds = num(rawBlock.restSeconds);
@@ -162,9 +182,8 @@ export function flattenPlanSteps(blocks: unknown): PlanStep[] {
       targetWeightLb: item.autoWeight === true ? null : num(item.targetWeightLb),
       restSeconds,
     });
-    const setsOf = (item: RawItem) => Math.max(0, Math.floor(num(item.sets) ?? 0));
     if (blockType === 'SUPERSET' || blockType === 'CIRCUIT') {
-      const rounds = Math.max(...items.map(setsOf));
+      const rounds = items.reduce((most, item) => Math.max(most, setsOf(item)), 0);
       for (let round = 1; round <= rounds; round += 1) {
         for (const item of items) if (round <= setsOf(item)) steps.push(step(item, round));
       }
