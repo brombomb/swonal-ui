@@ -1034,8 +1034,7 @@ class SwonalDatabase(
 
     internal fun listTemplatesUnlocked(c: SQLiteConnection, userId: String? = null): List<WorkoutTemplate> {
         val sql = buildString {
-            append("SELECT $TEMPLATE_COLUMNS, ")
-            append("(SELECT MAX(ws.completed_at) FROM workout_sessions ws WHERE ws.template_id = wt.id AND ws.completed_at IS NOT NULL) ")
+            append("SELECT $TEMPLATE_COLUMNS, $LAST_COMPLETED_COLUMN ")
             append("FROM workout_templates wt WHERE wt.deleted_at_ms IS NULL")
             if (!userId.isNullOrBlank()) append(" AND wt.user_id = ?")
             append(" ORDER BY wt.created_at DESC")
@@ -1050,14 +1049,22 @@ class SwonalDatabase(
         return out
     }
 
-    /** A live routine, archived or not (an archived routine can still be started and queued). */
-    suspend fun getTemplateById(templateId: String): WorkoutTemplate? = withDb { c ->
+    /**
+     * A live routine with its lastCompletedAt, as [listTemplatesUnlocked] reads it. The edit and
+     * archive results come from here too, so a caller that puts one back in the list (a schedule
+     * change, the embedded API's reply) keeps its "Recently done" time.
+     */
+    private fun liveTemplateUnlocked(c: SQLiteConnection, templateId: String): WorkoutTemplate? =
         c.prepare(
-            "SELECT $TEMPLATE_COLUMNS FROM workout_templates wt WHERE wt.id = ? AND wt.deleted_at_ms IS NULL"
+            "SELECT $TEMPLATE_COLUMNS, $LAST_COMPLETED_COLUMN FROM workout_templates wt WHERE wt.id = ? AND wt.deleted_at_ms IS NULL"
         ).useStmt { s ->
             s.bindText(1, templateId)
-            if (s.step()) readTemplateFromRow(s) else null
+            if (s.step()) readTemplateFromRow(s).copy(lastCompletedAt = getNullableText(s, TEMPLATE_COLUMN_COUNT)) else null
         }
+
+    /** A live routine, archived or not (an archived routine can still be started and queued). */
+    suspend fun getTemplateById(templateId: String): WorkoutTemplate? = withDb { c ->
+        liveTemplateUnlocked(c, templateId)
     }
 
     suspend fun createTemplate(
@@ -1109,12 +1116,7 @@ class SwonalDatabase(
         requireKnownExercises: Boolean = false
     ): WorkoutTemplate? = withTx { c ->
         if (requireKnownExercises && blocks != null) requireKnownExercisesUnlocked(c, blocks)
-        val existing = c.prepare(
-            "SELECT $TEMPLATE_COLUMNS FROM workout_templates wt WHERE wt.id = ? AND wt.deleted_at_ms IS NULL"
-        ).useStmt { s ->
-            s.bindText(1, templateId)
-            if (s.step()) readTemplateFromRow(s) else null
-        } ?: return@withTx null
+        val existing = liveTemplateUnlocked(c, templateId) ?: return@withTx null
 
         val nextBlocks = blocks ?: existing.blocks
         val nextBlocksJson = if (blocks != null) SwonalJson.encodeToString(blocks) else existing.blocksJson
@@ -1234,12 +1236,7 @@ class SwonalDatabase(
      * routine doesn't exist or was deleted.
      */
     suspend fun setTemplateArchived(templateId: String, archived: Boolean): WorkoutTemplate? = withTx { c ->
-        val existing = c.prepare(
-            "SELECT $TEMPLATE_COLUMNS FROM workout_templates wt WHERE wt.id = ? AND wt.deleted_at_ms IS NULL"
-        ).useStmt { s ->
-            s.bindText(1, templateId)
-            if (s.step()) readTemplateFromRow(s) else null
-        } ?: return@withTx null
+        val existing = liveTemplateUnlocked(c, templateId) ?: return@withTx null
         if ((existing.archivedAt != null) == archived) return@withTx existing
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
@@ -1893,6 +1890,10 @@ class SwonalDatabase(
         const val TEMPLATE_COLUMNS =
             "wt.id, wt.user_id, wt.name, wt.description, wt.blocks_json, wt.schedule_days_json, " +
                 "wt.created_at, wt.updated_at, wt.archived_at_ms"
+        /** The latest completed_at of a finished session that used the routine `wt` (null: never done). */
+        private const val LAST_COMPLETED_COLUMN =
+            "(SELECT MAX(ws.completed_at) FROM workout_sessions ws WHERE ws.template_id = wt.id AND ws.completed_at IS NOT NULL)"
+
         /** Number of columns in [TEMPLATE_COLUMNS]. */
         const val TEMPLATE_COLUMN_COUNT = 9
     }

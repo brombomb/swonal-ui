@@ -175,6 +175,33 @@ class RoutineArchiveDbTest {
     }
 
     @Test
+    fun `edit and archive results keep lastCompletedAt, so a list entry replaced with one stays Recently done`() = runBlocking {
+        val db = SwonalDatabase(":memory:")
+        try {
+            val user = db.createUser("Lifter")
+            val tpl = db.createTemplate(user.id, "Done routine", null, emptyList())
+            exec(
+                db,
+                "INSERT INTO workout_sessions(id, user_id, template_id, started_at, completed_at, updated_at_ms) " +
+                    "VALUES ('s1', '${user.id}', '${tpl.id}', '2026-12-04T09:00:00.000Z', '2026-12-04T10:00:00.000Z', 1)"
+            )
+            val done = "2026-12-04T10:00:00.000Z"
+            // A schedule change (what SwonalRepository.updateTemplateSchedule puts back in the list).
+            assertEquals(done, db.updateTemplate(tpl.id, scheduleDays = listOf(1, 3))?.lastCompletedAt)
+            assertEquals(done, db.setTemplateArchived(tpl.id, true)?.lastCompletedAt)
+            // Already archived: returned unchanged, still with the time.
+            assertEquals(done, db.setTemplateArchived(tpl.id, true)?.lastCompletedAt)
+            assertEquals(done, db.setTemplateArchived(tpl.id, false)?.lastCompletedAt)
+            assertEquals(done, db.getTemplateById(tpl.id)?.lastCompletedAt)
+            // Never done: still null.
+            val fresh = db.createTemplate(user.id, "Fresh", null, emptyList())
+            assertNull(db.updateTemplate(fresh.id, name = "Fresh 2")?.lastCompletedAt)
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test
     fun `pushes and restore bundles carry the stored value, never the unknown marker`() = runBlocking {
         val db = SwonalDatabase(":memory:")
         try {
