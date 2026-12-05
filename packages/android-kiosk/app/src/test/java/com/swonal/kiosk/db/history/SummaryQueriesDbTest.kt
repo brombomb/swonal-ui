@@ -170,6 +170,18 @@ class SummaryQueriesDbTest {
     }
 
     @Test
+    fun `a PR counts only while its set still belongs to the lifter`() = runBlocking {
+        seed()
+        val thisWeek = week(now)
+        // A pull re-attributes a5 (a PR of Alex's) to Taylor before the PR log is rebuilt.
+        exec("UPDATE set_logs SET user_id = '$taylor' WHERE id = 'a5'")
+        assertEquals(1, db.historyPrCount(alex, thisWeek.startMs, thisWeek.endMs))
+        assertEquals(4, db.historyPeriodStats(alex, thisWeek.startMs, thisWeek.endMs).totals.sets)
+        // The stale event isn't credited to Taylor either until the rebuild writes Taylor's own.
+        assertEquals(0, db.historyPrCount(taylor, thisWeek.startMs, thisWeek.endMs))
+    }
+
+    @Test
     fun `window compares a past or future period whole`() {
         val now = at("2026-12-04 10:00")
         val past = week(at("2026-11-10 12:00"))

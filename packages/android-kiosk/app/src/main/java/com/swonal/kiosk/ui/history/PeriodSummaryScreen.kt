@@ -7,6 +7,9 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.findViewTreeLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import com.swonal.kiosk.db.history.HistoryRules
 import com.swonal.kiosk.db.history.PeriodStats
 import com.swonal.kiosk.db.history.PeriodSummary
@@ -27,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.GregorianCalendar
 import java.util.Locale
 import java.util.TimeZone
 
@@ -99,19 +103,24 @@ internal class PeriodSummaryPanel(
     /**
      * Reloads (same kind and anchor) when the lifter's week start differs from the one shown, e.g.
      * after a sync pull. Runs only while the panel is on screen, so tab and lifter switches don't
-     * pile up collectors; the StateFlow replays its value on (re)attach, so a change made while the
-     * panel was detached, or between a load and the collector starting, is still caught.
+     * pile up collectors, and only while the screen is STARTED (lifecycle-aware, AGENTS.md §4). The
+     * StateFlow replays its value on every (re)start, so a change made while the panel was detached or
+     * stopped, or between a load and the collector starting, is still caught.
      */
     private fun watchWeekStart() {
         var job: Job? = null
         root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {
                 job?.cancel()
+                val owner = v.findViewTreeLifecycleOwner()
                 job = host.scope.launch {
-                    host.repo.uiStateFlow
-                        .map { ui -> HistoryCalendar.resolveWeekStart(ui.users.firstOrNull { it.id == lifterId }?.weekStart) }
-                        .distinctUntilChanged()
-                        .collect { if (it != loadedWeekStart) refresh() }
+                    val watch: suspend () -> Unit = {
+                        host.repo.uiStateFlow
+                            .map { ui -> HistoryCalendar.resolveWeekStart(ui.users.firstOrNull { it.id == lifterId }?.weekStart) }
+                            .distinctUntilChanged()
+                            .collect { if (it != loadedWeekStart) refresh() }
+                    }
+                    if (owner != null) owner.repeatOnLifecycle(Lifecycle.State.STARTED) { watch() } else watch()
                 }
             }
 
@@ -331,18 +340,7 @@ internal class PeriodSummaryPanel(
         setTextColor(p.textMuted)
     }
 
-    private fun periodLabel(period: HistoryCalendar.Period): String {
-        fun fmt(pattern: String, ms: Long) =
-            SimpleDateFormat(pattern, Locale.getDefault()).apply { timeZone = tz }.format(Date(ms))
-        val last = period.endMs - 1
-        return when (period.kind) {
-            PeriodKind.WEEK ->
-                if (fmt("yyyy", period.startMs) == fmt("yyyy", last)) "${fmt("MMM d", period.startMs)} – ${fmt("MMM d, yyyy", last)}"
-                else "${fmt("MMM d, yyyy", period.startMs)} – ${fmt("MMM d, yyyy", last)}"
-            PeriodKind.MONTH -> fmt("MMMM yyyy", period.startMs)
-            PeriodKind.YEAR -> fmt("yyyy", period.startMs)
-        }
-    }
+    private fun periodLabel(period: HistoryCalendar.Period): String = formatPeriodLabel(period, tz, Locale.getDefault())
 
     private fun periodNoun(k: PeriodKind) = when (k) {
         PeriodKind.WEEK -> "week"
@@ -368,5 +366,24 @@ internal class PeriodSummaryPanel(
             val m = totalMin % 60
             return if (h > 0) String.format(Locale.US, "%dh %02dm", h, m) else "${m}m"
         }
+    }
+}
+
+/**
+ * "Nov 30 – Dec 6, 2026", "December 2026" or "2026" in [locale]'s language, always on the Gregorian
+ * calendar the periods are computed on (a th_TH device would otherwise label 2026 as 2569).
+ */
+internal fun formatPeriodLabel(period: HistoryCalendar.Period, tz: TimeZone, locale: Locale): String {
+    fun fmt(pattern: String, ms: Long) = SimpleDateFormat(pattern, locale).apply {
+        calendar = GregorianCalendar(tz, locale)
+        timeZone = tz
+    }.format(Date(ms))
+    val last = period.endMs - 1
+    return when (period.kind) {
+        PeriodKind.WEEK ->
+            if (fmt("yyyy", period.startMs) == fmt("yyyy", last)) "${fmt("MMM d", period.startMs)} – ${fmt("MMM d, yyyy", last)}"
+            else "${fmt("MMM d, yyyy", period.startMs)} – ${fmt("MMM d, yyyy", last)}"
+        PeriodKind.MONTH -> fmt("MMMM yyyy", period.startMs)
+        PeriodKind.YEAR -> fmt("yyyy", period.startMs)
     }
 }

@@ -84,7 +84,9 @@ object SummaryRules {
 
 /**
  * The lifter's PR events (firsts excluded) set in their workouts started in [fromMs, untilMs).
- * Bucketed by the workout's start, like every other summary number, and limited to live sets.
+ * Bucketed by the workout's start, like every other summary number, and limited to live sets that
+ * still belong to the lifter (a set re-attributed by a sync pull before the PR log is rebuilt
+ * doesn't count for its old lifter, so the PR count agrees with the set totals).
  */
 suspend fun SwonalDatabase.historyPrCount(userId: String, fromMs: Long, untilMs: Long): Int = withDb { c ->
     c.prepare(
@@ -93,14 +95,15 @@ suspend fun SwonalDatabase.historyPrCount(userId: String, fromMs: Long, untilMs:
         FROM pr_events pe
         JOIN set_logs sl ON sl.id = pe.set_log_id
         JOIN workout_sessions ws ON ws.id = sl.session_id
-        WHERE pe.user_id = ? AND pe.kind = '${PrLog.KIND_PR}'
+        WHERE pe.user_id = ? AND COALESCE(sl.user_id, ws.user_id) = ? AND pe.kind = '${PrLog.KIND_PR}'
           AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
           AND ws.started_at >= ? AND ws.started_at < ?
         """.trimIndent()
     ).useStmt { s ->
         s.bindText(1, userId)
-        s.bindText(2, summaryIsoBound(fromMs))
-        s.bindText(3, summaryIsoBound(untilMs))
+        s.bindText(2, userId)
+        s.bindText(3, summaryIsoBound(fromMs))
+        s.bindText(4, summaryIsoBound(untilMs))
         if (s.step()) s.getInt(0) else 0
     }
 }
