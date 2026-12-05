@@ -93,7 +93,7 @@ object PrLog {
         val best = HashMap<Pair<String, String>, PrRule.Best>()
         c.prepare(
             "SELECT id, session_id, user_id, exercise_id, mode, modifier_pct, weight_lb, reps_completed, timestamp " +
-                "FROM set_logs WHERE " + (where + "user_id IS NOT NULL").joinToString(" AND ") +
+                "FROM set_logs WHERE " + (where + "user_id IS NOT NULL" + LIVE_SET).joinToString(" AND ") +
                 " ORDER BY timestamp, id"
         ).useStmt { s ->
             bindFilters(s)
@@ -117,6 +117,10 @@ object PrLog {
             }
         }
     }
+
+    /** Deleted sets, and sets of deleted workouts, never count (history edits, §13). */
+    private const val LIVE_SET = "set_logs.deleted_at_ms IS NULL AND NOT EXISTS " +
+        "(SELECT 1 FROM workout_sessions ws WHERE ws.id = set_logs.session_id AND ws.deleted_at_ms IS NOT NULL)"
 
     internal data class LoggedSet(
         val setLogId: String,

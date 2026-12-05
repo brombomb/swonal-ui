@@ -78,9 +78,10 @@ suspend fun SwonalDatabase.currentPrBest(userId: String, exerciseId: String): Pr
 /** The lifter's best set of [exerciseId] in each mode they used (base weight, then reps). */
 suspend fun SwonalDatabase.bestSetPerMode(userId: String, exerciseId: String): Map<String, PrRule.Best> = withDb { c ->
     c.prepare(
-        "SELECT mode, weight_lb, reps_completed FROM set_logs " +
-            "WHERE user_id = ? AND exercise_id = ? AND reps_completed >= 1 " +
-            "ORDER BY weight_lb DESC, reps_completed DESC"
+        "SELECT sl.mode, sl.weight_lb, sl.reps_completed FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id " +
+            "WHERE sl.user_id = ? AND sl.exercise_id = ? AND sl.reps_completed >= 1 " +
+            "AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL " +
+            "ORDER BY sl.weight_lb DESC, sl.reps_completed DESC"
     ).useStmt { s ->
         s.bindText(1, userId)
         s.bindText(2, exerciseId)
