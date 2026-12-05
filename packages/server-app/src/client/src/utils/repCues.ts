@@ -43,6 +43,30 @@ export function repCueFor(previousReps: number, setReps: number, targetReps: num
   return 'rep';
 }
 
+/** A set a log just used up: its set key (`setKeyOf`) and the `SetRepTracker.generation` the log started. */
+export interface LoggedSetMark {
+  setKey: string;
+  generation: number;
+}
+
+/**
+ * The target the rep cues count toward: the routine step's (`stepTarget`, null in Free Lift), except
+ * while the count is still the one a log of that step's set started (`logged`: same set key and
+ * generation). Reps counted then, before the routine advances, are not for the logged set. Any new
+ * set (step, exercise or lifter change, another reset) ends that. Mirrors the kiosk's
+ * `SwonalRepository.repCueTarget`.
+ */
+export function repCueTarget(
+  stepTarget: number | null | undefined,
+  logged: LoggedSetMark | null,
+  setKey: string,
+  generation: number
+): number | null {
+  if (stepTarget == null) return null;
+  if (logged && logged.setKey === setKey && logged.generation === generation) return null;
+  return stepTarget;
+}
+
 /**
  * How long an end-of-set chime about to play at `nowMs` should wait so it starts
  * `WEIGHT_OFF_CUE_GAP_MS` after the weight-off cue that played at `weightOffCueAtMs` (same clock;

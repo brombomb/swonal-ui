@@ -3,9 +3,12 @@ import {
   CLOSING_IN_REPS,
   endOfSetCueDelayMs,
   type RepCue,
+  type LoggedSetMark,
   repCueFor,
+  repCueTarget,
   WEIGHT_OFF_CUE_GAP_MS,
 } from '../src/client/src/utils/repCues';
+import { SetRepTracker } from '../src/client/src/utils/setReps';
 
 /** The cue each rep plays when a set is counted one rep per frame, from 1 to `reps`. */
 function cuesOneByOne(reps: number, target: number | null): RepCue[] {
@@ -69,5 +72,44 @@ describe('endOfSetCueDelayMs', () => {
   it('no weight-off cue yet: no wait; a clock reading before it: at most the full gap', () => {
     expect(endOfSetCueDelayMs(10_000, null)).toBe(0);
     expect(endOfSetCueDelayMs(9_000, 10_000)).toBe(WEIGHT_OFF_CUE_GAP_MS);
+  });
+});
+
+describe('repCueTarget: a logged step has no target until the routine advances', () => {
+  /** Feed board counts as the hook does, returning the cue each counted rep plays. */
+  function cues(tracker: SetRepTracker, counts: number[], setKey: string, stepTarget: number, mark: () => LoggedSetMark | null) {
+    return counts.map((count) => {
+      const before = tracker.setReps;
+      const generation = tracker.generation;
+      const reps = tracker.onFrame(count, setKey);
+      const previous = tracker.generation === generation ? before : 0;
+      return repCueFor(previous, reps, repCueTarget(stepTarget, mark(), setKey, tracker.generation));
+    });
+  }
+
+  it('reps after the log on the same step play the plain beep; the next step counts toward its own target', () => {
+    const tracker = new SetRepTracker();
+    let mark: LoggedSetMark | null = null;
+    expect(cues(tracker, [2, 3], 'u:0:ex', 3, () => mark)).toEqual(['closing_in', 'target_reached']);
+    // Logged with the weight still on (the step has not advanced yet).
+    tracker.reset();
+    mark = { setKey: 'u:0:ex', generation: tracker.generation };
+    expect(cues(tracker, [4, 5, 6], 'u:0:ex', 3, () => mark)).toEqual(['rep', 'rep', 'rep']);
+    // Without the mark the logged step's target would still apply.
+    const unmarked = new SetRepTracker();
+    cues(unmarked, [2, 3], 'u:0:ex', 3, () => null);
+    unmarked.reset();
+    expect(cues(unmarked, [4, 5, 6], 'u:0:ex', 3, () => null)).toEqual(['closing_in', 'closing_in', 'target_reached']);
+    // The routine advanced (step 1): a new set, counted toward its own target again.
+    expect(cues(tracker, [7, 8, 9], 'u:1:ex', 3, () => mark)).toEqual(['closing_in', 'closing_in', 'target_reached']);
+  });
+
+  it('keeps the target for another set: other key or generation, and never adds one in Free Lift', () => {
+    const mark = { setKey: 'u:0:ex', generation: 4 };
+    expect(repCueTarget(5, mark, 'u:0:ex', 4)).toBeNull();
+    expect(repCueTarget(5, mark, 'u:0:ex', 5)).toBe(5);
+    expect(repCueTarget(5, mark, 'partner:0:ex', 5)).toBe(5);
+    expect(repCueTarget(5, null, 'u:0:ex', 4)).toBe(5);
+    expect(repCueTarget(null, null, 'u:0:ex', 4)).toBeNull();
   });
 });

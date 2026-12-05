@@ -28,7 +28,7 @@ import { soundEngine } from '../utils/soundEngine';
 import { hexToRgba, WeightUnit } from '../utils/units';
 import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
 import { findMissingExerciseId } from '../utils/missingExercise';
-import { endOfSetCueDelayMs, repCueFor } from '../utils/repCues';
+import { endOfSetCueDelayMs, type LoggedSetMark, repCueFor, repCueTarget } from '../utils/repCues';
 import {
   autoLogReps,
   decideRepsToLog,
@@ -357,6 +357,9 @@ export function useSwonalState() {
   // auto-log; none in Free Lift.
   const repCueTargetRef = useRef<number | null>(null);
   repCueTargetRef.current = activeTemplateName && currentStep ? currentStep.targetReps : null;
+  // The set a log just used up (this client's, or a matching `set_logged`): until the step advances,
+  // reps counted on it get no countdown cues (repCueTarget).
+  const loggedSetMarkRef = useRef<LoggedSetMark | null>(null);
   // When (performance.now()) the weight-off cue last played: a set-complete or PR chime right after
   // it waits for it to end (endOfSetCueDelayMs).
   const weightOffCueAtRef = useRef<number | null>(null);
@@ -708,7 +711,13 @@ export function useSwonalState() {
                 // This frame may have started a new set: then it counts from 0.
                 const previousReps =
                   setRepTrackerRef.current.generation === generationBefore ? repsBefore : 0;
-                const cue = repCueFor(previousReps, setReps, repCueTargetRef.current);
+                const target = repCueTarget(
+                  repCueTargetRef.current,
+                  loggedSetMarkRef.current,
+                  setKeyRef.current,
+                  setRepTrackerRef.current.generation
+                );
+                const cue = repCueFor(previousReps, setReps, target);
                 if (cue === 'target_reached') {
                   soundEngine.playRepTargetReached();
                 } else if (cue === 'closing_in') {
@@ -815,6 +824,10 @@ export function useSwonalState() {
               // Another client (or this one) logged the current set: its held reps are used up,
               // and an open "No reps counted" prompt for it would log it a second time.
               resetSetReps();
+              loggedSetMarkRef.current = {
+                setKey: setKeyRef.current,
+                generation: setRepTrackerRef.current.generation,
+              };
               setRepConfirm(null);
             }
             if (activeUserIdRef.current) {
@@ -1117,8 +1130,10 @@ export function useSwonalState() {
       });
 
       if (!resp.ok) return 'not_logged';
-      // Logged (counted, entered or auto-logged): the next set starts at 0.
+      // Logged (counted, entered or auto-logged): the next set starts at 0, and the logged step's
+      // target no longer applies to reps counted before the routine advances.
       resetSetReps();
+      loggedSetMarkRef.current = { setKey, generation: setRepTrackerRef.current.generation };
       // The set is stored: a body that can't be read must not report it as not logged (that invites
       // a duplicate retry). It is then treated as no PR and a possible partner rotation.
       const result = loggedSetOutcome(await resp.json().catch(() => null));
