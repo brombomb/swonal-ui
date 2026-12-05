@@ -577,7 +577,8 @@ class EmbeddedApiRouter(
             return logSetFromBody(sid, parseJsonBody(session))
         }
         if (segs.size == 4 && segs[3] == "complete" && m == Method.POST) {
-            val completed = engine.completeSession(sid)
+            // A deleted workout comes back unstamped (completedAt null): not found, like the server.
+            val completed = engine.completeSession(sid)?.takeIf { it.completedAt != null }
                 ?: return server.jsonError(Status.NOT_FOUND, "Session not found")
             repo.refreshAppState()
             repo.notifyDirtySync()
@@ -681,7 +682,7 @@ class EmbeddedApiRouter(
                     personalRecords = bundle.personalRecords,
                     friends = bundle.friends
                 )
-                repo.localDb.applyPulledSync(pull)
+                repo.localDb.applyPulledSync(pull) { engine.getSessionState().activeSessionId }
                 repo.refreshAppState()
                 repo.notifyDirtySync()
                 server.broadcastWsEvent("users_updated")

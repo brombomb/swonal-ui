@@ -1,0 +1,394 @@
+import { randomUUID } from 'crypto';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { DEFAULT_USERS } from '../prisma/seed';
+import { prisma } from '../src/server/db';
+import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
+import { getUserStrengthHistory, getUserWorkouts } from '../src/server/mcp/mcpServer';
+import { MAX_HISTORY_MS } from '../src/server/routes/syncRoutes';
+
+// PR 14b: sync carries history edits and deletion marks (update-if-newer on each row's revision),
+// recomputes workout volume from live sets, and server reads leave deleted rows out.
+describe('History edits and deletion marks over sync', () => {
+  let srv: SwonalServerHandle;
+  let baseUrl: string;
+  const stamp = Date.now();
+  const exerciseId = randomUUID();
+  // Only the read test's sets use this one, so its reads see nothing from the other tests.
+  const readsExerciseId = randomUUID();
+  const userId = DEFAULT_USERS.USER_ONE_ID;
+  const t0 = stamp - 60 * 60 * 1000;
+  const sessionIds: string[] = [];
+
+  type Row = Record<string, unknown>;
+  const session = (id: string, extra: Row = {}): Row => ({
+    id,
+    userId,
+    startedAt: new Date(t0).toISOString(),
+    completedAt: new Date(t0 + 30 * 60 * 1000).toISOString(),
+    totalVolume: 0,
+    updatedAtMs: t0,
+    ...extra,
+  });
+  const set = (id: string, sessionId: string, extra: Row = {}): Row => ({
+    id,
+    sessionId,
+    exerciseId,
+    setNumber: 1,
+    weightLb: 100,
+    repsCompleted: 5,
+    volumeLb: 500,
+    timestamp: new Date(t0 + 60_000).toISOString(),
+    updatedAtMs: t0 + 60_000,
+    userId,
+    ...extra,
+  });
+  const push = async (body: Row) => {
+    const res = await fetch(`${baseUrl}/api/sync/push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deviceId: 'tonal-edit-test', ...body }),
+    });
+    expect(res.status).toBe(200);
+    return (await res.json()) as { acceptedCounts: Record<string, number>; historyEditSync?: boolean };
+  };
+  const newSession = (suffix: string) => {
+    const id = `edit-sync-sess-${suffix}-${stamp}`;
+    sessionIds.push(id);
+    return id;
+  };
+
+  beforeAll(async () => {
+    srv = await createSwonalServer({ port: 0, connectDaemonWs: false });
+    baseUrl = `http://127.0.0.1:${srv.port}`;
+    await prisma.exercise.create({ data: { id: exerciseId, name: `Edit Sync Row ${stamp}`, muscleGroup: 'Back' } });
+    await prisma.exercise.create({ data: { id: readsExerciseId, name: `Edit Sync Curl ${stamp}`, muscleGroup: 'Arms' } });
+  });
+
+  afterAll(async () => {
+    await prisma.workoutSession.deleteMany({ where: { id: { in: sessionIds } } }).catch(() => {});
+    await prisma.exercise.deleteMany({ where: { id: { in: [exerciseId, readsExerciseId] } } }).catch(() => {});
+    await srv.close();
+    await prisma.$disconnect();
+  });
+
+  it('stores a pushed edit only when its revision is newer, and recomputes the workout volume', async () => {
+    const sid = newSession('edit');
+    const a = `edit-sync-a-${stamp}`;
+    const b = `edit-sync-b-${stamp}`;
+    const res = await push({
+      sessions: [session(sid, { totalVolume: 1000, revisionMs: t0, deletedAtMs: null })],
+      setLogs: [set(a, sid, { revisionMs: t0 + 60_000, deletedAtMs: null }), set(b, sid, { revisionMs: t0 + 60_000 })],
+    });
+    expect(res.historyEditSync).toBe(true);
+    expect(await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).toMatchObject({
+      revisionMs: t0 + 60_000,
+      deletedAtMs: null,
+    });
+
+    // Newer edit: weight/reps/volume change, the workout total follows.
+    await push({ setLogs: [set(a, sid, { weightLb: 120, repsCompleted: 6, volumeLb: 720, revisionMs: t0 + 120_000 })] });
+    expect(await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).toMatchObject({
+      weightLb: 120,
+      repsCompleted: 6,
+      volumeLb: 720,
+      revisionMs: t0 + 120_000,
+    });
+    expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id: sid } })).totalVolume).toBe(1220);
+
+    // Older or equal revisions change nothing.
+    await push({ setLogs: [set(a, sid, { weightLb: 90, volumeLb: 450, revisionMs: t0 + 90_000 })] });
+    await push({ setLogs: [set(a, sid, { weightLb: 95, volumeLb: 475, revisionMs: t0 + 120_000 })] });
+    expect((await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).weightLb).toBe(120);
+
+    // A push with the edit under another workout doesn't touch the set.
+    await push({ setLogs: [set(a, `other-${sid}`, { weightLb: 10, volumeLb: 50, revisionMs: t0 + 999_000 })] });
+    expect((await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).weightLb).toBe(120);
+  });
+
+  it("an older kiosk's push (no revisionMs) never reverts an edit, clears a mark, or restores a deleted set's volume", async () => {
+    const sid = newSession('old-peer');
+    const a = `edit-sync-old-a-${stamp}`;
+    const b = `edit-sync-old-b-${stamp}`;
+    await push({
+      sessions: [session(sid, { revisionMs: t0 })],
+      setLogs: [set(a, sid, { revisionMs: t0 + 60_000 }), set(b, sid, { revisionMs: t0 + 60_000 })],
+    });
+    await push({
+      setLogs: [
+        set(a, sid, { weightLb: 110, volumeLb: 550, revisionMs: t0 + 120_000 }),
+        set(b, sid, { deletedAtMs: t0 + 130_000, revisionMs: t0 + 130_000 }),
+      ],
+    });
+    expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id: sid } })).totalVolume).toBe(550);
+
+    // The older kiosk still has the original values, a later stamp, and the old (higher) total.
+    const legacy = await push({
+      sessions: [session(sid, { totalVolume: 1000, updatedAtMs: stamp })],
+      setLogs: [set(a, sid, { updatedAtMs: stamp }), set(b, sid, { updatedAtMs: stamp })],
+    });
+    expect(legacy.acceptedCounts.setLogs).toBe(0);
+    expect(await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).toMatchObject({ weightLb: 110, deletedAtMs: null });
+    expect((await prisma.setLog.findUniqueOrThrow({ where: { id: b } })).deletedAtMs).toBe(t0 + 130_000);
+    expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id: sid } })).totalVolume).toBe(550);
+  });
+
+  it('a set stored before PR 14b (no revision) takes a later edit', async () => {
+    const sid = newSession('legacy');
+    const a = `edit-sync-legacy-${stamp}`;
+    await push({ sessions: [session(sid)], setLogs: [set(a, sid)] });
+    expect((await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).revisionMs).toBeNull();
+    await push({ setLogs: [set(a, sid, { repsCompleted: 8, volumeLb: 800, revisionMs: t0 + 61_000 })] });
+    expect((await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).repsCompleted).toBe(8);
+  });
+
+  it('carries a workout deletion and its undo, and delta pulls return the marks', async () => {
+    const sid = newSession('delete');
+    const a = `edit-sync-del-a-${stamp}`;
+    await push({ sessions: [session(sid, { revisionMs: t0 })], setLogs: [set(a, sid, { revisionMs: t0 + 60_000 })] });
+
+    const since = Date.now();
+    const del = t0 + 200_000;
+    await push({
+      sessions: [session(sid, { revisionMs: del, deletedAtMs: del })],
+      setLogs: [set(a, sid, { revisionMs: del, deletedAtMs: del })],
+    });
+    expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id: sid } })).deletedAtMs).toBe(del);
+
+    const pull = await fetch(`${baseUrl}/api/sync/pull?since=${since}`);
+    const body = (await pull.json()) as {
+      sessions: Array<{ id: string; deletedAtMs: number | null; revisionMs: number }>;
+      setLogs: Array<{ id: string; deletedAtMs: number | null; revisionMs: number }>;
+    };
+    expect(body.sessions.find((s) => s.id === sid)).toMatchObject({ deletedAtMs: del, revisionMs: del });
+    expect(body.setLogs.find((l) => l.id === a)).toMatchObject({ deletedAtMs: del, revisionMs: del });
+
+    // An older mark loses; a newer undo (deletedAtMs null) brings the workout back.
+    await push({ sessions: [session(sid, { revisionMs: del - 1, deletedAtMs: null })] });
+    expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id: sid } })).deletedAtMs).toBe(del);
+    await push({
+      sessions: [session(sid, { revisionMs: del + 1, deletedAtMs: null })],
+      setLogs: [set(a, sid, { revisionMs: del + 1, deletedAtMs: null })],
+    });
+    expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id: sid } })).deletedAtMs).toBeNull();
+    expect((await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).deletedAtMs).toBeNull();
+  });
+
+  it('the newest change wins: a set edited after another kiosk deleted its workout brings the workout back', async () => {
+    const sid = newSession('edit-vs-delete');
+    const a = `edit-sync-evd-a-${stamp}`;
+    const b = `edit-sync-evd-b-${stamp}`;
+    await push({
+      sessions: [session(sid, { revisionMs: t0 })],
+      setLogs: [set(a, sid, { revisionMs: t0 + 60_000 }), set(b, sid, { revisionMs: t0 + 60_000 })],
+    });
+    // Kiosk B deletes the workout (its mark, and each live set's).
+    const del = t0 + 200_000;
+    await push({
+      sessions: [session(sid, { deletedAtMs: del, revisionMs: del })],
+      setLogs: [set(a, sid, { deletedAtMs: del, revisionMs: del }), set(b, sid, { deletedAtMs: del, revisionMs: del })],
+    });
+    // Kiosk A, not yet pulled, edits set a later: the edit also updates its workout.
+    const edit = t0 + 300_000;
+    await push({
+      sessions: [session(sid, { deletedAtMs: null, revisionMs: edit })],
+      setLogs: [set(a, sid, { repsCompleted: 6, volumeLb: 600, deletedAtMs: null, revisionMs: edit })],
+    });
+    expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id: sid } })).deletedAtMs).toBeNull();
+    expect(await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).toMatchObject({ repsCompleted: 6, deletedAtMs: null });
+    expect((await prisma.setLog.findUniqueOrThrow({ where: { id: b } })).deletedAtMs).toBe(del);
+    expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id: sid } })).totalVolume).toBe(600);
+  });
+
+  it('pull gives a row stored before PR 14b its set or start time as the revision', async () => {
+    const sid = newSession('pull-legacy');
+    const a = `edit-sync-pull-legacy-${stamp}`;
+    await push({ sessions: [session(sid)], setLogs: [set(a, sid)] });
+    const body = (await (await fetch(`${baseUrl}/api/sync/pull?since=0`)).json()) as {
+      sessions: Array<{ id: string; deletedAtMs: number | null; revisionMs: number }>;
+      setLogs: Array<{ id: string; deletedAtMs: number | null; revisionMs: number }>;
+    };
+    expect(body.sessions.find((s) => s.id === sid)).toMatchObject({ deletedAtMs: null, revisionMs: t0 });
+    expect(body.setLogs.find((l) => l.id === a)).toMatchObject({ deletedAtMs: null, revisionMs: t0 + 60_000 });
+  });
+
+  it('leaves deleted sets and workouts out of REST, exports, MCP and the overload hint', async () => {
+    const liveSid = newSession('reads-live');
+    const deadSid = newSession('reads-dead');
+    const liveSet = `edit-sync-reads-live-${stamp}`;
+    const deadSet = `edit-sync-reads-dead-${stamp}`;
+    const setInDeadWorkout = `edit-sync-reads-in-dead-${stamp}`;
+    const del = t0 + 300_000;
+    // The deleted set and the deleted workout's set are the most recent (and heaviest) ones.
+    await push({
+      sessions: [session(liveSid, { revisionMs: t0 }), session(deadSid, { revisionMs: del, deletedAtMs: del })],
+      setLogs: [
+        set(liveSet, liveSid, { exerciseId: readsExerciseId, revisionMs: t0 + 60_000 }),
+        set(deadSet, liveSid, {
+          exerciseId: readsExerciseId,
+          weightLb: 180,
+          volumeLb: 900,
+          timestamp: new Date(t0 + 120_000).toISOString(),
+          revisionMs: del,
+          deletedAtMs: del,
+        }),
+        set(setInDeadWorkout, deadSid, {
+          exerciseId: readsExerciseId,
+          weightLb: 190,
+          volumeLb: 950,
+          timestamp: new Date(t0 + 180_000).toISOString(),
+          revisionMs: t0 + 180_000,
+        }),
+      ],
+    });
+
+    const sessions = (await (await fetch(`${baseUrl}/api/sessions?userId=${userId}`)).json()) as Array<{
+      id: string;
+      totalVolume: number;
+      setLogs: Array<{ id: string }>;
+    }>;
+    expect(sessions.map((s) => s.id)).not.toContain(deadSid);
+    const live = sessions.find((s) => s.id === liveSid);
+    expect(live?.setLogs.map((l) => l.id)).toEqual([liveSet]);
+    expect(live?.totalVolume).toBe(500);
+
+    const csv = await (await fetch(`${baseUrl}/api/export/sessions.csv?userId=${userId}`)).text();
+    expect(csv).toContain(liveSid);
+    expect(csv).not.toContain(deadSid);
+    expect(csv.split('\n').filter((line) => line.includes(liveSid))).toHaveLength(1);
+    const json = (await (await fetch(`${baseUrl}/api/export/sessions.json?userId=${userId}`)).json()) as {
+      sessions: Array<{ id: string; sets: unknown[] }>;
+    };
+    expect(json.sessions.map((s) => s.id)).not.toContain(deadSid);
+    expect(json.sessions.find((s) => s.id === liveSid)?.sets).toHaveLength(1);
+
+    const workouts = await getUserWorkouts(userId);
+    expect(workouts.sessions.map((s) => s.id)).not.toContain(deadSid);
+    expect(workouts.sessions.find((s) => s.id === liveSid)?.setLogs.map((l) => l.id)).toEqual([liveSet]);
+    const strength = await getUserStrengthHistory({ userId, exerciseId: readsExerciseId });
+    expect(strength.recentLogs.map((l) => l.weightLb)).toEqual([100]);
+
+    const overload = (await (await fetch(`${baseUrl}/api/overload/${userId}/${readsExerciseId}`)).json()) as {
+      lastWeightLb: number | null;
+    };
+    expect(overload.lastWeightLb).toBe(100);
+
+    // A deleted workout can't take new sets or be completed through REST.
+    const addSet = await fetch(`${baseUrl}/api/sessions/${deadSid}/sets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exerciseId: readsExerciseId, setNumber: 2, weightLb: 50, repsCompleted: 5 }),
+    });
+    expect(addSet.status).toBe(404);
+    const complete = await fetch(`${baseUrl}/api/sessions/${deadSid}/complete`, { method: 'POST' });
+    expect(complete.status).toBe(404);
+  });
+
+  it('a REST-logged set re-totals the workout from its live sets in the same transaction', async () => {
+    const sid = newSession('rest-total');
+    const del = t0 + 400_000;
+    await push({
+      sessions: [session(sid, { revisionMs: t0 })],
+      setLogs: [
+        set(`edit-sync-rest-live-${stamp}`, sid, { revisionMs: t0 + 60_000 }),
+        set(`edit-sync-rest-dead-${stamp}`, sid, { revisionMs: del, deletedAtMs: del }),
+      ],
+    });
+    // A stale stored total (e.g. one a racing write left) is replaced, not incremented.
+    await prisma.workoutSession.update({ where: { id: sid }, data: { totalVolume: 9999 } });
+    const res = await fetch(`${baseUrl}/api/sessions/${sid}/sets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exerciseId, setNumber: 3, weightLb: 50, repsCompleted: 4 }),
+    });
+    expect(res.status).toBe(201);
+    expect(((await res.json()) as { totalVolume: number }).totalVolume).toBe(700);
+    expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id: sid } })).totalVolume).toBe(700);
+  });
+
+  it('stores and returns whole-millisecond marks and revisions, since kiosks decode them as integers', async () => {
+    const sid = newSession('fraction');
+    const a = `edit-sync-fraction-${stamp}`;
+    await push({
+      sessions: [session(sid, { revisionMs: t0 + 0.7, deletedAtMs: t0 + 0.7 })],
+      setLogs: [set(a, sid, { revisionMs: t0 + 60_000.9, deletedAtMs: t0 + 60_000.9 })],
+    });
+    expect(await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).toMatchObject({
+      revisionMs: t0 + 60_000,
+      deletedAtMs: t0 + 60_000,
+    });
+    // A fractional value stored before this check still goes out whole.
+    await prisma.setLog.update({ where: { id: a }, data: { revisionMs: t0 + 60_000.5 } });
+    const body = (await (await fetch(`${baseUrl}/api/sync/pull?since=0`)).json()) as {
+      sessions: Array<{ id: string; deletedAtMs: number | null; revisionMs: number }>;
+      setLogs: Array<{ id: string; deletedAtMs: number | null; revisionMs: number }>;
+    };
+    expect(body.sessions.find((x) => x.id === sid)).toMatchObject({ deletedAtMs: t0, revisionMs: t0 });
+    expect(body.setLogs.find((x) => x.id === a)).toMatchObject({ deletedAtMs: t0 + 60_000, revisionMs: t0 + 60_000 });
+  });
+
+  it('caps marks and revisions at year 9999, so a kiosk re-stamping a capped row (+1) is still accepted', async () => {
+    const sid = newSession('range');
+    const a = `edit-sync-range-${stamp}`;
+    for (const bad of [Number.MAX_SAFE_INTEGER + 2, 1e300]) {
+      const res = await fetch(`${baseUrl}/api/sync/push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'tonal-edit-test',
+          sessions: [session(sid, { revisionMs: t0 })],
+          setLogs: [set(a, sid, { revisionMs: bad, deletedAtMs: bad })],
+        }),
+      });
+      expect(res.status).toBe(400);
+    }
+    expect(await prisma.workoutSession.findUnique({ where: { id: sid } })).toBeNull();
+
+    // The largest exact value is accepted and stored capped.
+    await push({
+      sessions: [session(sid, { revisionMs: Number.MAX_SAFE_INTEGER })],
+      setLogs: [set(a, sid, { revisionMs: Number.MAX_SAFE_INTEGER, deletedAtMs: Number.MAX_SAFE_INTEGER })],
+    });
+    expect(await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).toMatchObject({
+      revisionMs: MAX_HISTORY_MS,
+      deletedAtMs: MAX_HISTORY_MS,
+    });
+    expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id: sid } })).revisionMs).toBe(MAX_HISTORY_MS);
+
+    // A kiosk pulls the cap, keeps its workout in progress (revision + 1) and pushes it back: accepted.
+    const pulled = (await (await fetch(`${baseUrl}/api/sync/pull?since=0`)).json()) as {
+      sessions: Array<{ id: string; revisionMs: number }>;
+      setLogs: Array<{ id: string; deletedAtMs: number | null; revisionMs: number }>;
+    };
+    expect(pulled.setLogs.find((x) => x.id === a)).toMatchObject({ deletedAtMs: MAX_HISTORY_MS, revisionMs: MAX_HISTORY_MS });
+    const bumped = pulled.sessions.find((x) => x.id === sid)!.revisionMs + 1;
+    await push({
+      sessions: [session(sid, { revisionMs: bumped, deletedAtMs: null })],
+      setLogs: [set(a, sid, { revisionMs: bumped, deletedAtMs: null })],
+    });
+
+    // A value stored some other way still goes out capped, and still deleted.
+    await prisma.setLog.update({ where: { id: a }, data: { revisionMs: 1e300, deletedAtMs: 1e300 } });
+    const body = (await (await fetch(`${baseUrl}/api/sync/pull?since=0`)).json()) as {
+      setLogs: Array<{ id: string; deletedAtMs: number | null; revisionMs: number }>;
+    };
+    expect(body.setLogs.find((x) => x.id === a)).toMatchObject({ deletedAtMs: MAX_HISTORY_MS, revisionMs: MAX_HISTORY_MS });
+  });
+
+  it('REST completion completes a live workout with only its live sets', async () => {
+    const sid = newSession('complete');
+    const del = t0 + 500_000;
+    await push({
+      sessions: [session(sid, { completedAt: null, revisionMs: t0 })],
+      setLogs: [
+        set(`edit-sync-complete-live-${stamp}`, sid, { revisionMs: t0 + 60_000 }),
+        set(`edit-sync-complete-dead-${stamp}`, sid, { revisionMs: del, deletedAtMs: del }),
+      ],
+    });
+    const res = await fetch(`${baseUrl}/api/sessions/${sid}/complete`, { method: 'POST' });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { completedAt: string | null; setLogs: Array<{ id: string }> };
+    expect(body.completedAt).not.toBeNull();
+    expect(body.setLogs.map((l) => l.id)).toEqual([`edit-sync-complete-live-${stamp}`]);
+    expect((await fetch(`${baseUrl}/api/sessions/no-such-${stamp}/complete`, { method: 'POST' })).status).toBe(404);
+  });
+});

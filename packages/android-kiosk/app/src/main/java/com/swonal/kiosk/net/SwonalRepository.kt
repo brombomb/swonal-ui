@@ -3868,11 +3868,21 @@ class SwonalRepository(
      * engine's active ones: restores the session and lifter of [before], unless something else has
      * made another session active since. Either way the unused session is removed while it is
      * still empty and unsynced, so it doesn't show in History or sync as an empty workout. A
-     * workout History deleted meanwhile isn't made active again (no workout is active then).
+     * workout deleted meanwhile (by a pull: History can't, the start holds it) is brought back.
      */
     private suspend fun restoreActiveSession(before: SharedSessionState, createdId: String) {
-        // The lifter goes back in the same step, and only if no newer start has taken over.
-        localEngine.restoreActiveSessionIfStill(createdId, before.activeSessionId, before.activeUserId)
+        // One guarded step: only if no newer start has taken over; a workout a pull deleted meanwhile
+        // is brought back (the workout in progress is never deleted), and the lifter goes back too.
+        // If that fails, no workout is left active rather than the abandoned new one or one the
+        // database refuses sets and completion for.
+        val restored = runCatching {
+            localEngine.restoreActiveSessionIfStill(createdId, before.activeSessionId, before.activeUserId)
+        }
+        restored.exceptionOrNull()?.let { e ->
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            runCatching { android.util.Log.w("SwonalRepo", "could not restore the previous workout; leaving no workout active", e) }
+            localEngine.clearActiveSessionIf(createdId)
+        }
         runCatching { localEngine.discardUnusedSession(createdId) }
     }
 
@@ -4689,7 +4699,9 @@ class SwonalRepository(
         val completed = try {
             disableWeight()
             skipRestTimer()
-            sessionId?.let { id -> runCatching { localEngine.completeSession(id) }.getOrNull() }
+            // keepLive: the engine already stopped calling it active (above), so a pull may have
+            // deleted it since; finishing brings it back in the same transaction.
+            sessionId?.let { id -> runCatching { localEngine.completeSession(id, keepLive = true) }.getOrNull() }
         } finally {
             finishHold?.release()
             // The routine is cleared now, so a later weight-off frame has no step to auto-log.

@@ -24,6 +24,7 @@ import {
 } from '../services/runtimeSettings';
 import { homeAssistantBus } from '../integrations/homeAssistantBus';
 import { publishWorkout } from '../services/nostrFriendsService';
+import { LIVE_SESSION, LIVE_SET, recomputeSessionVolume } from '../services/historyEdits';
 import {
   estimateOneRepMaxLb,
   formatWeight,
@@ -772,12 +773,13 @@ const PUBLIC_USER_SELECT = {
     try {
       const userId = typeof req.query.userId === 'string' ? req.query.userId : undefined;
       const sessions = await prisma.workoutSession.findMany({
-        where: userId ? { userId } : undefined,
+        where: { ...LIVE_SESSION, ...(userId ? { userId } : {}) },
         orderBy: { startedAt: 'desc' },
         take: 25,
         include: {
           template: { select: { name: true } },
           setLogs: {
+            where: { deletedAtMs: null },
             include: { exercise: { select: { name: true, muscleGroup: true, accessory: true } } },
             orderBy: { timestamp: 'asc' },
           },
@@ -809,8 +811,8 @@ const PUBLIC_USER_SELECT = {
   router.post('/sessions/:id/sets', async (req, res, next) => {
     try {
       const parsed = LogSetSchema.parse(req.body);
-      const session = await prisma.workoutSession.findUnique({
-        where: { id: req.params.id },
+      const session = await prisma.workoutSession.findFirst({
+        where: { id: req.params.id, ...LIVE_SESSION },
       });
       if (!session) {
         res.status(404).json({ error: 'Workout session not found' });
@@ -847,25 +849,34 @@ const PUBLIC_USER_SELECT = {
       const effectiveUserId = parsed.userId || coordinatorUserId || session.userId;
       const volumeLb = Math.round(parsed.weightLb * parsed.repsCompleted * 10) / 10;
 
-      const setLog = await prisma.setLog.create({
-        data: {
-          sessionId: session.id,
-          exerciseId: parsed.exerciseId,
-          setNumber: parsed.setNumber,
-          mode: parsed.mode,
-          modifierPct: parsed.modifierPct,
-          weightLb: parsed.weightLb,
-          repsCompleted: parsed.repsCompleted,
-          volumeLb,
-          rpe: parsed.rpe ?? null,
-          userId: effectiveUserId,
-        },
+      // The set and the workout total in one transaction, the total summed from the live sets: a
+      // sync push that re-totals the workout can't land between them and count the set twice, and a
+      // workout deleted meanwhile takes no set.
+      const written = await prisma.$transaction(async (tx) => {
+        const live = await tx.workoutSession.findFirst({ where: { id: session.id, ...LIVE_SESSION }, select: { id: true } });
+        if (!live) return null;
+        const created = await tx.setLog.create({
+          data: {
+            sessionId: session.id,
+            exerciseId: parsed.exerciseId,
+            setNumber: parsed.setNumber,
+            mode: parsed.mode,
+            modifierPct: parsed.modifierPct,
+            weightLb: parsed.weightLb,
+            repsCompleted: parsed.repsCompleted,
+            volumeLb,
+            rpe: parsed.rpe ?? null,
+            userId: effectiveUserId,
+          },
+        });
+        await recomputeSessionVolume(tx, session.id);
+        return { setLog: created, updatedSession: await tx.workoutSession.findUniqueOrThrow({ where: { id: session.id } }) };
       });
-
-      const updatedSession = await prisma.workoutSession.update({
-        where: { id: session.id },
-        data: { totalVolume: { increment: volumeLb } },
-      });
+      if (!written) {
+        res.status(404).json({ error: 'Workout session not found' });
+        return;
+      }
+      const { setLog, updatedSession } = written;
 
       // Evaluate PR (a set with no completed reps can't set a record)
       let newPr = false;
@@ -987,19 +998,32 @@ const PUBLIC_USER_SELECT = {
 
   router.post('/sessions/:id/complete', async (req, res, next) => {
     try {
-      const completed = await prisma.workoutSession.update({
-        where: { id: req.params.id },
-        data: { completedAt: new Date() },
-        include: {
-          template: { select: { name: true } },
-          setLogs: {
-            include: {
-              exercise: { select: { name: true, muscleGroup: true, accessory: true } },
+      // One conditional write: a sync deletion landing between a liveness check and the update can't
+      // complete a deleted workout (or send its completion events).
+      const completed = await prisma.$transaction(async (tx) => {
+        const { count } = await tx.workoutSession.updateMany({
+          where: { id: req.params.id, ...LIVE_SESSION },
+          data: { completedAt: new Date() },
+        });
+        if (count === 0) return null;
+        return tx.workoutSession.findUniqueOrThrow({
+          where: { id: req.params.id },
+          include: {
+            template: { select: { name: true } },
+            setLogs: {
+              where: { deletedAtMs: null },
+              include: {
+                exercise: { select: { name: true, muscleGroup: true, accessory: true } },
+              },
+              orderBy: { timestamp: 'asc' },
             },
-            orderBy: { timestamp: 'asc' },
           },
-        },
+        });
       });
+      if (!completed) {
+        res.status(404).json({ error: 'Workout session not found' });
+        return;
+      }
       sessionCoordinator.setActiveSession(null, null);
       sessionCoordinator.setRestTimer(null);
       void homeAssistantBus.publishSessionEvent('workout_completed', {
@@ -1106,6 +1130,7 @@ const PUBLIC_USER_SELECT = {
       const recentSets = await prisma.setLog.findMany({
         // The set's own lifter (partner mode); an older set without one belongs to its session's owner.
         where: {
+          ...LIVE_SET,
           exerciseId,
           OR: [{ userId }, { userId: null, session: { userId } }],
         },
@@ -1151,11 +1176,12 @@ const PUBLIC_USER_SELECT = {
       const user = await prisma.user.findUnique({ where: { id: userId } });
       const unit: WeightUnit = user?.weightUnit === 'KG' ? 'KG' : 'LB';
       const sessions = await prisma.workoutSession.findMany({
-        where: { userId },
+        where: { userId, ...LIVE_SESSION },
         orderBy: { startedAt: 'desc' },
         include: {
           template: { select: { name: true } },
           setLogs: {
+            where: { deletedAtMs: null },
             include: { exercise: { select: { name: true, muscleGroup: true, accessory: true } } },
             orderBy: { timestamp: 'asc' },
           },
@@ -1203,11 +1229,12 @@ const PUBLIC_USER_SELECT = {
       const user = await prisma.user.findUnique({ where: { id: userId } });
       const unit: WeightUnit = user?.weightUnit === 'KG' ? 'KG' : 'LB';
       const sessions = await prisma.workoutSession.findMany({
-        where: { userId },
+        where: { userId, ...LIVE_SESSION },
         orderBy: { startedAt: 'desc' },
         include: {
           template: { select: { name: true } },
           setLogs: {
+            where: { deletedAtMs: null },
             include: { exercise: { select: { name: true, muscleGroup: true, accessory: true } } },
             orderBy: { timestamp: 'asc' },
           },

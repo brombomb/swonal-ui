@@ -2,12 +2,14 @@ package com.swonal.kiosk.engine
 
 import com.swonal.kiosk.db.history.HistoryEditResult
 import com.swonal.kiosk.db.history.HistoryEditStatus
+import com.swonal.kiosk.db.history.HistoryEditSync
 import com.swonal.kiosk.db.history.HistoryUndo
 import com.swonal.kiosk.db.history.InProgressWorkouts
 import com.swonal.kiosk.db.history.deleteHistorySet
 import com.swonal.kiosk.db.history.deleteHistoryWorkout
 import com.swonal.kiosk.db.history.editHistorySet
 import com.swonal.kiosk.db.history.isLiveWorkoutUnlocked
+import com.swonal.kiosk.db.history.keepWorkoutLiveUnlocked
 import com.swonal.kiosk.db.history.undoHistoryEdit
 import com.swonal.kiosk.model.SharedSessionState
 
@@ -76,8 +78,9 @@ suspend fun LocalWorkoutEngine.activateSessionIfLive(
 /**
  * Puts [restoreTo] back as the active workout, and [restoreUserId] (if it names a lifter) as the
  * active lifter, if [current] is still the active workout: in one step with History edits and with
- * other activations, so it never overwrites a newer start. A workout History deleted meanwhile (or
- * that doesn't exist) isn't made active again: no workout is active then. Returns whether [current]
+ * other activations, so it never overwrites a newer start. A [restoreTo] deleted meanwhile (by a
+ * pull: History refuses it while a start holds it) is brought back, as the workout in progress is
+ * never deleted (14b); one that doesn't exist leaves no workout active. Returns whether [current]
  * was still active (and so was replaced).
  */
 suspend fun LocalWorkoutEngine.restoreActiveSessionIfStill(
@@ -89,6 +92,7 @@ suspend fun LocalWorkoutEngine.restoreActiveSessionIfStill(
     return db.withTx { c ->
         activeWorkoutGuard.activating {
             if (getSessionState().activeSessionId != current) return@activating false
+            restoreTo?.let { HistoryEditSync.keepWorkoutLiveUnlocked(c, it) }
             user?.let { db.setSettingUnlocked(c, LocalWorkoutEngine.SETTING_ACTIVE_USER_ID, it.id) }
             activateWorkout(restoreTo?.takeIf { isLiveWorkoutUnlocked(c, it) }, null, user?.id)
             true

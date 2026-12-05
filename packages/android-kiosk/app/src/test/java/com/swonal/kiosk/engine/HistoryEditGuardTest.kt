@@ -160,13 +160,24 @@ class HistoryEditGuardTest {
     }
 
     @Test
-    fun `restoring a workout History deleted leaves no active workout`() = runBlocking {
+    fun `restoring a workout deleted meanwhile brings it back, in progress`() = runBlocking {
         val f = fixture()
         val shown = f.startWorkout()
-        val created = f.engine.createSession(f.alex).id // shown is not active (and not held)
+        val created = f.engine.createSession(f.alex).id // shown is not active (and not held, as a pull ignores holds)
         assertEquals(HistoryEditStatus.DONE, f.engine.deleteHistoryWorkout(shown).status)
 
         assertTrue(f.engine.restoreActiveSessionIfStill(created, shown))
+        assertEquals(shown, f.engine.getSessionState().activeSessionId)
+        // Live again: History treats it as in progress, not as deleted.
+        assertEquals(HistoryEditStatus.IN_PROGRESS, f.engine.deleteHistoryWorkout(shown).status)
+    }
+
+    @Test
+    fun `restoring a workout that doesn't exist leaves no active workout`() = runBlocking {
+        val f = fixture()
+        f.startWorkout()
+        val created = f.engine.createSession(f.alex).id
+        assertTrue(f.engine.restoreActiveSessionIfStill(created, "no-such-workout"))
         assertNull(f.engine.getSessionState().activeSessionId)
     }
 
