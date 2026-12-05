@@ -58,7 +58,9 @@ suspend fun SwonalDatabase.prTimeline(
         """.trimIndent() +
             (if (includeFirsts) "" else "\n  AND pe.kind = '${PrLog.KIND_PR}'") +
             (if (exerciseId != null) "\n  AND pe.exercise_id = ?" else "") +
-            "\nORDER BY pe.achieved_at_ms DESC, pe.id DESC"
+            // Newest first in the PR log's replay order (timestamp, then set id), so events in the same
+            // millisecond still list the later record above the one it beat.
+            "\nORDER BY pe.achieved_at DESC, pe.set_log_id DESC"
     ).useStmt { s ->
         s.bindText(1, userId)
         if (exerciseId != null) s.bindText(2, exerciseId)
@@ -104,8 +106,10 @@ object PrTimelineRules {
 
     /**
      * The record as the row shows it, in [unit]: "185 lb (+10)", "185 lb × 8 (+2 reps)" when only
-     * reps went up, "15 reps (+3)" for bodyweight, and no "(…)" for a first. Weight gains are the
-     * difference of the shown weights, so a kg row never reads "60 kg (+0)".
+     * reps went up, "15 reps (+3)" for a bodyweight set with no added weight, and no "(…)" for a
+     * first. A bodyweight move done with added weight reads like any weighted PR, so the weight is
+     * never hidden. Weight gains are the difference of the shown weights, so a kg row never reads
+     * "60 kg (+0)".
      */
     fun recordText(e: PrTimelineEntry, unit: String): String {
         val label = if (Units.isKg(unit)) "kg" else "lb"
@@ -113,21 +117,18 @@ object PrTimelineRules {
         val weight = { lb: Double -> Units.formatDisplayWeight(lb, unit, exact = true) }
         fun fmt(v: Double) = String.format(Locale.US, "%.1f", v).removeSuffix(".0")
         val shownWeight = "${fmt(weight(e.weightLb))} $label"
+        val repsOnly = e.bodyweight && e.weightLb <= WEIGHT_EPSILON
         val base = when {
-            e.bodyweight -> "${e.reps} ${if (e.reps == 1) "rep" else "reps"}"
+            repsOnly -> "${e.reps} ${if (e.reps == 1) "rep" else "reps"}"
             gain is PrGain.Reps -> "$shownWeight × ${e.reps}"
             else -> shownWeight
         }
         val suffix = when (gain) {
             null -> ""
-            is PrGain.Reps -> if (e.bodyweight) " (+${gain.reps})" else " (+${gain.reps} ${if (gain.reps == 1) "rep" else "reps"})"
+            is PrGain.Reps -> if (repsOnly) " (+${gain.reps})" else " (+${gain.reps} ${if (gain.reps == 1) "rep" else "reps"})"
             is PrGain.Weight -> {
                 val delta = weight(e.weightLb) - weight(e.prevWeightLb ?: e.weightLb)
-                when {
-                    delta <= 0.0 -> ""
-                    e.bodyweight -> " (+${fmt(delta)} $label)"
-                    else -> " (+${fmt(delta)})"
-                }
+                if (delta <= 0.0) "" else " (+${fmt(delta)})"
             }
         }
         return base + suffix

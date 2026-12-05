@@ -34,8 +34,9 @@ class PrsTab : HistoryPage {
     private var showFirsts: Boolean = false
 
     /**
-     * Bumped by every [createView]. The tab outlives its views and loads run in the screen-wide
-     * scope, so a load from an older view (e.g. the previous lifter) must not touch the fields above.
+     * Bumped by every [createView]. The tab outlives its views; [HistoryHost.scope] already cancels
+     * an old view's load when the page is replaced, and this is a second guard so a load that
+     * completes anyway (e.g. past its last suspension point) never touches the fields above.
      */
     private var generation = 0
 

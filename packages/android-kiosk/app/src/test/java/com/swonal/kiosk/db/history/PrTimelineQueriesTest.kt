@@ -2,6 +2,7 @@ package com.swonal.kiosk.db.history
 
 import androidx.sqlite.execSQL
 import com.swonal.kiosk.db.SwonalDatabase
+import com.swonal.kiosk.util.IsoTime
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -22,13 +23,39 @@ class PrTimelineQueriesTest {
     @AfterEach
     fun close() = db.close()
 
-    private fun log(session: String, lifter: String, exercise: String, weightLb: Double, reps: Int, mode: String = "standard") =
-        runBlocking {
-            Thread.sleep(2) // distinct millisecond timestamps, so newest-first order is the logging order
-            db.insertSetAndEvaluatePr(session, lifter, exercise, 1, mode, 0, weightLb, reps, weightLb * reps, null, weightLb)!!
-        }
+    /** Each logged set is one second after the previous one, so logging order is time order. */
+    private var clockMs = 1_772_542_800_000L // 2026-03-03T13:00Z
+    private var setSeq = 0
+
+    /**
+     * Inserts a set of [lifter] at an explicit time ([atMs], or the next tick) and returns its id.
+     * Ids are zero-padded so their order matches logging order, like the PR log's replay tiebreak.
+     */
+    private fun log(
+        session: String,
+        lifter: String,
+        exercise: String,
+        weightLb: Double,
+        reps: Int,
+        mode: String = "standard",
+        atMs: Long? = null
+    ): String {
+        val ts = atMs ?: (clockMs + 1000).also { clockMs = it }
+        val id = "set-%04d".format(++setSeq)
+        exec(
+            "INSERT INTO set_logs(id, session_id, exercise_id, set_number, mode, weight_lb, reps_completed, volume_lb, timestamp, updated_at_ms, user_id) " +
+                "VALUES ('$id', '$session', '$exercise', 1, '$mode', $weightLb, $reps, ${weightLb * reps}, '${IsoTime.formatUtc(ts)}', 0, '$lifter')"
+        )
+        return id
+    }
 
     private fun exec(sql: String) = runBlocking { db.withDb { it.execSQL(sql) } }
+
+    /** Rebuilds the whole PR log from the sets (the same replay the upgrade and sync pulls run), then reads the timeline. */
+    private suspend fun timeline(userId: String, includeFirsts: Boolean = true, exerciseId: String? = null): List<PrTimelineEntry> {
+        db.withTx { c -> PrLog.rebuildUnlocked(c) }
+        return db.prTimeline(userId, includeFirsts, exerciseId)
+    }
 
     @Test
     fun `newest first, firsts optional, filtered by exercise and lifter`() = runBlocking {
@@ -41,44 +68,56 @@ class PrTimelineQueriesTest {
         log(w2, alex, pushUp, 0.0, 15) // +3 reps
         log(w2, alex, deadlift, 185.0, 7, mode = "eccentric") // +2 reps
 
-        val all = db.prTimeline(alex)
-        assertEquals(5, all.size)
-        assertTrue(all.zipWithNext().all { (a, b) -> a.achievedAtMs >= b.achievedAtMs }, "newest first")
+        val all = timeline(alex)
+        assertEquals(listOf(7, 15, 12, 5, 5), all.map { it.reps }, "newest first")
         assertEquals(listOf(w2, w2), all.take(2).map { it.sessionId })
 
-        val prs = db.prTimeline(alex, includeFirsts = false)
+        val prs = timeline(alex, includeFirsts = false)
         assertEquals(3, prs.size)
         assertTrue(prs.none { it.isFirst })
         assertEquals("eccentric", prs.first().mode)
 
-        val lifts = db.prTimeline(alex, includeFirsts = false, exerciseId = deadlift)
+        val lifts = timeline(alex, includeFirsts = false, exerciseId = deadlift)
         assertEquals(listOf(185.0, 185.0), lifts.map { it.weightLb })
         assertEquals("Deadlift", lifts.first().exerciseName)
         assertFalse(lifts.first().bodyweight)
 
-        val ups = db.prTimeline(alex, exerciseId = pushUp)
+        val ups = timeline(alex, exerciseId = pushUp)
         assertTrue(ups.all { it.bodyweight })
         assertEquals(listOf(15, 12), ups.map { it.reps })
 
-        assertEquals(1, db.prTimeline(taylor).size)
-        assertTrue(db.prTimeline(taylor, includeFirsts = false).isEmpty())
+        assertEquals(1, timeline(taylor).size)
+        assertTrue(timeline(taylor, includeFirsts = false).isEmpty())
+    }
+
+    @Test
+    fun `events in the same millisecond list in replay order`() = runBlocking {
+        val w = db.createSession(alex, null).id
+        val at = clockMs + 5_000
+        // Same timestamp: replay takes set-0001 then set-0002, so 100 is the first and 110 the PR.
+        log(w, alex, deadlift, 100.0, 5, atMs = at)
+        log(w, alex, deadlift, 110.0, 5, atMs = at)
+        repeat(5) { // event ids are random, so check the order holds every time the log is rebuilt
+            val events = timeline(alex)
+            assertEquals(listOf(110.0, 100.0), events.map { it.weightLb })
+            assertEquals(listOf(false, true), events.map { it.isFirst })
+        }
     }
 
     @Test
     fun `deleted sets and workouts are skipped`() = runBlocking {
         val w1 = db.createSession(alex, null).id
         log(w1, alex, deadlift, 100.0, 5)
-        val pr = log(w1, alex, deadlift, 110.0, 5)
-        assertTrue(pr.newPr)
+        log(w1, alex, deadlift, 110.0, 5)
         val w2 = db.createSession(alex, null).id
         log(w2, alex, deadlift, 120.0, 5)
-        assertEquals(3, db.prTimeline(alex).size)
+        assertEquals(listOf(120.0, 110.0, 100.0), timeline(alex).map { it.weightLb })
 
         exec("UPDATE workout_sessions SET deleted_at_ms = 1 WHERE id = '$w2'")
-        assertEquals(listOf(110.0, 100.0), db.prTimeline(alex).map { it.weightLb })
+        assertEquals(listOf(110.0, 100.0), timeline(alex).map { it.weightLb })
 
         exec("UPDATE set_logs SET deleted_at_ms = 1 WHERE session_id = '$w1' AND weight_lb = 110.0")
-        assertEquals(listOf(100.0), db.prTimeline(alex).map { it.weightLb })
+        assertEquals(listOf(100.0), timeline(alex).map { it.weightLb })
     }
 
     @Test
@@ -89,8 +128,12 @@ class PrTimelineQueriesTest {
         log(w, alex, deadlift, 185.0, 8)
         log(w, alex, pushUp, 0.0, 12)
         log(w, alex, pushUp, 0.0, 15)
-        val texts = db.prTimeline(alex).map { PrTimelineRules.recordText(it, "LB") }
-        assertEquals(listOf("15 reps (+3)", "12 reps", "185 lb × 8 (+3 reps)", "185 lb (+10)", "175 lb"), texts)
+        log(w, alex, pushUp, 20.0, 5) // a bodyweight move with added weight: heavier, so a PR
+        val texts = timeline(alex).map { PrTimelineRules.recordText(it, "LB") }
+        assertEquals(
+            listOf("20 lb (+20)", "15 reps (+3)", "12 reps", "185 lb × 8 (+3 reps)", "185 lb (+10)", "175 lb"),
+            texts
+        )
     }
 
     private fun entry(
