@@ -369,7 +369,10 @@ class SwonalRepository(
             handleLocalSessionCompleted(completed)
             sessionCompletedListener?.invoke(completed)
             notifyDirtySync()
-        }
+        },
+        // Completing a deleted active workout (e.g. from the companion) isn't a completion, but it
+        // still ends the workout's set: drop the held count and close any open rep prompt.
+        onActiveSessionDropped = { resetSetReps() }
     )
 
     private fun handleLocalSessionEvent(evType: String, payload: JsonObject) {

@@ -619,10 +619,12 @@ class LocalWorkoutEngineTest {
     fun `completing a deleted workout runs no completion event or hook and drops it as active`() = runBlocking {
         val events = mutableListOf<String>()
         val hooks = mutableListOf<String>()
+        val dropped = mutableListOf<String>()
         val hooked = LocalWorkoutEngine(
             db = db,
             onSessionEvent = { type, _ -> events += type },
-            onSessionCompletedHook = { session, _ -> hooks += session.id }
+            onSessionCompletedHook = { session, _ -> hooks += session.id },
+            onActiveSessionDropped = { dropped += it }
         )
         hooked.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
         val alex = hooked.listUsers()[0]
@@ -646,8 +648,18 @@ class LocalWorkoutEngineTest {
         assertNull(hooked.completeSession(done.id))
         assertNull(hooked.getSessionState().activeSessionId)
 
+        // Deleted but not the active one: the active workout and its set are left alone.
+        val other = hooked.createSession(alex.id, templateId = null)
+        val current = hooked.createSession(alex.id, templateId = null)
+        hooked.setActiveSession(current.id)
+        delete(other.id)
+        assertNull(hooked.completeSession(other.id))
+        assertEquals(current.id, hooked.getSessionState().activeSessionId)
+
         assertEquals(emptyList<String>(), events)
         assertEquals(emptyList<String>(), hooks)
+        // Only the two that were active end their set (held reps, rep prompt).
+        assertEquals(listOf(open.id, done.id), dropped)
     }
 
     @Test

@@ -51,7 +51,12 @@ class LocalWorkoutEngine(
     private val daemonResetReps: () -> Unit = {},
     private val onSessionEvent: (eventType: String, payload: JsonObject) -> Unit = { _, _ -> },
     /** Called after a session is completed; [wasActive] says whether it was the active workout. */
-    private val onSessionCompletedHook: (session: WorkoutSession, wasActive: Boolean) -> Unit = { _, _ -> }
+    private val onSessionCompletedHook: (session: WorkoutSession, wasActive: Boolean) -> Unit = { _, _ -> },
+    /**
+     * Called when completing a missing or deleted session drops it as the active workout. That is no
+     * completion (no event or hook), but the workout's current set ends with it.
+     */
+    private val onActiveSessionDropped: (sessionId: String) -> Unit = {}
 ) {
     private val stateLock = Any()
 
@@ -544,8 +549,14 @@ class LocalWorkoutEngine(
     suspend fun completeSession(sessionId: String): WorkoutSession? {
         val completed = db.markSessionCompleted(sessionId) ?: run {
             // Missing or deleted: nothing to finish and no completion event or hook, but a stale
-            // reference to it as the active workout is still dropped.
-            clearActiveSessionIf(sessionId)
+            // reference to it as the active workout is still dropped, and its current set with it.
+            // Whether it was active is read in the same locked step as the clear, as below.
+            val wasActive = synchronized(stateLock) {
+                val active = sessionState.activeSessionId == sessionId
+                clearActiveSessionIf(sessionId)
+                active
+            }
+            if (wasActive) onActiveSessionDropped(sessionId)
             return null
         }
         // Only if it is still the active one: completing an old session never clears a newer one.
