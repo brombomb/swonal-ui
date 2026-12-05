@@ -55,6 +55,9 @@ class LocalWorkoutEngine(
 ) {
     private val stateLock = Any()
 
+    /** Serializes active-workout changes with History edits (engine/HistoryEditing.kt). */
+    internal val activeWorkoutGuard = ActiveWorkoutGuard()
+
     @Volatile
     private var sessionState = SharedSessionState()
 
@@ -92,6 +95,10 @@ class LocalWorkoutEngine(
     }
 
     fun getSessionState(): SharedSessionState = synchronized(stateLock) { sessionState }
+
+    /** Tests only: runs after [createSession] inserts its workout, before it activates it. */
+    @Volatile
+    internal var afterSessionCreatedForTest: (suspend (sessionId: String) -> Unit)? = null
 
     /** Tests only: runs between a session-state change and its publication. */
     @Volatile
@@ -133,11 +140,26 @@ class LocalWorkoutEngine(
     suspend fun setActiveUser(userId: String): SharedSessionState {
         val user = db.getUserById(userId) ?: return getSessionState()
         db.setSetting(SETTING_ACTIVE_USER_ID, user.id)
-        return updateSessionState {
-            val idx = partnerUserIds.indexOf(user.id).let { if (it >= 0) it else 0 }
-            copy(activeUserId = user.id, activePartnerIndex = idx)
-        }
+        return updateSessionState { withActiveUser(user.id) }
     }
+
+    private fun SharedSessionState.withActiveUser(userId: String): SharedSessionState {
+        val idx = partnerUserIds.indexOf(userId).let { if (it >= 0) it else 0 }
+        return copy(activeUserId = userId, activePartnerIndex = idx)
+    }
+
+    /**
+     * Makes [sessionId] the active workout and, if given, [userId] the active lifter, in one state
+     * change under the guard: no one sees the lifter switched without the workout. The caller has
+     * already saved [userId] as the active lifter (see activateSessionIfLive).
+     */
+    internal fun activateWorkout(sessionId: String?, exerciseId: String?, userId: String?): SharedSessionState =
+        activeWorkoutGuard.activating {
+            updateSessionState {
+                val s = if (userId != null) withActiveUser(userId) else this
+                s.copy(activeSessionId = sessionId, activeExerciseId = exerciseId ?: s.activeExerciseId)
+            }
+        }
 
     fun setPartnerMode(enabled: Boolean, partnerUserIds: List<String>? = null): SharedSessionState {
         return updateSessionState {
@@ -159,11 +181,14 @@ class LocalWorkoutEngine(
     }
 
     fun setActiveSession(sessionId: String?, exerciseId: String? = null): SharedSessionState {
-        return updateSessionState {
-            copy(
-                activeSessionId = sessionId,
-                activeExerciseId = exerciseId ?: this.activeExerciseId
-            )
+        // Never between a History edit's in-progress check and its write.
+        return activeWorkoutGuard.activating {
+            updateSessionState {
+                copy(
+                    activeSessionId = sessionId,
+                    activeExerciseId = exerciseId ?: this.activeExerciseId
+                )
+            }
         }
     }
 
@@ -185,11 +210,13 @@ class LocalWorkoutEngine(
         accentColor: String = "#00F0FF",
         themeMode: String = "dark",
         weightUnit: String = "LB",
-        preferredMusicProvider: String = "spotify"
+        preferredMusicProvider: String = "spotify",
+        /** A java.util.Calendar day; null = none stored (each device shows its region's), as on the server. */
+        weekStart: Int? = null
     ): User {
         val trimmed = name.trim()
         require(trimmed.isNotEmpty() && trimmed.length <= 40) { "Name must be 1..40 characters" }
-        val user = db.createUser(trimmed, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider)
+        val user = db.createUser(trimmed, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider, weekStart)
         val users = db.listUsers()
         if (users.size >= 2) {
             updateSessionState {
@@ -206,8 +233,12 @@ class LocalWorkoutEngine(
         accentColor: String? = null,
         themeMode: String? = null,
         weightUnit: String? = null,
-        preferredMusicProvider: String? = null
-    ): User? = db.updateUser(userId, name?.trim()?.takeIf { it.isNotEmpty() }, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider)
+        preferredMusicProvider: String? = null,
+        weekStart: Int? = null
+    ): User? {
+        require(weekStart == null || weekStart in java.util.Calendar.SUNDAY..java.util.Calendar.SATURDAY) { "Invalid week start" }
+        return db.updateUser(userId, name?.trim()?.takeIf { it.isNotEmpty() }, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider, weekStart)
+    }
 
     suspend fun deleteUser(userId: String): Boolean {
         val deleted = db.deleteUser(userId)
@@ -426,8 +457,10 @@ class LocalWorkoutEngine(
 
     suspend fun createSession(userId: String, templateId: String? = null): WorkoutSession {
         val sess = db.createSession(userId, templateId)
-        setActiveUser(userId)
-        setActiveSession(sess.id, null)
+        afterSessionCreatedForTest?.invoke(sess.id)
+        // Only if History hasn't deleted it meanwhile: a deleted workout is never made active. The
+        // lifter switches in the same step, so a refused start leaves the lifter as it was too.
+        if (!activateSessionIfLive(sess.id, userId = userId)) throw WorkoutDeletedException(sess.id)
         return sess
     }
 
@@ -451,11 +484,19 @@ class LocalWorkoutEngine(
         val volumeLb = round(safeWeight * safeReps * 10.0) / 10.0
         val oneRepMaxEst = Units.estimateEpley1Rm(safeWeight, safeReps)
         val state = getSessionState()
-        val effectiveUserId = userId?.takeIf { it.isNotBlank() } ?: state.activeUserId
+        // An explicit lifter must be a live profile (the session owner included), as on the server.
+        // Without one, the active lifter applies only to the active session; a set posted to any
+        // other session belongs to that session's owner.
+        val explicitUserId = userId?.takeIf { it.isNotBlank() }
+        if (explicitUserId != null && db.getUserById(explicitUserId) == null) {
+            throw IllegalArgumentException("Unknown userId for this set")
+        }
+        val lifterUserId = explicitUserId
+            ?: state.activeUserId.takeIf { state.activeSessionId == sessionId && it.isNotBlank() }
 
         val outcome = db.insertSetAndEvaluatePr(
             sessionId = sessionId,
-            effectiveUserId = effectiveUserId,
+            lifterUserId = lifterUserId,
             exerciseId = exerciseId,
             setNumber = setNumber.coerceAtLeast(1),
             mode = mode.lowercase(Locale.US),
@@ -466,6 +507,7 @@ class LocalWorkoutEngine(
             rpe = rpe?.coerceIn(1.0, 10.0),
             oneRepMaxEst = oneRepMaxEst
         ) ?: throw IllegalArgumentException("Workout session not found: $sessionId")
+        val effectiveUserId = outcome.setLog.userId
 
         if (restSeconds > 0) {
             startRestTimerSeconds(restSeconds)
@@ -515,6 +557,28 @@ class LocalWorkoutEngine(
         )
     }
 
+    /** Workouts being finished: no longer active, not yet completed (see [holdSession]). Guarded by [stateLock]. */
+    private val heldSessionIds = HashMap<String, Int>()
+
+    /**
+     * Marks [sessionId] as being finished, before it stops being active, until [releaseSession]:
+     * a pull treats it as in progress meanwhile, so it never edits or deletes its sets (history sync).
+     * Holds count, so overlapping finishes of one workout each release their own.
+     */
+    fun holdSession(sessionId: String) = synchronized(stateLock) {
+        heldSessionIds[sessionId] = (heldSessionIds[sessionId] ?: 0) + 1
+    }
+
+    fun releaseSession(sessionId: String) = synchronized(stateLock) {
+        val n = heldSessionIds[sessionId] ?: return@synchronized
+        if (n <= 1) heldSessionIds.remove(sessionId) else heldSessionIds[sessionId] = n - 1
+    }
+
+    /** The active workout and every workout being finished: a pull never edits or deletes them. */
+    fun inProgressSessionIds(): Set<String> = synchronized(stateLock) {
+        heldSessionIds.keys.toMutableSet().apply { sessionState.activeSessionId?.let { add(it) } }
+    }
+
     /**
      * Stops [sessionId] being the active session, if it still is; a newer session started since
      * stays active. Synchronous, so a caller can leave a session in the same step as its own state.
@@ -523,8 +587,14 @@ class LocalWorkoutEngine(
         if (activeSessionId == sessionId) copy(activeSessionId = null, activeExerciseId = null, restTimerEndsAt = null) else this
     }
 
-    suspend fun completeSession(sessionId: String): WorkoutSession? {
-        val completed = db.markSessionCompleted(sessionId) ?: return null
+    /** [keepLive]: see [SwonalDatabase.markSessionCompleted] (finishing the workout in progress). */
+    suspend fun completeSession(sessionId: String, keepLive: Boolean = false): WorkoutSession? {
+        val completed = db.markSessionCompleted(sessionId, keepLive) ?: run {
+            // Missing or deleted: nothing to finish and no completion event or hook, but a stale
+            // reference to it as the active workout is still dropped.
+            clearActiveSessionIf(sessionId)
+            return null
+        }
         // Only if it is still the active one: completing an old session never clears a newer one.
         // [wasActive] is read in the same locked step as the clear: the hook can't tell afterwards, and
         // the repository's copy of the session state may already show no active session when it runs.

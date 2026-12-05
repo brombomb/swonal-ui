@@ -1,5 +1,7 @@
 package com.swonal.kiosk.server
 
+import com.swonal.kiosk.db.history.deleteHistoryWorkout
+import com.swonal.kiosk.engine.LocalWorkoutEngine
 import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.db.RestoreBundleDto
@@ -19,6 +21,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -208,6 +211,53 @@ class EmbeddedSwonalServerTest {
                 assertEquals("Jordan Updated", u["name"]!!.jsonPrimitive.content)
                 assertEquals("#FF5500", u["accentColor"]!!.jsonPrimitive.content)
             }
+            // Week start: set by PATCH, kept when left out, 400 outside 1..7.
+            fun patchUser(body: String) = http.newCall(
+                Request.Builder().url("$baseUrl/api/users/$createdUserId").patch(body.toRequestBody(jsonType)).build()
+            ).execute().use { r -> r.code to r.body?.string().orEmpty() }
+            patchUser("""{"weekStart":2}""").let { (code, body) ->
+                assertEquals(200, code)
+                assertEquals(2, SwonalJson.parseToJsonElement(body).jsonObject["weekStart"]!!.jsonPrimitive.content.toInt())
+            }
+            patchUser("""{"name":"Jordan Updated"}""").let { (code, body) ->
+                assertEquals(200, code)
+                assertEquals(2, SwonalJson.parseToJsonElement(body).jsonObject["weekStart"]!!.jsonPrimitive.content.toInt())
+            }
+            for (bad in listOf("9", "0", "2.5", "7.5", "2147483648", "\"2\"", "true", "{}", "[2]")) {
+                assertEquals(400, patchUser("""{"weekStart":$bad}""").first, bad)
+            }
+            // Integral numbers in any JSON spelling count, as on the server (zod).
+            for ((spelled, day) in listOf("3.0" to 3, "4e0" to 4, "50e-1" to 5)) {
+                patchUser("""{"weekStart":$spelled}""").let { (code, body) ->
+                    assertEquals(200, code, spelled)
+                    assertEquals(day, SwonalJson.parseToJsonElement(body).jsonObject["weekStart"]!!.jsonPrimitive.content.toInt())
+                }
+            }
+            assertEquals(200, patchUser("""{"weekStart":2}""").first)
+            patchUser("""{"weekStart":null}""").let { (code, body) ->
+                assertEquals(200, code)
+                assertEquals(2, SwonalJson.parseToJsonElement(body).jsonObject["weekStart"]!!.jsonPrimitive.content.toInt())
+            }
+
+            // POST /api/users takes a week start too, with the same checks.
+            fun postUser(body: String) = http.newCall(
+                Request.Builder().url("$baseUrl/api/users").post(body.toRequestBody(jsonType)).build()
+            ).execute().use { r -> r.code to r.body?.string().orEmpty() }
+            postUser("""{"name":"Sam","weekStart":7}""").let { (code, body) ->
+                assertEquals(201, code)
+                assertEquals(7, SwonalJson.parseToJsonElement(body).jsonObject["weekStart"]!!.jsonPrimitive.content.toInt())
+            }
+            // Left out or null: none stored (each device shows its region's first day), as on the server.
+            for (noDay in listOf("""{"name":"Kim","weekStart":null}""", """{"name":"Lee"}""")) {
+                postUser(noDay).let { (code, body) ->
+                    assertEquals(201, code, noDay)
+                    assertEquals(JsonNull, SwonalJson.parseToJsonElement(body).jsonObject["weekStart"], noDay)
+                }
+            }
+            for (bad in listOf("8", "2.5", "\"2\"")) {
+                assertEquals(400, postUser("""{"name":"Bad","weekStart":$bad}""").first, bad)
+            }
+            assertTrue(runBlocking { repo.localEngine.listUsers() }.none { it.name == "Bad" })
 
             // 3b. Exercise ?q= filter and Transfer-Encoding: chunked PATCH body support
             http.newCall(Request.Builder().url("$baseUrl/api/exercises?q=bench").get().build()).execute().use { r ->
@@ -343,6 +393,21 @@ class EmbeddedSwonalServerTest {
             assertEquals("\"off-tonal\"", storedField(notesId, "place"))
             assertEquals("\"alternating\"", storedField(notesId, "sides"))
             assertEquals("\"time\"", storedField(notesId, "tracking"))
+
+            // A new workout History deletes before it becomes active is refused with 409, not a 500,
+            // and leaves the active lifter as it was (the lifter only switches with the activation).
+            val lifterBefore = repo.localEngine.getSessionState().activeUserId
+            val savedLifterBefore = runBlocking { repo.localDb.getSetting(LocalWorkoutEngine.SETTING_ACTIVE_USER_ID) }
+            val other = runBlocking { repo.localDb.createUser("Rejected Start").id }
+            repo.localEngine.afterSessionCreatedForTest = { id -> repo.localDb.deleteHistoryWorkout(id, activeSessionId = null) }
+            http.newCall(
+                Request.Builder().url("$baseUrl/api/sessions")
+                    .post("""{"userId":"$other"}""".toRequestBody(jsonType))
+                    .build()
+            ).execute().use { r -> assertEquals(409, r.code) }
+            repo.localEngine.afterSessionCreatedForTest = null
+            assertEquals(lifterBefore, repo.localEngine.getSessionState().activeUserId)
+            assertEquals(savedLifterBefore, runBlocking { repo.localDb.getSetting(LocalWorkoutEngine.SETTING_ACTIVE_USER_ID) })
 
             // 4. Create session, log set, export CSV
             val sessId: String

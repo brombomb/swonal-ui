@@ -2,6 +2,7 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.db.history.deleteHistoryWorkout
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.model.WorkoutTemplate
@@ -12,11 +13,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.File
@@ -313,6 +317,72 @@ class RoutineLogAdvanceTest {
             assertEquals(1, session.setLogs.size)
         } finally {
             pause.release()
+        }
+    }
+
+    @Test
+    fun `a start whose new workout is deleted before it activates changes nothing`() = withRepo { repo ->
+        val (alexId, sessionId) = startRoutine(repo, sets = 3)
+        val taylor = repo.localEngine.createUser("Taylor")
+        repo.refreshAppState()
+        val benchId = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }.id
+        val deleted = kotlinx.coroutines.CompletableDeferred<String>()
+        // The start's own end: the message it shows when it stops.
+        val stopped = CoroutineScope(Dispatchers.IO).async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            repo.effectsFlow.first { it == KioskEffect.ShowMessage(WORKOUT_NOT_STARTED) }
+        }
+        // History deletes the new workout between its insert and its activation.
+        repo.localEngine.afterSessionCreatedForTest = { id ->
+            repo.localDb.deleteHistoryWorkout(id, activeSessionId = sessionId)
+            deleted.complete(id)
+        }
+        // Never switched to the new lifter, not even for a moment: there is nothing to put back, so a
+        // failed start can't put an old lifter back over a newer start.
+        val lifters = java.util.Collections.synchronizedList(mutableListOf<String>())
+        repo.localEngine.beforeSessionStatePublishForTest = { lifters += repo.localEngine.getSessionState().activeUserId }
+        repo.startWorkoutTemplate(
+            WorkoutTemplate(
+                id = "",
+                userId = taylor.id,
+                name = "Taylor Bench",
+                blocks = listOf(
+                    WorkoutBlock(
+                        blockType = "STRAIGHT_SET",
+                        restSeconds = 60,
+                        items = listOf(WorkoutBlockItem(exerciseId = benchId, sets = 1, targetReps = 10, targetWeightLb = 30.0))
+                    )
+                )
+            )
+        )
+        val newId = withTimeout(5_000) { deleted.await() }
+        withTimeout(5_000) { stopped.await() }
+
+        val state = repo.localEngine.getSessionState()
+        assertEquals(sessionId, state.activeSessionId, "the workout shown stays active")
+        repo.localEngine.beforeSessionStatePublishForTest = null
+        assertEquals(alexId, state.activeUserId, "the lifter never switched")
+        assertFalse(taylor.id in lifters, "the new lifter was never active")
+        assertTrue(newId != state.activeSessionId)
+        assertEquals("Bench", repo.uiStateFlow.value.activeTemplateName, "the new routine isn't published")
+        assertEquals(3, repo.uiStateFlow.value.routineSteps.size)
+    }
+
+    @Test
+    fun `finish holds its workout from leaving it until it is complete`() = withRepo { repo ->
+        val (alexId, sessionId) = startRoutine(repo, sets = 3)
+        val engine = repo.localEngine
+        val heldWhenLeft = kotlinx.coroutines.CompletableDeferred<Set<String>>()
+        engine.beforeSessionStatePublishForTest = {
+            if (engine.getSessionState().activeSessionId == null) heldWhenLeft.complete(engine.activeWorkoutGuard.heldIds())
+        }
+        repo.finishWorkout()
+        assertEquals(setOf(sessionId), withTimeout(5_000) { heldWhenLeft.await() })
+        engine.beforeSessionStatePublishForTest = null
+        withTimeout(5_000) {
+            while (engine.listSessions(alexId).first { it.id == sessionId }.completedAt == null) delay(20)
+        }
+        withTimeout(5_000) {
+            while (engine.activeWorkoutGuard.heldIds().isNotEmpty()) delay(20)
         }
     }
 
