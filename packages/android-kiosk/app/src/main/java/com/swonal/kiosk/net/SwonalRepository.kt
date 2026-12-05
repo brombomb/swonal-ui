@@ -376,7 +376,8 @@ class SwonalRepository(
     }
 
     private fun handleLocalSessionCompleted(completed: WorkoutSession) {
-        val prLabels = _uiStateFlow.value.sessionPrHits.map {
+        // Partner mode: publish only the completing lifter's own PRs, as with their sets.
+        val prLabels = _uiStateFlow.value.sessionPrHits.ownedBy(completed.userId).map {
             "${it.exerciseName}: ${round(it.oneRepMaxEst).toInt()} lb 1RM"
         }
         scope.launch {
@@ -4285,7 +4286,7 @@ class SwonalRepository(
                 _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.PERSONAL_RECORD))
                 duckMusicForCue(1800)
                 val est1Rm = Units.estimateEpley1Rm(telemetry.targetWeightLb, reps)
-                val hit = PrHit(exercise.name, est1Rm, telemetry.targetWeightLb, reps)
+                val hit = PrHit(exercise.name, est1Rm, telemetry.targetWeightLb, reps, userId = user.id)
                 _uiStateFlow.update {
                     it.copy(
                         lastPrBanner = exercise.name,

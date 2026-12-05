@@ -6,7 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { DEFAULT_USERS } from '../prisma/seed';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
-import { queueWorkoutForSession } from '../src/server/mcp/mcpServer';
+import { getUserStrengthHistory, queueWorkoutForSession } from '../src/server/mcp/mcpServer';
 import { createRotatingSqliteBackup } from '../src/server/services/backupService';
 
 describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
@@ -220,6 +220,51 @@ describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
     const storedById = new Map(stored.map((l) => [l.id, l.userId]));
     expect(storedById.get(`sync-lifter-old-${stamp}`)).toBe(DEFAULT_USERS.USER_TWO_ID);
     expect(storedById.get(`sync-lifter-partner-${stamp}`)).toBe(DEFAULT_USERS.USER_TWO_ID);
+  });
+
+  it("MCP strength history lists a set under its own lifter, not the session's owner", async () => {
+    const bench = await prisma.exercise.findUniqueOrThrow({ where: { name: 'Bench Press' } });
+    const stamp = Date.now();
+    const sessId = `mcp-lifter-sess-${stamp}`;
+    createdSessionIds.push(sessId);
+    const set = (id: string, userId: string | null) => ({
+      id,
+      sessionId: sessId,
+      exerciseId: bench.id,
+      setNumber: 1,
+      weightLb: 50,
+      repsCompleted: 5,
+      volumeLb: 250,
+      timestamp: new Date(stamp).toISOString(),
+      updatedAtMs: stamp,
+      userId,
+    });
+    const res = await fetch(`${baseUrl}/api/sync/push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'tonal-test-mcp-lifter',
+        sessions: [
+          { id: sessId, userId: DEFAULT_USERS.USER_ONE_ID, startedAt: new Date(stamp).toISOString(), updatedAtMs: stamp },
+        ],
+        setLogs: [
+          set(`mcp-partner-${stamp}`, DEFAULT_USERS.USER_TWO_ID),
+          set(`mcp-owner-${stamp}`, DEFAULT_USERS.USER_ONE_ID),
+          set(`mcp-old-${stamp}`, null),
+        ],
+      }),
+    });
+    expect(res.status).toBe(200);
+
+    const historyIds = async (userId: string) =>
+      (await getUserStrengthHistory({ userId, exerciseId: bench.id, limit: 50 })).recentLogs.map((l) => l.id);
+    const partner = await historyIds(DEFAULT_USERS.USER_TWO_ID);
+    const owner = await historyIds(DEFAULT_USERS.USER_ONE_ID);
+    expect(partner).toContain(`mcp-partner-${stamp}`);
+    expect(partner).not.toContain(`mcp-old-${stamp}`);
+    expect(owner).not.toContain(`mcp-partner-${stamp}`);
+    // A set with no recorded lifter belongs to the session's owner.
+    expect(owner).toEqual(expect.arrayContaining([`mcp-owner-${stamp}`, `mcp-old-${stamp}`]));
   });
 
   it('persists MCP queued workouts while Tonal is offline and delivers via pull & /ws/sync', async () => {
