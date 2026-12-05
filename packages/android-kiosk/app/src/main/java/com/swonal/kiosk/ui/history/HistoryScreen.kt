@@ -10,6 +10,7 @@ import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -72,11 +73,14 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
     private lateinit var navBar: LinearLayout
     private lateinit var content: FrameLayout
 
-    private val host = object : HistoryHost {
+    private val pageScopes = PageScopes()
+
+    /** A host per rendered page, carrying that page's own scope. */
+    private fun hostFor(pageScope: CoroutineScope): HistoryHost = object : HistoryHost {
         override val context: Context get() = requireContext()
         override val palette: SwonalPalette get() = this@HistoryScreen.palette
         override val repo: SwonalRepository get() = this@HistoryScreen.repo
-        override val scope: CoroutineScope get() = viewLifecycleOwner.lifecycleScope
+        override val scope: CoroutineScope = pageScope
         override val navigator: HistoryNavigator get() = this@HistoryScreen
         override fun dp(value: Int): Int = this@HistoryScreen.dp(value)
     }
@@ -153,22 +157,29 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
         val ui = repo.uiStateFlow.value
         val p = palette
         val d = resources.displayMetrics.density
+        // WEIGHT OFF stays fixed and always visible; only the lifter pills scroll when there are many.
+        val right = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL or Gravity.END
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        // Always-reachable stop, whatever telemetry says (stale, missing or an engage still pending).
+        right.addView(makePillButton("WEIGHT OFF") {
+            repo.disableWeight()
+            dismissAllowingStateLoss()
+        }.apply {
+            textSize = 14f
+            typeface = SwonalFonts.interExtraBold(requireContext())
+            setTextColor(p.criticalText)
+            background = p.criticalBannerDrawable(d, 12f, interactive = true)
+            setPadding(dp(18), dp(9), dp(18), dp(9))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48))
+                .apply { marginEnd = dp(8) }
+        })
+        var selectedPill: View? = null
         val pills = LinearLayout(requireContext()).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            // Always-reachable stop, whatever telemetry says (stale, missing or an engage still pending).
-            addView(makePillButton("WEIGHT OFF") {
-                repo.disableWeight()
-                dismissAllowingStateLoss()
-            }.apply {
-                textSize = 14f
-                typeface = SwonalFonts.interExtraBold(requireContext())
-                setTextColor(p.criticalText)
-                background = p.criticalBannerDrawable(d, 12f, interactive = true)
-                setPadding(dp(18), dp(9), dp(18), dp(9))
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48))
-                    .apply { marginEnd = dp(8) }
-            })
             ui.users.forEach { u ->
                 val isSelected = u.id == selectedLifterId
                 addView(TextView(requireContext()).apply {
@@ -191,12 +202,20 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
                     setOnClickListener { selectLifter(u.id) }
                     layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48))
                         .apply { marginStart = dp(8) }
-                })
+                }.also { if (isSelected) selectedPill = it })
             }
         }
+        val pillScroll = HorizontalScrollView(requireContext()).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(pills)
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+        }
+        right.addView(pillScroll)
+        // The header is rebuilt on every lifter change: keep the selected pill in view.
+        selectedPill?.let { pill -> pillScroll.post { pillScroll.scrollTo((pill.left - dp(8)).coerceAtLeast(0), 0) } }
         val name = ui.users.firstOrNull { it.id == selectedLifterId }?.name
         headerContainer.removeAllViews()
-        headerContainer.addView(createFullScreenHeader(name?.let { "$it's History" } ?: "History", rightContent = pills))
+        headerContainer.addView(createFullScreenHeader(name?.let { "$it's History" } ?: "History", rightContent = right))
     }
 
     /** A new lifter applies to every tab; sub-screens belong to the old lifter, so they close. */
@@ -213,7 +232,9 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
         val page = if (route == null) tabs[selectedTab] else pageFor(route)
         if (route == null) renderTabBar() else renderBackBar(page.title)
         content.removeAllViews()
-        content.addView(page.createView(host, selectedLifterId))
+        // Cancels the previous page's loads (other tab, sub-screen or lifter) before building this one.
+        val pageScope = pageScopes.next(viewLifecycleOwner.lifecycleScope)
+        content.addView(page.createView(hostFor(pageScope), selectedLifterId))
     }
 
     private fun pageFor(route: HistoryRoute): HistoryPage = when (route) {

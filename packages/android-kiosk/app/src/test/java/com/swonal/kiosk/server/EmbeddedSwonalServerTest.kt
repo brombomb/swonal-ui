@@ -208,6 +208,25 @@ class EmbeddedSwonalServerTest {
                 assertEquals("Jordan Updated", u["name"]!!.jsonPrimitive.content)
                 assertEquals("#FF5500", u["accentColor"]!!.jsonPrimitive.content)
             }
+            // Week start: set by PATCH, kept when left out, 400 outside 1..7.
+            fun patchUser(body: String) = http.newCall(
+                Request.Builder().url("$baseUrl/api/users/$createdUserId").patch(body.toRequestBody(jsonType)).build()
+            ).execute().use { r -> r.code to r.body?.string().orEmpty() }
+            patchUser("""{"weekStart":2}""").let { (code, body) ->
+                assertEquals(200, code)
+                assertEquals(2, SwonalJson.parseToJsonElement(body).jsonObject["weekStart"]!!.jsonPrimitive.content.toInt())
+            }
+            patchUser("""{"name":"Jordan Updated"}""").let { (code, body) ->
+                assertEquals(200, code)
+                assertEquals(2, SwonalJson.parseToJsonElement(body).jsonObject["weekStart"]!!.jsonPrimitive.content.toInt())
+            }
+            for (bad in listOf("9", "0", "2.5", "2147483648", "\"2\"", "{}")) {
+                assertEquals(400, patchUser("""{"weekStart":$bad}""").first, bad)
+            }
+            patchUser("""{"weekStart":null}""").let { (code, body) ->
+                assertEquals(200, code)
+                assertEquals(2, SwonalJson.parseToJsonElement(body).jsonObject["weekStart"]!!.jsonPrimitive.content.toInt())
+            }
 
             // 3b. Exercise ?q= filter and Transfer-Encoding: chunked PATCH body support
             http.newCall(Request.Builder().url("$baseUrl/api/exercises?q=bench").get().build()).execute().use { r ->

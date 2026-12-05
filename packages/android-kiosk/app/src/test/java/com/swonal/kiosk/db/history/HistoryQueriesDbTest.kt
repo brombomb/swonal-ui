@@ -58,7 +58,8 @@ class HistoryQueriesDbTest {
 
     @Test
     fun `partner sets count only for their own lifter`() = runBlocking {
-        session("w1", alex, t0, t0 + 30 * min, routine = "Push Day")
+        // Unfinished, so it ends at its last live set: Taylor's at 20 min, for both lifters.
+        session("w1", alex, t0, routine = "Push Day")
         set("a1", "w1", alex, t0 + 5 * min)
         set("a2", "w1", null, t0 + 10 * min, exercise = squat)
         set("t1", "w1", taylor, t0 + 20 * min, reps = 5)
@@ -72,8 +73,9 @@ class HistoryQueriesDbTest {
 
         val theirs = workouts(taylor).single()
         assertEquals(listOf("w1", 1, 5, 500.0), listOf(theirs.sessionId, theirs.sets, theirs.reps, theirs.volumeLb))
-        // Partners share the workout's clock.
-        assertEquals(w1.durationMs, theirs.durationMs)
+        // Partners share the workout's clock (a per-lifter clock would give Alex 10 min).
+        assertEquals(20 * min, w1.durationMs)
+        assertEquals(20 * min, theirs.durationMs)
 
         val sets = db.historyWorkoutSets("w1", alex)
         assertEquals(listOf("a1", "a2"), sets.map { it.id })
@@ -84,7 +86,7 @@ class HistoryQueriesDbTest {
 
     @Test
     fun `deleted sets and workouts never count`() = runBlocking {
-        session("w1", alex, t0, t0 + 30 * min)
+        session("w1", alex, t0, t0 + 40 * min)
         set("a1", "w1", alex, t0 + 5 * min)
         set("a2", "w1", alex, t0 + 25 * min, deleted = true)
         session("w2", alex, t0 + day)
@@ -95,8 +97,9 @@ class HistoryQueriesDbTest {
 
         val w1 = workouts(alex).single()
         assertEquals(listOf("w1", 1), listOf(w1.sessionId, w1.sets))
-        // The deleted set no longer stretches the workout: finish is 25 min after the last live set.
-        assertEquals(30 * min, w1.durationMs)
+        // The deleted set doesn't count as the last set: the finish is 35 min after the last live one,
+        // so the workout ends there (counting the deleted set would keep the 40-min finish).
+        assertEquals(5 * min to true, w1.durationMs to w1.approximate)
         assertEquals(listOf("a1"), db.historyWorkoutSets("w1", alex).map { it.id })
         assertEquals(mapOf("Chest" to 1), db.historySetsPerMuscleGroup(alex, 0, Long.MAX_VALUE))
         assertEquals(listOf(20261204), db.historyWorkoutDayKeys(alex, utc))
@@ -144,11 +147,17 @@ class HistoryQueriesDbTest {
             session("w$i", alex, t0 + d * day)
             set("a$i", "w$i", alex, t0 + d * day)
         }
+        // A workout synced from a device whose clock runs ahead (starts after now) doesn't count yet.
+        session("future", alex, t0 + 8 * day)
+        set("af", "future", alex, t0 + 8 * day)
         // Taylor lifts in Alex's workout this week; that doesn't count for Alex.
         session("tw", taylor, t0)
         set("t1", "tw", taylor, t0)
 
-        assertEquals(listOf(20261122, 20261123, 20261201), db.historyWorkoutDayKeys(alex, ny))
+        assertEquals(listOf(20261122, 20261123, 20261201), db.historyWorkoutDayKeys(alex, ny, t0))
+        assertEquals(20261212, db.historyWorkoutDayKeys(alex, ny).last())
+        // One starting exactly now counts.
+        assertEquals(listOf(20261204), db.historyWorkoutDayKeys(taylor, ny, t0))
         assertEquals(HistoryCalendar.Streak(3, 3), db.historyWeeklyStreak(alex, t0, ny))
         // With a Sunday start, Nov 22 and 23 fall in one week.
         db.updateUser(alex, weekStart = Calendar.SUNDAY)

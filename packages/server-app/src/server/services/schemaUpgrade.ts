@@ -77,9 +77,48 @@ export async function ensureUserColumns(
   const added: string[] = [];
   for (const [name, sqlType] of USER_COLUMNS) {
     if (present.has(name)) continue;
-    await client.$executeRawUnsafe(`ALTER TABLE "User" ADD COLUMN "${name}" ${sqlType}`);
+    try {
+      await client.$executeRawUnsafe(`ALTER TABLE "User" ADD COLUMN "${name}" ${sqlType}`);
+    } catch (err) {
+      // Another process starting on the same database may have added it between our check and the
+      // ALTER (duplicate column). Startup only needs the column to exist, so check again.
+      const now = await client.$queryRawUnsafe<Array<{ name: string }>>('PRAGMA table_info("User")');
+      if (now.some((c) => c.name === name)) continue;
+      throw err;
+    }
     added.push(name);
   }
   if (added.length > 0) log(`[schema] added User columns: ${added.join(', ')}`);
   return added;
+}
+
+/**
+ * The startup column upgrades, shared by the HTTP server and the MCP stdio entry so they fail the
+ * same way. A failed Exercise upgrade is logged and startup continues (the server still runs on the
+ * columns it has). A failed SetLog or User upgrade is fatal: without SetLog.userId every set read and
+ * write would fail, and without User.weekStart every user read would, until the next restart, so it
+ * rethrows and the caller doesn't start.
+ */
+export async function runStartupSchemaUpgrades(
+  client: PrismaClient,
+  log: (message: string) => void = console.log,
+  logError: (message: string, err: unknown) => void = console.error
+): Promise<void> {
+  try {
+    await ensureExerciseColumns(client, log);
+  } catch (err) {
+    logError('[schema] adding Exercise columns failed:', err);
+  }
+  try {
+    await ensureSetLogColumns(client, log);
+  } catch (err) {
+    logError('[schema] adding SetLog columns failed; not starting:', err);
+    throw err;
+  }
+  try {
+    await ensureUserColumns(client, log);
+  } catch (err) {
+    logError('[schema] adding User columns failed; not starting:', err);
+    throw err;
+  }
 }

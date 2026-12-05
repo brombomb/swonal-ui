@@ -77,6 +77,56 @@ class PrLogDbTest {
     }
 
     @Test
+    fun `events in the same millisecond list in replay order`() = runBlocking {
+        val f = fixture()
+        val ts = com.swonal.kiosk.util.IsoTime.formatUtc(1_000L)
+        fun set(id: String, weightLb: Double) = StoredSetLogSyncRecord(
+            id = id, sessionId = f.session, exerciseId = f.ex, weightLb = weightLb, repsCompleted = 5,
+            volumeLb = weightLb * 5, timestamp = ts, updatedAtMs = 1, userId = f.alex
+        )
+        f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(set("set-a", 40.0), set("set-b", 50.0))))
+        // Event ids are random: make the pr's sort before the first's, so only set_log_id orders them.
+        f.db.exec("UPDATE pr_events SET id = 'z' WHERE set_log_id = 'set-a'")
+        f.db.exec("UPDATE pr_events SET id = '0' WHERE set_log_id = 'set-b'")
+        val expected = listOf("set-a" to PrLog.KIND_FIRST, "set-b" to PrLog.KIND_PR)
+        assertEquals(expected, f.db.prEventsForSession(f.session).map { it.setLogId to it.kind })
+        assertEquals(expected, f.db.prEventsForLifter(f.alex, 0L, Long.MAX_VALUE, includeFirsts = true).map { it.setLogId to it.kind })
+        f.db.close()
+    }
+
+    @Test
+    fun `a live set in the same millisecond with a lower id gives the rebuild's result`() = runBlocking {
+        val f = fixture()
+        val ts = com.swonal.kiosk.util.IsoTime.formatUtc(1_000L)
+        // Logged first: 50 x 5, id "set-z".
+        f.db.applyPulledSync(
+            SyncPullResponse(
+                setLogs = listOf(
+                    StoredSetLogSyncRecord(
+                        id = "set-z", sessionId = f.session, exerciseId = f.ex, weightLb = 50.0, repsCompleted = 5,
+                        volumeLb = 250.0, timestamp = ts, updatedAtMs = 1, userId = f.alex
+                    )
+                )
+            )
+        )
+        // Logged second, same millisecond, lower id: replay puts it first, so it is the "first"
+        // and the 50 lb set becomes a pr over it, live as after a rebuild.
+        val outcome = f.db.withTx { c ->
+            c.execSQL(
+                "INSERT INTO set_logs(id, session_id, exercise_id, set_number, weight_lb, reps_completed, volume_lb, timestamp, updated_at_ms, user_id) " +
+                    "VALUES ('set-a', '${f.session}', '${f.ex}', 2, 40.0, 5, 200.0, '$ts', 1, '${f.alex}')"
+            )
+            PrLog.recordUnlocked(c, PrLog.LoggedSet("set-a", f.session, f.alex, f.ex, "standard", 0, 40.0, 5, ts))
+        }
+        assertEquals(PrLog.KIND_FIRST, outcome.kind)
+        val live = f.db.events()
+        assertEquals(listOf("set-a" to PrLog.KIND_FIRST, "set-z" to PrLog.KIND_PR), live.map { it[0] to it[3] })
+        f.db.rebuild()
+        assertEquals(live, f.db.events())
+        f.db.close()
+    }
+
+    @Test
     fun `each lifter has their own record in a partner workout`() = runBlocking {
         val f = fixture()
         f.log(f.alex, 100.0, 5)
@@ -161,6 +211,77 @@ class PrLogDbTest {
         assertEquals(local[0], after[0])
         assertEquals(listOf("remote-1", PrLog.KIND_PR, "120.0"), after[1].let { listOf(it[0], it[3], it[4]) })
         assertEquals(2, after.size, "the later 110 lb set is no longer a pr")
+        f.db.close()
+    }
+
+    @Test
+    fun `a repeated pull replays nothing and a pull that sets a lifter replays`() = runBlocking {
+        val f = fixture()
+        fun remote(userId: String?) = SyncPullResponse(
+            setLogs = listOf(
+                StoredSetLogSyncRecord(
+                    id = "remote-1", sessionId = f.session, exerciseId = f.ex, weightLb = 60.0, repsCompleted = 5,
+                    volumeLb = 300.0, timestamp = com.swonal.kiosk.util.IsoTime.formatUtc(1_000L), updatedAtMs = 1, userId = userId
+                )
+            )
+        )
+        f.db.applyPulledSync(remote(f.alex))
+        assertEquals(1, f.db.events().size)
+        // Marker: if the same pull replayed the pair again, the deleted event would come back.
+        f.db.exec("DELETE FROM pr_events")
+        f.db.applyPulledSync(remote(f.alex))
+        assertEquals(emptyList<List<Any?>>(), f.db.events())
+
+        // A set stored without a lifter gets one from a later pull: that pair replays.
+        f.db.exec("UPDATE set_logs SET user_id = NULL WHERE id = 'remote-1'")
+        f.db.applyPulledSync(remote(f.taylor))
+        assertEquals(listOf("remote-1" to f.taylor), f.db.events().map { it[0] to it[1] })
+        f.db.close()
+    }
+
+    @Test
+    fun `current best agrees with the rule's weight tolerance`() = runBlocking {
+        val f = fixture()
+        // A synced set a hair over 50 lb, then two live 50 lb x 10 sets: only the first one is a pr.
+        f.db.applyPulledSync(
+            SyncPullResponse(
+                setLogs = listOf(
+                    StoredSetLogSyncRecord(
+                        id = "remote-1", sessionId = f.session, exerciseId = f.ex, weightLb = 50.0000005, repsCompleted = 5,
+                        volumeLb = 250.0, timestamp = com.swonal.kiosk.util.IsoTime.formatUtc(1_000L), updatedAtMs = 1, userId = f.alex
+                    )
+                )
+            )
+        )
+        assertTrue(f.log(f.alex, 50.0, 10).newPr)
+        assertFalse(f.log(f.alex, 50.0, 10).newPr)
+        assertEquals(PrRule.Best(50.0, 10), f.db.currentPrBest(f.alex, f.ex))
+        f.db.close()
+    }
+
+    @Test
+    fun `a synced set dated ahead of live sets still gives the rebuild's result`() = runBlocking {
+        val f = fixture()
+        f.log(f.alex, 40.0, 5)
+        // Another device's clock is a day ahead: its 50.0000005 x 5 set sorts after today's live sets.
+        f.db.applyPulledSync(
+            SyncPullResponse(
+                setLogs = listOf(
+                    StoredSetLogSyncRecord(
+                        id = "remote-ahead", sessionId = f.session, exerciseId = f.ex, weightLb = 50.0000005, repsCompleted = 5,
+                        volumeLb = 250.0, timestamp = com.swonal.kiosk.util.IsoTime.formatUtc(System.currentTimeMillis() + 86_400_000L),
+                        updatedAtMs = 1, userId = f.alex
+                    )
+                )
+            )
+        )
+        val first = f.log(f.alex, 50.0, 10)
+        assertTrue(first.newPr)
+        assertEquals(PrRule.Best(40.0, 5), first.previousBest)
+        assertFalse(f.log(f.alex, 50.0, 10).newPr)
+        val live = f.db.events()
+        f.db.rebuild()
+        assertEquals(live, f.db.events())
         f.db.close()
     }
 
