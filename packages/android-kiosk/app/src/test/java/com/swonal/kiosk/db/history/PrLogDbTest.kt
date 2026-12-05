@@ -24,7 +24,13 @@ class PrLogDbTest {
 
     private class Fixture(val db: SwonalDatabase, val alex: String, val taylor: String, val ex: String, val session: String)
 
-    private fun fixture(db: SwonalDatabase = SwonalDatabase(":memory:")) = runBlocking {
+    /** Each logged set is stamped one second after the last, so replay order is logging order. */
+    private fun SwonalDatabase.tickingClock(): SwonalDatabase = apply {
+        var nowMs = START_MS
+        setLogClockMs = { nowMs += 1_000L; nowMs }
+    }
+
+    private fun fixture(db: SwonalDatabase = SwonalDatabase(":memory:").tickingClock()) = runBlocking {
         val alex = db.createUser("Alex").id
         val taylor = db.createUser("Taylor").id
         val ex = db.createExercise("PR Log Press", "Chest").id
@@ -32,7 +38,6 @@ class PrLogDbTest {
     }
 
     private fun Fixture.log(lifter: String, weightLb: Double, reps: Int, mode: String = "standard") = runBlocking {
-        Thread.sleep(2) // distinct millisecond timestamps, so replay order matches logging order
         db.insertSetAndEvaluatePr(session, lifter, ex, 1, mode, 0, weightLb, reps, weightLb * reps, null, weightLb)!!
     }
 
@@ -170,9 +175,7 @@ class PrLogDbTest {
         suspend fun log(weightLb: Double, reps: Int) =
             f.db.insertSetAndEvaluatePr(f.session, f.alex, pullUps, 1, "standard", 0, weightLb, reps, weightLb * reps, null, weightLb)!!
         assertTrue(log(100.0, 5).firstTime)
-        Thread.sleep(2)
         assertTrue(log(95.0, 20).newPr, "lighter but more reps")
-        Thread.sleep(2)
         assertFalse(log(110.0, 8).newPr, "heavier but fewer reps")
         assertEquals(PrRule.Best(95.0, 20), f.db.currentPrBest(f.alex, pullUps))
         assertEquals(mapOf("standard" to PrRule.Best(95.0, 20)), f.db.bestSetPerMode(f.alex, pullUps))
@@ -317,7 +320,7 @@ class PrLogDbTest {
                 setLogs = listOf(
                     StoredSetLogSyncRecord(
                         id = "remote-ahead", sessionId = f.session, exerciseId = f.ex, weightLb = 50.0000005, repsCompleted = 5,
-                        volumeLb = 250.0, timestamp = com.swonal.kiosk.util.IsoTime.formatUtc(System.currentTimeMillis() + 86_400_000L),
+                        volumeLb = 250.0, timestamp = com.swonal.kiosk.util.IsoTime.formatUtc(START_MS + 86_400_000L),
                         updatedAtMs = 1, userId = f.alex
                     )
                 )
@@ -338,7 +341,6 @@ class PrLogDbTest {
         val f = fixture()
         val other = f.db.createExercise("PR Log Press Dupe", "Chest").id
         f.log(f.alex, 100.0, 5)
-        Thread.sleep(2)
         f.db.insertSetAndEvaluatePr(f.session, f.alex, other, 1, "standard", 0, 90.0, 5, 450.0, null, 90.0)
         f.log(f.alex, 95.0, 5)
         assertEquals(2, f.db.events().count { it[3] == PrLog.KIND_FIRST })
@@ -365,7 +367,7 @@ class PrLogDbTest {
     @Test
     fun `upgrade replays existing sets once`() {
         val path = tempDir.resolve("swonal.db").toString()
-        val f = fixture(SwonalDatabase(path))
+        val f = fixture(SwonalDatabase(path).tickingClock())
         f.log(f.alex, 100.0, 5)
         f.log(f.alex, 105.0, 5)
         val live = f.db.events()
@@ -383,5 +385,10 @@ class PrLogDbTest {
         val reopened = SwonalDatabase(path)
         assertEquals(emptyList<List<Any?>>(), reopened.events(), "the replay doesn't run again")
         reopened.close()
+    }
+
+    private companion object {
+        /** 2023-11-14T22:13:20Z: a fixed start for the fake clock. */
+        const val START_MS = 1_700_000_000_000L
     }
 }

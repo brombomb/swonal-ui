@@ -1341,6 +1341,10 @@ class SwonalDatabase(
         val previousBest: PrRule.Best? = null
     )
 
+    /** The clock that stamps a logged set; tests set it so sets log in a known order. */
+    @Volatile
+    internal var setLogClockMs: () -> Long = { System.currentTimeMillis() }
+
     suspend fun insertSetAndEvaluatePr(
         sessionId: String,
         /** The set's lifter; null means the session owner. */
@@ -1361,7 +1365,7 @@ class SwonalDatabase(
         } ?: return@withTx null
         val effectiveUserId = lifterUserId ?: sessionOwner
 
-        val nowMs = System.currentTimeMillis()
+        val nowMs = setLogClockMs()
         val nowIso = IsoTime.formatUtc(nowMs)
         val setId = UUID.randomUUID().toString()
 
