@@ -632,6 +632,11 @@ class SwonalRepository(
     private val weekStartSaveMutex = Mutex()
     private val weekStartLatestChoice = HashMap<String, Int>()
 
+    /** Counts saves published by [updateUserInState]; a refresh notes it before it reads. */
+    private val userSaveSeq = AtomicLong()
+    /** The [userSaveSeq] of each profile's latest published save. Guarded by itself. */
+    private val userSavedAtSeq = HashMap<String, Long>()
+
     /** Week start chosen for [userId] and not yet saved (tests). */
     internal fun pendingWeekStartChoice(userId: String): Int? =
         synchronized(weekStartLatestChoice) { weekStartLatestChoice[userId] }
@@ -1192,6 +1197,7 @@ class SwonalRepository(
         runCatching {
             ensureLocalDatabaseReady()
             val daemonOk = localDaemon.connected.value || _uiStateFlow.value.daemonConnected
+            val saveMark = userSaveMark()
             val state = localEngine.getAppState(daemonConnected = daemonOk)
             val current = _uiStateFlow.value
             // Keep a selection even when its exercise is gone from the library: swapping in another
@@ -1204,7 +1210,7 @@ class SwonalRepository(
             _uiStateFlow.update {
                 it.copy(
                     daemonConnected = daemonOk,
-                    users = mergeRefreshedUsers(state.users, it.users),
+                    users = mergeRefreshedUsers(state.users, it.users, usersSavedSince(saveMark)),
                     exercises = state.exercises,
                     exercisesLoaded = true,
                     templates = state.templates,
@@ -3668,27 +3674,48 @@ class SwonalRepository(
         _uiStateFlow.update { it.copy(developerMode = enabled) }
     }
 
-    private fun updateUserInState(updated: User) {
+    /**
+     * Publishes a saved profile, unless the copy on screen is already newer (e.g. a refresh
+     * published a later sync winner before this save's callback ran).
+     */
+    internal fun updateUserInState(updated: User) {
+        // Noted before the copy reaches the screen, so a refresh whose read began earlier sees it.
+        val seq = userSaveSeq.incrementAndGet()
+        synchronized(userSavedAtSeq) { userSavedAtSeq[updated.id] = seq }
         _uiStateFlow.update { st ->
-            st.copy(users = st.users.map { if (it.id == updated.id) updated else it })
+            st.copy(users = st.users.map { if (it.id == updated.id && !isNewerRevision(it, updated)) updated else it })
         }
     }
 
+    internal fun userSaveMark(): Long = userSaveSeq.get()
+
+    /** The profiles a save was published for after [mark]. */
+    internal fun usersSavedSince(mark: Long): Set<String> =
+        synchronized(userSavedAtSeq) { userSavedAtSeq.filterValues { it > mark }.keys.toSet() }
+
     /**
-     * The users a refresh publishes: the rows it read ([fresh]), except where the on-screen copy
-     * ([current]) has a newer revision (its saved time, the same last-write-wins revision sync
-     * uses). That happens when a save committed after the refresh read its rows, so an older
-     * snapshot can't undo the save; a row the database already holds newer (e.g. a later sync
-     * winner) is published. A tie or an unreadable time takes the database row.
+     * True when [a]'s revision is strictly newer than [b]'s. A profile's updatedAt is its stored
+     * `updated_at_ms` (see SwonalDatabase.readUserFromRow), the revision sync and restore compare.
      */
-    internal fun mergeRefreshedUsers(fresh: List<User>, current: List<User>): List<User> {
-        if (current.isEmpty()) return fresh
+    private fun isNewerRevision(a: User, b: User): Boolean {
+        val aRev = IsoTime.parseUtcMs(a.updatedAt, Long.MIN_VALUE)
+        return aRev != Long.MIN_VALUE && aRev > IsoTime.parseUtcMs(b.updatedAt, Long.MIN_VALUE)
+    }
+
+    /**
+     * The users a refresh publishes: the rows it read ([fresh]). The on-screen copy ([current]) is
+     * kept only for a profile with a save published while the refresh was reading
+     * ([savedDuringRead]) and a newer revision than the row read, so a snapshot taken just before
+     * the save can't undo it. Otherwise the database row is published, even an older one (e.g. a
+     * first sync import that replaced an untouched local profile), and so is a newer row the
+     * database already holds (e.g. a later sync winner). A tie or an unreadable time takes the row.
+     */
+    internal fun mergeRefreshedUsers(fresh: List<User>, current: List<User>, savedDuringRead: Set<String>): List<User> {
+        if (current.isEmpty() || savedDuringRead.isEmpty()) return fresh
         val currentById = current.associateBy { it.id }
         return fresh.map { u ->
-            val c = currentById[u.id] ?: return@map u
-            val currentRev = IsoTime.parseUtcMs(c.updatedAt, Long.MIN_VALUE)
-            val freshRev = IsoTime.parseUtcMs(u.updatedAt, Long.MIN_VALUE)
-            if (currentRev != Long.MIN_VALUE && currentRev > freshRev) c else u
+            val c = currentById[u.id]?.takeIf { it.id in savedDuringRead } ?: return@map u
+            if (isNewerRevision(c, u)) c else u
         }
     }
 
