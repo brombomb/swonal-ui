@@ -110,8 +110,12 @@ class SessionCoordinator extends EventEmitter {
   }
 
   queueWorkout(payload: QueuedWorkoutPayload): SharedSessionState {
-    this.state.activeUserId = payload.userId;
-    this.activeUserFromQueue = true;
+    // Queueing for the lifter already active keeps how they were chosen (a deliberate selection
+    // stays deliberate); only a switch made by the queue counts as queue-only.
+    if (this.state.activeUserId !== payload.userId) {
+      this.state.activeUserId = payload.userId;
+      this.activeUserFromQueue = true;
+    }
     this.state.queuedWorkout = payload;
     this.emit('workout_queued', payload);
     this.emit('state_changed', this.getState());
