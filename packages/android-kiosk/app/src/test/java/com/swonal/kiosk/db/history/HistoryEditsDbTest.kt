@@ -300,6 +300,42 @@ class HistoryEditsDbTest {
     }
 
     @Test
+    fun `the workout revision never moves back, so a stale workout undo is refused`() = runBlocking {
+        val f = fixture()
+        val a = f.log(f.alex, 100.0, 5)
+        val b = f.log(f.alex, 90.0, 5)
+        val future = System.currentTimeMillis() + 60_000
+        f.db.exec("UPDATE workout_sessions SET updated_at_ms = $future WHERE id = '${f.old}'")
+        val delA = f.db.deleteHistorySet(a, null).undo!!
+        assertTrue(f.db.long("SELECT updated_at_ms FROM workout_sessions WHERE id = ?", f.old)!! >= future)
+        f.db.editHistorySet(b, 95.0, null, null)
+        val w1 = f.db.deleteHistoryWorkout(f.old, null).undo as HistoryUndo.WorkoutDelete
+        f.db.undoHistoryEdit(w1, null)
+        f.db.deleteHistorySet(b, null)
+        f.db.undoHistoryEdit(delA, null)
+        val w2 = f.db.deleteHistoryWorkout(f.old, null).undo as HistoryUndo.WorkoutDelete
+        assertTrue(w2.deletedAtMs > w1.deletedAtMs)
+        assertEquals(HistoryEditStatus.NOT_FOUND, f.db.undoHistoryEdit(w1, null))
+        assertNotNull(f.db.long("SELECT deleted_at_ms FROM workout_sessions WHERE id = ?", f.old))
+        f.db.close()
+    }
+
+    @Test
+    fun `a set can't be undeleted inside a deleted workout`() = runBlocking {
+        val f = fixture()
+        f.log(f.alex, 100.0, 5)
+        val set = f.log(f.alex, 90.0, 5)
+        val delSet = f.db.deleteHistorySet(set, null).undo!!
+        val delWorkout = f.db.deleteHistoryWorkout(f.old, null).undo!!
+        assertEquals(HistoryEditStatus.NOT_FOUND, f.db.undoHistoryEdit(delSet, null))
+        assertNotNull(f.db.long("SELECT deleted_at_ms FROM set_logs WHERE id = ?", set))
+        // After the workout comes back, the set's own undo works.
+        assertEquals(HistoryEditStatus.DONE, f.db.undoHistoryEdit(delWorkout, null))
+        assertEquals(HistoryEditStatus.DONE, f.db.undoHistoryEdit(delSet, null))
+        f.db.close()
+    }
+
+    @Test
     fun `recent sets for the overload hint skip deleted sets and workouts`() = runBlocking {
         val f = fixture()
         val live = f.log(f.alex, 80.0, 10)

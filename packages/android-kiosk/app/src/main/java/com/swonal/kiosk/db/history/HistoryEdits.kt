@@ -110,7 +110,8 @@ private fun sessionPairsUnlocked(c: SQLiteConnection, sessionId: String): Set<Pa
 }
 
 /**
- * Brings the workout row in line with its live sets and marks it dirty. Its stored total_volume is
+ * Brings the workout row in line with its live sets and marks it dirty. Its revision never moves
+ * back, so each later workout deletion mark is later than every earlier one. Its stored total_volume is
  * synced with MAX, so the server keeps the old value until PR 14b; kiosk readers derive it anyway.
  */
 private fun touchSessionUnlocked(c: SQLiteConnection, sessionId: String, nowMs: Long) {
@@ -118,7 +119,7 @@ private fun touchSessionUnlocked(c: SQLiteConnection, sessionId: String, nowMs: 
         """
         UPDATE workout_sessions SET
             total_volume = ROUND(COALESCE((SELECT SUM(volume_lb) FROM set_logs WHERE session_id = ?1 AND deleted_at_ms IS NULL), 0.0), 1),
-            updated_at_ms = ?2, dirty_sync = 1
+            updated_at_ms = MAX(updated_at_ms, ?2), dirty_sync = 1
         WHERE id = ?1
         """.trimIndent(),
         sessionId, nowMs
@@ -234,7 +235,9 @@ suspend fun SwonalDatabase.undoHistoryEdit(undo: HistoryUndo, activeSessionId: S
             val nowMs = stampAfter(undo.deletedAtMs)
             val row = c.prepare(
                 "SELECT sl.session_id, COALESCE(sl.user_id, ws.user_id), sl.exercise_id " +
-                    "FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id WHERE sl.id = ?"
+                    "FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id " +
+                    // A set can't come back inside a deleted workout: undo the workout first.
+                    "WHERE sl.id = ? AND ws.deleted_at_ms IS NULL"
             ).useStmt { s ->
                 s.bindText(1, undo.setLogId)
                 if (s.step()) Triple(s.getText(0), s.getText(1), s.getText(2)) else null
