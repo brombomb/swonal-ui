@@ -165,8 +165,12 @@ Estimates are production lines / test lines.
 | 13 | PR celebration | 4 | 300 / 60 |
 | 14a | Edit/delete — kiosk data | 4, 5 | 420 / 280 |
 | 14b | Edit/delete — sync + server | 14a | 400 / 250 |
-| 15 | Edit/delete buttons | 9, 14a | 250 / 80 |
+| 15 | Edit/delete buttons | 9, 14a, 14b | 250 / 80 |
 | 16 | Switch over, remove old screen | all | +30 / −550 |
+
+PR 15 must not merge before 14b, even though the screen stays behind the "Try new History" switch
+until PR 16: an edit or deletion made on a kiosk without 14b's sync of edits and deletion marks
+would never reach the server or other devices.
 
 ### Implementation rules (from the feasibility review)
 
@@ -175,6 +179,11 @@ Estimates are production lines / test lines.
   synced field is nullable, and a missing value on pull keeps the local value
   (`COALESCE(excluded.x, local.x)`), never a default — users and sets merge whole rows, so a
   default would reset a week start or erase a set's lifter.
+  Example, a new kiosk syncing through an old server that drops `userId`: the server stores the
+  set with no lifter. Another device that pulls it stores the session owner (pull inserts
+  `COALESCE(pulled, session owner)`; reads also fall back with `COALESCE(sl.user_id, ws.user_id)`).
+  This is the same fallback as old partner sets. The pushing kiosk keeps its own lifter, because
+  pull never replaces a recorded one (`ON CONFLICT … SET user_id = COALESCE(set_logs.user_id, pulled)`).
 - **Server columns** are nullable so `prisma db push` (run by Docker on start) adds them without
   data loss. If brombomb/swonal-ui#103 lands first, use its startup column helper too.
 - **New kiosk columns** use the existing `ensureColumnUnlocked`; back-fills are idempotent
