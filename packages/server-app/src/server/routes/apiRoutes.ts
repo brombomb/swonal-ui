@@ -188,6 +188,7 @@ const PUBLIC_USER_SELECT = {
   themeMode: true,
   accentColor: true,
   weightUnit: true,
+  weekStart: true,
   nostrPubKeyHex: true,
   nostrNpub: true,
   nostrRelays: true,

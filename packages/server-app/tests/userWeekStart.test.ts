@@ -38,6 +38,7 @@ describe('User weekStart sync', () => {
     expect((await push({ weekStart: 2, updatedAtMs: Date.now() })).status).toBe(200);
     expect((await pulledUser('/api/sync/pull?since=0'))?.weekStart).toBe(2);
     expect((await pulledUser('/api/sync/restore-bundle'))?.weekStart).toBe(2);
+    expect((await pulledUser('/api/state'))?.weekStart).toBe(2);
 
     // An older kiosk without the field renames the profile but leaves the week start alone.
     expect((await push({ name: 'Renamed', updatedAtMs: Date.now() + 1000 })).status).toBe(200);

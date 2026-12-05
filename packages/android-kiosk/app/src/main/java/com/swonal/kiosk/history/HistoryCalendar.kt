@@ -89,13 +89,17 @@ object HistoryCalendar {
             PeriodKind.MONTH -> startOfMonth(epochMs, tz)
             PeriodKind.YEAR -> startOfYear(epochMs, tz)
         }
-        return Period(kind, start, addPeriods(kind, start, 1, tz))
+        return Period(kind, start, startOfDay(addPeriods(kind, start, 1, tz), tz))
     }
 
-    /** The period [steps] periods away from [period] (negative = earlier). */
+    /**
+     * The period [steps] periods away from [period] (negative = earlier). Boundaries are snapped to
+     * local midnight: a period that starts at 01:00 (midnight skipped by DST) would otherwise carry
+     * 01:00 onto the next boundary and overlap the following period by an hour.
+     */
     fun shift(period: Period, steps: Int, tz: TimeZone): Period {
-        val start = addPeriods(period.kind, period.startMs, steps, tz)
-        return Period(period.kind, start, addPeriods(period.kind, start, 1, tz))
+        val start = startOfDay(addPeriods(period.kind, period.startMs, steps, tz), tz)
+        return Period(period.kind, start, startOfDay(addPeriods(period.kind, start, 1, tz), tz))
     }
 
     fun previous(period: Period, tz: TimeZone): Period = shift(period, -1, tz)
