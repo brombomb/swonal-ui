@@ -150,8 +150,10 @@ export const sessionCoordinator = new SessionCoordinator();
  * have resistance engaged for it, then its state is cleared. No completion event. Any other active
  * workout is left alone (and so is its weight).
  */
-export function endDeletedActiveSession(sessionId: string, disableResistance: () => void): boolean {
+export function endDeletedActiveSession(sessionId: string, disableResistance: () => Promise<boolean>): boolean {
   if (sessionCoordinator.getState().activeSessionId !== sessionId) return false;
-  disableResistance();
+  // Not awaited: the state is cleared either way (the workout is deleted, and a repeated push or
+  // completion would not reach here again to retry). A failed attempt is logged by disableResistance.
+  void disableResistance();
   return sessionCoordinator.clearActiveSessionIf(sessionId);
 }
