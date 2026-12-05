@@ -50,6 +50,15 @@ class PrRuleTest {
     }
 
     @Test
+    fun `a bodyweight exercise ignores the weight its sets carry`() {
+        val best = PrRule.Best(100.0, 5)
+        assertEquals(PrLog.KIND_PR, PrRule.evaluate(best, 95.0, 20, bodyweight = true).kind)
+        assertNull(PrRule.evaluate(best, 110.0, 5, bodyweight = true).kind)
+        assertNull(PrRule.evaluate(best, 110.0, 0, bodyweight = true).kind)
+        assertEquals(PrLog.KIND_FIRST, PrRule.evaluate(null, 5.0, 15, bodyweight = true).kind)
+    }
+
+    @Test
     fun `floating point noise is not heavier`() {
         assertNull(kind(PrRule.Best(52.5, 5), 52.5 + 1e-9, 5))
     }

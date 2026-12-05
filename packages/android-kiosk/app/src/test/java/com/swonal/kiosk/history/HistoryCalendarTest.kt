@@ -107,6 +107,32 @@ class HistoryCalendarTest {
     }
 
     @Test
+    fun `a day whose midnight repeats starts at the first midnight`() {
+        // Cuba falls back at 01:00 to 00:00 on Sun 2025-11-02, so 00:00-00:59 happens twice:
+        // first at UTC-4 (04:00Z), then at UTC-5 (05:00Z).
+        val havana = TimeZone.getTimeZone("America/Havana")
+        val firstMidnight = HistoryCalendar.startOfDayKey(20251102, havana)
+        val utc = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).apply { timeZone = TimeZone.getTimeZone("UTC") }
+        val local = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).apply { timeZone = havana }
+        // Both instants are local midnight in this zone's rules, so the test really has a repeated midnight.
+        assertEquals("2025-11-02 00:00", local.format(utc.parse("2025-11-02 04:00")!!))
+        assertEquals("2025-11-02 00:00", local.format(utc.parse("2025-11-02 05:00")!!))
+        assertEquals("2025-11-02 04:00", utc.format(firstMidnight))
+        assertEquals(firstMidnight, HistoryCalendar.startOfDay(utc.parse("2025-11-02 17:00")!!.time, havana))
+        // The first hour of the day belongs to that day's periods, back to back with the previous ones.
+        val firstHour = utc.parse("2025-11-02 04:30")!!.time
+        assertEquals(20251102, HistoryCalendar.dayKey(firstHour, havana))
+        // 2025-11-02 is a Sunday, so a Sunday week starts on that day.
+        val week = HistoryCalendar.periodContaining(PeriodKind.WEEK, firstHour, havana, sun)
+        assertEquals(firstMidnight, week.startMs)
+        assertTrue(firstHour in week)
+        val before = HistoryCalendar.previous(week, havana)
+        assertEquals(week.startMs, before.endMs)
+        assertEquals(week, HistoryCalendar.next(before, havana))
+        assertEquals(firstMidnight, HistoryCalendar.periodContaining(PeriodKind.WEEK, firstMidnight - 60_000, havana, sun).endMs)
+    }
+
+    @Test
     fun `same point in the previous period keeps the local time and clamps short months`() {
         fun prev(kind: PeriodKind, local: String) = show(HistoryCalendar.samePointInPrevious(kind, at(local), ny))
         assertEquals("2026-12-01 15:00", prev(PeriodKind.WEEK, "2026-12-08 15:00"))
