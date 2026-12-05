@@ -180,14 +180,16 @@ would never reach the server or other devices.
   (`COALESCE(excluded.x, local.x)`), never a default — users and sets merge whole rows, so a
   default would reset a week start or erase a set's lifter.
   Example, a new kiosk syncing through an old server that drops `userId`: the server stores the
-  set with no lifter. Another device that pulls it stores the session owner (pull inserts
-  `COALESCE(pulled, session owner)`; reads also fall back with `COALESCE(sl.user_id, ws.user_id)`).
-  This is the same fallback as old partner sets. The pushing kiosk keeps its own lifter, because
-  pull never replaces a recorded one (`ON CONFLICT … SET user_id = COALESCE(set_logs.user_id, pulled)`).
+  set with no lifter. Another device that pulls it stores the session owner, marked as inferred
+  (`set_logs.user_id_inferred = 1`; reads also fall back with `COALESCE(sl.user_id, ws.user_id)`).
+  This is the same fallback as old partner sets, which the upgrade back-fill also marks inferred.
+  An inferred lifter is replaced by the next pulled lifter, and push/export send it as NULL so a
+  fallback never travels as a recorded lifter. The pushing kiosk keeps its own lifter, because
+  pull never replaces a recorded one.
 - **The server trusts a pushed set's lifter**, like every other pushed field: the sync API has one
   trust level (an authorized kiosk on the home network), and the server keeps no partner list for a
   synced session to check against. The server stores a lifter when a set is created and fills in
-  one it never stored on a later push, but never replaces a stored lifter; neither does a kiosk.
+  one it never stored on a later push, but never replaces a stored lifter; a kiosk never replaces a recorded (non-inferred) one.
   The REST set route (`POST /sessions/:id/sets`) does refuse a `userId` that isn't a live user.
 - **Server columns** are nullable so `prisma db push` (run by Docker on start) adds them without
   data loss. If brombomb/swonal-ui#103 lands first, use its startup column helper too.

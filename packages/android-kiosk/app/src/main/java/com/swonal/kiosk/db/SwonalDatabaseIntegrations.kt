@@ -443,7 +443,7 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
 
     val setLogs = mutableListOf<StoredSetLogSyncRecord>()
     c.prepare(
-        "SELECT id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb, reps_completed, volume_lb, rpe, timestamp, updated_at_ms, user_id FROM set_logs WHERE dirty_sync = 1"
+        "SELECT id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb, reps_completed, volume_lb, rpe, timestamp, updated_at_ms, CASE WHEN user_id_inferred = 1 THEN NULL ELSE user_id END FROM set_logs WHERE dirty_sync = 1"
     ).useStmt { s ->
         while (s.step()) {
             setLogs += StoredSetLogSyncRecord(
@@ -935,8 +935,9 @@ suspend fun SwonalDatabase.applyPulledSync(
     }
 
     // 4. Sessions & SetLogs (append-only union + monotonic total_volume recompute). A set's lifter
-    // never changes once recorded: a pulled/restored one only fills a row that has none (an incoming
-    // value may be another kiosk's session-owner fallback, so it must not replace a known partner).
+    // never changes once recorded. A row with no lifter, or with one inferred from its session's owner
+    // (user_id_inferred = 1: back-filled, or pulled without one), takes the next pulled lifter. Push and
+    // export send NULL for an inferred lifter, so a fallback never travels as a recorded one.
     for (sess in pull.sessions) {
         c.prepare(
             """
@@ -961,10 +962,14 @@ suspend fun SwonalDatabase.applyPulledSync(
             """
             INSERT INTO set_logs(
                 id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb,
-                reps_completed, volume_lb, rpe, timestamp, updated_at_ms, dirty_sync, user_id
+                reps_completed, volume_lb, rpe, timestamp, updated_at_ms, dirty_sync, user_id, user_id_inferred
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0,
-                COALESCE(?13, (SELECT user_id FROM workout_sessions WHERE id = ?2)))
-            ON CONFLICT(id) DO UPDATE SET user_id = COALESCE(set_logs.user_id, ?13)
+                COALESCE(?13, (SELECT user_id FROM workout_sessions WHERE id = ?2)), ?13 IS NULL)
+            ON CONFLICT(id) DO UPDATE SET
+                user_id = CASE WHEN ?13 IS NOT NULL AND (set_logs.user_id IS NULL OR set_logs.user_id_inferred = 1)
+                    THEN ?13 ELSE set_logs.user_id END,
+                user_id_inferred = CASE WHEN ?13 IS NOT NULL AND (set_logs.user_id IS NULL OR set_logs.user_id_inferred = 1)
+                    THEN 0 ELSE set_logs.user_id_inferred END
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, sl.id); s.bindText(2, sl.sessionId); s.bindText(3, sl.exerciseId)
@@ -1089,7 +1094,7 @@ suspend fun SwonalDatabase.exportRestoreBundle(): RestoreBundleDto = withDb { c 
         }
     }
     val setLogs = mutableListOf<StoredSetLogSyncRecord>()
-    c.prepare("SELECT id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb, reps_completed, volume_lb, rpe, timestamp, updated_at_ms, user_id FROM set_logs").useStmt { s ->
+    c.prepare("SELECT id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb, reps_completed, volume_lb, rpe, timestamp, updated_at_ms, CASE WHEN user_id_inferred = 1 THEN NULL ELSE user_id END FROM set_logs").useStmt { s ->
         while (s.step()) {
             setLogs += StoredSetLogSyncRecord(
                 id = s.getText(0), sessionId = s.getText(1), exerciseId = s.getText(2), setNumber = s.getInt(3),
