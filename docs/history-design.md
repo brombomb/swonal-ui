@@ -195,7 +195,9 @@ would never reach the server or other devices.
   stored as none, so reads fall back to the session owner and a later push can still fill it.
   The REST set route (`POST /sessions/:id/sets`) does refuse a `userId` that isn't a live user.
   Without a `userId`, both engines use the active lifter only for the active session, otherwise
-  the session owner.
+  the session owner. On the server, an empty active user, or one who is active only because they
+  queued their next workout (and isn't a work-in partner), also falls back to the owner. An empty
+  pulled or restored lifter counts as none.
 - **Server columns** are nullable so `prisma db push` (run by Docker on start) adds them without
   data loss. If brombomb/swonal-ui#103 lands first, use its startup column helper too.
   Outside Docker (no `db push`), the startup helper adds them (another process adding the column
@@ -215,6 +217,15 @@ would never reach the server or other devices.
   and session, which only happens if something upstream is already wrong (a set is recorded by the
   device that logs it; every other device receives it, inferred until a real lifter arrives). So
   there is no conflict resolution; PR 14b's update-if-newer sync is where one would go.
+  - The same applies to the server filling a lifter on a stored set that has none (a legacy set,
+    or one that came through an old server). Any push for that set in the same session can fill
+    it, and the first fill is final. The server records no origin device per set, so it can't
+    limit the fill to the set's own kiosk. In practice the recording kiosk is the one sending it:
+    a kiosk pushes only sets it changed, and sends an inferred lifter as NULL, which never fills.
+  - The REST set route checks that an explicit `userId` is a live profile, not that the lifter
+    belongs to the session. The server has no session-participant list (partner mode is coordinator
+    state, not stored per session), and any authorized caller can already write any set. A
+    wrongly attributed set stays as stored, like any other wrong set field.
 - **New kiosk columns** use the existing `ensureColumnUnlocked`; back-fills are idempotent
   (`WHERE … IS NULL`). The PR-log rebuild is guarded by a version flag in `app_settings`.
 - **History never reads `workout_sessions.total_volume` or `personal_records`.** Both are merged
