@@ -45,8 +45,8 @@ object SummaryRules {
 
     /**
      * The ranges to show and compare. A finished (or future) period is compared whole with the
-     * previous one. An unfinished period — one holding [nowMs] — shows everything so far and is
-     * compared with the previous period up to the same point ([HistoryCalendar.samePointInPrevious]).
+     * previous one. An unfinished period — one holding [nowMs] — shows [start, now) and is compared
+     * with the previous period up to the same point ([HistoryCalendar.samePointInPrevious]).
      */
     fun window(period: HistoryCalendar.Period, nowMs: Long, tz: TimeZone): SummaryWindow {
         val prev = HistoryCalendar.previous(period, tz)
@@ -55,7 +55,8 @@ object SummaryRules {
         }
         // Clamped: the same point can't fall outside the previous period (e.g. Mar 31 -> Feb 28 23:59 stays in Feb).
         val samePoint = HistoryCalendar.samePointInPrevious(period.kind, nowMs, tz).coerceIn(prev.startMs, prev.endMs)
-        return SummaryWindow(period.startMs, period.endMs, prev.startMs, samePoint, partial = true)
+        // Ends at now: a workout stamped later in this period (clock skew, a restore) isn't "so far" yet.
+        return SummaryWindow(period.startMs, nowMs, prev.startMs, samePoint, partial = true)
     }
 
     /**

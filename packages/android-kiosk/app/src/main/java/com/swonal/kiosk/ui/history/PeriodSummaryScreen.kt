@@ -12,7 +12,7 @@ import com.swonal.kiosk.db.history.PeriodStats
 import com.swonal.kiosk.db.history.PeriodSummary
 import com.swonal.kiosk.db.history.SummaryRules
 import com.swonal.kiosk.db.history.historyPeriodSummary
-import com.swonal.kiosk.db.history.historyWeeklyStreak
+import com.swonal.kiosk.db.history.historyWorkoutDayKeys
 import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.history.HistoryCalendar.PeriodKind
 import com.swonal.kiosk.model.Units
@@ -20,6 +20,10 @@ import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.ui.PressFeedback
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
@@ -59,10 +63,14 @@ internal class PeriodSummaryPanel(
     private val p = host.palette
     private val density = ctx.resources.displayMetrics.density
     private val tz: TimeZone = TimeZone.getDefault()
-    private val lifter = host.repo.uiStateFlow.value.users.firstOrNull { it.id == lifterId }
-    private val weekStart = HistoryCalendar.resolveWeekStart(lifter?.weekStart)
-    private val unit = lifter?.weightUnit ?: host.repo.uiStateFlow.value.activeUnit
     private var generation = 0
+
+    /** The lifter's week start as the repository has it now (sync can change it while History is open). */
+    private val weekStart: Int
+        get() = HistoryCalendar.resolveWeekStart(host.repo.uiStateFlow.value.users.firstOrNull { it.id == lifterId }?.weekStart)
+
+    private val unit: String
+        get() = host.repo.uiStateFlow.value.let { ui -> ui.users.firstOrNull { it.id == lifterId }?.weightUnit ?: ui.activeUnit }
 
     private val controls = LinearLayout(ctx).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -83,6 +91,32 @@ internal class PeriodSummaryPanel(
 
     init {
         refresh()
+        watchWeekStart()
+    }
+
+    /**
+     * Reloads (same kind and anchor) when the lifter's week start changes, e.g. after a sync pull.
+     * Runs only while the panel is on screen, so tab and lifter switches don't pile up collectors.
+     */
+    private fun watchWeekStart() {
+        var job: Job? = null
+        root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                job?.cancel()
+                job = host.scope.launch {
+                    host.repo.uiStateFlow
+                        .map { ui -> ui.users.firstOrNull { it.id == lifterId }?.weekStart }
+                        .distinctUntilChanged()
+                        .drop(1)
+                        .collect { refresh() }
+                }
+            }
+
+            override fun onViewDetachedFromWindow(v: View) {
+                job?.cancel()
+                job = null
+            }
+        })
     }
 
     private fun currentPeriod(nowMs: Long): HistoryCalendar.Period =
@@ -96,10 +130,13 @@ internal class PeriodSummaryPanel(
         body.addView(mutedText("Loading…", 14f).apply { setPadding(0, host.dp(24), 0, 0) })
         val gen = ++generation
         val db = host.repo.localDb
+        // The streak uses the same week start as the periods shown, not a separate DB read.
+        val ws = weekStart
         host.scope.launch {
             val loaded = try {
                 withContext(Dispatchers.IO) {
-                    db.historyPeriodSummary(lifterId, period, now, tz) to db.historyWeeklyStreak(lifterId, now, tz)
+                    val streak = HistoryCalendar.weeklyStreak(db.historyWorkoutDayKeys(lifterId, tz), HistoryCalendar.dayKey(now, tz), ws)
+                    db.historyPeriodSummary(lifterId, period, now, tz) to streak
                 }
             } catch (e: CancellationException) {
                 throw e

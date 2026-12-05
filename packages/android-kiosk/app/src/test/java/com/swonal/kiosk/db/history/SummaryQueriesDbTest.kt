@@ -118,6 +118,16 @@ class SummaryQueriesDbTest {
     }
 
     @Test
+    fun `unfinished period ends at now so a later-stamped workout is not counted yet`() = runBlocking {
+        seed()
+        // Stamped tomorrow (a restore or a skewed clock): inside this week but after now.
+        session("w5", at("2026-12-05 09:00")); set("a9", "w5", at("2026-12-05 09:05"))
+        val s = db.historyPeriodSummary(alex, week(now), now, ny)
+        assertEquals(now, s.window.currentUntilMs)
+        assertEquals(listOf(2, 5), listOf(s.current.totals.workouts, s.current.totals.sets))
+    }
+
+    @Test
     fun `a finished week is compared whole and an empty previous week shows a dash`() = runBlocking {
         seed()
         val lastWeek = week(at("2026-11-25 12:00"))
