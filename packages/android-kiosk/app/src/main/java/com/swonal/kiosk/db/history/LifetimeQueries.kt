@@ -3,6 +3,7 @@ package com.swonal.kiosk.db.history
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.history.HistoryCalendar
+import com.swonal.kiosk.model.Accessories
 import com.swonal.kiosk.util.IsoTime
 import java.util.Locale
 import java.util.TimeZone
@@ -91,7 +92,8 @@ object LifetimeRules {
     /**
      * Among exercises done in at least [MIN_WORKOUTS_FOR_IMPROVED] workouts, the biggest gain from
      * the best weight in the first of those workouts to the best weight of any of them. Only real
-     * gains count (bodyweight sets at 0 lb never gain); a tie goes to the bigger relative gain,
+     * gains count (bodyweight exercises are filtered out by the query; 0 lb sets never gain);
+     * a tie goes to the bigger relative gain,
      * then the name. Null when nothing improved.
      */
     fun mostImproved(rows: List<ExerciseWorkoutBest>): MostImproved? =
@@ -172,7 +174,10 @@ suspend fun SwonalDatabase.historyPrCountInRange(userId: String, fromMs: Long, u
     }
 }
 
-/** Each exercise's heaviest completed set (reps >= 1) per workout started in [fromMs, untilMs). */
+/**
+ * Each exercise's heaviest completed set (reps >= 1) per workout started in [fromMs, untilMs).
+ * Bodyweight exercises (by their catalog accessory) are left out: their logged weight isn't a load.
+ */
 suspend fun SwonalDatabase.historyExerciseWorkoutBests(userId: String, fromMs: Long, untilMs: Long): List<ExerciseWorkoutBest> =
     withDb { c ->
         c.prepare(
@@ -180,6 +185,7 @@ suspend fun SwonalDatabase.historyExerciseWorkoutBests(userId: String, fromMs: L
             SELECT sl.exercise_id, ex.name, ws.id, ws.started_at, MAX(sl.weight_lb)
             $LIFETIME_OWN_SETS
               AND sl.reps_completed >= 1
+              AND UPPER(COALESCE(ex.accessory, '')) <> '${Accessories.BODYWEIGHT}'
               AND ws.started_at >= ? AND ws.started_at < ?
             GROUP BY sl.exercise_id, ws.id
             """.trimIndent()

@@ -102,9 +102,14 @@ private class LifetimePanel(
             }
             renderLifetime(stats)
             // The picker reaches back to the first year with a workout.
-            val earliest = stats.years.firstOrNull() ?: currentYear
-            if (earliest != firstYear) {
-                firstYear = minOf(earliest, currentYear)
+            firstYear = minOf(stats.years.firstOrNull() ?: currentYear, currentYear)
+            // A year kept from another lifter can be before this lifter's first workout: clamp it.
+            val clamped = year.coerceIn(firstYear, currentYear)
+            if (clamped != year) {
+                year = clamped
+                onYearChange(if (year == currentYear) null else year)
+                loadYear()
+            } else {
                 renderYearControls()
             }
         }

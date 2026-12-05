@@ -22,7 +22,7 @@ class LifetimeQueriesDbTest {
     private val taylor = runBlocking { db.createUser("Taylor").id }
     private val press = runBlocking { db.createExercise("Lifetime Press", "Chest").id }
     private val squat = runBlocking { db.createExercise("Lifetime Squat", "Legs").id }
-    private val pullUp = runBlocking { db.createExercise("Lifetime Pull-up", "Back").id }
+    private val pullUp = runBlocking { db.createExercise("Lifetime Pull-up", "Back", accessory = "BODYWEIGHT").id }
 
     @AfterEach
     fun close() = db.close()
@@ -200,10 +200,10 @@ class LifetimeQueriesDbTest {
         }
         // Press: 100 -> 110 -> 105 across three workouts: +10.
         // Squat: 100 -> 200 in only two workouts: excluded despite the bigger gain.
-        // Pull-up: bodyweight (0 lb) three times: never "improves".
+        // Pull-up: a bodyweight exercise, even logged with a weight (0 -> 50), never "improves".
         workout(at(2026, 1, 5), press to 100.0, press to 95.0, squat to 100.0, pullUp to 0.0)
-        workout(at(2026, 2, 5), press to 110.0, squat to 200.0, pullUp to 0.0)
-        workout(at(2026, 3, 5), press to 105.0, pullUp to 0.0)
+        workout(at(2026, 2, 5), press to 110.0, squat to 200.0, pullUp to 50.0)
+        workout(at(2026, 3, 5), press to 105.0, pullUp to 20.0)
         // A heavier press the year before doesn't change this year's gain.
         workout(at(2025, 6, 5), press to 300.0, squat to 100.0, squat to 100.0)
 
