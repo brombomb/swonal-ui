@@ -76,5 +76,17 @@ export async function ensureTemplateColumns(
     }
   }
   if (added.length > 0) log(`[schema] added WorkoutTemplate columns: ${added.join(', ')}`);
+  // The index behind lastCompletedAt (WorkoutSession @@index([templateId, completedAt])), as
+  // `db push` names it. IF NOT EXISTS: the other process may add it at the same time.
+  const sessions = await client.$queryRawUnsafe<Array<{ name: string }>>('PRAGMA table_info("WorkoutSession")');
+  const index = await client.$queryRawUnsafe<Array<{ name: string }>>(
+    `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'WorkoutSession_templateId_completedAt_idx'`
+  );
+  if (sessions.length > 0 && index.length === 0) {
+    await client.$executeRawUnsafe(
+      'CREATE INDEX IF NOT EXISTS "WorkoutSession_templateId_completedAt_idx" ON "WorkoutSession"("templateId", "completedAt")'
+    );
+    log('[schema] added index WorkoutSession_templateId_completedAt_idx');
+  }
   return added;
 }

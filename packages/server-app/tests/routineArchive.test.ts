@@ -405,6 +405,7 @@ describe('WorkoutTemplate.archivedAt added at startup (no prisma db push)', () =
     });
     db = new PrismaClient({ datasources: { db: { url } } });
     await db.$executeRawUnsafe('ALTER TABLE "WorkoutTemplate" DROP COLUMN "archivedAt"');
+    await db.$executeRawUnsafe('DROP INDEX "WorkoutSession_templateId_completedAt_idx"');
     await db.$executeRawUnsafe(`INSERT INTO "User" ("id", "name", "createdAt", "updatedAt") VALUES ('u1', 'Old', 1000, 1000)`);
     await db.$executeRawUnsafe(
       `INSERT INTO "WorkoutTemplate" ("id", "userId", "name", "blocksJson", "createdAt", "updatedAt") VALUES ('t1', 'u1', 'Old routine', '[]', 1000, 1000)`
@@ -423,6 +424,10 @@ describe('WorkoutTemplate.archivedAt added at startup (no prisma db push)', () =
       archivedAt: null,
     });
     expect(await ensureTemplateColumns(db, () => {})).toEqual([]);
+    const index = await db.$queryRawUnsafe<Array<{ name: string }>>(
+      `SELECT name FROM sqlite_master WHERE type = 'index' AND name = 'WorkoutSession_templateId_completedAt_idx'`
+    );
+    expect(index).toHaveLength(1);
   });
 
   it('leaves nothing for `prisma db push` to change', () => {

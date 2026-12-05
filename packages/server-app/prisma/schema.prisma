@@ -136,6 +136,9 @@ model WorkoutSession {
   totalVolume Float            @default(0.0)
   updatedAt   DateTime         @default(now()) @updatedAt
   setLogs     SetLog[]
+
+  // Each routine's last completed session ("Recently done", lastCompletedAt in every routine list).
+  @@index([templateId, completedAt])
 }
 
 model SetLog {
