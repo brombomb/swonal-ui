@@ -1,6 +1,5 @@
 package com.swonal.kiosk.ui.history
 
-import com.swonal.kiosk.model.PrHit
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -118,25 +117,25 @@ class PrCelebrationTest {
         assertTrue(ev.detail.startsWith("Exercise · "))
     }
 
+
     @Test
-    fun summaryListsStarterPrsFirstThenEachPartnerLabelled() {
-        fun hit(ex: String, uid: String, name: String?) = PrHit(ex, 100.0, 90.0, 5, uid, name)
-        val hits = listOf(
-            hit("Bench Press", "taylor", "Taylor"),
-            hit("Squat", "alex", "Alex"),
-            hit("Row", "sam", " "),
-            hit("Curl", "taylor", "Taylor"),
-            hit("Old", "", null)
-        )
-        val lines = PrCelebration.summaryLines(hits, starterUserId = "alex")
-        assertEquals(listOf("Squat", "Old", "Bench Press", "Curl", "Row"), lines.map { it.hit.exerciseName })
-        assertEquals(listOf(null, null, "Taylor", "Taylor", "Partner"), lines.map { it.lifterLabel })
+    fun bodyweightPrIsAboutRepsWhateverTheLoad() {
+        // PR log rule: a bodyweight exercise's record is the most reps; a lighter load with more reps is a PR.
+        val ev = PrCelebration.eventFor(
+            set(weightLb = 20.0, reps = 15, prevW = 40.0, prevR = 12).copy(exerciseName = "Push-Up", bodyweight = true)
+        ) as PrCelebration.Celebrate
+        assertEquals("Push-Up · 15 reps · +3 reps", ev.detail)
+        // Heavier but the same reps would not be a PR; if reported, no weight gain is claimed.
+        assertNull(PrCelebration.repGainText(15, 15))
+        assertEquals("+1 rep", PrCelebration.repGainText(14, 15))
+        assertNull(PrCelebration.repGainText(null, 15))
     }
 
     @Test
-    fun summaryWithoutPartnersHasNoLabels() {
-        val lines = PrCelebration.summaryLines(listOf(PrHit("Squat", 1.0, 1.0, 1, "alex", "Alex")), "alex")
-        assertEquals(listOf<String?>(null), lines.map { it.lifterLabel })
-        assertTrue(PrCelebration.summaryLines(emptyList(), "alex").isEmpty())
+    fun bodyweightIsTheAttachment() {
+        assertTrue(PrCelebration.isBodyweight("BODYWEIGHT"))
+        assertTrue(PrCelebration.isBodyweight("bodyweight"))
+        assertTrue(!PrCelebration.isBodyweight("HANDLES"))
+        assertTrue(!PrCelebration.isBodyweight(null))
     }
 }

@@ -8,7 +8,6 @@ import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.swonal.kiosk.model.PrHit
-import com.swonal.kiosk.ui.history.PrCelebration
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WorkoutSession
@@ -126,9 +125,7 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
             content.addView(row)
         }
 
-        // Every PR of the workout: the starter's, then each partner's labelled with their name.
-        val prLines = PrCelebration.summaryLines(prHits, session.userId)
-        if (prLines.isNotEmpty()) {
+        if (prHits.isNotEmpty()) {
             val prCard = LinearLayout(requireContext()).apply {
                 orientation = LinearLayout.VERTICAL
                 background = p.accentMutedDrawable(d, 14f, 1.5f, interactive = false)
@@ -142,14 +139,14 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
                 }
             }
             prCard.addView(TextView(requireContext()).apply {
-                text = "PERSONAL RECORDS BROKEN (${prLines.size})"
+                text = "PERSONAL RECORDS BROKEN (${prHits.size})"
                 textSize = 11.5f
                 typeface = SwonalFonts.interExtraBold(requireContext())
                 setTextColor(p.accentInk)
             })
-            prLines.forEach { (hit, lifter) ->
+            prHits.forEach { hit ->
                 prCard.addView(TextView(requireContext()).apply {
-                    text = (lifter?.let { "$it · " } ?: "") + "${hit.exerciseName} — Est 1RM ${Units.formatCompactWeight(hit.oneRepMaxEst, unit)} $unit (${Units.formatCompactWeight(hit.weightLb, unit)} × ${hit.reps})"
+                    text = "${hit.exerciseName} — Est 1RM ${Units.formatCompactWeight(hit.oneRepMaxEst, unit)} $unit (${Units.formatCompactWeight(hit.weightLb, unit)} × ${hit.reps})"
                     textSize = 12.5f
                     typeface = SwonalFonts.monoBold(requireContext())
                     fontFeatureSettings = "tnum"

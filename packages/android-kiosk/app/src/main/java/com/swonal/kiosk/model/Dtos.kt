@@ -594,9 +594,7 @@ data class PrHit(
     val weightLb: Double,
     val reps: Int,
     /** Who set it (partner mode collects several lifters' PRs in one session); "" = unknown. */
-    val userId: String = "",
-    /** The lifter's name when the hit was recorded (labels a partner's PR on the summary). */
-    val lifterName: String? = null
+    val userId: String = ""
 )
 
 /** The PRs [userId] set themself; a hit with no recorded lifter counts as theirs. */

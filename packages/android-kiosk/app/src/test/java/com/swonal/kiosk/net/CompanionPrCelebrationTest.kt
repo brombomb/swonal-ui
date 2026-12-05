@@ -128,7 +128,6 @@ class CompanionPrCelebrationTest {
 
                 val hits = repo.uiStateFlow.value.sessionPrHits
                 assertEquals(listOf("Bench Press" to alex), hits.map { it.exerciseName to it.userId })
-                assertEquals("Alex", hits.single().lifterName)
                 assertTrue(effects.none { it is KioskEffect.ShowMessage })
 
                 // Locked kiosk: nothing shown or announced, but the PR still joins the workout's summary.

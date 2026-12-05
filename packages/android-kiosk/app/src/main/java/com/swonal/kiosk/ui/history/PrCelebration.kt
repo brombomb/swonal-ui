@@ -1,6 +1,6 @@
 package com.swonal.kiosk.ui.history
 
-import com.swonal.kiosk.model.PrHit
+import com.swonal.kiosk.model.Accessories
 import com.swonal.kiosk.model.Units
 import java.util.Locale
 import kotlin.math.abs
@@ -45,6 +45,8 @@ object PrCelebration {
      */
     data class LoggedSet(
         val exerciseName: String,
+        /** A bodyweight exercise: its PR is the most reps, whatever the load (PR log rule). */
+        val bodyweight: Boolean = false,
         val weightLb: Double,
         val reps: Int,
         val unit: String,
@@ -65,8 +67,9 @@ object PrCelebration {
                 headline = if (lifter != null) "New PR for $lifter!" else "New PR!",
                 detail = listOfNotNull(
                     exercise,
-                    liftText(set.weightLb, set.reps, set.unit),
-                    gainText(set.previousBestWeightLb, set.previousBestReps, set.weightLb, set.reps, set.unit)
+                    if (set.bodyweight) repsText(set.reps) else liftText(set.weightLb, set.reps, set.unit),
+                    if (set.bodyweight) repGainText(set.previousBestReps, set.reps)
+                    else gainText(set.previousBestWeightLb, set.previousBestReps, set.weightLb, set.reps, set.unit)
                 ).joinToString(SEPARATOR),
                 accentHex = set.accentHex
             )
@@ -78,25 +81,9 @@ object PrCelebration {
         }
     }
 
-    /** One PR on the post-workout summary; [lifterLabel] is set for a partner's PR (not the starter's). */
-    data class SummaryLine(val hit: PrHit, val lifterLabel: String?)
-
-    /**
-     * Every PR of the workout for the post-workout summary: the starter's own first (unlabelled, like
-     * the KPIs above it), then each partner's, labelled with their name, in the order they were set.
-     * A hit with no lifter (older saved state) counts as the starter's.
-     */
-    fun summaryLines(hits: List<PrHit>, starterUserId: String): List<SummaryLine> {
-        val (own, partners) = hits.partition { it.userId.isEmpty() || it.userId == starterUserId }
-        return own.map { SummaryLine(it, null) } +
-            partners.groupBy { it.userId }.values.flatten().map {
-                SummaryLine(it, it.lifterName?.trim()?.takeIf { n -> n.isNotEmpty() } ?: "Partner")
-            }
-    }
-
     /** "110 lb × 8"; a bodyweight set (no load) is "15 reps". */
     fun liftText(weightLb: Double, reps: Int, unit: String): String =
-        if (isBodyweight(weightLb)) repsText(reps)
+        if (isUnloaded(weightLb)) repsText(reps)
         else "${Units.formatCompactWeight(weightLb, unit)} ${unitLabel(unit)} × $reps"
 
     /**
@@ -118,6 +105,13 @@ object PrCelebration {
         }
     }
 
+    /** A bodyweight PR's gain: "+3 reps" over the old best, whatever either set's load. */
+    fun repGainText(previousReps: Int?, reps: Int): String? =
+        previousReps?.takeIf { reps > it }?.let { "+${repsText(reps - it)}" }
+
+    /** The PR log's bodyweight test: the exercise's attachment is BODYWEIGHT. */
+    fun isBodyweight(accessory: String?): Boolean = accessory.equals(Accessories.BODYWEIGHT, ignoreCase = true)
+
     private fun formatGain(value: Double): String =
         String.format(Locale.US, "%.1f", value).removeSuffix(".0")
 
@@ -125,7 +119,7 @@ object PrCelebration {
 
     private fun unitLabel(unit: String): String = if (Units.isKg(unit)) "kg" else "lb"
 
-    private fun isBodyweight(weightLb: Double): Boolean = weightLb <= WEIGHT_EPSILON
+    private fun isUnloaded(weightLb: Double): Boolean = weightLb <= WEIGHT_EPSILON
 
     const val SEPARATOR = " · "
     private const val WEIGHT_EPSILON = 1e-6

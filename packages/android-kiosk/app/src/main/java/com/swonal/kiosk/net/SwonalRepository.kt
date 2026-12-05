@@ -4302,7 +4302,7 @@ class SwonalRepository(
                 _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.PERSONAL_RECORD))
                 duckMusicForCue(1800)
                 val est1Rm = Units.estimateEpley1Rm(telemetry.targetWeightLb, reps)
-                val hit = PrHit(exercise.name, est1Rm, telemetry.targetWeightLb, reps, userId = user.id, lifterName = user.name)
+                val hit = PrHit(exercise.name, est1Rm, telemetry.targetWeightLb, reps, userId = user.id)
                 _uiStateFlow.update {
                     it.copy(
                         lastPrBanner = exercise.name,
@@ -4320,7 +4320,7 @@ class SwonalRepository(
             }
             // PR 13: celebration overlay / "First time!" note (sound and music dip stay above).
             // From the saved set: the engine clamps the weight and caps reps, and the PR log judged those.
-            celebrationFor(ui, user, exercise.name, resp.setLog.weightLb, resp.setLog.repsCompleted, resp)?.let {
+            celebrationFor(ui, user, exercise.name, exercise.accessory, resp.setLog.weightLb, resp.setLog.repsCompleted, resp)?.let {
                 _effectsFlow.tryEmit(KioskEffect.CelebratePr(it))
             }
 
@@ -4947,12 +4947,13 @@ class SwonalRepository(
         // A set added to an older workout isn't "just lifted": no overlay mid-way through today's.
         if (set.sessionId != ui.sessionState.activeSessionId) return
         val lifter = ui.users.firstOrNull { it.id == set.userId } ?: return
-        val exerciseName = ui.exercises.firstOrNull { it.id == set.exerciseId }?.name
-            ?: set.exercise?.name ?: return
+        val exercise = ui.exercises.firstOrNull { it.id == set.exerciseId }
+        val exerciseName = exercise?.name ?: set.exercise?.name ?: return
+        val accessory = exercise?.accessory ?: set.exercise?.accessory
         if (resp.newPr) {
             val hit = PrHit(
                 exerciseName, Units.estimateEpley1Rm(set.weightLb, set.repsCompleted), set.weightLb,
-                set.repsCompleted, userId = lifter.id, lifterName = lifter.name
+                set.repsCompleted, userId = lifter.id
             )
             // Re-checked inside the update: the workout may have finished (and another started) since.
             _uiStateFlow.update {
@@ -4960,7 +4961,7 @@ class SwonalRepository(
             }
         }
         if (kioskLocked) return
-        celebrationFor(ui, lifter, exerciseName, set.weightLb, set.repsCompleted, resp)?.let {
+        celebrationFor(ui, lifter, exerciseName, accessory, set.weightLb, set.repsCompleted, resp)?.let {
             _effectsFlow.tryEmit(KioskEffect.CelebratePr(it))
         }
     }
@@ -4970,6 +4971,7 @@ class SwonalRepository(
         ui: KioskUiState,
         lifter: User,
         exerciseName: String,
+        accessory: String?,
         weightLb: Double,
         reps: Int,
         resp: SetLogResponse
@@ -4978,6 +4980,7 @@ class SwonalRepository(
         return PrCelebration.eventFor(
             PrCelebration.LoggedSet(
                 exerciseName = exerciseName,
+                bodyweight = PrCelebration.isBodyweight(accessory),
                 weightLb = weightLb,
                 reps = reps,
                 unit = lifter.weightUnit,
