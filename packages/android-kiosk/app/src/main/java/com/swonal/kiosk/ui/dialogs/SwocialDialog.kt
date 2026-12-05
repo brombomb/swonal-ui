@@ -529,15 +529,20 @@ class SwocialDialog : BaseSwonalDialog() {
                     "These posts belong to workouts that no longer exist on this Tonal:\n\n$lines\n\n" +
                         "Your relays are asked to delete them. Most do; a copy someone already saved may remain."
                 )
-                .setPositiveButton("Retract") { _, _ -> retractOrphanPosts(uid, report.orphans.map { it.sessionId }.toSet()) }
+                .setPositiveButton("Retract") { _, _ ->
+                    retractOrphanPosts(uid, report.orphans.map { it.sessionId }.toSet(), report.orphans.flatMap { it.eventIds }.toSet())
+                }
                 .setNegativeButton("Cancel", null)
                 .show()
         }
     }
 
-    private fun retractOrphanPosts(uid: String, sessionIds: Set<String>) {
+    /** Retracts exactly the posts the confirm dialog listed (no second relay query). */
+    private fun retractOrphanPosts(uid: String, sessionIds: Set<String>, eventIds: Set<String>) {
         viewLifecycleOwner.lifecycleScope.launch {
-            val res = runCatching { repo.localNostr.retractOrphanWorkoutPosts(uid, dryRun = false, onlySessionIds = sessionIds) }
+            val res = runCatching {
+                repo.localNostr.retractOrphanWorkoutPosts(uid, dryRun = false, onlySessionIds = sessionIds, knownEventIds = eventIds)
+            }
             if (!isAdded) return@launch
             res.onSuccess { report ->
                 val r = report.retraction
@@ -545,7 +550,8 @@ class SwocialDialog : BaseSwonalDialog() {
                     "Nothing to retract."
                 } else {
                     "Retracted ${r.sessionIds.size}: ${r.relaysOk} of ${r.relayResults.size} relays accepted." +
-                        if (r.relaysOk == 0) " Will retry on the next sync." else ""
+                        (if (r.relaysOk < r.relayResults.size) " The others are retried on later syncs." else "") +
+                        (if (report.ignoredSessionIds.isNotEmpty()) " ${report.ignoredSessionIds.size} skipped." else "")
                 }
                 Toast.makeText(requireContext(), msg, Toast.LENGTH_LONG).show()
                 loadSwocialData()

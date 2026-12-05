@@ -74,6 +74,25 @@ class NostrDeletionsTest {
     }
 
     @Test
+    fun `a later request by someone else naming the same id does not undo the author's deletion`() {
+        val mine = workoutPost(alice, "s1")
+        val byId = NostrCrypto.signEvent(alice, 5, listOf(listOf("e", mine.id)), "", 1_700_000_100L)
+        val bobLater = NostrCrypto.signEvent(bob, 5, listOf(listOf("e", mine.id)), "", 1_700_000_200L)
+        assertTrue(NostrDeletions.Index(listOf(byId, bobLater)).isDeleted(mine))
+        assertTrue(NostrDeletions.Index(listOf(bobLater, byId)).isDeleted(mine))
+    }
+
+    @Test
+    fun `session ids and event ids are read back from a request`() {
+        val post = workoutPost(alice, "s1")
+        val req = NostrDeletions.signDeletion(alice, listOf(NostrDeletions.Target(post.id, 30101, "swonal-session-s1")), "deleted workout")
+        assertEquals(listOf("s1"), NostrDeletions.workoutSessionIdsIn(req))
+        assertEquals(listOf(post.id), NostrDeletions.eventIdsIn(req))
+        assertTrue(NostrDeletions.covers(req, post))
+        assertFalse(NostrDeletions.covers(req, workoutPost(alice, "s2")))
+    }
+
+    @Test
     fun `address deletion covers older versions, not a version posted after it`() {
         val req = NostrDeletions.signDeletion(alice, listOf(NostrDeletions.Target(null, 30101, "swonal-session-s1")), "deleted workout", 1_700_000_100L)
         val index = NostrDeletions.Index(listOf(req))

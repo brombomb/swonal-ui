@@ -1,31 +1,76 @@
 package com.swonal.kiosk.db
 
+import com.swonal.kiosk.model.SwonalJson
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+
 // --- Swocial (Nostr) deletion requests and the friend_activities rows they remove ---
 
-/** A stored NIP-09 deletion request (kind 5). [relaysOk] counts relays that accepted ours. */
+/**
+ * A stored NIP-09 deletion request (kind 5). [relayStatus]: relay -> its last answer to ours ("ok",
+ * "rejected: ...", "no reply", "unreachable", "error: ..."); an "ok" is never replaced. [attempts]
+ * counts sends (the first included); [lastAttemptMs] is when the last one went out.
+ */
 data class StoredNostrDeletion(
     val id: String,
     val authorPubkeyHex: String,
     val createdAtSec: Long,
     val eventJson: String,
     val own: Boolean,
-    val relaysOk: Int
-)
+    val relayStatus: Map<String, String>,
+    val attempts: Int,
+    val lastAttemptMs: Long
+) {
+    val relaysOk: Int get() = relayStatus.values.count { it == RELAY_STATUS_OK }
 
-/** Stores [id] once; a later save of the same request keeps the highest relay count. */
+    companion object {
+        const val RELAY_STATUS_OK = "ok"
+    }
+}
+
+private fun decodeStatus(json: String): Map<String, String> =
+    runCatching { SwonalJson.decodeFromString(MapSerializer(String.serializer(), String.serializer()), json) }.getOrDefault(emptyMap())
+
+private fun encodeStatus(status: Map<String, String>): String =
+    SwonalJson.encodeToString(MapSerializer(String.serializer(), String.serializer()), status)
+
+/** Merges [update] into [current]: an "ok" stays "ok"; anything else takes the newer answer. */
+internal fun mergeRelayStatus(current: Map<String, String>, update: Map<String, String>): Map<String, String> {
+    val out = LinkedHashMap(current)
+    for ((relay, status) in update) {
+        if (out[relay] == StoredNostrDeletion.RELAY_STATUS_OK) continue
+        out[relay] = status
+    }
+    return out
+}
+
+/** Stores request [id] once. A save of one we already have only merges [relayStatus] into it. */
 suspend fun SwonalDatabase.saveNostrDeletion(
     id: String,
     authorPubkeyHex: String,
     createdAtSec: Long,
     eventJson: String,
     own: Boolean,
-    relaysOk: Int
+    relayStatus: Map<String, String> = emptyMap()
 ) = withTx { c ->
+    val existing = c.prepare("SELECT relay_status_json FROM nostr_deletions WHERE id = ?").useStmt { s ->
+        s.bindText(1, id)
+        if (s.step()) s.getText(0) else null
+    }
+    if (existing != null) {
+        if (relayStatus.isNotEmpty()) {
+            c.prepare("UPDATE nostr_deletions SET relay_status_json = ? WHERE id = ?").useStmt { s ->
+                s.bindText(1, encodeStatus(mergeRelayStatus(decodeStatus(existing), relayStatus)))
+                s.bindText(2, id)
+                s.step()
+            }
+        }
+        return@withTx
+    }
     c.prepare(
         """
-        INSERT INTO nostr_deletions(id, author_pubkey_hex, created_at_sec, event_json, own, relays_ok, received_at_ms)
-        VALUES (?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT(id) DO UPDATE SET relays_ok = MAX(nostr_deletions.relays_ok, excluded.relays_ok)
+        INSERT INTO nostr_deletions(id, author_pubkey_hex, created_at_sec, event_json, own, relay_status_json, attempts, last_attempt_ms, received_at_ms)
+        VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?)
         """.trimIndent()
     ).useStmt { s ->
         s.bindText(1, id)
@@ -33,17 +78,23 @@ suspend fun SwonalDatabase.saveNostrDeletion(
         s.bindLong(3, createdAtSec)
         s.bindText(4, eventJson)
         s.bindInt(5, if (own) 1 else 0)
-        s.bindInt(6, relaysOk)
+        s.bindText(6, encodeStatus(relayStatus))
         s.bindLong(7, System.currentTimeMillis())
         s.step()
     }
     Unit
 }
 
-suspend fun SwonalDatabase.setNostrDeletionRelaysOk(id: String, relaysOk: Int) = withTx { c ->
-    c.prepare("UPDATE nostr_deletions SET relays_ok = MAX(relays_ok, ?) WHERE id = ?").useStmt { s ->
-        s.bindInt(1, relaysOk)
-        s.bindText(2, id)
+/** Records one send of request [id]: merges the relays' answers and counts the attempt. */
+suspend fun SwonalDatabase.recordNostrDeletionSend(id: String, results: Map<String, String>, nowMs: Long = System.currentTimeMillis()) = withTx { c ->
+    val current = c.prepare("SELECT relay_status_json FROM nostr_deletions WHERE id = ?").useStmt { s ->
+        s.bindText(1, id)
+        if (s.step()) s.getText(0) else null
+    } ?: return@withTx
+    c.prepare("UPDATE nostr_deletions SET relay_status_json = ?, attempts = attempts + 1, last_attempt_ms = ? WHERE id = ?").useStmt { s ->
+        s.bindText(1, encodeStatus(mergeRelayStatus(decodeStatus(current), results)))
+        s.bindLong(2, nowMs)
+        s.bindText(3, id)
         s.step()
     }
     Unit
@@ -51,7 +102,7 @@ suspend fun SwonalDatabase.setNostrDeletionRelaysOk(id: String, relaysOk: Int) =
 
 suspend fun SwonalDatabase.listNostrDeletions(): List<StoredNostrDeletion> = withDb { c ->
     c.prepare(
-        "SELECT id, author_pubkey_hex, created_at_sec, event_json, own, relays_ok FROM nostr_deletions ORDER BY created_at_sec ASC"
+        "SELECT id, author_pubkey_hex, created_at_sec, event_json, own, relay_status_json, attempts, last_attempt_ms FROM nostr_deletions ORDER BY created_at_sec ASC"
     ).useStmt { s ->
         val out = mutableListOf<StoredNostrDeletion>()
         while (s.step()) {
@@ -61,7 +112,9 @@ suspend fun SwonalDatabase.listNostrDeletions(): List<StoredNostrDeletion> = wit
                 createdAtSec = s.getLong(2),
                 eventJson = s.getText(3),
                 own = s.getInt(4) != 0,
-                relaysOk = s.getInt(5)
+                relayStatus = decodeStatus(s.getText(5)),
+                attempts = s.getInt(6),
+                lastAttemptMs = s.getLong(7)
             )
         }
         out
@@ -115,8 +168,9 @@ suspend fun SwonalDatabase.deleteFriendActivitiesByEventIds(eventIds: Collection
 }
 
 /**
- * The ids among [sessionIds] that still exist as workout sessions (any lifter). A session carrying
- * a deletion mark (`deleted_at_ms`, where the schema has that column) counts as gone.
+ * The ids among [sessionIds] that still exist as workout sessions (any lifter; a prepared row counts).
+ * Sessions are deleted outright today; if the schema gains a deletion mark (`deleted_at_ms`, as the
+ * History delete work proposes), a marked session counts as gone.
  */
 suspend fun SwonalDatabase.existingSessionIds(sessionIds: Collection<String>): Set<String> = withDb { c ->
     val ids = sessionIds.distinct()

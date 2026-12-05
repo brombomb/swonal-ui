@@ -83,13 +83,32 @@ object NostrDeletions {
         return NostrCrypto.signEvent(privKeyHex, KIND_DELETION, deletionTags(pubkey, targets), reason, createdAtSec)
     }
 
+    /** Session ids a request of ours names through workout `a` tags. */
+    fun workoutSessionIdsIn(req: NostrSignedEvent): List<String> =
+        req.tags.filter { it.size >= 2 && it[0] == "a" }
+            .mapNotNull { tag ->
+                val parts = tag[1].split(":", limit = 3)
+                if (parts.size == 3 && parts[0] == LocalNostrSwocialEngine.KIND_WORKOUT.toString() && parts[2].startsWith(WORKOUT_D_PREFIX)) {
+                    parts[2].removePrefix(WORKOUT_D_PREFIX)
+                } else {
+                    null
+                }
+            }
+
+    fun eventIdsIn(req: NostrSignedEvent): List<String> =
+        req.tags.filter { it.size >= 2 && it[0] == "e" }.map { it[1] }
+
+    /** True if the single request [req] deletes [ev] (same rules as [Index]). */
+    fun covers(req: NostrSignedEvent, ev: NostrSignedEvent): Boolean = Index(listOf(req)).isDeleted(ev)
+
     /**
-     * What a set of deletion requests deletes. Only requests whose signature checks out are used, and
-     * each only for posts by its own author.
+     * What a set of deletion requests deletes. Each request counts only for posts by its own author.
+     * Signatures are not checked here: every caller verifies a request before storing it (or signed
+     * it itself), so pass only verified requests.
      */
     class Index(requests: List<NostrSignedEvent>) {
-        /** event id -> author who deleted it. */
-        private val deletedIds = HashMap<String, String>()
+        /** event id -> authors whose requests name it (only the post's own author counts). */
+        private val deletedIds = HashMap<String, MutableSet<String>>()
         /** address -> latest `created_at` of a request deleting it. */
         private val deletedAddresses = HashMap<String, Long>()
 
@@ -100,7 +119,7 @@ object NostrDeletions {
                 for (tag in req.tags) {
                     if (tag.size < 2) continue
                     when (tag[0]) {
-                        "e" -> deletedIds[tag[1].lowercase(Locale.US)] = author
+                        "e" -> deletedIds.getOrPut(tag[1].lowercase(Locale.US)) { mutableSetOf() }.add(author)
                         "a" -> {
                             val parts = tag[1].split(":", limit = 3)
                             if (parts.size == 3 && parts[1].lowercase(Locale.US) == author) {
@@ -118,7 +137,7 @@ object NostrDeletions {
 
         fun isDeleted(eventId: String, authorPubkeyHex: String, kind: Int, dTag: String?, createdAtSec: Long): Boolean {
             val author = authorPubkeyHex.lowercase(Locale.US)
-            if (deletedIds[eventId.lowercase(Locale.US)] == author) return true
+            if (deletedIds[eventId.lowercase(Locale.US)]?.contains(author) == true) return true
             if (dTag != null && isAddressable(kind)) {
                 val until = deletedAddresses[address(kind, author, dTag)]
                 if (until != null && createdAtSec <= until) return true
