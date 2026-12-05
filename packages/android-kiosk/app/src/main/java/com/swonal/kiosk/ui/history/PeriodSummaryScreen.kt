@@ -22,7 +22,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -65,6 +64,9 @@ internal class PeriodSummaryPanel(
     private val tz: TimeZone = TimeZone.getDefault()
     private var generation = 0
 
+    /** The week start the shown summary was built with; compared on every emission, so no change is missed. */
+    private var loadedWeekStart = 0
+
     /** The lifter's week start as the repository has it now (sync can change it while History is open). */
     private val weekStart: Int
         get() = HistoryCalendar.resolveWeekStart(host.repo.uiStateFlow.value.users.firstOrNull { it.id == lifterId }?.weekStart)
@@ -95,8 +97,10 @@ internal class PeriodSummaryPanel(
     }
 
     /**
-     * Reloads (same kind and anchor) when the lifter's week start changes, e.g. after a sync pull.
-     * Runs only while the panel is on screen, so tab and lifter switches don't pile up collectors.
+     * Reloads (same kind and anchor) when the lifter's week start differs from the one shown, e.g.
+     * after a sync pull. Runs only while the panel is on screen, so tab and lifter switches don't
+     * pile up collectors; the StateFlow replays its value on (re)attach, so a change made while the
+     * panel was detached, or between a load and the collector starting, is still caught.
      */
     private fun watchWeekStart() {
         var job: Job? = null
@@ -105,10 +109,9 @@ internal class PeriodSummaryPanel(
                 job?.cancel()
                 job = host.scope.launch {
                     host.repo.uiStateFlow
-                        .map { ui -> ui.users.firstOrNull { it.id == lifterId }?.weekStart }
+                        .map { ui -> HistoryCalendar.resolveWeekStart(ui.users.firstOrNull { it.id == lifterId }?.weekStart) }
                         .distinctUntilChanged()
-                        .drop(1)
-                        .collect { refresh() }
+                        .collect { if (it != loadedWeekStart) refresh() }
                 }
             }
 
@@ -119,19 +122,20 @@ internal class PeriodSummaryPanel(
         })
     }
 
-    private fun currentPeriod(nowMs: Long): HistoryCalendar.Period =
-        HistoryCalendar.periodContaining(kind, anchorMs ?: nowMs, tz, weekStart)
+    private fun currentPeriod(nowMs: Long, ws: Int = weekStart): HistoryCalendar.Period =
+        HistoryCalendar.periodContaining(kind, anchorMs ?: nowMs, tz, ws)
 
     private fun refresh() {
         val now = System.currentTimeMillis()
-        val period = currentPeriod(now)
+        // The periods and the streak use this one week start, not a separate DB read.
+        val ws = weekStart
+        loadedWeekStart = ws
+        val period = currentPeriod(now, ws)
         renderControls(period, now)
         body.removeAllViews()
         body.addView(mutedText("Loading…", 14f).apply { setPadding(0, host.dp(24), 0, 0) })
         val gen = ++generation
         val db = host.repo.localDb
-        // The streak uses the same week start as the periods shown, not a separate DB read.
-        val ws = weekStart
         host.scope.launch {
             val loaded = try {
                 withContext(Dispatchers.IO) {
