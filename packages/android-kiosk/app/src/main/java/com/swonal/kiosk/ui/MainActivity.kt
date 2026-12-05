@@ -1015,7 +1015,8 @@ class MainActivity : AppCompatActivity() {
                             is KioskEffect.ConfirmReps -> {
                                 showDialogOnce("rep_count") { RepCountDialog.newInstance(effect.suggestedReps) }
                             }
-                            is KioskEffect.CelebratePr -> {
+                            // Locked: nothing shown or announced (the scrim hides PRs; announcements would not be).
+                            is KioskEffect.CelebratePr -> if (!repo.uiStateFlow.value.authRequired) {
                                 val accent = effect.event.accentHex
                                     ?.let { ColorMath.parseHexColor(it, currentPalette.accentPrimary) }
                                     ?: currentPalette.accentPrimary
@@ -1250,6 +1251,7 @@ class MainActivity : AppCompatActivity() {
     private fun renderDiscreteUiState(ui: KioskUiState, telemetry: TelemetryFrame) {
         // 1. Opaque Auth Lock Privacy Scrim + Dialog
         binding.authLockScrim.visibility = if (ui.authRequired) View.VISIBLE else View.GONE
+        if (ui.authRequired) prCelebration?.dismiss()
         if (ui.authRequired) {
             showDialogOnce("auth_lock") { AuthLockDialog() }
         }
