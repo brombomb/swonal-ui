@@ -7,14 +7,20 @@ import com.swonal.kiosk.db.exportRestoreBundle
 import com.swonal.kiosk.db.getFriendActivityByEventId
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.model.AppStateResponse
+import com.swonal.kiosk.model.ArchivedFilter
 import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.NetworkInfo
 import com.swonal.kiosk.model.PersonalRecord
+import com.swonal.kiosk.model.RoutineSort
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutSession
 import com.swonal.kiosk.model.WorkoutTemplate
+import com.swonal.kiosk.net.REMOTE_FINISH_WEIGHT_ON
+import com.swonal.kiosk.net.REMOTE_FINISH_WEIGHT_UNKNOWN
+import com.swonal.kiosk.net.REMOTE_START_WEIGHT_ON
+import com.swonal.kiosk.net.REMOTE_START_WEIGHT_UNKNOWN
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.UrlSecurity
@@ -481,7 +487,19 @@ class EmbeddedApiRouter(
 
     private suspend fun handleTemplates(session: IHTTPSession, m: Method, segs: List<String>): Response {
         if (segs.size == 2 && m == Method.GET) {
-            val list = engine.listTemplates(queryParam(session, "userId"))
+            // Same options as the server app: ?archived=exclude|only|include (default include, so
+            // older clients still list every routine) and ?sort=newest|recent|name.
+            val archivedRaw = queryParam(session, "archived")
+            val sortRaw = queryParam(session, "sort")
+            val archived = if (archivedRaw.isNullOrBlank()) ArchivedFilter.INCLUDE else ArchivedFilter.fromWireOrNull(archivedRaw)
+            val sort = if (sortRaw.isNullOrBlank()) RoutineSort.NEWEST else RoutineSort.fromWireOrNull(sortRaw)
+            if (archived == null || sort == null) {
+                return server.jsonError(
+                    Status.BAD_REQUEST,
+                    "Invalid query: archived must be exclude, only or include; sort must be newest, recent or name"
+                )
+            }
+            val list = engine.listTemplates(queryParam(session, "userId"), archived, sort)
             return jsonOk(SwonalJson.encodeToString(ListSerializer(WorkoutTemplate.serializer()), list))
         }
         if (segs.size == 2 && m == Method.POST) {
@@ -509,11 +527,13 @@ class EmbeddedApiRouter(
             val queued = engine.queueTemplate(tplId, b?.get("userId")?.jsonPrimitive?.contentOrNull)
                 ?: return server.jsonError(Status.NOT_FOUND, "Template not found")
             repo.refreshAppState()
-            // If Tonal is idle (weight off and no active routine in progress), load immediately;
-            // otherwise keep it safely queued in the Kiosk banner so an active set is never interrupted.
-            val curUi = repo.uiStateFlow.value
-            if (!repo.telemetryFlow.value.weightEnabled && curUi.routineSteps.isEmpty()) {
-                repo.startQueuedWorkout()
+            // If Tonal is idle (no active routine in progress, and the weight may not be on), load
+            // immediately; otherwise keep it safely queued in the Kiosk banner so an active set is
+            // never interrupted. A remote client never turns the weight off: the start itself
+            // checks the weight (loadBlockedNow: it reads on, or a Weight On or handle press no
+            // frame has shown yet) and then leaves the workout queued.
+            if (repo.uiStateFlow.value.routineSteps.isEmpty()) {
+                repo.startQueuedWorkout(disengage = false)
             }
             repo.emitLocalBroadcast("workout_queued") {
                 put(
@@ -522,6 +542,14 @@ class EmbeddedApiRouter(
                 )
             }
             return jsonOk(SwonalJson.encodeToString(queued))
+        }
+        if (segs.size == 4 && (segs[3] == "archive" || segs[3] == "unarchive") && m == Method.POST) {
+            val updated = engine.setTemplateArchived(tplId, archived = segs[3] == "archive")
+                ?: return server.jsonError(Status.NOT_FOUND, "Template not found")
+            repo.refreshAppState()
+            repo.notifyDirtySync()
+            server.broadcastWsEvent("templates_updated")
+            return jsonOk(SwonalJson.encodeToString(WorkoutTemplate.serializer(), updated))
         }
         if (segs.size == 3 && (m == Method.PUT || m == Method.PATCH)) {
             val b = parseJsonBody(session)
@@ -562,7 +590,16 @@ class EmbeddedApiRouter(
             val uid = b["userId"]?.jsonPrimitive?.contentOrNull
                 ?: repo.uiStateFlow.value.activeUser?.id
                 ?: throw IllegalArgumentException("Missing userId")
-            val created = engine.createSession(uid, b["templateId"]?.jsonPrimitive?.contentOrNull)
+            val templateId = b["templateId"]?.jsonPrimitive?.contentOrNull
+            // A workout start, or a session for another lifter, switches what the kiosk shows (its session and
+            // lifter): refused while the weight may be on, checked again once it is made (createSessionUnlessLoaded).
+            val created = when (val r = repo.createSessionUnlessLoaded(uid, templateId)) {
+                is SwonalRepository.RemoteStart.Refused -> return server.jsonError(
+                    Status.CONFLICT,
+                    if (r.reason == SwonalRepository.RemoteRefusal.WEIGHT_ON) REMOTE_START_WEIGHT_ON else REMOTE_START_WEIGHT_UNKNOWN,
+                )
+                is SwonalRepository.RemoteStart.Created -> r.session
+            }
             repo.refreshAppState()
             repo.notifyDirtySync()
             return jsonOk(SwonalJson.encodeToString(WorkoutSession.serializer(), created), Status.CREATED)
@@ -572,8 +609,18 @@ class EmbeddedApiRouter(
             return logSetFromBody(sid, parseJsonBody(session))
         }
         if (segs.size == 4 && segs[3] == "complete" && m == Method.POST) {
-            val completed = engine.completeSession(sid)
-                ?: return server.jsonError(Status.NOT_FOUND, "Session not found")
+            // Finishing the workout the kiosk shows changes what it shows (and its attachment), and a
+            // remote client never turns the weight off for that: refused while the weight may be on
+            // (completeSessionUnlessLoaded). The kiosk's own Finish turns it off first; another
+            // session is finished as before.
+            val completed = when (val r = repo.completeSessionUnlessLoaded(sid)) {
+                is SwonalRepository.RemoteFinish.Refused -> return server.jsonError(
+                    Status.CONFLICT,
+                    if (r.reason == SwonalRepository.RemoteRefusal.WEIGHT_ON) REMOTE_FINISH_WEIGHT_ON else REMOTE_FINISH_WEIGHT_UNKNOWN,
+                )
+                SwonalRepository.RemoteFinish.NotFound -> return server.jsonError(Status.NOT_FOUND, "Session not found")
+                is SwonalRepository.RemoteFinish.Completed -> r.session
+            }
             repo.refreshAppState()
             repo.notifyDirtySync()
             return jsonOk(SwonalJson.encodeToString(WorkoutSession.serializer(), completed))
@@ -593,23 +640,42 @@ class EmbeddedApiRouter(
     private suspend fun logSetFromBody(sessionId: String, b: JsonObject): Response {
         val exerciseId = b["exerciseId"]?.jsonPrimitive?.contentOrNull
             ?: throw IllegalArgumentException("Missing exerciseId")
-        // Reads the kiosk's lock before and right after the write (refreshAppState() clears it).
-        val res = repo.logSetFromCompanion {
-            engine.logSet(
-                sessionId = sessionId,
-                userId = b["userId"]?.jsonPrimitive?.contentOrNull,
-                exerciseId = exerciseId,
-                setNumber = b["setNumber"]?.jsonPrimitive?.intOrNull ?: 1,
-                mode = b["mode"]?.jsonPrimitive?.contentOrNull ?: "standard",
-                modifierPct = b["modifierPct"]?.jsonPrimitive?.intOrNull ?: 0,
-                weightLb = b["weightLb"]?.jsonPrimitive?.doubleOrNull
-                    ?: throw IllegalArgumentException("Missing weightLb"),
-                repsCompleted = b["repsCompleted"]?.jsonPrimitive?.intOrNull
-                    ?: throw IllegalArgumentException("Missing repsCompleted"),
-                rpe = b["rpe"]?.jsonPrimitive?.doubleOrNull,
-                restSeconds = b["restSeconds"]?.jsonPrimitive?.intOrNull ?: 60
-            )
-        }
+        // At least 1, as the engine saves it: a set 0 would slip past the held-step check as another set.
+        val setNumber = (b["setNumber"]?.jsonPrimitive?.intOrNull ?: 1).coerceAtLeast(1)
+        val mode = b["mode"]?.jsonPrimitive?.contentOrNull ?: "standard"
+        val modifierPct = b["modifierPct"]?.jsonPrimitive?.intOrNull ?: 0
+        val weightLb = b["weightLb"]?.jsonPrimitive?.doubleOrNull
+            ?: throw IllegalArgumentException("Missing weightLb")
+        val repsCompleted = b["repsCompleted"]?.jsonPrimitive?.intOrNull
+            ?: throw IllegalArgumentException("Missing repsCompleted")
+        val rpe = b["rpe"]?.jsonPrimitive?.doubleOrNull
+        val restSeconds = b["restSeconds"]?.jsonPrimitive?.intOrNull ?: 60
+        // Logged like the kiosk's own sets (one at a time, under logSetMutex), and scoped to what the
+        // kiosk shows. On its own it never disengages, advances or changes the exercise. Only if this
+        // is the set shown does it end that set (held reps and the board's rep counter reset,
+        // Auto-Complete cancelled). A due Work-In rotation then switches the lifter like a profile
+        // tap, and the partner's weight is sent, or owed until the weight is off (see logRemoteSet).
+        // A PR or first set it logs celebrates on the kiosk too (logSetFromCompanion), unless the kiosk
+        // was locked before the save or right after it.
+        val res = repo.logSetFromCompanion { afterSave ->
+            repo.logRemoteSet(sessionId, exerciseId, b["userId"]?.jsonPrimitive?.contentOrNull, setNumber) { lifterId ->
+                engine.logSet(
+                    sessionId = sessionId,
+                    userId = lifterId,
+                    exerciseId = exerciseId,
+                    setNumber = setNumber,
+                    mode = mode,
+                    modifierPct = modifierPct,
+                    weightLb = weightLb,
+                    repsCompleted = repsCompleted,
+                    rpe = rpe,
+                    restSeconds = restSeconds,
+                    remote = true,
+                    rememberedPartnerWeightLb = repo.remoteFreeLiftPartnerWeightLb(sessionId, exerciseId)
+                ).also { afterSave() }
+            }
+        }.getOrElse { err -> return server.jsonError(Status.CONFLICT, err.message ?: "Set not logged") }
+        // logRemoteSet refreshed the kiosk's state already (before any Work-In switch it started).
         repo.notifyDirtySync()
         return jsonOk(SwonalJson.encodeToString(res), Status.CREATED)
     }

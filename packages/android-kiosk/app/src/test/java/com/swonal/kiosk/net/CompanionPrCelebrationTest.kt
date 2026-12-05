@@ -139,7 +139,7 @@ class CompanionPrCelebrationTest {
                 // The router's path: unlocked throughout, the PR celebrates ...
                 var lockedNow = false
                 fun logViaRouter(w: Double, lockDuringWrite: Boolean) = runBlocking {
-                    repo.logSetFromCompanion({ lockedNow }) {
+                    repo.logSetFromCompanion({ lockedNow }) { afterSave ->
                         val res = engine.logSet(sessionId = session.id, userId = alex, exerciseId = bench,
                             setNumber = 1, mode = "standard", weightLb = w, repsCompleted = 8, restSeconds = 0)
                         second++
@@ -149,8 +149,11 @@ class CompanionPrCelebrationTest {
                             c.execSQL("UPDATE pr_events SET achieved_at = '$iso', achieved_at_ms = ${IsoTime.parseUtcMs(iso)} WHERE set_log_id = '${res.setLog.id}'")
                         }
                         if (lockDuringWrite) lockedNow = true
-                        res
-                    }
+                        afterSave()
+                        // As logRemoteSet does after the save: the refresh clears the lock flag.
+                        repo.refreshAppState()
+                        Result.success(res)
+                    }.getOrThrow()
                 }
                 val beforeRouter = celebrations().size
                 logViaRouter(125.0, lockDuringWrite = false)

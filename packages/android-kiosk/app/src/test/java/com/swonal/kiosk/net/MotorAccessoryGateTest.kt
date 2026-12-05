@@ -693,6 +693,46 @@ class MotorAccessoryGateTest {
     }
 
     @Test
+    fun `an engage request is unresolved until a newer frame past the settle window`() {
+        val engageAt = 50_000L
+        val settle = MotorAccessoryGate.ENGAGE_SETTLE_MS
+        // No engage request: nothing to resolve, frames or not.
+        assertFalse(MotorAccessoryGate.enableUnresolved(engageAt, 0L, 0L))
+        assertFalse(MotorAccessoryGate.enableUnresolved(engageAt, engageAt - 1, 0L))
+        // A frame after the request, and the settle window over: resolved.
+        assertFalse(MotorAccessoryGate.enableUnresolved(engageAt + settle + 1, engageAt + settle, engageAt))
+        // Under the settle window (or right at its end), even with frames since: unresolved.
+        assertTrue(MotorAccessoryGate.enableUnresolved(engageAt + settle - 1, engageAt + settle - 2, engageAt))
+        assertTrue(MotorAccessoryGate.enableUnresolved(engageAt + settle, engageAt + settle - 2, engageAt))
+        // The window over but no frame since the request (the link went quiet): unresolved.
+        assertTrue(MotorAccessoryGate.enableUnresolved(engageAt + 10 * settle, engageAt - 1, engageAt))
+        assertTrue(MotorAccessoryGate.enableUnresolved(engageAt + 10 * settle, engageAt, engageAt))
+        assertTrue(MotorAccessoryGate.enableUnresolved(engageAt + 10 * settle, 0L, engageAt))
+        // confirmsWeightOff is exactly a fresh off frame with the request resolved.
+        for (now in listOf(engageAt + 100, engageAt + settle, engageAt + settle + 1, engageAt + 2 * settle)) {
+            for (frame in listOf(0L, engageAt - 1, engageAt, engageAt + 50, engageAt + settle, now)) {
+                val fresh = frame > 0L && now - frame in 0L..MotorAccessoryGate.TELEMETRY_FRESH_MS
+                assertEquals(
+                    fresh && !MotorAccessoryGate.enableUnresolved(now, frame, engageAt),
+                    MotorAccessoryGate.confirmsWeightOff(false, now, frame, engageAt),
+                    "now=$now frame=$frame"
+                )
+            }
+        }
+    }
+
+    @Test
+    fun `an engage request stamped after the clock was read is unresolved`() {
+        val now = 50_000L
+        // The caller sampled now, then an engage request and a frame (not yet showing it) were
+        // stamped: the request is newer than now, so its age is negative, not settled.
+        assertTrue(MotorAccessoryGate.enableUnresolved(now, now + 20, now + 10))
+        assertTrue(MotorAccessoryGate.enableUnresolved(now, now + 20, now + 1))
+        // confirmsWeightOff already rejects a frame newer than now, so it reads the same.
+        assertFalse(MotorAccessoryGate.confirmsWeightOff(false, now, now + 20, now + 10))
+    }
+
+    @Test
     fun `automatic sends after an engage request need a newer frame and the settle window`() {
         val engageAt = 50_000L
         val settle = MotorAccessoryGate.ENGAGE_SETTLE_MS
