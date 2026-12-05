@@ -1,6 +1,9 @@
 package com.swonal.kiosk.model
 
 import com.swonal.kiosk.net.KioskEffect
+import com.swonal.kiosk.net.SwonalRepository
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
 
@@ -25,5 +28,15 @@ class PrHitOwnerTest {
         )
         val effect = KioskEffect.ShowWorkoutSummary.forOwner(WorkoutSession(id = "s1", userId = "alex"), hits)
         assertEquals(listOf("Bench"), effect.prHits.map { it.exerciseName })
+    }
+
+    @Test
+    fun `Home Assistant's workout event counts every PR in the session, like its sets and volume`() {
+        val hits = listOf(
+            PrHit("Bench", 120.0, 100.0, 5, userId = "alex"),
+            PrHit("Squat", 150.0, 130.0, 3, userId = "taylor")
+        )
+        val payload = SwonalRepository.workoutCompletedHaPayload(WorkoutSession(id = "s1", userId = "alex"), hits)
+        assertEquals(2, payload["prCount"]!!.jsonPrimitive.int)
     }
 }
