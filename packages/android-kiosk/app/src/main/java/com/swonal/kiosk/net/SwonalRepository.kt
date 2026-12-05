@@ -630,6 +630,10 @@ class SwonalRepository(
     private val weekStartSaveMutex = Mutex()
     private val weekStartLatestChoice = HashMap<String, Int>()
 
+    /** Week start chosen for [userId] and not yet saved (tests). */
+    internal fun pendingWeekStartChoice(userId: String): Int? =
+        synchronized(weekStartLatestChoice) { weekStartLatestChoice[userId] }
+
     /**
      * Holds automatic attachment changes until resistance is off and the Kiosk is unlocked
      * (see [applyMotorAccessory]); an explicit pick ([setAccessory]) replaces anything waiting.
@@ -3497,8 +3501,11 @@ class SwonalRepository(
         scope.launch {
             try {
                 weekStartSaveMutex.withLock {
-                    if (!stillActive()) return@withLock
-                    val latest = synchronized(weekStartLatestChoice) { weekStartLatestChoice[uid] } ?: day
+                    // Take the pending choice and retire it, so a later queued save can't replay an
+                    // already stored choice over a newer write to this profile. None left: an earlier
+                    // queued save already stored the latest tap.
+                    val latest = synchronized(weekStartLatestChoice) { weekStartLatestChoice.remove(uid) }
+                    if (latest == null || !stillActive()) return@withLock
                     try {
                         localEngine.updateUser(uid, weekStart = latest)?.let { updated ->
                             updateUserInState(updated)

@@ -65,7 +65,11 @@ const CreateUserSchema = z.object({
   weekStart: z.number().int().min(1).max(7).optional(),
 });
 
-const UpdateUserSchema = CreateUserSchema.partial();
+// null = keep the stored value too: reads return null for a profile with no week start, and the
+// kiosk route and /sync/push treat null the same way.
+const UpdateUserSchema = CreateUserSchema.partial().extend({
+  weekStart: z.number().int().min(1).max(7).nullish(),
+});
 
 const ScheduleDaysSchema = z.array(z.number().int().min(0).max(6)).max(7);
 
@@ -267,7 +271,7 @@ const PUBLIC_USER_SELECT = {
       }
       const user = await prisma.user.update({
         where: { id: req.params.id },
-        data: parsed,
+        data: { ...parsed, weekStart: parsed.weekStart ?? undefined },
         select: PUBLIC_USER_SELECT,
       });
       bridge.broadcastToClients({ type: 'user_updated', user });
