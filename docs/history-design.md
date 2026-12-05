@@ -201,10 +201,9 @@ would never reach the server or other devices.
   command (`prisma db push --skip-generate`) sees the new columns (`SetLog.userId`, and any column a
   later History PR adds, such as the week start from PR 2) as columns to drop. Prisma's data-loss
   guard refuses, so the container won't start.
-  - Before upgrading, take a backup with `GET /api/admin/backup/db`.
-  - To roll back, stop the server and restore that pre-upgrade backup. Anything written to the
-    server after the upgrade is lost from the server, including set lifters and week starts. Each
-    kiosk keeps its own data.
+  - Back up right before upgrading (`GET /api/admin/backup/db`). Rolling back means stopping the
+    server and restoring that backup, which loses anything written to the server after the backup
+    was taken. Kiosks keep their own data.
   - Forcing `--accept-data-loss` instead drops the stored lifters (and week starts).
 - **Known limit: two different recorded lifters for one set never converge.** The server keeps the
   first lifter it stores (a later push with another one is accepted but doesn't change it), and a
