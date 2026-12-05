@@ -186,16 +186,12 @@ class LocalWorkoutEngine(
         themeMode: String = "dark",
         weightUnit: String = "LB",
         preferredMusicProvider: String = "spotify",
-        /** A java.util.Calendar day; null = the region default. */
+        /** A java.util.Calendar day; null = none stored (each device shows its region's), as on the server. */
         weekStart: Int? = null
     ): User {
         val trimmed = name.trim()
         require(trimmed.isNotEmpty() && trimmed.length <= 40) { "Name must be 1..40 characters" }
-        val user = if (weekStart == null) {
-            db.createUser(trimmed, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider)
-        } else {
-            db.createUser(trimmed, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider, weekStart)
-        }
+        val user = db.createUser(trimmed, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider, weekStart)
         val users = db.listUsers()
         if (users.size >= 2) {
             updateSessionState {
