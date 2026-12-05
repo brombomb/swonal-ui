@@ -101,6 +101,11 @@ class SetLifterDbTest {
             assertEquals(f.alex to 0, reopened.storedLifters()[setId])
             assertEquals(f.alex, reopened.getSessionWithLogs(f.sessionId)!!.setLogs.single().userId)
             assertEquals(null, reopened.exportRestoreBundle().setLogs.single().userId)
+            // A later pull (or full restore) carrying the real lifter replaces the back-filled owner.
+            reopened.applyPulledSync(
+                SyncPullResponse(setLogs = listOf(f.pulledSet(setId, f.taylor, updatedAtMs = newer)))
+            )
+            assertEquals(f.taylor to 0, reopened.storedLifters()[setId])
         } finally {
             reopened.close()
         }
