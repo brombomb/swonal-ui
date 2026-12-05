@@ -30,7 +30,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { prisma } from './db';
 import { seedDatabase } from '../../prisma/seed';
 import { reconcileExerciseCatalog } from './services/exerciseCatalog';
-import { ensureExerciseColumns } from './services/schemaUpgrade';
+import { runStartupSchemaUpgrades } from './services/schemaUpgrade';
 import { createSwonalMcpServer, clearPendingQueuedWorkout, getPendingQueuedWorkout } from './mcp/mcpServer';
 import { UnknownExerciseError, unknownExerciseErrorBody } from './services/exerciseValidation';
 import { musicRegistry } from './music/Registry';
@@ -90,12 +90,9 @@ export async function createSwonalServer(
 ): Promise<SwonalServerHandle> {
   const serverConfig = getServerConfig();
 
-  // Existing installs that skipped `prisma db push`: add the newer Exercise columns first.
-  try {
-    await ensureExerciseColumns(prisma);
-  } catch (err) {
-    console.error('[schema] adding Exercise columns failed:', err);
-  }
+  // Existing installs that skipped `prisma db push`: add the newer columns first. A failed SetLog
+  // upgrade throws, so the server doesn't start serving set writes that would fail.
+  await runStartupSchemaUpgrades(prisma);
 
   // Bring built-in exercises up to date with packages/catalog on every start (idempotent).
   // A failure is logged, not fatal: the server still runs on the exercises it already has.

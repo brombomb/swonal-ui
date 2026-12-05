@@ -375,6 +375,15 @@ class SwonalDatabase(
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_sessions_user_started ON workout_sessions(user_id, started_at DESC);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_session ON set_logs(session_id, timestamp ASC);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_exercise ON set_logs(exercise_id, timestamp DESC);")
+        // Each set records its own lifter (partner mode logs several lifters into one session).
+        // Existing rows get their session's owner, flagged as inferred (user_id_inferred = 1) so a
+        // later pull that carries the real lifter can replace it; the back-fill doesn't mark rows dirty.
+        ensureColumnUnlocked(c, "set_logs", "user_id", "TEXT")
+        ensureColumnUnlocked(c, "set_logs", "user_id_inferred", "INTEGER NOT NULL DEFAULT 0")
+        c.execSQL(
+            "UPDATE set_logs SET user_id = (SELECT ws.user_id FROM workout_sessions ws WHERE ws.id = set_logs.session_id), user_id_inferred = 1 WHERE user_id IS NULL;"
+        )
+        c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_user_time ON set_logs(user_id, timestamp);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_friends_user ON friends(user_id);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_friend_act_created ON friend_activities(created_at DESC);")
     }
@@ -1419,7 +1428,7 @@ class SwonalDatabase(
         val out = mutableListOf<SetLog>()
         c.prepare(
             """
-            SELECT sl.id, sl.session_id, ws.user_id, sl.exercise_id, sl.set_number, sl.mode, sl.modifier_pct,
+            SELECT sl.id, sl.session_id, COALESCE(sl.user_id, ws.user_id), sl.exercise_id, sl.set_number, sl.mode, sl.modifier_pct,
                    sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.rpe, sl.timestamp,
                    ex.name, ex.muscle_group, ex.accessory
             FROM set_logs sl
@@ -1490,8 +1499,8 @@ class SwonalDatabase(
             """
             INSERT INTO set_logs(
                 id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb,
-                reps_completed, volume_lb, rpe, timestamp, updated_at_ms, dirty_sync
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                reps_completed, volume_lb, rpe, timestamp, updated_at_ms, dirty_sync, user_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, setId)
@@ -1506,6 +1515,7 @@ class SwonalDatabase(
             if (rpe != null) s.bindDouble(10, rpe) else s.bindNull(10)
             s.bindText(11, nowIso)
             s.bindLong(12, nowMs)
+            s.bindText(13, effectiveUserId)
             s.step()
         }
 
@@ -1560,7 +1570,7 @@ class SwonalDatabase(
         val setLog = SetLog(
             id = setId,
             sessionId = sessionId,
-            userId = sessionExists,
+            userId = effectiveUserId,
             exerciseId = exerciseId,
             setNumber = setNumber,
             mode = mode,
@@ -1854,11 +1864,11 @@ class SwonalDatabase(
         val out = mutableListOf<SetLog>()
         c.prepare(
             """
-            SELECT sl.id, sl.session_id, ws.user_id, sl.exercise_id, sl.set_number, sl.mode, sl.modifier_pct,
+            SELECT sl.id, sl.session_id, COALESCE(sl.user_id, ws.user_id), sl.exercise_id, sl.set_number, sl.mode, sl.modifier_pct,
                    sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.rpe, sl.timestamp
             FROM set_logs sl
             JOIN workout_sessions ws ON ws.id = sl.session_id
-            WHERE ws.user_id = ? AND sl.exercise_id = ?
+            WHERE COALESCE(sl.user_id, ws.user_id) = ? AND sl.exercise_id = ?
             ORDER BY sl.timestamp DESC
             LIMIT ?
             """.trimIndent()

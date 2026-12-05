@@ -811,9 +811,25 @@ const PUBLIC_USER_SELECT = {
         res.status(404).json({ error: 'Workout session not found' });
         return;
       }
+      // SetLog.userId has no foreign key, so every lifter other than the session owner is checked
+      // before anything is written.
+      const isLiveUser = async (id: string) =>
+        (await prisma.user.findFirst({ where: { id, deletedAt: null }, select: { id: true } })) !== null;
+      if (parsed.userId && parsed.userId !== session.userId && !(await isLiveUser(parsed.userId))) {
+        res.status(400).json({ error: 'Unknown userId for this set' });
+        return;
+      }
 
       const activeState = sessionCoordinator.getState();
-      const effectiveUserId = parsed.userId ?? activeState.activeUserId ?? session.userId;
+      // The coordinator's active user only lifts in the coordinator's active session; a set posted
+      // to any other session without a userId belongs to that session's owner. So does one whose
+      // active user (set over the WebSocket, unchecked) isn't a live profile.
+      let coordinatorUserId =
+        activeState.activeSessionId === session.id ? activeState.activeUserId : null;
+      if (coordinatorUserId && coordinatorUserId !== session.userId && !(await isLiveUser(coordinatorUserId))) {
+        coordinatorUserId = null;
+      }
+      const effectiveUserId = parsed.userId ?? coordinatorUserId ?? session.userId;
       const volumeLb = Math.round(parsed.weightLb * parsed.repsCompleted * 10) / 10;
 
       const setLog = await prisma.setLog.create({
@@ -827,6 +843,7 @@ const PUBLIC_USER_SELECT = {
           repsCompleted: parsed.repsCompleted,
           volumeLb,
           rpe: parsed.rpe ?? null,
+          userId: effectiveUserId,
         },
       });
 
@@ -1051,14 +1068,20 @@ const PUBLIC_USER_SELECT = {
         totalVolumeLb: completed.totalVolume,
         setsCount: completed.setLogs.length,
       });
+      // The starter's shared workout counts only their own sets, not a work-in partner's
+      // (a set with no recorded lifter is the starter's), matching the kiosk's Nostr share.
+      const starterSets = completed.setLogs.filter((s) => s.userId == null || s.userId === completed.userId);
       void publishWorkout(completed.userId, {
         sessionId: completed.id,
         routineName: completed.template?.name ?? 'Free Lift',
-        totalVolumeLb: completed.totalVolume,
+        totalVolumeLb:
+          starterSets.length === completed.setLogs.length
+            ? completed.totalVolume
+            : starterSets.reduce((sum, s) => sum + s.volumeLb, 0),
         durationSec: completed.startedAt
           ? Math.round((Date.now() - completed.startedAt.getTime()) / 1000)
           : 0,
-        setLogs: completed.setLogs,
+        setLogs: starterSets,
       }).catch((err) => {
         console.warn('[Nostr] Auto-publish failed:', err);
       });
@@ -1140,9 +1163,10 @@ const PUBLIC_USER_SELECT = {
     try {
       const { userId, exerciseId } = req.params;
       const recentSets = await prisma.setLog.findMany({
+        // The set's own lifter (partner mode); an older set without one belongs to its session's owner.
         where: {
           exerciseId,
-          session: { userId },
+          OR: [{ userId }, { userId: null, session: { userId } }],
         },
         orderBy: { timestamp: 'desc' },
         take: 4,

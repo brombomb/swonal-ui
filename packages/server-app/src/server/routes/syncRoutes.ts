@@ -167,6 +167,8 @@ const SyncSetLogSchema = z.object({
   rpe: z.number().nullable().optional(),
   timestamp: z.string(),
   updatedAtMs: z.number().nonnegative().default(0),
+  // The set's own lifter; missing/null from older kiosks (= the session's owner).
+  userId: z.string().min(1).max(120).nullable().optional(),
 });
 
 const SyncPrSchema = z.object({
@@ -510,9 +512,20 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         for (const log of bundle.setLogs) {
           const exists = await tx.setLog.findUnique({
             where: { id: log.id },
-            select: { id: true },
+            select: { id: true, userId: true, sessionId: true },
           });
-          if (exists) continue;
+          if (exists) {
+            // Sets are append-only, except a lifter the server never stored (e.g. the set came
+            // through a server without the column): fill it in, never replace a stored one, and only
+            // from a push that describes the same set (same session).
+            if (exists.userId == null && log.userId && exists.sessionId === log.sessionId) {
+              await tx.setLog.updateMany({
+                where: { id: log.id, userId: null, sessionId: log.sessionId },
+                data: { userId: log.userId },
+              });
+            }
+            continue;
+          }
           const mappedExId = exerciseIdRemap[log.exerciseId] ?? log.exerciseId;
           const sessionExists = await tx.workoutSession.findUnique({
             where: { id: log.sessionId },
@@ -532,6 +545,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
               volumeLb: log.volumeLb,
               rpe: log.rpe ?? null,
               timestamp: toSafeDate(null, log.timestamp),
+              userId: log.userId ?? null,
             },
           });
           touchedSessions.add(log.sessionId);
@@ -787,6 +801,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         rpe: l.rpe,
         timestamp: l.timestamp.toISOString(),
         updatedAtMs: Math.max(l.updatedAt.getTime(), l.timestamp.getTime()),
+        userId: l.userId,
       })),
       personalRecords: prs.map((p) => ({
         id: p.id,

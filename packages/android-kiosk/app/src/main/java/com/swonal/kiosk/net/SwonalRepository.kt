@@ -455,7 +455,8 @@ class SwonalRepository(
     }
 
     private fun handleLocalSessionCompleted(completed: WorkoutSession) {
-        val prLabels = _uiStateFlow.value.sessionPrHits.map {
+        // Partner mode: publish only the completing lifter's own PRs, as with their sets.
+        val prLabels = _uiStateFlow.value.sessionPrHits.ownedBy(completed.userId).map {
             "${it.exerciseName}: ${round(it.oneRepMaxEst).toInt()} lb 1RM"
         }
         scope.launch {
@@ -6469,7 +6470,7 @@ class SwonalRepository(
                 // The weight the set was logged at (a confirmed prompt's lift, see logSet above)
                 val loggedWeightLb = prompted?.weightLb ?: telemetry.targetWeightLb
                 val est1Rm = Units.estimateEpley1Rm(loggedWeightLb, reps)
-                val hit = PrHit(exercise.name, est1Rm, loggedWeightLb, reps)
+                val hit = PrHit(exercise.name, est1Rm, loggedWeightLb, reps, userId = user.id)
                 _uiStateFlow.update {
                     it.copy(
                         lastPrBanner = exercise.name,

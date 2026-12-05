@@ -210,6 +210,75 @@ describe('Milestone 3: MCP Server Layer, HTTP SSE, REST API, & Partner Rotation'
     expect(setData.partnerRotation?.targetWeightLb).toBeGreaterThanOrEqual(100);
     expect(sessionCoordinator.getState().activeUserId).toBe(DEFAULT_USERS.USER_TWO_ID);
 
+    // Taylor's turn: the set is stored with Taylor as its lifter, in Alex's session.
+    const partnerSetResp = await fetch(`${baseUrl}/api/sessions/${session.id}/sets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exerciseId: bench.id, setNumber: 1, mode: 'standard', weightLb: 40, repsCompleted: 8 }),
+    });
+    expect(partnerSetResp.status).toBe(201);
+    const partnerSet = (await partnerSetResp.json()) as { setLog: { userId: string | null; sessionId: string } };
+    expect(partnerSet.setLog).toMatchObject({ userId: DEFAULT_USERS.USER_TWO_ID, sessionId: session.id });
+    const stored = await prisma.setLog.findMany({ where: { sessionId: session.id }, orderBy: { timestamp: 'asc' } });
+    expect(stored.map((l) => l.userId)).toEqual([DEFAULT_USERS.USER_ONE_ID, DEFAULT_USERS.USER_TWO_ID]);
+
+    // Overload history follows the set's lifter, not the session owner (parity with the kiosk).
+    const overload = async (userId: string) =>
+      ((await (await fetch(`${baseUrl}/api/overload/${userId}/${bench.id}`)).json()) as { lastWeightLb: number | null })
+        .lastWeightLb;
+    expect(await overload(DEFAULT_USERS.USER_TWO_ID)).toBe(40);
+    expect(await overload(DEFAULT_USERS.USER_ONE_ID)).toBe(55);
+
+    // An unknown lifter is refused before anything is written.
+    const volumeBefore = (await prisma.workoutSession.findUniqueOrThrow({ where: { id: session.id } })).totalVolume;
+    const unknownResp = await fetch(`${baseUrl}/api/sessions/${session.id}/sets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        userId: '00000000-0000-4000-8000-000000000000',
+        exerciseId: bench.id,
+        setNumber: 3,
+        mode: 'standard',
+        weightLb: 50,
+        repsCompleted: 5,
+      }),
+    });
+    expect(unknownResp.status).toBe(400);
+    expect(await prisma.setLog.count({ where: { sessionId: session.id } })).toBe(2);
+    expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id: session.id } })).totalVolume).toBe(volumeBefore);
+
+    // An active user that isn't a live profile (set over the WebSocket) falls back to the session owner.
+    sessionCoordinator.setActiveUser('00000000-0000-4000-8000-000000000001');
+    const ghostResp = await fetch(`${baseUrl}/api/sessions/${session.id}/sets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exerciseId: bench.id, setNumber: 3, mode: 'standard', weightLb: 45, repsCompleted: 5 }),
+    });
+    expect(ghostResp.status).toBe(201);
+    expect(((await ghostResp.json()) as { setLog: { userId: string } }).setLog.userId).toBe(DEFAULT_USERS.USER_ONE_ID);
+
+    // A newer session (USER_TWO) becomes the active one; a set posted to Alex's older session
+    // without a userId belongs to Alex, not to the coordinator's active user.
+    sessionCoordinator.setPartnerMode(false);
+    const otherResp = await fetch(`${baseUrl}/api/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: DEFAULT_USERS.USER_TWO_ID }),
+    });
+    const other = (await otherResp.json()) as { id: string };
+    try {
+      const lateResp = await fetch(`${baseUrl}/api/sessions/${session.id}/sets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ exerciseId: bench.id, setNumber: 2, mode: 'standard', weightLb: 50, repsCompleted: 5 }),
+      });
+      expect(lateResp.status).toBe(201);
+      const late = (await lateResp.json()) as { setLog: { userId: string | null } };
+      expect(late.setLog.userId).toBe(DEFAULT_USERS.USER_ONE_ID);
+    } finally {
+      await prisma.workoutSession.delete({ where: { id: other.id } }).catch(() => {});
+    }
+
     ws.close();
   });
 
