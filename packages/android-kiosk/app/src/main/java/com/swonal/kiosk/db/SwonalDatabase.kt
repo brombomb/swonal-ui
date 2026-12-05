@@ -290,6 +290,10 @@ class SwonalDatabase(
             "UPDATE set_logs SET user_id = (SELECT ws.user_id FROM workout_sessions ws WHERE ws.id = set_logs.session_id) WHERE user_id IS NULL;"
         )
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_user_time ON set_logs(user_id, timestamp);")
+        c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_user_exercise_time ON set_logs(user_id, exercise_id, timestamp);")
+        // History deletion marks (local only for now; sync carries them later). History queries skip marked rows.
+        ensureColumnUnlocked(c, "set_logs", "deleted_at_ms", "INTEGER")
+        ensureColumnUnlocked(c, "workout_sessions", "deleted_at_ms", "INTEGER")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_friends_user ON friends(user_id);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_friend_act_created ON friend_activities(created_at DESC);")
     }

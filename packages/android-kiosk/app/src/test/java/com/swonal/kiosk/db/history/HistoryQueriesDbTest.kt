@@ -1,0 +1,170 @@
+package com.swonal.kiosk.db.history
+
+import androidx.sqlite.execSQL
+import com.swonal.kiosk.db.SwonalDatabase
+import com.swonal.kiosk.db.useStmt
+import com.swonal.kiosk.history.HistoryCalendar
+import com.swonal.kiosk.util.IsoTime
+import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+import java.util.Calendar
+import java.util.TimeZone
+
+class HistoryQueriesDbTest {
+
+    private val db = SwonalDatabase(":memory:")
+    private val min = 60_000L
+    private val utc = TimeZone.getTimeZone("UTC")
+    private val ny = TimeZone.getTimeZone("America/New_York")
+
+    /** 2026-12-04T15:00:00Z (10:00 in New York). */
+    private val t0 = 1_796_396_400_000L
+    private val day = 24 * 60 * min
+
+    private val alex = runBlocking { db.createUser("Alex", weekStart = Calendar.MONDAY).id }
+    private val taylor = runBlocking { db.createUser("Taylor").id }
+    private val press = runBlocking { db.createExercise("History Press", "Chest").id }
+    private val squat = runBlocking { db.createExercise("History Squat", "Legs").id }
+
+    @AfterEach
+    fun close() = db.close()
+
+    private fun exec(sql: String) = runBlocking { db.withDb { it.execSQL(sql) } }
+
+    private fun session(id: String, owner: String, startMs: Long, finishMs: Long? = null, routine: String? = null) {
+        if (routine != null) {
+            exec("INSERT INTO workout_templates(id, user_id, name, blocks_json, created_at, updated_at, updated_at_ms) VALUES ('t-$id', '$owner', '$routine', '[]', '', '', 0)")
+        }
+        val tpl = if (routine != null) "'t-$id'" else "NULL"
+        val fin = finishMs?.let { "'${IsoTime.formatUtc(it)}'" } ?: "NULL"
+        exec("INSERT INTO workout_sessions(id, user_id, template_id, started_at, completed_at, updated_at_ms) VALUES ('$id', '$owner', $tpl, '${IsoTime.formatUtc(startMs)}', $fin, 0)")
+    }
+
+    /** A set of [reps] at 100 lb; a null [lifter] is a pre-upgrade row (it belongs to the session's owner). */
+    private fun set(id: String, sessionId: String, lifter: String?, atMs: Long, reps: Int = 10, exercise: String = press, deleted: Boolean = false) {
+        val who = lifter?.let { "'$it'" } ?: "NULL"
+        val del = if (deleted) "1" else "NULL"
+        exec(
+            "INSERT INTO set_logs(id, session_id, exercise_id, set_number, weight_lb, reps_completed, volume_lb, timestamp, updated_at_ms, user_id, deleted_at_ms) " +
+                "VALUES ('$id', '$sessionId', '$exercise', 1, 100, $reps, ${reps * 100}, '${IsoTime.formatUtc(atMs)}', 0, $who, $del)"
+        )
+    }
+
+    private fun workouts(user: String) = runBlocking { db.historyWorkouts(user, 0, Long.MAX_VALUE) }
+
+    @Test
+    fun `partner sets count only for their own lifter`() = runBlocking {
+        session("w1", alex, t0, t0 + 30 * min, routine = "Push Day")
+        set("a1", "w1", alex, t0 + 5 * min)
+        set("a2", "w1", null, t0 + 10 * min, exercise = squat)
+        set("t1", "w1", taylor, t0 + 20 * min, reps = 5)
+        session("w2", alex, t0 + day)
+        set("a3", "w2", alex, t0 + day + 5 * min)
+
+        val mine = workouts(alex)
+        assertEquals(listOf("w2", "w1"), mine.map { it.sessionId })
+        val w1 = mine[1]
+        assertEquals(listOf("Push Day", 2, 20, 2000.0, 2), listOf(w1.routineName, w1.sets, w1.reps, w1.volumeLb, w1.exerciseCount))
+
+        val theirs = workouts(taylor).single()
+        assertEquals(listOf("w1", 1, 5, 500.0), listOf(theirs.sessionId, theirs.sets, theirs.reps, theirs.volumeLb))
+        // Partners share the workout's clock.
+        assertEquals(w1.durationMs, theirs.durationMs)
+
+        val sets = db.historyWorkoutSets("w1", alex)
+        assertEquals(listOf("a1", "a2"), sets.map { it.id })
+        assertEquals(listOf("History Squat", "Legs", "HANDLES"), listOf(sets[1].exerciseName, sets[1].muscleGroup, sets[1].accessory))
+        assertEquals(listOf("t1"), db.historyWorkoutSets("w1", taylor).map { it.id })
+        assertEquals(mapOf("Chest" to 2, "Legs (squat)" to 1), db.historySetsPerMuscleGroup(alex, 0, Long.MAX_VALUE))
+    }
+
+    @Test
+    fun `deleted sets and workouts never count`() = runBlocking {
+        session("w1", alex, t0, t0 + 30 * min)
+        set("a1", "w1", alex, t0 + 5 * min)
+        set("a2", "w1", alex, t0 + 25 * min, deleted = true)
+        session("w2", alex, t0 + day)
+        set("a3", "w2", alex, t0 + day, deleted = true)
+        session("w3", alex, t0 + 2 * day)
+        set("a4", "w3", alex, t0 + 2 * day)
+        exec("UPDATE workout_sessions SET deleted_at_ms = 1 WHERE id = 'w3'")
+
+        val w1 = workouts(alex).single()
+        assertEquals(listOf("w1", 1), listOf(w1.sessionId, w1.sets))
+        // The deleted set no longer stretches the workout: finish is 25 min after the last live set.
+        assertEquals(30 * min, w1.durationMs)
+        assertEquals(listOf("a1"), db.historyWorkoutSets("w1", alex).map { it.id })
+        assertEquals(mapOf("Chest" to 1), db.historySetsPerMuscleGroup(alex, 0, Long.MAX_VALUE))
+        assertEquals(listOf(20261204), db.historyWorkoutDayKeys(alex, utc))
+    }
+
+    @Test
+    fun `duration follows the finish only when it came soon after the last set`() = runBlocking {
+        session("prompt", alex, t0, t0 + 50 * min)
+        set("a1", "prompt", alex, t0 + 40 * min)
+        session("late", alex, t0 + day, t0 + day + 3 * 60 * min)
+        set("a2", "late", alex, t0 + day + 40 * min)
+        session("open", alex, t0 + 2 * day)
+        set("a3", "open", alex, t0 + 2 * day + 40 * min)
+
+        val byId = workouts(alex).associateBy { it.sessionId }
+        assertEquals(50 * min to false, byId.getValue("prompt").let { it.durationMs to it.approximate })
+        assertEquals(40 * min to true, byId.getValue("late").let { it.durationMs to it.approximate })
+        assertEquals(40 * min to true, byId.getValue("open").let { it.durationMs to it.approximate })
+        assertEquals(t0 + 2 * day + 40 * min, byId.getValue("open").endMs)
+
+        assertEquals(HistoryTotals(3, 3, 30, 3000.0, 130 * min), db.historyTotals(alex, 0, Long.MAX_VALUE))
+        // Range is on the start: [t0 + 1 day, t0 + 2 days) holds only "late".
+        assertEquals(listOf("late"), db.historyWorkouts(alex, t0 + day, t0 + 2 * day).map { it.sessionId })
+    }
+
+    @Test
+    fun `days group in local time and a workout past midnight stays on its start day`() = runBlocking {
+        // 23:30 New York on Dec 4 is 04:30 UTC on Dec 5; its set lands after local midnight.
+        val lateDec4 = t0 + 13 * 60 * min + 30 * min
+        session("late", alex, lateDec4, lateDec4 + 60 * min)
+        set("a1", "late", alex, lateDec4 + 45 * min)
+        session("morning", alex, t0)
+        set("a2", "morning", alex, t0 + 10 * min)
+
+        val days = db.historyDailyTotals(alex, 0, Long.MAX_VALUE, ny)
+        assertEquals(listOf(20261204), days.map { it.dayKey })
+        assertEquals(2, days.single().totals.workouts)
+        assertEquals(listOf(20261204, 20261205), db.historyDailyTotals(alex, 0, Long.MAX_VALUE, utc).map { it.dayKey })
+    }
+
+    @Test
+    fun `weekly streak uses the lifter's week start and only their own workouts`() = runBlocking {
+        // Sun Nov 22, Mon Nov 23 (Monday weeks: two different weeks), Tue Dec 1 (Dec 4 is a Friday).
+        listOf(-12, -11, -3).forEachIndexed { i, d ->
+            session("w$i", alex, t0 + d * day)
+            set("a$i", "w$i", alex, t0 + d * day)
+        }
+        // Taylor lifts in Alex's workout this week; that doesn't count for Alex.
+        session("tw", taylor, t0)
+        set("t1", "tw", taylor, t0)
+
+        assertEquals(listOf(20261122, 20261123, 20261201), db.historyWorkoutDayKeys(alex, ny))
+        assertEquals(HistoryCalendar.Streak(3, 3), db.historyWeeklyStreak(alex, t0, ny))
+        // With a Sunday start, Nov 22 and 23 fall in one week.
+        db.updateUser(alex, weekStart = Calendar.SUNDAY)
+        assertEquals(HistoryCalendar.Streak(2, 2), db.historyWeeklyStreak(alex, t0, ny))
+        assertEquals(HistoryCalendar.Streak(1, 1), db.historyWeeklyStreak(taylor, t0, ny))
+    }
+
+    @Test
+    fun `deletion columns and history index exist`() = runBlocking {
+        fun columns(table: String) = runBlocking {
+            db.withDb { c -> c.prepare("PRAGMA table_info($table)").useStmt { s -> buildList { while (s.step()) add(s.getText(1)) } } }
+        }
+        assertTrue("deleted_at_ms" in columns("set_logs"))
+        assertTrue("deleted_at_ms" in columns("workout_sessions"))
+        val indexes = db.withDb { c -> c.prepare("PRAGMA index_list(set_logs)").useStmt { s -> buildList { while (s.step()) add(s.getText(1)) } } }
+        assertTrue("idx_setlogs_user_exercise_time" in indexes)
+        assertFalse(workouts(alex).any())
+    }
+}
