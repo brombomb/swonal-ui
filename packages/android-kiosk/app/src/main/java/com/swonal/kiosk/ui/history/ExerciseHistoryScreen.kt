@@ -12,6 +12,7 @@ import com.swonal.kiosk.db.history.ExerciseHistoryRules
 import com.swonal.kiosk.db.history.ExerciseWorkoutEntry
 import com.swonal.kiosk.db.history.HistoryRules
 import com.swonal.kiosk.db.history.PrRule
+import com.swonal.kiosk.db.history.exerciseChartPoints
 import com.swonal.kiosk.db.history.exerciseHistoryHeader
 import com.swonal.kiosk.db.history.exerciseHistoryWorkouts
 import com.swonal.kiosk.model.Units
@@ -20,7 +21,7 @@ import kotlinx.coroutines.launch
 
 /**
  * Exercise history page (design §8): a header with the PR, per-mode bests (information only),
- * times done and first date; a slot for the progress chart (PR 10b); then every workout with this
+ * times done and first date; the progress chart ([ExerciseChartSection]); then every workout with this
  * exercise, newest first, [ExerciseHistoryRules.PAGE_SIZE] at a time. A deleted or merged exercise
  * still opens here under its current name.
  */
@@ -33,7 +34,7 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
         val unit = ui.users.firstOrNull { it.id == lifterId }?.weightUnit ?: ui.activeUnit
 
         val headerBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        // PR 10b puts the progress chart here.
+        // The progress chart (ExerciseChartSection), shown once its points load.
         val chartSlot = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -120,10 +121,23 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
             next = firstPage.next
             if (firstPage.entries.isEmpty()) {
                 showFooter("No workouts with this exercise yet.")
-            } else {
-                addEntries(firstPage.entries)
-                showFooter()
+                return@launch
             }
+            addEntries(firstPage.entries)
+            showFooter()
+
+            // The chart loads after the list so a slow all-time read never holds up the page.
+            chartSlot.visibility = View.VISIBLE
+            chartSlot.addView(sectionLabel(host, "Progress"))
+            val chartBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+            chartSlot.addView(chartBox)
+            chartBox.addView(ExerciseUi.message(host, "Loading chart…"))
+            val points = ExerciseUi.load { host.repo.localDb.exerciseChartPoints(lifterId, exerciseId) }
+            chartBox.removeAllViews()
+            chartBox.addView(
+                if (points == null) ExerciseUi.message(host, "Couldn't load the chart.")
+                else ExerciseChartSection.build(host, points, header.bodyweight, unit)
+            )
         }
 
         return ScrollView(ctx).apply {

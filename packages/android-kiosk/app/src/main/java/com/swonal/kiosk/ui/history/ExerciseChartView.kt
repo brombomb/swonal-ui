@@ -1,0 +1,424 @@
+package com.swonal.kiosk.ui.history
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Path
+import android.view.MotionEvent
+import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.TextView
+import com.swonal.kiosk.db.history.ExerciseChartPoint
+import com.swonal.kiosk.db.history.ExerciseChartRules
+import com.swonal.kiosk.db.history.ExerciseHistoryRules
+import com.swonal.kiosk.model.Units
+import com.swonal.kiosk.theme.SwonalFonts
+import com.swonal.kiosk.theme.SwonalPalette
+import java.util.Locale
+import java.util.TimeZone
+import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
+import kotlin.math.log10
+import kotlin.math.pow
+
+/** Pure scale math for [ExerciseChartView], kept apart from the View so it can be unit-tested. */
+object ExerciseChartMath {
+    /** A value axis from [lo] to [hi] with a gridline every [step]. */
+    data class Scale(val lo: Double, val hi: Double, val step: Double) {
+        val ticks: List<Double>
+            get() {
+                val n = Math.round((hi - lo) / step).toInt()
+                return (0..n).map { lo + it * step }
+            }
+    }
+
+    /** A "nice" step (1, 2, 2.5 or 5 × 10ⁿ) that splits [span] into about [targetTicks] parts. */
+    fun niceStep(span: Double, targetTicks: Int): Double {
+        val raw = span / targetTicks.coerceAtLeast(1)
+        if (raw <= 0.0 || raw.isNaN() || raw.isInfinite()) return 1.0
+        val magnitude = 10.0.pow(floor(log10(raw)))
+        val fraction = raw / magnitude
+        val nice = when {
+            fraction <= 1.0 -> 1.0
+            fraction <= 2.0 -> 2.0
+            fraction <= 2.5 -> 2.5
+            fraction <= 5.0 -> 5.0
+            else -> 10.0
+        }
+        return nice * magnitude
+    }
+
+    /**
+     * An axis that covers [min]..[max] on step boundaries, never below 0. A flat series (one point, or
+     * the same value every time) gets room above and below so it sits mid-chart instead of on an edge.
+     * Whole-number data (reps) never gets a fractional step.
+     */
+    fun scale(min: Double, max: Double, targetTicks: Int = 4, wholeNumbers: Boolean = false): Scale {
+        var lo = min.coerceAtLeast(0.0)
+        var hi = max.coerceAtLeast(lo)
+        if (hi - lo < 1e-9) {
+            val pad = if (hi == 0.0) 1.0 else hi * 0.1
+            lo = (lo - pad).coerceAtLeast(0.0)
+            hi += pad
+        }
+        var step = niceStep(hi - lo, targetTicks)
+        if (wholeNumbers) step = ceil(step).coerceAtLeast(1.0)
+        return Scale(floor(lo / step) * step, ceil(hi / step) * step, step)
+    }
+
+    /** 0 at the bottom of the axis, 1 at the top. */
+    fun yFraction(value: Double, scale: Scale): Float {
+        val span = scale.hi - scale.lo
+        return if (span <= 0.0) 0.5f else ((value - scale.lo) / span).toFloat()
+    }
+
+    /** Where [t] sits between [startMs] and [endMs]; a single moment is centered. */
+    fun xFraction(t: Long, startMs: Long, endMs: Long): Float =
+        if (endMs <= startMs) 0.5f else ((t - startMs).toDouble() / (endMs - startMs)).toFloat().coerceIn(0f, 1f)
+
+    /** Index of the x in [xs] closest to [x], or -1 when [count] is 0. */
+    fun nearestIndex(xs: FloatArray, count: Int, x: Float): Int {
+        var best = -1
+        var bestDist = Float.MAX_VALUE
+        for (i in 0 until count) {
+            val d = abs(xs[i] - x)
+            if (d < bestDist) {
+                bestDist = d
+                best = i
+            }
+        }
+        return best
+    }
+
+    /** A tick label: "105", "2.5", "47.5". */
+    fun tickLabel(value: Double): String =
+        if (abs(value - Math.round(value)) < 1e-6) Math.round(value).toString()
+        else String.format(Locale.US, "%.1f", value)
+}
+
+/**
+ * The exercise progress chart: one dot per workout on a time axis, joined by a line; PR workouts get a
+ * larger ringed dot. Drawn by hand on a Canvas (minSdk 23 rules out chart libraries). Every Paint and
+ * the Path are allocated once; [setData] does the per-point math, so onDraw allocates nothing.
+ * Tapping picks the nearest workout and reports it through [onSelect].
+ */
+@SuppressLint("ViewConstructor")
+class ExerciseChartView(context: Context, private val palette: SwonalPalette) : View(context) {
+    private val density = resources.displayMetrics.density
+    private fun px(dp: Float) = dp * density
+
+    private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = palette.gridLineColor
+        strokeWidth = px(1f)
+        style = Paint.Style.STROKE
+    }
+    private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = palette.textMuted
+        textSize = px(12f)
+        typeface = SwonalFonts.monoMedium(context)
+    }
+    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = palette.accentPrimary
+        strokeWidth = px(2.5f)
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = palette.accentPrimary
+        style = Paint.Style.FILL
+    }
+    private val prRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = palette.accentInk
+        strokeWidth = px(2.5f)
+        style = Paint.Style.STROKE
+    }
+    private val selectedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = palette.textPrimary
+        strokeWidth = px(1.5f)
+        style = Paint.Style.STROKE
+    }
+    private val path = Path()
+
+    // Data in chart units (set by setData), and the pixel positions derived from it (set by layoutPoints).
+    private var times = LongArray(0)
+    private var values = DoubleArray(0)
+    private var prs = BooleanArray(0)
+    private var count = 0
+    private var startMs = 0L
+    private var endMs = 0L
+    private var scale = ExerciseChartMath.Scale(0.0, 1.0, 1.0)
+    private var tickLabels: List<String> = emptyList()
+    private var tickYs = FloatArray(0)
+    private var xs = FloatArray(0)
+    private var ys = FloatArray(0)
+    private var startLabel = ""
+    private var endLabel = ""
+    private var selected = -1
+
+    /** Called with the tapped point's index into the last [setData] list. */
+    var onSelect: ((Int) -> Unit)? = null
+
+    init {
+        minimumHeight = px(220f).toInt()
+        isClickable = true
+        contentDescription = "Exercise progress chart"
+    }
+
+    /**
+     * Shows [values] (already in display units) at [times], over [startMs]..[endMs]. [selectedIndex]
+     * starts highlighted (usually the latest workout).
+     */
+    fun setData(
+        times: LongArray,
+        values: DoubleArray,
+        prs: BooleanArray,
+        startMs: Long,
+        endMs: Long,
+        startLabel: String,
+        endLabel: String,
+        wholeNumbers: Boolean,
+        selectedIndex: Int
+    ) {
+        this.times = times
+        this.values = values
+        this.prs = prs
+        count = minOf(times.size, values.size, prs.size)
+        this.startMs = startMs
+        this.endMs = endMs
+        this.startLabel = startLabel
+        this.endLabel = endLabel
+        var lo = Double.MAX_VALUE
+        var hi = 0.0
+        for (i in 0 until count) {
+            if (values[i] < lo) lo = values[i]
+            if (values[i] > hi) hi = values[i]
+        }
+        if (count == 0) lo = 0.0
+        scale = ExerciseChartMath.scale(lo, hi, wholeNumbers = wholeNumbers)
+        val ticks = scale.ticks
+        tickLabels = ticks.map { ExerciseChartMath.tickLabel(it) }
+        tickYs = FloatArray(ticks.size)
+        xs = FloatArray(count)
+        ys = FloatArray(count)
+        selected = if (selectedIndex in 0 until count) selectedIndex else -1
+        layoutPoints()
+        invalidate()
+    }
+
+    private val left get() = paddingLeft + labelPaint.measureText("0000.0") + px(8f)
+    private val right get() = width - paddingRight - px(10f)
+    private val top get() = paddingTop + px(10f)
+    private val bottom get() = height - paddingBottom - px(26f)
+
+    private fun layoutPoints() {
+        if (width == 0 || height == 0) return
+        val l = left
+        val r = right
+        val t = top
+        val b = bottom
+        val ticks = scale.ticks
+        for (i in tickYs.indices) tickYs[i] = b - ExerciseChartMath.yFraction(ticks[i], scale) * (b - t)
+        path.rewind()
+        for (i in 0 until count) {
+            xs[i] = l + ExerciseChartMath.xFraction(times[i], startMs, endMs) * (r - l)
+            ys[i] = b - ExerciseChartMath.yFraction(values[i], scale) * (b - t)
+            if (i == 0) path.moveTo(xs[i], ys[i]) else path.lineTo(xs[i], ys[i])
+        }
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        layoutPoints()
+    }
+
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val w = MeasureSpec.getSize(widthMeasureSpec)
+        setMeasuredDimension(w, resolveSize(px(240f).toInt(), heightMeasureSpec))
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        val l = left
+        val r = right
+        val b = bottom
+        val textOffset = labelPaint.textSize * 0.35f
+        for (i in tickYs.indices) {
+            canvas.drawLine(l, tickYs[i], r, tickYs[i], gridPaint)
+            val label = tickLabels[i]
+            canvas.drawText(label, l - px(8f) - labelPaint.measureText(label), tickYs[i] + textOffset, labelPaint)
+        }
+        val dateY = b + px(20f)
+        canvas.drawText(startLabel, l, dateY, labelPaint)
+        canvas.drawText(endLabel, r - labelPaint.measureText(endLabel), dateY, labelPaint)
+
+        if (count > 1) canvas.drawPath(path, linePaint)
+        val dot = px(4.5f)
+        val prDot = px(7f)
+        for (i in 0 until count) {
+            if (prs[i]) {
+                canvas.drawCircle(xs[i], ys[i], prDot, dotPaint)
+                canvas.drawCircle(xs[i], ys[i], prDot + px(3f), prRingPaint)
+            } else {
+                canvas.drawCircle(xs[i], ys[i], dot, dotPaint)
+            }
+        }
+        if (selected in 0 until count) {
+            canvas.drawLine(xs[selected], top, xs[selected], b, selectedPaint)
+            canvas.drawCircle(xs[selected], ys[selected], px(11f), selectedPaint)
+        }
+    }
+
+    override fun performClick(): Boolean = super.performClick()
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (count == 0) return super.onTouchEvent(event)
+        // A vertical drag still scrolls the page: the ScrollView intercepts it and this view gets CANCEL.
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> select(event.x)
+            MotionEvent.ACTION_UP -> performClick()
+        }
+        return true
+    }
+
+    private fun select(x: Float) {
+        val i = ExerciseChartMath.nearestIndex(xs, count, x)
+        if (i >= 0 && i != selected) {
+            selected = i
+            invalidate()
+            onSelect?.invoke(i)
+        }
+    }
+}
+
+/**
+ * The exercise page's chart section: metric toggle (best set / estimated 1RM; reps only for bodyweight),
+ * range toggle (3 months / 1 year / All), a caption for the selected workout, and the chart.
+ */
+internal object ExerciseChartSection {
+    fun build(host: HistoryHost, points: List<ExerciseChartPoint>, bodyweight: Boolean, unit: String): View {
+        val ctx = host.context
+        val p = host.palette
+        val tz = TimeZone.getDefault()
+        val nowMs = System.currentTimeMillis()
+        val kg = Units.isKg(unit)
+        val unitLabel = if (kg) "kg" else "lb"
+
+        var range = ExerciseChartRules.defaultRange(points, nowMs, tz)
+        var metric = if (bodyweight) ExerciseChartRules.Metric.REPS else ExerciseChartRules.Metric.BEST_WEIGHT
+        var shown: List<ExerciseChartPoint> = emptyList()
+
+        val metricRow = LinearLayout(ctx).apply { orientation = LinearLayout.HORIZONTAL }
+        val rangeRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, host.dp(8), 0, 0)
+        }
+        val caption = TextView(ctx).apply {
+            textSize = 15f
+            typeface = SwonalFonts.interBold(ctx)
+            setTextColor(p.textPrimary)
+            setPadding(0, host.dp(12), 0, host.dp(4))
+        }
+        val empty = ExerciseUi.message(host, "")
+        val chart = ExerciseChartView(ctx, p).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, host.dp(240))
+        }
+
+        fun display(lb: Double): Double = if (kg) Units.lbToKgExact(lb) else lb
+
+        fun describe(pt: ExerciseChartPoint): String {
+            val parts = ArrayList<String>()
+            parts += ExerciseUi.date(pt.startMs)
+            parts += when (metric) {
+                ExerciseChartRules.Metric.REPS -> "${pt.maxReps} reps"
+                ExerciseChartRules.Metric.BEST_WEIGHT ->
+                    "${Units.formatCompactWeight(pt.best.weightLb, unit, exact = true)} $unitLabel × ${pt.best.reps}"
+                ExerciseChartRules.Metric.ESTIMATED_1RM ->
+                    "Est. 1RM ${Units.formatCompactWeight(pt.estimated1RmLb, unit, exact = true)} $unitLabel"
+            }
+            if (!ExerciseHistoryRules.isStandardMode(pt.bestMode) && metric == ExerciseChartRules.Metric.BEST_WEIGHT) {
+                parts += ExerciseHistoryRules.modeLabel(pt.bestMode)
+            }
+            if (pt.hadPr) parts += "PR"
+            return parts.joinToString(" · ")
+        }
+
+        lateinit var render: () -> Unit
+
+        fun renderToggles() {
+            metricRow.removeAllViews()
+            if (!bodyweight) {
+                listOf(
+                    ExerciseChartRules.Metric.BEST_WEIGHT to "Best set",
+                    ExerciseChartRules.Metric.ESTIMATED_1RM to "Est. 1RM"
+                ).forEach { (m, label) ->
+                    metricRow.addView(ExerciseUi.pill(host, label, active = m == metric) {
+                        if (metric != m) { metric = m; render() }
+                    }.apply { layoutParams = pillParams(host) })
+                }
+            }
+            rangeRow.removeAllViews()
+            ExerciseChartRules.Range.values().forEach { r ->
+                rangeRow.addView(ExerciseUi.pill(host, r.label, active = r == range) {
+                    if (range != r) { range = r; render() }
+                }.apply { layoutParams = pillParams(host) })
+            }
+        }
+
+        render = {
+            renderToggles()
+            shown = ExerciseChartRules.inRange(points, range, nowMs, tz)
+            if (shown.isEmpty()) {
+                chart.visibility = View.GONE
+                caption.visibility = View.GONE
+                empty.visibility = View.VISIBLE
+                (empty as TextView).text = if (range == ExerciseChartRules.Range.ALL) "No workouts to chart yet."
+                else "No workouts in the last ${range.label}."
+            } else {
+                chart.visibility = View.VISIBLE
+                caption.visibility = View.VISIBLE
+                empty.visibility = View.GONE
+                val times = LongArray(shown.size) { shown[it].startMs }
+                val values = DoubleArray(shown.size) {
+                    val v = ExerciseChartRules.value(shown[it], metric)
+                    if (metric == ExerciseChartRules.Metric.REPS) v else display(v)
+                }
+                val prs = BooleanArray(shown.size) { shown[it].hadPr }
+                val start = ExerciseChartRules.rangeStartMs(range, nowMs, tz) ?: shown.first().startMs
+                val end = maxOf(nowMs, shown.last().startMs)
+                chart.setData(
+                    times, values, prs, start, end,
+                    startLabel = ExerciseUi.date(start),
+                    endLabel = "Today",
+                    wholeNumbers = metric == ExerciseChartRules.Metric.REPS,
+                    selectedIndex = shown.lastIndex
+                )
+                caption.text = describe(shown.last())
+            }
+        }
+        chart.onSelect = { i -> shown.getOrNull(i)?.let { caption.text = describe(it) } }
+
+        render()
+        return LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(metricRow)
+            addView(rangeRow)
+            addView(caption)
+            addView(empty)
+            addView(chart)
+            addView(TextView(ctx).apply {
+                text = (if (bodyweight) "Most reps in one set per workout" else "Each dot is a workout") +
+                    " · ringed dots are PRs · tap to see a workout"
+                textSize = 12f
+                setTextColor(p.textMuted)
+                setPadding(0, host.dp(6), 0, 0)
+            })
+        }
+    }
+
+    private fun pillParams(host: HistoryHost) =
+        LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, host.dp(48)).apply { marginEnd = host.dp(8) }
+}

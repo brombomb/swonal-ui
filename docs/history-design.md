@@ -94,6 +94,8 @@ comparisons, and the exercise chart.
   (information only — not PRs), times done, first date.
 - Chart: best set's weight per workout (optional estimated one-rep max view); 3 months / 1 year /
   All; PRs marked. Bodyweight exercises chart reps.
+  The estimate is the workout's highest Epley estimate of any set; bodyweight charts the most reps in
+  one set. It opens on the shortest range that has a workout; tap the chart to read a workout's value.
 - Workout list below, newest first, 20 at a time; tap to open the workout.
 - Deleted or merged exercises still show, under their current name.
 
