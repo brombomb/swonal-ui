@@ -379,10 +379,10 @@ class SwonalRepository(
     }
 
     private fun handleLocalSessionCompleted(completed: WorkoutSession) {
-        // The published workout is the starter's: a partner's PRs aren't theirs (older hits have no lifter).
-        val prLabels = _uiStateFlow.value.sessionPrHits
-            .filter { it.userId.isEmpty() || it.userId == completed.userId }
-            .map { "${it.exerciseName}: ${round(it.oneRepMaxEst).toInt()} lb 1RM" }
+        // Partner mode: publish only the completing lifter's own PRs, as with their sets.
+        val prLabels = _uiStateFlow.value.sessionPrHits.ownedBy(completed.userId).map {
+            "${it.exerciseName}: ${round(it.oneRepMaxEst).toInt()} lb 1RM"
+        }
         scope.launch {
             runCatching { localNostr.publishWorkout(completed, prLabels) }
             runCatching {
@@ -628,6 +628,11 @@ class SwonalRepository(
     /** The most recent choice per user; saves are serialized and always write this, so the last tap wins. */
     private val autoCompleteLatestChoice = HashMap<String, Int>()
     private val autoCompleteSaveMutex = Mutex()
+
+    // Week Starts On saves run one at a time; each writes the latest choice for its profile, so
+    // quick taps can't leave an older choice stored by finishing last.
+    private val weekStartSaveMutex = Mutex()
+    private val weekStartLatestChoice = HashMap<String, Int>()
 
     /**
      * Holds automatic attachment changes until resistance is off and the Kiosk is unlocked
@@ -3483,20 +3488,37 @@ class SwonalRepository(
      * Saves the active profile's first day of the week (a java.util.Calendar day constant).
      * [onDone] runs once the save has finished or was refused, on the repository's scope.
      */
-    fun setWeekStart(day: Int, onDone: () -> Unit = {}) {
-        val user = _uiStateFlow.value.activeUser
-        if (_uiStateFlow.value.authRequired || user == null) {
+    fun setWeekStart(forUserId: String?, day: Int, onDone: () -> Unit = {}) {
+        // Saves only to the profile the row was drawn for, and only while it is still the active one.
+        fun stillActive() = !_uiStateFlow.value.authRequired && forUserId != null &&
+            _uiStateFlow.value.activeUser?.id == forUserId
+        if (!stillActive()) {
             onDone()
             return
         }
+        val uid = forUserId!!
+        synchronized(weekStartLatestChoice) { weekStartLatestChoice[uid] = day }
         scope.launch {
             try {
-                localEngine.updateUser(user.id, weekStart = day)?.let { updated ->
-                    updateUserInState(updated)
-                    emitLocalBroadcast("user_updated") {
-                        put("user", SwonalJson.encodeToJsonElement(User.serializer(), updated))
+                weekStartSaveMutex.withLock {
+                    if (!stillActive()) return@withLock
+                    val latest = synchronized(weekStartLatestChoice) { weekStartLatestChoice[uid] } ?: day
+                    try {
+                        localEngine.updateUser(uid, weekStart = latest)?.let { updated ->
+                            updateUserInState(updated)
+                            emitLocalBroadcast("user_updated") {
+                                put("user", SwonalJson.encodeToJsonElement(User.serializer(), updated))
+                            }
+                            notifyDirtySync()
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // A failed write (e.g. SQLite) must not escape the scope and end the kiosk;
+                        // the row then shows what is actually stored.
+                        runCatching { android.util.Log.w("SwonalRepo", "Week start save failed: ${e.message}", e) }
+                        _effectsFlow.tryEmit(KioskEffect.ShowMessage(e.message ?: "Failed to save week start"))
                     }
-                    notifyDirtySync()
                 }
             } finally {
                 onDone()
@@ -4267,7 +4289,7 @@ class SwonalRepository(
                 _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.PERSONAL_RECORD))
                 duckMusicForCue(1800)
                 val est1Rm = Units.estimateEpley1Rm(telemetry.targetWeightLb, reps)
-                val hit = PrHit(exercise.name, est1Rm, telemetry.targetWeightLb, reps, user.id, user.name)
+                val hit = PrHit(exercise.name, est1Rm, telemetry.targetWeightLb, reps, userId = user.id, lifterName = user.name)
                 _uiStateFlow.update {
                     it.copy(
                         lastPrBanner = exercise.name,

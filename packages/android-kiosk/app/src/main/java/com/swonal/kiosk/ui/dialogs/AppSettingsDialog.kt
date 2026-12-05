@@ -360,7 +360,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             weekValTv.text = weekStartLabel(weekRowState.value)
             // Keeps the optimistic label while saves run, then shows what is actually saved.
             weekRowState.saving++
-            repo.setWeekStart(weekRowState.value) {
+            repo.setWeekStart(cardUserId, weekRowState.value) {
                 weekValTv.post {
                     weekRowState.saving--
                     if (weekStartRow === weekRowState) syncWeekStartRow(repo.uiStateFlow.value)
