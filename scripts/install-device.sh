@@ -558,6 +558,7 @@ EOF
   "${ADB[@]}" push --sync "${ROOT_DIR}/packages/tonal-daemon/pyproject.toml" /data/local/tmp/daemon-sync/pyproject.toml
   "${ADB[@]}" push --sync "${ROOT_DIR}/packages/tonal-daemon/requirements-termux-py38.txt" /data/local/tmp/daemon-sync/requirements-termux-py38.txt
   "${ADB[@]}" push --sync "${ROOT_DIR}/packages/tonal-daemon/start-daemon.sh" /data/local/tmp/daemon-sync/start-daemon.sh
+  "${ADB[@]}" push --sync "${ROOT_DIR}/packages/tonal-daemon/supervise-daemon.sh" /data/local/tmp/daemon-sync/supervise-daemon.sh
 
   # Starter config.yaml, installed only if the device has none (an existing config is kept).
   # Standalone installs only need the on-device kiosk to reach the daemon, so bind loopback.
@@ -571,11 +572,12 @@ EOF
   "${ADB[@]}" push "${CONFIG_SEED}" /data/local/tmp/daemon-sync/config.yaml.seed
   rm -f "${CONFIG_SEED}"
 
-  "${ADB[@]}" shell "su -c '
+  DAEMON_SYNC_OUT="$("${ADB[@]}" shell "su -c '
     mkdir -p /data/swonal/packages/tonal-daemon/src /data/swonal/packages/tonal-daemon/swolectl /data/adb/service.d
     cp -u /data/local/tmp/daemon-sync/pyproject.toml /data/swonal/packages/tonal-daemon/ 2>/dev/null || cp /data/local/tmp/daemon-sync/pyproject.toml /data/swonal/packages/tonal-daemon/
     cp -u /data/local/tmp/daemon-sync/requirements-termux-py38.txt /data/swonal/packages/tonal-daemon/ 2>/dev/null || cp /data/local/tmp/daemon-sync/requirements-termux-py38.txt /data/swonal/packages/tonal-daemon/
     cp -u /data/local/tmp/daemon-sync/start-daemon.sh /data/swonal/packages/tonal-daemon/ 2>/dev/null || cp /data/local/tmp/daemon-sync/start-daemon.sh /data/swonal/packages/tonal-daemon/
+    cp /data/local/tmp/daemon-sync/supervise-daemon.sh /data/swonal/packages/tonal-daemon/supervise-daemon.sh
     cp -u -R /data/local/tmp/daemon-sync/src/* /data/swonal/packages/tonal-daemon/src/ 2>/dev/null || cp -R /data/local/tmp/daemon-sync/src/* /data/swonal/packages/tonal-daemon/src/
     cp -u -R /data/local/tmp/daemon-sync/swolectl/* /data/swonal/packages/tonal-daemon/swolectl/ 2>/dev/null || cp -R /data/local/tmp/daemon-sync/swolectl/* /data/swonal/packages/tonal-daemon/swolectl/
     cp /data/local/tmp/daemon-sync/start-daemon.sh /data/adb/service.d/98-swonal-daemon.sh
@@ -584,8 +586,24 @@ EOF
     chmod 0700 /data/adb/service.d/98-swonal-daemon.sh
     chmod -R go-w /data/swonal/packages/tonal-daemon
     chmod 0600 /data/swonal/packages/tonal-daemon/config.yaml
-    rm -rf /data/local/tmp/daemon-sync
-  '"
+    if cmp -s /data/local/tmp/daemon-sync/supervise-daemon.sh /data/swonal/packages/tonal-daemon/supervise-daemon.sh; then
+      rm -rf /data/local/tmp/daemon-sync
+    else
+      echo SWONAL_SUPERVISOR_COPY_FAILED
+    fi
+  '")"
+  DAEMON_SYNC_SHOWN="$(printf '%s' "${DAEMON_SYNC_OUT}" | tr -d '\r' | grep -v '^SWONAL_SUPERVISOR_COPY_FAILED$' || true)"
+  [[ -z "${DAEMON_SYNC_SHOWN}" ]] || printf '%s\n' "${DAEMON_SYNC_SHOWN}"
+
+  # adb shell on the Tonal (Android 6) always exits 0, so the block above reports a supervisor
+  # that didn't land (copy failed, or what's installed isn't byte-identical to what was pushed) on
+  # its output, and keeps the staging copy. Without the supervisor, startup falls back to launching
+  # the daemon directly, with no restart after a crash.
+  if printf '%s' "${DAEMON_SYNC_OUT}" | grep -q 'SWONAL_SUPERVISOR_COPY_FAILED'; then
+    echo "  [error] supervise-daemon.sh was not installed on the device (copy failed or differs from the pushed file)." >&2
+    echo "          Check free space on /data (df /data), then re-run this installer. Staging kept in /data/local/tmp/daemon-sync." >&2
+    exit 1
+  fi
 
   LOCAL_REQ_HASH="$(file_sha256 "${ROOT_DIR}/packages/tonal-daemon/requirements-termux-py38.txt")"
   REMOTE_REQ_HASH="$("${ADB[@]}" shell "cat /data/swonal/.requirements-py38.sha256 2>/dev/null" | tr -d '\r\n')"
@@ -604,7 +622,7 @@ EOF
     echo "  [termux] Python dependencies unchanged. Skipping pip install."
   fi
 
-  echo "  [daemon] Restarting tonal-daemon..."
+  echo "  [daemon] Restarting tonal-daemon (under its supervisor, which restarts it if it exits)..."
   # Detach daemon startup because start-daemon.sh restarts adbd on the target.
   "${ADB[@]}" shell "su -c 'nohup sh /data/adb/service.d/98-swonal-daemon.sh >/dev/null 2>&1 &'" || true
   sleep 2
@@ -641,6 +659,7 @@ echo ""
 echo "All-in-one device setup complete!"
 echo "  - Tonal Gym (librespot) boot script: /data/adb/service.d/99-swonal-librespot.sh"
 echo "  - tonal-daemon boot script:          /data/adb/service.d/98-swonal-daemon.sh"
+echo "  - tonal-daemon supervisor:           /data/swonal/packages/tonal-daemon/supervise-daemon.sh (stop it with: sh <path> stop)"
 if [[ "${USE_BROMITE}" -eq 0 && ( -n "${KIOSK_APK}" || "${KIOSK_INSTALLED}" -eq 1 ) ]]; then
   KIOSK_LABEL="${KIOSK_APK:-installed on device (com.swonal.kiosk)}"
   if [[ -n "${SERVER_URL}" ]]; then
