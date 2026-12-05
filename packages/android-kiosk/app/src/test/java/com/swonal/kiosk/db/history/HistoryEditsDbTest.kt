@@ -493,6 +493,25 @@ class HistoryEditsDbTest {
     }
 
     @Test
+    fun `a derived 1RM is dated when its rounded value was first reached`() = runBlocking {
+        val f = fixture()
+        val first = f.log(f.alex, 101.0, 10) // 1RM 134.67, shows 134.7
+        f.log(f.alex, 94.0, 13) // 1RM 134.73, also 134.7: raises nothing the lifter sees
+        val record = f.db.getPrForExercise(f.alex, f.ex)!!
+        assertEquals(134.7, record.oneRepMaxEst)
+        assertEquals(f.db.text("SELECT timestamp FROM set_logs WHERE id = ?", first), record.updatedAt)
+        f.db.close()
+    }
+
+    @Test
+    fun `a derived 1RM rounds a tie like logging does`() = runBlocking {
+        val f = fixture()
+        f.log(f.alex, 100.25, 1) // 1002.5 tenths: ties to even
+        assertEquals(com.swonal.kiosk.model.Units.estimateEpley1Rm(100.25, 1), f.db.getPrForExercise(f.alex, f.ex)!!.oneRepMaxEst)
+        f.db.close()
+    }
+
+    @Test
     fun `recent sets for the overload hint skip deleted sets and workouts`() = runBlocking {
         val f = fixture()
         val live = f.log(f.alex, 80.0, 10)

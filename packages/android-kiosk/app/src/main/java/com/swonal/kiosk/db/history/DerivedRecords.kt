@@ -38,13 +38,19 @@ internal fun SwonalDatabase.derivedPrsUnlocked(c: SQLiteConnection, userId: Stri
     val derived = LinkedHashMap<String, Acc>()
     c.prepare(
         """
-        WITH s AS (
+        WITH r AS (
             SELECT sl.exercise_id AS ex, sl.weight_lb AS w, sl.timestamp AS ts,
-                   CASE WHEN sl.reps_completed = 1 THEN sl.weight_lb
-                        ELSE sl.weight_lb * (1.0 + sl.reps_completed / 30.0) END AS e
+                   10.0 * CASE WHEN sl.reps_completed = 1 THEN sl.weight_lb
+                               ELSE sl.weight_lb * (1.0 + sl.reps_completed / 30.0) END AS x
             FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
             WHERE sl.user_id = ? AND sl.reps_completed >= 1
               AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL$exFilter
+        ),
+        s AS (
+            SELECT ex, w, ts,
+                   CASE WHEN x - CAST(x AS INTEGER) = 0.5 THEN (CAST(x AS INTEGER) + CAST(x AS INTEGER) % 2) / 10.0
+                        ELSE ROUND(x) / 10.0 END AS e
+            FROM r
         ),
         m AS (SELECT ex, MAX(w) AS mw, MAX(e) AS me FROM s GROUP BY ex)
         SELECT m.ex, m.mw, m.me,
@@ -56,8 +62,9 @@ internal fun SwonalDatabase.derivedPrsUnlocked(c: SQLiteConnection, userId: Stri
         s.bindText(1, userId)
         if (exerciseId != null) s.bindText(2, exerciseId)
         while (s.step()) {
-            // Same 0.1 lb rounding as Units.estimateEpley1Rm: the max of rounded values is the rounded max.
-            val max1Rm = kotlin.math.round(s.getDouble(2) * 10.0) / 10.0
+            // Each set's estimate is rounded to 0.1 lb in SQL as in Units.estimateEpley1Rm (ties to
+            // even), so the record and the date it was first reached use the value the lifter sees.
+            val max1Rm = s.getDouble(2)
             // When the record last rose: the later of first reaching its weight and its 1RM.
             derived[s.getText(0)] = Acc(s.getDouble(1), max1Rm, s.getText(3))
         }
