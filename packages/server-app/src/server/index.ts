@@ -90,8 +90,8 @@ export async function createSwonalServer(
 ): Promise<SwonalServerHandle> {
   const serverConfig = getServerConfig();
 
-  // Existing installs that skipped `prisma db push`: add the newer columns first. A failed SetLog
-  // upgrade throws, so the server doesn't start serving set writes that would fail.
+  // Existing installs that skipped `prisma db push`: add the newer columns first. A failed SetLog or
+  // User upgrade throws, so the server doesn't start serving set writes or user reads that would fail.
   await runStartupSchemaUpgrades(prisma);
 
   // Bring built-in exercises up to date with packages/catalog on every start (idempotent).
