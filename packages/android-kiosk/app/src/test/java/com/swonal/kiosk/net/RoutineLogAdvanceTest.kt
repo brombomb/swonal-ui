@@ -13,7 +13,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -324,6 +326,10 @@ class RoutineLogAdvanceTest {
         repo.refreshAppState()
         val benchId = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }.id
         val deleted = kotlinx.coroutines.CompletableDeferred<String>()
+        // The start's own end: the message it shows when it stops.
+        val stopped = CoroutineScope(Dispatchers.IO).async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+            repo.effectsFlow.first { it == KioskEffect.ShowMessage(WORKOUT_NOT_STARTED) }
+        }
         // History deletes the new workout between its insert and its activation.
         repo.localEngine.afterSessionCreatedForTest = { id ->
             repo.localDb.deleteHistoryWorkout(id, activeSessionId = sessionId)
@@ -344,7 +350,7 @@ class RoutineLogAdvanceTest {
             )
         )
         val newId = withTimeout(5_000) { deleted.await() }
-        delay(500) // the start, if it (wrongly) went on, publishes its routine meanwhile
+        withTimeout(5_000) { stopped.await() }
 
         val state = repo.localEngine.getSessionState()
         assertEquals(sessionId, state.activeSessionId, "the workout shown stays active")

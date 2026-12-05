@@ -443,7 +443,7 @@ class LocalWorkoutEngine(
         afterSessionCreatedForTest?.invoke(sess.id)
         setActiveUser(userId)
         // Only if History hasn't deleted it meanwhile: a deleted workout is never made active.
-        check(activateSessionIfLive(sess.id)) { "The new workout was deleted before it started" }
+        if (!activateSessionIfLive(sess.id)) throw WorkoutDeletedException(sess.id)
         return sess
     }
 

@@ -1,5 +1,6 @@
 package com.swonal.kiosk.server
 
+import com.swonal.kiosk.db.history.deleteHistoryWorkout
 import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.db.RestoreBundleDto
@@ -362,6 +363,15 @@ class EmbeddedSwonalServerTest {
             assertEquals("\"off-tonal\"", storedField(notesId, "place"))
             assertEquals("\"alternating\"", storedField(notesId, "sides"))
             assertEquals("\"time\"", storedField(notesId, "tracking"))
+
+            // A new workout History deletes before it becomes active is refused with 409, not a 500.
+            repo.localEngine.afterSessionCreatedForTest = { id -> repo.localDb.deleteHistoryWorkout(id, activeSessionId = null) }
+            http.newCall(
+                Request.Builder().url("$baseUrl/api/sessions")
+                    .post("""{"userId":"u-alex"}""".toRequestBody(jsonType))
+                    .build()
+            ).execute().use { r -> assertEquals(409, r.code) }
+            repo.localEngine.afterSessionCreatedForTest = null
 
             // 4. Create session, log set, export CSV
             val sessId: String

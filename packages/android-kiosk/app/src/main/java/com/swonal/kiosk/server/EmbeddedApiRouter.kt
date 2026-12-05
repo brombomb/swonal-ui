@@ -1,5 +1,6 @@
 package com.swonal.kiosk.server
 
+import com.swonal.kiosk.engine.WorkoutDeletedException
 import com.swonal.kiosk.db.RestoreBundleDto
 import com.swonal.kiosk.db.SyncPullResponse
 import com.swonal.kiosk.db.applyPulledSync
@@ -535,7 +536,11 @@ class EmbeddedApiRouter(
             val uid = b["userId"]?.jsonPrimitive?.contentOrNull
                 ?: repo.uiStateFlow.value.activeUser?.id
                 ?: throw IllegalArgumentException("Missing userId")
-            val created = engine.createSession(uid, b["templateId"]?.jsonPrimitive?.contentOrNull)
+            val created = try {
+                engine.createSession(uid, b["templateId"]?.jsonPrimitive?.contentOrNull)
+            } catch (e: WorkoutDeletedException) {
+                return server.jsonError(Status.CONFLICT, e.message ?: "Workout deleted before it started")
+            }
             repo.refreshAppState()
             repo.notifyDirtySync()
             return jsonOk(SwonalJson.encodeToString(WorkoutSession.serializer(), created), Status.CREATED)

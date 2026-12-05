@@ -16,6 +16,9 @@ import com.swonal.kiosk.model.SharedSessionState
 // any a workout start holds) are read inside the database transaction and can't change until the
 // write is done (ActiveWorkoutGuard). The UI confirms first and offers Undo (ui/history, PR 15).
 
+/** A new workout was deleted (from History) before it became active, so it was not started. */
+class WorkoutDeletedException(val sessionId: String) : IllegalStateException("The new workout was deleted before it started")
+
 /** The engine's workouts in progress, for the History edits in db/history/HistoryEdits.kt. */
 val LocalWorkoutEngine.inProgressWorkouts: InProgressWorkouts
     get() = object : InProgressWorkouts {
@@ -43,8 +46,11 @@ suspend fun LocalWorkoutEngine.undoHistoryEdit(undo: HistoryUndo): HistoryEditSt
 fun LocalWorkoutEngine.holdActiveWorkout(): Pair<ActiveWorkoutGuard.Hold, SharedSessionState> =
     activeWorkoutGuard.hold({ getSessionState() }) { it.activeSessionId }
 
-/** Holds [sessionId] (a workout being finished) safe from History until released. */
-fun LocalWorkoutEngine.holdWorkout(sessionId: String?): ActiveWorkoutGuard.Hold = activeWorkoutGuard.hold { sessionId }
+/**
+ * Holds [sessionId] (a workout being finished, still active) safe from History until released.
+ * Never waits for a History change in progress, so it can be taken under the repository's locks.
+ */
+fun LocalWorkoutEngine.holdWorkout(sessionId: String?): ActiveWorkoutGuard.Hold = activeWorkoutGuard.hold(sessionId)
 
 /**
  * Makes [sessionId] the active workout unless History deleted it (or it doesn't exist), in one step

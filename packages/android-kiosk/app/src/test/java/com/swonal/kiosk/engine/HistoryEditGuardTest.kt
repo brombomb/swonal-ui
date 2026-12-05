@@ -50,7 +50,10 @@ class HistoryEditGuardTest {
                 f.engine.inProgressWorkouts.whileHeld { ids ->
                     activator = Thread { f.engine.setActiveSession(old) }.apply { start() }
                     assertTrue(asked.await(5, TimeUnit.SECONDS), "the activation must ask for the guard")
-                    Thread.sleep(200)
+                    // Waiting on the guard's monitor (BLOCKED), not merely not scheduled yet.
+                    val deadline = System.currentTimeMillis() + 5_000
+                    while (activator!!.state != Thread.State.BLOCKED && System.currentTimeMillis() < deadline) Thread.yield()
+                    assertEquals(Thread.State.BLOCKED, activator!!.state, "the activation must wait for the History change")
                     assertEquals(current, f.engine.getSessionState().activeSessionId, "the activation must wait for the History change")
                     assertEquals(setOf(current), ids)
                     block(ids)
@@ -75,9 +78,9 @@ class HistoryEditGuardTest {
         val paused = object : InProgressWorkouts {
             override fun <T> whileHeld(block: (inProgress: Set<String>) -> T): T =
                 f.engine.inProgressWorkouts.whileHeld { ids ->
-                    // Asked for inside the History change: it waits for it (the database first).
+                    // Asked for inside the History change: it can't run until the change is done, and
+                    // whenever it runs after it, it sees the deletion.
                     activator = Thread { activated = runBlocking { f.engine.activateSessionIfLive(old) } }.apply { start() }
-                    Thread.sleep(100)
                     block(ids)
                 }
         }
@@ -207,16 +210,35 @@ class HistoryEditGuardTest {
         val current = f.startWorkout()
         f.engine.afterSessionCreatedForTest = { id -> f.db.deleteHistoryWorkout(id, activeSessionId = current) }
         val thrown = runCatching { f.engine.createSession(f.alex) }.exceptionOrNull()
-        assertTrue(thrown is IllegalStateException)
+        assertTrue(thrown is WorkoutDeletedException)
         assertEquals(current, f.engine.getSessionState().activeSessionId)
+    }
+
+    @Test
+    fun `a hold never waits for a History change in progress`() = runBlocking {
+        val f = fixture()
+        val old = f.startWorkout()
+        f.startWorkout()
+        var holder: Thread? = null
+        val paused = object : InProgressWorkouts {
+            override fun <T> whileHeld(block: (inProgress: Set<String>) -> T): T =
+                f.engine.inProgressWorkouts.whileHeld { ids ->
+                    // As Finish does under telemetryLock, while History is writing.
+                    holder = Thread { f.engine.holdWorkout("finishing").release() }.apply { start() }
+                    holder!!.join(5_000)
+                    assertFalse(holder!!.isAlive, "the hold must not wait for the History change")
+                    block(ids)
+                }
+        }
+        assertEquals(HistoryEditStatus.DONE, f.db.deleteHistoryWorkout(old, paused).status)
     }
 
     @Test
     fun `holds count per workout and a hold of no workout holds nothing`() {
         val guard = ActiveWorkoutGuard()
-        val none = guard.hold { null }
-        val a1 = guard.hold { "a" }
-        val a2 = guard.hold { "a" }
+        val none = guard.hold(null)
+        val a1 = guard.hold("a")
+        val a2 = guard.hold("a")
         assertEquals(setOf("a", "b"), guard.whileHeld({ "b" }) { it })
         a1.release()
         assertEquals(setOf("a"), guard.heldIds())
