@@ -16,7 +16,7 @@ object PrLog {
     const val KIND_FIRST = "first"
 
     /** Bump to replay every set again on the next open (e.g. after a rule change). */
-    internal const val VERSION = 2
+    internal const val VERSION = 3
     internal const val VERSION_SETTING_KEY = "pr_log_version"
 
     internal fun createSchemaUnlocked(c: SQLiteConnection) {
@@ -47,18 +47,27 @@ object PrLog {
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_user_ex_time ON set_logs(user_id, exercise_id, timestamp);")
         // An exercise that becomes (or stops being) bodyweight changes how its sets compare, whatever
         // path edits it (local edit, sync pull, catalog update): mark it, and [replayMarkedUnlocked]
-        // replays it before the log is next read or written.
+        // replays it before the log is next read or written. (v1 of the trigger didn't trim.)
+        c.execSQL("DROP TRIGGER IF EXISTS trg_pr_log_bodyweight;")
         c.execSQL("CREATE TABLE IF NOT EXISTS pr_log_stale (exercise_id TEXT PRIMARY KEY);")
         c.execSQL(
             """
-            CREATE TRIGGER IF NOT EXISTS trg_pr_log_bodyweight AFTER UPDATE OF accessory ON exercises
-            WHEN (UPPER(OLD.accessory) = '$BODYWEIGHT') != (UPPER(NEW.accessory) = '$BODYWEIGHT')
+            CREATE TRIGGER IF NOT EXISTS trg_pr_log_bodyweight_v2 AFTER UPDATE OF accessory ON exercises
+            WHEN ${isBodyweightSql("OLD.accessory")} != ${isBodyweightSql("NEW.accessory")}
             BEGIN INSERT OR IGNORE INTO pr_log_stale(exercise_id) VALUES (NEW.id); END;
             """.trimIndent()
         )
     }
 
     private const val BODYWEIGHT = "BODYWEIGHT"
+
+    /**
+     * SQL that is 1 when [column] names the bodyweight accessory: case-insensitive, ignoring
+     * surrounding spaces, tabs and line breaks (a REST edit can store " bodyweight "), else 0.
+     * Every bodyweight check in the PR log uses it, so they always agree.
+     */
+    private fun isBodyweightSql(column: String) =
+        "COALESCE(UPPER(TRIM($column, char(32, 9, 10, 13))) = '$BODYWEIGHT', 0)"
 
     /** Replays the exercises marked in `pr_log_stale` (see [createSchemaUnlocked]). Cheap when none are. */
     internal fun replayMarkedUnlocked(c: SQLiteConnection) {
@@ -81,7 +90,7 @@ object PrLog {
 
     /** Whether [exerciseId]'s sets compare by reps only (a bodyweight exercise). */
     internal fun isBodyweightUnlocked(c: SQLiteConnection, exerciseId: String): Boolean =
-        c.prepare("SELECT UPPER(accessory) = '$BODYWEIGHT' FROM exercises WHERE id = ?").useStmt { s ->
+        c.prepare("SELECT ${isBodyweightSql("accessory")} FROM exercises WHERE id = ?").useStmt { s ->
             s.bindText(1, exerciseId)
             s.step() && s.getLong(0) != 0L
         }
@@ -137,7 +146,7 @@ object PrLog {
         val best = HashMap<Pair<String, String>, PrRule.Best>()
         c.prepare(
             "SELECT sl.id, sl.session_id, sl.user_id, sl.exercise_id, sl.mode, sl.modifier_pct, sl.weight_lb, " +
-                "sl.reps_completed, sl.timestamp, COALESCE(UPPER(e.accessory) = '$BODYWEIGHT', 0) " +
+                "sl.reps_completed, sl.timestamp, ${isBodyweightSql("e.accessory")} " +
                 "FROM set_logs sl LEFT JOIN exercises e ON e.id = sl.exercise_id WHERE " + setWhere.joinToString(" AND ") +
                 " ORDER BY sl.timestamp, sl.id"
         ).useStmt { s ->

@@ -456,8 +456,8 @@ class HistoryEditsDbTest {
         f.log(f.alex, 50.0, 5)
         f.db.deleteHistoryWorkout(f.old, null)
         assertNull(f.db.insertSetAndEvaluatePr(f.old, f.alex, f.ex, 2, "standard", 0, 50.0, 5, 250.0, null, 50.0))
-        // Still returned so the caller can clear it if active (#136), but not stamped finished.
-        assertNull(f.db.markSessionCompleted(f.old)!!.completedAt)
+        // Not stamped finished, and reported as missing (#136); the engine still clears it if active.
+        assertNull(f.db.markSessionCompleted(f.old))
         assertNull(f.db.long("SELECT completed_at IS NOT NULL FROM workout_sessions WHERE id = ? AND completed_at IS NOT NULL", f.old))
         assertEquals(1L, f.db.long("SELECT COUNT(*) FROM set_logs WHERE session_id = ?", f.old))
         f.db.close()

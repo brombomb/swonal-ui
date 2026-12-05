@@ -186,16 +186,12 @@ class LocalWorkoutEngine(
         themeMode: String = "dark",
         weightUnit: String = "LB",
         preferredMusicProvider: String = "spotify",
-        /** A java.util.Calendar day; null = the region default. */
+        /** A java.util.Calendar day; null = none stored (each device shows its region's), as on the server. */
         weekStart: Int? = null
     ): User {
         val trimmed = name.trim()
         require(trimmed.isNotEmpty() && trimmed.length <= 40) { "Name must be 1..40 characters" }
-        val user = if (weekStart == null) {
-            db.createUser(trimmed, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider)
-        } else {
-            db.createUser(trimmed, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider, weekStart)
-        }
+        val user = db.createUser(trimmed, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider, weekStart)
         val users = db.listUsers()
         if (users.size >= 2) {
             updateSessionState {
@@ -544,7 +540,12 @@ class LocalWorkoutEngine(
 
     /** [keepLive]: see [SwonalDatabase.markSessionCompleted] (finishing the workout in progress). */
     suspend fun completeSession(sessionId: String, keepLive: Boolean = false): WorkoutSession? {
-        val completed = db.markSessionCompleted(sessionId, keepLive) ?: return null
+        val completed = db.markSessionCompleted(sessionId, keepLive) ?: run {
+            // Missing or deleted: nothing to finish and no completion event or hook, but a stale
+            // reference to it as the active workout is still dropped.
+            clearActiveSessionIf(sessionId)
+            return null
+        }
         // Only if it is still the active one: completing an old session never clears a newer one.
         // [wasActive] is read in the same locked step as the clear: the hook can't tell afterwards, and
         // the repository's copy of the session state may already show no active session when it runs.
