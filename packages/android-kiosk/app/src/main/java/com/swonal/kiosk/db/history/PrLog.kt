@@ -130,8 +130,29 @@ object PrLog {
         val timestamp: String
     )
 
-    /** Live logging: evaluates [set] against the lifter's current best and writes its event, if any. */
+    /**
+     * Live logging, called after [set] is inserted: evaluates it against the lifter's current best and
+     * writes its event, if any. If another set of the pair sorts after it in replay order (a synced
+     * set dated ahead, or the clock moved back), the pair is replayed instead, so live logging and
+     * a rebuild always agree.
+     */
     internal fun recordUnlocked(c: SQLiteConnection, set: LoggedSet): PrRule.Outcome {
+        val sortsLast = c.prepare(
+            "SELECT 1 FROM set_logs WHERE user_id = ? AND exercise_id = ? AND id != ? " +
+                "AND (timestamp > ? OR (timestamp = ? AND id > ?)) LIMIT 1"
+        ).useStmt { s ->
+            s.bindText(1, set.userId); s.bindText(2, set.exerciseId); s.bindText(3, set.setLogId)
+            s.bindText(4, set.timestamp); s.bindText(5, set.timestamp); s.bindText(6, set.setLogId)
+            !s.step()
+        }
+        if (!sortsLast) {
+            rebuildUnlocked(c, set.userId, set.exerciseId)
+            return c.prepare("SELECT kind, prev_weight_lb, prev_reps FROM pr_events WHERE set_log_id = ?").useStmt { s ->
+                s.bindText(1, set.setLogId)
+                if (!s.step()) PrRule.Outcome(null, null)
+                else PrRule.Outcome(s.getText(0), if (s.isNull(1)) null else PrRule.Best(s.getDouble(1), s.getInt(2)))
+            }
+        }
         val current = currentBestUnlocked(c, set.userId, set.exerciseId)
         val outcome = PrRule.evaluate(current, set.weightLb, set.reps)
         if (outcome.kind != null) {

@@ -185,6 +185,32 @@ class PrLogDbTest {
     }
 
     @Test
+    fun `a synced set dated ahead of live sets still gives the rebuild's result`() = runBlocking {
+        val f = fixture()
+        f.log(f.alex, 40.0, 5)
+        // Another device's clock is a day ahead: its 50.0000005 x 5 set sorts after today's live sets.
+        f.db.applyPulledSync(
+            SyncPullResponse(
+                setLogs = listOf(
+                    StoredSetLogSyncRecord(
+                        id = "remote-ahead", sessionId = f.session, exerciseId = f.ex, weightLb = 50.0000005, repsCompleted = 5,
+                        volumeLb = 250.0, timestamp = com.swonal.kiosk.util.IsoTime.formatUtc(System.currentTimeMillis() + 86_400_000L),
+                        updatedAtMs = 1, userId = f.alex
+                    )
+                )
+            )
+        )
+        val first = f.log(f.alex, 50.0, 10)
+        assertTrue(first.newPr)
+        assertEquals(PrRule.Best(40.0, 5), first.previousBest)
+        assertFalse(f.log(f.alex, 50.0, 10).newPr)
+        val live = f.db.events()
+        f.db.rebuild()
+        assertEquals(live, f.db.events())
+        f.db.close()
+    }
+
+    @Test
     fun `exercise merge replays both exercises as one`() = runBlocking {
         val f = fixture()
         val other = f.db.createExercise("PR Log Press Dupe", "Chest").id
