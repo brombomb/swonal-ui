@@ -68,7 +68,7 @@ class LocalWorkoutEngineTest {
         engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
         val state = engine.getAppState(daemonConnected = true)
         assertEquals(loadCatalog().entries.size, state.exercises.size)
-        assertEquals(145, state.exercises.size)
+        assertEquals(146, state.exercises.size)
         assertEquals(2, state.users.size)
         assertEquals(4, state.templates.size)
         assertEquals("Alex", state.users[0].name)
