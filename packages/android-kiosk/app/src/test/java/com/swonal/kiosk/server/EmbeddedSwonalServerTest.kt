@@ -220,7 +220,13 @@ class EmbeddedSwonalServerTest {
                 assertEquals(200, code)
                 assertEquals(2, SwonalJson.parseToJsonElement(body).jsonObject["weekStart"]!!.jsonPrimitive.content.toInt())
             }
-            assertEquals(400, patchUser("""{"weekStart":9}""").first)
+            for (bad in listOf("9", "0", "2.5", "2147483648", "\"2\"", "{}")) {
+                assertEquals(400, patchUser("""{"weekStart":$bad}""").first, bad)
+            }
+            patchUser("""{"weekStart":null}""").let { (code, body) ->
+                assertEquals(200, code)
+                assertEquals(2, SwonalJson.parseToJsonElement(body).jsonObject["weekStart"]!!.jsonPrimitive.content.toInt())
+            }
 
             // 3b. Exercise ?q= filter and Transfer-Encoding: chunked PATCH body support
             http.newCall(Request.Builder().url("$baseUrl/api/exercises?q=bench").get().build()).execute().use { r ->
