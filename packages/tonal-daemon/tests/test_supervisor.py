@@ -1,0 +1,423 @@
+"""Tests for supervise-daemon.sh, the loop that restarts tonal-daemon when it exits.
+
+The motor board keeps the last resistance it was given when the daemon process dies, and every
+daemon start turns resistance off, so the supervisor is what bounds a crash to a few seconds.
+
+These run the real script under the POSIX shells found on this machine (sh, dash, bash in POSIX
+mode, BusyBox ash) with a fake daemon, short delays and temporary paths. On the Tonal it runs under
+mksh / Magisk BusyBox / Termux dash.
+"""
+
+import os
+import shutil
+import signal
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+DAEMON_DIR = Path(__file__).resolve().parents[1]
+SUPERVISOR = DAEMON_DIR / "supervise-daemon.sh"
+START_DAEMON = DAEMON_DIR / "start-daemon.sh"
+
+FAKE_DAEMON = """\
+echo "start $$" >> "$FAKE_STARTS"
+mode=$(cat "$FAKE_MODE" 2>/dev/null || echo exit)
+case "$mode" in
+    exit)
+        exit 3
+        ;;
+    hang)
+        trap 'echo "term $$" >> "$FAKE_STARTS"; exit 0' TERM
+        while :; do sleep 0.05; done
+        ;;
+    ignore-term)
+        trap '' TERM
+        while :; do sleep 0.05; done
+        ;;
+esac
+"""
+
+
+# Stands in for Android's `pm list packages -e`: prints $FAKE_PM_OUT, or fails if $FAKE_PM_FAIL exists.
+FAKE_PM = """\
+[ -e "$FAKE_PM_FAIL" ] && exit 1
+cat "$FAKE_PM_OUT" 2>/dev/null
+exit 0
+"""
+
+
+def _shells():
+    found = []
+    for name, argv in (
+        ("sh", ["sh"]),
+        ("dash", ["dash"]),
+        ("bash-posix", ["bash", "--posix"]),
+        ("busybox-ash", ["busybox", "sh"]),
+    ):
+        if shutil.which(argv[0]):
+            found.append(pytest.param(argv, id=name))
+    return found
+
+
+SHELLS = _shells()
+
+
+def _alive(pid):
+    try:
+        os.kill(pid, 0)
+    except OSError:
+        return False
+    # A zombie still answers kill -0; ask ps whether it has really gone.
+    out = subprocess.run(["ps", "-o", "stat=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
+    return bool(out) and not out.startswith("Z")
+
+
+def _wait_for(cond, timeout=10.0, what="condition"):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if cond():
+            return
+        time.sleep(0.05)
+    raise AssertionError("timed out waiting for " + what)
+
+
+class Rig:
+    def __init__(self, tmp_path, shell):
+        self.shell = shell
+        self.dir = tmp_path
+        self.log = tmp_path / "daemon.log"
+        self.pidfile = tmp_path / "supervisor.pid"
+        self.stopfile = tmp_path / "supervisor.stop"
+        self.starts = tmp_path / "starts"
+        self.mode = tmp_path / "mode"
+        fake = tmp_path / "fake_daemon.sh"
+        fake.write_text(FAKE_DAEMON)
+        fake_pm = tmp_path / "pm"
+        fake_pm.write_text("#!/bin/sh\n" + FAKE_PM)
+        fake_pm.chmod(0o755)
+        self.pm_out = tmp_path / "pm_out"
+        self.pm_fail = tmp_path / "pm_fail"
+        # Swonal (Custom) mode: the stock motor service is disabled, so it is not in the enabled list.
+        self.pm_out.write_text("package:com.swonal.kiosk\npackage:com.termux\n")
+        self.env = dict(
+            os.environ,
+            SWONAL_DAEMON_DIR=str(tmp_path),
+            SWONAL_DAEMON_LOG=str(self.log),
+            SWONAL_SUPERVISOR_PIDFILE=str(self.pidfile),
+            SWONAL_SUPERVISOR_STOPFILE=str(self.stopfile),
+            SWONAL_DAEMON_CMD="sh " + str(fake),
+            SWONAL_RESTART_DELAY="0.2",
+            SWONAL_RESTART_MAX="5",
+            SWONAL_RESTART_WINDOW="60",
+            SWONAL_STOP_TIMEOUT="5",
+            FAKE_STARTS=str(self.starts),
+            FAKE_MODE=str(self.mode),
+            SWONAL_PM=str(fake_pm),
+            FAKE_PM_OUT=str(self.pm_out),
+            FAKE_PM_FAIL=str(self.pm_fail),
+        )
+        self.procs = []
+
+    def set_mode(self, mode):
+        self.mode.write_text(mode)
+
+    def start(self, **env):
+        e = dict(self.env, **{k: str(v) for k, v in env.items()})
+        p = subprocess.Popen(
+            self.shell + [str(SUPERVISOR), "run"],
+            env=e,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        self.procs.append(p)
+        return p
+
+    def command(self, *args, timeout=30):
+        return subprocess.run(
+            self.shell + [str(SUPERVISOR)] + list(args), env=self.env, capture_output=True, text=True, timeout=timeout
+        )
+
+    def daemon_pids(self):
+        if not self.starts.exists():
+            return []
+        return [int(line.split()[1]) for line in self.starts.read_text().splitlines() if line.startswith("start ")]
+
+    def terms(self):
+        if not self.starts.exists():
+            return []
+        return [int(line.split()[1]) for line in self.starts.read_text().splitlines() if line.startswith("term ")]
+
+    def log_text(self):
+        return self.log.read_text() if self.log.exists() else ""
+
+    def wait_starts(self, n, timeout=10.0):
+        _wait_for(lambda: len(self.daemon_pids()) >= n, timeout, "%d daemon start(s)" % n)
+
+    def cleanup(self):
+        for p in self.procs:
+            if p.poll() is None:
+                p.kill()
+                p.wait()
+        for pid in self.daemon_pids():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
+
+
+@pytest.fixture(params=SHELLS)
+def rig(request, tmp_path):
+    r = Rig(tmp_path, request.param)
+    yield r
+    r.cleanup()
+
+
+def test_restarts_the_daemon_after_it_is_killed(rig):
+    rig.set_mode("hang")
+    sup = rig.start()
+    rig.wait_starts(1)
+    _wait_for(lambda: rig.pidfile.exists(), what="pidfile")
+    assert rig.pidfile.read_text().strip() == str(sup.pid)
+    first = rig.daemon_pids()[0]
+
+    os.kill(first, signal.SIGKILL)
+    rig.wait_starts(2, timeout=5)
+
+    assert "daemon exited (status 137, signal 9); restarting in 0.2 s (restart 1 of 5" in rig.log_text()
+    second = rig.daemon_pids()[1]
+    assert second != first and _alive(second)
+    assert sup.poll() is None
+
+
+def test_stop_ends_supervisor_and_daemon_with_sigterm_and_no_restart(rig):
+    rig.set_mode("hang")
+    sup = rig.start()
+    rig.wait_starts(1)
+    _wait_for(lambda: rig.pidfile.exists(), what="pidfile")
+    daemon = rig.daemon_pids()[0]
+
+    result = rig.command("stop")
+
+    assert result.returncode == 0
+    sup.wait(timeout=5)
+    assert rig.terms() == [daemon], "the daemon gets SIGTERM, so it can turn resistance off"
+    assert not _alive(daemon)
+    assert not rig.pidfile.exists()
+    time.sleep(0.5)
+    assert len(rig.daemon_pids()) == 1, "no restart after a planned stop"
+    assert "the daemon will not be restarted" in rig.log_text()
+
+
+def test_stop_sends_sigkill_when_the_daemon_ignores_sigterm(rig):
+    rig.set_mode("ignore-term")
+    sup = rig.start(SWONAL_STOP_TIMEOUT=1)
+    rig.wait_starts(1)
+    _wait_for(lambda: rig.pidfile.exists(), what="pidfile")
+    daemon = rig.daemon_pids()[0]
+
+    rig.env["SWONAL_STOP_TIMEOUT"] = "1"
+    assert rig.command("stop").returncode == 0
+
+    sup.wait(timeout=5)
+    _wait_for(lambda: not _alive(daemon), timeout=5, what="daemon gone")
+    assert "status 137, signal 9" in rig.log_text()
+
+
+def test_gives_up_after_the_crash_loop_limit(rig):
+    rig.set_mode("exit")
+    sup = rig.start(SWONAL_RESTART_MAX=3, SWONAL_RESTART_DELAY=0)
+
+    assert sup.wait(timeout=15) == 1
+    assert len(rig.daemon_pids()) == 4, "first start + 3 restarts"
+    log = rig.log_text()
+    assert "[CRITICAL] tonal-daemon.supervisor: daemon exited (status 3) 4 times within 60 s; giving up" in log
+    assert not rig.pidfile.exists()
+
+
+def test_crashes_spread_out_over_time_do_not_count_as_a_crash_loop(rig):
+    rig.set_mode("exit")
+    # Each exit comes >= 1 s after the last counted one, so the window resets every time.
+    sup = rig.start(SWONAL_RESTART_MAX=1, SWONAL_RESTART_WINDOW=1, SWONAL_RESTART_DELAY=1.2)
+
+    rig.wait_starts(3, timeout=10)
+    assert sup.poll() is None
+    assert "giving up" not in rig.log_text()
+
+
+def test_stop_file_lets_the_daemon_exit_without_a_restart(rig):
+    rig.set_mode("hang")
+    sup = rig.start()
+    rig.wait_starts(1)
+    _wait_for(lambda: rig.pidfile.exists(), what="pidfile")
+    rig.stopfile.write_text("")
+
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+
+    assert sup.wait(timeout=5) == 0
+    time.sleep(0.5)
+    assert len(rig.daemon_pids()) == 1
+    assert "stop file" in rig.log_text() and "not restarting" in rig.log_text()
+    assert not rig.pidfile.exists()
+
+
+def test_a_second_supervisor_replaces_the_first(rig):
+    rig.set_mode("hang")
+    first_sup = rig.start()
+    rig.wait_starts(1)
+    _wait_for(lambda: rig.pidfile.exists(), what="pidfile")
+    first_daemon = rig.daemon_pids()[0]
+
+    second_sup = rig.start()
+
+    first_sup.wait(timeout=10)
+    rig.wait_starts(2)
+    _wait_for(lambda: rig.pidfile.read_text().strip() == str(second_sup.pid) if rig.pidfile.exists() else False,
+              what="second supervisor's pidfile")
+    assert rig.terms() == [first_daemon]
+    alive = [p for p in rig.daemon_pids() if _alive(p)]
+    assert len(alive) == 1 and alive[0] != first_daemon, "exactly one daemon, run by the new supervisor"
+    assert second_sup.poll() is None
+
+
+def test_no_restart_while_stock_tonal_owns_the_motor(rig):
+    rig.set_mode("hang")
+    sup = rig.start()
+    rig.wait_starts(1)
+    _wait_for(lambda: rig.pidfile.exists(), what="pidfile")
+    # The kiosk switched to Stock Tonal (or Take over motor on boot is off): the stock service is enabled.
+    rig.pm_out.write_text("package:com.swonal.kiosk\npackage:com.riptlabs.mcb.service\n")
+
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+
+    assert sup.wait(timeout=5) == 0
+    time.sleep(0.5)
+    assert len(rig.daemon_pids()) == 1
+    assert "not restarting it: com.riptlabs.mcb.service is enabled, so Stock Tonal owns the motor" in rig.log_text()
+    assert not rig.pidfile.exists()
+
+
+def test_a_similar_package_name_is_not_the_stock_motor_service(rig):
+    rig.pm_out.write_text("package:com.riptlabs.mcb.service.helper\n")
+    rig.set_mode("hang")
+    rig.start()
+    rig.wait_starts(1)
+
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+
+    rig.wait_starts(2, timeout=5)
+
+
+def test_restarts_when_pm_fails(rig):
+    # If the package manager can't answer, restart: the daemon that died may be holding resistance.
+    rig.pm_fail.write_text("")
+    rig.pm_out.write_text("package:com.riptlabs.mcb.service\n")
+    rig.set_mode("hang")
+    rig.start()
+    rig.wait_starts(1)
+
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+
+    rig.wait_starts(2, timeout=5)
+
+
+def test_status_reports_the_running_supervisor(rig):
+    assert rig.command("status").returncode == 1
+    rig.set_mode("hang")
+    sup = rig.start()
+    _wait_for(lambda: rig.pidfile.exists(), what="pidfile")
+
+    result = rig.command("status")
+
+    assert result.returncode == 0 and result.stdout.strip() == str(sup.pid)
+
+
+def test_stale_pidfile_is_not_trusted(rig):
+    # A pidfile left behind by a supervisor that was SIGKILLed: its pid now belongs to something else.
+    other = subprocess.Popen(["sleep", "30"])
+    try:
+        rig.pidfile.write_text(str(other.pid))
+        assert rig.command("status").returncode == 1
+        rig.set_mode("hang")
+        rig.start()
+        rig.wait_starts(1)
+        assert other.poll() is None, "the stop step must not kill a pid that is not a supervisor"
+    finally:
+        other.kill()
+        other.wait()
+
+
+def test_log_is_rotated_before_each_start(rig):
+    rig.log.write_text("".join("old line %d\n" % i for i in range(5000)))
+    rig.set_mode("hang")
+    rig.start(SWONAL_LOG_MAX_BYTES=1000)
+    rig.wait_starts(1)
+    _wait_for(lambda: "daemon started" in rig.log_text(), what="start line")
+
+    lines = rig.log_text().splitlines()
+    assert len(lines) <= 2002, "the last 2000 lines are kept, then the new start lines"
+    assert "old line 4999" in lines and "old line 2999" not in lines
+
+
+def test_start_daemon_stops_the_old_supervisor_before_the_daemon_and_starts_a_new_one():
+    text = START_DAEMON.read_text()
+    stop = text.index('sh "$SUPERVISOR" stop')
+    pkill = text.index('pkill -9 -f "python3 -m src.main"')
+    run = text.index('nohup sh "$SUPERVISOR" run')
+    assert stop < pkill < run
+    # Without the supervisor file (an older install) the daemon is still started directly.
+    assert 'nohup python3 -m src.main >> /data/swonal/daemon.log' in text
+
+
+@pytest.mark.parametrize("script", [SUPERVISOR, START_DAEMON], ids=lambda p: p.name)
+@pytest.mark.parametrize("shell", SHELLS)
+def test_scripts_parse_under_posix_shells(shell, script):
+    result = subprocess.run(shell + ["-n", str(script)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stderr
+
+
+def test_a_stopped_daemon_is_not_restarted(rig):
+    """SIGSTOP / SIGCONT on the daemon must not look like an exit (no second daemon next to it)."""
+    rig.set_mode("hang")
+    sup = rig.start()
+    rig.wait_starts(1)
+    daemon = rig.daemon_pids()[0]
+    os.kill(daemon, signal.SIGSTOP)
+    time.sleep(1.0)
+    os.kill(daemon, signal.SIGCONT)
+    time.sleep(1.0)
+    assert rig.daemon_pids() == [daemon]
+    assert _alive(daemon) and sup.poll() is None
+    assert "daemon exited" not in rig.log_text()
+
+
+def test_an_early_return_from_wait_while_the_daemon_lives_is_not_an_exit(rig):
+    """Android's mksh returns from `wait` (status 128) when the child is only stopped or continued.
+
+    Emulate that: the first `wait` returns 128 at once without reaping. The supervisor must check that
+    the daemon is gone before it restarts it (it started a second daemon next to a paused one on a V1).
+    """
+    rig.set_mode("hang")
+    flag = rig.log.parent / "early_wait_done"
+    shim = (
+        'wait() { if [ ! -e "%s" ]; then : > "%s"; sleep 0.3; return 128; fi; command wait "$@"; }; '
+        "set -- run; . %s"
+    ) % (flag, flag, SUPERVISOR)
+    p = subprocess.Popen(
+        rig.shell + ["-c", shim],
+        env=rig.env,
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    rig.procs.append(p)
+    rig.wait_starts(1)
+    _wait_for(lambda: flag.exists(), what="the emulated early wait")
+    time.sleep(1.5)
+    assert len(rig.daemon_pids()) == 1, rig.log_text()
+    assert "daemon exited" not in rig.log_text()
+    os.kill(rig.daemon_pids()[0], signal.SIGKILL)
+    rig.wait_starts(2, timeout=5)
+    assert "daemon exited (status 137, signal 9)" in rig.log_text()

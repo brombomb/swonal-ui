@@ -58,11 +58,24 @@ DAEMON_DIR="/data/swonal/packages/tonal-daemon"
 
 if [ -d "$DAEMON_DIR" ]; then
     cd "$DAEMON_DIR" || exit 1
+    # The supervisor restarts the daemon if it ever exits: the motor board keeps the last resistance
+    # when the daemon dies, and every daemon start turns it off. Stop the old supervisor first (exact
+    # pid from its pidfile), so it can't restart the daemon we stop next. Its daemon gets SIGTERM and
+    # turns resistance off; the pkill below only catches a daemon nothing supervises.
+    SUPERVISOR="$DAEMON_DIR/supervise-daemon.sh"
+    if [ -f "$SUPERVISOR" ]; then
+        sh "$SUPERVISOR" stop
+    fi
     pkill -9 -f "python3 -m src.main" 2>/dev/null || true
     sleep 1
-    # Rotate log if it exceeds 5 MB to prevent device flash exhaustion
-    if [ -f /data/swonal/daemon.log ] && [ "$(wc -c < /data/swonal/daemon.log 2>/dev/null || echo 0)" -gt 5242880 ]; then
-        tail -n 2000 /data/swonal/daemon.log > /data/swonal/daemon.log.tmp 2>/dev/null && mv /data/swonal/daemon.log.tmp /data/swonal/daemon.log 2>/dev/null
+    if [ -f "$SUPERVISOR" ]; then
+        # The supervisor rotates the log before each start.
+        nohup sh "$SUPERVISOR" run >/dev/null 2>&1 </dev/null &
+    else
+        # Rotate log if it exceeds 5 MB to prevent device flash exhaustion
+        if [ -f /data/swonal/daemon.log ] && [ "$(wc -c < /data/swonal/daemon.log 2>/dev/null || echo 0)" -gt 5242880 ]; then
+            tail -n 2000 /data/swonal/daemon.log > /data/swonal/daemon.log.tmp 2>/dev/null && mv /data/swonal/daemon.log.tmp /data/swonal/daemon.log 2>/dev/null
+        fi
+        nohup python3 -m src.main >> /data/swonal/daemon.log 2>&1 </dev/null &
     fi
-    nohup python3 -m src.main >> /data/swonal/daemon.log 2>&1 </dev/null &
 fi

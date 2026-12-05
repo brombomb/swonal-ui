@@ -37,6 +37,8 @@ adb shell "su -c 'pm enable com.riptlabs.mcb.service'"
 adb reboot
 ```
 
+**The daemon restarts itself:** `98-swonal-daemon.sh` runs `tonal-daemon` under `supervise-daemon.sh`, which starts it again about 2 s after it exits (crash, `kill`, out of memory), because the motor board keeps the last resistance when the daemon dies and every daemon start turns it off. After 5 restarts within 60 s it gives up and logs `CRITICAL` in `/data/swonal/daemon.log`. It does not restart the daemon while the stock motor service is enabled (Stock Tonal mode, or **Take over motor on boot** off), because a daemon start claims the motor port. To stop the daemon by hand without a restart, stop the supervisor, which sends the daemon `SIGTERM` so it turns resistance off first: `adb shell "su -c 'sh /data/swonal/packages/tonal-daemon/supervise-daemon.sh stop'"`. Killing only the daemon's `python3` process now restarts it.
+
 ## Standalone On-Device & Sync Security Architecture
 - **Encrypted Credentials at Rest:** BYOK AI keys, Spotify Keymaster OAuth tokens, Home Assistant tokens, and Nostr `nsec` private keys stored on the Tonal tablet in `swonal_local.db` are encrypted using **Android Keystore AES-256-GCM** (`SecretCipher`, hardware/OS-backed key storage on API 23+).
 - **Embedded `:53013` HTTP & Optional `:53443` HTTPS LAN Server Hardening:**
