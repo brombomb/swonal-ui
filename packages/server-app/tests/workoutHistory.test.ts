@@ -136,6 +136,13 @@ describe('MCP workout history (get_workout_history)', () => {
     expect(() => flattenPlanSteps(circuit(1_000_000_000))).toThrow(RangeError);
     expect(() => flattenPlanSteps(straight(1_000_000_000))).toThrow(RangeError);
 
+    // Many empty items next to one big one: the work stays proportional to the sets, not rounds x items.
+    let reads = 0;
+    const counting = (sets: number) => ({ exerciseId: 'z', get sets() { reads += 1; return sets; } });
+    const wide = [{ blockType: 'CIRCUIT', items: [counting(MAX_PLAN_STEPS), ...Array.from({ length: 2000 }, () => counting(0))] }];
+    expect(flattenPlanSteps(wide)).toHaveLength(MAX_PLAN_STEPS);
+    expect(reads).toBeLessThan(10_000); // was ~2 million (1000 rounds x 2001 items)
+
     const u = await makeUser('History Huge Routine');
     const huge = await makeTemplate(u, 'Huge', [{ blockType: 'STRAIGHT_SET', items: [item('bench', 5000, 8, 50)] }]);
     await makeSession(u, T0, [['bench', 1, 50, 8]], { templateId: huge.id });

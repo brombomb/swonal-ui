@@ -182,13 +182,16 @@ export function flattenPlanSteps(blocks: unknown): PlanStep[] {
       targetWeightLb: item.autoWeight === true ? null : num(item.targetWeightLb),
       restSeconds,
     });
+    // Items with no sets add no steps; leaving them out keeps the work within the set count
+    // (rounds x items stays small even if a stored block lists thousands of empty items).
+    const counted = items.map((item) => ({ item, sets: setsOf(item) })).filter((c) => c.sets > 0);
     if (blockType === 'SUPERSET' || blockType === 'CIRCUIT') {
-      const rounds = items.reduce((most, item) => Math.max(most, setsOf(item)), 0);
+      const rounds = counted.reduce((most, c) => Math.max(most, c.sets), 0);
       for (let round = 1; round <= rounds; round += 1) {
-        for (const item of items) if (round <= setsOf(item)) steps.push(step(item, round));
+        for (const c of counted) if (round <= c.sets) steps.push(step(c.item, round));
       }
     } else {
-      for (const item of items) for (let s = 1; s <= setsOf(item); s += 1) steps.push(step(item, s));
+      for (const c of counted) for (let s = 1; s <= c.sets; s += 1) steps.push(step(c.item, s));
     }
   });
   return steps;
