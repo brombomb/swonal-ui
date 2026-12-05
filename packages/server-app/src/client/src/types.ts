@@ -67,6 +67,10 @@ export interface WorkoutTemplate {
   blocks: WorkoutBlock[];
   scheduleDays?: number[];
   createdAt: string;
+  /** Set when archived: hidden from the main routine list, still startable, restorable. */
+  archivedAt?: string | null;
+  /** When a session using this routine was last completed (for the "Recently done" sort). */
+  lastCompletedAt?: string | null;
 }
 
 export interface PersonalRecord {

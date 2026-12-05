@@ -47,3 +47,34 @@ export async function ensureExerciseColumns(
   }
   return added;
 }
+
+/** WorkoutTemplate columns added after the first release, as `prisma db push` creates them (nullable). */
+const TEMPLATE_COLUMNS: ReadonlyArray<readonly [name: string, sqlType: string]> = [['archivedAt', 'DATETIME']];
+
+/**
+ * Adds any missing WorkoutTemplate column from [TEMPLATE_COLUMNS], like [ensureExerciseColumns]:
+ * nullable, so existing routines read as "not archived". Never drops or changes a column. Returns
+ * the columns added. A database without the table is left alone.
+ */
+export async function ensureTemplateColumns(
+  client: PrismaClient,
+  log: (message: string) => void = console.log
+): Promise<string[]> {
+  const columns = await client.$queryRawUnsafe<Array<{ name: string }>>('PRAGMA table_info("WorkoutTemplate")');
+  if (columns.length === 0) return [];
+  const present = new Set(columns.map((c) => c.name));
+  const added: string[] = [];
+  for (const [name, sqlType] of TEMPLATE_COLUMNS) {
+    if (present.has(name)) continue;
+    try {
+      // Fixed names from the list above, never user input.
+      await client.$executeRawUnsafe(`ALTER TABLE "WorkoutTemplate" ADD COLUMN "${name}" ${sqlType}`);
+      added.push(name);
+    } catch (err) {
+      // The other process (HTTP server or MCP stdio) added it between the check and here.
+      if (!/duplicate column/i.test(String(err))) throw err;
+    }
+  }
+  if (added.length > 0) log(`[schema] added WorkoutTemplate columns: ${added.join(', ')}`);
+  return added;
+}

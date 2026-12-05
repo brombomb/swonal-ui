@@ -14,6 +14,12 @@ import {
   WorkoutBlockSchema,
 } from '../mcp/mcpServer';
 import { sessionCoordinator } from '../services/sessionState';
+import {
+  listWorkoutTemplates,
+  parseArchivedFilter,
+  parseRoutineSort,
+  setTemplateArchived,
+} from '../services/routineList';
 import { aiCoachService } from '../services/aiCoach';
 import {
   getDemoPipEnabled,
@@ -206,7 +212,9 @@ const PUBLIC_USER_SELECT = {
           orderBy: { createdAt: 'asc' },
         }),
         getExercisesCatalog(),
-        prisma.workoutTemplate.findMany({ where: { deletedAt: null }, orderBy: { createdAt: 'desc' } }),
+        // Archived routines included (each has archivedAt): clients built before archiving keep
+        // seeing them, and newer ones filter. lastCompletedAt feeds the "Recently done" sort.
+        listWorkoutTemplates({ archived: 'include', sort: 'newest' }),
       ]);
       res.json({
         sessionState: sessionCoordinator.getState(),
@@ -671,13 +679,20 @@ const PUBLIC_USER_SELECT = {
   });
 
   // Templates
+  // ?archived=exclude|only|include (default include, as before archiving existed: older clients
+  // still list every routine) and ?sort=newest|recent|name (default newest = created, newest first).
   router.get('/templates', async (req, res, next) => {
     try {
       const userId = typeof req.query.userId === 'string' ? req.query.userId : undefined;
-      const templates = await prisma.workoutTemplate.findMany({
-        where: { deletedAt: null, ...(userId ? { userId } : {}) },
-        orderBy: { createdAt: 'desc' },
-      });
+      const archived = parseArchivedFilter(req.query.archived, 'include');
+      const sort = parseRoutineSort(req.query.sort);
+      if (!archived || !sort) {
+        res.status(400).json({
+          error: 'Invalid query: archived must be exclude, only or include; sort must be newest, recent or name',
+        });
+        return;
+      }
+      const templates = await listWorkoutTemplates({ userId, archived, sort });
       res.json(
         templates.map((t) => ({
           ...t,
@@ -744,6 +759,32 @@ const PUBLIC_USER_SELECT = {
     }
   });
 
+  // Archive hides a routine from the main list without deleting it; unarchive brings it back.
+  for (const [action, archived] of [
+    ['archive', true],
+    ['unarchive', false],
+  ] as const) {
+    router.post(`/templates/:id/${action}`, async (req, res, next) => {
+      try {
+        const updated = await setTemplateArchived(req.params.id, archived);
+        if (!updated) {
+          res.status(404).json({ error: 'Template not found' });
+          return;
+        }
+        bridge.broadcastToClients({ type: 'templates_updated' });
+        res.json({
+          ...updated,
+          blocks: JSON.parse(updated.blocksJson),
+          scheduleDays: parseScheduleDays(updated.scheduleDays),
+        });
+      } catch (err) {
+        next(err);
+      }
+    });
+  }
+
+  // Queueing an archived routine works and leaves it archived (it is still reachable from the
+  // Archived view); the queue carries its own copy of the blocks.
   router.post('/templates/:id/queue', async (req, res, next) => {
     try {
       const template = await prisma.workoutTemplate.findFirst({
