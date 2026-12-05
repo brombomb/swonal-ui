@@ -256,13 +256,35 @@ class HistoryEditsDbTest {
     }
 
     @Test
-    fun `a full rebuild skips deleted sets and workouts`() = runBlocking {
+    fun `a full rebuild and best set per mode skip a deleted set`() = runBlocking {
         val f = fixture()
         f.log(f.alex, 100.0, 5)
         val pr = f.log(f.alex, 120.0, 5)
-        f.db.deleteHistorySet(pr, null)
+        // Marked directly (as a 14b sync pull would), so only the readers' own filters apply.
+        f.db.exec("UPDATE set_logs SET deleted_at_ms = 1 WHERE id = '$pr'")
         f.db.withTx { c -> PrLog.rebuildUnlocked(c) }
         assertEquals(listOf("first" to 100.0), f.prKinds())
+        assertEquals(mapOf("standard" to PrRule.Best(100.0, 5)), f.db.bestSetPerMode(f.alex, f.ex))
+        // The deleted set no longer blocks a later PR through the current best.
+        val later = f.db.insertSetAndEvaluatePr(f.old, f.alex, f.ex, 3, "standard", 0, 110.0, 5, 550.0, null, 110.0)!!
+        assertTrue(later.newPr)
+        f.db.close()
+    }
+
+    @Test
+    fun `a full rebuild and best set per mode skip the sets of a deleted workout`() = runBlocking {
+        val f = fixture()
+        f.log(f.alex, 100.0, 5)
+        val other = f.db.createSession(f.alex, null).id
+        f.log(f.alex, 120.0, 5, session = other)
+        // Only the workout is marked: its sets have no mark of their own.
+        f.db.exec("UPDATE workout_sessions SET deleted_at_ms = 1 WHERE id = '$other'")
+        f.db.withTx { c -> PrLog.rebuildUnlocked(c) }
+        assertEquals(listOf("first" to 100.0), f.prKinds())
+        f.db.withTx { c -> PrLog.rebuildUnlocked(c, f.alex, f.ex) }
+        assertEquals(listOf("first" to 100.0), f.prKinds())
+        assertEquals(mapOf("standard" to PrRule.Best(100.0, 5)), f.db.bestSetPerMode(f.alex, f.ex))
+        assertEquals(100.0, f.db.getPrForExercise(f.alex, f.ex)!!.maxWeightLb)
         f.db.close()
     }
 }
