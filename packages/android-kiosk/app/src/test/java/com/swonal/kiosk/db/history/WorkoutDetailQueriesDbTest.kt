@@ -47,14 +47,15 @@ class WorkoutDetailQueriesDbTest {
         weight: Double,
         reps: Int,
         exercise: String = press,
-        lifter: String = alex,
+        lifter: String? = alex,
         mode: String = "standard",
         deleted: Boolean = false
     ) {
         val del = if (deleted) "1" else "NULL"
+        val who = lifter?.let { "'$it'" } ?: "NULL"
         exec(
             "INSERT INTO set_logs(id, session_id, exercise_id, set_number, mode, weight_lb, reps_completed, volume_lb, timestamp, updated_at_ms, user_id, deleted_at_ms) " +
-                "VALUES ('$id', '$sessionId', '$exercise', 1, '$mode', $weight, $reps, ${weight * reps}, '${IsoTime.formatUtc(atMs)}', 0, '$lifter', $del)"
+                "VALUES ('$id', '$sessionId', '$exercise', 1, '$mode', $weight, $reps, ${weight * reps}, '${IsoTime.formatUtc(atMs)}', 0, $who, $del)"
         )
     }
 
@@ -175,5 +176,39 @@ class WorkoutDetailQueriesDbTest {
         // The row wasn't in the last Push Day, so nothing to compare (the Pull Day doesn't count).
         assertNull(d.exercises[1].comparison)
         assertNull(detail("r1")!!.exercises[0].comparison)
+    }
+
+    @Test
+    fun `a pre-upgrade set without a lifter counts for its workout's owner only`() {
+        // Sets logged before sets recorded their lifter have user_id NULL: they belong to the workout's starter.
+        session("alexOld", t0)
+        set("o1", "alexOld", t0, 60.0, 10, lifter = null)
+        session("taylorOld", t0 + day, owner = taylor)
+        set("p1", "taylorOld", t0 + day, 150.0, 10, lifter = null)
+        session("now", t0 + 2 * day)
+        set("n1", "now", t0 + 2 * day, 65.0, 10)
+
+        val cmp = detail("now")!!.exercises.single().comparison!!
+        assertEquals(listOf("alexOld", 60.0, Trend.UP), listOf(cmp.lastSessionId, cmp.last.weightLb, cmp.trend))
+    }
+
+    @Test
+    fun `earlier workouts with the same start pick the same one every time`() {
+        routine("push", "Push Day")
+        session("a", t0, template = "push")
+        set("a1", "a", t0, 50.0, 10)
+        session("b", t0, template = "push")
+        set("b1", "b", t0, 70.0, 10)
+        session("now", t0 + day, template = "push")
+        set("n1", "now", t0 + day, 60.0, 10)
+        session("free", t0 + 2 * day)
+        set("f1", "free", t0 + 2 * day, 60.0, 10)
+        exec("UPDATE workout_sessions SET started_at = (SELECT started_at FROM workout_sessions WHERE id = 'now') WHERE id = 'free'")
+        session("free2", t0 + 3 * day)
+        set("g1", "free2", t0 + 3 * day, 60.0, 10)
+
+        // Same start: the larger id wins ("b" over "a"; "now" over "free"), whichever row came first.
+        assertEquals("b", detail("now")!!.exercises.single().comparison!!.lastSessionId)
+        assertEquals("now", detail("free2")!!.exercises.single().comparison!!.lastSessionId)
     }
 }

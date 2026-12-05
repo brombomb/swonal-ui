@@ -1,5 +1,6 @@
 package com.swonal.kiosk.db.history
 
+import androidx.sqlite.SQLiteStatement
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.model.Accessories
@@ -108,13 +109,22 @@ object WorkoutDetailRules {
         sets.groupByTo(LinkedHashMap()) { it.exerciseId }.values.toList()
 }
 
-/** Same joins/filters as HistoryQueries.kt's OWN_SETS: bind the lifter as the first parameter. */
+/**
+ * The lifter's live sets, as HistoryQueries.kt's OWN_SETS: a set belongs to COALESCE(sl.user_id, ws.user_id).
+ * Spelled as an OR so SQLite can use idx_setlogs_user_ex_time; bind the lifter with [bindLifter].
+ */
 private const val LIFTER_SETS = """
     FROM set_logs sl
     JOIN workout_sessions ws ON ws.id = sl.session_id
-    WHERE COALESCE(sl.user_id, ws.user_id) = ?
+    WHERE (sl.user_id = ? OR (sl.user_id IS NULL AND ws.user_id = ?))
       AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
 """
+
+/** Binds the lifter to [LIFTER_SETS]'s two placeholders (1 and 2); the query's own parameters start at 3. */
+private fun bindLifter(s: SQLiteStatement, userId: String) {
+    s.bindText(1, userId)
+    s.bindText(2, userId)
+}
 
 private class SessionRow(
     val routineName: String?,
@@ -254,14 +264,14 @@ private suspend fun SwonalDatabase.lastRoutineBests(
             SELECT ws.id, ws.started_at
             $LIFTER_SETS
               AND ws.template_id = ? AND ws.id <> ? AND ws.started_at < ?
-            ORDER BY ws.started_at DESC
+            ORDER BY ws.started_at DESC, ws.id DESC
             LIMIT 1
             """.trimIndent()
         ).useStmt { s ->
-            s.bindText(1, userId)
-            s.bindText(2, templateId)
-            s.bindText(3, sessionId)
-            s.bindText(4, startedAt)
+            bindLifter(s, userId)
+            s.bindText(3, templateId)
+            s.bindText(4, sessionId)
+            s.bindText(5, startedAt)
             if (s.step()) s.getText(0) to IsoTime.parseUtcMs(s.getText(1)) else null
         }
     } ?: return emptyMap()
@@ -291,7 +301,7 @@ private suspend fun SwonalDatabase.lastExerciseBests(
         SELECT ws.id, ws.started_at
         $LIFTER_SETS
           AND sl.exercise_id = ? AND sl.reps_completed >= 1 AND ws.id <> ? AND ws.started_at < ?
-        ORDER BY ws.started_at DESC
+        ORDER BY ws.started_at DESC, ws.id DESC
         LIMIT 1
         """.trimIndent()
     ).useStmt { last ->
@@ -306,18 +316,18 @@ private suspend fun SwonalDatabase.lastExerciseBests(
             for (exerciseId in exerciseIds) {
                 last.reset()
                 last.clearBindings()
-                last.bindText(1, userId)
-                last.bindText(2, exerciseId)
-                last.bindText(3, sessionId)
-                last.bindText(4, startedAt)
+                bindLifter(last, userId)
+                last.bindText(3, exerciseId)
+                last.bindText(4, sessionId)
+                last.bindText(5, startedAt)
                 if (!last.step()) continue
                 val prevId = last.getText(0)
                 val prevStartMs = IsoTime.parseUtcMs(last.getText(1))
                 sets.reset()
                 sets.clearBindings()
-                sets.bindText(1, userId)
-                sets.bindText(2, prevId)
-                sets.bindText(3, exerciseId)
+                bindLifter(sets, userId)
+                sets.bindText(3, prevId)
+                sets.bindText(4, exerciseId)
                 val rows = ArrayList<HistorySet>()
                 while (sets.step()) {
                     rows += HistorySet(
