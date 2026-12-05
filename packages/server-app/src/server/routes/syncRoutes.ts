@@ -307,9 +307,6 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         friends: 0,
       };
       const rejectedTemplates: Array<{ id: string; name: string; unknownExerciseIds: string[] }> = [];
-      // Demo-PiP lives in the runtime settings file, not the database: written only after the
-      // transaction commits, so a rolled-back push leaves it unchanged.
-      const demoPipWrites: Array<[string, boolean]> = [];
 
       await prisma.$transaction(async (tx) => {
         // 1. Users (LWW)
@@ -335,7 +332,10 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
               deletedAt: u.deletedAtMs ? new Date(u.deletedAtMs) : null,
             },
           });
-          demoPipWrites.push([u.id, u.demoPipEnabled]);
+          // Demo-PiP lives in the runtime settings file. Written inside the transaction on purpose: if
+          // the write fails, the push rolls back and the kiosk's retry creates the profile and its
+          // setting together (after a commit, a retry would find the profile and skip it).
+          setDemoPipEnabled(u.id, u.demoPipEnabled);
           acceptedCounts.users += 1;
         };
         for (const u of bundle.users) {
@@ -361,7 +361,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
                 deletedAt,
               },
             });
-            demoPipWrites.push([u.id, u.demoPipEnabled]);
+            setDemoPipEnabled(u.id, u.demoPipEnabled);
             acceptedCounts.users += 1;
           }
         }
@@ -678,7 +678,6 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
           }
         }
       });
-      for (const [userId, enabled] of demoPipWrites) setDemoPipEnabled(userId, enabled);
 
       if (acceptedCounts.users > 0) deps.broadcastToClients({ type: 'users_updated' });
       if (acceptedCounts.exercises > 0) deps.broadcastToClients({ type: 'exercises_updated' });
