@@ -53,7 +53,7 @@ class AppDrawerDialog : BaseSwonalDialog() {
             val fm = parentFragmentManager
             dismiss()
             if (!fm.isStateSaved && fm.findFragmentByTag("history") == null) {
-                HistoryDialog().show(fm, "history")
+                com.swonal.kiosk.ui.history.HistoryEntry.create(app.prefs).show(fm, "history")
             }
         })
         root.addView(makeMenuCard("Application Settings", "Household lifters, AI Coach, Sync & system settings", d) {
