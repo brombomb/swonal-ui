@@ -54,3 +54,17 @@ class HistoryBackStackTest {
         assertTrue(stack.isEmpty)
     }
 }
+
+class HistoryEntryTest {
+
+    @Test
+    fun `new screen is not opened while weight is engaged`() {
+        assertTrue(HistoryEntry.blockedByWeight(tryNewHistory = true) { true })
+        assertFalse(HistoryEntry.blockedByWeight(tryNewHistory = true) { false })
+    }
+
+    @Test
+    fun `legacy screen is unchanged and does not read telemetry`() {
+        assertFalse(HistoryEntry.blockedByWeight(tryNewHistory = false) { error("not read") })
+    }
+}

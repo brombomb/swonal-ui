@@ -14,9 +14,11 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.fragment.app.DialogFragment
+import androidx.fragment.app.FragmentManager
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.swonal.kiosk.SwonalApp
 import com.swonal.kiosk.net.SwonalPreferences
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.theme.SwonalFonts
@@ -27,10 +29,26 @@ import com.swonal.kiosk.ui.dialogs.HistoryDialog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 
-/** Picks the History screen to open from the "Try new History" switch. */
+/** Opens the History screen chosen by the "Try new History" switch. */
 object HistoryEntry {
+    const val TAG = "history"
+
     fun create(prefs: SwonalPreferences): DialogFragment =
         if (prefs.tryNewHistory) HistoryScreen() else HistoryDialog()
+
+    /** Shows History once; the new screen is never presented over the dial while weight is engaged. */
+    fun show(fm: FragmentManager, app: SwonalApp) {
+        if (fm.isStateSaved || fm.findFragmentByTag(TAG) != null) return
+        if (blockedByWeight(app.prefs.tryNewHistory) { app.repository.isWeightCurrentlyEngaged() }) {
+            Toast.makeText(app, "Turn weight off to open History", Toast.LENGTH_SHORT).show()
+            return
+        }
+        create(app.prefs).show(fm, TAG)
+    }
+
+    /** Only the new screen is gated; the legacy dialog opens as before. */
+    internal fun blockedByWeight(tryNewHistory: Boolean, weightEngaged: () -> Boolean): Boolean =
+        tryNewHistory && weightEngaged()
 }
 
 /**
@@ -106,10 +124,11 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
         outState.putStringArrayList(STATE_STACK, backStack.encode())
     }
 
+    /** Closes even after state is saved, so a close is never dropped while weight is engaged. */
     private fun closeForWeight() {
-        if (!isAdded || parentFragmentManager.isStateSaved) return
+        if (!isAdded || isRemoving) return
         Toast.makeText(requireContext(), "Weight engaged — History closed", Toast.LENGTH_SHORT).show()
-        dismiss()
+        dismissAllowingStateLoss()
     }
 
     override fun openWorkout(sessionId: String) = open(HistoryRoute.Workout(sessionId))
