@@ -28,8 +28,10 @@ enum class HistoryEditStatus {
 
 /** What a change did, so [undoHistoryEdit] can put it back. */
 sealed class HistoryUndo {
+    /** [revisionMs] is the set's `updated_at_ms` after the edit: any later change to the set refuses the undo. */
     data class SetEdit(
         val setLogId: String,
+        val revisionMs: Long,
         val oldWeightLb: Double,
         val oldReps: Int,
         val oldVolumeLb: Double,
@@ -39,8 +41,8 @@ sealed class HistoryUndo {
 
     data class SetDelete(val setLogId: String, val deletedAtMs: Long) : HistoryUndo()
 
-    /** Clears the mark from the workout and from the sets this delete marked (not ones deleted before). */
-    data class WorkoutDelete(val sessionId: String, val deletedAtMs: Long) : HistoryUndo()
+    /** Clears the mark from the workout and from [setLogIds], the sets this delete marked (not ones deleted before). */
+    data class WorkoutDelete(val sessionId: String, val deletedAtMs: Long, val setLogIds: List<String>) : HistoryUndo()
 }
 
 data class HistoryEditResult(val status: HistoryEditStatus, val undo: HistoryUndo? = null)
@@ -48,18 +50,32 @@ data class HistoryEditResult(val status: HistoryEditStatus, val undo: HistoryUnd
 /** Highest reps a set can be edited to (the same cap as logging). */
 const val MAX_EDIT_REPS = 500
 
-private class LiveSet(val sessionId: String, val lifterId: String, val exerciseId: String, val weightLb: Double, val reps: Int, val volumeLb: Double)
+private class LiveSet(
+    val sessionId: String,
+    val lifterId: String,
+    val exerciseId: String,
+    val weightLb: Double,
+    val reps: Int,
+    val volumeLb: Double,
+    val updatedAtMs: Long
+)
+
+/**
+ * A stamp for a change: now, but always later than the row's last change, so two changes in the
+ * same millisecond still differ and an undo token can tell its own change from a later one.
+ */
+private fun stampAfter(lastChangeMs: Long): Long = maxOf(System.currentTimeMillis(), lastChangeMs + 1)
 
 /** A live set in a live workout, with its lifter (a set with no lifter belongs to the workout's). */
 private fun liveSetUnlocked(c: SQLiteConnection, setLogId: String): LiveSet? = c.prepare(
     """
-    SELECT sl.session_id, COALESCE(sl.user_id, ws.user_id), sl.exercise_id, sl.weight_lb, sl.reps_completed, sl.volume_lb
+    SELECT sl.session_id, COALESCE(sl.user_id, ws.user_id), sl.exercise_id, sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.updated_at_ms
     FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
     WHERE sl.id = ? AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
     """.trimIndent()
 ).useStmt { s ->
     s.bindText(1, setLogId)
-    if (s.step()) LiveSet(s.getText(0), s.getText(1), s.getText(2), s.getDouble(3), s.getInt(4), s.getDouble(5)) else null
+    if (s.step()) LiveSet(s.getText(0), s.getText(1), s.getText(2), s.getDouble(3), s.getInt(4), s.getDouble(5), s.getLong(6)) else null
 }
 
 private fun SQLiteConnection.update(sql: String, vararg args: Any?): Int {
@@ -139,7 +155,7 @@ suspend fun SwonalDatabase.editHistorySet(
 
     val newWeight = weightLb ?: set.weightLb
     val newReps = reps ?: set.reps
-    val nowMs = System.currentTimeMillis()
+    val nowMs = stampAfter(set.updatedAtMs)
     c.update(
         "UPDATE set_logs SET weight_lb = ?, reps_completed = ?, volume_lb = ?, updated_at_ms = ?, dirty_sync = 1 WHERE id = ?",
         newWeight, newReps, volumeOf(newWeight, newReps), nowMs, setLogId
@@ -148,7 +164,7 @@ suspend fun SwonalDatabase.editHistorySet(
     rebuildPairsUnlocked(c, listOf(set.lifterId to set.exerciseId))
     HistoryEditResult(
         HistoryEditStatus.DONE,
-        HistoryUndo.SetEdit(setLogId, set.weightLb, set.reps, set.volumeLb, newWeight, newReps)
+        HistoryUndo.SetEdit(setLogId, nowMs, set.weightLb, set.reps, set.volumeLb, newWeight, newReps)
     )
 }
 
@@ -156,7 +172,7 @@ suspend fun SwonalDatabase.editHistorySet(
 suspend fun SwonalDatabase.deleteHistorySet(setLogId: String, activeSessionId: String?): HistoryEditResult = withTx { c ->
     val set = liveSetUnlocked(c, setLogId) ?: return@withTx HistoryEditResult(HistoryEditStatus.NOT_FOUND)
     if (set.sessionId == activeSessionId) return@withTx HistoryEditResult(HistoryEditStatus.IN_PROGRESS)
-    val nowMs = System.currentTimeMillis()
+    val nowMs = stampAfter(set.updatedAtMs)
     c.update("UPDATE set_logs SET deleted_at_ms = ?, updated_at_ms = ?, dirty_sync = 1 WHERE id = ?", nowMs, nowMs, setLogId)
     touchSessionUnlocked(c, set.sessionId, nowMs)
     rebuildPairsUnlocked(c, listOf(set.lifterId to set.exerciseId))
@@ -167,7 +183,20 @@ suspend fun SwonalDatabase.deleteHistorySet(setLogId: String, activeSessionId: S
 suspend fun SwonalDatabase.deleteHistoryWorkout(sessionId: String, activeSessionId: String?): HistoryEditResult = withTx { c ->
     if (sessionStateUnlocked(c, sessionId) != true) return@withTx HistoryEditResult(HistoryEditStatus.NOT_FOUND)
     if (sessionId == activeSessionId) return@withTx HistoryEditResult(HistoryEditStatus.IN_PROGRESS)
-    val nowMs = System.currentTimeMillis()
+    val marked = ArrayList<String>()
+    var lastChangeMs = 0L
+    c.prepare(
+        "SELECT id, updated_at_ms FROM set_logs WHERE session_id = ? AND deleted_at_ms IS NULL " +
+            "UNION ALL SELECT NULL, updated_at_ms FROM workout_sessions WHERE id = ?"
+    ).useStmt { s ->
+        s.bindText(1, sessionId)
+        s.bindText(2, sessionId)
+        while (s.step()) {
+            if (!s.isNull(0)) marked += s.getText(0)
+            lastChangeMs = maxOf(lastChangeMs, s.getLong(1))
+        }
+    }
+    val nowMs = stampAfter(lastChangeMs)
     c.update(
         "UPDATE set_logs SET deleted_at_ms = ?, updated_at_ms = ?, dirty_sync = 1 WHERE session_id = ? AND deleted_at_ms IS NULL",
         nowMs, nowMs, sessionId
@@ -177,29 +206,32 @@ suspend fun SwonalDatabase.deleteHistoryWorkout(sessionId: String, activeSession
         nowMs, nowMs, sessionId
     )
     rebuildPairsUnlocked(c, sessionPairsUnlocked(c, sessionId))
-    HistoryEditResult(HistoryEditStatus.DONE, HistoryUndo.WorkoutDelete(sessionId, nowMs))
+    HistoryEditResult(HistoryEditStatus.DONE, HistoryUndo.WorkoutDelete(sessionId, nowMs, marked))
 }
 
 /**
  * Puts back what [undo] recorded. Refused for the workout in progress, and NOT_FOUND when the row
- * changed again since (edited again, or the mark is no longer this change's).
+ * changed again since (any later change to an edited set, even back to the same values; or the
+ * mark is no longer this change's).
  */
 suspend fun SwonalDatabase.undoHistoryEdit(undo: HistoryUndo, activeSessionId: String?): HistoryEditStatus = withTx { c ->
-    val nowMs = System.currentTimeMillis()
     when (undo) {
         is HistoryUndo.SetEdit -> {
             val set = liveSetUnlocked(c, undo.setLogId) ?: return@withTx HistoryEditStatus.NOT_FOUND
             if (set.sessionId == activeSessionId) return@withTx HistoryEditStatus.IN_PROGRESS
+            if (set.updatedAtMs != undo.revisionMs) return@withTx HistoryEditStatus.NOT_FOUND
+            val nowMs = stampAfter(set.updatedAtMs)
             val changed = c.update(
                 "UPDATE set_logs SET weight_lb = ?, reps_completed = ?, volume_lb = ?, updated_at_ms = ?, dirty_sync = 1 " +
-                    "WHERE id = ? AND weight_lb = ? AND reps_completed = ?",
-                undo.oldWeightLb, undo.oldReps, undo.oldVolumeLb, nowMs, undo.setLogId, undo.newWeightLb, undo.newReps
+                    "WHERE id = ? AND updated_at_ms = ?",
+                undo.oldWeightLb, undo.oldReps, undo.oldVolumeLb, nowMs, undo.setLogId, undo.revisionMs
             )
             if (changed == 0) return@withTx HistoryEditStatus.NOT_FOUND
             touchSessionUnlocked(c, set.sessionId, nowMs)
             rebuildPairsUnlocked(c, listOf(set.lifterId to set.exerciseId))
         }
         is HistoryUndo.SetDelete -> {
+            val nowMs = stampAfter(undo.deletedAtMs)
             val row = c.prepare(
                 "SELECT sl.session_id, COALESCE(sl.user_id, ws.user_id), sl.exercise_id " +
                     "FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id WHERE sl.id = ?"
@@ -218,15 +250,19 @@ suspend fun SwonalDatabase.undoHistoryEdit(undo: HistoryUndo, activeSessionId: S
         }
         is HistoryUndo.WorkoutDelete -> {
             if (undo.sessionId == activeSessionId) return@withTx HistoryEditStatus.IN_PROGRESS
+            val nowMs = stampAfter(undo.deletedAtMs)
             val changed = c.update(
                 "UPDATE workout_sessions SET deleted_at_ms = NULL, updated_at_ms = ?, dirty_sync = 1 WHERE id = ? AND deleted_at_ms = ?",
                 nowMs, undo.sessionId, undo.deletedAtMs
             )
             if (changed == 0) return@withTx HistoryEditStatus.NOT_FOUND
-            c.update(
-                "UPDATE set_logs SET deleted_at_ms = NULL, updated_at_ms = ?, dirty_sync = 1 WHERE session_id = ? AND deleted_at_ms = ?",
-                nowMs, undo.sessionId, undo.deletedAtMs
-            )
+            for (setLogId in undo.setLogIds) {
+                c.update(
+                    "UPDATE set_logs SET deleted_at_ms = NULL, updated_at_ms = ?, dirty_sync = 1 " +
+                        "WHERE id = ? AND session_id = ? AND deleted_at_ms = ?",
+                    nowMs, setLogId, undo.sessionId, undo.deletedAtMs
+                )
+            }
             touchSessionUnlocked(c, undo.sessionId, nowMs)
             rebuildPairsUnlocked(c, sessionPairsUnlocked(c, undo.sessionId))
         }

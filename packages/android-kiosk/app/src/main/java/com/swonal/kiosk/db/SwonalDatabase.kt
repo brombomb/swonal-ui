@@ -1579,6 +1579,7 @@ class SwonalDatabase(
             FROM set_logs sl
             JOIN workout_sessions ws ON ws.id = sl.session_id
             WHERE COALESCE(sl.user_id, ws.user_id) = ? AND sl.exercise_id = ?
+              AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
             ORDER BY sl.timestamp DESC
             LIMIT ?
             """.trimIndent()
