@@ -133,7 +133,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
             }.apply {
                 textSize = 11.5f
                 contentDescription = "Sort routines: ${option.label}"
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)).apply {
                     marginEnd = dp(6)
                 }
             })
@@ -146,7 +146,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
             renderContent()
         }.apply {
             textSize = 11.5f
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48))
         })
         return row
     }
@@ -211,7 +211,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
                 renderContent()
             }.apply {
                 textSize = 11.5f
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)).apply {
                     marginEnd = dp(6)
                 }
             })
@@ -456,7 +456,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
                 textSize = 12f
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                    dp(38)
+                    dp(48)
                 ).apply { marginEnd = dp(8) }
             })
             actionRow.addView(makePillButton(if (isArchived) "Restore" else "Archive") {
@@ -466,7 +466,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
                 contentDescription = if (isArchived) "Restore ${tpl.name} to saved routines" else "Archive ${tpl.name}"
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                    dp(38)
+                    dp(48)
                 ).apply { marginEnd = dp(8) }
             })
             // "Start Today" (not "Start Today's Routine") so the label fits beside Edit and Archive.
@@ -474,7 +474,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
                 repo.startWorkoutTemplate(tpl)
                 dismiss()
             }.apply {
-                layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f)
+                layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
             })
             addView(actionRow)
         }
