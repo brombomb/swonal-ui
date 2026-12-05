@@ -8,6 +8,7 @@ import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
 import { getUserStrengthHistory, queueWorkoutForSession } from '../src/server/mcp/mcpServer';
 import { createRotatingSqliteBackup } from '../src/server/services/backupService';
+import { invalidateRuntimeSettingsCache } from '../src/server/services/runtimeSettings';
 
 describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
   let srv: SwonalServerHandle;
@@ -17,7 +18,15 @@ describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
   const createdTemplateIds: string[] = [];
   let tempBackupDir: string;
 
+  // A pushed profile writes its demo-PiP flag to the runtime settings file: keep it off the real one.
+  let settingsFile: string;
+  let previousSettingsFile: string | undefined;
+
   beforeAll(async () => {
+    previousSettingsFile = process.env.SWONAL_SETTINGS_FILE;
+    settingsFile = path.join(os.tmpdir(), `swonal-sync-test-settings-${Date.now()}.json`);
+    process.env.SWONAL_SETTINGS_FILE = settingsFile;
+    invalidateRuntimeSettingsCache();
     srv = await createSwonalServer({ port: 0, connectDaemonWs: false });
     baseUrl = `http://127.0.0.1:${srv.port}`;
     wsUrl = `ws://127.0.0.1:${srv.port}`;
@@ -34,6 +43,10 @@ describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
     await prisma.appSetting.deleteMany({ where: { key: 'pending_queued_workout' } }).catch(() => {});
     await srv.close();
     await prisma.$disconnect();
+    if (previousSettingsFile === undefined) delete process.env.SWONAL_SETTINGS_FILE;
+    else process.env.SWONAL_SETTINGS_FILE = previousSettingsFile;
+    invalidateRuntimeSettingsCache();
+    fs.rmSync(settingsFile, { force: true });
     fs.rmSync(tempBackupDir, { recursive: true, force: true });
   });
 
@@ -314,6 +327,74 @@ describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
     } finally {
       await prisma.setLog.deleteMany({ where: { id: setId } });
       await prisma.user.delete({ where: { id: lifterId } }).catch(() => {});
+    }
+  });
+
+  it('creates a missing lifter profile from lifterProfiles, and never merges one over an existing profile', async () => {
+    const bench = await prisma.exercise.findUniqueOrThrow({ where: { name: 'Bench Press' } });
+    const stamp = Date.now();
+    const sessId = `sync-lprof-sess-${stamp}`;
+    createdSessionIds.push(sessId);
+    const newLifter = `sync-lprof-user-${stamp}`;
+    const before = await prisma.user.findUniqueOrThrow({ where: { id: DEFAULT_USERS.USER_TWO_ID } });
+    const set = (id: string, userId: string) => ({
+      id,
+      sessionId: sessId,
+      exerciseId: bench.id,
+      setNumber: 1,
+      weightLb: 40,
+      repsCompleted: 5,
+      volumeLb: 200,
+      timestamp: new Date(stamp).toISOString(),
+      updatedAtMs: stamp,
+      userId,
+    });
+    try {
+      const res = await fetch(`${baseUrl}/api/sync/push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'tonal-test-lprof',
+          lifterProfiles: [
+            { id: newLifter, name: `Partner ${stamp}`, updatedAtMs: stamp },
+            // A stale snapshot of an existing profile, stamped newer: it must not overwrite or undelete.
+            {
+              id: DEFAULT_USERS.USER_TWO_ID,
+              name: `Stale ${stamp}`,
+              shareWorkouts: !before.shareWorkouts,
+              updatedAtMs: stamp + 86_400_000,
+            },
+          ],
+          sessions: [
+            { id: sessId, userId: DEFAULT_USERS.USER_ONE_ID, startedAt: new Date(stamp).toISOString(), updatedAtMs: stamp },
+          ],
+          setLogs: [set(`sync-lprof-new-${stamp}`, newLifter), set(`sync-lprof-two-${stamp}`, DEFAULT_USERS.USER_TWO_ID)],
+        }),
+      });
+      expect(res.status).toBe(200);
+      const lifters = await prisma.setLog.findMany({ where: { sessionId: sessId }, select: { id: true, userId: true } });
+      expect(new Map(lifters.map((l) => [l.id, l.userId]))).toEqual(
+        new Map([
+          [`sync-lprof-new-${stamp}`, newLifter],
+          [`sync-lprof-two-${stamp}`, DEFAULT_USERS.USER_TWO_ID],
+        ])
+      );
+      // The created profile keeps the snapshot's version (not the insert time), so it never wins
+      // last-write-wins over a newer edit on the kiosk. A pull past that version still carries it,
+      // because a pulled set names it.
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: newLifter } })).updatedAt.getTime()).toBe(stamp);
+      const pull = await fetch(`${baseUrl}/api/sync/pull?since=${stamp + 1}`);
+      const pulled = (await pull.json()) as { users: Array<{ id: string; updatedAtMs: number }> };
+      expect(pulled.users.find((u) => u.id === newLifter)?.updatedAtMs).toBe(stamp);
+      const after = await prisma.user.findUniqueOrThrow({ where: { id: DEFAULT_USERS.USER_TWO_ID } });
+      expect({ name: after.name, shareWorkouts: after.shareWorkouts, deletedAt: after.deletedAt }).toEqual({
+        name: before.name,
+        shareWorkouts: before.shareWorkouts,
+        deletedAt: before.deletedAt,
+      });
+    } finally {
+      await prisma.setLog.deleteMany({ where: { sessionId: sessId } });
+      await prisma.user.delete({ where: { id: newLifter } }).catch(() => {});
     }
   });
 
