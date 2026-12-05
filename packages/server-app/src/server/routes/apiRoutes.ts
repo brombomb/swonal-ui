@@ -63,13 +63,13 @@ export interface DaemonCommandSender {
   isDaemonConnected: () => boolean;
 }
 
-const CreateUserSchema = z.object({
+const UserBaseSchema = z.object({
   name: z.string().min(1).max(40),
-  avatarColor: z.string().regex(/^#[0-9A-Fa-f]{6}$/).default('#3B82F6'),
-  accentColor: z.string().regex(/^#[0-9A-Fa-f]{6}$/).default('#00F0FF'),
-  themeMode: z.enum(['dark', 'light', 'system']).default('dark'),
-  weightUnit: z.enum(['LB', 'KG']).default('LB'),
-  preferredMusicProvider: z.string().default('spotify'),
+  avatarColor: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
+  accentColor: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
+  themeMode: z.enum(['dark', 'light', 'system']),
+  weightUnit: z.enum(['LB', 'KG']),
+  preferredMusicProvider: z.string(),
   // java.util.Calendar day (1 = Sunday, 2 = Monday). On create, left out or null = no stored week
   // start (the region default), as on the kiosk. On update (below), left out or null = keep the
   // stored value: reads return null for a profile with no week start, and the kiosk route and
@@ -77,7 +77,15 @@ const CreateUserSchema = z.object({
   weekStart: z.number().int().min(1).max(7).nullish(),
 });
 
-const UpdateUserSchema = CreateUserSchema.partial();
+const CreateUserSchema = UserBaseSchema.extend({
+  avatarColor: UserBaseSchema.shape.avatarColor.default('#3B82F6'),
+  accentColor: UserBaseSchema.shape.accentColor.default('#00F0FF'),
+  themeMode: UserBaseSchema.shape.themeMode.default('dark'),
+  weightUnit: UserBaseSchema.shape.weightUnit.default('LB'),
+  preferredMusicProvider: UserBaseSchema.shape.preferredMusicProvider.default('spotify'),
+});
+
+const UpdateUserSchema = UserBaseSchema.partial();
 
 const ScheduleDaysSchema = z.array(z.number().int().min(0).max(6)).max(7);
 
@@ -402,7 +410,7 @@ const PUBLIC_USER_SELECT = {
     }
   });
 
-  const ExerciseSchema = z.object({
+  const ExerciseBaseSchema = z.object({
     name: z.string().min(1).max(80),
     // Short coaching cue shown during the set. Trimmed; null or "" clears it, leaving it out keeps it.
     notes: z
@@ -414,15 +422,15 @@ const PUBLIC_USER_SELECT = {
       .transform((v) => (v === '' ? null : v)),
     // Required on create unless muscleGroups gives it (its first entry).
     muscleGroup: z.string().min(1).max(40).optional(),
-    accessory: AccessorySchema.default('HANDLES'),
+    accessory: AccessorySchema,
     unilateral: z.boolean().optional(),
     isUnilateral: z.boolean().optional(),
-    recommendedHeight: positionValueSchema('height').default(4),
-    recommendedRotation: positionValueSchema('rotation').default(2),
-    recommendedAngle: positionValueSchema('angle').default(1),
-    allowedHeights: positionSetSchema('height').default([]),
-    allowedRotations: positionSetSchema('rotation').default([]),
-    allowedAngles: positionSetSchema('angle').default([]),
+    recommendedHeight: positionValueSchema('height'),
+    recommendedRotation: positionValueSchema('rotation'),
+    recommendedAngle: positionValueSchema('angle'),
+    allowedHeights: positionSetSchema('height'),
+    allowedRotations: positionSetSchema('rotation'),
+    allowedAngles: positionSetSchema('angle'),
     mediaUrl: SafeMediaUrlSchema.nullable().optional(),
     // Optional; left out on update = keep. muscleGroups (main one first) also sets muscleGroup, and
     // sides also sets unilateral.
@@ -431,6 +439,18 @@ const PUBLIC_USER_SELECT = {
     sides: z.enum(SIDES).optional(),
     tracking: z.enum(TRACKING).optional(),
   });
+
+  const ExerciseSchema = ExerciseBaseSchema.extend({
+    accessory: ExerciseBaseSchema.shape.accessory.default('HANDLES'),
+    recommendedHeight: ExerciseBaseSchema.shape.recommendedHeight.default(4),
+    recommendedRotation: ExerciseBaseSchema.shape.recommendedRotation.default(2),
+    recommendedAngle: ExerciseBaseSchema.shape.recommendedAngle.default(1),
+    allowedHeights: ExerciseBaseSchema.shape.allowedHeights.default([]),
+    allowedRotations: ExerciseBaseSchema.shape.allowedRotations.default([]),
+    allowedAngles: ExerciseBaseSchema.shape.allowedAngles.default([]),
+  });
+
+  const UpdateExerciseSchema = ExerciseBaseSchema.partial();
 
   router.post('/exercises', async (req, res, next) => {
     try {
@@ -515,7 +535,7 @@ const PUBLIC_USER_SELECT = {
 
   router.patch('/exercises/:id', async (req, res, next) => {
     try {
-      const parsed = ExerciseSchema.partial().parse(req.body);
+      const parsed = UpdateExerciseSchema.parse(req.body);
       const {
         isUnilateral,
         unilateral,
