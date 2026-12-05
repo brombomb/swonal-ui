@@ -1,6 +1,7 @@
 package com.swonal.kiosk.db
 
 import androidx.sqlite.execSQL
+import com.swonal.kiosk.model.SwonalJson
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
@@ -181,6 +182,28 @@ class SetLifterDbTest {
             // Read paths still show the session owner.
             val listed = f.db.getSessionWithLogs(f.sessionId)!!.setLogs.associate { it.id to it.userId }
             assertEquals(f.alex, listed["pulled-no-lifter"])
+        } finally {
+            f.db.close()
+        }
+    }
+
+    @Test
+    fun `a legacy JSON backup without lifters is restored as inferred, and a later pull replaces it`() = runBlocking {
+        val f = fixture(SwonalDatabase(":memory:"))
+        try {
+            // A backup written before sets carried a lifter: the setLogs entries have no "userId" key.
+            val bundle = RestoreBundleDto(setLogs = listOf(f.pulledSet("legacy-set", null)))
+            val legacyJson = SwonalJson.encodeToString(RestoreBundleDto.serializer(), bundle)
+                .replace(Regex(",?\"userId\":null"), "")
+            check("userId" !in legacyJson)
+            val restored = SwonalJson.decodeFromString(RestoreBundleDto.serializer(), legacyJson)
+            // The same path as the kiosk's JSON restore (EmbeddedApiRouter) and the server restore.
+            f.db.applyPulledSync(SyncPullResponse(setLogs = restored.setLogs))
+            assertEquals(f.alex to 0, f.db.storedLifters()["legacy-set"])
+            assertEquals(null, f.db.exportRestoreBundle().setLogs.single { it.id == "legacy-set" }.userId)
+
+            f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(f.pulledSet("legacy-set", f.taylor))))
+            assertEquals(f.taylor to 0, f.db.storedLifters()["legacy-set"])
         } finally {
             f.db.close()
         }
