@@ -154,4 +154,25 @@ class SetLifterDbTest {
             f.db.close()
         }
     }
+
+    @Test
+    fun `initial import keeps a partner whose only sets are in someone else's session`() = runBlocking {
+        val f = fixture(SwonalDatabase(":memory:"))
+        try {
+            f.logSet(f.taylor, 40.0)
+            f.db.exec("UPDATE users SET dirty_sync = 0")
+            f.db.exec("UPDATE set_logs SET dirty_sync = 0")
+            val alexRecord = f.db.exportRestoreBundle().users.first { it.id == f.alex }
+            // The server knows only Alex; Taylor has no session, template or friend of their own.
+            f.db.applyPulledSync(SyncPullResponse(users = listOf(alexRecord)), preferRemoteOnInitialImport = true)
+            val ids = f.db.storedUserIds()
+            assertEquals(true, f.taylor in ids)
+        } finally {
+            f.db.close()
+        }
+    }
+
+    private fun SwonalDatabase.storedUserIds(): Set<String> = runBlocking {
+        withDb { c -> c.prepare("SELECT id FROM users").useStmt { s -> buildSet { while (s.step()) add(s.getText(0)) } } }
+    }
 }

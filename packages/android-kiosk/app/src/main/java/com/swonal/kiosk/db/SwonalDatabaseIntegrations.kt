@@ -878,7 +878,8 @@ suspend fun SwonalDatabase.applyPulledSync(
         }
     }
 
-    // Prune untouched ghost demo users (dirty_sync = 0, no local sessions/templates/friends)
+    // Prune untouched ghost demo users (dirty_sync = 0, no local sessions/sets/templates/friends;
+    // a work-in partner may own sets only inside someone else's session)
     // that are not present on the server during initial import.
     if (preferRemoteOnInitialImport && pull.users.isNotEmpty()) {
         val remoteIds = pull.users.map { it.id }.toSet()
@@ -888,6 +889,7 @@ suspend fun SwonalDatabase.applyPulledSync(
             SELECT u.id FROM users u
             WHERE u.dirty_sync = 0
               AND NOT EXISTS (SELECT 1 FROM workout_sessions ws WHERE ws.user_id = u.id)
+              AND NOT EXISTS (SELECT 1 FROM set_logs sl WHERE sl.user_id = u.id)
               AND NOT EXISTS (SELECT 1 FROM workout_templates wt WHERE wt.user_id = u.id)
               AND NOT EXISTS (SELECT 1 FROM friends f WHERE f.user_id = u.id)
             """.trimIndent()
