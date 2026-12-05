@@ -227,6 +227,22 @@ would never reach the server or other devices.
   on both sides, and filters deleted rows from server reads (REST, exports, MCP, AI coach).
   Known limits: the web's existing PR cards may stay high after a delete until the web history
   is rebuilt; a workout already shared to friends (Nostr) isn't un-shared.
+  How 14b does it:
+  - Sets and workouts sync two new optional fields, `deletedAtMs` and `revisionMs` (the row's
+    `updated_at_ms` on the kiosk; stored as `SetLog`/`WorkoutSession.revisionMs` on the server).
+    A row with `revisionMs` comes from an edit-aware peer: its `deletedAtMs` is authoritative
+    (null = live) and it replaces a set's weight, reps, volume and mark, or a workout's mark, only
+    when its revision is newer. A row without it (an older kiosk or server) stays append-only, so a
+    missing field never reverts an edit or clears a mark. A server row synced before 14b has no
+    revision; its set or start time stands in, so any later edit wins.
+  - The workout in progress is never changed by a pull: the kiosk keeps its row, re-stamps it newer
+    and pushes it back.
+  - The push response says `historyEditSync: true`. The first time a server says so, the kiosk
+    re-sends every deleted row and every set edited more than a minute after it was logged, which an
+    older server would have dropped.
+  - Server reads (REST sessions and overload, CSV/JSON exports, MCP, AI coach) skip deleted sets and
+    workouts; REST refuses to add a set to or complete a deleted workout. Sync pull and the restore
+    bundle still return deleted rows, with their marks, so every device learns of a deletion.
 - **Testing.** Data PRs are covered by JVM unit tests (the kiosk DB runs on JVM SQLite). UI PRs
   have no automated UI tests in this repo, so each needs a check on a real kiosk.
 - **Follow `AGENTS.md`.** In particular the WEIGHT OFF rule: every History screen and dialog

@@ -5,7 +5,12 @@ import path from 'path';
 import { PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CATALOG_EXERCISES, reconcileExerciseCatalog } from '../src/server/services/exerciseCatalog';
-import { ensureExerciseColumns, ensureSetLogColumns, runStartupSchemaUpgrades } from '../src/server/services/schemaUpgrade';
+import {
+  ensureExerciseColumns,
+  ensureSetLogColumns,
+  ensureWorkoutSessionColumns,
+  runStartupSchemaUpgrades,
+} from '../src/server/services/schemaUpgrade';
 
 const SERVER_DIR = path.resolve(__dirname, '..');
 const ADDED = ['catalogKey', 'catalogRev', 'catalogHash', 'catalogAppliedAt', 'muscleGroups', 'place', 'sides', 'tracking'];
@@ -26,7 +31,10 @@ describe('Exercise columns added at startup (no prisma db push)', () => {
     // Back to the Exercise table an older release created.
     await db.$executeRawUnsafe('DROP INDEX "Exercise_catalogKey_idx"');
     for (const c of ADDED) await db.$executeRawUnsafe(`ALTER TABLE "Exercise" DROP COLUMN "${c}"`);
-    await db.$executeRawUnsafe('ALTER TABLE "SetLog" DROP COLUMN "userId"');
+    for (const c of ['userId', 'deletedAtMs', 'revisionMs']) await db.$executeRawUnsafe(`ALTER TABLE "SetLog" DROP COLUMN "${c}"`);
+    for (const c of ['deletedAtMs', 'revisionMs']) {
+      await db.$executeRawUnsafe(`ALTER TABLE "WorkoutSession" DROP COLUMN "${c}"`);
+    }
     await db.$executeRawUnsafe(
       `INSERT INTO "Exercise" ("id", "name", "muscleGroup", "unilateral", "updatedAt") VALUES ('old-row', 'Old Row', 'Back', 1, 1000)`
     );
@@ -53,9 +61,14 @@ describe('Exercise columns added at startup (no prisma db push)', () => {
     expect(await ensureExerciseColumns(db)).toEqual([]);
   });
 
-  it('adds SetLog.userId once', async () => {
-    expect(await ensureSetLogColumns(db)).toBe(true);
-    expect(await ensureSetLogColumns(db)).toBe(false);
+  it('adds the SetLog columns once', async () => {
+    expect(await ensureSetLogColumns(db)).toEqual(['userId', 'deletedAtMs', 'revisionMs']);
+    expect(await ensureSetLogColumns(db)).toEqual([]);
+  });
+
+  it('adds the WorkoutSession history-edit columns once', async () => {
+    expect(await ensureWorkoutSessionColumns(db)).toEqual(['deletedAtMs', 'revisionMs']);
+    expect(await ensureWorkoutSessionColumns(db)).toEqual([]);
   });
 
   it('leaves nothing for `prisma db push` to change', () => {
@@ -94,7 +107,7 @@ describe('Exercise columns added at startup (no prisma db push)', () => {
 
 // Both entry points (HTTP and MCP stdio) run these; a SetLog or User failure must stop startup in both.
 describe('runStartupSchemaUpgrades', () => {
-  const failingClient = (failOn: 'Exercise' | 'SetLog' | 'User') =>
+  const failingClient = (failOn: 'Exercise' | 'SetLog' | 'WorkoutSession' | 'User') =>
     ({
       $queryRawUnsafe: async (sql: string) => {
         if (sql.includes(`"${failOn}"`)) throw new Error(`locked: ${failOn}`);
@@ -106,6 +119,12 @@ describe('runStartupSchemaUpgrades', () => {
 
   it('rethrows a failed SetLog upgrade', async () => {
     await expect(runStartupSchemaUpgrades(failingClient('SetLog'), quiet, quiet)).rejects.toThrow('locked: SetLog');
+  });
+
+  it('rethrows a failed WorkoutSession upgrade (workout reads select deletedAtMs)', async () => {
+    await expect(runStartupSchemaUpgrades(failingClient('WorkoutSession'), quiet, quiet)).rejects.toThrow(
+      'locked: WorkoutSession'
+    );
   });
 
   it('does not stop when another process added the User column first', async () => {

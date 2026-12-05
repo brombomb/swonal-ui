@@ -7,6 +7,12 @@ import {
   getPendingQueuedWorkout,
 } from '../mcp/mcpServer';
 import { getDemoPipEnabled, setDemoPipEnabled } from '../services/runtimeSettings';
+import {
+  isNewerRevision,
+  recomputeSessionVolume,
+  sessionRevisionMs,
+  setRevisionMs,
+} from '../services/historyEdits';
 import { normalizeSyncedAllowedPositions, parsePositionSet } from '../utils/armPositions';
 import {
   parseMuscleGroups,
@@ -146,6 +152,15 @@ const SyncTemplateSchema = z.object({
   deletedAtMs: z.number().nullable().optional(),
 });
 
+// History edits (PR 14b). A peer that sends revisionMs knows about edits and deletion marks: its
+// deletedAtMs is then authoritative (null = live), and its row wins over the stored one only when
+// revisionMs is newer. A peer without revisionMs (an older kiosk) is append-only as before, so a
+// missing field never resets an edit or a mark.
+const historyEditFields = {
+  deletedAtMs: z.number().nonnegative().nullable().optional(),
+  revisionMs: z.number().nonnegative().nullable().optional(),
+};
+
 const SyncSessionSchema = z.object({
   id: z.string().min(1).max(120),
   userId: z.string().min(1).max(120),
@@ -154,6 +169,7 @@ const SyncSessionSchema = z.object({
   completedAt: z.string().nullable().optional(),
   totalVolume: z.number().default(0),
   updatedAtMs: z.number().nonnegative().default(0),
+  ...historyEditFields,
 });
 
 const SyncSetLogSchema = z.object({
@@ -171,6 +187,7 @@ const SyncSetLogSchema = z.object({
   updatedAtMs: z.number().nonnegative().default(0),
   // The set's own lifter; missing/null from older kiosks (= the session's owner).
   userId: z.string().min(1).max(120).nullable().optional(),
+  ...historyEditFields,
 });
 
 const SyncPrSchema = z.object({
@@ -479,8 +496,10 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
           }
         }
 
-        // 4. Sessions (idempotent upsert, preserve completedAt & max volume)
+        // 4. Sessions (idempotent upsert, preserve completedAt; the deletion mark is update-if-newer)
+        const volumeSessions = new Set<string>();
         for (const s of bundle.sessions) {
+          const editAware = s.revisionMs != null;
           const existing = await tx.workoutSession.findUnique({ where: { id: s.id } });
           const validTemplate = s.templateId
             ? await tx.workoutTemplate.findUnique({ where: { id: s.templateId }, select: { id: true } })
@@ -494,31 +513,57 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
                 startedAt: toSafeDate(null, s.startedAt),
                 completedAt: s.completedAt ? toSafeDate(null, s.completedAt) : null,
                 totalVolume: s.totalVolume,
+                deletedAtMs: editAware ? (s.deletedAtMs ?? null) : null,
+                revisionMs: editAware ? s.revisionMs : null,
               },
             });
             acceptedCounts.sessions += 1;
           } else {
+            const newer = editAware && isNewerRevision(s.revisionMs, sessionRevisionMs(existing));
             await tx.workoutSession.update({
               where: { id: s.id },
               data: {
                 completedAt:
                   existing.completedAt ??
                   (s.completedAt ? toSafeDate(null, s.completedAt) : null),
+                // Recomputed from the live sets below when the workout has any.
                 totalVolume: Math.max(existing.totalVolume, s.totalVolume),
+                ...(newer ? { deletedAtMs: s.deletedAtMs ?? null, revisionMs: s.revisionMs } : {}),
               },
             });
             acceptedCounts.sessions += 1;
           }
+          volumeSessions.add(s.id);
         }
 
-        // 5. Append-only SetLogs (idempotent on UUID, recompute session totalVolume if newly inserted)
-        const touchedSessions = new Set<string>();
+        // 5. SetLogs: new ones are inserted (idempotent on UUID). An existing one takes an edit-aware
+        // peer's weight, reps, volume and deletion mark when its revision is newer; an older peer's
+        // push changes nothing but a missing lifter. Touched workouts get their volume recomputed.
         for (const log of bundle.setLogs) {
+          const editAware = log.revisionMs != null;
           const exists = await tx.setLog.findUnique({
             where: { id: log.id },
-            select: { id: true, userId: true, sessionId: true },
+            select: { id: true, userId: true, sessionId: true, revisionMs: true, timestamp: true },
           });
           if (exists) {
+            if (
+              editAware &&
+              exists.sessionId === log.sessionId &&
+              isNewerRevision(log.revisionMs, setRevisionMs(exists))
+            ) {
+              await tx.setLog.update({
+                where: { id: log.id },
+                data: {
+                  weightLb: log.weightLb,
+                  repsCompleted: log.repsCompleted,
+                  volumeLb: log.volumeLb,
+                  deletedAtMs: log.deletedAtMs ?? null,
+                  revisionMs: log.revisionMs,
+                },
+              });
+              volumeSessions.add(log.sessionId);
+              acceptedCounts.setLogs += 1;
+            }
             // Sets are append-only, except a lifter the server never stored (e.g. the set came
             // through a server without the column): fill it in, never replace a stored one, and only
             // from a push that describes the same set (same session).
@@ -550,20 +595,17 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
               rpe: log.rpe ?? null,
               timestamp: toSafeDate(null, log.timestamp),
               userId: log.userId ?? null,
+              deletedAtMs: editAware ? (log.deletedAtMs ?? null) : null,
+              revisionMs: editAware ? log.revisionMs : null,
             },
           });
-          touchedSessions.add(log.sessionId);
+          volumeSessions.add(log.sessionId);
           acceptedCounts.setLogs += 1;
         }
-        for (const sid of touchedSessions) {
-          const agg = await tx.setLog.aggregate({
-            where: { sessionId: sid },
-            _sum: { volumeLb: true },
-          });
-          await tx.workoutSession.update({
-            where: { id: sid },
-            data: { totalVolume: Math.round((agg._sum.volumeLb ?? 0) * 10) / 10 },
-          });
+        // A workout's volume is the sum of its live sets, so neither a stale pushed total (MAX
+        // above) nor a deleted set's volume survives. A workout with no set rows here keeps its total.
+        for (const sid of volumeSessions) {
+          await recomputeSessionVolume(tx, sid);
         }
 
         // 6. PersonalRecords (max envelope). A PR with no estimated 1RM came from a set with
@@ -662,6 +704,8 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         exerciseIdRemap,
         acceptedCounts,
         rejectedTemplates,
+        // Tells an edit-aware kiosk that this server stores edits and deletion marks (PR 14b).
+        historyEditSync: true,
       });
     } catch (err) {
       next(err);
@@ -792,6 +836,8 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         completedAt: s.completedAt ? s.completedAt.toISOString() : null,
         totalVolume: s.totalVolume,
         updatedAtMs: Math.max(s.updatedAt.getTime(), (s.completedAt ?? s.startedAt).getTime()),
+        deletedAtMs: s.deletedAtMs,
+        revisionMs: sessionRevisionMs(s),
       })),
       setLogs: setLogs.map((l) => ({
         id: l.id,
@@ -807,6 +853,8 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         timestamp: l.timestamp.toISOString(),
         updatedAtMs: Math.max(l.updatedAt.getTime(), l.timestamp.getTime()),
         userId: l.userId,
+        deletedAtMs: l.deletedAtMs,
+        revisionMs: setRevisionMs(l),
       })),
       personalRecords: prs.map((p) => ({
         id: p.id,

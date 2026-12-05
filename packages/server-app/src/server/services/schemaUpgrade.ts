@@ -49,18 +49,66 @@ export async function ensureExerciseColumns(
 }
 
 /**
- * Adds SetLog.userId (the set's own lifter, nullable) for installs that skipped `prisma db push`.
- * Returns true when it was added. A database without a SetLog table is left alone.
+ * Adds each missing nullable column of [columns] to [table]. Never drops or changes a column. Another
+ * process starting on the same database may add one between the check and the ALTER (duplicate
+ * column): startup only needs the column to exist, so that is checked again before failing. Returns
+ * the columns added; a database without [table] is left alone (a fresh install gets it from `db push`).
  */
+async function addMissingColumns(
+  client: PrismaClient,
+  table: string,
+  columns: ReadonlyArray<readonly [name: string, sqlType: string]>,
+  log: (message: string) => void
+): Promise<string[]> {
+  const tableInfo = () => client.$queryRawUnsafe<Array<{ name: string }>>(`PRAGMA table_info("${table}")`);
+  const existing = await tableInfo();
+  if (existing.length === 0) return [];
+  const present = new Set(existing.map((c) => c.name));
+  const added: string[] = [];
+  for (const [name, sqlType] of columns) {
+    if (present.has(name)) continue;
+    try {
+      await client.$executeRawUnsafe(`ALTER TABLE "${table}" ADD COLUMN "${name}" ${sqlType}`);
+    } catch (err) {
+      if ((await tableInfo()).some((c) => c.name === name)) continue;
+      throw err;
+    }
+    added.push(name);
+  }
+  if (added.length > 0) log(`[schema] added ${table} columns: ${added.join(', ')}`);
+  return added;
+}
+
+/**
+ * SetLog columns added after the first release, as `prisma db push` creates them (nullable): the
+ * set's own lifter (PR 1) and the history edit columns (PR 14b).
+ */
+const SET_LOG_COLUMNS: ReadonlyArray<readonly [name: string, sqlType: string]> = [
+  ['userId', 'TEXT'],
+  ['deletedAtMs', 'REAL'],
+  ['revisionMs', 'REAL'],
+];
+
+/** Adds any missing SetLog column from [SET_LOG_COLUMNS]. Returns the columns added. */
 export async function ensureSetLogColumns(
   client: PrismaClient,
   log: (message: string) => void = console.log
-): Promise<boolean> {
-  const columns = await client.$queryRawUnsafe<Array<{ name: string }>>('PRAGMA table_info("SetLog")');
-  if (columns.length === 0 || columns.some((c) => c.name === 'userId')) return false;
-  await client.$executeRawUnsafe('ALTER TABLE "SetLog" ADD COLUMN "userId" TEXT');
-  log('[schema] added SetLog columns: userId');
-  return true;
+): Promise<string[]> {
+  return addMissingColumns(client, 'SetLog', SET_LOG_COLUMNS, log);
+}
+
+/** WorkoutSession columns added for history edits (PR 14b), nullable. */
+const WORKOUT_SESSION_COLUMNS: ReadonlyArray<readonly [name: string, sqlType: string]> = [
+  ['deletedAtMs', 'REAL'],
+  ['revisionMs', 'REAL'],
+];
+
+/** Adds any missing WorkoutSession column from [WORKOUT_SESSION_COLUMNS]. Returns the columns added. */
+export async function ensureWorkoutSessionColumns(
+  client: PrismaClient,
+  log: (message: string) => void = console.log
+): Promise<string[]> {
+  return addMissingColumns(client, 'WorkoutSession', WORKOUT_SESSION_COLUMNS, log);
 }
 
 /** User columns added after the first release, same rules as [EXERCISE_COLUMNS]. */
@@ -71,33 +119,15 @@ export async function ensureUserColumns(
   client: PrismaClient,
   log: (message: string) => void = console.log
 ): Promise<string[]> {
-  const columns = await client.$queryRawUnsafe<Array<{ name: string }>>('PRAGMA table_info("User")');
-  if (columns.length === 0) return [];
-  const present = new Set(columns.map((c) => c.name));
-  const added: string[] = [];
-  for (const [name, sqlType] of USER_COLUMNS) {
-    if (present.has(name)) continue;
-    try {
-      await client.$executeRawUnsafe(`ALTER TABLE "User" ADD COLUMN "${name}" ${sqlType}`);
-    } catch (err) {
-      // Another process starting on the same database may have added it between our check and the
-      // ALTER (duplicate column). Startup only needs the column to exist, so check again.
-      const now = await client.$queryRawUnsafe<Array<{ name: string }>>('PRAGMA table_info("User")');
-      if (now.some((c) => c.name === name)) continue;
-      throw err;
-    }
-    added.push(name);
-  }
-  if (added.length > 0) log(`[schema] added User columns: ${added.join(', ')}`);
-  return added;
+  return addMissingColumns(client, 'User', USER_COLUMNS, log);
 }
 
 /**
  * The startup column upgrades, shared by the HTTP server and the MCP stdio entry so they fail the
  * same way. A failed Exercise upgrade is logged and startup continues (the server still runs on the
- * columns it has). A failed SetLog or User upgrade is fatal: without SetLog.userId every set read and
- * write would fail, and without User.weekStart every user read would, until the next restart, so it
- * rethrows and the caller doesn't start.
+ * columns it has). A failed SetLog, WorkoutSession or User upgrade is fatal: without the SetLog and
+ * WorkoutSession columns every set and workout read and write would fail, and without User.weekStart
+ * every user read would, until the next restart, so it rethrows and the caller doesn't start.
  */
 export async function runStartupSchemaUpgrades(
   client: PrismaClient,
@@ -113,6 +143,12 @@ export async function runStartupSchemaUpgrades(
     await ensureSetLogColumns(client, log);
   } catch (err) {
     logError('[schema] adding SetLog columns failed; not starting:', err);
+    throw err;
+  }
+  try {
+    await ensureWorkoutSessionColumns(client, log);
+  } catch (err) {
+    logError('[schema] adding WorkoutSession columns failed; not starting:', err);
     throw err;
   }
   try {
