@@ -25,9 +25,12 @@ import com.swonal.kiosk.model.WorkoutSession
 import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.util.CryptoCompat
 import com.swonal.kiosk.util.IsoTime
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -51,9 +54,28 @@ class LocalWorkoutEngine(
     private val daemonResetReps: () -> Unit = {},
     private val onSessionEvent: (eventType: String, payload: JsonObject) -> Unit = { _, _ -> },
     /** Called after a session is completed; [wasActive] says whether it was the active workout. */
-    private val onSessionCompletedHook: (session: WorkoutSession, wasActive: Boolean) -> Unit = { _, _ -> }
+    private val onSessionCompletedHook: (session: WorkoutSession, wasActive: Boolean) -> Unit = { _, _ -> },
+    /**
+     * A Work-In partner's weight inside a log, for the lifter it rotated to ([userId]), passed in
+     * rather than read back: another switch can land while their weight is looked up. When set,
+     * it is called instead of [daemonSetWeight] for that weight. [stillValid] is the log's own
+     * check that the logged set is still the one shown ([logSet]'s `partnerWeightStillValid`),
+     * for the callee to check together with its send.
+     */
+    private val daemonSetLifterWeight: ((userId: String, weightLb: Double, profile: String, modifierPct: Int, stillValid: () -> Boolean) -> Unit)? = null,
+    /** The clock [queueTemplate] stamps queuedAt from; tests fix it. */
+    private val queuedAtClockMs: () -> Long = { System.currentTimeMillis() }
 ) {
     private val stateLock = Any()
+    /**
+     * Counts every [setRestTimer] (start, skip, run out). A skip of a timer [takeActiveSessionIf]
+     * already cleared writes null over null, so only this tells [restoreActiveSession] the lifter
+     * touched the timer meanwhile. Guarded by [stateLock].
+     */
+    private var restTimerEdits = 0L
+
+    /** Orders the saves of the active lifter: see [persistCurrentActiveUser]. */
+    private val activeUserPersistMutex = Mutex()
 
     @Volatile
     private var sessionState = SharedSessionState()
@@ -93,9 +115,33 @@ class LocalWorkoutEngine(
 
     fun getSessionState(): SharedSessionState = synchronized(stateLock) { sessionState }
 
+    /**
+     * Runs [block] with the session state while holding the lock every change to it takes (session
+     * activation included), so whatever [block] does with that state lands before any later change.
+     * [block] must not suspend, block or take another lock; a caller may hold the repository's
+     * telemetryLock (order: telemetryLock, then this lock).
+     */
+    fun <T> withSessionStateLocked(block: (SharedSessionState) -> T): T = synchronized(stateLock) { block(sessionState) }
+
     /** Tests only: runs between a session-state change and its publication. */
     @Volatile
     internal var beforeSessionStatePublishForTest: (() -> Unit)? = null
+
+    /** Tests only: runs in a local log after the set is saved, before the Work-In rotation is decided. */
+    @Volatile
+    internal var beforeWorkInRotationForTest: (suspend () -> Unit)? = null
+
+    /** Tests only: runs in a local Work-In log after the rotation, before the partner's weight is looked up. */
+    @Volatile
+    internal var beforeWorkInPartnerWeightForTest: (suspend () -> Unit)? = null
+
+    /** Tests only: runs in [prepareSession] before the session is saved (e.g. to make it fail). */
+    @Volatile
+    internal var beforePrepareSessionForTest: (suspend () -> Unit)? = null
+
+    /** Tests only: runs in [persistCurrentActiveUser] before the write (e.g. to make it fail). */
+    @Volatile
+    internal var beforePersistActiveUserForTest: (suspend () -> Unit)? = null
 
     private fun updateSessionState(transform: SharedSessionState.() -> SharedSessionState): SharedSessionState =
         // Published under the same lock as the change, so updates reach the flow in the order they
@@ -131,11 +177,46 @@ class LocalWorkoutEngine(
     // --- Session Coordination ---
 
     suspend fun setActiveUser(userId: String): SharedSessionState {
-        val user = db.getUserById(userId) ?: return getSessionState()
-        db.setSetting(SETTING_ACTIVE_USER_ID, user.id)
-        return updateSessionState {
+        val user = findUser(userId) ?: return getSessionState()
+        val state = activateUser(user)
+        persistCurrentActiveUser()
+        return state
+    }
+
+    /** The lifter [userId], or null if there is none: looked up before [activateUser]. */
+    suspend fun findUser(userId: String): User? = db.getUserById(userId)
+
+    /**
+     * Makes [user] the active lifter, as [setActiveUser] does, without saving it for the next
+     * launch: call [persistCurrentActiveUser] after it, outside the caller's lock. Doesn't
+     * suspend, so it can run under a caller's lock.
+     */
+    fun activateUser(user: User): SharedSessionState =
+        updateSessionState {
             val idx = partnerUserIds.indexOf(user.id).let { if (it >= 0) it else 0 }
             copy(activeUserId = user.id, activePartnerIndex = idx)
+        }
+
+    /**
+     * Saves the engine's current active lifter (not one a caller captured) for the next launch.
+     * Every change of the active lifter is followed by this; the read and the write happen together
+     * under [activeUserPersistMutex], so the last save to finish follows the last change and the
+     * saved lifter ends up matching the engine whatever order concurrent saves finish in (a remote
+     * start racing another one, or a lifter switch). Takes stateLock only for the read: never call
+     * it under telemetryLock. Never throws for a failed write (only cancellation): every caller runs
+     * it after the lifter change is already published, and only the lifter restored at the next
+     * launch is lost, so the rest of that change (a switch's handover, a Work-In log's partner
+     * weight and rep reset) must still run. The next lifter change saves again.
+     */
+    suspend fun persistCurrentActiveUser() = activeUserPersistMutex.withLock {
+        try {
+            beforePersistActiveUserForTest?.invoke()
+            val id = getSessionState().activeUserId
+            if (id.isNotBlank()) db.setSetting(SETTING_ACTIVE_USER_ID, id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            runCatching { android.util.Log.w("LocalWorkoutEngine", "Active lifter not saved: ${t.message}", t) }
         }
     }
 
@@ -150,7 +231,10 @@ class LocalWorkoutEngine(
     }
 
     fun setRestTimer(endsAtMs: Long?): SharedSessionState {
-        return updateSessionState { copy(restTimerEndsAt = endsAtMs) }
+        return updateSessionState {
+            restTimerEdits++
+            copy(restTimerEndsAt = endsAtMs)
+        }
     }
 
     fun startRestTimerSeconds(seconds: Int): SharedSessionState {
@@ -173,6 +257,20 @@ class LocalWorkoutEngine(
 
     fun clearQueuedWorkout(): SharedSessionState {
         return updateSessionState { copy(queuedWorkout = null) }
+    }
+
+    /**
+     * Clears the queued workout only if it is [started] (or none is queued), in one step under the
+     * state lock: a workout queued since [started] was read is newer, and stays. True unless another
+     * workout is queued.
+     */
+    fun clearQueuedWorkoutIf(started: QueuedWorkoutPayload): Boolean {
+        var kept = false
+        updateSessionState {
+            val q = queuedWorkout
+            if (q == null || q == started) copy(queuedWorkout = null) else { kept = true; this }
+        }
+        return !kept
     }
 
     // --- Users CRUD ---
@@ -393,6 +491,24 @@ class LocalWorkoutEngine(
 
     suspend fun deleteTemplate(templateId: String): Boolean = db.deleteTemplate(templateId)
 
+    private val queuedAtLock = Any()
+    /** The last queuedAt [nextQueuedAt] issued, in ms. Guarded by [queuedAtLock]. */
+    private var lastQueuedAtMs = 0L
+
+    /**
+     * queuedAt is a queued workout's identity: [clearQueuedWorkoutIf] and the server's clear compare
+     * it. Two of the same routine queued in the same millisecond would be equal payloads, so each
+     * one issued is at least a millisecond after the last. Takes no other lock and does no I/O.
+     */
+    private fun nextQueuedAt(): String {
+        val ms = synchronized(queuedAtLock) {
+            val now = queuedAtClockMs()
+            lastQueuedAtMs = if (now > lastQueuedAtMs) now else lastQueuedAtMs + 1
+            lastQueuedAtMs
+        }
+        return IsoTime.formatUtc(ms)
+    }
+
     suspend fun queueTemplate(templateId: String, userIdOverride: String? = null): QueuedWorkoutPayload? {
         val template = db.getTemplateById(templateId) ?: return null
         // The routine may predate validation, or one of its exercises was deleted since it was saved.
@@ -405,7 +521,7 @@ class LocalWorkoutEngine(
             templateName = template.name,
             description = template.description,
             blocks = template.blocks,
-            queuedAt = IsoTime.nowIso()
+            queuedAt = nextQueuedAt()
         )
         queueWorkout(payload)
         onSessionEvent(
@@ -431,9 +547,85 @@ class LocalWorkoutEngine(
         return sess
     }
 
+    /** A session saved by [prepareSession], with its lifter (null if not found), not yet active. */
+    class PreparedSession(val session: WorkoutSession, internal val user: User?)
+
+    /**
+     * [createSession] for a start checked once its session exists (another client's, or the
+     * kiosk's own workout start): saves the session and loads its lifter, but makes neither
+     * active, so a start refused at that check is never shown or broadcast. The session is saved
+     * prepared (the `prepared` column) and not needing sync, so a sync push that runs before the
+     * check never exports it, and it is left out of [listSessions] (History, GET /api/sessions,
+     * the JSON and CSV exports) and the restore bundle. It stays prepared until marked, its first
+     * set or finish, or dropped; one left by a run that stopped in between is resolved by the
+     * startup sweep on the next app launch. [activatePreparedSession] makes them active;
+     * [persistActiveUser] then marks the session for sync and saves the active lifter as the one
+     * restored on the next launch. A refused start drops it with [discardPreparedSession].
+     */
+    suspend fun prepareSession(userId: String, templateId: String? = null): PreparedSession {
+        beforePrepareSessionForTest?.invoke()
+        return PreparedSession(db.createSession(userId, templateId, dirty = false), db.getUserById(userId))
+    }
+
+    /**
+     * Makes [prepared]'s session and lifter active in one publish, as [createSession] does with
+     * [setActiveUser] and [setActiveSession]. Doesn't save the lifter for the next launch: call
+     * [persistActiveUser] after it, outside the caller's lock. Doesn't suspend, so it can run under
+     * a caller's lock.
+     */
+    fun activatePreparedSession(prepared: PreparedSession): SharedSessionState =
+        updateSessionState {
+            val user = prepared.user ?: return@updateSessionState copy(activeSessionId = prepared.session.id)
+            val idx = partnerUserIds.indexOf(user.id).let { if (it >= 0) it else 0 }
+            copy(activeUserId = user.id, activePartnerIndex = idx, activeSessionId = prepared.session.id)
+        }
+
+    /**
+     * After [prepared] was activated: marks its session for sync and clears its prepared state
+     * ([prepareSession] saved it prepared and not needing sync), then saves the active lifter for the next launch, as [setActiveUser] does.
+     * Writes the engine's current lifter ([persistCurrentActiveUser]), not [prepared]'s: a newer
+     * start or switch may already have replaced it, and its save must not be undone by this one
+     * finishing later. No lifter is saved for a start with no lifter. The lifter is saved even if
+     * marking the session fails; either failure is then thrown (the session stays active either way).
+     * A session whose mark failed stays prepared (hidden, not exported) until its first set or
+     * finish admits it, or the startup sweep on the next app launch drops it if it is still empty
+     * (or admits it if a set reached it). Later workout starts in the same run leave it alone.
+     */
+    suspend fun persistActiveUser(prepared: PreparedSession) {
+        try {
+            db.markSessionDirty(prepared.session.id)
+        } finally {
+            if (prepared.user != null) persistCurrentActiveUser()
+        }
+    }
+
+    /**
+     * Drops a session [prepareSession] saved whose start was refused (never activated): it was
+     * never marked for sync, so no push exported it. No event.
+     */
+    suspend fun discardPreparedSession(sessionId: String) = db.discardPreparedSession(sessionId)
+
     /** Drops a session a workout start made but never used (no sets, not synced). No event. */
     suspend fun discardUnusedSession(sessionId: String) = db.discardUnusedSession(sessionId)
 
+    /**
+     * Saves a set. In partner "Work In" mode the lifter rotates to the next partner, with their
+     * weight sent and the reps reset, all in here: the kiosk's own log follows that up. It rotates
+     * only if the lifter who logged is still the active one, on the logged session (checked with
+     * the rotation in one step under the state lock): a lifter picked while the set saved keeps
+     * their turn, and then no weight is sent, no reps are reset and no rotation is returned.
+     *
+     * @param resetReps ends the held set (the rep count, the board's counter) for a local log that
+     *   rotated or isn't Work-In; the caller can skip it if a newer set began meanwhile.
+     * @param remote true for a set logged by another client (the embedded API): nothing changes
+     *   here but the saved set and the rest timer. No lifter rotation, weight or rep reset: the
+     *   repository decides what applies to the kiosk ([com.swonal.kiosk.net.SwonalRepository.logRemoteSet]).
+     *   The rotation that is due is still returned, and only if the set was the active lifter's.
+     * @param partnerWeightStillValid whether the set being logged is still the one shown (its
+     *   exercise or routine step, session and load), passed to [daemonSetLifterWeight] to be checked
+     *   with the Work-In partner's send: the lookup of that weight suspends, and an exercise or step
+     *   change can apply meanwhile and send its own weight. Not used by [daemonSetWeight].
+     */
     suspend fun logSet(
         sessionId: String,
         userId: String? = null,
@@ -444,7 +636,10 @@ class LocalWorkoutEngine(
         weightLb: Double,
         repsCompleted: Int,
         rpe: Double? = null,
-        restSeconds: Int = 60
+        restSeconds: Int = 60,
+        remote: Boolean = false,
+        resetReps: () -> Unit = daemonResetReps,
+        partnerWeightStillValid: () -> Boolean = { true }
     ): SetLogResponse {
         val safeWeight = Units.clampWeightForDynamicMode(weightLb, mode, modifierPct)
         val safeReps = repsCompleted.coerceIn(0, 500)
@@ -474,24 +669,44 @@ class LocalWorkoutEngine(
         // Partner "Work In" rotation matching server-app/apiRoutes.ts:514-553
         var rotation: PartnerRotation? = null
         val curState = getSessionState()
-        if (curState.partnerModeEnabled && curState.partnerUserIds.size >= 2) {
-            val nextIdx = (curState.activePartnerIndex + 1) % curState.partnerUserIds.size
-            val nextUserId = curState.partnerUserIds[nextIdx]
-            updateSessionState { copy(activePartnerIndex = nextIdx, activeUserId = nextUserId) }
-            db.setSetting(SETTING_ACTIVE_USER_ID, nextUserId)
-
-            val partnerPr = db.getPrForExercise(nextUserId, exerciseId)
-            val rawTarget = if (partnerPr != null && partnerPr.maxWeightLb > 0.0) {
-                round((partnerPr.maxWeightLb * 0.85) / 5.0) * 5.0
-            } else {
-                safeWeight
+        if (remote) {
+            // Due only after the active lifter's own set; another lifter's set rotates no one.
+            if (curState.partnerModeEnabled && curState.partnerUserIds.size >= 2 && effectiveUserId == curState.activeUserId) {
+                val nextUserId = curState.partnerUserIds[(curState.activePartnerIndex + 1) % curState.partnerUserIds.size]
+                rotation = PartnerRotation(nextUserId, partnerTargetLb(nextUserId, exerciseId, safeWeight, mode, modifierPct))
             }
-            val partnerTargetLb = Units.clampWeightForDynamicMode(rawTarget, mode, modifierPct)
-            daemonSetWeight(partnerTargetLb, mode, modifierPct)
-            daemonResetReps()
-            rotation = PartnerRotation(nextUserId, partnerTargetLb)
         } else {
-            daemonResetReps()
+            beforeWorkInRotationForTest?.invoke()
+            // Read and rotated in one step under stateLock (nothing here suspends): only from the
+            // lifter who logged, on the logged session. A lifter picked while the set saved (or
+            // another session made active) stays, as on server-app.
+            var workIn = false
+            var rotatedTo: String? = null
+            updateSessionState {
+                workIn = partnerModeEnabled && partnerUserIds.size >= 2
+                if (workIn && activeUserId == effectiveUserId && activeSessionId == sessionId) {
+                    val nextIdx = (activePartnerIndex + 1) % partnerUserIds.size
+                    rotatedTo = partnerUserIds[nextIdx]
+                    copy(activePartnerIndex = nextIdx, activeUserId = partnerUserIds[nextIdx])
+                } else this
+            }
+            val nextUserId = rotatedTo
+            if (nextUserId == null) {
+                // Not Work-In: the set ends here. Work-In with another lifter picked meanwhile:
+                // nothing changes, their set and weight are theirs.
+                if (!workIn) resetReps()
+            } else {
+                // Ends the logged set right after the rotation, before anything suspends.
+                resetReps()
+                persistCurrentActiveUser()
+
+                beforeWorkInPartnerWeightForTest?.invoke()
+                val partnerTargetLb = partnerTargetLb(nextUserId, exerciseId, safeWeight, mode, modifierPct)
+                val setLifterWeight = daemonSetLifterWeight
+                if (setLifterWeight != null) setLifterWeight(nextUserId, partnerTargetLb, mode, modifierPct, partnerWeightStillValid)
+                else daemonSetWeight(partnerTargetLb, mode, modifierPct)
+                rotation = PartnerRotation(nextUserId, partnerTargetLb)
+            }
         }
 
         onSessionEvent(
@@ -515,6 +730,17 @@ class LocalWorkoutEngine(
         )
     }
 
+    /** A Work-In partner's weight: 85% of their PR on [exerciseId] (to 5 lb), else the set's own [setWeightLb]. */
+    private suspend fun partnerTargetLb(userId: String, exerciseId: String, setWeightLb: Double, mode: String, modifierPct: Int): Double {
+        val partnerPr = db.getPrForExercise(userId, exerciseId)
+        val rawTarget = if (partnerPr != null && partnerPr.maxWeightLb > 0.0) {
+            round((partnerPr.maxWeightLb * 0.85) / 5.0) * 5.0
+        } else {
+            setWeightLb
+        }
+        return Units.clampWeightForDynamicMode(rawTarget, mode, modifierPct)
+    }
+
     /**
      * Stops [sessionId] being the active session, if it still is; a newer session started since
      * stays active. Synchronous, so a caller can leave a session in the same step as its own state.
@@ -523,8 +749,52 @@ class LocalWorkoutEngine(
         if (activeSessionId == sessionId) copy(activeSessionId = null, activeExerciseId = null, restTimerEndsAt = null) else this
     }
 
-    suspend fun completeSession(sessionId: String): WorkoutSession? {
+    /**
+     * [clearActiveSessionIf] that also returns the state it cleared, or null when [sessionId] was not
+     * the active session. The check and the clear are one locked step, so a caller that may have to
+     * undo the clear ([restoreActiveSession]) gets back exactly what was there.
+     */
+    fun takeActiveSessionIf(sessionId: String): TakenSession? {
+        var taken: TakenSession? = null
+        updateSessionState {
+            if (activeSessionId != sessionId) return@updateSessionState this
+            taken = TakenSession(this, restTimerEdits)
+            // Cleared here, not through [setRestTimer]: taking the session is not a timer edit.
+            copy(activeSessionId = null, activeExerciseId = null, restTimerEndsAt = null)
+        }
+        return taken
+    }
+
+    /**
+     * Undoes [takeActiveSessionIf] when the session it took could not be finished after all: the
+     * session comes back with its exercise and rest timer, not just its id, so the kiosk and clients
+     * show the workout as it was and its countdown keeps running. Only while no session is active,
+     * checked in the same locked step, so a session started in the meantime is never overwritten. The
+     * old rest timer comes back only if nothing set the timer since the take (a Skip Rest, a new
+     * countdown, or the old one running out) and it has not run out by now.
+     */
+    fun restoreActiveSession(taken: TakenSession): SharedSessionState = updateSessionState {
+        if (activeSessionId != null) return@updateSessionState this
+        val prior = taken.state
+        val timer = prior.restTimerEndsAt?.takeIf { restTimerEdits == taken.timerEdits && it > System.currentTimeMillis() }
+        copy(
+            activeSessionId = prior.activeSessionId,
+            activeExerciseId = activeExerciseId ?: prior.activeExerciseId,
+            restTimerEndsAt = restTimerEndsAt ?: timer
+        )
+    }
+
+    /** What [takeActiveSessionIf] took: the session state, and the rest-timer edit count at that moment. */
+    class TakenSession internal constructor(val state: SharedSessionState, internal val timerEdits: Long)
+
+    /**
+     * Marks [sessionId] completed. [onSaved] runs once the completion is saved, before the events and
+     * hooks that follow it: a caller that left the session first can tell a failed write (put the
+     * session back) from a later step failing (the workout is finished, leave it so).
+     */
+    suspend fun completeSession(sessionId: String, onSaved: () -> Unit = {}): WorkoutSession? {
         val completed = db.markSessionCompleted(sessionId) ?: return null
+        onSaved()
         // Only if it is still the active one: completing an old session never clears a newer one.
         // [wasActive] is read in the same locked step as the clear: the hook can't tell afterwards, and
         // the repository's copy of the session state may already show no active session when it runs.

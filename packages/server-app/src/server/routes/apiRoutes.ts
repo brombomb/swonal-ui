@@ -24,6 +24,7 @@ import {
 } from '../services/runtimeSettings';
 import { homeAssistantBus } from '../integrations/homeAssistantBus';
 import { publishWorkout } from '../services/nostrFriendsService';
+import { rotationWeightHold } from '../services/rotationWeight';
 import {
   estimateOneRepMaxLb,
   formatWeight,
@@ -882,10 +883,38 @@ const PUBLIC_USER_SELECT = {
         rotatedToUserId: string;
         targetWeightLb: number;
       } | null = null;
+      // A rotation this set made that was overtaken while the partner's best was looked up (see below): no
+      // weight went out for it, but it still stands, so the logging client must not load the next step either.
+      let partnerRotationSuperseded = false;
+      // A set that makes no rotation while Work-In is on (a duplicate log of a set that already rotated, another
+      // lifter's, or one logged to another session): the partner's turn may already be loaded, so the logging
+      // client must not load its next step over it.
+      let partnerTurnHeld = false;
 
-      if (activeState.partnerModeEnabled && activeState.partnerUserIds.length >= 2) {
+      // Rotate only for the active lifter's set in the active session, read now, after the writes above yielded:
+      // a set logged to another or an older session, or by a lifter who isn't (or is no longer) the active one,
+      // must not rotate the shared lifter or load a weight for them.
+      const rotationState = sessionCoordinator.getState();
+      if (
+        rotationState.partnerModeEnabled &&
+        rotationState.partnerUserIds.length >= 2 &&
+        rotationState.activeSessionId === session.id &&
+        effectiveUserId === rotationState.activeUserId
+      ) {
         const nextState = sessionCoordinator.rotatePartner();
+        // This rotation supersedes any older one's weight, held or still being looked up.
+        const rotationToken = rotationWeightHold.beginRotation();
         const nextUserId = nextState.activeUserId;
+        // Who and what this rotation's weight is for, captured before the lookup yields: another client can pick a
+        // lifter, or another log rotate again or a finish end the session, before it returns.
+        const rotationScope = {
+          userId: nextState.activeUserId ?? null,
+          sessionId: nextState.activeSessionId ?? null,
+        };
+        // A client's set_weight forwarded to the daemon during the lookup is newer than this rotation's weight.
+        const otherSetWeightsAtRotation = rotationWeightHold.otherSetWeightRevision();
+        // A daemon socket close during the lookup: the weight was made for a link that's gone.
+        const daemonLinkAtRotation = rotationWeightHold.daemonLinkRevision();
         const partnerPr = await prisma.personalRecord.findUnique({
           where: {
             userId_exerciseId: {
@@ -902,31 +931,75 @@ const PUBLIC_USER_SELECT = {
           Math.max(MIN_WEIGHT_LB, rawTarget)
         );
 
-        bridge.sendToDaemon({
+        // The server's own load: flagged, so the daemon refuses it while the weight is engaged (or its board
+        // link is down) instead of changing the weight mid-lift. A refused rotation weight is held and resent
+        // once the daemon's telemetry reads the weight off (see RotationWeightHold).
+        const rotationWeight = {
           type: 'set_weight',
           weight_lb: partnerTargetLb,
           profile: parsed.mode,
           modifier_pct: parsed.modifierPct,
-        });
-        bridge.sendToDaemon({ type: 'reset_reps' });
-
-        partnerRotation = {
-          rotatedToUserId: nextUserId,
-          targetWeightLb: partnerTargetLb,
+          require_disengaged: true,
         };
-        bridge.broadcastToClients({
-          type: 'partner_rotated',
-          userId: nextUserId,
-          targetWeightLb: partnerTargetLb,
-          exerciseId: parsed.exerciseId,
-        });
+        const announceRotation = () =>
+          bridge.broadcastToClients({
+            type: 'partner_rotated',
+            userId: nextUserId,
+            targetWeightLb: partnerTargetLb,
+            exerciseId: parsed.exerciseId,
+          });
+        const stateNow = sessionCoordinator.getState();
+        const stillThisRotation =
+          (stateNow.activeUserId ?? null) === rotationScope.userId &&
+          (stateNow.activeSessionId ?? null) === rotationScope.sessionId &&
+          rotationWeightHold.isLatestRotation(rotationToken);
+        if (!stillThisRotation || rotationWeightHold.otherSetWeightRevision() !== otherSetWeightsAtRotation) {
+          // The active lifter or session changed during the lookup, a client set a weight meanwhile, or a newer
+          // rotation began: this weight is no longer the active lifter's (or is older than the client's or the
+          // newer rotation's, even if the lifter and session match again), so it isn't sent (or held), and whatever
+          // changed it owns the weight and any held one. The rotation itself stands (it was made above), so the
+          // response still says so, and the logging client loads no next step over that weight.
+          bridge.sendToDaemon({ type: 'reset_reps' });
+          partnerRotationSuperseded = true;
+          if (stillThisRotation) {
+            // Only a client's set_weight came in between: the partner is still the active lifter of this
+            // rotation, so it is announced as usual. Clients only refresh on partner_rotated (the web client its
+            // history, the kiosk its app state); none loads or shows its targetWeightLb, which here is the weight
+            // this rotation would have made, not the client's that is on the motor. A changed lifter or session
+            // announces itself (state_changed), and a newer rotation announces its own, so an older broadcast
+            // after it would name a stale lifter out of order: those stay silent.
+            announceRotation();
+          }
+        } else {
+          if (rotationWeightHold.daemonLinkRevision() !== daemonLinkAtRotation) {
+            // The daemon socket closed during the lookup. The daemon that came back may have restarted, or anyone
+            // may have set a weight while the link was down, so this weight never goes out on the new link. The
+            // rotation still stands and is still announced below, so no client loads the next step on the
+            // partner's turn; it is the same as a rotation weight with no link to send it on.
+            rotationWeightHold.unsentRotation();
+          } else if (bridge.sendToDaemon(rotationWeight)) {
+            rotationWeightHold.sentRotation(rotationWeight, Date.now(), rotationScope);
+          } else {
+            rotationWeightHold.unsentRotation();
+          }
+          bridge.sendToDaemon({ type: 'reset_reps' });
+
+          partnerRotation = {
+            rotatedToUserId: nextUserId,
+            targetWeightLb: partnerTargetLb,
+          };
+          announceRotation();
+        }
       } else {
         bridge.sendToDaemon({ type: 'reset_reps' });
+        partnerTurnHeld = rotationState.partnerModeEnabled && rotationState.partnerUserIds.length >= 2;
       }
 
       bridge.broadcastToClients({
         type: 'set_logged',
-        setLog,
+        // Who lifted (a SetLog row carries no lifter: a Work-In partner logs into the owner's session), so no
+        // client takes another lifter's set as its own lifter's.
+        setLog: { ...setLog, userId: effectiveUserId },
         newPr,
         totalVolume: updatedSession.totalVolume,
       });
@@ -946,6 +1019,8 @@ const PUBLIC_USER_SELECT = {
         newPr,
         totalVolume: updatedSession.totalVolume,
         partnerRotation,
+        partnerRotationSuperseded,
+        partnerTurnHeld,
       });
     } catch (err) {
       next(err);

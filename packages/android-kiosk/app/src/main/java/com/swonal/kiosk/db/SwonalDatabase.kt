@@ -25,7 +25,9 @@ import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.PlaintextTestCipher
 import com.swonal.kiosk.util.SecretCipher
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -49,24 +51,53 @@ class SwonalDatabase(
     private val driver = BundledSQLiteDriver()
     internal val dbMutex = Mutex()
 
+    /**
+     * Whether this instance's first open has already resolved prepared sessions left from an
+     * earlier run (see [sweepPreparedSessionsUnlocked]). Read and written only under [dbMutex].
+     */
+    private var preparedSweepDone = false
+
+    /** Test hook: runs inside [discardPreparedSession]'s transaction, before its DELETE. */
+    @Volatile
+    internal var beforePreparedDiscardForTest: (() -> Unit)? = null
+
+    /** Test hook: runs inside [markSessionDirty]'s transaction, before its UPDATE. */
+    @Volatile
+    internal var beforeMarkSessionDirtyForTest: (() -> Unit)? = null
+
+    /** Test hook: runs in [close] on the closing thread, right before it waits for [dbMutex]. */
+    @Volatile
+    internal var beforeCloseLockForTest: (() -> Unit)? = null
+
     @Volatile
     private var conn: SQLiteConnection? = null
 
-    internal suspend fun <T> withDb(block: (SQLiteConnection) -> T): T = dbMutex.withLock {
-        withContext(Dispatchers.IO) {
+    /**
+     * Set once by [close], under [dbMutex]. After it, [withDb] and [withTx] throw
+     * [DatabaseClosedException] instead of reopening: a closed instance never touches a
+     * connection again.
+     */
+    @Volatile
+    private var closed = false
+
+    // The lock is taken and released on Dispatchers.IO, so releasing it never waits for the
+    // caller's own thread: a [close] blocking that thread (the main thread, say) can't deadlock.
+    internal suspend fun <T> withDb(block: (SQLiteConnection) -> T): T = withContext(Dispatchers.IO) {
+        dbMutex.withLock {
             val c = ensureOpenUnlocked()
             block(c)
         }
     }
 
-    internal suspend fun <T> withTx(block: (SQLiteConnection) -> T): T = dbMutex.withLock {
-        withContext(Dispatchers.IO) {
+    internal suspend fun <T> withTx(block: (SQLiteConnection) -> T): T = withContext(Dispatchers.IO) {
+        dbMutex.withLock {
             val c = ensureOpenUnlocked()
             inTxUnlocked(c) { block(c) }
         }
     }
 
     private fun ensureOpenUnlocked(): SQLiteConnection {
+        if (closed) throw DatabaseClosedException()
         conn?.let { return it }
         if (dbPath != ":memory:") {
             File(dbPath).parentFile?.mkdirs()
@@ -77,6 +108,10 @@ class SwonalDatabase(
         opened.execSQL("PRAGMA foreign_keys = ON;")
         opened.execSQL("PRAGMA busy_timeout = 5000;")
         migrateSchemaUnlocked(opened)
+        if (!preparedSweepDone) {
+            preparedSweepDone = true
+            runCatching { sweepPreparedSessionsUnlocked(opened) }
+        }
         conn = opened
         return opened
     }
@@ -180,6 +215,8 @@ class SwonalDatabase(
             );
             """.trimIndent()
         )
+        // Existing installs: 1 = a prepared start not yet admitted (see createSession).
+        ensureColumnUnlocked(c, "workout_sessions", "prepared", "INTEGER NOT NULL DEFAULT 0")
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS set_logs (
@@ -281,6 +318,27 @@ class SwonalDatabase(
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_exercise ON set_logs(exercise_id, timestamp DESC);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_friends_user ON friends(user_id);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_friend_act_created ON friend_activities(created_at DESC);")
+    }
+
+    /**
+     * Resolves prepared sessions (`prepared = 1`) left by an earlier run that stopped between a
+     * start's prepare and its admit or discard: one with no sets is deleted, one with sets is
+     * admitted and marked for sync. Runs once per instance, on its first open under [dbMutex],
+     * before this instance can have created a prepared row of its own, so it never touches a start
+     * in flight. The active session is not restored at startup, so no swept row is active. If it
+     * fails, the rows stay hidden and the next launch retries.
+     */
+    private fun sweepPreparedSessionsUnlocked(c: SQLiteConnection) {
+        inTxUnlocked(c) {
+            c.execSQL(
+                """
+                DELETE FROM workout_sessions
+                WHERE prepared = 1
+                  AND NOT EXISTS (SELECT 1 FROM set_logs sl WHERE sl.session_id = workout_sessions.id)
+                """.trimIndent()
+            )
+            c.execSQL("UPDATE workout_sessions SET prepared = 0, dirty_sync = 1 WHERE prepared = 1")
+        }
     }
 
     private fun ensureColumnUnlocked(c: SQLiteConnection, table: String, column: String, decl: String) {
@@ -1164,8 +1222,18 @@ class SwonalDatabase(
 
     // --- Sessions, Set Logs, PRs & Overload ---
 
-    suspend fun createSession(userId: String, templateId: String?): WorkoutSession = withTx { c ->
-        val id = UUID.randomUUID().toString()
+    /**
+     * Saves a new, empty session for [userId]. [dirty] false saves it as a prepared session (a
+     * start that may still be refused): not marked for sync and with `prepared = 1`, written in the
+     * same INSERT. [listSessions] and the restore bundle leave a prepared session out, and a sync
+     * push never exports it. It stays prepared until [markSessionDirty] admits it once the start
+     * applies, its first set or finish admits it, or [discardPreparedSession] drops it. One left
+     * by a run that stopped in between is resolved on this database's next first open.
+     */
+    suspend fun createSession(userId: String, templateId: String?, dirty: Boolean = true): WorkoutSession =
+        insertSession(UUID.randomUUID().toString(), userId, templateId, dirty)
+
+    private suspend fun insertSession(id: String, userId: String, templateId: String?, dirty: Boolean): WorkoutSession = withTx { c ->
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
         val resolvedTemplateId = if (!templateId.isNullOrBlank()) {
@@ -1181,8 +1249,8 @@ class SwonalDatabase(
         val tplName = resolvedTemplateId.second
         c.prepare(
             """
-            INSERT INTO workout_sessions(id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, dirty_sync)
-            VALUES (?, ?, ?, ?, NULL, 0.0, ?, 1)
+            INSERT INTO workout_sessions(id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, dirty_sync, prepared)
+            VALUES (?, ?, ?, ?, NULL, 0.0, ?, ?, ?)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, id)
@@ -1190,6 +1258,8 @@ class SwonalDatabase(
             bindNullableText(s, 3, effectiveTemplateId)
             s.bindText(4, nowIso)
             s.bindLong(5, nowMs)
+            s.bindLong(6, if (dirty) 1L else 0L)
+            s.bindLong(7, if (dirty) 0L else 1L)
             s.step()
         }
         WorkoutSession(
@@ -1204,6 +1274,11 @@ class SwonalDatabase(
         )
     }
 
+    /**
+     * Lists sessions, newest first. A prepared session whose start is not yet admitted
+     * (`prepared = 1`, see [createSession]) is left out in SQL, before LIMIT, so a page still
+     * fills to [limit].
+     */
     suspend fun listSessions(userId: String? = null, limit: Int = 25): List<WorkoutSession> = withDb { c ->
         val sql = buildString {
             append(
@@ -1213,7 +1288,9 @@ class SwonalDatabase(
                 LEFT JOIN workout_templates wt ON wt.id = ws.template_id
                 """.trimIndent()
             )
-            if (!userId.isNullOrBlank()) append(" WHERE ws.user_id = ?")
+            val where = mutableListOf("ws.prepared = 0")
+            if (!userId.isNullOrBlank()) where += "ws.user_id = ?"
+            append(" WHERE ").append(where.joinToString(" AND "))
             append(" ORDER BY ws.started_at DESC LIMIT ?")
         }
         val rows = mutableListOf<WorkoutSession>()
@@ -1373,7 +1450,7 @@ class SwonalDatabase(
             if (s.step()) kotlin.math.round(s.getDouble(0) * 10.0) / 10.0 else volumeLb
         }
 
-        c.prepare("UPDATE workout_sessions SET total_volume = ?, updated_at_ms = ?, dirty_sync = 1 WHERE id = ?").useStmt { s ->
+        c.prepare("UPDATE workout_sessions SET total_volume = ?, updated_at_ms = ?, dirty_sync = 1, prepared = 0 WHERE id = ?").useStmt { s ->
             s.bindDouble(1, newTotalVolume)
             s.bindLong(2, nowMs)
             s.bindText(3, sessionId)
@@ -1436,13 +1513,14 @@ class SwonalDatabase(
     /**
      * Removes session [sessionId] if it holds no sets and hasn't been synced yet (dirty_sync = 1).
      * For a workout start that never applied: no event, no sync, nothing in history. A row that
-     * already synced, or that a set reached, is left as it is.
+     * already synced, that a set reached, or that a finish completed (a Finish that landed while a
+     * log was about to drop the session it made: the workout summary shows it), is left as it is.
      */
     suspend fun discardUnusedSession(sessionId: String) = withTx { c ->
         c.prepare(
             """
             DELETE FROM workout_sessions
-            WHERE id = ? AND dirty_sync = 1
+            WHERE id = ? AND dirty_sync = 1 AND completed_at IS NULL
               AND NOT EXISTS (SELECT 1 FROM set_logs WHERE session_id = ?)
             """.trimIndent()
         ).useStmt { s ->
@@ -1453,11 +1531,55 @@ class SwonalDatabase(
         Unit
     }
 
+    /**
+     * Removes a prepared session [sessionId] (saved with `createSession(dirty = false)`) whose start
+     * was refused, if it is still prepared, not marked for sync and holds no sets. Such a row was
+     * never exported, so it is gone from History and from sync alike. A prepared row that survives
+     * the delete (it holds a set) is admitted and marked for sync instead. A row that is no longer
+     * prepared is left as it is. One transaction: if it fails, the row stays prepared (hidden, not
+     * exported) and the next startup sweep resolves it.
+     */
+    suspend fun discardPreparedSession(sessionId: String) = withTx { c ->
+        beforePreparedDiscardForTest?.invoke()
+        c.prepare(
+            """
+            DELETE FROM workout_sessions
+            WHERE id = ? AND prepared = 1 AND dirty_sync = 0
+              AND NOT EXISTS (SELECT 1 FROM set_logs WHERE session_id = ?)
+            """.trimIndent()
+        ).useStmt { s ->
+            s.bindText(1, sessionId)
+            s.bindText(2, sessionId)
+            s.step()
+        }
+        c.prepare("UPDATE workout_sessions SET prepared = 0, dirty_sync = 1, updated_at_ms = ? WHERE id = ? AND prepared = 1").useStmt { s ->
+            s.bindLong(1, System.currentTimeMillis())
+            s.bindText(2, sessionId)
+            s.step()
+        }
+        Unit
+    }
+
+    /**
+     * Admits session [sessionId] (a prepared session once its start applied): marks it for the next
+     * sync push and clears `prepared`, in one UPDATE, so [listSessions] shows it. If this fails the
+     * row stays prepared; its first set or finish admits it, or the next startup sweep drops it.
+     */
+    suspend fun markSessionDirty(sessionId: String) = withTx { c ->
+        beforeMarkSessionDirtyForTest?.invoke()
+        c.prepare("UPDATE workout_sessions SET dirty_sync = 1, prepared = 0, updated_at_ms = ? WHERE id = ?").useStmt { s ->
+            s.bindLong(1, System.currentTimeMillis())
+            s.bindText(2, sessionId)
+            s.step()
+        }
+        Unit
+    }
+
     suspend fun markSessionCompleted(sessionId: String): WorkoutSession? = withTx { c ->
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
         c.prepare(
-            "UPDATE workout_sessions SET completed_at = COALESCE(completed_at, ?), updated_at_ms = ?, dirty_sync = 1 WHERE id = ?"
+            "UPDATE workout_sessions SET completed_at = COALESCE(completed_at, ?), updated_at_ms = ?, dirty_sync = 1, prepared = 0 WHERE id = ?"
         ).useStmt { s ->
             s.bindText(1, nowIso)
             s.bindLong(2, nowMs)
@@ -1595,9 +1717,29 @@ class SwonalDatabase(
         destFile
     }
 
+    /**
+     * Closes the connection between queries: waits under [dbMutex] for a [withDb] / [withTx]
+     * block already running (closing the native handle under a statement being prepared on it
+     * is a use-after-free in the bundled SQLite), then closes it for good; later blocks throw
+     * [DatabaseClosedException]. Blocks the calling thread until it gets [dbMutex], with no
+     * fixed deadline: the mutex is fair, so blocks already queued on it run before the close,
+     * and busy_timeout bounds only a wait for SQLite's file lock, not how long a query runs.
+     * Nothing in the app calls it today (only [com.swonal.kiosk.net.SwonalRepository.stop]
+     * does, and nothing calls that); a main-thread caller would have to allow for that wait.
+     *
+     * Must not be called from inside a [withDb] / [withTx] block or from a coroutine holding
+     * [dbMutex]: the mutex isn't reentrant, so that would deadlock. Calling it on a thread a
+     * running block's caller resumes on is fine: the block releases the lock on Dispatchers.IO.
+     */
     override fun close() {
-        runCatching { conn?.close() }
-        conn = null
+        runBlocking {
+            beforeCloseLockForTest?.invoke()
+            dbMutex.withLock {
+                closed = true
+                runCatching { conn?.close() }
+                conn = null
+            }
+        }
     }
 
     // --- Statement & Row Helpers ---
@@ -1760,3 +1902,10 @@ internal inline fun <R> SQLiteStatement.useStmt(block: (SQLiteStatement) -> R): 
         runCatching { close() }
     }
 }
+
+/**
+ * Thrown by [SwonalDatabase.withDb] / [SwonalDatabase.withTx] once the database is closed. A
+ * [CancellationException], so a background job still running after its owner closed the database
+ * (a repository stopped with work in flight) ends as cancelled rather than as an uncaught failure.
+ */
+class DatabaseClosedException : CancellationException("The local database is closed")

@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.13.0](https://github.com/brombomb/swonal-ui/compare/v2.12.3...v2.13.0) (2026-12-05)
+
+
+### New Features
+
+* **kiosk,server:** never switch or change the motor under load from another client ([#73](https://github.com/brombomb/swonal-ui/issues/73)) ([149682f](https://github.com/brombomb/swonal-ui/commit/149682f6cf2258cbcd2b9f9c0cb161d0a0a57e3e))
+
 ## [2.12.3](https://github.com/brombomb/swonal-ui/compare/v2.12.2...v2.12.3) (2026-12-02)
 
 

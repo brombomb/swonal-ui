@@ -1,8 +1,11 @@
 package com.swonal.kiosk.server
 
 import com.swonal.kiosk.model.AccessoryCatalog
+import com.swonal.kiosk.model.LOAD_REFUSED_ENGAGED
+import com.swonal.kiosk.model.REQUIRE_DISENGAGED
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.UnknownExerciseException
+import com.swonal.kiosk.net.MotorSend
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.util.CryptoCompat
 import com.swonal.kiosk.util.IdleActivityTracker
@@ -537,6 +540,7 @@ class EmbeddedSwonalServer(
                             put("left_cable", SwonalJson.encodeToJsonElement(com.swonal.kiosk.model.CableData.serializer(), frame.leftCable))
                             put("right_cable", SwonalJson.encodeToJsonElement(com.swonal.kiosk.model.CableData.serializer(), frame.rightCable))
                             put("arm_positions", SwonalJson.encodeToJsonElement(com.swonal.kiosk.model.ArmPositions.serializer(), frame.armPositions))
+                            put("link_lost", frame.linkLost)
                             // Replayed on connect, not just sent by the daemon (see TelemetryFrame.snapshot).
                             put("snapshot", true)
                         }
@@ -589,7 +593,9 @@ class EmbeddedSwonalServer(
                         return
                     }
                     val mod = obj["modifier_pct"]?.jsonPrimitive?.intOrNull?.coerceIn(0, 100)
-                    repo.setWeight(w, profile, mod, allowWhileEngaged = false)
+                    if (repo.setWeight(w, profile, mod, allowWhileEngaged = false) == MotorSend.REFUSED) {
+                        sendRefusal("set_weight")
+                    }
                 }
                 "disable_weight" -> repo.disableWeight()
                 "enable_weight" -> {
@@ -605,8 +611,16 @@ class EmbeddedSwonalServer(
                     }
                 }
                 // A name the daemon would reject is ignored, not declared and kept as the lifter's pick.
+                // With require_disengaged it is refused while the weight may be on, and never turns
+                // the weight off; without it, it is a lifter's pick that turns the weight off first.
                 "set_accessory" -> AccessoryCatalog.normalizeOrNull(obj["accessory"]?.jsonPrimitive?.contentOrNull)
-                    ?.let { repo.setAccessory(it) }
+                    ?.let { accessory ->
+                        if (obj[REQUIRE_DISENGAGED]?.jsonPrimitive?.booleanOrNull == true) {
+                            if (repo.setAccessoryUnlessLoaded(accessory) == MotorSend.REFUSED) sendRefusal("set_accessory")
+                        } else {
+                            repo.setAccessory(accessory)
+                        }
+                    }
                 "reset_reps" -> repo.resetReps()
                 "set_active_user" -> obj["userId"]?.jsonPrimitive?.contentOrNull?.let { repo.switchUser(it) }
                 "set_partner_mode" -> {
@@ -625,6 +639,22 @@ class EmbeddedSwonalServer(
             }
         }
 
+        /**
+         * [command] wasn't sent ([MotorSend.REFUSED]): the kiosk is locked (code LOCKED), or the
+         * weight may be on (code ENGAGED, as the daemon's own refusal). Only this client is told.
+         */
+        private fun sendRefusal(command: String) {
+            val locked = repo.uiStateFlow.value.authRequired
+            runCatching {
+                send(SwonalJson.encodeToString(buildJsonObject {
+                    put("type", "error")
+                    put("command", command)
+                    put("code", if (locked) REFUSED_LOCKED else LOAD_REFUSED_ENGAGED)
+                    put("message", if (locked) "Kiosk is locked" else "Refused: weight is engaged")
+                }))
+            }
+        }
+
         override fun onPong(pong: WebSocketFrame?) = Unit
 
         override fun onException(exception: IOException?) {
@@ -637,6 +667,9 @@ class EmbeddedSwonalServer(
         const val RESTORE_JSON_MAX_BYTES = 10L * 1024 * 1024
         const val SESSION_TTL_MS = 30L * 24 * 60 * 60 * 1000L
         const val COOKIE_NAME = "swonal_session"
+
+        /** Error code of a /ws command refused because the kiosk is locked. */
+        const val REFUSED_LOCKED = "LOCKED"
 
         private val VALID_WEIGHT_PROFILES = setOf("STANDARD", "ECCENTRIC", "CHAINS", "SPOTTER", "BURNOUT", "SMART_FLEX")
 

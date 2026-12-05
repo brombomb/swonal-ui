@@ -367,7 +367,13 @@ data class SetLogResponse(
     val setLog: SetLog,
     val newPr: Boolean = false,
     val totalVolume: Double = 0.0,
-    val partnerRotation: PartnerRotation? = null
+    val partnerRotation: PartnerRotation? = null,
+    /**
+     * Work-In is on but this set made no rotation (another client's log of the same set rotated
+     * first, another lifter's set, or a rotation the kiosk didn't apply): the partner's turn may
+     * already be loaded, so the logging web client loads no next step. As `server-app` answers.
+     */
+    val partnerTurnHeld: Boolean = false
 )
 
 @Serializable
@@ -609,9 +615,17 @@ sealed interface WsInboundMessage {
     data class Handle(val event: HandleEvent) : WsInboundMessage
     /**
      * [command]: the command it answers, when the sender names it (the daemon does for
-     * expect_accessory and for a refused load). [code]: why, when the sender gives one.
+     * expect_accessory and for a refused load). [code]: why, when the sender gives one. [origin]:
+     * `"server"` on a refusal `server-app` relays as the answer to its own Work-In rotation weight,
+     * not to any client's send; `"other-client"` on one it relays to every client but the one whose
+     * set_weight it answers; null when unmarked (this client's own, or unattributed).
      */
-    data class ServerError(val message: String, val command: String? = null, val code: String? = null) : WsInboundMessage {
+    data class ServerError(
+        val message: String,
+        val command: String? = null,
+        val code: String? = null,
+        val origin: String? = null
+    ) : WsInboundMessage {
         /**
          * The daemon refused a set_weight or set_accessory sent with `require_disengaged`: the
          * weight was engaged (ENGAGED) or its motor board link was down (LINK_LOST) when it ran,
@@ -675,7 +689,8 @@ object WsMessageParser {
                 "error" -> WsInboundMessage.ServerError(
                     message = obj["message"]?.jsonPrimitive?.content ?: "Unknown daemon error",
                     command = obj["command"]?.jsonPrimitive?.contentOrNull,
-                    code = obj["code"]?.jsonPrimitive?.contentOrNull
+                    code = obj["code"]?.jsonPrimitive?.contentOrNull,
+                    origin = obj["origin"]?.jsonPrimitive?.contentOrNull
                 )
                 "set_logged" -> {
                     val setLogEl = obj["setLog"] ?: return null
