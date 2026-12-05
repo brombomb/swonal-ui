@@ -379,9 +379,10 @@ class SwonalRepository(
     }
 
     private fun handleLocalSessionCompleted(completed: WorkoutSession) {
-        val prLabels = _uiStateFlow.value.sessionPrHits.map {
-            "${it.exerciseName}: ${round(it.oneRepMaxEst).toInt()} lb 1RM"
-        }
+        // The published workout is the starter's: a partner's PRs aren't theirs (older hits have no lifter).
+        val prLabels = _uiStateFlow.value.sessionPrHits
+            .filter { it.userId.isEmpty() || it.userId == completed.userId }
+            .map { "${it.exerciseName}: ${round(it.oneRepMaxEst).toInt()} lb 1RM" }
         scope.launch {
             runCatching { localNostr.publishWorkout(completed, prLabels) }
             runCatching {
@@ -4266,7 +4267,7 @@ class SwonalRepository(
                 _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.PERSONAL_RECORD))
                 duckMusicForCue(1800)
                 val est1Rm = Units.estimateEpley1Rm(telemetry.targetWeightLb, reps)
-                val hit = PrHit(exercise.name, est1Rm, telemetry.targetWeightLb, reps)
+                val hit = PrHit(exercise.name, est1Rm, telemetry.targetWeightLb, reps, user.id, user.name)
                 _uiStateFlow.update {
                     it.copy(
                         lastPrBanner = exercise.name,

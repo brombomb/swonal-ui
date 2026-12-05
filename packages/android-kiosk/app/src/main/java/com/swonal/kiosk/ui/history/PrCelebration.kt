@@ -1,5 +1,6 @@
 package com.swonal.kiosk.ui.history
 
+import com.swonal.kiosk.model.PrHit
 import com.swonal.kiosk.model.Units
 import java.util.Locale
 import kotlin.math.abs
@@ -75,6 +76,22 @@ object PrCelebration {
             )
             else -> null
         }
+    }
+
+    /** One PR on the post-workout summary; [lifterLabel] is set for a partner's PR (not the starter's). */
+    data class SummaryLine(val hit: PrHit, val lifterLabel: String?)
+
+    /**
+     * Every PR of the workout for the post-workout summary: the starter's own first (unlabelled, like
+     * the KPIs above it), then each partner's, labelled with their name, in the order they were set.
+     * A hit with no lifter (older saved state) counts as the starter's.
+     */
+    fun summaryLines(hits: List<PrHit>, starterUserId: String): List<SummaryLine> {
+        val (own, partners) = hits.partition { it.userId.isEmpty() || it.userId == starterUserId }
+        return own.map { SummaryLine(it, null) } +
+            partners.groupBy { it.userId }.values.flatten().map {
+                SummaryLine(it, it.lifterName?.trim()?.takeIf { n -> n.isNotEmpty() } ?: "Partner")
+            }
     }
 
     /** "110 lb × 8"; a bodyweight set (no load) is "15 reps". */

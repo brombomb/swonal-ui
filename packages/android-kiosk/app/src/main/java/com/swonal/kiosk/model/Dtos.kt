@@ -592,7 +592,10 @@ data class PrHit(
     val exerciseName: String,
     val oneRepMaxEst: Double,
     val weightLb: Double,
-    val reps: Int
+    val reps: Int,
+    /** Who lifted it (partner mode: may not be the workout's starter). Empty in older saved state. */
+    val userId: String = "",
+    val lifterName: String? = null
 )
 
 /**

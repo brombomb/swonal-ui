@@ -1,5 +1,6 @@
 package com.swonal.kiosk.ui.history
 
+import com.swonal.kiosk.model.PrHit
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -115,5 +116,27 @@ class PrCelebrationTest {
     fun blankExerciseNameFallsBack() {
         val ev = PrCelebration.eventFor(set().copy(exerciseName = " ")) as PrCelebration.Celebrate
         assertTrue(ev.detail.startsWith("Exercise · "))
+    }
+
+    @Test
+    fun summaryListsStarterPrsFirstThenEachPartnerLabelled() {
+        fun hit(ex: String, uid: String, name: String?) = PrHit(ex, 100.0, 90.0, 5, uid, name)
+        val hits = listOf(
+            hit("Bench Press", "taylor", "Taylor"),
+            hit("Squat", "alex", "Alex"),
+            hit("Row", "sam", " "),
+            hit("Curl", "taylor", "Taylor"),
+            hit("Old", "", null)
+        )
+        val lines = PrCelebration.summaryLines(hits, starterUserId = "alex")
+        assertEquals(listOf("Squat", "Old", "Bench Press", "Curl", "Row"), lines.map { it.hit.exerciseName })
+        assertEquals(listOf(null, null, "Taylor", "Taylor", "Partner"), lines.map { it.lifterLabel })
+    }
+
+    @Test
+    fun summaryWithoutPartnersHasNoLabels() {
+        val lines = PrCelebration.summaryLines(listOf(PrHit("Squat", 1.0, 1.0, 1, "alex", "Alex")), "alex")
+        assertEquals(listOf<String?>(null), lines.map { it.lifterLabel })
+        assertTrue(PrCelebration.summaryLines(emptyList(), "alex").isEmpty())
     }
 }
