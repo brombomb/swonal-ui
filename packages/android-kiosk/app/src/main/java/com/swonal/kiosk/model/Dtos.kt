@@ -369,7 +369,12 @@ data class SetLogResponse(
     val setLog: SetLog,
     val newPr: Boolean = false,
     val totalVolume: Double = 0.0,
-    val partnerRotation: PartnerRotation? = null
+    val partnerRotation: PartnerRotation? = null,
+    /** The lifter's first counted set of this exercise (a "first", not a PR). Absent from older engines. */
+    val firstTime: Boolean = false,
+    /** The best set this PR beat (base weight / reps); null when not a PR or unknown. */
+    val previousBestWeightLb: Double? = null,
+    val previousBestReps: Int? = null
 )
 
 @Serializable

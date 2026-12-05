@@ -515,7 +515,10 @@ class LocalWorkoutEngine(
             setLog = outcome.setLog,
             newPr = outcome.newPr,
             totalVolume = outcome.totalVolume,
-            partnerRotation = rotation
+            partnerRotation = rotation,
+            firstTime = outcome.firstTime,
+            previousBestWeightLb = outcome.previousBest?.weightLb,
+            previousBestReps = outcome.previousBest?.reps
         )
     }
 

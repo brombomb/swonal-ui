@@ -73,6 +73,7 @@ import com.swonal.kiosk.ui.dialogs.SafetyDisclaimerDialog
 import com.swonal.kiosk.ui.dialogs.SwocialDialog
 import com.swonal.kiosk.ui.dialogs.WeightKeypadDialog
 import com.swonal.kiosk.ui.dialogs.WorkoutLibraryDialog
+import com.swonal.kiosk.ui.history.PrCelebrationOverlay
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -91,6 +92,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var app: SwonalApp
 
     private var currentPalette: SwonalPalette = SwonalThemeTokens.resolve("dark", "#00F0FF")
+    private var prCelebration: PrCelebrationOverlay? = null
     private var lastPaletteKey: String = ""
     private var lastUsersKey: String = ""
     private var lastMediaUrl: String? = null
@@ -172,6 +174,10 @@ class MainActivity : AppCompatActivity() {
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         binding = ActivityKioskBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        // PR 13: touch-through celebration layer that keeps clear of the WEIGHT OFF dial; under the
+        // auth-lock scrim so a locked kiosk shows nothing.
+        prCelebration = PrCelebrationOverlay(this, listOf(binding.loadDialView, binding.restTimerOverlay))
+            .also { it.attachTo(binding.rootContainer, below = binding.authLockScrim) }
 
         handleLaunchIntent(intent)
 
@@ -1008,6 +1014,12 @@ class MainActivity : AppCompatActivity() {
                             }
                             is KioskEffect.ConfirmReps -> {
                                 showDialogOnce("rep_count") { RepCountDialog.newInstance(effect.suggestedReps) }
+                            }
+                            is KioskEffect.CelebratePr -> {
+                                val accent = effect.event.accentHex
+                                    ?.let { ColorMath.parseHexColor(it, currentPalette.accentPrimary) }
+                                    ?: currentPalette.accentPrimary
+                                prCelebration?.show(effect.event, currentPalette, accent)
                             }
                             is KioskEffect.DismissRepPrompt -> {
                                 val open = supportFragmentManager.findFragmentByTag("rep_count")

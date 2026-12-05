@@ -9,6 +9,7 @@ import com.swonal.kiosk.engine.LocalAiCoachEngine
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.integrations.LocalHomeAssistantClient
 import com.swonal.kiosk.model.*
+import com.swonal.kiosk.ui.history.PrCelebration
 import com.swonal.kiosk.music.LocalLanMusicProviders
 import com.swonal.kiosk.music.LocalSpotifyController
 import com.swonal.kiosk.social.LocalNostrSwocialEngine
@@ -278,6 +279,8 @@ sealed interface KioskEffect {
     data class ConfirmReps(val suggestedReps: Int) : KioskEffect
     /** The set an open "No reps counted" prompt asks about has ended (logged elsewhere, workout ended): close it. */
     object DismissRepPrompt : KioskEffect
+    /** A set was logged as a PR or a "first": play the celebration / note (never modal). */
+    data class CelebratePr(val event: PrCelebration.Event) : KioskEffect
 }
 
 class SwonalRepository(
@@ -4279,6 +4282,10 @@ class SwonalRepository(
                 _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.SET_COMPLETE))
                 duckMusicForCue(1200)
             }
+            // PR 13: celebration overlay / "First time!" note (sound and music dip stay above).
+            celebrationFor(ui, user, exercise.name, telemetry.targetWeightLb, reps, resp)?.let {
+                _effectsFlow.tryEmit(KioskEffect.CelebratePr(it))
+            }
 
             val effectiveUid = resp.partnerRotation?.rotatedToUserId ?: user.id
             runCatching { localEngine.getPrs(effectiveUid) }.onSuccess { prs ->
@@ -4886,6 +4893,32 @@ class SwonalRepository(
 
     fun clearMusicError() {
         _uiStateFlow.update { it.copy(musicError = null) }
+    }
+
+    /** PR 13: what to show for a logged set, judged by the PR log (null: an ordinary set). */
+    private fun celebrationFor(
+        ui: KioskUiState,
+        lifter: User,
+        exerciseName: String,
+        weightLb: Double,
+        reps: Int,
+        resp: SetLogResponse
+    ): PrCelebration.Event? {
+        val partner = ui.sessionState.partnerModeEnabled && ui.sessionState.partnerUserIds.size >= 2
+        return PrCelebration.eventFor(
+            PrCelebration.LoggedSet(
+                exerciseName = exerciseName,
+                weightLb = weightLb,
+                reps = reps,
+                unit = lifter.weightUnit,
+                newPr = resp.newPr,
+                firstTime = resp.firstTime,
+                previousBestWeightLb = resp.previousBestWeightLb,
+                previousBestReps = resp.previousBestReps,
+                lifterName = lifter.name.takeIf { partner },
+                accentHex = lifter.accentColor
+            )
+        )
     }
 
     private fun duckMusicForCue(durationMs: Int) {
