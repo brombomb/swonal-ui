@@ -21,6 +21,9 @@ package com.swonal.kiosk.model
  *   (user, routine step or exercise changed, see [setKeyOf]) start a new set at 0. Whatever the board still shows at that moment (a set
  *   logged with the weight still on) belongs to the previous set: it becomes a baseline that is
  *   subtracted until the board count drops again, so those reps are never counted twice.
+ * - Each new set gets a new [generation]. A log queued for a set (the disengage auto-log, a "No reps
+ *   counted" confirmation) carries the generation it was queued in and is dropped if the set has
+ *   ended by the time it runs.
  *
  * Pure Kotlin (no Android types) so it runs in JVM unit tests. Not thread-safe: the caller
  * serialises access (SwonalRepository uses its telemetry lock).
@@ -28,6 +31,14 @@ package com.swonal.kiosk.model
 class SetRepTracker {
     /** Reps of the current set: what COMPLETED REPS shows and what a log without an explicit count stores. */
     var setReps: Int = 0
+        private set
+
+    /**
+     * Changes whenever the current set ends ([reset], or a [setKey] change). A queued log whose
+     * generation no longer matches is for a set that was logged elsewhere, reset, or ended with its
+     * workout, or whose user, step or exercise changed.
+     */
+    var generation: Long = 0L
         private set
 
     private var baseline = 0
@@ -67,6 +78,7 @@ class SetRepTracker {
     fun reset() {
         baseline = lastBoardReps
         setReps = 0
+        generation++
     }
 
     companion object {

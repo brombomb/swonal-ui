@@ -3,6 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { z } from 'zod';
+import { Exercise, Prisma } from '@prisma/client';
 import { AccessorySchema } from '../accessories';
 import { SetPlanSchema, setPlanColumns } from '../setPlan';
 import { prisma } from '../db';
@@ -14,7 +15,15 @@ import {
   WorkoutBlockSchema,
 } from '../mcp/mcpServer';
 import { sessionCoordinator } from '../services/sessionState';
+import {
+  lastCompletedByTemplate,
+  listWorkoutTemplates,
+  parseArchivedFilter,
+  parseRoutineSort,
+  setTemplateArchived,
+} from '../services/routineList';
 import { aiCoachService } from '../services/aiCoach';
+import { computeOverloadSuggestion, OVERLOAD_RECENT_SET_COUNT } from '../services/overloadSuggestion';
 import {
   getDemoPipEnabled,
   getEffectivePublicBaseUrl,
@@ -24,6 +33,7 @@ import {
 } from '../services/runtimeSettings';
 import { homeAssistantBus } from '../integrations/homeAssistantBus';
 import { publishWorkout } from '../services/nostrFriendsService';
+import { rotationWeightHold } from '../services/rotationWeight';
 import {
   estimateOneRepMaxLb,
   formatWeight,
@@ -37,8 +47,16 @@ import {
   positionSetSchema,
   positionValueSchema,
   serializeAllowedPositions,
-  toApiExercise,
 } from '../utils/armPositions';
+import {
+  explicitFieldsForCreate,
+  fieldsForUpdate,
+  MuscleGroupListSchema,
+  PLACES,
+  SIDES,
+  toApiExerciseRow,
+  TRACKING,
+} from '../utils/exerciseFields';
 
 export interface DaemonCommandSender {
   sendToDaemon: (msg: Record<string, unknown>) => boolean;
@@ -197,7 +215,9 @@ const PUBLIC_USER_SELECT = {
           orderBy: { createdAt: 'asc' },
         }),
         getExercisesCatalog(),
-        prisma.workoutTemplate.findMany({ where: { deletedAt: null }, orderBy: { createdAt: 'desc' } }),
+        // Archived routines included (each has archivedAt): clients built before archiving keep
+        // seeing them, and newer ones filter. lastCompletedAt feeds the "Recently done" sort.
+        listWorkoutTemplates({ archived: 'include', sort: 'newest' }),
       ]);
       res.json({
         sessionState: sessionCoordinator.getState(),
@@ -371,7 +391,7 @@ const PUBLIC_USER_SELECT = {
         data: { mediaUrl },
       });
       bridge.broadcastToClients({ type: 'exercises_updated' });
-      res.json(toApiExercise(updated));
+      res.json(toApiExerciseRow(updated));
     } catch (err) {
       next(err);
     }
@@ -387,7 +407,8 @@ const PUBLIC_USER_SELECT = {
       .nullable()
       .optional()
       .transform((v) => (v === '' ? null : v)),
-    muscleGroup: z.string().min(1).max(40),
+    // Required on create unless muscleGroups gives it (its first entry).
+    muscleGroup: z.string().min(1).max(40).optional(),
     accessory: AccessorySchema.default('HANDLES'),
     unilateral: z.boolean().optional(),
     isUnilateral: z.boolean().optional(),
@@ -398,6 +419,12 @@ const PUBLIC_USER_SELECT = {
     allowedRotations: positionSetSchema('rotation').default([]),
     allowedAngles: positionSetSchema('angle').default([]),
     mediaUrl: SafeMediaUrlSchema.nullable().optional(),
+    // Optional; left out on update = keep. muscleGroups (main one first) also sets muscleGroup, and
+    // sides also sets unilateral.
+    muscleGroups: MuscleGroupListSchema.optional(),
+    place: z.enum(PLACES).optional(),
+    sides: z.enum(SIDES).optional(),
+    tracking: z.enum(TRACKING).optional(),
   });
 
   router.post('/exercises', async (req, res, next) => {
@@ -408,28 +435,74 @@ const PUBLIC_USER_SELECT = {
         res.status(400).json({ error: positionError });
         return;
       }
-      const { isUnilateral, unilateral, allowedHeights, allowedRotations, allowedAngles, ...rest } =
-        parsed;
-      const effectiveUnilateral = unilateral ?? isUnilateral ?? false;
+      const {
+        isUnilateral,
+        unilateral,
+        allowedHeights,
+        allowedRotations,
+        allowedAngles,
+        muscleGroups,
+        place,
+        sides,
+        tracking,
+        ...rest
+      } = parsed;
+      const muscleGroup = rest.muscleGroup ?? muscleGroups?.[0];
+      if (!muscleGroup) {
+        res.status(400).json({ error: 'muscleGroup or muscleGroups is required' });
+        return;
+      }
       const allowed = serializeAllowedPositions({ allowedHeights, allowedRotations, allowedAngles });
-      const created = await prisma.exercise.upsert({
-        where: { name: rest.name },
-        create: {
-          ...rest,
-          ...allowed,
-          unilateral: effectiveUnilateral,
-          mediaUrl: rest.mediaUrl || null,
-        },
-        update: {
-          ...rest,
-          ...allowed,
-          unilateral: effectiveUnilateral,
-          mediaUrl: rest.mediaUrl || null,
-          deletedAt: null,
-        },
-      });
+      const given = {
+        muscleGroup,
+        muscleGroups,
+        unilateral: unilateral ?? isUnilateral ?? false,
+        place,
+        sides,
+        tracking,
+      };
+      // A POST for a name that exists replaces that row (as before), except the newer fields and
+      // unilateral: there it is an update, so a client that doesn't send them (an older one) keeps the
+      // stored values instead of resetting them to the defaults. The write only goes through while the
+      // row still has that name and the stored list and sides it was worked out from, and reads again
+      // otherwise (a concurrent rename then sends it down the create path).
+      let created: Exercise | null = null;
+      for (let attempt = 1; created === null; attempt++) {
+        if (attempt > 5) {
+          res.status(409).json({ error: 'The exercise kept changing during this update; try again.' });
+          return;
+        }
+        const existing = await prisma.exercise.findUnique({ where: { name: rest.name } });
+        if (!existing) {
+          try {
+            created = await prisma.exercise.create({
+              data: { ...rest, ...allowed, ...explicitFieldsForCreate(given), mediaUrl: rest.mediaUrl || null },
+            });
+          } catch (err) {
+            // Created by a concurrent request in between: update that one instead.
+            if (!(err instanceof Prisma.PrismaClientKnownRequestError && err.code === 'P2002')) throw err;
+          }
+          continue;
+        }
+        const { count } = await prisma.exercise.updateMany({
+          where: {
+            id: existing.id,
+            name: rest.name,
+            muscleGroups: existing.muscleGroups,
+            sides: existing.sides,
+          },
+          data: {
+            ...rest,
+            ...allowed,
+            ...fieldsForUpdate({ ...given, unilateral: unilateral ?? isUnilateral }, existing),
+            mediaUrl: rest.mediaUrl || null,
+            deletedAt: null,
+          },
+        });
+        if (count === 1) created = await prisma.exercise.findUniqueOrThrow({ where: { id: existing.id } });
+      }
       bridge.broadcastToClients({ type: 'exercises_updated' });
-      res.status(201).json(toApiExercise(created));
+      res.status(201).json(toApiExerciseRow(created));
     } catch (err) {
       next(err);
     }
@@ -438,39 +511,78 @@ const PUBLIC_USER_SELECT = {
   router.patch('/exercises/:id', async (req, res, next) => {
     try {
       const parsed = ExerciseSchema.partial().parse(req.body);
-      const existing = await prisma.exercise.findFirst({
-        where: { id: req.params.id, deletedAt: null },
-      });
-      if (!existing) {
-        res.status(404).json({ error: 'Exercise not found' });
-        return;
+      const {
+        isUnilateral,
+        unilateral,
+        allowedHeights,
+        allowedRotations,
+        allowedAngles,
+        muscleGroups,
+        place,
+        sides,
+        tracking,
+        ...rest
+      } = parsed;
+      // The write is worked out from the row it read (a muscleGroup alone moves to the front of the stored
+      // list, unilateral alone keeps a one-sided sides, the positions are checked merged). So it only goes
+      // through while the columns it read are unchanged; a PATCH committed in between makes it read again
+      // instead of writing over that change with values derived from older ones.
+      for (let attempt = 1; ; attempt++) {
+        const existing = await prisma.exercise.findFirst({
+          where: { id: req.params.id, deletedAt: null },
+        });
+        if (!existing) {
+          res.status(404).json({ error: 'Exercise not found' });
+          return;
+        }
+        // Validate the merged result so a partial update can't strand recommended* outside its set.
+        const positionError = allowedSetError({
+          recommendedHeight: parsed.recommendedHeight ?? existing.recommendedHeight,
+          recommendedRotation: parsed.recommendedRotation ?? existing.recommendedRotation,
+          recommendedAngle: parsed.recommendedAngle ?? existing.recommendedAngle,
+          allowedHeights: allowedHeights ?? parsePositionSet(existing.allowedHeights),
+          allowedRotations: allowedRotations ?? parsePositionSet(existing.allowedRotations),
+          allowedAngles: allowedAngles ?? parsePositionSet(existing.allowedAngles),
+        });
+        if (positionError) {
+          res.status(400).json({ error: positionError });
+          return;
+        }
+        const { count } = await prisma.exercise.updateMany({
+          where: {
+            id: existing.id,
+            deletedAt: null,
+            muscleGroup: existing.muscleGroup,
+            muscleGroups: existing.muscleGroups,
+            unilateral: existing.unilateral,
+            place: existing.place,
+            sides: existing.sides,
+            tracking: existing.tracking,
+            recommendedHeight: existing.recommendedHeight,
+            recommendedRotation: existing.recommendedRotation,
+            recommendedAngle: existing.recommendedAngle,
+            allowedHeights: existing.allowedHeights,
+            allowedRotations: existing.allowedRotations,
+            allowedAngles: existing.allowedAngles,
+          },
+          data: {
+            ...rest,
+            ...serializeAllowedPositions({ allowedHeights, allowedRotations, allowedAngles }),
+            ...fieldsForUpdate(
+              { muscleGroup: rest.muscleGroup, muscleGroups, unilateral: unilateral ?? isUnilateral, place, sides, tracking },
+              existing
+            ),
+          },
+        });
+        if (count === 1) break;
+        if (attempt === 5) {
+          res.status(409).json({ error: 'The exercise kept changing during this update; try again.' });
+          return;
+        }
       }
-      // Validate the merged result so a partial update can't strand recommended* outside its set.
-      const positionError = allowedSetError({
-        recommendedHeight: parsed.recommendedHeight ?? existing.recommendedHeight,
-        recommendedRotation: parsed.recommendedRotation ?? existing.recommendedRotation,
-        recommendedAngle: parsed.recommendedAngle ?? existing.recommendedAngle,
-        allowedHeights: parsed.allowedHeights ?? parsePositionSet(existing.allowedHeights),
-        allowedRotations: parsed.allowedRotations ?? parsePositionSet(existing.allowedRotations),
-        allowedAngles: parsed.allowedAngles ?? parsePositionSet(existing.allowedAngles),
-      });
-      if (positionError) {
-        res.status(400).json({ error: positionError });
-        return;
-      }
-      const { isUnilateral, unilateral, allowedHeights, allowedRotations, allowedAngles, ...rest } =
-        parsed;
-      const effectiveUnilateral = unilateral ?? isUnilateral;
-      const updated = await prisma.exercise.update({
-        where: { id: req.params.id },
-        data: {
-          ...rest,
-          ...serializeAllowedPositions({ allowedHeights, allowedRotations, allowedAngles }),
-          ...(effectiveUnilateral !== undefined ? { unilateral: effectiveUnilateral } : {}),
-        },
-      });
+      const updated = await prisma.exercise.findUniqueOrThrow({ where: { id: req.params.id } });
       bridge.broadcastToClients({ type: 'exercises_updated' });
-      res.json(toApiExercise(updated));
+      res.json(toApiExerciseRow(updated));
     } catch (err) {
       next(err);
     }
@@ -570,13 +682,20 @@ const PUBLIC_USER_SELECT = {
   });
 
   // Templates
+  // ?archived=exclude|only|include (default include, as before archiving existed: older clients
+  // still list every routine) and ?sort=newest|recent|name (default newest = created, newest first).
   router.get('/templates', async (req, res, next) => {
     try {
       const userId = typeof req.query.userId === 'string' ? req.query.userId : undefined;
-      const templates = await prisma.workoutTemplate.findMany({
-        where: { deletedAt: null, ...(userId ? { userId } : {}) },
-        orderBy: { createdAt: 'desc' },
-      });
+      const archived = parseArchivedFilter(req.query.archived, 'include');
+      const sort = parseRoutineSort(req.query.sort);
+      if (!archived || !sort) {
+        res.status(400).json({
+          error: 'Invalid query: archived must be exclude, only or include; sort must be newest, recent or name',
+        });
+        return;
+      }
+      const templates = await listWorkoutTemplates({ userId, archived, sort });
       res.json(
         templates.map((t) => ({
           ...t,
@@ -643,6 +762,35 @@ const PUBLIC_USER_SELECT = {
     }
   });
 
+  // Archive hides a routine from the main list without deleting it; unarchive brings it back.
+  for (const [action, archived] of [
+    ['archive', true],
+    ['unarchive', false],
+  ] as const) {
+    router.post(`/templates/:id/${action}`, async (req, res, next) => {
+      try {
+        const updated = await setTemplateArchived(req.params.id, archived);
+        if (!updated) {
+          res.status(404).json({ error: 'Template not found' });
+          return;
+        }
+        bridge.broadcastToClients({ type: 'templates_updated' });
+        // With lastCompletedAt, like the list and the kiosk's embedded API.
+        const lastCompleted = await lastCompletedByTemplate([updated.id]);
+        res.json({
+          ...updated,
+          blocks: JSON.parse(updated.blocksJson),
+          scheduleDays: parseScheduleDays(updated.scheduleDays),
+          lastCompletedAt: lastCompleted.get(updated.id) ?? null,
+        });
+      } catch (err) {
+        next(err);
+      }
+    });
+  }
+
+  // Queueing an archived routine works and leaves it archived (it is still reachable from the
+  // Archived view); the queue carries its own copy of the blocks.
   router.post('/templates/:id/queue', async (req, res, next) => {
     try {
       const template = await prisma.workoutTemplate.findFirst({
@@ -783,10 +931,38 @@ const PUBLIC_USER_SELECT = {
         rotatedToUserId: string;
         targetWeightLb: number;
       } | null = null;
+      // A rotation this set made that was overtaken while the partner's best was looked up (see below): no
+      // weight went out for it, but it still stands, so the logging client must not load the next step either.
+      let partnerRotationSuperseded = false;
+      // A set that makes no rotation while Work-In is on (a duplicate log of a set that already rotated, another
+      // lifter's, or one logged to another session): the partner's turn may already be loaded, so the logging
+      // client must not load its next step over it.
+      let partnerTurnHeld = false;
 
-      if (activeState.partnerModeEnabled && activeState.partnerUserIds.length >= 2) {
+      // Rotate only for the active lifter's set in the active session, read now, after the writes above yielded:
+      // a set logged to another or an older session, or by a lifter who isn't (or is no longer) the active one,
+      // must not rotate the shared lifter or load a weight for them.
+      const rotationState = sessionCoordinator.getState();
+      if (
+        rotationState.partnerModeEnabled &&
+        rotationState.partnerUserIds.length >= 2 &&
+        rotationState.activeSessionId === session.id &&
+        effectiveUserId === rotationState.activeUserId
+      ) {
         const nextState = sessionCoordinator.rotatePartner();
+        // This rotation supersedes any older one's weight, held or still being looked up.
+        const rotationToken = rotationWeightHold.beginRotation();
         const nextUserId = nextState.activeUserId;
+        // Who and what this rotation's weight is for, captured before the lookup yields: another client can pick a
+        // lifter, or another log rotate again or a finish end the session, before it returns.
+        const rotationScope = {
+          userId: nextState.activeUserId ?? null,
+          sessionId: nextState.activeSessionId ?? null,
+        };
+        // A client's set_weight forwarded to the daemon during the lookup is newer than this rotation's weight.
+        const otherSetWeightsAtRotation = rotationWeightHold.otherSetWeightRevision();
+        // A daemon socket close during the lookup: the weight was made for a link that's gone.
+        const daemonLinkAtRotation = rotationWeightHold.daemonLinkRevision();
         const partnerPr = await prisma.personalRecord.findUnique({
           where: {
             userId_exerciseId: {
@@ -803,31 +979,75 @@ const PUBLIC_USER_SELECT = {
           Math.max(MIN_WEIGHT_LB, rawTarget)
         );
 
-        bridge.sendToDaemon({
+        // The server's own load: flagged, so the daemon refuses it while the weight is engaged (or its board
+        // link is down) instead of changing the weight mid-lift. A refused rotation weight is held and resent
+        // once the daemon's telemetry reads the weight off (see RotationWeightHold).
+        const rotationWeight = {
           type: 'set_weight',
           weight_lb: partnerTargetLb,
           profile: parsed.mode,
           modifier_pct: parsed.modifierPct,
-        });
-        bridge.sendToDaemon({ type: 'reset_reps' });
-
-        partnerRotation = {
-          rotatedToUserId: nextUserId,
-          targetWeightLb: partnerTargetLb,
+          require_disengaged: true,
         };
-        bridge.broadcastToClients({
-          type: 'partner_rotated',
-          userId: nextUserId,
-          targetWeightLb: partnerTargetLb,
-          exerciseId: parsed.exerciseId,
-        });
+        const announceRotation = () =>
+          bridge.broadcastToClients({
+            type: 'partner_rotated',
+            userId: nextUserId,
+            targetWeightLb: partnerTargetLb,
+            exerciseId: parsed.exerciseId,
+          });
+        const stateNow = sessionCoordinator.getState();
+        const stillThisRotation =
+          (stateNow.activeUserId ?? null) === rotationScope.userId &&
+          (stateNow.activeSessionId ?? null) === rotationScope.sessionId &&
+          rotationWeightHold.isLatestRotation(rotationToken);
+        if (!stillThisRotation || rotationWeightHold.otherSetWeightRevision() !== otherSetWeightsAtRotation) {
+          // The active lifter or session changed during the lookup, a client set a weight meanwhile, or a newer
+          // rotation began: this weight is no longer the active lifter's (or is older than the client's or the
+          // newer rotation's, even if the lifter and session match again), so it isn't sent (or held), and whatever
+          // changed it owns the weight and any held one. The rotation itself stands (it was made above), so the
+          // response still says so, and the logging client loads no next step over that weight.
+          bridge.sendToDaemon({ type: 'reset_reps' });
+          partnerRotationSuperseded = true;
+          if (stillThisRotation) {
+            // Only a client's set_weight came in between: the partner is still the active lifter of this
+            // rotation, so it is announced as usual. Clients only refresh on partner_rotated (the web client its
+            // history, the kiosk its app state); none loads or shows its targetWeightLb, which here is the weight
+            // this rotation would have made, not the client's that is on the motor. A changed lifter or session
+            // announces itself (state_changed), and a newer rotation announces its own, so an older broadcast
+            // after it would name a stale lifter out of order: those stay silent.
+            announceRotation();
+          }
+        } else {
+          if (rotationWeightHold.daemonLinkRevision() !== daemonLinkAtRotation) {
+            // The daemon socket closed during the lookup. The daemon that came back may have restarted, or anyone
+            // may have set a weight while the link was down, so this weight never goes out on the new link. The
+            // rotation still stands and is still announced below, so no client loads the next step on the
+            // partner's turn; it is the same as a rotation weight with no link to send it on.
+            rotationWeightHold.unsentRotation();
+          } else if (bridge.sendToDaemon(rotationWeight)) {
+            rotationWeightHold.sentRotation(rotationWeight, Date.now(), rotationScope);
+          } else {
+            rotationWeightHold.unsentRotation();
+          }
+          bridge.sendToDaemon({ type: 'reset_reps' });
+
+          partnerRotation = {
+            rotatedToUserId: nextUserId,
+            targetWeightLb: partnerTargetLb,
+          };
+          announceRotation();
+        }
       } else {
         bridge.sendToDaemon({ type: 'reset_reps' });
+        partnerTurnHeld = rotationState.partnerModeEnabled && rotationState.partnerUserIds.length >= 2;
       }
 
       bridge.broadcastToClients({
         type: 'set_logged',
-        setLog,
+        // Who lifted (a SetLog row carries no lifter: a Work-In partner logs into the owner's session), so no
+        // client takes another lifter's set as its own lifter's.
+        setLog: { ...setLog, userId: effectiveUserId },
         newPr,
         totalVolume: updatedSession.totalVolume,
       });
@@ -847,6 +1067,8 @@ const PUBLIC_USER_SELECT = {
         newPr,
         totalVolume: updatedSession.totalVolume,
         partnerRotation,
+        partnerRotationSuperseded,
+        partnerTurnHeld,
       });
     } catch (err) {
       next(err);
@@ -901,7 +1123,7 @@ const PUBLIC_USER_SELECT = {
         include: { exercise: true },
         orderBy: { updatedAt: 'desc' },
       });
-      res.json(prs.map((pr) => ({ ...pr, exercise: toApiExercise(pr.exercise) })));
+      res.json(prs.map((pr) => ({ ...pr, exercise: toApiExerciseRow(pr.exercise) })));
     } catch (err) {
       next(err);
     }
@@ -971,35 +1193,12 @@ const PUBLIC_USER_SELECT = {
           session: { userId },
         },
         orderBy: { timestamp: 'desc' },
-        take: 4,
+        take: OVERLOAD_RECENT_SET_COUNT,
       });
       const pr = await prisma.personalRecord.findUnique({
         where: { userId_exerciseId: { userId, exerciseId } },
       });
-      const latest = recentSets[0];
-      const twoStrongSets =
-        recentSets.length >= 2 &&
-        recentSets[0].repsCompleted >= 8 &&
-        recentSets[1].repsCompleted >= 8 &&
-        recentSets[0].weightLb >= recentSets[1].weightLb;
-      const highRepLatest = Boolean(latest && latest.repsCompleted >= 10);
-      const ready = Boolean(latest && (twoStrongSets || highRepLatest) && latest.weightLb < MAX_WEIGHT_LB);
-      const recommendedWeightLb = latest
-        ? Math.min(MAX_WEIGHT_LB, latest.weightLb + (ready ? 5 : 0))
-        : pr
-          ? Math.min(MAX_WEIGHT_LB, Math.max(MIN_WEIGHT_LB, Math.round((pr.maxWeightLb * 0.85) / 5) * 5))
-          : 45;
-
-      res.json({
-        ready,
-        recommendedBumpLb: ready ? 5 : 0,
-        recommendedWeightLb,
-        lastWeightLb: latest?.weightLb ?? null,
-        lastReps: latest?.repsCompleted ?? null,
-        reason: ready
-          ? 'Strong rep consistency detected — ready for +5 lb progressive overload'
-          : 'Log 8+ reps across 2 sets (or 10+ reps) to unlock +5 lb overload suggestion',
-      });
+      res.json(computeOverloadSuggestion(recentSets, pr));
     } catch (err) {
       next(err);
     }

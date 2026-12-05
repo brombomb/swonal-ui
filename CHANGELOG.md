@@ -2,6 +2,100 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.14.0](https://github.com/brombomb/swonal-ui/compare/v2.13.0...v2.14.0) (2026-12-05)
+
+
+### New Features
+
+* **kiosk:** remember each lifter's settings per exercise ([#74](https://github.com/brombomb/swonal-ui/issues/74)) ([d79edc1](https://github.com/brombomb/swonal-ui/commit/d79edc1268a20f5af8bb2b58f661c1b7cdaf9858))
+
+## [2.13.0](https://github.com/brombomb/swonal-ui/compare/v2.12.3...v2.13.0) (2026-12-05)
+
+
+### New Features
+
+* **kiosk,server:** never switch or change the motor under load from another client ([#73](https://github.com/brombomb/swonal-ui/issues/73)) ([149682f](https://github.com/brombomb/swonal-ui/commit/149682f6cf2258cbcd2b9f9c0cb161d0a0a57e3e))
+
+## [2.12.3](https://github.com/brombomb/swonal-ui/compare/v2.12.2...v2.12.3) (2026-12-02)
+
+
+### Bug Fixes
+
+* **daemon:** follow-ups from [#94](https://github.com/brombomb/swonal-ui/issues/94)'s last review rounds ([#125](https://github.com/brombomb/swonal-ui/issues/125)) ([046bf5b](https://github.com/brombomb/swonal-ui/commit/046bf5b04e37f229eefd8b348d51d0f39ae152ec))
+
+## [2.12.2](https://github.com/brombomb/swonal-ui/compare/v2.12.1...v2.12.2) (2026-12-01)
+
+
+### Bug Fixes
+
+* **kiosk,server-app:** rep-prompt follow-ups from [#56](https://github.com/brombomb/swonal-ui/issues/56)'s last review round ([#95](https://github.com/brombomb/swonal-ui/issues/95)) ([93db818](https://github.com/brombomb/swonal-ui/commit/93db8181337e57bc163cce60dc7ad396fc8fd1ea))
+
+## [2.12.1](https://github.com/brombomb/swonal-ui/compare/v2.12.0...v2.12.1) (2026-12-01)
+
+
+### Bug Fixes
+
+* **daemon:** disengage and confirm before leaving FAULT or opening the motor link ([#94](https://github.com/brombomb/swonal-ui/issues/94)) ([aa45f21](https://github.com/brombomb/swonal-ui/commit/aa45f21ee725a4312135766d949a90271de50e8b))
+
+## [2.12.0](https://github.com/brombomb/swonal-ui/compare/v2.11.0...v2.12.0) (2026-12-01)
+
+
+### New Features
+
+* **catalog:** 95 more built-in exercises ([#116](https://github.com/brombomb/swonal-ui/issues/116)) ([8790311](https://github.com/brombomb/swonal-ui/commit/8790311d4d1d22181abe8eb07d50d2bf02df3f12))
+* **kiosk:** optional per-profile Auto-Complete Set timer ([#58](https://github.com/brombomb/swonal-ui/issues/58)) ([ce73900](https://github.com/brombomb/swonal-ui/commit/ce739009c223e168d2eccb271bbb96f9e8db818b))
+
+
+### Bug Fixes
+
+* **daemon:** reconnect follow-ups from [#21](https://github.com/brombomb/swonal-ui/issues/21)'s last review round ([#87](https://github.com/brombomb/swonal-ui/issues/87)) ([fb89927](https://github.com/brombomb/swonal-ui/commit/fb89927a52ba61fc63aa46db1e6d2d42f773196a))
+
+## [2.11.0](https://github.com/brombomb/swonal-ui/compare/v2.10.0...v2.11.0) (2026-12-01)
+
+
+### New Features
+
+* muscle groups, sides, place and tracking for exercises (part 3 of 3 for [#30](https://github.com/brombomb/swonal-ui/issues/30)) ([#111](https://github.com/brombomb/swonal-ui/issues/111)) ([53b312d](https://github.com/brombomb/swonal-ui/commit/53b312d951423976d43095c41f734786aa5eb776))
+
+
+### Bug Fixes
+
+* **android-kiosk:** warn that Restart retracts the cables; say what Shut Down really turns off ([#113](https://github.com/brombomb/swonal-ui/issues/113)) ([fe1b60f](https://github.com/brombomb/swonal-ui/commit/fe1b60f537dfe84b2b765527b05c7249ca9cde33))
+* **kiosk:** reconnect to the daemon after a handshake fails fast ([#112](https://github.com/brombomb/swonal-ui/issues/112)) ([5977577](https://github.com/brombomb/swonal-ui/commit/59775776d4db08deef4cdfb4e187991a4e48b635))
+
+## [2.10.0](https://github.com/brombomb/swonal-ui/compare/v2.9.0...v2.10.0) (2026-12-01)
+
+
+### New Features
+
+* **kiosk,docs:** add safety & liability disclaimer and first-launch acknowledgment ([#110](https://github.com/brombomb/swonal-ui/issues/110)) ([a59f5a5](https://github.com/brombomb/swonal-ui/commit/a59f5a5fa249a056df81b224f4fd458cc35e3855))
+
+## [2.9.0](https://github.com/brombomb/swonal-ui/compare/v2.8.0...v2.9.0) (2026-12-01)
+
+
+### New Features
+
+* built-in exercises follow the catalog on every start (part 2 of 3 for [#30](https://github.com/brombomb/swonal-ui/issues/30)) ([#101](https://github.com/brombomb/swonal-ui/issues/101)) ([83144b1](https://github.com/brombomb/swonal-ui/commit/83144b100a63740fb6b563fb0c37233309e88eb5))
+
+
+### Bug Fixes
+
+* **kiosk:** keep the newer edit, deletion and unsynced flag when an exercise id remap meets an existing row ([#104](https://github.com/brombomb/swonal-ui/issues/104)) ([48d3d10](https://github.com/brombomb/swonal-ui/commit/48d3d10948e2cd2d8222bc75fd79c37ea7ee07c9))
+
+## [2.8.0](https://github.com/brombomb/swonal-ui/compare/v2.7.1...v2.8.0) (2026-11-30)
+
+
+### New Features
+
+* **daemon:** refuse flagged app loads while the weight is engaged ([#78](https://github.com/brombomb/swonal-ui/issues/78)) ([955540f](https://github.com/brombomb/swonal-ui/commit/955540fe471c23f09d4b94141cc874c5708e21f5))
+
+## [2.7.1](https://github.com/brombomb/swonal-ui/compare/v2.7.0...v2.7.1) (2026-11-30)
+
+
+### Bug Fixes
+
+* **server-app:** run the daily backup after restarts, not only 24 h after start ([#98](https://github.com/brombomb/swonal-ui/issues/98)) ([d75c073](https://github.com/brombomb/swonal-ui/commit/d75c073c79e19102e7ce539430ed8f83ef2a43c2))
+
 ## [2.7.0](https://github.com/brombomb/swonal-ui/compare/v2.6.1...v2.7.0) (2026-11-30)
 
 

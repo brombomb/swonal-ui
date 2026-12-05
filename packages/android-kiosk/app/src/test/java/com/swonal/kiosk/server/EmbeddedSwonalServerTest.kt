@@ -319,6 +319,73 @@ class EmbeddedSwonalServerTest {
             assertEquals(400, exerciseCall("PATCH", "/api/exercises/$notesId", """{"notes":"$tooLong"}""").first)
             assertEquals("Short.", storedNotes(notesId))
 
+            // 3e. muscleGroups must be strings, and place/sides/tracking strings from their lists: anything
+            //     else is a 400 that changes nothing (as server-app's REST); null or left out keeps the value.
+            fun storedField(id: String, field: String): String =
+                http.newCall(Request.Builder().url("$baseUrl/api/exercises").get().build()).execute().use { r ->
+                    SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonArray
+                        .single { it.jsonObject["id"]?.jsonPrimitive?.content == id }
+                        .jsonObject[field].toString()
+                }
+            assertEquals(200, exerciseCall("PATCH", "/api/exercises/$notesId", """{"muscleGroups":["Arms","Back"],"place":"off-tonal","sides":"alternating","tracking":"time"}""").first)
+            for (bad in listOf(
+                """{"muscleGroups":["Back",{}]}""",
+                """{"muscleGroups":["Back",7]}""",
+                """{"muscleGroups":["Back",null]}""",
+                """{"place":{}}""",
+                """{"sides":["together"]}""",
+                """{"tracking":7}""",
+                """{"place":true}"""
+            )) {
+                assertEquals(400, exerciseCall("PATCH", "/api/exercises/$notesId", bad).first, bad)
+            }
+            assertEquals(400, exerciseCall("POST", "/api/exercises", """{"name":"Bad Groups","muscleGroups":["Arms",{}]}""").first)
+            assertEquals(200, exerciseCall("PATCH", "/api/exercises/$notesId", """{"place":null,"notes":"Short."}""").first)
+            assertEquals("""["Arms","Back"]""", storedField(notesId, "muscleGroups"))
+            assertEquals("\"off-tonal\"", storedField(notesId, "place"))
+            assertEquals("\"alternating\"", storedField(notesId, "sides"))
+            assertEquals("\"time\"", storedField(notesId, "tracking"))
+
+            // 3f. Archive / unarchive and the list options (?archived=, ?sort=), as on the server app.
+            val archTplId = runBlocking { repo.localDb.createTemplate("u-alex", "Archive Me", null, emptyList()).id }
+            fun listIds(query: String): List<String> =
+                http.newCall(Request.Builder().url("$baseUrl/api/templates?userId=u-alex$query").get().build()).execute().use { r ->
+                    assertEquals(200, r.code)
+                    SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content }
+                }
+            http.newCall(
+                Request.Builder().url("$baseUrl/api/templates/$archTplId/archive").post("".toRequestBody(jsonType)).build()
+            ).execute().use { r ->
+                assertEquals(200, r.code)
+                val tpl = SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
+                assertNotNull(tpl["archivedAt"]?.jsonPrimitive?.contentOrNull)
+            }
+            assertTrue(archTplId in listIds(""))
+            assertFalse(archTplId in listIds("&archived=exclude"))
+            assertEquals(listOf(archTplId), listIds("&archived=only"))
+            assertEquals(listIds("&sort=name"), listIds("&sort=name&archived=include"))
+            http.newCall(Request.Builder().url("$baseUrl/api/templates?sort=sideways").get().build()).execute().use { r ->
+                assertEquals(400, r.code)
+            }
+            // /api/state (what the bundled web UI loads) flags it too.
+            http.newCall(Request.Builder().url("$baseUrl/api/state").get().build()).execute().use { r ->
+                val tpl = SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject["templates"]!!.jsonArray
+                    .single { it.jsonObject["id"]?.jsonPrimitive?.content == archTplId }.jsonObject
+                assertNotNull(tpl["archivedAt"]?.jsonPrimitive?.contentOrNull)
+            }
+            http.newCall(
+                Request.Builder().url("$baseUrl/api/templates/$archTplId/unarchive").post("".toRequestBody(jsonType)).build()
+            ).execute().use { r ->
+                assertEquals(200, r.code)
+                assertEquals(null, SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject["archivedAt"]?.jsonPrimitive?.contentOrNull)
+            }
+            assertTrue(archTplId in listIds("&archived=exclude"))
+            http.newCall(
+                Request.Builder().url("$baseUrl/api/templates/no-such-routine/archive").post("".toRequestBody(jsonType)).build()
+            ).execute().use { r ->
+                assertEquals(404, r.code)
+            }
+
             // 4. Create session, log set, export CSV
             val sessId: String
             http.newCall(

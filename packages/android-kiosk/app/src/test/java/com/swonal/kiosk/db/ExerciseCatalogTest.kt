@@ -2,9 +2,12 @@ package com.swonal.kiosk.db
 
 import androidx.sqlite.execSQL
 import com.swonal.kiosk.engine.LocalWorkoutEngine
+import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmPositionSets
+import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.SwonalJson
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -29,12 +32,13 @@ class ExerciseCatalogTest {
         // Unit tests run from packages/android-kiosk/app.
         val CATALOG_FILE = File("../../catalog/exercises.json")
         val FIELDS = setOf(
-            "id", "key", "name", "muscleGroup", "accessory",
+            "id", "key", "rev", "name", "muscleGroup", "muscleGroups", "accessory",
             "recommendedHeight", "recommendedRotation", "recommendedAngle",
             "allowedHeights", "allowedRotations", "allowedAngles",
-            "unilateral", "notes", "mediaUrl"
+            "unilateral", "sides", "place", "tracking", "notes", "mediaUrl"
         )
-        val ACCESSORIES = setOf("HANDLES", "BAR", "ROPE", "BODYWEIGHT")
+        /** Any accessory the app accepts (ankle straps since #31). */
+        val ACCESSORIES = AccessoryCatalog.ALL.toSet()
         val UUID_RE = Regex("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 
         fun catalogJson(): String {
@@ -43,6 +47,12 @@ class ExerciseCatalogTest {
         }
 
         fun catalog(): List<CatalogExercise> = ExerciseCatalog.parse(catalogJson())
+
+        val LEGACY_FILE = File("../../catalog/legacy-seed.json")
+
+        /** The catalog and the old seed values, as the app loads them for the startup reconcile. */
+        fun builtIn(entries: List<CatalogExercise> = catalog()): BuiltInExerciseCatalog =
+            BuiltInExerciseCatalog(entries, ExerciseCatalog.parseLegacy(LEGACY_FILE.readText()))
 
         /** RFC 9562 UUIDv5 (SHA-1 via MessageDigest; API 23 safe). The server test computes the same ids. */
         fun uuidV5(namespace: String, name: String): String {
@@ -70,15 +80,31 @@ class ExerciseCatalogTest {
     @Test
     fun `every entry has exactly the known fields`() {
         val raw = SwonalJson.parseToJsonElement(catalogJson()).jsonObject["exercises"]!!.jsonArray
-        assertEquals(50, raw.size)
+        assertEquals(146, raw.size)
         for (entry in raw) {
             val obj = entry as JsonObject
             assertEquals(FIELDS, obj.keys, "fields of ${obj["key"]}")
-            for (f in listOf("id", "key", "name", "muscleGroup", "accessory", "notes", "mediaUrl")) {
+            for (f in listOf("id", "key", "name", "muscleGroup", "accessory", "sides", "place", "tracking", "notes", "mediaUrl")) {
                 assertTrue(obj[f]!!.jsonPrimitive.isString, "${obj["key"]}.$f is a string")
                 assertTrue(obj[f]!!.jsonPrimitive.content.isNotBlank(), "${obj["key"]}.$f is not blank")
             }
         }
+    }
+
+    @Test
+    fun `muscleGroups, place, sides and tracking are valid and agree with muscleGroup and unilateral`() {
+        for (e in catalog()) {
+            assertTrue(e.muscleGroups.isNotEmpty(), "muscleGroups of ${e.key}")
+            assertEquals(e.muscleGroup, e.muscleGroups.first(), "muscleGroup of ${e.key} is the first group")
+            assertEquals(e.muscleGroups.distinct(), e.muscleGroups, "no duplicate groups in ${e.key}")
+            assertTrue(e.place in ExerciseFields.PLACES, "place of ${e.key}")
+            assertTrue(e.sides in ExerciseFields.SIDES, "sides of ${e.key}")
+            assertEquals(e.sides != ExerciseFields.SIDES_TOGETHER, e.unilateral, "unilateral of ${e.key}")
+            assertTrue(e.tracking in ExerciseFields.TRACKINGS, "tracking of ${e.key}")
+        }
+        val pushUp = catalog().first { it.key == "push-up" }
+        assertEquals(ExerciseFields.PLACE_OFF_TONAL, pushUp.place)
+        assertEquals(ExerciseFields.SIDES_ALTERNATING, catalog().first { it.key == "alternating-reverse-lunge" }.sides)
     }
 
     @Test
@@ -123,6 +149,47 @@ class ExerciseCatalogTest {
     }
 
     @Test
+    fun `the moves fixed in rev 2 use the attachment a Tonal uses, and Barbell Bench Press keeps the bar version`() {
+        val fixed = mapOf(
+            "bench-press" to "HANDLES",
+            "standing-overhead-press" to "HANDLES",
+            "front-raise" to "HANDLES",
+            "goblet-squat" to "HANDLES",
+            "straight-arm-pulldown" to "HANDLES",
+            "upright-row" to "ROPE",
+            "rotational-lift" to "ROPE"
+        )
+        val entries = catalog().associateBy { it.key }
+        for ((key, accessory) in fixed) {
+            assertEquals(accessory, entries.getValue(key).accessory, "accessory of $key")
+            assertTrue(entries.getValue(key).rev >= 2, "rev of $key")
+        }
+        val bench = entries.getValue("bench-press")
+        val barbell = entries.getValue("barbell-bench-press")
+        assertEquals("Barbell Bench Press", barbell.name)
+        assertEquals("BAR", barbell.accessory)
+        assertEquals("Chest", barbell.muscleGroup)
+        assertEquals(1, barbell.rev)
+        assertEquals(bench.recommendedHeight to bench.recommendedAngle, barbell.recommendedHeight to barbell.recommendedAngle)
+    }
+
+    @Test
+    fun `a name or note that names an attachment agrees with the move's accessory`() {
+        val words = listOf(
+            Regex("\\bbar\\b|barbell", RegexOption.IGNORE_CASE) to "BAR",
+            Regex("\\brope\\b", RegexOption.IGNORE_CASE) to "ROPE",
+            Regex("\\bhandles?\\b", RegexOption.IGNORE_CASE) to "HANDLES",
+            Regex("\\bankle straps?\\b", RegexOption.IGNORE_CASE) to "ANKLE_STRAPS"
+        )
+        for (e in catalog()) {
+            for ((re, accessory) in words) {
+                if (re.containsMatchIn(e.name)) assertEquals(accessory, e.accessory, "${e.key} name")
+                if (re.containsMatchIn(e.notes)) assertEquals(accessory, e.accessory, "${e.key} notes")
+            }
+        }
+    }
+
+    @Test
     fun `every mediaUrl is a bundled kiosk asset`() {
         for (e in catalog()) {
             assertTrue(Regex("^/media/[a-z0-9-]+\\.svg$").matches(e.mediaUrl), "mediaUrl of ${e.key}")
@@ -136,6 +203,9 @@ class ExerciseCatalogTest {
         val generated = File("build/generated/catalogAssets/${ExerciseCatalog.ASSET_PATH}")
         assertTrue(generated.exists(), "${generated.path} missing: syncCatalogAssets did not run")
         assertEquals(catalogJson(), generated.readText())
+        val legacy = File("build/generated/catalogAssets/${ExerciseCatalog.LEGACY_ASSET_PATH}")
+        assertTrue(legacy.exists(), "${legacy.path} missing: syncCatalogAssets did not copy legacy-seed.json")
+        assertEquals(LEGACY_FILE.readText(), legacy.readText())
     }
 
     @Test
@@ -157,7 +227,7 @@ class ExerciseCatalogTest {
             engine.initialize(
                 File("src/main/assets/seed/seed_catalog.json").readText(),
                 includeDemoUsersAndRoutines = true,
-                builtInExercises = catalog().map { it.toExercise() }
+                catalog = builtIn()
             )
             val state = engine.getAppState(daemonConnected = false)
             val expected = catalog()
@@ -178,18 +248,24 @@ class ExerciseCatalogTest {
     @Test
     fun `demo seed on a library with older ids points at those rows and skips what is missing`() = runBlocking {
         // An install from before the catalog: the same 50 moves under other ids (old kiosk ids, or
-        // ids remapped onto a server's), all profiles deleted (e.g. by sync), and one move gone.
+        // ids remapped onto a server's), all profiles deleted (e.g. by sync), and one move gone
+        // (here: a move the bundled catalog doesn't have, so the reconcile does not add it back).
         val db = SwonalDatabase(tempDir.resolve("legacy.db").toFile().absolutePath)
         try {
-            val legacy = catalog().map { it.toExercise().copy(id = UUID.randomUUID().toString()) }
-            db.seedIfEmpty("{}", includeDemoUsersAndRoutines = false, builtInExercises = legacy)
+            val originalKeys = builtIn().legacy.map { it.key }.toSet()
+            val originals = catalog().filter { it.key in originalKeys }
+            val legacy = originals.map { it.toExercise().copy(id = UUID.randomUUID().toString(), catalogKey = null, catalogRev = null) }
+            db.seedIfEmpty(SwonalJson.encodeToString(SeedCatalogDto(exercises = legacy)), includeDemoUsersAndRoutines = false)
             db.withTx { c -> c.execSQL("DELETE FROM exercises WHERE name = 'Pallof Press'") }
 
             val engine = LocalWorkoutEngine(db = db, daemonSetWeight = { _, _, _ -> }, daemonResetReps = {})
             engine.initialize(
                 File("src/main/assets/seed/seed_catalog.json").readText(),
                 includeDemoUsersAndRoutines = true,
-                builtInExercises = catalog().map { it.toExercise() }
+                catalog = BuiltInExerciseCatalog(
+                    originals.filter { it.name != "Pallof Press" },
+                    builtIn().legacy.filter { it.key != "pallof-press" }
+                )
             )
 
             val libraryIds = legacy.filter { it.name != "Pallof Press" }.map { it.id }.toSet()

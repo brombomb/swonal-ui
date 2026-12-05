@@ -11,10 +11,10 @@ object AccessoryCatalog {
     const val ANKLE_STRAPS = "ANKLE_STRAPS"
 
     /** Every accessory an exercise can have, in the order lists and filters show them. */
-    val ALL: List<String> = listOf("HANDLES", "BAR", "ROPE", ANKLE_STRAPS, "BODYWEIGHT")
+    val ALL: List<String> = listOf(Accessories.HANDLES, Accessories.BAR, Accessories.ROPE, ANKLE_STRAPS, Accessories.BODYWEIGHT)
 
     /** The attachment row's buttons, left to right. Bodyweight has nothing to attach. */
-    val ATTACHMENT_BUTTONS: List<String> = listOf("HANDLES", "BAR", "ROPE", ANKLE_STRAPS)
+    val ATTACHMENT_BUTTONS: List<String> = listOf(Accessories.HANDLES, Accessories.BAR, Accessories.ROPE, ANKLE_STRAPS)
 
     /** Upper-cased value with spaces/hyphens as underscores ("ankle straps" -> ANKLE_STRAPS); null if unknown. */
     fun normalizeOrNull(raw: String?): String? {

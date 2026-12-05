@@ -25,7 +25,13 @@ except ImportError:
 from src.ble_handles import BLEHandleManager
 from src.librespot_bridge import LibrespotBridge
 from src.mode_switcher import ModeSwitcher
-from src.motor_bridge import ButtonEngageRefused, MotorBridge
+from src.motor_bridge import (
+    ButtonEngageRefused,
+    DisengageNotConfirmedError,
+    LinkLostDuringBringUpError,
+    MotorBridge,
+    MotorLoadRefused,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -229,7 +235,17 @@ async def lifespan(_: FastAPI):
 
     motor.register_telemetry_callback(broadcast_telemetry)
     motor.register_ble_button_callback(on_mcb_ble_button)
-    await motor.initialize()
+    try:
+        await motor.initialize()
+    except DisengageNotConfirmedError as exc:
+        # Link is up but the board didn't confirm resistance off: keep the daemon running in FAULT
+        # (enables refused; /health, telemetry, the watchdog and WEIGHT OFF work) so it can be
+        # cleared the safe way with Switch to Custom Mode, instead of exiting with the weight unknown.
+        logger.critical("Daemon starting with the motor in FAULT: %s", exc)
+    except LinkLostDuringBringUpError as exc:
+        # The link dropped during the first bring-up: the telemetry loop is already reconnecting
+        # (disengage first), as after any link loss. Stay up in FAULT rather than exit.
+        logger.critical("Daemon starting with the motor link lost: %s", exc)
     await ble.start()
     librespot = LibrespotBridge(mock_mode=motor.mock_mode)
     await librespot.start()
@@ -322,6 +338,20 @@ async def get_health():
     }
 
 
+def _requires_disengaged(data: dict) -> bool:
+    """Opt-in flag on set_weight / set_accessory: refuse unless the weight is off (app-initiated loads).
+
+    Only a JSON ``true`` counts, so older clients (no flag) keep today's behavior.
+    """
+    return data.get("require_disengaged") is True
+
+
+def _load_refused_reply(command: str, exc: MotorLoadRefused) -> str:
+    return json.dumps(
+        {"type": "error", "code": exc.code, "command": command, "message": str(exc)}
+    )
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     client_host = getattr(getattr(websocket, "client", None), "host", "")
@@ -350,7 +380,10 @@ async def websocket_endpoint(websocket: WebSocket):
                         weight_lb=float(data["weight_lb"]),
                         profile=data.get("profile", "standard"),
                         modifier_pct=int(data.get("modifier_pct", 0)),
+                        require_disengaged=_requires_disengaged(data),
                     )
+                except MotorLoadRefused as exc:
+                    await websocket.send_text(_load_refused_reply(msg_type, exc))
                 except (ValueError, KeyError) as exc:
                     await websocket.send_text(
                         json.dumps({"type": "error", "message": str(exc)})
@@ -378,7 +411,12 @@ async def websocket_endpoint(websocket: WebSocket):
                     )
             elif msg_type == "set_accessory":
                 try:
-                    await motor.set_accessory(str(data["accessory"]))
+                    await motor.set_accessory(
+                        str(data["accessory"]),
+                        require_disengaged=_requires_disengaged(data),
+                    )
+                except MotorLoadRefused as exc:
+                    await websocket.send_text(_load_refused_reply(msg_type, exc))
                 except (ValueError, KeyError) as exc:
                     await websocket.send_text(
                         json.dumps({"type": "error", "message": str(exc)})

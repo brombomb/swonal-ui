@@ -57,7 +57,7 @@ class LocalNostrSwocialEngineTest {
         engine.initialize(
             File("src/main/assets/seed/seed_catalog.json").readText(),
             includeDemoUsersAndRoutines = true,
-            builtInExercises = ExerciseCatalogTest.catalog().map { it.toExercise() }
+            catalog = ExerciseCatalogTest.builtIn()
         )
         social = LocalNostrSwocialEngine(db)
         alex = engine.listUsers()[0]

@@ -3,6 +3,7 @@ package com.swonal.kiosk.db
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteStatement
 import com.swonal.kiosk.model.ArmPositionSets
+import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WorkoutBlock
@@ -409,7 +410,7 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
 
     val exercises = mutableListOf<StoredExerciseSyncRecord>()
     c.prepare(
-        "SELECT id, name, muscle_group, accessory, recommended_height, recommended_rotation, recommended_angle, unilateral, notes, media_url, updated_at_ms, deleted_at_ms, allowed_heights, allowed_rotations, allowed_angles FROM exercises WHERE dirty_sync = 1"
+        "SELECT id, name, muscle_group, accessory, recommended_height, recommended_rotation, recommended_angle, unilateral, notes, media_url, updated_at_ms, deleted_at_ms, allowed_heights, allowed_rotations, allowed_angles, catalog_key, catalog_rev, catalog_hash, muscle_groups, place, sides, tracking FROM exercises WHERE dirty_sync = 1"
     ).useStmt { s ->
         while (s.step()) {
             exercises += StoredExerciseSyncRecord(
@@ -420,14 +421,17 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
                 updatedAtMs = s.getLong(10), deletedAtMs = getNullableLong(s, 11),
                 allowedHeights = getAllowedList(s, 12, ArmPositionSets.HEIGHT_RANGE),
                 allowedRotations = getAllowedList(s, 13, ArmPositionSets.ROTATION_RANGE),
-                allowedAngles = getAllowedList(s, 14, ArmPositionSets.ANGLE_RANGE)
-            )
+                allowedAngles = getAllowedList(s, 14, ArmPositionSets.ANGLE_RANGE),
+                catalogKey = getNullableText(s, 15),
+                catalogRev = getNullableLong(s, 16)?.toInt(),
+                catalogHash = getNullableText(s, 17)
+            ).withStoredFields(readStoredExerciseFields(s, 18))
         }
     }
 
     val templates = mutableListOf<StoredTemplateSyncRecord>()
     c.prepare(
-        "SELECT id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at, updated_at_ms, deleted_at_ms FROM workout_templates WHERE dirty_sync = 1"
+        "SELECT id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at, updated_at_ms, deleted_at_ms, archived_at_ms FROM workout_templates WHERE dirty_sync = 1"
     ).useStmt { s ->
         while (s.step()) {
             val days = getNullableText(s, 5)?.let {
@@ -437,7 +441,8 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
                 id = s.getText(0), userId = s.getText(1), name = s.getText(2),
                 description = getNullableText(s, 3), blocksJson = s.getText(4), scheduleDays = days,
                 createdAt = s.getText(6), updatedAt = s.getText(7),
-                updatedAtMs = s.getLong(8), deletedAtMs = getNullableLong(s, 9)
+                updatedAtMs = s.getLong(8), deletedAtMs = getNullableLong(s, 9),
+                archivedAtMs = getNullableLong(s, 10)
             )
         }
     }
@@ -534,7 +539,7 @@ suspend fun SwonalDatabase.markPushedClean(
 }
 
 private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: String, newId: String) {
-    val existingOld = c.prepare("SELECT name, muscle_group, accessory, recommended_height, recommended_rotation, recommended_angle, unilateral, notes, media_url, updated_at_ms, allowed_heights, allowed_rotations, allowed_angles FROM exercises WHERE id = ?").useStmt { s ->
+    val existingOld = c.prepare("SELECT name, muscle_group, accessory, recommended_height, recommended_rotation, recommended_angle, unilateral, notes, media_url, updated_at_ms, allowed_heights, allowed_rotations, allowed_angles, deleted_at_ms FROM exercises WHERE id = ?").useStmt { s ->
         s.bindText(1, oldId)
         if (s.step()) {
             StoredExerciseSyncRecord(
@@ -544,7 +549,8 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
                 updatedAtMs = s.getLong(9),
                 allowedHeights = getAllowedList(s, 10, ArmPositionSets.HEIGHT_RANGE),
                 allowedRotations = getAllowedList(s, 11, ArmPositionSets.ROTATION_RANGE),
-                allowedAngles = getAllowedList(s, 12, ArmPositionSets.ANGLE_RANGE)
+                allowedAngles = getAllowedList(s, 12, ArmPositionSets.ANGLE_RANGE),
+                deletedAtMs = getNullableLong(s, 13)
             )
         } else null
     } ?: return
@@ -572,13 +578,76 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
         s.bindText(2, oldId)
         s.step()
     }
+    // The newer fields follow the newer row (the canonical one on a tie) as a sync write onto the other would:
+    // an unset field never replaces a known one in either direction (unset = not known, as in a pull), and the
+    // newer row's muscleGroup / unilateral move the other row's stored list and sides along. Worked out here;
+    // the merge below writes them.
+    fun storedFieldsOf(id: String): Triple<Long, Pair<String, Boolean>, StoredExerciseFields>? =
+        c.prepare("SELECT updated_at_ms, muscle_group, unilateral, muscle_groups, place, sides, tracking FROM exercises WHERE id = ?").useStmt { s ->
+            s.bindText(1, id)
+            if (s.step()) Triple(s.getLong(0), s.getText(1) to (s.getInt(2) != 0), readStoredExerciseFields(s, 3)) else null
+        }
+    val oldFields = storedFieldsOf(oldId)
+    val mergedFields = storedFieldsOf(newId)?.let { canonicalFields ->
+        if (oldFields == null) return@let canonicalFields.third
+        val (winner, loser) = if (oldFields.first > canonicalFields.first) oldFields to canonicalFields else canonicalFields to oldFields
+        val (_, winnerLegacy, w) = winner
+        val l = loser.third
+        val groups = ExerciseFields.resolveMuscleGroupsWrite(winnerLegacy.first, w.muscleGroups, l.muscleGroups)
+        val sides = ExerciseFields.resolveSidesWrite(w.sides, winnerLegacy.second, l.sides)
+        StoredExerciseFields(
+            muscleGroups = groups.muscleGroups ?: l.muscleGroups,
+            place = w.place ?: l.place,
+            sides = sides.sides ?: l.sides,
+            tracking = w.tracking ?: l.tracking
+        )
+    }
+    // The canonical row may already be here (the insert below is then ignored): merge the old row into it,
+    // last writer wins on updated_at_ms, so a newer local edit or deletion isn't lost, and the result stays
+    // dirty if either row was. No-op when the canonical row is absent.
+    c.prepare(
+        """
+        UPDATE exercises SET
+            name = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN ? ELSE exercises.name END,
+            muscle_group = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.muscle_group ELSE exercises.muscle_group END,
+            accessory = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.accessory ELSE exercises.accessory END,
+            recommended_height = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.recommended_height ELSE exercises.recommended_height END,
+            recommended_rotation = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.recommended_rotation ELSE exercises.recommended_rotation END,
+            recommended_angle = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.recommended_angle ELSE exercises.recommended_angle END,
+            unilateral = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.unilateral ELSE exercises.unilateral END,
+            notes = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.notes ELSE exercises.notes END,
+            media_url = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.media_url ELSE exercises.media_url END,
+            allowed_heights = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.allowed_heights ELSE exercises.allowed_heights END,
+            allowed_rotations = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.allowed_rotations ELSE exercises.allowed_rotations END,
+            allowed_angles = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.allowed_angles ELSE exercises.allowed_angles END,
+            deleted_at_ms = CASE WHEN o.updated_at_ms > exercises.updated_at_ms THEN o.deleted_at_ms ELSE exercises.deleted_at_ms END,
+            muscle_groups = ?, place = ?, sides = ?, tracking = ?,
+            updated_at_ms = MAX(o.updated_at_ms, exercises.updated_at_ms),
+            dirty_sync = MAX(o.dirty_sync, exercises.dirty_sync)
+        FROM exercises AS o
+        WHERE exercises.id = ? AND o.id = ?
+        """.trimIndent()
+    ).useStmt { s ->
+        // The old row's name was set aside above; the canonical row takes the real one if the old row wins.
+        s.bindText(1, existingOld.name)
+        bindNullableText(s, 2, mergedFields?.muscleGroups?.let { ExerciseFields.encodeMuscleGroups(it) })
+        bindNullableText(s, 3, mergedFields?.place)
+        bindNullableText(s, 4, mergedFields?.sides)
+        bindNullableText(s, 5, mergedFields?.tracking)
+        s.bindText(6, newId)
+        s.bindText(7, oldId)
+        s.step()
+    }
     c.prepare(
         """
         INSERT OR IGNORE INTO exercises(
             id, name, muscle_group, accessory, recommended_height, recommended_rotation, recommended_angle,
-            unilateral, notes, media_url, updated_at_ms, dirty_sync,
-            allowed_heights, allowed_rotations, allowed_angles
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+            unilateral, notes, media_url, updated_at_ms,
+            allowed_heights, allowed_rotations, allowed_angles, deleted_at_ms, dirty_sync,
+            muscle_groups, place, sides, tracking
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, (SELECT dirty_sync FROM exercises WHERE id = ?),
+            (SELECT muscle_groups FROM exercises WHERE id = ?), (SELECT place FROM exercises WHERE id = ?),
+            (SELECT sides FROM exercises WHERE id = ?), (SELECT tracking FROM exercises WHERE id = ?))
         """.trimIndent()
     ).useStmt { s ->
         s.bindText(1, newId)
@@ -593,6 +662,27 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
         bindNullableText(s, 10, existingOld.mediaUrl)
         s.bindLong(11, existingOld.updatedAtMs)
         bindAllowedSets(s, 12, existingOld.toPublicExercise())
+        // A deleted local row stays deleted under the canonical id; the pull's LWW decides from there.
+        bindNullableLong(s, 15, existingOld.deletedAtMs)
+        // So does a dirty one stay dirty: the pull's LWW sees a local edit, and an edit made after the
+        // push was collected is still pushed (markPushedClean only clears rows up to the pushed stamp).
+        s.bindText(16, oldId)
+        // The catalog part 3 columns as stored (unset stays unset).
+        for (i in 17..20) s.bindText(i, oldId)
+        s.step()
+    }
+    // The canonical row keeps the local catalog bookkeeping (the pull then fills or keeps it).
+    c.prepare(
+        """
+        UPDATE exercises SET
+            catalog_key = (SELECT catalog_key FROM exercises WHERE id = ?),
+            catalog_rev = (SELECT catalog_rev FROM exercises WHERE id = ?),
+            catalog_hash = (SELECT catalog_hash FROM exercises WHERE id = ?)
+        WHERE id = ? AND catalog_key IS NULL
+        """.trimIndent()
+    ).useStmt { s ->
+        for (i in 1..3) s.bindText(i, oldId)
+        s.bindText(4, newId)
         s.step()
     }
     c.prepare("UPDATE set_logs SET exercise_id = ? WHERE exercise_id = ?").useStmt { s ->
@@ -631,11 +721,50 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
         s.bindText(2, oldId)
         s.step()
     }
+    // Move remembered per-lifter settings to the canonical ID (keeping the newer row per lifter and scope on
+    // collision) before the old exercise is deleted, which would otherwise cascade-delete them.
+    c.prepare(
+        """
+        DELETE FROM exercise_settings WHERE exercise_id = ? AND EXISTS (
+            SELECT 1 FROM exercise_settings o
+            WHERE o.exercise_id = ? AND o.user_id = exercise_settings.user_id AND o.scope = exercise_settings.scope
+              AND o.updated_at_ms > exercise_settings.updated_at_ms
+        )
+        """.trimIndent()
+    ).useStmt { s ->
+        s.bindText(1, newId)
+        s.bindText(2, oldId)
+        s.step()
+    }
+    c.prepare(
+        """
+        DELETE FROM exercise_settings WHERE exercise_id = ? AND EXISTS (
+            SELECT 1 FROM exercise_settings n
+            WHERE n.exercise_id = ? AND n.user_id = exercise_settings.user_id AND n.scope = exercise_settings.scope
+        )
+        """.trimIndent()
+    ).useStmt { s ->
+        s.bindText(1, oldId)
+        s.bindText(2, newId)
+        s.step()
+    }
+    c.prepare("UPDATE exercise_settings SET exercise_id = ? WHERE exercise_id = ?").useStmt { s ->
+        s.bindText(1, newId)
+        s.bindText(2, oldId)
+        s.step()
+    }
     c.prepare("DELETE FROM exercises WHERE id = ?").useStmt { s ->
         s.bindText(1, oldId)
         s.step()
     }
 }
+
+/** The record with the catalog part 3 columns as stored (null = no value yet). */
+private fun StoredExerciseSyncRecord.withStoredFields(f: StoredExerciseFields) =
+    copy(muscleGroups = f.muscleGroups, place = f.place, sides = f.sides, tracking = f.tracking)
+
+/** A managedHash: 64 lowercase hex digits. */
+private val HASH_PATTERN = Regex("^[0-9a-f]{64}$")
 
 suspend fun SwonalDatabase.applyPulledSync(
     pull: SyncPullResponse,
@@ -654,22 +783,49 @@ suspend fun SwonalDatabase.applyPulledSync(
         ).useStmt { it.step() }
     }
 
-    // 1. Exercises (match by name first so server canonical UUIDs win cleanly)
+    // 1. Exercises (match by name, then by catalog key, so server canonical UUIDs win cleanly)
     for (ex in pull.exercises) {
+        val hasId = c.prepare("SELECT 1 FROM exercises WHERE id = ?").useStmt { s ->
+            s.bindText(1, ex.id)
+            s.step()
+        }
         val existingIdByName = c.prepare("SELECT id FROM exercises WHERE name = ?").useStmt { s ->
             s.bindText(1, ex.name)
             if (s.step()) s.getText(0) else null
         }
-        if (existingIdByName != null && existingIdByName != ex.id) {
-            remapExerciseIdUnlocked(c, existingIdByName, ex.id)
+        // The same built-in held here under another id and name (e.g. renamed on one side): merge by key.
+        val existingIdByKey = if (!hasId && existingIdByName == null && !ex.catalogKey.isNullOrBlank()) {
+            c.prepare(
+                "SELECT id FROM exercises WHERE catalog_key = ? ORDER BY deleted_at_ms IS NOT NULL, updated_at_ms DESC LIMIT 1"
+            ).useStmt { s ->
+                s.bindText(1, ex.catalogKey!!)
+                if (s.step()) s.getText(0) else null
+            }
+        } else null
+        val localId = existingIdByName ?: existingIdByKey
+        if (localId != null && localId != ex.id) {
+            remapExerciseIdUnlocked(c, localId, ex.id)
         }
+        // Catalog part 3 fields: absent, null or invalid keeps the stored value (a new row stays unset).
+        // muscle_group stays muscle_groups[0] and unilateral stays sides != together, as on server-app.
+        val storedFields = c.prepare("SELECT muscle_groups, sides FROM exercises WHERE id = ?").useStmt { s ->
+            s.bindText(1, ex.id)
+            if (s.step()) {
+                ExerciseFields.decodeMuscleGroups(getNullableText(s, 0)).takeIf { it.isNotEmpty() } to
+                    ExerciseFields.sidesOrNull(getNullableText(s, 1))
+            } else null
+        }
+        val groupsWrite = ExerciseFields.resolveMuscleGroupsWrite(ex.muscleGroup, ex.muscleGroups, storedFields?.first)
+        val sidesWrite = ExerciseFields.resolveSidesWrite(ex.sides, ex.unilateral, storedFields?.second)
         c.prepare(
             """
             INSERT INTO exercises(
                 id, name, muscle_group, accessory, recommended_height, recommended_rotation, recommended_angle,
                 unilateral, notes, media_url, updated_at_ms, deleted_at_ms, dirty_sync,
-                allowed_heights, allowed_rotations, allowed_angles
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+                allowed_heights, allowed_rotations, allowed_angles,
+                catalog_key, catalog_rev, catalog_hash,
+                muscle_groups, place, sides, tracking
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = CASE WHEN $exWins THEN excluded.name ELSE exercises.name END,
                 muscle_group = CASE WHEN $exWins THEN excluded.muscle_group ELSE exercises.muscle_group END,
@@ -684,27 +840,46 @@ suspend fun SwonalDatabase.applyPulledSync(
                 allowed_rotations = CASE WHEN $exWins AND ? = 1 THEN excluded.allowed_rotations ELSE exercises.allowed_rotations END,
                 allowed_angles = CASE WHEN $exWins AND ? = 1 THEN excluded.allowed_angles ELSE exercises.allowed_angles END,
                 deleted_at_ms = CASE WHEN $exWins THEN excluded.deleted_at_ms ELSE exercises.deleted_at_ms END,
+                muscle_groups = CASE WHEN $exWins AND excluded.muscle_groups IS NOT NULL THEN excluded.muscle_groups ELSE exercises.muscle_groups END,
+                place = CASE WHEN $exWins AND excluded.place IS NOT NULL THEN excluded.place ELSE exercises.place END,
+                sides = CASE WHEN $exWins AND excluded.sides IS NOT NULL THEN excluded.sides ELSE exercises.sides END,
+                tracking = CASE WHEN $exWins AND excluded.tracking IS NOT NULL THEN excluded.tracking ELSE exercises.tracking END,
+                -- Catalog bookkeeping: key fill-only; rev and hash ride a winning write of the same key.
+                catalog_key = COALESCE(exercises.catalog_key, excluded.catalog_key),
+                catalog_rev = CASE WHEN $exWins AND excluded.catalog_rev IS NOT NULL
+                    AND (exercises.catalog_key IS NULL OR exercises.catalog_key = excluded.catalog_key)
+                    THEN excluded.catalog_rev ELSE exercises.catalog_rev END,
+                catalog_hash = CASE WHEN $exWins AND excluded.catalog_hash IS NOT NULL
+                    AND (exercises.catalog_key IS NULL OR exercises.catalog_key = excluded.catalog_key)
+                    THEN excluded.catalog_hash ELSE exercises.catalog_hash END,
                 updated_at_ms = CASE WHEN $exWins THEN excluded.updated_at_ms ELSE exercises.updated_at_ms END,
                 dirty_sync = CASE WHEN $exWins THEN 0 ELSE exercises.dirty_sync END
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, ex.id)
             s.bindText(2, ex.name)
-            s.bindText(3, ex.muscleGroup)
+            s.bindText(3, groupsWrite.muscleGroup ?: ex.muscleGroup)
             s.bindText(4, ex.accessory)
             s.bindInt(5, ex.recommendedHeight)
             s.bindInt(6, ex.recommendedRotation)
             s.bindInt(7, ex.recommendedAngle)
-            s.bindInt(8, if (ex.unilateral) 1 else 0)
+            s.bindInt(8, if (sidesWrite.unilateral ?: ex.unilateral) 1 else 0)
             bindNullableText(s, 9, ex.notes)
             bindNullableText(s, 10, ex.mediaUrl)
             s.bindLong(11, ex.updatedAtMs)
             bindNullableLong(s, 12, ex.deletedAtMs)
-            // Missing allowed* -> '' for brand-new rows; existing rows keep local sets (flags 16-18).
+            // Missing allowed* -> '' for brand-new rows; existing rows keep local sets (flags 23-25).
             bindAllowedSets(s, 13, ex.toPublicExercise())
-            s.bindInt(16, if (ex.allowedHeights != null) 1 else 0)
-            s.bindInt(17, if (ex.allowedRotations != null) 1 else 0)
-            s.bindInt(18, if (ex.allowedAngles != null) 1 else 0)
+            bindNullableText(s, 16, ex.catalogKey?.takeIf { it.isNotBlank() })
+            if (ex.catalogRev != null && ex.catalogRev >= 1) s.bindInt(17, ex.catalogRev) else s.bindNull(17)
+            bindNullableText(s, 18, ex.catalogHash?.takeIf { HASH_PATTERN.matches(it) })
+            bindNullableText(s, 19, groupsWrite.muscleGroups?.let { ExerciseFields.encodeMuscleGroups(it) })
+            bindNullableText(s, 20, ExerciseFields.placeOrNull(ex.place))
+            bindNullableText(s, 21, sidesWrite.sides)
+            bindNullableText(s, 22, ExerciseFields.trackingOrNull(ex.tracking))
+            s.bindInt(23, if (ex.allowedHeights != null) 1 else 0)
+            s.bindInt(24, if (ex.allowedRotations != null) 1 else 0)
+            s.bindInt(25, if (ex.allowedAngles != null) 1 else 0)
             s.step()
         }
     }
@@ -774,15 +949,18 @@ suspend fun SwonalDatabase.applyPulledSync(
         }
     }
 
-    // 3. Templates (LWW by updatedAtMs)
+    // 3. Templates (LWW by updatedAtMs). archived_at_ms follows the winner too, unless the sender
+    // predates archiving (field absent = ARCHIVED_UNKNOWN, ?12 = 0): then the local value stays.
     for (t in pull.templates) {
         val daysJson = SwonalJson.encodeToString(t.scheduleDays.filter { it in 0..6 }.distinct().sorted())
+        val archivedKnown = t.archivedAtMs == null || t.archivedAtMs >= 0
         c.prepare(
             """
             INSERT INTO workout_templates(
-                id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at, updated_at_ms, deleted_at_ms, dirty_sync
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at, updated_at_ms, deleted_at_ms, dirty_sync, archived_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
             ON CONFLICT(id) DO UPDATE SET
+                archived_at_ms = CASE WHEN $tplWins AND ?12 = 1 THEN excluded.archived_at_ms ELSE workout_templates.archived_at_ms END,
                 name = CASE WHEN $tplWins THEN excluded.name ELSE workout_templates.name END,
                 description = CASE WHEN $tplWins THEN excluded.description ELSE workout_templates.description END,
                 blocks_json = CASE WHEN $tplWins THEN excluded.blocks_json ELSE workout_templates.blocks_json END,
@@ -798,6 +976,8 @@ suspend fun SwonalDatabase.applyPulledSync(
             s.bindText(7, t.createdAt.ifBlank { IsoTime.nowIso() })
             s.bindText(8, t.updatedAt.ifBlank { IsoTime.nowIso() })
             s.bindLong(9, t.updatedAtMs); bindNullableLong(s, 10, t.deletedAtMs)
+            bindNullableLong(s, 11, t.archivedAtMs?.takeIf { archivedKnown })
+            s.bindInt(12, if (archivedKnown) 1 else 0)
             s.step()
         }
     }
@@ -918,7 +1098,7 @@ suspend fun SwonalDatabase.exportRestoreBundle(): RestoreBundleDto = withDb { c 
         }
     }
     val exercises = mutableListOf<StoredExerciseSyncRecord>()
-    c.prepare("SELECT id, name, muscle_group, accessory, recommended_height, recommended_rotation, recommended_angle, unilateral, notes, media_url, updated_at_ms, deleted_at_ms, allowed_heights, allowed_rotations, allowed_angles FROM exercises").useStmt { s ->
+    c.prepare("SELECT id, name, muscle_group, accessory, recommended_height, recommended_rotation, recommended_angle, unilateral, notes, media_url, updated_at_ms, deleted_at_ms, allowed_heights, allowed_rotations, allowed_angles, catalog_key, catalog_rev, catalog_hash, muscle_groups, place, sides, tracking FROM exercises").useStmt { s ->
         while (s.step()) {
             exercises += StoredExerciseSyncRecord(
                 id = s.getText(0), name = s.getText(1), muscleGroup = s.getText(2), accessory = s.getText(3),
@@ -927,23 +1107,26 @@ suspend fun SwonalDatabase.exportRestoreBundle(): RestoreBundleDto = withDb { c 
                 updatedAtMs = s.getLong(10), deletedAtMs = getNullableLong(s, 11),
                 allowedHeights = getAllowedList(s, 12, ArmPositionSets.HEIGHT_RANGE),
                 allowedRotations = getAllowedList(s, 13, ArmPositionSets.ROTATION_RANGE),
-                allowedAngles = getAllowedList(s, 14, ArmPositionSets.ANGLE_RANGE)
-            )
+                allowedAngles = getAllowedList(s, 14, ArmPositionSets.ANGLE_RANGE),
+                catalogKey = getNullableText(s, 15),
+                catalogRev = getNullableLong(s, 16)?.toInt(),
+                catalogHash = getNullableText(s, 17)
+            ).withStoredFields(readStoredExerciseFields(s, 18))
         }
     }
     val templates = mutableListOf<StoredTemplateSyncRecord>()
-    c.prepare("SELECT id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at, updated_at_ms, deleted_at_ms FROM workout_templates").useStmt { s ->
+    c.prepare("SELECT id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at, updated_at_ms, deleted_at_ms, archived_at_ms FROM workout_templates").useStmt { s ->
         while (s.step()) {
             val days = getNullableText(s, 5)?.let { runCatching { SwonalJson.decodeFromString<List<Int>>(it) }.getOrDefault(emptyList()) }.orEmpty()
             templates += StoredTemplateSyncRecord(
                 id = s.getText(0), userId = s.getText(1), name = s.getText(2), description = getNullableText(s, 3),
                 blocksJson = s.getText(4), scheduleDays = days, createdAt = s.getText(6), updatedAt = s.getText(7),
-                updatedAtMs = s.getLong(8), deletedAtMs = getNullableLong(s, 9)
+                updatedAtMs = s.getLong(8), deletedAtMs = getNullableLong(s, 9), archivedAtMs = getNullableLong(s, 10)
             )
         }
     }
     val sessions = mutableListOf<StoredSessionSyncRecord>()
-    c.prepare("SELECT id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms FROM workout_sessions").useStmt { s ->
+    c.prepare("SELECT id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms FROM workout_sessions WHERE prepared = 0").useStmt { s ->
         while (s.step()) {
             sessions += StoredSessionSyncRecord(
                 id = s.getText(0), userId = s.getText(1), templateId = getNullableText(s, 2),

@@ -1,6 +1,7 @@
 package com.swonal.kiosk.db
 
 import com.swonal.kiosk.model.Exercise
+import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.PersonalRecord
 import com.swonal.kiosk.model.QueuedWorkoutPayload
 import com.swonal.kiosk.model.SetLog
@@ -81,6 +82,17 @@ data class StoredUserSyncRecord(
     )
 }
 
+/** The catalog part 3 columns as stored; null = no value yet (see [com.swonal.kiosk.model.ExerciseFields]). */
+data class StoredExerciseFields(
+    val muscleGroups: List<String>?,
+    val place: String?,
+    val sides: String?,
+    val tracking: String?
+) {
+    val allUnset: Boolean get() = muscleGroups == null && place == null && sides == null && tracking == null
+    val anyUnset: Boolean get() = muscleGroups == null || place == null || sides == null || tracking == null
+}
+
 @Serializable
 data class StoredExerciseSyncRecord(
     val id: String,
@@ -99,7 +111,19 @@ data class StoredExerciseSyncRecord(
     // Rows read from the DB always carry lists, so pushes always send all three (even []).
     val allowedHeights: List<Int>? = null,
     val allowedRotations: List<Int>? = null,
-    val allowedAngles: List<Int>? = null
+    val allowedAngles: List<Int>? = null,
+    // Built-in catalog bookkeeping; null = absent (older peer) or none. Pull keeps the stored key
+    // (fill-only); rev and hash travel with a winning write of the same key.
+    val catalogKey: String? = null,
+    val catalogRev: Int? = null,
+    /** managedHash of the content the catalog last wrote to this row. */
+    val catalogHash: String? = null,
+    // Catalog part 3 fields, as stored: null = no value yet (absent from an older peer, or unset here).
+    // Pull: null or invalid keeps the stored value; a new row stays unset.
+    val muscleGroups: List<String>? = null,
+    val place: String? = null,
+    val sides: String? = null,
+    val tracking: String? = null
 ) {
     fun toPublicExercise(): Exercise = Exercise(
         id = id,
@@ -114,7 +138,13 @@ data class StoredExerciseSyncRecord(
         mediaUrl = mediaUrl,
         allowedHeights = allowedHeights.orEmpty(),
         allowedRotations = allowedRotations.orEmpty(),
-        allowedAngles = allowedAngles.orEmpty()
+        allowedAngles = allowedAngles.orEmpty(),
+        catalogKey = catalogKey,
+        catalogRev = catalogRev,
+        muscleGroups = ExerciseFields.effectiveMuscleGroups(muscleGroups, muscleGroup),
+        place = ExerciseFields.placeOrNull(place) ?: ExerciseFields.PLACE_TONAL,
+        sides = ExerciseFields.effectiveSides(sides, unilateral),
+        tracking = ExerciseFields.trackingOrNull(tracking) ?: ExerciseFields.TRACKING_REPS
     )
 }
 
@@ -129,8 +159,20 @@ data class StoredTemplateSyncRecord(
     val createdAt: String = "",
     val updatedAt: String = "",
     val updatedAtMs: Long = 0L,
-    val deletedAtMs: Long? = null
-)
+    val deletedAtMs: Long? = null,
+    /**
+     * When it was archived (hidden from the main list, not deleted); null = not archived. A peer
+     * that predates archiving leaves the field out: it then reads as [ARCHIVED_UNKNOWN] and the
+     * local value is kept (applyPulledSync), so a round trip through such a peer never drops it.
+     * Records built from this database always carry the stored value, never [ARCHIVED_UNKNOWN].
+     */
+    val archivedAtMs: Long? = ARCHIVED_UNKNOWN
+) {
+    companion object {
+        /** "The sender didn't say": the server also reads a negative value as absent. */
+        const val ARCHIVED_UNKNOWN = -1L
+    }
+}
 
 @Serializable
 data class StoredSessionSyncRecord(

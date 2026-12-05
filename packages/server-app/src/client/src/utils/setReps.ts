@@ -26,20 +26,148 @@ export interface RepConfirmRequest {
   setKey: string;
   /** The workout session it opened in; null before a Free Lift's first set (logging creates one). */
   sessionId: string | null;
+  /** `SetRepTracker.generation` when it opened: any set boundary since then invalidates it. */
+  generation: number;
+  /**
+   * The client's workout sequence when it opened (moves on a routine start or step, an exercise
+   * pick or a finish, at once, before the tracker resets): any change since then invalidates it.
+   */
+  workoutSeq: number;
+}
+
+/** What the client acts on from a stored set's POST /sets response. */
+export interface LoggedSetOutcome {
+  newPr: boolean;
+  /**
+   * The server rotated to the partner (also when it sent no weight for it because a newer pick or
+   * rotation overtook it: `partnerRotationSuperseded`), Work-In is on but this set made no rotation
+   * (`partnerTurnHeld`: e.g. another client's log of the same set rotated first), or that can't be
+   * ruled out (the body was unreadable): the attachment and weight for the next step are then not sent.
+   */
+  partnerRotation: boolean;
+}
+
+/**
+ * Reads a 2xx POST /sets body. The set is stored by then, so an unreadable body (`null`, e.g. the
+ * connection dropped mid-body) still counts as logged: no PR banner, and the conservative
+ * partner-rotation branch, since a rotation can't be ruled out.
+ */
+export function loggedSetOutcome(body: unknown): LoggedSetOutcome {
+  if (body === null || typeof body !== 'object') return { newPr: false, partnerRotation: true };
+  const b = body as {
+    newPr?: unknown;
+    partnerRotation?: unknown;
+    partnerRotationSuperseded?: unknown;
+    partnerTurnHeld?: unknown;
+  };
+  return {
+    newPr: b.newPr === true,
+    partnerRotation:
+      b.partnerRotation != null || b.partnerRotationSuperseded === true || b.partnerTurnHeld === true,
+  };
+}
+
+/**
+ * Whether a logged set may still advance or finish the routine it was logged in. Not when another
+ * workout started on this client meanwhile (`routineSeq` moved on), nor when the shared session is
+ * now another workout (replaced here or by another client): finishing would send weight off and
+ * skip rest to the machine and complete the old session, which clears the newer one on the server.
+ * No shared session (not reported yet, or completed elsewhere) doesn't stop it.
+ */
+export function isRoutineStillCurrent(
+  routineSeq: number,
+  currentSeq: number,
+  loggedSessionId: string,
+  sharedSessionId: string | null | undefined
+): boolean {
+  if (routineSeq !== currentSeq) return false;
+  return !sharedSessionId || sharedSessionId === loggedSessionId;
+}
+
+/** Where `singleFlight` keeps the call in flight and the set it is for (a React ref fits). */
+export interface InFlightSlot<T> {
+  current: { key: string; promise: Promise<T> } | null;
+}
+
+/**
+ * The set a "complete set" is for: the set key plus the tracker generation and the workout sequence
+ * when it was asked (what the log's `setLogGuard` checks).
+ */
+export function setLogKey(setKey: string, generation: number, workoutSeq: number): string {
+  return `${setKey}#${generation}#${workoutSeq}`;
+}
+
+/**
+ * Runs `run` unless a call for the same `key` is still in flight through `slot`; then it returns
+ * that call's promise instead. A second "complete set" (Send, Enter or voice) for a set that is
+ * still being logged would otherwise post it again: the held count is only reset once the POST
+ * returns. Both callers get what the one log did. A call for another key (the next set, once the
+ * first log reset the count) runs on its own, even while the earlier call finishes. Only the call
+ * that holds the slot frees it when it settles.
+ */
+export function singleFlight<T>(slot: InFlightSlot<T>, key: string, run: () => T | Promise<T>): Promise<T> {
+  if (slot.current && slot.current.key === key) return slot.current.promise;
+  let started: Promise<T>;
+  try {
+    started = Promise.resolve(run());
+  } catch (err) {
+    started = Promise.reject(err);
+  }
+  const tracked: Promise<T> = started.finally(() => {
+    if (slot.current?.promise === tracked) slot.current = null;
+  });
+  slot.current = { key, promise: tracked };
+  return tracked;
 }
 
 /**
  * Whether an open "No reps counted" prompt still belongs to the current set. Another client can
- * change the user or exercise, or finish the workout, while it is open; the count must not be
- * logged for the new set or into a new session.
+ * change the user or exercise, log the set, or finish the workout while it is open; the count must
+ * not be logged twice, for the new set or into a new session. `currentGeneration` is read from the
+ * tracker at confirm time: it changes synchronously when a set ends, before React re-renders the
+ * closed prompt.
  */
 export function isRepConfirmForSet(
   request: RepConfirmRequest | null,
   currentSetKey: string,
-  currentSessionId: string | null | undefined
+  currentSessionId: string | null | undefined,
+  currentGeneration: number
 ): boolean {
   if (request === null || request.setKey !== currentSetKey) return false;
+  if (request.generation !== currentGeneration) return false;
   return request.sessionId === null || request.sessionId === currentSessionId;
+}
+
+/**
+ * The set a log is for, fixed when the log starts: the set that opened the "No reps counted"
+ * prompt (`expected`), or, for any other log (a tap, voice, auto-log), the set current at that
+ * moment. Returns whether that set is still current, so a log checks it after each request and
+ * before the write. It ends at any set boundary: the tracker's generation (another client logged
+ * it, a workout ended or was replaced, user/step/exercise changed) or this client's workout
+ * sequence, which moves at once when a routine starts or steps, an exercise is picked or the
+ * workout is finished, while the tracker only resets once e.g. the routine's session request
+ * returns. A Free Lift's own session appearing is not a boundary, so a normal first set still logs.
+ */
+export function setLogGuard(
+  tracker: { readonly generation: number },
+  workoutSeq: { readonly current: number },
+  expected?: { generation: number; workoutSeq: number }
+): () => boolean {
+  const generation = expected?.generation ?? tracker.generation;
+  const seq = expected?.workoutSeq ?? workoutSeq.current;
+  return () => tracker.generation === generation && workoutSeq.current === seq;
+}
+
+/**
+ * Whether a change of the shared session (a `session_state` broadcast) ends the current set: the
+ * workout was completed (X → none) or replaced (X → Y), possibly by another client. A session
+ * appearing (none → X) is how a Free Lift's first set gets its session, so it keeps the held count.
+ */
+export function isWorkoutEnded(
+  previousSessionId: string | null | undefined,
+  nextSessionId: string | null | undefined
+): boolean {
+  return Boolean(previousSessionId) && previousSessionId !== (nextSessionId ?? null);
 }
 
 export type RepsDecision =
@@ -97,10 +225,19 @@ export class SetRepTracker {
   private baseline = 0;
   private lastBoardReps = 0;
   private key: string | null = null;
+  private gen = 0;
 
   /** Reps of the current set: what COMPLETED REPS shows and what a log without an explicit count stores. */
   get setReps(): number {
     return this.held;
+  }
+
+  /**
+   * Changes whenever the current set ends (`reset()`, or a `setKey` change). A prompt opened for a
+   * set carries it, and is not logged once it no longer matches. Mirrors the kiosk's tracker.
+   */
+  get generation(): number {
+    return this.gen;
   }
 
   /** Feed one telemetry frame; returns the current set's reps after it. */
@@ -120,6 +257,7 @@ export class SetRepTracker {
   reset(): void {
     this.baseline = this.lastBoardReps;
     this.held = 0;
+    this.gen += 1;
   }
 }
 

@@ -25,19 +25,27 @@ import {
 } from '../types';
 import { resolveAccessory } from '../utils/accessories';
 import { soundEngine } from '../utils/soundEngine';
-import { hexToRgba, WeightUnit } from '../utils/units';
+import { dynamicModeDefaultPct, hexToRgba, setWeightCommand, WeightUnit } from '../utils/units';
 import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
 import { findMissingExerciseId } from '../utils/missingExercise';
+import { applyCompletedSession } from '../utils/routineList';
 import { setPlanForStep } from '../utils/setPlan';
 import {
   autoLogReps,
   decideRepsToLog,
+  InFlightSlot,
   isLoggedForCurrentSet,
   isRepConfirmForSet,
+  isRoutineStillCurrent,
+  isWorkoutEnded,
+  loggedSetOutcome,
   LogSetResult,
   RepConfirmRequest,
   SetRepTracker,
   setKeyOf,
+  setLogGuard,
+  setLogKey,
+  singleFlight,
   trackSetReps,
 } from '../utils/setReps';
 
@@ -365,6 +373,23 @@ export function useSwonalState() {
     resetSetReps();
     setRepConfirm(null);
   }, [setKey, resetSetReps]);
+  // The shared session as last reported by the server (bootstrap or `session_state`).
+  const sharedSessionIdRef = useRef<string | null>(null);
+  /**
+   * Apply a new shared session id. A workout completed or replaced, here or by another client, ends
+   * the current set: its held reps and any open prompt belong to the old workout. A first Free Lift
+   * session appearing keeps them (`isWorkoutEnded`).
+   */
+  const applySharedSessionId = useCallback(
+    (nextSessionId: string | null | undefined) => {
+      if (isWorkoutEnded(sharedSessionIdRef.current, nextSessionId)) {
+        resetSetReps();
+        setRepConfirm(null);
+      }
+      sharedSessionIdRef.current = nextSessionId ?? null;
+    },
+    [resetSetReps]
+  );
 
   const symmetryMetrics: SymmetryMetrics = useMemo(() => {
     const leftPos = telemetry.left_cable.position ?? 0;
@@ -489,6 +514,7 @@ export function useSwonalState() {
     setExercises(data.exercises);
     setExercisesLoaded(true);
     setTemplates(data.templates);
+    applySharedSessionId(data.sessionState?.activeSessionId);
     setSessionState(data.sessionState);
     setDaemonConnected(data.daemonConnected);
 
@@ -496,7 +522,7 @@ export function useSwonalState() {
       const bench = data.exercises.find((e) => e.name === 'Bench Press') ?? data.exercises[0];
       setSelectedExerciseId(bench.id);
     }
-  }, [selectedExerciseId]);
+  }, [selectedExerciseId, applySharedSessionId]);
 
   const refreshUserHistory = useCallback(async (userId: string) => {
     if (!userId) return;
@@ -734,6 +760,7 @@ export function useSwonalState() {
           } else if (msg.type === 'daemon_status') {
             setDaemonConnected(Boolean(msg.connected));
           } else if (msg.type === 'session_state') {
+            applySharedSessionId((msg.state as SharedSessionState | undefined)?.activeSessionId);
             setSessionState(msg.state);
           } else if (msg.type === 'workout_queued') {
             setSessionState((prev) => ({ ...prev, queuedWorkout: msg.workout }));
@@ -801,16 +828,13 @@ export function useSwonalState() {
   // Motor Actions
   const setWeight = useCallback(
     (weightLb: number, profile: DynamicMode = telemetry.profile_mode, modifierPct = telemetry.modifier_pct) => {
-      const clamped = Math.min(200, Math.max(5, Math.round(weightLb * 2) / 2));
-      const multiplier = 1 + (profile === 'eccentric' || profile === 'chains' ? modifierPct / 100 : 0);
-      const safeTarget =
-        clamped * multiplier > 200 ? Math.floor((200 / multiplier) * 2) / 2 : clamped;
+      const { weight_lb, modifier_pct } = setWeightCommand(weightLb, profile, modifierPct);
 
       sendWs({
         type: 'set_weight',
-        weight_lb: safeTarget,
+        weight_lb,
         profile,
-        modifier_pct: profile === 'standard' || profile === 'spotter' || profile === 'burnout' ? 0 : modifierPct,
+        modifier_pct,
       });
     },
     [sendWs, telemetry.profile_mode, telemetry.modifier_pct]
@@ -831,8 +855,7 @@ export function useSwonalState() {
 
   const setWeightMode = useCallback(
     (mode: DynamicMode, modifierPct?: number) => {
-      const defaultPct = mode === 'eccentric' || mode === 'chains' ? 25 : 0;
-      setWeight(telemetry.target_weight_lb, mode, modifierPct ?? defaultPct);
+      setWeight(telemetry.target_weight_lb, mode, modifierPct ?? dynamicModeDefaultPct(mode));
     },
     [setWeight, telemetry.target_weight_lb]
   );
@@ -992,8 +1015,17 @@ export function useSwonalState() {
   );
 
   const logCompletedSet = useCallback(
-    async (repsOverride?: number, rpe?: number | null): Promise<LogSetResult> => {
+    async (
+      repsOverride?: number,
+      rpe?: number | null,
+      /** From the "No reps counted" prompt: the set that opened it; only logged while it is current. */
+      expected?: { generation: number; workoutSeq: number }
+    ): Promise<LogSetResult> => {
       if (!activeUser || !activeExercise) return 'not_logged';
+      // The set this log is for: the prompt's, or the current one now (taken before any await, and in
+      // the same tick as completeSet's single-flight key). If it ends while a request runs (another
+      // client logs it, a routine starts, the exercise changes), this log applies nothing.
+      const isSameSet = setLogGuard(setRepTrackerRef.current, workoutStartSeqRef, expected);
       // The routine this set belongs to: if another starts (or this one moves on) while the set is
       // logged, its result mustn't advance or set the attachment and weight over the newer one.
       const routineSeq = workoutStartSeqRef.current;
@@ -1012,6 +1044,8 @@ export function useSwonalState() {
           rpe: rpe ?? null,
           setKey,
           sessionId: sessionState.activeSessionId ?? null,
+          generation: setRepTrackerRef.current.generation,
+          workoutSeq: workoutStartSeqRef.current,
         });
         return 'needs_reps';
       }
@@ -1026,11 +1060,22 @@ export function useSwonalState() {
         });
         if (sResp.ok) {
           const sess = (await sResp.json()) as WorkoutSession;
+          // The set ended while the session was created (another client logged it, a routine
+          // started): log nothing, and don't put this Free Lift session over the newer workout's on
+          // this client. The server's session_state broadcast stays the source of truth.
+          if (!isSameSet()) {
+            return 'set_changed';
+          }
           sessionId = sess.id;
           setSessionState((prev) => ({ ...prev, activeSessionId: sess.id }));
         }
       }
       if (!sessionId) return 'not_logged';
+      // Once more right before the write (after any Free Lift session request): narrows the window in
+      // which the set can be logged elsewhere. Closing it fully needs the server to reject a duplicate.
+      if (!isSameSet()) {
+        return 'set_changed';
+      }
 
       const resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/sets`, {
         method: 'POST',
@@ -1053,10 +1098,9 @@ export function useSwonalState() {
       if (!resp.ok) return 'not_logged';
       // Logged (counted, entered or auto-logged): the next set starts at 0.
       resetSetReps();
-      const result = (await resp.json()) as {
-        newPr: boolean;
-        partnerRotation: { rotatedToUserId: string; targetWeightLb: number } | null;
-      };
+      // The set is stored: a body that can't be read must not report it as not logged (that invites
+      // a duplicate retry). It is then treated as no PR and a possible partner rotation.
+      const result = loggedSetOutcome(await resp.json().catch(() => null));
 
       if (result.newPr) {
         soundEngine.playPersonalRecord(activeProviderId, activeUser.id);
@@ -1084,8 +1128,12 @@ export function useSwonalState() {
         soundEngine.playSetComplete(activeProviderId, activeUser.id);
       }
 
-      // Advance routine step if running a structured workout
-      if (routineSteps.length > 0 && routineSeq === workoutStartSeqRef.current) {
+      // Advance routine step if running a structured workout, unless another workout took over
+      // while the set was logged (here, or the shared session replaced by another client).
+      if (
+        routineSteps.length > 0 &&
+        isRoutineStillCurrent(routineSeq, workoutStartSeqRef.current, sessionId, sharedSessionIdRef.current)
+      ) {
         workoutStartSeqRef.current += 1;
         const nextIdx = currentStepIdx + 1;
         if (nextIdx < routineSteps.length) {
@@ -1094,7 +1142,8 @@ export function useSwonalState() {
           setSelectedExerciseId(nextStep.exerciseId);
           // On a partner rotation nothing is sent, as on main: resistance may already be back on for
           // the next lifter, and telemetry can't show that in time. Changing the attachment safely
-          // there needs the web-runtime gate (follow-up). The server already set the weight.
+          // there needs the web-runtime gate (follow-up). The server already set the weight. Also
+          // when the response body was unreadable: a rotation can't be ruled out then.
           if (!result.partnerRotation) {
             const ex = exercises.find((e) => e.id === nextStep.exerciseId);
             if (ex) sendWs({ type: 'set_accessory', accessory: resolveAccessory(ex.accessory, nextStep.accessory) });
@@ -1120,18 +1169,22 @@ export function useSwonalState() {
           setActiveTemplateName(null);
           setRoutineSteps([]);
           setCurrentStepIdx(0);
+          // The set is stored: a failure from here on must not report it as not logged.
           const completeResp = await fetch(
             `/api/sessions/${encodeURIComponent(sessionId)}/complete`,
             { method: 'POST' }
-          );
-          if (completeResp.ok) {
-            const completed = (await completeResp.json()) as WorkoutSession;
+          ).catch(() => null);
+          const completed = completeResp?.ok
+            ? ((await completeResp.json().catch(() => null)) as WorkoutSession | null)
+            : null;
+          if (completed) {
             setLastCompletedWorkoutSummary(buildWorkoutSummary(completed, sessionPrs));
+            setTemplates((prev) => applyCompletedSession(prev, completed));
           }
         }
       }
 
-      await refreshUserHistory(activeUser.id);
+      await refreshUserHistory(activeUser.id).catch(() => undefined);
       return 'logged';
     },
     [
@@ -1154,6 +1207,29 @@ export function useSwonalState() {
     ]
   );
 
+  // Every "complete set" except the prompt's confirmation (the Log Set buttons, voice and coach
+  // actions, the routine auto-log) goes through one single-flight slot per set: a second request for
+  // a set that is still being logged (a double tap, Send then Enter, a tap during the auto-log) gets
+  // that log's result instead of posting the set again, since the held count is only reset once the
+  // POST returns. Keyed like the log's guard (set, generation, workout sequence when asked): once
+  // the first log reset the count, a request for the next set logs that set, even while the first
+  // log is still finishing.
+  const completeSetInFlightRef = useRef<InFlightSlot<LogSetResult>['current']>(null);
+  const logSetOnce = useCallback(
+    (log: () => Promise<LogSetResult>) =>
+      singleFlight(
+        completeSetInFlightRef,
+        setLogKey(setKey, setRepTrackerRef.current.generation, workoutStartSeqRef.current),
+        log
+      ),
+    [setKey]
+  );
+  /** Log the current set (`rpe` from the companion), or open the rep prompt when nothing was counted. */
+  const completeSet = useCallback(
+    (rpe?: number | null) => logSetOnce(() => logCompletedSet(undefined, rpe)),
+    [logSetOnce, logCompletedSet]
+  );
+
   /**
    * "No reps counted" prompt: log the entered count (with any RPE from the original tap), only for
    * the set that opened the prompt. Another client may have changed the user or exercise meanwhile.
@@ -1163,8 +1239,13 @@ export function useSwonalState() {
       const request = repConfirm;
       setRepConfirm(null);
       if (!request) return 'not_logged';
-      if (!isRepConfirmForSet(request, setKey, sessionState.activeSessionId)) return 'set_changed';
-      return logCompletedSet(reps, request.rpe);
+      // The generation comes from the tracker, not React state: a matching `set_logged` broadcast
+      // resets it synchronously, before the closed prompt is rendered, so this can't log the set twice.
+      const generation = setRepTrackerRef.current.generation;
+      if (!isRepConfirmForSet(request, setKey, sessionState.activeSessionId, generation)) {
+        return 'set_changed';
+      }
+      return logCompletedSet(reps, request.rpe, request);
     },
     [repConfirm, setKey, sessionState.activeSessionId, logCompletedSet]
   );
@@ -1200,6 +1281,7 @@ export function useSwonalState() {
       if (resp.ok) {
         const completed = (await resp.json()) as WorkoutSession;
         setLastCompletedWorkoutSummary(buildWorkoutSummary(completed, sessionPrs));
+        setTemplates((prev) => applyCompletedSession(prev, completed));
       }
     }
     resetSetReps();
@@ -1437,9 +1519,9 @@ export function useSwonalState() {
     autoLogCallbackRef.current = (setReps: number) => {
       if (!activeTemplateName || !currentStep) return;
       const reps = autoLogReps(setReps, currentStep.targetReps);
-      if (reps != null) void logCompletedSet(reps);
+      if (reps != null) void logSetOnce(() => logCompletedSet(reps));
     };
-  }, [activeTemplateName, currentStep, logCompletedSet]);
+  }, [activeTemplateName, currentStep, logSetOnce, logCompletedSet]);
 
   // Spotify Web Playback SDK (opt-in) — registers this browser as "Swonal Web Player"
   // when enabled. librespot ("Tonal Gym") remains the default without loading third-party DRM.
@@ -1625,7 +1707,7 @@ export function useSwonalState() {
     startWorkoutTemplate,
     stepRoutine,
     logCompletedSet,
-    completeSet: logCompletedSet,
+    completeSet,
     setRepCount,
     resetReps,
     repConfirm,

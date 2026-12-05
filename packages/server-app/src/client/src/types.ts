@@ -29,6 +29,16 @@ export interface Exercise {
   unilateral: boolean;
   notes?: string | null;
   mediaUrl?: string | null;
+  /** Every muscle group the move works, main one (muscleGroup) first. Missing from older builds. */
+  muscleGroups?: string[];
+  /** off-tonal: done away from the machine (e.g. Push-Up). */
+  place?: 'tonal' | 'off-tonal';
+  /** alternating: one side then the other, rep by rep; one-side: all reps on one side. unilateral = not together. */
+  sides?: 'together' | 'alternating' | 'one-side';
+  tracking?: 'reps' | 'time';
+  /** Built-in catalog key (packages/catalog); null = the user's own exercise. */
+  catalogKey?: string | null;
+  catalogRev?: number | null;
 }
 
 export interface WorkoutBlockItem {
@@ -40,6 +50,8 @@ export interface WorkoutBlockItem {
   targetWeightLb: number;
   /** HANDLES / BAR / ROPE for this item; null/absent = the lifter's default, else the exercise's own. */
   accessory?: AccessoryType | null;
+  /** Kiosk "AUTO" starting weight; the kiosk picks the lifter's first-time weight. */
+  autoWeight?: boolean;
 }
 
 export interface WorkoutBlock {
@@ -57,6 +69,10 @@ export interface WorkoutTemplate {
   blocks: WorkoutBlock[];
   scheduleDays?: number[];
   createdAt: string;
+  /** Set when archived: hidden from the main routine list, still startable, restorable. */
+  archivedAt?: string | null;
+  /** When a session using this routine was last completed (for the "Recently done" sort). */
+  lastCompletedAt?: string | null;
 }
 
 export interface PersonalRecord {

@@ -33,6 +33,7 @@ class BLEHandleManager:
         )
         self.clients: list[BleakClient] = []
         self._tasks: list[asyncio.Task] = []
+        self._task_by_mac: dict[str, asyncio.Task] = {}
         self._running = False
         # Per-device button state keyed by sender so simultaneous handle presses never collide
         self._device_states: dict[str, dict[str, Any]] = {}
@@ -57,9 +58,16 @@ class BLEHandleManager:
             logger.info("No BLE accessories configured. Skipping BLE scanner.")
             return
 
+        # start() runs again on every Switch to Custom Mode, including a retry after a motor
+        # error while the listeners are still up: one listener per accessory, not one per call.
+        self._tasks = [t for t in self._tasks if not t.done()]
         for mac in active_macs:
+            running = self._task_by_mac.get(mac)
+            if running is not None and not running.done():
+                continue
             task = asyncio.create_task(self._connect_and_listen(mac))
             self._tasks.append(task)
+            self._task_by_mac[mac] = task
 
     async def _connect_and_listen(self, mac: str) -> None:
         if BleakClient is None:
@@ -196,17 +204,20 @@ class BLEHandleManager:
                 st["pending_single_handle"] = None
         self._device_states.clear()
 
-        for task in self._tasks:
+        # Take the tasks and clients out of the tracking before any await: a start() that runs
+        # while this waits (an overlapping Switch to Custom Mode) then starts and keeps its own.
+        tasks, self._tasks = self._tasks, []
+        self._task_by_mac.clear()
+        clients, self.clients = list(self.clients), []
+        for task in tasks:
             if not task.done():
                 task.cancel()
-        if self._tasks:
-            await asyncio.gather(*self._tasks, return_exceptions=True)
-        self._tasks.clear()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
-        for client in list(self.clients):
+        for client in clients:
             try:
                 if client.is_connected:
                     await client.disconnect()
             except Exception as exc:
                 logger.warning("Failed disconnecting BLE client: %s", exc)
-        self.clients.clear()

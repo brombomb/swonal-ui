@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Outline
 import android.graphics.drawable.ClipDrawable
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.LayerDrawable
 import android.media.AudioManager
@@ -40,6 +41,7 @@ import com.swonal.kiosk.databinding.ActivityKioskBinding
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmAlignmentHelper
 import com.swonal.kiosk.model.ArmPositionSets
+import com.swonal.kiosk.model.AutoCompleteSetTimer
 import com.swonal.kiosk.model.ArmAlignmentStatus
 import com.swonal.kiosk.model.ArmPositions
 import com.swonal.kiosk.model.ArmSetupDiagram
@@ -67,10 +69,15 @@ import com.swonal.kiosk.ui.dialogs.MusicPickerDialog
 import com.swonal.kiosk.ui.dialogs.PostWorkoutSummaryDialog
 import com.swonal.kiosk.ui.dialogs.ProfileStyleDialog
 import com.swonal.kiosk.ui.dialogs.RepCountDialog
+import com.swonal.kiosk.ui.dialogs.showRepPromptClosedNotice
+import com.swonal.kiosk.ui.dialogs.SafetyDisclaimerDialog
 import com.swonal.kiosk.ui.dialogs.SwocialDialog
 import com.swonal.kiosk.ui.dialogs.WeightKeypadDialog
 import com.swonal.kiosk.ui.dialogs.WorkoutLibraryDialog
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -119,6 +126,8 @@ class MainActivity : AppCompatActivity() {
     private var lastAccessory: String = ""
     private var confirmedAccessoryExerciseId: String? = null
     private var confirmedAccessoryName: String? = null
+    /** Lifter who confirmed the attachment: another lifter (Work-In handover, profile switch) confirms again. */
+    private var confirmedAccessoryUserId: String? = null
     private var lastModeKey: String = ""
     private var lastSymStatus: SymmetryStatus? = null
     private var lastSymBadgeText: String = ""
@@ -137,6 +146,15 @@ class MainActivity : AppCompatActivity() {
 
     /** Startup release of a stale daemon maintenance lock; a power action waits for it before locking. */
     private var startupLockReleaseJob: kotlinx.coroutines.Job? = null
+    private var pendingAutoUpdateInfo: com.swonal.kiosk.net.AppUpdateInfo? = null
+    private var lastObservedWeightEngaged: Boolean = false
+    private var lastObservedAuthRequired: Boolean = false
+
+    // Auto-Complete Set countdown on the Complete & Log Set button
+    private var completeSetIdleBg: Drawable? = null
+    private var completeSetCountdownBg: LayerDrawable? = null
+    private var lastAutoCompleteActive: Boolean = false
+    private var lastAutoCompleteLabel: String = ""
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -167,6 +185,12 @@ class MainActivity : AppCompatActivity() {
         syncDeviceVolumeSlider()
 
         app.repository.start()
+        supportFragmentManager.setFragmentResultListener(
+            SafetyDisclaimerDialog.RESULT_KEY_ACCEPTED,
+            this
+        ) { _, _ ->
+            maybeShowPendingAutoUpdate()
+        }
         observeStateFlows()
         renderBootMotorNotice()
         // The boot hook records its result after its root commands finish, which can be long after
@@ -216,6 +240,21 @@ class MainActivity : AppCompatActivity() {
             }
         }
         scheduleAutoUpdateCheck()
+        maybeShowSafetyDisclaimer()
+    }
+
+    private fun maybeShowSafetyDisclaimer() {
+        if (
+            !app.prefs.hasAcceptedSafetyDisclaimer &&
+            !app.repository.isWeightCurrentlyEngaged() &&
+            !app.repository.uiStateFlow.value.authRequired &&
+            !isFinishing &&
+            !isDestroyed
+        ) {
+            showDialogOnce("safety_disclaimer") {
+                SafetyDisclaimerDialog.newInstance(requireAcceptance = true)
+            }
+        }
     }
 
     private fun scheduleAutoUpdateCheck() {
@@ -223,18 +262,25 @@ class MainActivity : AppCompatActivity() {
             kotlinx.coroutines.delay(8_000L)
             val result = com.swonal.kiosk.net.AppUpdateManager.checkForUpdate()
             if (result is com.swonal.kiosk.net.UpdateCheckResult.UpdateAvailable) {
-                val info = result.info
-                if (
-                    com.swonal.kiosk.net.AppUpdateManager.dismissedVersionInSession != info.versionName &&
-                    !app.repository.isWeightCurrentlyEngaged() &&
-                    !app.repository.uiStateFlow.value.authRequired &&
-                    !isFinishing &&
-                    !isDestroyed
-                ) {
-                    showDialogOnce("app_update") {
-                        com.swonal.kiosk.ui.dialogs.UpdateDialog.newInstance(info)
-                    }
-                }
+                pendingAutoUpdateInfo = result.info
+                maybeShowPendingAutoUpdate()
+            }
+        }
+    }
+
+    private fun maybeShowPendingAutoUpdate() {
+        val info = pendingAutoUpdateInfo ?: return
+        if (
+            app.prefs.hasAcceptedSafetyDisclaimer &&
+            com.swonal.kiosk.net.AppUpdateManager.dismissedVersionInSession != info.versionName &&
+            !app.repository.isWeightCurrentlyEngaged() &&
+            !app.repository.uiStateFlow.value.authRequired &&
+            !isFinishing &&
+            !isDestroyed
+        ) {
+            pendingAutoUpdateInfo = null
+            showDialogOnce("app_update") {
+                com.swonal.kiosk.ui.dialogs.UpdateDialog.newInstance(info)
             }
         }
     }
@@ -563,7 +609,7 @@ class MainActivity : AppCompatActivity() {
             showDialogOnce("swocial") { SwocialDialog() }
         }
         binding.btnHistory.setOnClickListener {
-            showDialogOnce("history") { com.swonal.kiosk.ui.dialogs.HistoryDialog() }
+            com.swonal.kiosk.ui.history.HistoryEntry.show(supportFragmentManager, app)
         }
         binding.btnQuickPrefs.setOnClickListener { anchor ->
             KioskPopups.showQuickPreferences(
@@ -575,7 +621,7 @@ class MainActivity : AppCompatActivity() {
                 onOpenWebPath = { path, title ->
                     when (path) {
                         "/settings" -> showDialogOnce("app_settings") { com.swonal.kiosk.ui.dialogs.AppSettingsDialog() }
-                        "/history" -> showDialogOnce("history") { com.swonal.kiosk.ui.dialogs.HistoryDialog() }
+                        "/history" -> com.swonal.kiosk.ui.history.HistoryEntry.show(supportFragmentManager, app)
                         "/admin" -> showDialogOnce("admin") { com.swonal.kiosk.ui.dialogs.AdminDialog() }
                         else -> openServerWebPath(path, title)
                     }
@@ -659,9 +705,10 @@ class MainActivity : AppCompatActivity() {
         binding.btnArmSync.setOnClickListener { openArmGuide(binding.btnArmInfo) }
         binding.btnArmInfo.setOnClickListener { anchor -> openArmGuide(anchor) }
         val confirmAttachment: (String) -> Unit = { acc ->
-            val curExId = repo.uiStateFlow.value.activeExercise?.id
-            confirmedAccessoryExerciseId = curExId
+            val curUi = repo.uiStateFlow.value
+            confirmedAccessoryExerciseId = curUi.activeExercise?.id
             confirmedAccessoryName = acc
+            confirmedAccessoryUserId = curUi.activeUser?.id
             lastAccessory = ""
             repo.setAccessory(acc)
             renderAccessoryButtonsIfChanged(acc)
@@ -712,7 +759,7 @@ class MainActivity : AppCompatActivity() {
         binding.overloadReadyPill.setOnClickListener {
             val sug = repo.uiStateFlow.value.overloadSuggestion ?: return@setOnClickListener
             if (sug.ready && sug.recommendedWeightLb >= Units.MIN_WEIGHT_LB) {
-                repo.setWeight(sug.recommendedWeightLb, allowWhileEngaged = false)
+                repo.setWeight(sug.recommendedWeightLb, allowWhileEngaged = false, byLifter = true)
             }
         }
 
@@ -721,6 +768,7 @@ class MainActivity : AppCompatActivity() {
 
         // Set Control Deck
         binding.btnCompleteSet.setOnClickListener { repo.logCompletedSet() }
+        binding.btnCancelAutoComplete.setOnClickListener { repo.cancelAutoComplete() }
         binding.btnFinishWorkout.setOnClickListener { repo.finishWorkout() }
         binding.btnModeStandard.setOnClickListener { repo.setDynamicMode("standard") }
         binding.btnModeEccentric.setOnClickListener { repo.setDynamicMode("eccentric") }
@@ -847,6 +895,7 @@ class MainActivity : AppCompatActivity() {
             binding.overloadReadyPill,
             binding.btnEnableSpotterAlert,
             binding.btnCompleteSet,
+            binding.btnCancelAutoComplete,
             binding.btnFinishWorkout,
             binding.btnModeStandard,
             binding.btnModeEccentric,
@@ -893,6 +942,28 @@ class MainActivity : AppCompatActivity() {
                 launch {
                     repo.telemetryFlow.collect { frame ->
                         renderTelemetryHotPath(frame, repo.uiStateFlow.value)
+                        val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
+                        if (lastObservedWeightEngaged && !engagedNow) {
+                            if (!app.prefs.hasAcceptedSafetyDisclaimer) {
+                                maybeShowSafetyDisclaimer()
+                            }
+                            maybeShowPendingAutoUpdate()
+                        }
+                        lastObservedWeightEngaged = engagedNow
+                    }
+                }
+
+                // 1a. Local fail-safe telemetry disengagement re-check for safety disclaimer & pending updates
+                launch {
+                    repo.localDaemon.localTelemetry.collect { frame ->
+                        val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
+                        if (lastObservedWeightEngaged && !engagedNow) {
+                            if (!app.prefs.hasAcceptedSafetyDisclaimer) {
+                                maybeShowSafetyDisclaimer()
+                            }
+                            maybeShowPendingAutoUpdate()
+                        }
+                        lastObservedWeightEngaged = engagedNow
                     }
                 }
 
@@ -913,6 +984,13 @@ class MainActivity : AppCompatActivity() {
                 launch {
                     repo.uiStateFlow.collect { ui ->
                         renderDiscreteUiState(ui, repo.telemetryFlow.value)
+                        if (lastObservedAuthRequired && !ui.authRequired) {
+                            if (!app.prefs.hasAcceptedSafetyDisclaimer) {
+                                maybeShowSafetyDisclaimer()
+                            }
+                            maybeShowPendingAutoUpdate()
+                        }
+                        lastObservedAuthRequired = ui.authRequired
                     }
                 }
 
@@ -933,10 +1011,50 @@ class MainActivity : AppCompatActivity() {
                                 Toast.makeText(this@MainActivity, effect.message, Toast.LENGTH_SHORT).show()
                             }
                             is KioskEffect.ConfirmReps -> {
-                                showDialogOnce("rep_count") { RepCountDialog.newInstance(effect.suggestedReps) }
+                                val open = supportFragmentManager.findFragmentByTag("rep_count") as? RepCountDialog
+                                if (open != null && open.promptId != effect.promptId) {
+                                    // An older prompt's dialog is still up (its close is posted but
+                                    // hasn't run): refuse this newer prompt, as a second dialog
+                                    // can't be shown over it. The old dialog then closes itself
+                                    // (it is no longer the open prompt) and logs nothing.
+                                    repo.closeRepPrompt(effect.promptId)
+                                } else {
+                                    showDialogOnce("rep_count") {
+                                        RepCountDialog.newInstance(effect.suggestedReps, effect.promptId)
+                                    }
+                                }
+                            }
+                            is KioskEffect.DismissRepPrompt -> {
+                                // Its set ended elsewhere (a phone's log, the workout's end), or the
+                                // weight may be coming on: it is modal and must not cover WEIGHT OFF.
+                                // A show() just queued (ConfirmReps right before) is committed first,
+                                // so the lookup finds it. Posted, never run inline: this collector
+                                // runs on Main.immediate, so an effect emitted from inside a fragment
+                                // transaction (the dialog's own safety close in onStart, while its
+                                // show() is executing) would otherwise flush the FragmentManager
+                                // re-entrantly, which throws. A posted message runs after the
+                                // transaction (and after the show() commit already queued). Only
+                                // this prompt's dialog: a newer prompt's (another id) is left open.
+                                val promptId = effect.promptId
+                                window.decorView.post { dismissRepPromptDialog(promptId) }
                             }
                         }
                     }
+                }
+
+                // 5. Auto-Complete countdown label and drain. With the cables still, telemetry frames
+                // repeat and the StateFlow drops them, so nothing else redraws it: tick it while a
+                // countdown is showing. Display only; the repository decides when it runs out.
+                launch {
+                    repo.uiStateFlow
+                        .map { it.autoCompleteCountdown != null && it.hardwareConnected }
+                        .distinctUntilChanged()
+                        .collectLatest { showing ->
+                            while (showing) {
+                                renderAutoCompleteCountdown(repo.uiStateFlow.value)
+                                delay(AUTO_COMPLETE_REFRESH_MS)
+                            }
+                        }
                 }
             }
         }
@@ -1005,6 +1123,50 @@ class MainActivity : AppCompatActivity() {
         renderArmAlignmentBadgeIfChanged(frame, ui)
         renderAccessoryButtonsIfChanged(frame.accessory)
         renderDynamicModeButtonsIfChanged(frame.profileMode, frame.modifierPct, frame.targetWeightLb, unit)
+        renderAutoCompleteCountdown(ui)
+    }
+
+    /**
+     * Auto-Complete Set countdown: the Complete & Log Set button drains (a dark overlay grows from
+     * the right) and reads "Logging set in Ns"; the ✕ next to it cancels. Driven from the 30Hz hot
+     * path and a short tick while it shows (progress) and discrete state (start/stop), with diffed
+     * text/background writes.
+     */
+    private fun renderAutoCompleteCountdown(ui: KioskUiState) {
+        val cd = ui.autoCompleteCountdown?.takeIf { ui.hardwareConnected }
+        val active = cd != null
+        if (active != lastAutoCompleteActive) {
+            lastAutoCompleteActive = active
+            if (active && binding.btnCompleteSet.width > 0) {
+                // Keep the button from changing width as the label changes.
+                binding.btnCompleteSet.minWidth = binding.btnCompleteSet.width
+            }
+            binding.btnCompleteSet.background = if (active) completeSetCountdownBg else completeSetIdleBg
+            binding.btnCancelAutoComplete.visibility = if (active) View.VISIBLE else View.GONE
+            if (!active) {
+                binding.btnCompleteSet.text = COMPLETE_SET_LABEL
+                lastAutoCompleteLabel = ""
+            }
+        }
+        if (cd == null) return
+        val now = AutoCompleteSetTimer.nowMs()
+        completeSetCountdownBg?.setLevel((cd.elapsedFraction(now) * 10000f).roundToInt())
+        val label = "Logging set in ${cd.secondsRemaining(now)}s"
+        if (label != lastAutoCompleteLabel) {
+            lastAutoCompleteLabel = label
+            binding.btnCompleteSet.text = label
+        }
+    }
+
+    private fun createCountdownButtonDrawable(p: SwonalPalette, d: Float, radiusDp: Float): LayerDrawable {
+        val base = p.accentPillDrawable(d, radiusDp, interactive = false)
+        val overlay = GradientDrawable().apply {
+            setColor(0x59000000)
+            cornerRadius = radiusDp * d
+        }
+        // Drains from the right as the countdown runs.
+        val drain = ClipDrawable(overlay, Gravity.RIGHT, ClipDrawable.HORIZONTAL)
+        return LayerDrawable(arrayOf(base, drain))
     }
 
     private fun renderVbtHotPath(vbt: VbtMetrics, ui: KioskUiState) {
@@ -1084,10 +1246,11 @@ class MainActivity : AppCompatActivity() {
     private fun findTodayScheduledRoutine(ui: KioskUiState): com.swonal.kiosk.model.WorkoutTemplate? {
         val todayDow = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_WEEK) - 1 // 0=Sun..6=Sat
         val activeUserId = ui.activeUser?.id
+        // Archived routines keep their schedule (for when they're restored) but are never today's pick.
         val matchingForUser = ui.templates.firstOrNull { tpl ->
-            todayDow in tpl.scheduleDays && (activeUserId == null || tpl.userId == activeUserId)
+            tpl.archivedAt == null && todayDow in tpl.scheduleDays && (activeUserId == null || tpl.userId == activeUserId)
         }
-        return matchingForUser ?: ui.templates.firstOrNull { tpl -> todayDow in tpl.scheduleDays }
+        return matchingForUser ?: ui.templates.firstOrNull { tpl -> tpl.archivedAt == null && todayDow in tpl.scheduleDays }
     }
 
     private fun renderDiscreteUiState(ui: KioskUiState, telemetry: TelemetryFrame) {
@@ -1291,7 +1454,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         val overload = ui.overloadSuggestion
-        if (overload != null && overload.ready) {
+        // On AUTO routine steps Auto-Adjust Weights already handles progression and the older +5 lb hint
+        // could contradict it. Everywhere else (Free Lift, fixed-weight steps) Auto-Adjust doesn't apply.
+        val autoAdjustHandles = ui.autoAdjustWeights && step?.autoWeight == true
+        if (overload != null && overload.ready && !autoAdjustHandles) {
             binding.overloadReadyPill.visibility = View.VISIBLE
             val bump = Units.formatCompactWeight(overload.recommendedBumpLb, ui.activeUnit)
             binding.tvOverloadReady.text = "+$bump ${ui.activeUnit} Ready"
@@ -1308,6 +1474,7 @@ class MainActivity : AppCompatActivity() {
         }
         binding.btnFinishWorkout.visibility =
             if (ui.sessionState.activeSessionId != null) View.VISIBLE else View.GONE
+        renderAutoCompleteCountdown(ui)
 
         val nextStep = ui.nextStep
         // In Work-In the next set is the next partner's, so preview their attachment.
@@ -1494,6 +1661,12 @@ class MainActivity : AppCompatActivity() {
         val exId = ui.activeExercise?.id.orEmpty()
         val targetAcc = ui.activeAccessory ?: "HANDLES"
         val norm = activeAccessory.uppercase(Locale.US)
+        // A confirmation is the confirming lifter's own: the next lifter has to confirm again
+        if (confirmedAccessoryExerciseId != null && confirmedAccessoryUserId != ui.activeUser?.id) {
+            confirmedAccessoryExerciseId = null
+            confirmedAccessoryName = null
+            confirmedAccessoryUserId = null
+        }
         val isConfirmed = confirmedAccessoryExerciseId == exId && confirmedAccessoryName == targetAcc
         val cacheKey = "$exId|$targetAcc|$norm|$isConfirmed"
         if (cacheKey == lastAccessory) return
@@ -1789,8 +1962,13 @@ class MainActivity : AppCompatActivity() {
         binding.tvRepsLabel.setTextColor(p.textMuted)
         binding.tvCompletedReps.setTextColor(p.textPrimary)
         binding.tvTargetReps.setTextColor(p.textMuted)
-        binding.btnCompleteSet.background = p.accentPillDrawable(d, 14f)
+        completeSetIdleBg = p.accentPillDrawable(d, 14f)
+        completeSetCountdownBg = createCountdownButtonDrawable(p, d, 14f)
+        binding.btnCompleteSet.background =
+            if (lastAutoCompleteActive) completeSetCountdownBg else completeSetIdleBg
         binding.btnCompleteSet.setTextColor(p.accentTextColor)
+        binding.btnCancelAutoComplete.background = p.elevatedPillDrawable(d, 14f)
+        binding.btnCancelAutoComplete.setColorFilter(p.textPrimary)
         binding.btnFinishWorkout.background = p.elevatedPillDrawable(d, 14f)
         binding.btnFinishWorkout.setTextColor(p.textPrimary)
         binding.upNextCard.background = p.elevatedPillDrawable(d, 12f, interactive = false)
@@ -2113,9 +2291,30 @@ class MainActivity : AppCompatActivity() {
         Toast.makeText(ctx, message, Toast.LENGTH_LONG).show()
     }
 
+    /**
+     * Closes the "No reps counted" dialog of prompt [promptId] ([KioskEffect.DismissRepPrompt]), if it
+     * is open; never call it inside a fragment transaction.
+     */
+    private fun dismissRepPromptDialog(promptId: String) {
+        if (isDestroyed) return
+        val fm = supportFragmentManager
+        if (!fm.isStateSaved && !fm.isDestroyed) fm.executePendingTransactions()
+        val open = fm.fragments.filterIsInstance<RepCountDialog>().filter { it.promptId == promptId }
+        if (open.isEmpty()) return
+        open.forEach { it.dismissAllowingStateLoss() }
+        // Only when it dismissed one: a dialog that closed itself first already told the lifter.
+        showRepPromptClosedNotice(this)
+    }
+
     private fun showDialogOnce(tag: String, factory: () -> androidx.fragment.app.DialogFragment) {
         if (supportFragmentManager.isStateSaved) return
         if (supportFragmentManager.findFragmentByTag(tag) != null) return
         factory().show(supportFragmentManager, tag)
+    }
+
+    private companion object {
+        const val COMPLETE_SET_LABEL = "Complete & Log Set"
+        /** How often the Auto-Complete countdown label/drain is redrawn while it shows. */
+        const val AUTO_COMPLETE_REFRESH_MS = 100L
     }
 }

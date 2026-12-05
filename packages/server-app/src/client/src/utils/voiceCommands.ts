@@ -1,5 +1,6 @@
 import { CoachSuggestedAction, DynamicMode, Exercise } from '../types';
-import { formatDisplayWeight, KG_TO_LB, WeightUnit } from './units';
+import { dynamicModeDefaultPct, formatDisplayWeight, KG_TO_LB, WeightUnit } from './units';
+import type { LogSetResult } from './setReps';
 
 const NUMBER_WORDS: Record<string, number> = {
   one: 1,
@@ -254,8 +255,6 @@ export function findMatchingExercise(exercises: Exercise[], query: string): Exer
 
 export interface VoiceActionHandlers {
   currentWeightLb: number;
-  /** Live COMPLETED REPS; at 0, "complete set" opens the rep prompt instead of logging. */
-  currentRepCount: number;
   activeUnit: WeightUnit;
   exercises: Exercise[];
   setTargetWeight: (weightLb: number, mode?: DynamicMode, modifierPct?: number) => void;
@@ -265,8 +264,35 @@ export interface VoiceActionHandlers {
   stepRoutine: (delta: number) => void;
   selectExercise: (exercise: Exercise) => void;
   skipRest: () => void;
-  completeSet: () => unknown;
+  /** Logs the set, or opens the rep prompt when nothing was counted; says which. */
+  completeSet: () => LogSetResult | Promise<LogSetResult>;
 }
+
+/**
+ * What the coach says after "complete set": taken from what the log did, not from a rep count read
+ * before it (the held count can change before React re-renders it).
+ */
+export function completeSetReply(result: LogSetResult): string {
+  switch (result) {
+    case 'logged':
+      return 'Set logged. Great work, take your rest!';
+    case 'needs_reps':
+      // Nothing counted: completeSet() asks for the rep count on screen instead of logging (issue #16).
+      return 'No reps counted. Enter your reps on screen to log the set.';
+    case 'set_changed':
+      return 'The set changed. Nothing was logged.';
+    default:
+      return 'Could not log the set.';
+  }
+}
+
+/**
+ * What the coach says when "complete set" failed without an answer (the request threw, e.g. the
+ * connection dropped): the set may have been stored before that, so a retry could log it twice.
+ * A definite refusal (an HTTP error) still says "Could not log the set."
+ */
+export const COMPLETE_SET_UNCONFIRMED_REPLY =
+  "Couldn't confirm the set was logged. Check your history before logging it again.";
 
 /**
  * Executes a CoachSuggestedAction immediately against UI state and returns a crisp spoken confirmation string.
@@ -274,7 +300,7 @@ export interface VoiceActionHandlers {
 export function executeCoachSuggestedAction(
   action: CoachSuggestedAction,
   handlers: VoiceActionHandlers
-): string {
+): string | Promise<string> {
   const unitLabel = handlers.activeUnit === 'KG' ? 'kilograms' : 'pounds';
 
   switch (action.type) {
@@ -298,8 +324,7 @@ export function executeCoachSuggestedAction(
     }
     case 'set_mode': {
       const rawMode = (action.mode ?? 'STANDARD').toLowerCase() as DynamicMode;
-      const defaultPct = rawMode === 'eccentric' || rawMode === 'chains' ? 25 : 0;
-      handlers.setWeightMode(rawMode, defaultPct);
+      handlers.setWeightMode(rawMode, dynamicModeDefaultPct(rawMode));
       const modeName = rawMode.charAt(0).toUpperCase() + rawMode.slice(1);
       return `Switched to ${modeName} mode.`;
     }
@@ -325,12 +350,15 @@ export function executeCoachSuggestedAction(
       return "Rest timer skipped. Let's work!";
     }
     case 'complete_set': {
-      void handlers.completeSet();
-      if (handlers.currentRepCount <= 0) {
-        // Nothing counted: completeSet() asks for the rep count on screen instead of logging (issue #16).
-        return 'No reps counted. Enter your reps on screen to log the set.';
+      // The only action whose reply waits: it depends on whether the set was logged.
+      let result: Promise<LogSetResult>;
+      try {
+        result = Promise.resolve(handlers.completeSet());
+      } catch {
+        // Thrown before any request was made: nothing was logged.
+        result = Promise.resolve('not_logged');
       }
-      return 'Set logged. Great work, take your rest!';
+      return result.then(completeSetReply, () => COMPLETE_SET_UNCONFIRMED_REPLY);
     }
     case 'set_weight_enabled': {
       const enable = Boolean(action.enabled);
