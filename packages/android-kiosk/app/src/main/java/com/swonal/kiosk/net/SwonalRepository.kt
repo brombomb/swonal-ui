@@ -7001,7 +7001,7 @@ class SwonalRepository(
         exerciseId: String,
         userId: String?,
         setNumber: Int,
-        save: suspend (lifterId: String) -> SetLogResponse
+        save: suspend (lifterId: String?) -> SetLogResponse
     ): Result<SetLogResponse> {
         // A flag, not the result: the timeout can still fire once the block has returned.
         var owned = false
@@ -7010,7 +7010,13 @@ class SwonalRepository(
             owned = true
         }
         if (!owned) return Result.failure(IllegalStateException(LOG_SET_BUSY))
-        val lifterId = userId?.takeIf { it.isNotBlank() } ?: localEngine.getSessionState().activeUserId
+        // An omitted lifter follows the engine's rule, not simply the active one: the active lifter
+        // only for the active session (a set posted to another session is its owner's). The save gets
+        // the omission itself, so it stores the owner's attribution as unrecorded, as a kiosk log does.
+        val explicitLifterId = userId?.takeIf { it.isNotBlank() }
+        // The set's lifter as far as known before the save (null: the session's owner, not shown);
+        // the saved set's own lifter once saved.
+        var lifterId: String? = explicitLifterId ?: localEngine.omittedSetLifter(sessionId)
         var shown = false
         // The set shown is still the same occurrence of the set shown when the log began (no lifter,
         // step or exercise change and no reset since): not a routine step the lifter came back to
@@ -7068,10 +7074,11 @@ class SwonalRepository(
             if (alreadyLogged) return Result.failure(IllegalStateException(REMOTE_SET_ALREADY_LOGGED))
             // Also when the save fails: the set may be saved even so (see logCompletedSetInternal's failure).
             val saved = try {
-                save(lifterId)
+                save(explicitLifterId)
             } finally {
                 _setsLoggedFlow.update { it + 1 }
             }
+            lifterId = saved.setLog.userId
             synchronized(telemetryLock) {
                 val ui = _uiStateFlow.value
                 shown = ui.showsSet(sessionId, exerciseId, lifterId, setNumber)
@@ -7182,8 +7189,8 @@ class SwonalRepository(
      * The set of [sessionId]'s [exerciseId] for [lifterId] is the one on screen: in a routine, also
      * numbered as the step shown ([setNumber]), since consecutive steps can share the exercise.
      */
-    private fun KioskUiState.showsSet(sessionId: String, exerciseId: String, lifterId: String, setNumber: Int): Boolean =
-        sessionState.activeSessionId == sessionId && activeExerciseId == exerciseId && activeUser?.id == lifterId &&
+    private fun KioskUiState.showsSet(sessionId: String, exerciseId: String, lifterId: String?, setNumber: Int): Boolean =
+        sessionState.activeSessionId == sessionId && activeExerciseId == exerciseId && lifterId != null && activeUser?.id == lifterId &&
             (routineSteps.isEmpty() || currentStep?.setNumber == setNumber)
 
     /**

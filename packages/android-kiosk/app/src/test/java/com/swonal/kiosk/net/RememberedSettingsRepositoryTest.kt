@@ -203,6 +203,31 @@ class RememberedSettingsRepositoryTest {
     }
 
     @Test
+    fun `a phone set without a lifter for a session that isn't active is its owner's, and a named lifter is kept`() {
+        val (alexSession, samSession) = runBlocking {
+            val a = repo.localEngine.createSession("u-alex", null)
+            // Sam's workout becomes the active one, with Sam as the active lifter
+            val b = repo.localEngine.createSession("u-sam", null)
+            repo.refreshAppState()
+            a.id to b.id
+        }
+        assertEquals(samSession, repo.localEngine.getSessionState().activeSessionId)
+        assertEquals("u-sam", repo.localEngine.getSessionState().activeUserId)
+        fun log(userId: String?, setNumber: Int) = runBlocking {
+            repo.logRemoteSet(alexSession, BENCH, userId, setNumber) { lifterId ->
+                repo.localEngine.logSet(
+                    sessionId = alexSession, userId = lifterId, exerciseId = BENCH, setNumber = setNumber,
+                    weightLb = 55.0, repsCompleted = 9, remote = true
+                )
+            }.getOrThrow()
+        }
+        // No lifter named: Alex's workout isn't the active one, so Sam (active elsewhere) isn't its lifter
+        assertEquals("u-alex", log(null, 1).setLog.userId)
+        // A partner named explicitly stays theirs
+        assertEquals("u-sam", log("u-sam", 2).setLog.userId)
+    }
+
+    @Test
     fun `a set logged from the phone mid-lift is remembered with the weight in hand`() {
         val sessionId = runBlocking {
             val session = repo.localEngine.createSession("u-alex", null)
