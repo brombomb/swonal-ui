@@ -265,19 +265,44 @@ class EmbeddedApiRouter(
 
     // --- Users ---
 
+    private val WEEK_START_ERROR = "weekStart must be a whole number 1-7"
+
+    private sealed class WeekStartField {
+        /** [day] is null when the field is left out or null. */
+        class Value(val day: Int?) : WeekStartField()
+        object Invalid : WeekStartField()
+    }
+
+    /**
+     * A body's `weekStart`: a java.util.Calendar day (1 = Sunday … 7 = Saturday). A supplied value
+     * that isn't a whole number 1..7 (2.5, "x", 2147483648, an object) is invalid, not silently
+     * ignored: intOrNull alone returns null for those.
+     */
+    private fun weekStartField(b: JsonObject): WeekStartField {
+        val json = b["weekStart"]?.takeUnless { it is JsonNull } ?: return WeekStartField.Value(null)
+        val day = (json as? JsonPrimitive)?.takeUnless { it.isString }?.intOrNull
+        return if (day != null && day in 1..7) WeekStartField.Value(day) else WeekStartField.Invalid
+    }
+
     private suspend fun handleUsers(session: IHTTPSession, m: Method, segs: List<String>): Response {
         if (segs.size == 2 && m == Method.GET) {
             return jsonOk(SwonalJson.encodeToString(engine.listUsers()))
         }
         if (segs.size == 2 && m == Method.POST) {
             val b = parseJsonBody(session)
+            // Left out (or null): the region default, as before.
+            val weekStart = when (val w = weekStartField(b)) {
+                is WeekStartField.Invalid -> return server.jsonError(Status.BAD_REQUEST, WEEK_START_ERROR)
+                is WeekStartField.Value -> w.day
+            }
             val created = engine.createUser(
                 name = b["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 avatarColor = b["avatarColor"]?.jsonPrimitive?.contentOrNull ?: "#3B82F6",
                 accentColor = b["accentColor"]?.jsonPrimitive?.contentOrNull ?: "#00F0FF",
                 themeMode = b["themeMode"]?.jsonPrimitive?.contentOrNull ?: "dark",
                 weightUnit = b["weightUnit"]?.jsonPrimitive?.contentOrNull ?: "LB",
-                preferredMusicProvider = b["preferredMusicProvider"]?.jsonPrimitive?.contentOrNull ?: "spotify"
+                preferredMusicProvider = b["preferredMusicProvider"]?.jsonPrimitive?.contentOrNull ?: "spotify",
+                weekStart = weekStart
             )
             repo.refreshAppState()
             repo.notifyDirtySync()
@@ -301,13 +326,10 @@ class EmbeddedApiRouter(
         }
         if (segs.size == 3 && (m == Method.PATCH || m == Method.PUT)) {
             val b = parseJsonBody(session)
-            // java.util.Calendar day (1 = Sunday … 7 = Saturday); left out (or null) keeps the stored value.
-            // A supplied value that isn't a whole number 1..7 (2.5, "x", 2147483648, an object) is a 400,
-            // not silently ignored: intOrNull alone returns null for those.
-            val weekStartJson = b["weekStart"]?.takeUnless { it is JsonNull }
-            val weekStart = weekStartJson?.let { (it as? JsonPrimitive)?.takeUnless { p -> p.isString }?.intOrNull }
-            if (weekStartJson != null && (weekStart == null || weekStart !in 1..7)) {
-                return server.jsonError(Status.BAD_REQUEST, "weekStart must be a whole number 1-7")
+            // Left out (or null) keeps the stored value.
+            val weekStart = when (val w = weekStartField(b)) {
+                is WeekStartField.Invalid -> return server.jsonError(Status.BAD_REQUEST, WEEK_START_ERROR)
+                is WeekStartField.Value -> w.day
             }
             val updated = engine.updateUser(
                 userId = uid,

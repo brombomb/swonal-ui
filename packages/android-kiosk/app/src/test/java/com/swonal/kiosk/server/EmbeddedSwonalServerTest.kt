@@ -228,6 +228,26 @@ class EmbeddedSwonalServerTest {
                 assertEquals(2, SwonalJson.parseToJsonElement(body).jsonObject["weekStart"]!!.jsonPrimitive.content.toInt())
             }
 
+            // POST /api/users takes a week start too, with the same checks.
+            fun postUser(body: String) = http.newCall(
+                Request.Builder().url("$baseUrl/api/users").post(body.toRequestBody(jsonType)).build()
+            ).execute().use { r -> r.code to r.body?.string().orEmpty() }
+            postUser("""{"name":"Sam","weekStart":7}""").let { (code, body) ->
+                assertEquals(201, code)
+                assertEquals(7, SwonalJson.parseToJsonElement(body).jsonObject["weekStart"]!!.jsonPrimitive.content.toInt())
+            }
+            postUser("""{"name":"Kim","weekStart":null}""").let { (code, body) ->
+                assertEquals(201, code)
+                assertEquals(
+                    java.util.Calendar.getInstance().firstDayOfWeek,
+                    SwonalJson.parseToJsonElement(body).jsonObject["weekStart"]!!.jsonPrimitive.content.toInt()
+                )
+            }
+            for (bad in listOf("8", "2.5", "\"2\"")) {
+                assertEquals(400, postUser("""{"name":"Bad","weekStart":$bad}""").first, bad)
+            }
+            assertTrue(runBlocking { repo.localEngine.listUsers() }.none { it.name == "Bad" })
+
             // 3b. Exercise ?q= filter and Transfer-Encoding: chunked PATCH body support
             http.newCall(Request.Builder().url("$baseUrl/api/exercises?q=bench").get().build()).execute().use { r ->
                 assertEquals(200, r.code)
