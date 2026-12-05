@@ -200,6 +200,8 @@ const SyncPushSchema = z.object({
   deviceId: z.string().max(120).default('tonal-kiosk'),
   pushedAtMs: z.number().nonnegative().default(0),
   users: z.array(SyncUserSchema).default([]),
+  // Unchanged profiles of lifters the pushed sets record: created when missing, never merged.
+  lifterProfiles: z.array(SyncUserSchema).default([]),
   exercises: z.array(SyncExerciseSchema).default([]),
   templates: z.array(SyncTemplateSchema).default([]),
   sessions: z.array(SyncSessionSchema).default([]),
@@ -306,29 +308,32 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
 
       await prisma.$transaction(async (tx) => {
         // 1. Users (LWW)
+        const createUser = async (u: (typeof bundle.users)[number]) => {
+          await tx.user.create({
+            data: {
+              id: u.id,
+              name: u.name,
+              avatarColor: u.avatarColor,
+              preferredMusicProvider: u.preferredMusicProvider,
+              themeMode: u.themeMode,
+              accentColor: u.accentColor,
+              weightUnit: u.weightUnit,
+              nostrPubKeyHex: u.nostrPubKeyHex ?? null,
+              nostrNpub: u.nostrNpub ?? null,
+              nostrRelays: u.nostrRelays ?? null,
+              shareWorkouts: u.shareWorkouts,
+              createdAt: toSafeDate(null, u.createdAt),
+              deletedAt: u.deletedAtMs ? new Date(u.deletedAtMs) : null,
+            },
+          });
+          setDemoPipEnabled(u.id, u.demoPipEnabled);
+          acceptedCounts.users += 1;
+        };
         for (const u of bundle.users) {
           const existing = await tx.user.findUnique({ where: { id: u.id } });
           const deletedAt = u.deletedAtMs ? new Date(u.deletedAtMs) : null;
           if (!existing) {
-            await tx.user.create({
-              data: {
-                id: u.id,
-                name: u.name,
-                avatarColor: u.avatarColor,
-                preferredMusicProvider: u.preferredMusicProvider,
-                themeMode: u.themeMode,
-                accentColor: u.accentColor,
-                weightUnit: u.weightUnit,
-                nostrPubKeyHex: u.nostrPubKeyHex ?? null,
-                nostrNpub: u.nostrNpub ?? null,
-                nostrRelays: u.nostrRelays ?? null,
-                shareWorkouts: u.shareWorkouts,
-                createdAt: toSafeDate(null, u.createdAt),
-                deletedAt,
-              },
-            });
-            setDemoPipEnabled(u.id, u.demoPipEnabled);
-            acceptedCounts.users += 1;
+            await createUser(u);
           } else if (u.updatedAtMs >= existing.updatedAt.getTime()) {
             await tx.user.update({
               where: { id: u.id },
@@ -349,6 +354,11 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
             setDemoPipEnabled(u.id, u.demoPipEnabled);
             acceptedCounts.users += 1;
           }
+        }
+        // Lifter profiles: only a missing one is created (deleted ones included), so a set can store
+        // its lifter; an unchanged snapshot never overwrites a profile the server has.
+        for (const u of bundle.lifterProfiles) {
+          if (!(await tx.user.findUnique({ where: { id: u.id }, select: { id: true } }))) await createUser(u);
         }
 
         // 2. Exercises (match by id, then unique name, then catalog key; build canonical remap)

@@ -374,17 +374,12 @@ suspend fun SwonalDatabase.countDirtySyncRows(): Int = withDb { c ->
 }
 
 suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kiosk"): SyncPushRequest = withDb { c ->
-    val users = mutableListOf<StoredUserSyncRecord>()
-    c.prepare(
-        "SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, nostr_pub_key_hex, nostr_npub, nostr_relays_json, share_workouts, demo_pip_enabled, created_at, updated_at, updated_at_ms, deleted_at_ms FROM users WHERE dirty_sync = 1" +
-            // Also every profile a pushed set records as its lifter, changed or not: the server stores
-            // a lifter only if it has that profile (it may never have had it, e.g. after a restore).
-            // The server's user merge is last-write-wins against its own write time, so a profile it
-            // already has is left alone.
-            " OR id IN (SELECT user_id FROM set_logs WHERE dirty_sync = 1 AND user_id_inferred = 0 AND user_id IS NOT NULL)"
+    fun readUsers(where: String): List<StoredUserSyncRecord> = c.prepare(
+        "SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, nostr_pub_key_hex, nostr_npub, nostr_relays_json, share_workouts, demo_pip_enabled, created_at, updated_at, updated_at_ms, deleted_at_ms FROM users WHERE $where"
     ).useStmt { s ->
+        val out = mutableListOf<StoredUserSyncRecord>()
         while (s.step()) {
-            users += StoredUserSyncRecord(
+            out += StoredUserSyncRecord(
                 id = s.getText(0), name = s.getText(1), avatarColor = s.getText(2),
                 preferredMusicProvider = s.getText(3), themeMode = s.getText(4), accentColor = s.getText(5),
                 weightUnit = s.getText(6), nostrPubKeyHex = getNullableText(s, 7), nostrNpub = getNullableText(s, 8),
@@ -393,7 +388,15 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
                 updatedAtMs = s.getLong(14), deletedAtMs = getNullableLong(s, 15)
             )
         }
+        out
     }
+    val users = readUsers("dirty_sync = 1")
+    // The unchanged profile of every lifter a pushed set records: the server stores a lifter only if
+    // it has that profile (it may never have had it, e.g. after a restore). Sent apart from users, so
+    // the server only creates a missing profile from it and never merges it over one it has.
+    val lifterProfiles = readUsers(
+        "dirty_sync = 0 AND id IN (SELECT user_id FROM set_logs WHERE dirty_sync = 1 AND user_id_inferred = 0 AND user_id IS NOT NULL)"
+    )
 
     val exercises = mutableListOf<StoredExerciseSyncRecord>()
     c.prepare(
@@ -497,7 +500,8 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
         sessions = sessions,
         setLogs = setLogs,
         personalRecords = prs,
-        friends = friends
+        friends = friends,
+        lifterProfiles = lifterProfiles
     )
 }
 

@@ -263,7 +263,13 @@ data class SyncPushRequest(
     val sessions: List<StoredSessionSyncRecord> = emptyList(),
     val setLogs: List<StoredSetLogSyncRecord> = emptyList(),
     val personalRecords: List<StoredPrSyncRecord> = emptyList(),
-    val friends: List<StoredFriendRecord> = emptyList()
+    val friends: List<StoredFriendRecord> = emptyList(),
+    /**
+     * Unchanged profiles of lifters the pushed sets record. The server only creates one it doesn't
+     * have (so it can store the lifter); it never merges these over an existing profile. Older
+     * servers ignore the field.
+     */
+    val lifterProfiles: List<StoredUserSyncRecord> = emptyList()
 )
 
 @Serializable
