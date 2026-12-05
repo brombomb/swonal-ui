@@ -194,6 +194,18 @@ Estimates are production lines / test lines.
   is rebuilt; a workout already shared to friends (Nostr) isn't un-shared.
 - **Testing.** Data PRs are covered by JVM unit tests (the kiosk DB runs on JVM SQLite). UI PRs
   have no automated UI tests in this repo, so each needs a check on a real kiosk.
+- **Follow `AGENTS.md`.** In particular the WEIGHT OFF rule: every History screen and dialog
+  auto-closes when weight engages (the shell does this; a dialog opened from History must unwind
+  History too), and the PR celebration (PR 13) must never cover or block the WEIGHT OFF dial —
+  it plays while weight may still be on. Changes to `@Serializable` models need
+  `:app:assembleRelease` checked (R8/proguard).
+- **One period type.** Use `history.HistoryCalendar.PeriodKind` everywhere; the shell's own
+  `ui.history.PeriodKind` (added in parallel) is replaced by it in the first PR that touches both.
+- **Lessons from Wave 1 (Windows dev box):** Gradle needs JDK 17 (`~/.jdks`) and `ANDROID_HOME`;
+  server tests need a pre-seeded `DATABASE_URL` because the test setup can't spawn `prisma` on
+  Windows. These kiosk tests fail locally on Windows and also on `history-base` (sockets/shell):
+  `StockHandoffTimeoutTest`, `SwonalProtocolTest`, `MotorStateCheckTest`, `BoundedShellTest`.
+  Server startup column helpers live in `services/schemaUpgrade.ts` (PR 1 and 2 each add one).
 - **Overlapping open PRs.** brombomb/swonal-ui#103 adds plan columns to sets and touches the same
   sync code as PRs 1 and 14b. The open kiosk stack (#73 → #74 → #75 → #130) changes
   `LocalWorkoutEngine`, `SwonalDatabase*`, `SwonalRepository` and `MainActivity`. History PRs keep
