@@ -455,11 +455,14 @@ class LocalWorkoutEngine(
         val volumeLb = round(safeWeight * safeReps * 10.0) / 10.0
         val oneRepMaxEst = Units.estimateEpley1Rm(safeWeight, safeReps)
         val state = getSessionState()
-        val effectiveUserId = userId?.takeIf { it.isNotBlank() } ?: state.activeUserId
+        // Without an explicit lifter, the active lifter applies only to the active session; a set
+        // posted to any other session belongs to that session's owner (as on the server).
+        val lifterUserId = userId?.takeIf { it.isNotBlank() }
+            ?: state.activeUserId.takeIf { state.activeSessionId == sessionId && it.isNotBlank() }
 
         val outcome = db.insertSetAndEvaluatePr(
             sessionId = sessionId,
-            effectiveUserId = effectiveUserId,
+            lifterUserId = lifterUserId,
             exerciseId = exerciseId,
             setNumber = setNumber.coerceAtLeast(1),
             mode = mode.lowercase(Locale.US),
@@ -470,6 +473,7 @@ class LocalWorkoutEngine(
             rpe = rpe?.coerceIn(1.0, 10.0),
             oneRepMaxEst = oneRepMaxEst
         ) ?: throw IllegalArgumentException("Workout session not found: $sessionId")
+        val effectiveUserId = outcome.setLog.userId
 
         if (restSeconds > 0) {
             startRestTimerSeconds(restSeconds)

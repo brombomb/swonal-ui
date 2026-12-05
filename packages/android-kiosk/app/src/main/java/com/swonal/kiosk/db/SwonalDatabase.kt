@@ -1346,7 +1346,8 @@ class SwonalDatabase(
 
     suspend fun insertSetAndEvaluatePr(
         sessionId: String,
-        effectiveUserId: String,
+        /** The set's lifter; null means the session owner. */
+        lifterUserId: String?,
         exerciseId: String,
         setNumber: Int,
         mode: String,
@@ -1358,10 +1359,11 @@ class SwonalDatabase(
         oneRepMaxEst: Double
     ): DbLoggedSetOutcome? = withTx { c ->
         // A deleted workout takes no new sets (a stale session id), so it can't log a PR either.
-        val sessionExists = c.prepare("SELECT user_id, total_volume FROM workout_sessions WHERE id = ? AND deleted_at_ms IS NULL").useStmt { s ->
+        val sessionOwner = c.prepare("SELECT user_id FROM workout_sessions WHERE id = ? AND deleted_at_ms IS NULL").useStmt { s ->
             s.bindText(1, sessionId)
             if (s.step()) s.getText(0) else null
         } ?: return@withTx null
+        val effectiveUserId = lifterUserId ?: sessionOwner
 
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
