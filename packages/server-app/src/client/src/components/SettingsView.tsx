@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import QRCode from 'qrcode';
 import {
+  Archive,
+  ArchiveRestore,
   ArrowLeft,
   Bot,
   Check,
@@ -29,6 +31,8 @@ import {
   Wrench,
 } from 'lucide-react';
 import { useSwonalState } from '../hooks/useSwonalState';
+import { RoutineListControls, useRoutineSort } from './RoutineListControls';
+import { isArchived, setRoutineArchived, visibleRoutines } from '../utils/routineList';
 import {
   AiCoachPublicConfig,
   HomeAssistantBusStatus,
@@ -183,6 +187,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
   const [sharingProgramId, setSharingProgramId] = useState<string | null>(null);
   const [queueingProgramId, setQueueingProgramId] = useState<string | null>(null);
   const [deletingProgramId, setDeletingProgramId] = useState<string | null>(null);
+  const [archivingProgramId, setArchivingProgramId] = useState<string | null>(null);
+  const [programSort, setProgramSort] = useRoutineSort();
+  const [showArchivedPrograms, setShowArchivedPrograms] = useState(false);
 
   const exerciseMap = useMemo(() => new Map(exercises.map((e) => [e.id, e.name])), [exercises]);
 
@@ -544,6 +551,27 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
       setProgramActionMsg({ ok: false, text: err.message || 'Network error deleting program' });
     } finally {
       setDeletingProgramId(null);
+    }
+  };
+
+  const handleToggleArchiveProgram = async (templateId: string, templateName: string, archive: boolean) => {
+    setArchivingProgramId(templateId);
+    setProgramActionMsg(null);
+    try {
+      if (await setRoutineArchived(templateId, archive)) {
+        await refreshBootstrap();
+        setProgramActionMsg({
+          ok: true,
+          text: archive
+            ? `Archived "${templateName}". Find it under Archived; its history is kept.`
+            : `Restored "${templateName}" to saved routines.`,
+        });
+        setTimeout(() => setProgramActionMsg(null), 3500);
+      } else {
+        setProgramActionMsg({ ok: false, text: archive ? 'Failed to archive program' : 'Failed to restore program' });
+      }
+    } finally {
+      setArchivingProgramId(null);
     }
   };
 
@@ -1207,6 +1235,15 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                   </p>
                 </div>
               </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <RoutineListControls
+                  sort={programSort}
+                  onSortChange={setProgramSort}
+                  archivedView={showArchivedPrograms}
+                  onArchivedViewChange={setShowArchivedPrograms}
+                  archivedCount={templates.filter(isArchived).length}
+                />
+              </div>
             </div>
 
             {/* Action feedback message */}
@@ -1242,10 +1279,12 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                     : undefined
                 }
               >
-                All Lifters ({templates.length})
+                All Lifters ({templates.filter((t) => isArchived(t) === showArchivedPrograms).length})
               </button>
               {users.map((u) => {
-                const userCount = templates.filter((t) => t.userId === u.id).length;
+                const userCount = templates.filter(
+                  (t) => t.userId === u.id && isArchived(t) === showArchivedPrograms
+                ).length;
                 const isSelected = selectedUserProgramFilter === u.id;
                 return (
                   <button
@@ -1280,10 +1319,24 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
 
             {/* Workout Programs List */}
             {(() => {
-              const filtered =
+              const filtered = visibleRoutines(
                 selectedUserProgramFilter === 'ALL'
                   ? templates
-                  : templates.filter((t) => t.userId === selectedUserProgramFilter);
+                  : templates.filter((t) => t.userId === selectedUserProgramFilter),
+                { archivedView: showArchivedPrograms, sort: programSort }
+              );
+
+              if (filtered.length === 0 && showArchivedPrograms) {
+                return (
+                  <div className="elevated-pill rounded-2xl p-8 text-center space-y-2 opacity-80">
+                    <Archive size={32} className="mx-auto opacity-40 mb-1" />
+                    <p className="text-sm font-bold">No archived routines</p>
+                    <p className="text-xs opacity-70 max-w-sm mx-auto">
+                      Archive one-off workouts you have done to keep the saved list short. Archived routines keep their history and can be restored.
+                    </p>
+                  </div>
+                );
+              }
 
               if (filtered.length === 0) {
                 return (
@@ -1307,6 +1360,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                     const isSharing = sharingProgramId === tmpl.id;
                     const isQueueing = queueingProgramId === tmpl.id;
                     const isDeleting = deletingProgramId === tmpl.id;
+                    const isArchiving = archivingProgramId === tmpl.id;
+                    const archived = isArchived(tmpl);
                     const totalMovements = (tmpl.blocks || []).reduce(
                       (sum, b) => sum + (b.items?.length || 0),
                       0
@@ -1357,6 +1412,19 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                                   </span>
                                 </>
                               )}
+                              {tmpl.lastCompletedAt && (
+                                <>
+                                  <span>•</span>
+                                  <span>
+                                    Last done{' '}
+                                    {new Date(tmpl.lastCompletedAt).toLocaleDateString(undefined, {
+                                      month: 'short',
+                                      day: 'numeric',
+                                      year: 'numeric',
+                                    })}
+                                  </span>
+                                </>
+                              )}
                             </div>
                           </div>
 
@@ -1395,6 +1463,22 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ swonal, onAuthLock }
                             >
                               {isExpanded ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
                               <span>{isExpanded ? 'Less' : 'Details'}</span>
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => void handleToggleArchiveProgram(tmpl.id, tmpl.name, !archived)}
+                              disabled={isArchiving}
+                              className="surface-card px-2.5 py-1.5 rounded-xl text-xs font-bold border flex items-center gap-1 hover:border-[var(--accent-primary)] transition-colors disabled:opacity-50"
+                              style={{ borderColor: 'var(--border-subtle)' }}
+                              title={
+                                archived
+                                  ? 'Restore to saved routines'
+                                  : 'Hide from saved routines (history is kept, restore any time)'
+                              }
+                            >
+                              {archived ? <ArchiveRestore size={14} /> : <Archive size={14} />}
+                              <span>{archived ? 'Unarchive' : 'Archive'}</span>
                             </button>
 
                             <button
