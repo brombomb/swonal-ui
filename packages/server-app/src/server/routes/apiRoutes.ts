@@ -13,7 +13,7 @@ import {
   updateCustomWorkoutTemplate,
   WorkoutBlockSchema,
 } from '../mcp/mcpServer';
-import { sessionCoordinator } from '../services/sessionState';
+import { endDeletedActiveSession, sessionCoordinator } from '../services/sessionState';
 import { aiCoachService } from '../services/aiCoach';
 import {
   getDemoPipEnabled,
@@ -53,6 +53,8 @@ export interface DaemonCommandSender {
   sendToDaemon: (msg: Record<string, unknown>) => boolean;
   broadcastToClients: (msg: Record<string, unknown>) => void;
   isDaemonConnected: () => boolean;
+  /** Fail-safe WEIGHT OFF (daemon socket and loopback HTTP), sent before an active workout ends abnormally. */
+  disableResistance: () => void;
 }
 
 const CreateUserSchema = z.object({
@@ -1028,7 +1030,7 @@ const PUBLIC_USER_SELECT = {
           where: { id: req.params.id, NOT: LIVE_SESSION },
           select: { id: true },
         });
-        if (deleted) sessionCoordinator.clearActiveSessionIf(deleted.id);
+        if (deleted) endDeletedActiveSession(deleted.id, bridge.disableResistance);
         res.status(404).json({ error: 'Workout session not found' });
         return;
       }

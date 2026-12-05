@@ -162,7 +162,7 @@ suspend fun SwonalDatabase.saveNostrIdentity(
     relays: List<String>,
     shareWorkouts: Boolean? = null
 ) = withTx { c ->
-    val nowMs = System.currentTimeMillis()
+    val nowMs = nextUserRevisionUnlocked(c, userId)
     val nowIso = IsoTime.formatUtc(nowMs)
     val privEnc = privKeyHex?.takeIf { it.isNotBlank() }?.let { cipher.encrypt(it) }
     val relaysJson = SwonalJson.encodeToString(relays)
@@ -1049,7 +1049,7 @@ suspend fun SwonalDatabase.applyPulledSync(
             s.bindDouble(7, sl.weightLb); s.bindInt(8, sl.repsCompleted); s.bindDouble(9, sl.volumeLb)
             if (sl.rpe != null) s.bindDouble(10, sl.rpe) else s.bindNull(10)
             s.bindText(11, sl.timestamp); s.bindLong(12, HistoryEditSync.storedRevision(sl.revisionMs, sl.updatedAtMs))
-            bindNullableText(s, 13, lifter) // a known profile, else no lifter
+            bindNullableText(s, 13, lifter)
             bindNullableLong(s, 14, if (sl.revisionMs != null) sl.deletedAtMs else null)
             s.step()
         }

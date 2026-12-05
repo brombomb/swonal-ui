@@ -1,4 +1,6 @@
 import { randomUUID } from 'crypto';
+import { createServer, Server } from 'http';
+import { AddressInfo } from 'net';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_USERS } from '../prisma/seed';
 import { prisma } from '../src/server/db';
@@ -59,8 +61,18 @@ describe('History edits and deletion marks over sync', () => {
     return id;
   };
 
+  // A stand-in daemon on loopback: counts WEIGHT OFF requests (POST /api/motor/disable).
+  let daemon: Server;
+  let motorDisables = 0;
+
   beforeAll(async () => {
-    srv = await createSwonalServer({ port: 0, connectDaemonWs: false });
+    daemon = createServer((req, res) => {
+      if (req.method === 'POST' && req.url === '/api/motor/disable') motorDisables += 1;
+      res.end('{}');
+    });
+    await new Promise<void>((resolve) => daemon.listen(0, '127.0.0.1', resolve));
+    const daemonHttpUrl = `http://127.0.0.1:${(daemon.address() as AddressInfo).port}`;
+    srv = await createSwonalServer({ port: 0, connectDaemonWs: false, daemonHttpUrl });
     baseUrl = `http://127.0.0.1:${srv.port}`;
     await prisma.exercise.create({ data: { id: exerciseId, name: `Edit Sync Row ${stamp}`, muscleGroup: 'Back' } });
     await prisma.exercise.create({ data: { id: readsExerciseId, name: `Edit Sync Curl ${stamp}`, muscleGroup: 'Arms' } });
@@ -70,6 +82,7 @@ describe('History edits and deletion marks over sync', () => {
     await prisma.workoutSession.deleteMany({ where: { id: { in: sessionIds } } }).catch(() => {});
     await prisma.exercise.deleteMany({ where: { id: { in: [exerciseId, readsExerciseId] } } }).catch(() => {});
     await srv.close();
+    await new Promise<void>((resolve) => daemon.close(() => resolve()));
     await prisma.$disconnect();
   });
 
@@ -392,7 +405,7 @@ describe('History edits and deletion marks over sync', () => {
     expect(body.setLogs.find((x) => x.id === a)).toMatchObject({ deletedAtMs: MAX_HISTORY_MS, revisionMs: MAX_HISTORY_MS });
   });
 
-  it('a synced deletion of the active workout ends it here without a completion event; another active one stays', async () => {
+  it('a synced deletion of the active workout turns the weight off and ends it here without a completion event; another active one stays', async () => {
     const completions = vi.spyOn(homeAssistantBus, 'publishSessionEvent');
     try {
       const start = async () => {
@@ -409,17 +422,20 @@ describe('History edits and deletion marks over sync', () => {
       const markDeleted = (id: string, revisionMs: number) =>
         push({ sessions: [session(id, { completedAt: null, revisionMs, deletedAtMs: revisionMs })] });
 
-      // A deletion of another workout leaves the active one alone.
+      // A deletion of another workout leaves the active one (and its weight) alone.
+      const disablesBefore = motorDisables;
       const active = await start();
       sessionCoordinator.setRestTimer(Date.now() + 60_000);
       const other = newSession('not-active');
       await push({ sessions: [session(other, { revisionMs: t0 })] });
       await markDeleted(other, stamp);
       expect(sessionCoordinator.getState()).toMatchObject({ activeSessionId: active });
+      expect(motorDisables).toBe(disablesBefore);
 
-      // Deleting the active workout clears it and its rest timer.
+      // Deleting the active workout turns the weight off, then clears it and its rest timer.
       await markDeleted(active, Date.now() + 1_000);
       expect(sessionCoordinator.getState()).toMatchObject({ activeSessionId: null, activeExerciseId: null, restTimerEndsAt: null });
+      await vi.waitFor(() => expect(motorDisables).toBe(disablesBefore + 1));
 
       // REST completion of a deleted workout the coordinator still names as active: 404, and cleared.
       const stale = await start();
@@ -428,6 +444,7 @@ describe('History edits and deletion marks over sync', () => {
       const res = await fetch(`${baseUrl}/api/sessions/${stale}/complete`, { method: 'POST' });
       expect(res.status).toBe(404);
       expect(sessionCoordinator.getState()).toMatchObject({ activeSessionId: null, restTimerEndsAt: null });
+      await vi.waitFor(() => expect(motorDisables).toBe(disablesBefore + 2));
 
       expect(completions.mock.calls.filter(([event]) => event === 'workout_completed')).toEqual([]);
     } finally {

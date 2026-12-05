@@ -13,10 +13,11 @@ import com.swonal.kiosk.db.history.keepWorkoutLiveUnlocked
 import com.swonal.kiosk.db.history.undoHistoryEdit
 import com.swonal.kiosk.model.SharedSessionState
 
-// History edits through the engine, which knows the workout in progress: it can't be edited or
-// deleted from History (docs/history-design.md §13). The workouts in progress (the active one and
-// any a workout start holds) are read inside the database transaction and can't change until the
-// write is done (ActiveWorkoutGuard). The UI confirms first and offers Undo (ui/history, PR 15).
+// History edits through the engine, which knows the workouts in progress: they can't be edited or
+// deleted from History (docs/history-design.md §13). The workouts in progress (the active one, any
+// a workout start or finish holds, and any being finished: LocalWorkoutEngine.holdSession) are read
+// inside the database transaction and can't change until the write is done (ActiveWorkoutGuard).
+// The UI confirms first and offers Undo (ui/history, PR 15).
 
 /** A new workout was deleted (from History) before it became active, so it was not started. */
 class WorkoutDeletedException(val sessionId: String) : IllegalStateException("The new workout was deleted before it started")
@@ -25,7 +26,10 @@ class WorkoutDeletedException(val sessionId: String) : IllegalStateException("Th
 val LocalWorkoutEngine.inProgressWorkouts: InProgressWorkouts
     get() = object : InProgressWorkouts {
         override fun <T> whileHeld(block: (inProgress: Set<String>) -> T): T =
-            activeWorkoutGuard.whileHeld({ getSessionState().activeSessionId }, block)
+            activeWorkoutGuard.whileHeld({ getSessionState().activeSessionId }) { held ->
+                // Plus the workouts being finished (14b's holds, which pulls respect too).
+                block(held + inProgressSessionIds())
+            }
     }
 
 suspend fun LocalWorkoutEngine.editHistorySet(setLogId: String, weightLb: Double?, reps: Int?): HistoryEditResult =

@@ -557,10 +557,6 @@ class LocalWorkoutEngine(
         )
     }
 
-    /**
-     * Stops [sessionId] being the active session, if it still is; a newer session started since
-     * stays active. Synchronous, so a caller can leave a session in the same step as its own state.
-     */
     /** Workouts being finished: no longer active, not yet completed (see [holdSession]). Guarded by [stateLock]. */
     private val heldSessionIds = HashMap<String, Int>()
 
@@ -583,6 +579,10 @@ class LocalWorkoutEngine(
         heldSessionIds.keys.toMutableSet().apply { sessionState.activeSessionId?.let { add(it) } }
     }
 
+    /**
+     * Stops [sessionId] being the active session, if it still is; a newer session started since
+     * stays active. Synchronous, so a caller can leave a session in the same step as its own state.
+     */
     fun clearActiveSessionIf(sessionId: String): SharedSessionState = updateSessionState {
         if (activeSessionId == sessionId) copy(activeSessionId = null, activeExerciseId = null, restTimerEndsAt = null) else this
     }

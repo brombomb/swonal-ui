@@ -3687,10 +3687,20 @@ class SwonalRepository(
         _uiStateFlow.update { it.copy(developerMode = enabled) }
     }
 
-    private fun updateUserInState(updated: User) {
+    /**
+     * Publishes a saved profile, unless the copy on screen is already newer (e.g. a refresh
+     * published a later sync winner before this save's callback ran).
+     */
+    internal fun updateUserInState(updated: User) {
         _uiStateFlow.update { st ->
-            st.copy(users = st.users.map { if (it.id == updated.id) updated else it })
+            st.copy(users = st.users.map { if (it.id == updated.id && !isNewerRevision(it, updated)) updated else it })
         }
+    }
+
+    /** True when [a]'s revision (updatedAt, the last-write-wins time) is strictly newer than [b]'s. */
+    private fun isNewerRevision(a: User, b: User): Boolean {
+        val aRev = IsoTime.parseUtcMs(a.updatedAt, Long.MIN_VALUE)
+        return aRev != Long.MIN_VALUE && aRev > IsoTime.parseUtcMs(b.updatedAt, Long.MIN_VALUE)
     }
 
     /**
@@ -3705,9 +3715,7 @@ class SwonalRepository(
         val currentById = current.associateBy { it.id }
         return fresh.map { u ->
             val c = currentById[u.id] ?: return@map u
-            val currentRev = IsoTime.parseUtcMs(c.updatedAt, Long.MIN_VALUE)
-            val freshRev = IsoTime.parseUtcMs(u.updatedAt, Long.MIN_VALUE)
-            if (currentRev != Long.MIN_VALUE && currentRev > freshRev) c else u
+            if (isNewerRevision(c, u)) c else u
         }
     }
 

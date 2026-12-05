@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { sessionCoordinator } from '../services/sessionState';
+import { endDeletedActiveSession, sessionCoordinator } from '../services/sessionState';
 import { z } from 'zod';
 import { prisma } from '../db';
 import { exerciseIdsInBlocks, findUnknownExerciseIds } from '../services/exerciseValidation';
@@ -306,6 +306,8 @@ export interface SyncRouterDeps {
   broadcastToClients: BroadcastFn;
   notifyTonalSyncPoke?: (originDeviceId?: string) => void;
   isTonalSyncConnected?: () => boolean;
+  /** Fail-safe WEIGHT OFF, sent when a pushed deletion ends the active workout. */
+  disableResistance: () => void;
 }
 
 export function createSyncRouter(deps: SyncRouterDeps): Router {
@@ -745,7 +747,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
           where: { id: activeSessionId },
           select: { deletedAtMs: true },
         });
-        if (active?.deletedAtMs != null) sessionCoordinator.clearActiveSessionIf(activeSessionId);
+        if (active?.deletedAtMs != null) endDeletedActiveSession(activeSessionId, deps.disableResistance);
       }
 
       if (acceptedCounts.users > 0) deps.broadcastToClients({ type: 'users_updated' });

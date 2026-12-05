@@ -265,7 +265,10 @@ would never reach the server or other devices.
     revision; its set or start time stands in, so any later edit wins.
   - The workout in progress is never changed by a pull: the kiosk keeps its row, re-stamps it newer
     and pushes it back. A workout being finished (no longer active, not yet completed) counts as in
-    progress too.
+    progress too, for pulls and for History's own edits and deletes (they answer "in progress").
+  - When a pushed deletion hits the workout the Home Server advertises as active (another client's),
+    the server sends WEIGHT OFF to the daemon first, then ends that workout (no completion event).
+    REST completion of such a deleted workout does the same before answering 404.
   - The push response says `historyEditSync: true`. The first time a server says so, the kiosk
     re-sends every deleted row and every set whose revision is later than the time it was logged (any
     edit, however soon), which an older server would have dropped. The server applies each only if

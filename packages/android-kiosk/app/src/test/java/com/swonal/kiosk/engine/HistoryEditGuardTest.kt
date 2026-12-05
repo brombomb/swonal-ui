@@ -320,6 +320,28 @@ class HistoryEditGuardTest {
     }
 
     @Test
+    fun `a workout being finished (14b hold) is refused for edits, deletes and undo until released`() = runBlocking {
+        val f = fixture()
+        val finishing = f.startWorkout()
+        val setId = f.db.withDb { c -> f.db.listSetLogsForSessionUnlocked(c, finishing) }.single().id
+        assertEquals(HistoryEditStatus.IN_PROGRESS, f.engine.deleteHistorySet(setId).status) // active
+        // As Finish does: hold, then stop being active, until the completion is written.
+        f.engine.holdSession(finishing)
+        f.engine.clearActiveSessionIf(finishing)
+        assertEquals(HistoryEditStatus.IN_PROGRESS, f.engine.editHistorySet(setId, 110.0, null).status)
+        assertEquals(HistoryEditStatus.IN_PROGRESS, f.engine.deleteHistorySet(setId).status)
+        assertEquals(HistoryEditStatus.IN_PROGRESS, f.engine.deleteHistoryWorkout(finishing).status)
+        f.engine.releaseSession(finishing)
+        val deleted = f.engine.deleteHistorySet(setId)
+        assertEquals(HistoryEditStatus.DONE, deleted.status)
+        // Undo is refused too while a finish holds the workout again.
+        f.engine.holdSession(finishing)
+        assertEquals(HistoryEditStatus.IN_PROGRESS, f.engine.undoHistoryEdit(deleted.undo!!))
+        f.engine.releaseSession(finishing)
+        assertEquals(HistoryEditStatus.DONE, f.engine.undoHistoryEdit(deleted.undo!!))
+    }
+
+    @Test
     fun `holds count per workout and a hold of no workout holds nothing`() {
         val guard = ActiveWorkoutGuard()
         val none = guard.hold(null)
