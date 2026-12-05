@@ -195,7 +195,9 @@ would never reach the server or other devices.
   stored as none, so reads fall back to the session owner and a later push can still fill it.
   The REST set route (`POST /sessions/:id/sets`) does refuse a `userId` that isn't a live user.
   Without a `userId`, both engines use the active lifter only for the active session, otherwise
-  the session owner.
+  the session owner. On the server, an empty active user, or one who is active only because they
+  queued their next workout (and isn't a work-in partner), also falls back to the owner. An empty
+  pulled or restored lifter counts as none.
 - **Server columns** are nullable so `prisma db push` (run by Docker on start) adds them without
   data loss. If brombomb/swonal-ui#103 lands first, use its startup column helper too.
   Outside Docker (no `db push`), the startup helper adds them (another process adding the column

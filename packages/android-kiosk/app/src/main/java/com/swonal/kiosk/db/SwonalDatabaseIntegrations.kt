@@ -979,7 +979,7 @@ suspend fun SwonalDatabase.applyPulledSync(
             s.bindInt(4, sl.setNumber); s.bindText(5, sl.mode); s.bindInt(6, sl.modifierPct)
             s.bindDouble(7, sl.weightLb); s.bindInt(8, sl.repsCompleted); s.bindDouble(9, sl.volumeLb)
             if (sl.rpe != null) s.bindDouble(10, sl.rpe) else s.bindNull(10)
-            s.bindText(11, sl.timestamp); s.bindLong(12, sl.updatedAtMs); bindNullableText(s, 13, sl.userId)
+            s.bindText(11, sl.timestamp); s.bindLong(12, sl.updatedAtMs); bindNullableText(s, 13, sl.userId?.takeIf { it.isNotBlank() }) // "" means no lifter
             s.step()
         }
         touchedSessions += sl.sessionId

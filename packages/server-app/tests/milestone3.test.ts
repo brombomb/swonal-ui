@@ -257,9 +257,30 @@ describe('Milestone 3: MCP Server Layer, HTTP SSE, REST API, & Partner Rotation'
     expect(ghostResp.status).toBe(201);
     expect(((await ghostResp.json()) as { setLog: { userId: string } }).setLog.userId).toBe(DEFAULT_USERS.USER_ONE_ID);
 
+    sessionCoordinator.setPartnerMode(false);
+    const postDefault = async (setNumber: number) => {
+      const resp = await fetch(`${baseUrl}/api/sessions/${session.id}/sets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ exerciseId: bench.id, setNumber, mode: 'standard', weightLb: 45, repsCompleted: 5 }),
+      });
+      expect(resp.status).toBe(201);
+      return ((await resp.json()) as { setLog: { userId: string } }).setLog.userId;
+    };
+    // An empty active user falls back to the owner, not an empty lifter.
+    sessionCoordinator.setActiveUser('');
+    expect(await postDefault(4)).toBe(DEFAULT_USERS.USER_ONE_ID);
+    // Taylor queueing their next workout makes them active, but doesn't make them lift in Alex's session.
+    sessionCoordinator.queueWorkout({ userId: DEFAULT_USERS.USER_TWO_ID, templateId: 't', templateName: 'Next', blocks: [] });
+    try {
+      expect(sessionCoordinator.getState().activeUserId).toBe(DEFAULT_USERS.USER_TWO_ID);
+      expect(await postDefault(5)).toBe(DEFAULT_USERS.USER_ONE_ID);
+    } finally {
+      sessionCoordinator.clearQueuedWorkout();
+    }
+
     // A newer session (USER_TWO) becomes the active one; a set posted to Alex's older session
     // without a userId belongs to Alex, not to the coordinator's active user.
-    sessionCoordinator.setPartnerMode(false);
     const otherResp = await fetch(`${baseUrl}/api/sessions`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
