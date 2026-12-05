@@ -3,13 +3,13 @@
     {
       "id": "c8c570ef-f6a7-504c-9db3-d16cb88ab3cd",
       "key": "bench-press",
-      "rev": 1,
+      "rev": 2,
       "name": "Bench Press",
       "muscleGroup": "Chest",
       "muscleGroups": [
         "Chest"
       ],
-      "accessory": "BAR",
+      "accessory": "HANDLES",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
       "recommendedAngle": 1,
@@ -23,7 +23,7 @@
       "sides": "together",
       "place": "tonal",
       "tracking": "reps",
-      "notes": "Flat bench barbell press with Smart Bar.",
+      "notes": "Flat bench press with both handles.",
       "mediaUrl": "/media/chest-press.svg"
     },
     {
@@ -374,13 +374,13 @@
     {
       "id": "7d18e1dc-7ba4-5f53-b578-d92e81d03348",
       "key": "straight-arm-pulldown",
-      "rev": 1,
+      "rev": 2,
       "name": "Straight-Arm Pulldown",
       "muscleGroup": "Back",
       "muscleGroups": [
         "Back"
       ],
-      "accessory": "ROPE",
+      "accessory": "HANDLES",
       "recommendedHeight": 9,
       "recommendedRotation": 4,
       "recommendedAngle": 4,
@@ -394,7 +394,7 @@
       "sides": "together",
       "place": "tonal",
       "tracking": "reps",
-      "notes": "Lock elbows slightly and sweep rope to thighs.",
+      "notes": "Lock elbows slightly and sweep the handles to your thighs.",
       "mediaUrl": "/media/lat-pulldown.svg"
     },
     {
@@ -457,13 +457,13 @@
     {
       "id": "2e11b98f-af67-50d8-8eb6-8eb451ca235f",
       "key": "standing-overhead-press",
-      "rev": 1,
+      "rev": 2,
       "name": "Standing Overhead Press",
       "muscleGroup": "Shoulders",
       "muscleGroups": [
         "Shoulders"
       ],
-      "accessory": "BAR",
+      "accessory": "HANDLES",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
       "recommendedAngle": 1,
@@ -477,7 +477,7 @@
       "sides": "together",
       "place": "tonal",
       "tracking": "reps",
-      "notes": "Strict vertical barbell press overhead.",
+      "notes": "Strict vertical press overhead with both handles.",
       "mediaUrl": "/media/shoulder-press.svg"
     },
     {
@@ -561,13 +561,13 @@
     {
       "id": "fdb52b28-1927-5560-a262-d5e4b552bb1c",
       "key": "front-raise",
-      "rev": 1,
+      "rev": 2,
       "name": "Front Raise",
       "muscleGroup": "Shoulders",
       "muscleGroups": [
         "Shoulders"
       ],
-      "accessory": "BAR",
+      "accessory": "HANDLES",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
       "recommendedAngle": 1,
@@ -581,7 +581,7 @@
       "sides": "together",
       "place": "tonal",
       "tracking": "reps",
-      "notes": "Raise Smart Bar to eye level.",
+      "notes": "Raise both handles to eye level.",
       "mediaUrl": "/media/shoulder-press.svg"
     },
     {
@@ -613,13 +613,13 @@
     {
       "id": "c68a1c53-c315-5b55-8b04-32439c2a7f3a",
       "key": "upright-row",
-      "rev": 1,
+      "rev": 2,
       "name": "Upright Row",
       "muscleGroup": "Shoulders",
       "muscleGroups": [
         "Shoulders"
       ],
-      "accessory": "BAR",
+      "accessory": "ROPE",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
       "recommendedAngle": 1,
@@ -899,13 +899,13 @@
     {
       "id": "42b53f90-853d-5c59-a602-2095abe76982",
       "key": "goblet-squat",
-      "rev": 1,
+      "rev": 2,
       "name": "Goblet Squat",
       "muscleGroup": "Legs",
       "muscleGroups": [
         "Legs"
       ],
-      "accessory": "BAR",
+      "accessory": "HANDLES",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
       "recommendedAngle": 1,
@@ -919,7 +919,7 @@
       "sides": "together",
       "place": "tonal",
       "tracking": "reps",
-      "notes": "Front-racked Smart Bar squat.",
+      "notes": "Squat holding both handles together at your chest.",
       "mediaUrl": "/media/squat.svg"
     },
     {
@@ -1294,13 +1294,13 @@
     {
       "id": "4bd00786-5a11-51f0-b388-bf6b8e54fd73",
       "key": "rotational-lift",
-      "rev": 1,
+      "rev": 2,
       "name": "Rotational Lift",
       "muscleGroup": "Core",
       "muscleGroups": [
         "Core"
       ],
-      "accessory": "HANDLES",
+      "accessory": "ROPE",
       "recommendedHeight": 1,
       "recommendedRotation": 4,
       "recommendedAngle": 1,
@@ -3836,6 +3836,33 @@
       "tracking": "reps",
       "notes": "Stand side-on, rope high. Pull diagonally down across your body, turning from the hips and ribs while the arms stay long.",
       "mediaUrl": "/media/core.svg"
+    },
+    {
+      "id": "784bc830-5985-5df5-b3de-2d7f75b2f230",
+      "key": "barbell-bench-press",
+      "rev": 1,
+      "name": "Barbell Bench Press",
+      "muscleGroup": "Chest",
+      "muscleGroups": [
+        "Chest",
+        "Arms"
+      ],
+      "accessory": "BAR",
+      "recommendedHeight": 1,
+      "recommendedRotation": 4,
+      "recommendedAngle": 1,
+      "allowedHeights": [],
+      "allowedRotations": [
+        4,
+        5
+      ],
+      "allowedAngles": [],
+      "unilateral": false,
+      "sides": "together",
+      "place": "tonal",
+      "tracking": "reps",
+      "notes": "Lie flat on a bench with hands about shoulder-width apart on the bar. Lower it to your chest, then press it back up.",
+      "mediaUrl": "/media/chest-press.svg"
     }
   ]
 }

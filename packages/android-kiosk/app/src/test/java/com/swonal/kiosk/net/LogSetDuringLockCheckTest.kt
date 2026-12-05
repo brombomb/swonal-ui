@@ -11,6 +11,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.int
@@ -60,7 +61,17 @@ class LogSetDuringLockCheckTest {
             // Live weight-off telemetry: the "No reps counted" prompt opens only once live telemetry
             // shows the weight off. The keepalive ping is answered with it, so the socket stays up.
             override fun openWebSocket(handshake: IHTTPSession): WebSocket = object : WebSocket(handshake) {
-                override fun onOpen() = send(WEIGHT_OFF_FRAME)
+                // Like a real daemon, also stream it while the socket is open: with a motor link up
+                // the prompt opens, and its count is logged, only on a fresh frame reading the weight off.
+                override fun onOpen() {
+                    send(WEIGHT_OFF_FRAME)
+                    scope.launch {
+                        while (isOpen) {
+                            delay(100L)
+                            runCatching { send(WEIGHT_OFF_FRAME) }
+                        }
+                    }
+                }
                 override fun onClose(code: WebSocketFrame.CloseCode?, reason: String?, initiatedByRemote: Boolean) = Unit
                 override fun onMessage(message: WebSocketFrame?) {
                     if (message?.textPayload?.contains("\"ping\"") == true) send(WEIGHT_OFF_FRAME)
