@@ -374,4 +374,23 @@ class HistoryEditSyncDbTest {
         assertTrue(f.db.long("SELECT updated_at_ms FROM workout_sessions WHERE id = ?", f.workout)!! > afterLog)
         f.db.close()
     }
+
+    @Test
+    fun `finishing the workout in progress brings it back if a pull deleted it after it stopped being active`() = runBlocking {
+        val f = fixture()
+        f.log(100.0, 5)
+        val (sessions, _) = f.records()
+        val del = System.currentTimeMillis() + 10_000
+        // The finish flow cleared the active workout first; a pull then saw no workout in progress.
+        f.pull(sessions = listOf(sessions.getValue(f.workout).copy(deletedAtMs = del, revisionMs = del)))
+        assertNull(f.db.markSessionCompleted(f.workout), "a plain completion refuses a deleted workout")
+
+        val done = f.db.markSessionCompleted(f.workout, keepLive = true)
+        assertNotNull(done)
+        assertNull(f.db.long("SELECT deleted_at_ms FROM workout_sessions WHERE id = ?", f.workout))
+        assertNotNull(f.db.long("SELECT completed_at IS NOT NULL FROM workout_sessions WHERE id = ?", f.workout))
+        assertTrue(f.db.long("SELECT updated_at_ms FROM workout_sessions WHERE id = ?", f.workout)!! > del)
+        assertEquals(PrRule.Best(100.0, 5), f.db.currentPrBest(f.alex, f.ex))
+        f.db.close()
+    }
 }

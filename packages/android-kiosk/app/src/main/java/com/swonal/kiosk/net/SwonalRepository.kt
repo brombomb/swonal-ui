@@ -3826,7 +3826,16 @@ class SwonalRepository(
             localEngine.setActiveSession(before.activeSessionId)
             // A pull or History change that saw [createdId] active may have deleted the workout
             // being restored; the workout in progress is never deleted, so bring it back.
-            before.activeSessionId?.let { restored -> runCatching { localDb.keepWorkoutLive(restored) } }
+            // If that repair fails twice, no workout is left active rather than one the database
+            // refuses sets and completion for.
+            before.activeSessionId?.let { restored ->
+                val repaired = runCatching { localDb.keepWorkoutLive(restored) }
+                    .recoverCatching { localDb.keepWorkoutLive(restored) }
+                if (repaired.isFailure) {
+                    runCatching { android.util.Log.w("SwonalRepo", "could not bring back the restored workout; leaving no workout active", repaired.exceptionOrNull()) }
+                    localEngine.clearActiveSessionIf(restored)
+                }
+            }
             if (before.activeUserId.isNotBlank() && before.activeUserId != localEngine.getSessionState().activeUserId) {
                 runCatching { localEngine.setActiveUser(before.activeUserId) }
             }
@@ -4640,7 +4649,9 @@ class SwonalRepository(
         val completed = try {
             disableWeight()
             skipRestTimer()
-            sessionId?.let { id -> runCatching { localEngine.completeSession(id) }.getOrNull() }
+            // keepLive: the engine already stopped calling it active (above), so a pull may have
+            // deleted it since; finishing brings it back in the same transaction.
+            sessionId?.let { id -> runCatching { localEngine.completeSession(id, keepLive = true) }.getOrNull() }
         } finally {
             // The routine is cleared now, so a later weight-off frame has no step to auto-log.
             synchronized(telemetryLock) {

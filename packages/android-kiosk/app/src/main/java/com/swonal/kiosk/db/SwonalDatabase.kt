@@ -4,6 +4,8 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
+import com.swonal.kiosk.db.history.HistoryEditSync
+import com.swonal.kiosk.db.history.keepWorkoutLiveUnlocked
 import com.swonal.kiosk.db.history.LIVE_SESSION_VOLUME_SQL
 import com.swonal.kiosk.db.history.PrLog
 import com.swonal.kiosk.db.history.derivedPrsUnlocked
@@ -1503,7 +1505,14 @@ class SwonalDatabase(
         Unit
     }
 
-    suspend fun markSessionCompleted(sessionId: String): WorkoutSession? = withTx { c ->
+    /**
+     * Completes a live workout. [keepLive]: it is the workout in progress being finished, which the
+     * engine has already stopped calling active, so a pull may have deleted it in between; it is
+     * brought back in this same transaction (the workout in progress is never deleted). Without it,
+     * a deleted workout is refused (null).
+     */
+    suspend fun markSessionCompleted(sessionId: String, keepLive: Boolean = false): WorkoutSession? = withTx { c ->
+        if (keepLive) HistoryEditSync.keepWorkoutLiveUnlocked(c, sessionId)
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
         c.prepare(

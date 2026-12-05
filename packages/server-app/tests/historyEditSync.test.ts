@@ -277,4 +277,43 @@ describe('History edits and deletion marks over sync', () => {
     expect(((await res.json()) as { totalVolume: number }).totalVolume).toBe(700);
     expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id: sid } })).totalVolume).toBe(700);
   });
+
+  it('stores and returns whole-millisecond marks and revisions, since kiosks decode them as integers', async () => {
+    const sid = newSession('fraction');
+    const a = `edit-sync-fraction-${stamp}`;
+    await push({
+      sessions: [session(sid, { revisionMs: t0 + 0.7, deletedAtMs: t0 + 0.7 })],
+      setLogs: [set(a, sid, { revisionMs: t0 + 60_000.9, deletedAtMs: t0 + 60_000.9 })],
+    });
+    expect(await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).toMatchObject({
+      revisionMs: t0 + 60_000,
+      deletedAtMs: t0 + 60_000,
+    });
+    // A fractional value stored before this check still goes out whole.
+    await prisma.setLog.update({ where: { id: a }, data: { revisionMs: t0 + 60_000.5 } });
+    const body = (await (await fetch(`${baseUrl}/api/sync/pull?since=0`)).json()) as {
+      sessions: Array<{ id: string; deletedAtMs: number | null; revisionMs: number }>;
+      setLogs: Array<{ id: string; deletedAtMs: number | null; revisionMs: number }>;
+    };
+    expect(body.sessions.find((x) => x.id === sid)).toMatchObject({ deletedAtMs: t0, revisionMs: t0 });
+    expect(body.setLogs.find((x) => x.id === a)).toMatchObject({ deletedAtMs: t0 + 60_000, revisionMs: t0 + 60_000 });
+  });
+
+  it('REST completion completes a live workout with only its live sets', async () => {
+    const sid = newSession('complete');
+    const del = t0 + 500_000;
+    await push({
+      sessions: [session(sid, { completedAt: null, revisionMs: t0 })],
+      setLogs: [
+        set(`edit-sync-complete-live-${stamp}`, sid, { revisionMs: t0 + 60_000 }),
+        set(`edit-sync-complete-dead-${stamp}`, sid, { revisionMs: del, deletedAtMs: del }),
+      ],
+    });
+    const res = await fetch(`${baseUrl}/api/sessions/${sid}/complete`, { method: 'POST' });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { completedAt: string | null; setLogs: Array<{ id: string }> };
+    expect(body.completedAt).not.toBeNull();
+    expect(body.setLogs.map((l) => l.id)).toEqual([`edit-sync-complete-live-${stamp}`]);
+    expect((await fetch(`${baseUrl}/api/sessions/no-such-${stamp}/complete`, { method: 'POST' })).status).toBe(404);
+  });
 });

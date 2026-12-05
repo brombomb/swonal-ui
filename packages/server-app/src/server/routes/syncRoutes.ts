@@ -156,9 +156,12 @@ const SyncTemplateSchema = z.object({
 // deletedAtMs is then authoritative (null = live), and its row wins over the stored one only when
 // revisionMs is newer. A peer without revisionMs (an older kiosk) is append-only as before, so a
 // missing field never resets an edit or a mark.
+// Whole milliseconds only (truncated): kiosks decode both as integers, so a fractional value stored
+// here would make every kiosk's pull of the bundle fail.
+const wholeMs = z.number().nonnegative().transform((v) => Math.trunc(v));
 const historyEditFields = {
-  deletedAtMs: z.number().nonnegative().nullable().optional(),
-  revisionMs: z.number().nonnegative().nullable().optional(),
+  deletedAtMs: wholeMs.nullable().optional(),
+  revisionMs: wholeMs.nullable().optional(),
 };
 
 const SyncSessionSchema = z.object({
@@ -836,8 +839,8 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         completedAt: s.completedAt ? s.completedAt.toISOString() : null,
         totalVolume: s.totalVolume,
         updatedAtMs: Math.max(s.updatedAt.getTime(), (s.completedAt ?? s.startedAt).getTime()),
-        deletedAtMs: s.deletedAtMs,
-        revisionMs: sessionRevisionMs(s),
+        deletedAtMs: s.deletedAtMs == null ? null : Math.trunc(s.deletedAtMs),
+        revisionMs: Math.trunc(sessionRevisionMs(s)),
       })),
       setLogs: setLogs.map((l) => ({
         id: l.id,
@@ -853,8 +856,8 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         timestamp: l.timestamp.toISOString(),
         updatedAtMs: Math.max(l.updatedAt.getTime(), l.timestamp.getTime()),
         userId: l.userId,
-        deletedAtMs: l.deletedAtMs,
-        revisionMs: setRevisionMs(l),
+        deletedAtMs: l.deletedAtMs == null ? null : Math.trunc(l.deletedAtMs),
+        revisionMs: Math.trunc(setRevisionMs(l)),
       })),
       personalRecords: prs.map((p) => ({
         id: p.id,

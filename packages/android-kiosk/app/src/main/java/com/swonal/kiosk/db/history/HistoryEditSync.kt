@@ -238,8 +238,13 @@ suspend fun SwonalDatabase.noteServerHistoryEditSync(supported: Boolean): Int = 
  * syncs, and rebuilds their records. Returns true when the workout was brought back.
  */
 suspend fun SwonalDatabase.keepWorkoutLive(sessionId: String): Boolean = withTx { c ->
-    val state = HistoryEditSync.sessionStateUnlocked(c, sessionId) ?: return@withTx false
-    val mark = state.deletedAtMs ?: return@withTx false
+    HistoryEditSync.keepWorkoutLiveUnlocked(c, sessionId)
+}
+
+/** [keepWorkoutLive] inside a caller's transaction (e.g. finishing the workout in progress). */
+internal fun HistoryEditSync.keepWorkoutLiveUnlocked(c: SQLiteConnection, sessionId: String): Boolean {
+    val state = sessionStateUnlocked(c, sessionId) ?: return false
+    val mark = state.deletedAtMs ?: return false
     var latest = state.updatedAtMs
     c.prepare("SELECT MAX(updated_at_ms) FROM set_logs WHERE session_id = ?").useStmt { s ->
         s.bindText(1, sessionId)
@@ -252,8 +257,8 @@ suspend fun SwonalDatabase.keepWorkoutLive(sessionId: String): Boolean = withTx 
     c.prepare("UPDATE workout_sessions SET deleted_at_ms = NULL, updated_at_ms = ?, dirty_sync = 1 WHERE id = ?")
         .useStmt { s -> s.bindLong(1, nowMs); s.bindText(2, sessionId); s.step() }
     val changes = PulledHistoryChanges()
-    HistoryEditSync.collectSessionPairsUnlocked(c, sessionId, changes)
+    collectSessionPairsUnlocked(c, sessionId, changes)
     for ((lifter, exercise) in changes.prPairs) PrLog.rebuildUnlocked(c, lifter, exercise)
-    HistoryEditSync.recomputeVolumesUnlocked(c, listOf(sessionId))
-    true
+    recomputeVolumesUnlocked(c, listOf(sessionId))
+    return true
 }

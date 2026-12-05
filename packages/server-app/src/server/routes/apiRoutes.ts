@@ -985,28 +985,32 @@ const PUBLIC_USER_SELECT = {
 
   router.post('/sessions/:id/complete', async (req, res, next) => {
     try {
-      const live = await prisma.workoutSession.findFirst({
-        where: { id: req.params.id, ...LIVE_SESSION },
-        select: { id: true },
+      // One conditional write: a sync deletion landing between a liveness check and the update can't
+      // complete a deleted workout (or send its completion events).
+      const completed = await prisma.$transaction(async (tx) => {
+        const { count } = await tx.workoutSession.updateMany({
+          where: { id: req.params.id, ...LIVE_SESSION },
+          data: { completedAt: new Date() },
+        });
+        if (count === 0) return null;
+        return tx.workoutSession.findUniqueOrThrow({
+          where: { id: req.params.id },
+          include: {
+            template: { select: { name: true } },
+            setLogs: {
+              where: { deletedAtMs: null },
+              include: {
+                exercise: { select: { name: true, muscleGroup: true, accessory: true } },
+              },
+              orderBy: { timestamp: 'asc' },
+            },
+          },
+        });
       });
-      if (!live) {
+      if (!completed) {
         res.status(404).json({ error: 'Workout session not found' });
         return;
       }
-      const completed = await prisma.workoutSession.update({
-        where: { id: req.params.id },
-        data: { completedAt: new Date() },
-        include: {
-          template: { select: { name: true } },
-          setLogs: {
-            where: { deletedAtMs: null },
-            include: {
-              exercise: { select: { name: true, muscleGroup: true, accessory: true } },
-            },
-            orderBy: { timestamp: 'asc' },
-          },
-        },
-      });
       sessionCoordinator.setActiveSession(null, null);
       sessionCoordinator.setRestTimer(null);
       void homeAssistantBus.publishSessionEvent('workout_completed', {
