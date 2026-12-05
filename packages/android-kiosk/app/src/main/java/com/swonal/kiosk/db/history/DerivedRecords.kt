@@ -24,9 +24,8 @@ internal const val LIVE_SESSION_VOLUME_SQL = """
 /**
  * The lifter's single-best records (heaviest weight, best estimated 1RM), from their live sets with
  * at least one rep, same rule as `personal_records` and with the same id when one is stored. The
- * stored record is used as is only where the lifter has no set of the exercise on this kiosk at
- * all, deleted or 0-rep or not (seeded demo records, records pulled without sets), as on the server
- * (`workingMaxWeightLb`): a set synced as edited to 0 reps mustn't bring back the record.
+ * stored record is used as is only where the lifter has never logged a counted set of the
+ * exercise on this kiosk, deleted or not (seeded demo records, records pulled without sets).
  * Newest first, like [SwonalDatabase.listPrs]. [exerciseId] limits it to one exercise.
  */
 internal fun SwonalDatabase.derivedPrsUnlocked(c: SQLiteConnection, userId: String, exerciseId: String? = null): List<PersonalRecord> {
@@ -77,7 +76,8 @@ internal fun SwonalDatabase.derivedPrsUnlocked(c: SQLiteConnection, userId: Stri
         """
         SELECT pr.id, pr.exercise_id, pr.one_rep_max_est, pr.max_weight_lb, pr.updated_at,
                EXISTS (SELECT 1 FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
-                       WHERE sl.exercise_id = pr.exercise_id AND sl.user_id = pr.user_id)
+                       WHERE sl.exercise_id = pr.exercise_id AND sl.user_id = pr.user_id
+                         AND sl.reps_completed >= 1)
         FROM personal_records pr
         WHERE pr.user_id = ?${if (exerciseId != null) " AND pr.exercise_id = ?" else ""}
         """.trimIndent()

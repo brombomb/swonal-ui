@@ -133,19 +133,6 @@ class HistoryEditSyncDbTest {
     }
 
     @Test
-    fun `a set pulled as edited to 0 reps leaves no record, not the stored one, as on the server`() = runBlocking {
-        val f = fixture()
-        val only = f.log(180.0, 5)
-        val rec = f.records().second.getValue(only)
-        assertEquals(180.0, f.db.getPrForExercise(f.alex, f.ex)!!.maxWeightLb)
-
-        f.pull(sets = listOf(rec.copy(repsCompleted = 0, volumeLb = 0.0, revisionMs = rec.updatedAtMs + 1_000)))
-        assertEquals(180.0, f.db.double("SELECT max_weight_lb FROM personal_records WHERE user_id = ? AND exercise_id = ?", f.alex, f.ex))
-        assertNull(f.db.getPrForExercise(f.alex, f.ex))
-        f.db.close()
-    }
-
-    @Test
     fun `a row from an older server (no revision) never changes an edit or a mark`() = runBlocking {
         val f = fixture()
         val edited = f.log(100.0, 5)

@@ -313,7 +313,7 @@ describe('History edits and deletion marks over sync', () => {
     expect(complete.status).toBe(404);
   });
 
-  it("a deleted, lowered or 0-rep set stops raising the working weight that partner rotation and the overload hint start from", async () => {
+  it("a deleted or lowered set stops raising the working weight that partner rotation and the overload hint start from", async () => {
     const prExerciseId = randomUUID();
     const seededExerciseId = randomUUID();
     await prisma.exercise.create({ data: { id: prExerciseId, name: `Edit Sync Press ${stamp}`, muscleGroup: 'Chest' } });
@@ -344,10 +344,6 @@ describe('History edits and deletion marks over sync', () => {
       expect((await prisma.personalRecord.findFirstOrThrow({ where: { userId, exerciseId: prExerciseId } })).maxWeightLb).toBe(180);
       expect(await workingMaxWeightLb(prisma, userId, prExerciseId)).toBe(140);
 
-      // Edited to 0 reps (sync takes it): it stops counting, and the stored 180 doesn't come back.
-      await push({ setLogs: [set(heavy, sid, { exerciseId: prExerciseId, weightLb: 140, repsCompleted: 0, volumeLb: 0, revisionMs: t0 + 250_000 })] });
-      expect(await workingMaxWeightLb(prisma, userId, prExerciseId)).toBe(100);
-
       // Deleted: the next live set counts.
       await push({
         setLogs: [set(heavy, sid, { exerciseId: prExerciseId, weightLb: 140, volumeLb: 700, revisionMs: t0 + 300_000, deletedAtMs: t0 + 300_000 })],
@@ -371,12 +367,6 @@ describe('History edits and deletion marks over sync', () => {
       };
       expect(overload.recommendedWeightLb).toBe(45);
 
-      // Only 0-rep sets left live: still no record, not the stored 180.
-      await push({
-        setLogs: [set(heavy, sid, { exerciseId: prExerciseId, weightLb: 140, repsCompleted: 0, volumeLb: 0, revisionMs: t0 + 400_000, deletedAtMs: null })],
-      });
-      expect(await workingMaxWeightLb(prisma, userId, prExerciseId)).toBeNull();
-
       // A record with no sets here (seeded, or synced without them) still counts.
       await prisma.personalRecord.create({ data: { userId, exerciseId: seededExerciseId, oneRepMaxEst: 120, maxWeightLb: 100 } });
       expect(await workingMaxWeightLb(prisma, userId, seededExerciseId)).toBe(100);
@@ -384,6 +374,13 @@ describe('History edits and deletion marks over sync', () => {
         recommendedWeightLb: number;
       };
       expect(seeded.recommendedWeightLb).toBe(85);
+
+      // A 0-rep set logged as such never earned a record, so it doesn't hide the stored one.
+      await push({
+        sessions: [session(sid, { revisionMs: t0 + 300_000 })],
+        setLogs: [set(`edit-sync-pr-zero-${stamp}`, sid, { exerciseId: seededExerciseId, weightLb: 150, repsCompleted: 0, volumeLb: 0, revisionMs: t0 + 60_000 })],
+      });
+      expect(await workingMaxWeightLb(prisma, userId, seededExerciseId)).toBe(100);
     } finally {
       await prisma.workoutSession.deleteMany({ where: { id: { in: sessionIds.filter((id) => id.includes('-pr-')) } } }).catch(() => {});
       await prisma.exercise.deleteMany({ where: { id: { in: [prExerciseId, seededExerciseId] } } }).catch(() => {});
