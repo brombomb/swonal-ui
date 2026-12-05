@@ -19,6 +19,16 @@ class BootMotorGateTest {
     }
 
     @Test
+    fun `launch motor settings wait for the boot handoff`() {
+        val gate = BootMotorGate()
+        assertTrue(gate.launchMotorSettingsAllowed())
+        gate.begin()
+        assertFalse(gate.launchMotorSettingsAllowed())
+        gate.runBootWork { assertFalse(gate.launchMotorSettingsAllowed()) }
+        assertTrue(gate.launchMotorSettingsAllowed())
+    }
+
+    @Test
     fun `a boot sequence that throws still reopens the gate`() {
         val gate = BootMotorGate()
         gate.begin()

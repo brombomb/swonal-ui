@@ -141,14 +141,14 @@ class ExerciseCatalogReconcileTest {
     @Test
     fun `managedHash matches the server-app vectors byte for byte`() {
         fun hash(key: String) = entry(key).managed().managedHash()
-        assertEquals("51f982010d873eecdd1dc501be62f2ee53eb130acb476161573b4b05f11685ca", hash("bench-press"))
+        assertEquals("0d7cbc15131718dfb44ea1fc5dec3995bb4928e73748ac6dbc2fc46f1c81e4e5", hash("bench-press"))
         assertEquals("a51e21fd8890debbfd1d1ea9a1cb321d39a9568b4b042f7c8ac0550409ac5c61", hash("cable-fly"))
         assertEquals("4aa8ba7c46b2e9120674ccf3310cfd3bf388737666bc057150430c1b9b7b54c2", hash("push-up"))
         assertEquals("0bdaed6e511beea242b760b5b27a2a142e7771f86b72c8fdf46339b4b478ee62", hash("alternating-reverse-lunge"))
         assertEquals("92e8ace80b80499e3e4b0af9ea93cbf8005a395c4a0f1c748f04f0c53102889b", hash("single-arm-chest-press"))
         // The previous version's hash (no muscleGroups, sides, place, tracking), still recognised on upgrade.
         fun part2(key: String) = entry(key).managed().part2Hash()
-        assertEquals("5d5483db3ade4f3e912ca7118c8d5bf703ab76f46a8452aa96957b1dbd75c058", part2("bench-press"))
+        assertEquals("094b6d567d412e2c3be3b608f369ebdaa9b46ce09b901e3f5776577427f0f0b6", part2("bench-press"))
         assertEquals("587a6f4cf51635925d56f36cd3f73054d500baf5874a6cda37e2f216e00cb76c", part2("cable-fly"))
         assertEquals("a6e85ca5de43b203ca5bdbfe89396701b14f6ad10acce196ea50af64fefc6da4", part2("push-up"))
         assertEquals("2fd9ee850ffb1a8492177930dc89894f2d23ee0dab208711f929f3b4125bdf22", part2("single-arm-chest-press"))
@@ -206,7 +206,7 @@ class ExerciseCatalogReconcileTest {
         assertTrue(rows().all { it.dirty == 1 })
         val pushed = runBlocking { db.collectSyncPushRequest() }.exercises.first { it.id == entry("bench-press").id }
         assertEquals("bench-press", pushed.catalogKey)
-        assertEquals(1, pushed.catalogRev)
+        assertEquals(entry("bench-press").rev, pushed.catalogRev)
         assertEquals(entry("bench-press").managed().managedHash(), pushed.catalogHash)
     }
 
@@ -308,12 +308,12 @@ class ExerciseCatalogReconcileTest {
         run()
         exec("UPDATE exercises SET notes = 'Edited on this box', updated_at_ms = 5000 WHERE id = '${entry("cable-fly").id}'")
         val bumped = ExerciseCatalogTest.builtIn(entries.map {
-            if (it.key == "bench-press" || it.key == "cable-fly") it.copy(rev = 2, notes = it.notes + " (rev 2)") else it
+            if (it.key == "bench-press" || it.key == "cable-fly") it.copy(rev = it.rev + 1, notes = it.notes + " (bumped)") else it
         })
         assertEquals(1, run(bumped).updated)
         row(entry("bench-press").id)!!.let {
-            assertEquals("Flat bench barbell press with Smart Bar. (rev 2)", it.notes)
-            assertEquals(2, it.catalogRev)
+            assertEquals(entry("bench-press").notes + " (bumped)", it.notes)
+            assertEquals(entry("bench-press").rev + 1, it.catalogRev)
             assertEquals(CATALOG_INSERT_UPDATED_AT_MS + 1, it.updatedAtMs)
         }
         assertEquals("Edited on this box", row(entry("cable-fly").id)!!.notes)
@@ -473,7 +473,7 @@ class ExerciseCatalogReconcileTest {
         val mine = insertLegacyRow(preArmScales("bench-press"), name = "My Garage Sled Push", notes = "mine")
         val before = rows()
         val report = run()
-        assertEquals(95, newer.size)
+        assertEquals(96, newer.size)
         assertEquals(CatalogReconcileReport(inserted = newer.size), report)
         val after = rows().associateBy { it.id }
         for (r in before) assertEquals(r, after[r.id], r.name)
@@ -599,22 +599,23 @@ class ExerciseCatalogReconcileTest {
     fun `pull keeps the catalog key fill-only, rev and hash ride a winning write, merge by key`() = runBlocking {
         run()
         val benchId = entry("bench-press").id
+        val rev = entry("bench-press").rev
         val base = db.exportRestoreBundle().exercises.first { it.id == benchId }
         val h = "b".repeat(64)
         // A winning server write with a newer rev: rev and hash follow, the key cannot change.
         db.applyPulledSync(SyncPullResponse(exercises = listOf(
-            base.copy(notes = "server", catalogKey = "someone-else", catalogRev = 2, catalogHash = h, updatedAtMs = 9_000)
+            base.copy(notes = "server", catalogKey = "someone-else", catalogRev = rev + 1, catalogHash = h, updatedAtMs = 9_000)
         )))
         row(benchId)!!.let {
             assertEquals("server", it.notes)
             assertEquals("bench-press", it.catalogKey)
-            assertEquals(1, it.catalogRev, "another key's rev is ignored")
+            assertEquals(rev, it.catalogRev, "another key's rev is ignored")
         }
         db.applyPulledSync(SyncPullResponse(exercises = listOf(
-            base.copy(catalogRev = 2, catalogHash = h, updatedAtMs = 10_000)
+            base.copy(catalogRev = rev + 1, catalogHash = h, updatedAtMs = 10_000)
         )))
         row(benchId)!!.let {
-            assertEquals(2, it.catalogRev)
+            assertEquals(rev + 1, it.catalogRev)
             assertEquals(h, it.catalogHash)
         }
         // An older server omits the fields: all kept.
@@ -623,7 +624,7 @@ class ExerciseCatalogReconcileTest {
         )))
         row(benchId)!!.let {
             assertEquals("bench-press", it.catalogKey)
-            assertEquals(2, it.catalogRev)
+            assertEquals(rev + 1, it.catalogRev)
             assertEquals(h, it.catalogHash)
         }
 
@@ -677,7 +678,7 @@ class ExerciseCatalogReconcileTest {
         }
         row(entry("bench-press").id)!!.let {
             assertEquals(entry("bench-press").managed().managedHash(), it.catalogHash, "hash moved to the new formula")
-            assertEquals(1, it.catalogRev)
+            assertEquals(entry("bench-press").rev, it.catalogRev)
             assertEquals(5000L, it.updatedAtMs, "bookkeeping only")
             assertEquals(0, it.dirty)
             assertNull(it.place, "newer fields stay unset; they read as the defaults")
@@ -841,6 +842,62 @@ class ExerciseCatalogReconcileTest {
         assertEquals(0, report.updated)
         assertEquals(before, rows())
         assertEquals("tonal", db.getExerciseById(pushUp)!!.place)
+    }
+
+    /** The values these entries had at rev 1, before the attachment fix. */
+    private val beforeAttachmentFix: Map<String, (CatalogExercise) -> CatalogExercise> = mapOf(
+        "bench-press" to { e -> e.copy(rev = 1, accessory = "BAR", notes = "Flat bench barbell press with Smart Bar.") },
+        "standing-overhead-press" to { e -> e.copy(rev = 1, accessory = "BAR", notes = "Strict vertical barbell press overhead.") },
+        "front-raise" to { e -> e.copy(rev = 1, accessory = "BAR", notes = "Raise Smart Bar to eye level.") },
+        "upright-row" to { e -> e.copy(rev = 1, accessory = "BAR") },
+        "goblet-squat" to { e -> e.copy(rev = 1, accessory = "BAR", notes = "Front-racked Smart Bar squat.") },
+        "rotational-lift" to { e -> e.copy(rev = 1, accessory = "HANDLES") },
+        "straight-arm-pulldown" to { e -> e.copy(rev = 1, accessory = "ROPE", notes = "Lock elbows slightly and sweep rope to thighs.") }
+    )
+
+    /** The catalog file as it was before the fix (no Barbell Bench Press yet). */
+    private val beforeFixCatalog = ExerciseCatalogTest.builtIn(
+        entries.filter { it.key != "barbell-bench-press" }.map { beforeAttachmentFix[it.key]?.invoke(it) ?: it }
+    )
+
+    @Test
+    fun `the attachment fix reaches an install on the previous catalog, an edited move and an older file are left alone`() {
+        run(beforeFixCatalog)
+        val frontRaise = entry("front-raise").id
+        exec("UPDATE exercises SET notes = 'My own bar cue', updated_at_ms = 5000 WHERE id = '$frontRaise'")
+        val before = rows()
+
+        assertEquals(CatalogReconcileReport(inserted = 1, updated = 6), run())
+        for (key in beforeAttachmentFix.keys - "front-raise") {
+            val e = entry(key)
+            row(e.id)!!.let { // same id: routines and set logs still point at it
+                assertEquals(e.notes, it.notes, key)
+                assertEquals(2, it.catalogRev, key)
+                assertEquals(e.managed().managedHash(), it.catalogHash, key)
+                assertEquals(CATALOG_INSERT_UPDATED_AT_MS + 1, it.updatedAtMs, key)
+            }
+            assertEquals(e.accessory, runBlocking { db.getExerciseById(e.id) }!!.accessory, key)
+        }
+        // The owner edited Front Raise: it keeps its content (and the bar) and stays at rev 1.
+        row(frontRaise)!!.let {
+            assertEquals("My own bar cue", it.notes)
+            assertEquals(1, it.catalogRev)
+        }
+        assertEquals("BAR", runBlocking { db.getExerciseById(frontRaise) }!!.accessory)
+        runBlocking { db.getExerciseById(entry("barbell-bench-press").id) }!!.let {
+            assertEquals("Barbell Bench Press", it.name)
+            assertEquals("BAR", it.accessory)
+        }
+        // Every other move is unchanged.
+        val after = rows().associateBy { it.id }
+        for (r in before.filter { it.catalogKey !in beforeAttachmentFix }) assertEquals(r, after[r.id], r.name)
+
+        val settled = rows()
+        assertEquals(CatalogReconcileReport(), run())
+        assertEquals(settled, rows())
+        // A peer still on the previous file never moves them back.
+        assertEquals(CatalogReconcileReport(newer = 6), run(beforeFixCatalog))
+        assertEquals(settled, rows())
     }
 
     @Test
