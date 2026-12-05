@@ -232,6 +232,27 @@ class RememberedSettingsRepositoryTest {
     }
 
     @Test
+    fun `every saved set bumps the set counter, phone logs for a set not shown included`() {
+        val sessionId = runBlocking {
+            val session = repo.localEngine.createSession("u-alex", null)
+            repo.refreshAppState()
+            session.id
+        }
+        val before = repo.setsLoggedFlow.value
+        // Bench is shown; the phone logs a Row set (the "Last time" line still has to look again)
+        val result = runBlocking {
+            repo.logRemoteSet(sessionId, ROW, "u-alex", setNumber = 1) { lifterId ->
+                repo.localEngine.logSet(
+                    sessionId = sessionId, userId = lifterId, exerciseId = ROW, setNumber = 1,
+                    weightLb = 55.0, repsCompleted = 9, remote = true
+                )
+            }
+        }
+        assertTrue(result.isSuccess)
+        assertEquals(before + 1, repo.setsLoggedFlow.value)
+    }
+
+    @Test
     fun `a phone log for another exercise never remembers the lift in hand on the kiosk`() {
         val sessionId = runBlocking {
             val session = repo.localEngine.createSession("u-alex", null)

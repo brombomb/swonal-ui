@@ -11,7 +11,7 @@ data class LastTimeSet(val weightLb: Double, val reps: Int)
  * The "Last time" line's data (design §10): a lifter's sets of one exercise from the last workout
  * that included it, and their record on it.
  *
- * [prWeightLb] is the heaviest weight on record (null when there is none or it is 0);
+ * [prWeightLb] is the heaviest weight in the lifter's live sets (null for bodyweight);
  * [prReps] is the most reps in one bodyweight set, filled only when every set in [sets] is
  * bodyweight.
  */
@@ -29,7 +29,7 @@ data class LastTime(
 /**
  * Reads for the in-workout "Last time" line. Each call is a few indexed lookups:
  * `idx_setlogs_user_ex_time` (lifter, exercise, time) finds the last workout, `idx_setlogs_session`
- * lists its sets, and `personal_records` is keyed by (lifter, exercise).
+ * lists its sets, and the record is a MAX over the same (lifter, exercise) range.
  *
  * A set's lifter is `COALESCE(sl.user_id, ws.user_id)`: in partner mode each set carries its own
  * lifter, and a row with no lifter belongs to its workout's owner. Each lookup is split into the
@@ -102,39 +102,43 @@ object LastTimeQueries {
         if (sets.isEmpty()) return null
 
         // TODO(history PR 4, brombomb/swonal-ui#135): read the record from the PR log once it
-        // merges. Until then the weight is the existing `personal_records` best and the
-        // bodyweight record is the most reps in one bodyweight set.
-        val prWeight = c.prepare(
-            "SELECT max_weight_lb FROM personal_records WHERE user_id = ? AND exercise_id = ?"
-        ).useStmt { s ->
-            s.bindText(1, userId)
-            s.bindText(2, exerciseId)
-            if (s.step() && !s.isNull(0)) s.getDouble(0) else null
-        }?.takeIf { it > 0.0 }
+        // merges. Until then it is the best of the lifter's own live sets: the heaviest weight, or
+        // for bodyweight the most reps in one set. Not `personal_records`, which sync merges with
+        // MAX and so can't drop a deleted set (design: History never reads it).
         val bodyweight = sets.all { it.weightLb <= 0.0 }
-        val prReps = if (bodyweight) bodyweightBestReps(c, userId, exerciseId, live) else null
+        val best = bestOfLiveSets(c, userId, exerciseId, live, bodyweight)
+        val prWeight = if (bodyweight) null else best?.takeIf { it > 0.0 }
+        val prReps = if (bodyweight) best?.toInt()?.takeIf { it >= 1 } else null
         return LastTime(last.first, last.second, sets, prWeight, prReps)
     }
 
-    private fun bodyweightBestReps(c: SQLiteConnection, userId: String, exerciseId: String, live: String): Int? =
-        c.prepare(
+    /**
+     * The lifter's best on [exerciseId] over all their live sets with reps (the workout in
+     * progress included): the heaviest weight, or with [bodyweight] the most reps in one 0 lb set.
+     */
+    private fun bestOfLiveSets(c: SQLiteConnection, userId: String, exerciseId: String, live: String, bodyweight: Boolean): Double? {
+        val value = if (bodyweight) "sl.reps_completed" else "sl.weight_lb"
+        val which = if (bodyweight) "sl.weight_lb <= 0" else "sl.weight_lb > 0"
+        return c.prepare(
             """
-            SELECT MAX(reps) FROM (
-                SELECT sl.reps_completed AS reps
+            SELECT MAX(v) FROM (
+                SELECT $value AS v
                 FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
-                WHERE sl.user_id = ?1 AND sl.exercise_id = ?2 AND sl.weight_lb <= 0 AND ws.prepared = 0$live
-                UNION ALL
-                SELECT sl.reps_completed AS reps
-                FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
-                WHERE sl.user_id IS NULL AND ws.user_id = ?1 AND sl.exercise_id = ?2 AND sl.weight_lb <= 0
+                WHERE sl.user_id = ?1 AND sl.exercise_id = ?2 AND $which AND sl.reps_completed >= 1
                   AND ws.prepared = 0$live
+                UNION ALL
+                SELECT $value AS v
+                FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
+                WHERE sl.user_id IS NULL AND ws.user_id = ?1 AND sl.exercise_id = ?2 AND $which
+                  AND sl.reps_completed >= 1 AND ws.prepared = 0$live
             )
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, userId)
             s.bindText(2, exerciseId)
-            if (s.step() && !s.isNull(0)) s.getInt(0) else null
-        }?.takeIf { it >= 1 }
+            if (s.step() && !s.isNull(0)) s.getDouble(0) else null
+        }
+    }
 
     /**
      * Excludes deleted sets and workouts when the database has deletion marks. The history data

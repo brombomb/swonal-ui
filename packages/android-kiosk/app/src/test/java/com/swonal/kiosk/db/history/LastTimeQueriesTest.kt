@@ -173,6 +173,26 @@ class LastTimeQueriesTest {
     }
 
     @Test
+    fun `the record comes from the lifter's live sets, not personal_records`() = runBlocking {
+        exec("ALTER TABLE set_logs ADD COLUMN deleted_at_ms INTEGER")
+        val w = workout(alex, 20)
+        set(w, alex, 60.0, 10)
+        val heavy = set(w, alex, 80.0, 3)
+        // A partner's heavier set in the same workout is not Alex's record
+        set(w, taylor, 120.0, 5)
+        assertEquals(80.0, lastTime(alex, null)!!.prWeightLb)
+
+        // A deleted set no longer counts, though personal_records (merged with MAX) still says 80
+        exec("UPDATE set_logs SET deleted_at_ms = 1 WHERE id = '$heavy'")
+        assertEquals(80.0, query("SELECT max_weight_lb FROM personal_records WHERE user_id = '$alex'").toDouble())
+        assertEquals(60.0, lastTime(alex, null)!!.prWeightLb)
+
+        // ...nor does a record with no set behind it (seeded or synced)
+        exec("UPDATE personal_records SET max_weight_lb = 150 WHERE user_id = '$alex'")
+        assertEquals(60.0, lastTime(alex, null)!!.prWeightLb)
+    }
+
+    @Test
     fun `finds the last workout through the lifter and exercise index`() = runBlocking {
         val plan = db.withDb { c ->
             c.prepare(

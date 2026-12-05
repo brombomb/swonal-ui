@@ -14,7 +14,9 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.mapLatest
+import kotlinx.coroutines.flow.emitAll
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.transformLatest
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -27,8 +29,8 @@ import java.util.TimeZone
  *
  * It shows the lifter whose turn it is (the active lifter, which partner mode rotates), and is
  * looked up again when the lifter, exercise, workout, unit or logged-set count changes. Lookups
- * run on the database's IO dispatcher and a newer key cancels an older one ([mapLatest]), so a
- * stale result never reaches the screen and nothing runs on the telemetry path.
+ * run on the database's IO dispatcher and a newer key cancels an older one, so a stale
+ * result never reaches the screen (see [keyTexts]) and nothing runs on the telemetry path.
  */
 object LastTimeLine {
 
@@ -47,23 +49,42 @@ object LastTimeLine {
         return Key(userId, exerciseId, ui.sessionState.activeSessionId, ui.activeUnit, setsLogged)
     }
 
-    /** The line's text for each change of [uiState]'s lifter/exercise/workout or of [setsLogged]; null hides it. */
-    @OptIn(ExperimentalCoroutinesApi::class)
+    /**
+     * The line's text for each change of [uiState]'s lifter/exercise/workout/unit or of
+     * [setsLogged]; null hides it. When anything but the set count changes, the old text is
+     * cleared at once (it may be another lifter's), before the new lookup returns. A refresh after
+     * a set keeps the current text until the new one arrives.
+     */
     fun texts(db: SwonalDatabase, uiState: StateFlow<KioskUiState>, setsLogged: StateFlow<Long>): Flow<String?> =
-        combine(uiState, setsLogged) { ui, n -> keyOf(ui, n) }
-            .distinctUntilChanged()
-            .mapLatest { key ->
-                if (key == null) return@mapLatest null
+        keyTexts(
+            combine(uiState, setsLogged) { ui, n -> keyOf(ui, n) }.distinctUntilChanged()
+        ) { key -> LastTimeQueries.lastTime(db, key.userId, key.exerciseId, key.sessionId) }
+
+    /** [texts] over any key stream and lookup (tested with a fake lookup). */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    internal fun keyTexts(keys: Flow<Key?>, lookup: suspend (Key) -> LastTime?): Flow<String?> = flow {
+        // The context of the text on screen (null: nothing shown). Read and written only here.
+        var shownFor: Key? = null
+        emitAll(
+            keys.transformLatest { key ->
+                if (key == null || shownFor?.copy(setsLogged = key.setsLogged) != key) {
+                    // Another lifter, exercise, workout or unit: never leave the old line up meanwhile.
+                    shownFor = null
+                    emit(null)
+                }
+                if (key == null) return@transformLatest
                 val lastTime = try {
-                    LastTimeQueries.lastTime(db, key.userId, key.exerciseId, key.sessionId)
+                    lookup(key)
                 } catch (e: CancellationException) {
                     throw e
                 } catch (_: Exception) {
                     null // A failed lookup only hides the line; it never interrupts lifting.
-                } ?: return@mapLatest null
-                LastTimeFormat.format(lastTime, key.unit)
+                }
+                shownFor = key
+                emit(lastTime?.let { LastTimeFormat.format(it, key.unit) })
             }
-            .distinctUntilChanged()
+        )
+    }.distinctUntilChanged()
 
     fun render(view: TextView, text: String?) {
         if (text == null) {

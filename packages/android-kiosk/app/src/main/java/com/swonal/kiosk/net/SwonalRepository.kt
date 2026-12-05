@@ -6851,6 +6851,7 @@ class SwonalRepository(
             }
             if (alreadyLogged) return Result.failure(IllegalStateException(REMOTE_SET_ALREADY_LOGGED))
             val saved = save(lifterId)
+            _setsLoggedFlow.update { it + 1 }
             synchronized(telemetryLock) {
                 val ui = _uiStateFlow.value
                 shown = ui.showsSet(sessionId, exerciseId, lifterId, setNumber)
