@@ -9,6 +9,7 @@ import com.swonal.kiosk.db.history.deleteHistoryWorkout
 import com.swonal.kiosk.db.history.editHistorySet
 import com.swonal.kiosk.db.history.isLiveWorkoutUnlocked
 import com.swonal.kiosk.db.history.undoHistoryEdit
+import com.swonal.kiosk.model.SharedSessionState
 
 // History edits through the engine, which knows the workout in progress: it can't be edited or
 // deleted from History (docs/history-design.md §13). The workouts in progress (the active one and
@@ -35,12 +36,25 @@ suspend fun LocalWorkoutEngine.undoHistoryEdit(undo: HistoryUndo): HistoryEditSt
     db.undoHistoryEdit(undo, inProgressWorkouts)
 
 /**
- * Keeps the active workout (read now) safe from History until released: taken by a workout start
- * that may still put that workout back if the start doesn't apply. Release it once the start has
- * applied or put the workout back.
+ * Reads the session state and holds its active workout in one step, so History can't change the
+ * workout this state would put back: taken by a workout start that restores [SharedSessionState]
+ * if it doesn't apply, and by a finish until its completion is written. Release it once that is over.
  */
-fun LocalWorkoutEngine.holdActiveWorkout(): ActiveWorkoutGuard.Hold =
-    activeWorkoutGuard.hold { getSessionState().activeSessionId }
+fun LocalWorkoutEngine.holdActiveWorkout(): Pair<ActiveWorkoutGuard.Hold, SharedSessionState> =
+    activeWorkoutGuard.hold({ getSessionState() }) { it.activeSessionId }
+
+/**
+ * Makes [sessionId] the active workout unless History deleted it (or it doesn't exist), in one step
+ * with History edits. Returns whether it is active now.
+ */
+suspend fun LocalWorkoutEngine.activateSessionIfLive(sessionId: String, exerciseId: String? = null): Boolean =
+    db.withDb { c ->
+        activeWorkoutGuard.activating {
+            if (!isLiveWorkoutUnlocked(c, sessionId)) return@activating false
+            setActiveSession(sessionId, exerciseId)
+            true
+        }
+    }
 
 /**
  * Puts [restoreTo] back as the active workout if [current] is still the active one, in one step

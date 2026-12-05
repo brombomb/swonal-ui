@@ -68,7 +68,7 @@ class WorkoutDetailScreen(private val sessionId: String, private val scrollY: In
             val ui = host.repo.uiStateFlow.value
             val unit = ui.users.firstOrNull { it.id == lifterId }?.weightUnit ?: ui.activeUnit
             val active = ui.sessionState.activeSessionId == sessionId
-            val editable = HistoryEditRules.canEdit(sessionId, ui.sessionState.activeSessionId, ui.authRequired)
+            val editable = HistoryEditGate(ui.authRequired, ui.sessionState.activeSessionId).canEdit(sessionId)
             body.addView(header(host, detail, unit, editable, active))
             detail.exercises.forEach { body.addView(exerciseCard(host, it, unit, editable)) }
             if (scrollY > 0) scroll.post { scroll.scrollTo(0, scrollY) }

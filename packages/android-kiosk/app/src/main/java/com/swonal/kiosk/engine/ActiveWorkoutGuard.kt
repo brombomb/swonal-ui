@@ -20,8 +20,15 @@ class ActiveWorkoutGuard {
     /** Held workout id → number of holds on it. Guarded by [lock]. */
     private val held = HashMap<String, Int>()
 
+    /** Tests only: runs as an activation asks for the guard, before it waits for it. */
+    @Volatile
+    internal var beforeActivatingForTest: (() -> Unit)? = null
+
     /** Runs [activate], a change of the active workout, never in the middle of a History change. */
-    fun <T> activating(activate: () -> T): T = synchronized(lock) { activate() }
+    fun <T> activating(activate: () -> T): T {
+        beforeActivatingForTest?.invoke()
+        return synchronized(lock) { activate() }
+    }
 
     /**
      * Runs [block] with the workouts in progress: [activeSessionId] and every held one. No workout
@@ -33,11 +40,22 @@ class ActiveWorkoutGuard {
         block(inProgress)
     }
 
+    /**
+     * Reads [state] under the guard and holds the workout [sessionIdOf] it gives, in one step: no
+     * workout can become active between the read and the hold. Released with [Hold.release].
+     */
+    fun <S> hold(state: () -> S, sessionIdOf: (S) -> String?): Pair<Hold, S> = synchronized(lock) {
+        val s = state()
+        holdUnlocked(sessionIdOf(s)) to s
+    }
+
     /** Holds the workout [activeSessionId] returns (read under the guard) until [Hold.release]. */
-    fun hold(activeSessionId: () -> String?): Hold = synchronized(lock) {
-        val id = activeSessionId() ?: return@synchronized Hold(null)
+    fun hold(activeSessionId: () -> String?): Hold = hold(activeSessionId) { it }.first
+
+    private fun holdUnlocked(id: String?): Hold {
+        if (id == null) return Hold(null)
         held[id] = (held[id] ?: 0) + 1
-        Hold(id)
+        return Hold(id)
     }
 
     /** Workouts held now (tests). */

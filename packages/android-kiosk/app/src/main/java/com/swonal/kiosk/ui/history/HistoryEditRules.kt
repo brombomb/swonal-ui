@@ -10,6 +10,14 @@ import kotlin.math.round
 /** What a History edit asks for (the result of a confirmation dialog). */
 internal enum class HistoryEditKind { EDIT_SET, DELETE_SET, DELETE_WORKOUT }
 
+/**
+ * What decides whether a workout page shows edit controls. A workout page is re-rendered when it
+ * changes (the kiosk locks, or a workout becomes or stops being the active one).
+ */
+internal data class HistoryEditGate(val authRequired: Boolean, val activeSessionId: String?) {
+    fun canEdit(sessionId: String): Boolean = HistoryEditRules.canEdit(sessionId, activeSessionId, authRequired)
+}
+
 /** Pure rules for the History edit buttons and dialogs (design §13), unit-tested. */
 internal object HistoryEditRules {
     /** How long Undo stays offered after a change. */

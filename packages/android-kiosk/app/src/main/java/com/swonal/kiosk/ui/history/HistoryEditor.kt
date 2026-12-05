@@ -19,7 +19,11 @@ import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.theme.SwonalPalette
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Runs the History edits the dialogs confirm (design §13) through the repository's engine, which
@@ -39,25 +43,31 @@ internal class HistoryEditor(
         val id = result.getString(KEY_ID) ?: return
         if (refusedWhileLocked()) return
         scope.launch {
-            val engine = repo.localEngine
-            val outcome = runCatchingNotCancelled {
-                when (kind) {
-                    HistoryEditKind.EDIT_SET -> engine.editHistorySet(
-                        id,
-                        if (result.containsKey(KEY_WEIGHT_LB)) result.getDouble(KEY_WEIGHT_LB) else null,
-                        if (result.containsKey(KEY_REPS)) result.getInt(KEY_REPS) else null
-                    )
-                    HistoryEditKind.DELETE_SET -> engine.deleteHistorySet(id)
-                    HistoryEditKind.DELETE_WORKOUT -> engine.deleteHistoryWorkout(id)
-                }
-            } ?: return@launch message("Couldn't save the change.")
+            // The write and the repository refresh finish even if History closes meanwhile.
+            val outcome = runToCompletion(
+                op = { runCatchingNotCancelled { perform(kind, id, result) } },
+                changed = { it?.status == HistoryEditStatus.DONE },
+                refresh = { repo.refreshAfterHistoryEdit() }
+            ) ?: return@launch message("Couldn't save the change.")
             afterChange(scope, kind, id, outcome)
         }
     }
 
-    private suspend fun afterChange(scope: CoroutineScope, kind: HistoryEditKind, id: String, outcome: HistoryEditResult) {
+    private suspend fun perform(kind: HistoryEditKind, id: String, result: Bundle): HistoryEditResult {
+        val engine = repo.localEngine
+        return when (kind) {
+            HistoryEditKind.EDIT_SET -> engine.editHistorySet(
+                id,
+                if (result.containsKey(KEY_WEIGHT_LB)) result.getDouble(KEY_WEIGHT_LB) else null,
+                if (result.containsKey(KEY_REPS)) result.getInt(KEY_REPS) else null
+            )
+            HistoryEditKind.DELETE_SET -> engine.deleteHistorySet(id)
+            HistoryEditKind.DELETE_WORKOUT -> engine.deleteHistoryWorkout(id)
+        }
+    }
+
+    private fun afterChange(scope: CoroutineScope, kind: HistoryEditKind, id: String, outcome: HistoryEditResult) {
         val refusal = HistoryEditRules.refusalMessage(outcome.status, undo = false)
-        if (outcome.status == HistoryEditStatus.DONE) repo.refreshAfterHistoryEdit()
         onChanged(if (HistoryEditRules.closesWorkout(kind, outcome.status)) id else null)
         if (refusal != null) {
             message(refusal)
@@ -70,9 +80,11 @@ internal class HistoryEditor(
     private fun undo(scope: CoroutineScope, undo: HistoryUndo) {
         if (refusedWhileLocked()) return
         scope.launch {
-            val status = runCatchingNotCancelled { repo.localEngine.undoHistoryEdit(undo) }
-                ?: return@launch message("Couldn't undo the change.")
-            if (status == HistoryEditStatus.DONE) repo.refreshAfterHistoryEdit()
+            val status = runToCompletion(
+                op = { runCatchingNotCancelled { repo.localEngine.undoHistoryEdit(undo) } },
+                changed = { it == HistoryEditStatus.DONE },
+                refresh = { repo.refreshAfterHistoryEdit() }
+            ) ?: return@launch message("Couldn't undo the change.")
             onChanged(null)
             message(HistoryEditRules.refusalMessage(status, undo = true) ?: "Undone")
         }
@@ -100,6 +112,24 @@ internal class HistoryEditor(
         const val KEY_REPS = "reps"
     }
 }
+
+/**
+ * Runs [op], then [refresh] when [changed] says it changed something, to the end even if the caller
+ * is cancelled meanwhile (History closed while the write ran): a committed change always refreshes
+ * the repository. A cancelled caller then gets its cancellation, not the result.
+ */
+internal suspend fun <R> runToCompletion(op: suspend () -> R, changed: (R) -> Boolean, refresh: suspend () -> Unit): R =
+    withContext(NonCancellable) {
+        val result = op()
+        if (changed(result)) {
+            try {
+                refresh()
+            } catch (_: Exception) {
+                // The change is saved; the next refresh reads it.
+            }
+        }
+        result
+    }.also { currentCoroutineContext().ensureActive() }
 
 /** A bar along the bottom of the History screen: what just changed, and an Undo button for a few seconds. */
 internal class HistoryUndoBar(context: Context, palette: SwonalPalette, private val dp: (Int) -> Int) {

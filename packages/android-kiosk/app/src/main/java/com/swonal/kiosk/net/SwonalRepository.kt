@@ -3780,10 +3780,10 @@ class SwonalRepository(
                 return@launch
             }
             // The workout shown may be put back if this start doesn't apply: History can't change it
-            // until this start is over (released when this coroutine ends, however it ends).
-            val inProgressHold = localEngine.holdActiveWorkout()
+            // until this start is over (released when this coroutine ends, however it ends). The
+            // state put back and the hold are taken in one step, so they name the same workout.
+            val (inProgressHold, before) = localEngine.holdActiveWorkout()
             currentCoroutineContext()[Job]?.invokeOnCompletion { inProgressHold.release() }
-            val before = localEngine.getSessionState()
             val session = runCatching { localEngine.createSession(uid, templateId) }.getOrNull()
             // The routine may belong to a lifter who isn't active yet; their default must be loaded
             // before the first step resolves its attachment.
@@ -4607,6 +4607,9 @@ class SwonalRepository(
         // attachment resolves for the lifter active at that moment.
         var sessionId: String? = null
         var prHits: List<PrHit> = emptyList()
+        // Taken while the workout is still the active one and kept until its completion is written,
+        // so History can't delete it once it is no longer active but not yet complete.
+        val (finishHold, _) = localEngine.holdActiveWorkout()
         val left = synchronized(telemetryLock) {
             val cur = _uiStateFlow.value
             if (expectedStep != null) {
@@ -4654,13 +4657,17 @@ class SwonalRepository(
             declareAccessory(freeLiftAttachment?.takeUnless { it.equals(shownAttachment, ignoreCase = true) })
             true
         }
-        if (!left) return
+        if (!left) {
+            finishHold.release()
+            return
+        }
         cancelAutoComplete()
         val completed = try {
             disableWeight()
             skipRestTimer()
             sessionId?.let { id -> runCatching { localEngine.completeSession(id) }.getOrNull() }
         } finally {
+            finishHold.release()
             // The routine is cleared now, so a later weight-off frame has no step to auto-log.
             synchronized(telemetryLock) {
                 autoCompleteTimer.discardReps()

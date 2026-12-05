@@ -40,19 +40,18 @@ class HistoryEditGuardTest {
         val f = fixture()
         val old = f.startWorkout()
         val current = f.startWorkout() // old is a past workout now
-        val inside = CountDownLatch(1)
+        val asked = CountDownLatch(1)
+        // Fires as the activation asks for the guard: it really goes through the guard.
+        f.engine.activeWorkoutGuard.beforeActivatingForTest = { asked.countDown() }
         var activator: Thread? = null
         // The engine's own guard, with a pause inside it: another thread makes the old workout active.
         val paused = object : InProgressWorkouts {
             override fun <T> whileHeld(block: (inProgress: Set<String>) -> T): T =
                 f.engine.inProgressWorkouts.whileHeld { ids ->
-                    activator = Thread {
-                        inside.countDown()
-                        f.engine.setActiveSession(old)
-                    }.apply { start() }
-                    assertTrue(inside.await(5, TimeUnit.SECONDS))
-                    activator!!.join(300)
-                    assertTrue(activator!!.isAlive, "the activation must wait for the History change")
+                    activator = Thread { f.engine.setActiveSession(old) }.apply { start() }
+                    assertTrue(asked.await(5, TimeUnit.SECONDS), "the activation must ask for the guard")
+                    Thread.sleep(200)
+                    assertEquals(current, f.engine.getSessionState().activeSessionId, "the activation must wait for the History change")
                     assertEquals(setOf(current), ids)
                     block(ids)
                 }
@@ -61,7 +60,66 @@ class HistoryEditGuardTest {
         assertEquals(HistoryEditStatus.DONE, f.db.deleteHistoryWorkout(old, paused).status)
         activator!!.join(5_000)
         assertFalse(activator!!.isAlive)
+        // The raw setter only publishes; every caller that names an existing workout goes through
+        // activateSessionIfLive or restoreActiveSessionIfStill, which check it (tests below).
         assertEquals(old, f.engine.getSessionState().activeSessionId)
+    }
+
+    @Test
+    fun `a workout deleted while its activation waits is not made active`() = runBlocking {
+        val f = fixture()
+        val old = f.startWorkout()
+        val current = f.startWorkout()
+        var activated: Boolean? = null
+        var activator: Thread? = null
+        val paused = object : InProgressWorkouts {
+            override fun <T> whileHeld(block: (inProgress: Set<String>) -> T): T =
+                f.engine.inProgressWorkouts.whileHeld { ids ->
+                    // Asked for inside the History change: it waits for it (the database first).
+                    activator = Thread { activated = runBlocking { f.engine.activateSessionIfLive(old) } }.apply { start() }
+                    Thread.sleep(100)
+                    block(ids)
+                }
+        }
+
+        assertEquals(HistoryEditStatus.DONE, f.db.deleteHistoryWorkout(old, paused).status)
+        activator!!.join(5_000)
+        assertEquals(false, activated)
+        assertEquals(current, f.engine.getSessionState().activeSessionId)
+    }
+
+    @Test
+    fun `a new workout deleted before it is activated is not made active`() = runBlocking {
+        val f = fixture()
+        val current = f.startWorkout()
+        val created = f.db.createSession(f.alex, null).id
+        assertEquals(HistoryEditStatus.DONE, f.db.deleteHistoryWorkout(created, activeSessionId = current).status)
+
+        assertFalse(f.engine.activateSessionIfLive(created))
+        assertEquals(current, f.engine.getSessionState().activeSessionId)
+        assertTrue(f.engine.activateSessionIfLive(current))
+    }
+
+    @Test
+    fun `the held workout is the one in the state a start puts back`() = runBlocking {
+        val f = fixture()
+        val shown = f.startWorkout()
+        val (hold, before) = f.engine.holdActiveWorkout()
+        assertEquals(shown, before.activeSessionId)
+        assertEquals(setOf(shown), f.engine.activeWorkoutGuard.heldIds())
+        hold.release()
+    }
+
+    @Test
+    fun `a finishing workout stays held after it stops being active`() = runBlocking {
+        val f = fixture()
+        val shown = f.startWorkout()
+        val (hold, _) = f.engine.holdActiveWorkout() // as Finish does, before leaving the workout
+        f.engine.clearActiveSessionIf(shown)
+        assertEquals(HistoryEditStatus.IN_PROGRESS, f.engine.deleteHistoryWorkout(shown).status)
+        f.engine.completeSession(shown)
+        hold.release()
+        assertEquals(HistoryEditStatus.DONE, f.engine.deleteHistoryWorkout(shown).status)
     }
 
     @Test
@@ -77,7 +135,7 @@ class HistoryEditGuardTest {
     fun `a workout start holds the workout it may put back, then restores it`() = runBlocking {
         val f = fixture()
         val shown = f.startWorkout()
-        val hold = f.engine.holdActiveWorkout()
+        val (hold, _) = f.engine.holdActiveWorkout()
         val created = f.engine.createSession(f.alex).id // the start made a new workout active
 
         assertEquals(HistoryEditStatus.IN_PROGRESS, f.engine.deleteHistoryWorkout(shown).status)
@@ -91,7 +149,7 @@ class HistoryEditGuardTest {
     fun `a released hold lets History change the old workout`() = runBlocking {
         val f = fixture()
         val shown = f.startWorkout()
-        val hold = f.engine.holdActiveWorkout()
+        val (hold, _) = f.engine.holdActiveWorkout()
         f.engine.createSession(f.alex) // the start applied
         hold.release()
         hold.release() // a second release does nothing

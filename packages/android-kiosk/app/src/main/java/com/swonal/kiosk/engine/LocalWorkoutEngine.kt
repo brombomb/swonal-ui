@@ -437,7 +437,8 @@ class LocalWorkoutEngine(
     suspend fun createSession(userId: String, templateId: String? = null): WorkoutSession {
         val sess = db.createSession(userId, templateId)
         setActiveUser(userId)
-        setActiveSession(sess.id, null)
+        // Only if History hasn't deleted it meanwhile: a deleted workout is never made active.
+        check(activateSessionIfLive(sess.id)) { "The new workout was deleted before it started" }
         return sess
     }
 

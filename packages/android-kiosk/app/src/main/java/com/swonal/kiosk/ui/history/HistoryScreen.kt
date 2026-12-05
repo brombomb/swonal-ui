@@ -29,6 +29,8 @@ import com.swonal.kiosk.theme.SwonalThemeTokens
 import com.swonal.kiosk.ui.dialogs.BaseSwonalDialog
 import com.swonal.kiosk.ui.dialogs.HistoryDialog
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 /** Opens the History screen chosen by the "Try new History" switch. */
@@ -77,6 +79,9 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
 
     /** The scroll position the next rendered workout page restores (after an edit re-renders it). */
     private var pendingScrollY = 0
+
+    /** The lock and active workout the page shown was rendered with (its edit controls follow them). */
+    private var renderedGate: HistoryEditGate? = null
 
     private val pageScopes = PageScopes()
 
@@ -146,6 +151,15 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
                 launch { repo.telemetryFlow.collect { if (it.weightEnabled) closeForWeight() } }
                 launch { repo.localDaemon.localTelemetry.collect { if (it.weightEnabled) closeForWeight() } }
                 if (repo.isWeightCurrentlyEngaged()) closeForWeight()
+                // A workout page's edit controls follow the lock and the active workout while it is shown.
+                launch {
+                    repo.uiStateFlow
+                        .map { HistoryEditGate(it.authRequired, it.sessionState.activeSessionId) }
+                        .distinctUntilChanged()
+                        .collect { gate ->
+                            if (backStack.top is HistoryRoute.Workout && renderedGate != null && gate != renderedGate) refreshPage()
+                        }
+                }
             }
         }
         // Edits confirmed in a HistoryModalDialog (a child dialog, so only while this screen is shown).
@@ -164,6 +178,11 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
             back()
             return
         }
+        refreshPage()
+    }
+
+    /** Renders the page shown again, read afresh, at the same scroll position. */
+    private fun refreshPage() {
         pendingScrollY = (content.getChildAt(0) as? ScrollView)?.scrollY ?: 0
         renderPage()
     }
@@ -275,6 +294,7 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
         val page = if (route == null) tabs[selectedTab] else pageFor(route)
         if (route == null) renderTabBar() else renderBackBar(page.title)
         content.removeAllViews()
+        repo.uiStateFlow.value.let { renderedGate = HistoryEditGate(it.authRequired, it.sessionState.activeSessionId) }
         // Cancels the previous page's loads (other tab, sub-screen or lifter) before building this one.
         val pageScope = pageScopes.next(viewLifecycleOwner.lifecycleScope)
         content.addView(page.createView(hostFor(pageScope), selectedLifterId))
