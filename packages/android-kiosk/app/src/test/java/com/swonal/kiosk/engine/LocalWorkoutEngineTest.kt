@@ -559,6 +559,17 @@ class LocalWorkoutEngineTest {
 
         val stored = db.getSessionWithLogs(alexSession.id)!!.setLogs.associate { it.id to it.userId }
         assertEquals(mapOf(toAlex.setLog.id to alex.id, partner.setLog.id to taylor.id), stored)
+
+        // An explicit lifter must be a live profile, as on the server: unknown or deleted is refused
+        // before anything is written.
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { engine.logSet(alexSession.id, "no-such-user", bench.id, 3, "standard", 0, 40.0, 5, null, 0) }
+        }
+        assertTrue(engine.deleteUser(taylor.id))
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { engine.logSet(alexSession.id, taylor.id, bench.id, 3, "standard", 0, 40.0, 5, null, 0) }
+        }
+        assertEquals(2, db.getSessionWithLogs(alexSession.id)!!.setLogs.size)
     }
 
     @Test

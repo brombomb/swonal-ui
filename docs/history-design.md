@@ -193,7 +193,8 @@ would never reach the server or other devices.
   one it never stored on a later push, but never replaces a stored lifter; a kiosk never replaces a recorded (non-inferred) one.
   It does check that the lifter is a profile it has (soft-deleted ones count): an unknown one is
   stored as none, so reads fall back to the session owner and a later push can still fill it.
-  The REST set route (`POST /sessions/:id/sets`) does refuse a `userId` that isn't a live user.
+  The REST set route (`POST /sessions/:id/sets`, on both engines) refuses an explicit `userId`
+  that isn't a live profile, the session owner included.
   Without a `userId`, both engines use the active lifter only for the active session, otherwise
   the session owner. On the server, an empty active user, or one who is active only because they
   queued their next workout (and isn't a work-in partner), also falls back to the owner. An empty
