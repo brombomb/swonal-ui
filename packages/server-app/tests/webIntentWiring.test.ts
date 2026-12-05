@@ -1,0 +1,289 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+
+// No React test harness: this pins the hook's wiring from its source. The web client only asks: every load the app
+// makes is one step intent (a kiosk sends it while the weight is off and owes it while it is on; server-app gets it
+// as two flagged loads and refuses them while the weight is on), no app path
+// turns the weight off, and a workout start or finish changes this client only once the server said yes.
+const hook = fs
+  .readFileSync(path.resolve(__dirname, '../src/client/src/hooks/useSwonalState.ts'), 'utf8')
+  .replace(/\r\n/g, '\n');
+
+/** The source of the hook's top-level `const [name] = useCallback(...)`, up to the next top-level const. */
+function callback(name: string): string {
+  const start = hook.indexOf(`\n  const ${name} = useCallback(`);
+  expect(start, `no ${name}`).toBeGreaterThanOrEqual(0);
+  const end = hook.indexOf('\n  const ', start + 1);
+  return hook.slice(start, end < 0 ? undefined : end);
+}
+
+const APP_PATHS = [
+  'logCompletedSet',
+  'completeWorkout',
+  'finishActiveWorkout',
+  'startWorkoutTemplate',
+  'stepRoutine',
+  'selectFreeExercise',
+  'switchUser',
+];
+
+describe('the web client asks for step loads and never turns the weight off to make one', () => {
+  it.each(APP_PATHS)('%s sends no disable_weight and no load of its own', (name) => {
+    const body = callback(name);
+    expect(body).not.toContain('disable_weight');
+    expect(body).not.toContain("type: 'set_accessory'");
+    expect(body).not.toContain("type: 'set_weight'");
+    expect(body).not.toMatch(/\bsetWeight\(/);
+    expect(body).not.toMatch(/\bsetAccessory\(/);
+    expect(body).not.toContain('setAccessoryMessage(');
+    expect(body).not.toContain('setWeightMessage(');
+  });
+
+  it.each(['logCompletedSet', 'completeWorkout', 'startWorkoutTemplate', 'stepRoutine', 'selectFreeExercise', 'switchUser'])(
+    '%s asks for its load through sendStepIntent',
+    (name) => {
+      expect(callback(name)).toContain('sendStepIntent(');
+    }
+  );
+
+  it("flags the lifter's own attachment pick, so it is refused under load instead of turning the weight off", () => {
+    expect(callback('setAccessory')).toContain('sendWs(setAccessoryMessage(accessory, true));');
+  });
+
+  it("turns the weight off only for the lifter's own Weight Off", () => {
+    const uses = hook.split('disable_weight').length - 1;
+    expect(uses).toBe(1);
+    expect(callback('setWeightEnabled')).toContain("sendWs({ type: enabled ? 'enable_weight' : 'disable_weight' });");
+  });
+
+  it('sends a step_load where the server holds step loads (a kiosk), else the two loads flagged', () => {
+    const body = callback('sendStepIntent');
+    const supported = body.indexOf('if (stepLoadsSupportedRef.current) {');
+    expect(supported).toBeGreaterThanOrEqual(0);
+    expect(body.indexOf('stepLoadMessage(', supported)).toBeGreaterThan(supported);
+    expect(body).toContain('setAccessoryMessage(accessory, true)');
+    expect(body).toContain('setWeightMessage(load.weightLb, load.mode, load.modifierPct, true)');
+    expect(hook).toContain('stepLoadsSupportedRef.current = msg.stepLoads === true;');
+    // A refusal of the flagged loads says the step's load was not loaded; the lifter's own pick resets that.
+    // Per command: the lifter's own tap of one kind doesn't take the refusal of the step's other load.
+    expect(body).toContain('if (accessory) lastLoadWasAppRef.current.set_accessory = true;');
+    expect(body).toContain('if (load) lastLoadWasAppRef.current.set_weight = true;');
+    expect(callback('setWeight')).toContain('lastLoadWasAppRef.current.set_weight = false;');
+    expect(callback('setWeight')).not.toContain('set_accessory = false');
+    expect(callback('setAccessory')).toContain('lastLoadWasAppRef.current.set_accessory = false;');
+    expect(callback('setAccessory')).not.toContain('set_weight = false');
+    expect(hook).toContain('refusalNotice(msg, lastLoadWasAppRef.current)');
+  });
+
+  it('names the lifter of every step load made for a lifter, so the kiosk drops it after a switch', () => {
+    expect(callback('logCompletedSet')).toMatch(/const lifterId = activeUser\.id;[\s\S]*await [\s\S]*sendStepIntent\([\s\S]*?,\s*lifterId\s*\)/);
+    expect(callback('startWorkoutTemplate')).toMatch(/sendStepIntent\([\s\S]*?,\s*targetUserId\s*\)/);
+    const step = callback('stepRoutine');
+    expect(step.match(/sendStepIntent\(/g)).toHaveLength(2);
+    expect(step.match(/activeUser\?\.id\s*\)/g)).toHaveLength(2);
+    expect(callback('switchUser')).toMatch(/sendStepIntent\([\s\S]*?,\s*userId\s*\)/);
+    expect(callback('selectFreeExercise')).toMatch(/sendStepIntent\([\s\S]*?,\s*activeUser\?\.id\s*\)/);
+    expect(callback('completeWorkout')).toMatch(/const lifterId = activeUser\?\.id;[\s\S]*sendStepIntent\([^)]*,\s*lifterId\)/);
+  });
+
+  it("drops a lifter switch's suggested weight if the step or exercise changed while the records loaded", () => {
+    const body = callback('switchUser');
+    const seq = body.indexOf('const seq = workoutStartSeqRef.current;');
+    expect(seq).toBeGreaterThanOrEqual(0);
+    expect(body.indexOf('await ')).toBeGreaterThan(seq);
+    const check = body.indexOf('seq === workoutStartSeqRef.current');
+    expect(check).toBeGreaterThan(body.lastIndexOf('await '));
+    expect(body.indexOf('sendStepIntent(')).toBeGreaterThan(check);
+  });
+
+  it("drops a lifter switch's suggested weight if a newer switch started while the records loaded", () => {
+    const body = callback('switchUser');
+    const seq = body.indexOf('const switchSeq = ++switchUserSeqRef.current;');
+    expect(seq).toBeGreaterThan(body.indexOf("sendWs({ type: 'set_active_user', userId });"));
+    expect(body.indexOf('await ')).toBeGreaterThan(seq);
+    const check = body.indexOf('switchSeq === switchUserSeqRef.current');
+    expect(check).toBeGreaterThan(body.lastIndexOf('await '));
+    expect(body.indexOf('sendStepIntent(')).toBeGreaterThan(check);
+  });
+
+  it("logs the rep prompt's count through the set's single-flight slot, so an auto-log in flight isn't doubled", () => {
+    expect(callback('confirmRepCount')).toContain('return logSetOnce(() => logCompletedSet(reps, request.rpe, request));');
+  });
+
+  it("keeps a refused step load's notice until the step changes", () => {
+    expect(hook).toContain('showMotorNotice(notice, null, isStepLoadRefusal(notice));');
+    const show = callback('showMotorNotice');
+    expect(show).toContain('motorNoticeStickyRef.current = notice;');
+    expect(show.indexOf('if (untilStepChanges) {')).toBeLessThan(show.indexOf('setTimeout('));
+    expect(show).toContain('motorNoticeStickySeqRef.current = appLoadSeqRef.current;');
+    // A passing notice doesn't drop it: it is shown again once that notice's few seconds are up.
+    expect(show).not.toMatch(/motorNoticeStickyRef\.current = (false|null|untilStepChanges)/);
+    expect(show.slice(show.indexOf('setTimeout('))).toContain('setMotorNotice(motorNoticeStickyRef.current);');
+    // A step change clears it, unless it is about the loads this step change sent. A lifter switch doesn't: the
+    // step, and its refused load, stay the same.
+    expect(hook).toContain("const stepKey = `${currentStepIdx}:${activeExercise?.id ?? 'none'}`;");
+    const effect = hook.indexOf('if (\n      motorNoticeStickyRef.current &&');
+    expect(effect).toBeGreaterThanOrEqual(0);
+    const end = hook.indexOf('}, [', effect);
+    expect(hook.slice(end, hook.indexOf(';', end))).toBe('}, [stepKey])');
+    const body = hook.slice(effect, end);
+    expect(body).toContain(
+      'stepChangeClearsStepLoadRefusal(motorNoticeStickySeqRef.current, appLoadSeqAtStepChangeRef.current)'
+    );
+    // A passing notice shown over it isn't cut short.
+    expect(body).toContain('if (!motorNoticeTimerRef.current) setMotorNotice(null);');
+    expect(body.indexOf('appLoadSeqAtStepChangeRef.current = appLoadSeqRef.current;')).toBeGreaterThan(
+      body.indexOf('setMotorNotice(null);')
+    );
+    // Each flagged app load is counted before it goes out, so its refusal is tagged with it.
+    const send = callback('sendStepIntent');
+    expect(send.indexOf('appLoadSeqRef.current += 1;')).toBeGreaterThanOrEqual(0);
+    expect(send.indexOf('appLoadSeqRef.current += 1;')).toBeLessThan(send.indexOf('setAccessoryMessage(accessory, true)'));
+  });
+
+  it('never resends a step load on reconnect', () => {
+    const open = hook.indexOf('ws.onopen = () => {');
+    const body = hook.slice(open, hook.indexOf('ws.onmessage', open));
+    expect(body).not.toContain('sendStepIntent');
+    expect(body).not.toContain('step_load');
+  });
+
+  it('shows only the answer to its own newest step load', () => {
+    const at = hook.indexOf("msg.type === 'step_load_status'");
+    expect(at).toBeGreaterThanOrEqual(0);
+    // stepLoadAnswerEffect (motorCommands.test.ts) ignores any answer but the newest step load's.
+    expect(hook.slice(at, at + 400)).toContain(
+      'stepLoadAnswerEffect(status, lastStepLoadIdRef.current, motorNoticeStepLoadIdRef.current)'
+    );
+  });
+
+  it('keeps the step when the socket is closed', () => {
+    for (const name of ['stepRoutine', 'selectFreeExercise']) {
+      const body = callback(name);
+      const notice = body.indexOf('showMotorNotice(NOT_CONNECTED);');
+      expect(notice, name).toBeGreaterThanOrEqual(0);
+      expect(body.indexOf('workoutStartSeqRef.current += 1;'), name).toBeGreaterThan(notice);
+    }
+  });
+
+  it('starts no workout and switches no lifter with the socket closed', () => {
+    const start = callback('startWorkoutTemplate');
+    const notice = start.indexOf('showMotorNotice(NOT_CONNECTED);');
+    expect(notice).toBeGreaterThanOrEqual(0);
+    expect(start.indexOf("fetch('/api/sessions'")).toBeGreaterThan(notice);
+    const sw = callback('switchUser');
+    const swNotice = sw.indexOf('showMotorNotice(NOT_CONNECTED);');
+    expect(swNotice).toBeGreaterThanOrEqual(0);
+    expect(sw.indexOf("sendWs({ type: 'set_active_user'")).toBeGreaterThan(swNotice);
+  });
+
+  it.each(['logCompletedSet', 'completeWorkout', 'startWorkoutTemplate', 'switchUser'])(
+    '%s says so when its step load could not be sent',
+    (name) => {
+      const body = callback(name);
+      // No bare call: every result is read.
+      expect(body).not.toMatch(/^\s*sendStepIntent\(/m);
+      expect(body).toMatch(/showMotorNotice\((LOAD_NOT_SENT|NEXT_LOAD_NOT_SENT)\)/);
+    }
+  );
+});
+
+describe('a workout start or finish changes this client only once the server said yes', () => {
+  it('start: nothing changes before a 2xx', () => {
+    const body = callback('startWorkoutTemplate');
+    const post = body.indexOf("fetch('/api/sessions'");
+    const notOk = body.indexOf('if (!resp.ok) {');
+    expect(post).toBeGreaterThanOrEqual(0);
+    expect(notOk).toBeGreaterThan(post);
+    expect(body.slice(notOk, body.indexOf('}', notOk))).toContain("startFailedNotice(resp.status, body)");
+    for (const change of [
+      'workoutStartSeqRef.current += 1;',
+      "sendWs({ type: 'clear_queued_workout' });",
+      'setActiveTemplateName(template.name);',
+      'setRoutineSteps(steps);',
+      'setCurrentStepIdx(0);',
+      'sendStepIntent(',
+      "sendWs({ type: 'reset_reps' });",
+    ]) {
+      expect(body.indexOf(change), change).toBeGreaterThan(notOk);
+    }
+    expect(body).toContain('showMotorNotice(START_UNREACHABLE);');
+  });
+
+  it('finish: the workout is left only after a 2xx, and only if nothing moved on meanwhile', () => {
+    const body = callback('completeWorkout');
+    const post = body.indexOf('/complete`');
+    // A set log already waiting on its reply must not advance the routine over this finish.
+    const moved = body.indexOf('const seq = ++workoutStartSeqRef.current;');
+    expect(moved, 'the finish moves the workout sequence on before it awaits anything').toBeGreaterThanOrEqual(0);
+    expect(moved).toBeLessThan(body.indexOf('await '));
+    const notOk = body.indexOf('if (!resp.ok) {');
+    expect(notOk).toBeGreaterThan(post);
+    expect(body.slice(notOk, body.indexOf('}', notOk))).toContain('finishFailedNotice(resp.status, body)');
+    const sameSeq = body.indexOf('if (seq !== workoutStartSeqRef.current) return true;');
+    expect(sameSeq).toBeGreaterThan(notOk);
+    for (const change of ['setActiveTemplateName(null);', 'setRoutineSteps([]);', 'sendStepIntent(', 'setLastCompletedWorkoutSummary(']) {
+      expect(body.indexOf(change), change).toBeGreaterThan(sameSeq);
+    }
+    expect(body).toContain('showMotorNotice(FINISH_UNREACHABLE);');
+  });
+
+  it('a set logged or a step taken while a finish is out does not move the routine on', () => {
+    const finish = callback('completeWorkout');
+    const inFlight = finish.indexOf('finishesInFlightRef.current += 1;');
+    expect(inFlight).toBeGreaterThanOrEqual(0);
+    expect(inFlight).toBeLessThan(finish.indexOf('/complete`'));
+    expect(finish.slice(finish.indexOf('} finally {'))).toContain('finishesInFlightRef.current -= 1;');
+    const log = callback('logCompletedSet');
+    const gate = log.indexOf('finishesInFlightRef.current === 0 &&');
+    expect(gate).toBeGreaterThanOrEqual(0);
+    expect(gate).toBeLessThan(log.indexOf('setCurrentStepIdx(nextIdx);'));
+    const step = callback('stepRoutine');
+    const stepGate = step.indexOf('if (finishesInFlightRef.current > 0) return;');
+    expect(stepGate).toBeGreaterThanOrEqual(0);
+    expect(stepGate).toBeLessThan(step.indexOf('sendStepIntent('));
+  });
+
+  it('Finish Workout and a logged last set run the same finish', () => {
+    expect(callback('finishActiveWorkout')).toContain('completeWorkout(sessionState.activeSessionId, true)');
+    expect(callback('logCompletedSet')).toContain('await completeWorkout(sessionId, !result.partnerRotation);');
+  });
+
+  it('a logged set advances and asks for the next load, except on a partner rotation', () => {
+    const body = callback('logCompletedSet');
+    const rotation = body.indexOf('if (!result.partnerRotation) {');
+    expect(rotation).toBeGreaterThanOrEqual(0);
+    expect(body.indexOf('sendStepIntent(', rotation)).toBeGreaterThan(rotation);
+  });
+});
+
+describe('the Companion has a Finish Workout button, as the kiosk has', () => {
+  const companion = fs
+    .readFileSync(path.resolve(__dirname, '../src/client/src/components/CompanionView.tsx'), 'utf8')
+    .replace(/\r\n/g, '\n');
+
+  /** The source of the `<button ...>` element whose handler is `onClick`, from its opening tag to its close. */
+  function button(onClick: string): string {
+    const at = companion.indexOf(`onClick={() => ${onClick}}`);
+    expect(at, `no button for ${onClick}`).toBeGreaterThanOrEqual(0);
+    return companion.slice(companion.lastIndexOf('<button', at), companion.indexOf('</button>', at));
+  }
+
+  it('shows it while a session is active and runs the same finish', () => {
+    const at = companion.indexOf('onClick={() => void finishActiveWorkout()}');
+    expect(at, 'no Finish Workout on the Companion').toBeGreaterThanOrEqual(0);
+    const shown = companion.lastIndexOf('{sessionState.activeSessionId && (', at);
+    expect(shown, 'shown while a session is active').toBeGreaterThanOrEqual(0);
+    expect(companion.slice(shown, at)).not.toContain('</button>');
+    expect(button('void finishActiveWorkout()')).toContain('Finish Workout');
+    const destructured = companion.slice(0, companion.indexOf('} = swonal;'));
+    expect(destructured).toMatch(/^\s+finishActiveWorkout,\s*$/m);
+  });
+
+  it('greys it and the step buttons while a start or finish is out', () => {
+    for (const onClick of ['void finishActiveWorkout()', 'stepRoutine(-1)', 'stepRoutine(1)']) {
+      expect(button(onClick), onClick).toContain('disabled={swonal.busy !== null}');
+    }
+  });
+});
