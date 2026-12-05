@@ -7,7 +7,8 @@ import com.swonal.kiosk.model.Units
 
 // Editing and deleting history (docs/history-design.md §13), kiosk data side (PR 14a).
 // Rules every operation here follows:
-//  - the workout in progress ([activeSessionId]) is never changed;
+//  - the workout in progress is never changed. It is read inside the transaction, just before the
+//    write, so a workout that became active while the change waited for the database is refused;
 //  - deletions are marks (deleted_at_ms), never row deletes, and undo clears only its own mark;
 //  - every change rebuilds the PR log of each affected (lifter, exercise), so deleting a PR set
 //    restores the earlier record;
@@ -144,8 +145,9 @@ suspend fun SwonalDatabase.editHistorySet(
     setLogId: String,
     weightLb: Double?,
     reps: Int?,
-    activeSessionId: String?
+    activeSession: () -> String?
 ): HistoryEditResult = withTx { c ->
+    val activeSessionId = activeSession()
     if (weightLb == null && reps == null) return@withTx HistoryEditResult(HistoryEditStatus.INVALID)
     if (weightLb != null && (weightLb.isNaN() || weightLb < 0.0 || weightLb > Units.MAX_WEIGHT_LB)) {
         return@withTx HistoryEditResult(HistoryEditStatus.INVALID)
@@ -170,7 +172,8 @@ suspend fun SwonalDatabase.editHistorySet(
 }
 
 /** Marks one set deleted. */
-suspend fun SwonalDatabase.deleteHistorySet(setLogId: String, activeSessionId: String?): HistoryEditResult = withTx { c ->
+suspend fun SwonalDatabase.deleteHistorySet(setLogId: String, activeSession: () -> String?): HistoryEditResult = withTx { c ->
+    val activeSessionId = activeSession()
     val set = liveSetUnlocked(c, setLogId) ?: return@withTx HistoryEditResult(HistoryEditStatus.NOT_FOUND)
     if (set.sessionId == activeSessionId) return@withTx HistoryEditResult(HistoryEditStatus.IN_PROGRESS)
     val nowMs = stampAfter(set.updatedAtMs)
@@ -181,7 +184,8 @@ suspend fun SwonalDatabase.deleteHistorySet(setLogId: String, activeSessionId: S
 }
 
 /** Marks a whole workout and its live sets deleted (every lifter's sets in it, partners included). */
-suspend fun SwonalDatabase.deleteHistoryWorkout(sessionId: String, activeSessionId: String?): HistoryEditResult = withTx { c ->
+suspend fun SwonalDatabase.deleteHistoryWorkout(sessionId: String, activeSession: () -> String?): HistoryEditResult = withTx { c ->
+    val activeSessionId = activeSession()
     if (sessionStateUnlocked(c, sessionId) != true) return@withTx HistoryEditResult(HistoryEditStatus.NOT_FOUND)
     if (sessionId == activeSessionId) return@withTx HistoryEditResult(HistoryEditStatus.IN_PROGRESS)
     val marked = ArrayList<String>()
@@ -215,7 +219,8 @@ suspend fun SwonalDatabase.deleteHistoryWorkout(sessionId: String, activeSession
  * changed again since (any later change to an edited set, even back to the same values; or the
  * mark is no longer this change's).
  */
-suspend fun SwonalDatabase.undoHistoryEdit(undo: HistoryUndo, activeSessionId: String?): HistoryEditStatus = withTx { c ->
+suspend fun SwonalDatabase.undoHistoryEdit(undo: HistoryUndo, activeSession: () -> String?): HistoryEditStatus = withTx { c ->
+    val activeSessionId = activeSession()
     when (undo) {
         is HistoryUndo.SetEdit -> {
             val set = liveSetUnlocked(c, undo.setLogId) ?: return@withTx HistoryEditStatus.NOT_FOUND
@@ -272,6 +277,20 @@ suspend fun SwonalDatabase.undoHistoryEdit(undo: HistoryUndo, activeSessionId: S
     }
     HistoryEditStatus.DONE
 }
+
+// The same operations with the in-progress workout given as a value (tests, callers holding no engine).
+
+suspend fun SwonalDatabase.editHistorySet(setLogId: String, weightLb: Double?, reps: Int?, activeSessionId: String?) =
+    editHistorySet(setLogId, weightLb, reps) { activeSessionId }
+
+suspend fun SwonalDatabase.deleteHistorySet(setLogId: String, activeSessionId: String?) =
+    deleteHistorySet(setLogId) { activeSessionId }
+
+suspend fun SwonalDatabase.deleteHistoryWorkout(sessionId: String, activeSessionId: String?) =
+    deleteHistoryWorkout(sessionId) { activeSessionId }
+
+suspend fun SwonalDatabase.undoHistoryEdit(undo: HistoryUndo, activeSessionId: String?) =
+    undoHistoryEdit(undo) { activeSessionId }
 
 /** Same rounding as logging a set. */
 private fun volumeOf(weightLb: Double, reps: Int): Double = kotlin.math.round(weightLb * reps * 10.0) / 10.0
