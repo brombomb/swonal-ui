@@ -234,6 +234,48 @@ describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
     expect(storedById.get(`sync-lifter-partner-${stamp}`)).toBe(DEFAULT_USERS.USER_TWO_ID);
   });
 
+  it('stores an unknown pushed lifter as none, so a later push naming a known profile fills it', async () => {
+    const bench = await prisma.exercise.findUniqueOrThrow({ where: { name: 'Bench Press' } });
+    const stamp = Date.now();
+    const sessId = `sync-ghost-sess-${stamp}`;
+    createdSessionIds.push(sessId);
+    const setId = `sync-ghost-set-${stamp}`;
+    const set = (userId: string) => ({
+      id: setId,
+      sessionId: sessId,
+      exerciseId: bench.id,
+      setNumber: 1,
+      weightLb: 50,
+      repsCompleted: 5,
+      volumeLb: 250,
+      timestamp: new Date(stamp).toISOString(),
+      updatedAtMs: stamp,
+      userId,
+    });
+    const push = (body: Record<string, unknown>) =>
+      fetch(`${baseUrl}/api/sync/push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: 'tonal-test-ghost', ...body }),
+      });
+    const stored = async () => (await prisma.setLog.findUniqueOrThrow({ where: { id: setId } })).userId;
+
+    const first = await push({
+      sessions: [
+        { id: sessId, userId: DEFAULT_USERS.USER_ONE_ID, startedAt: new Date(stamp).toISOString(), updatedAtMs: stamp },
+      ],
+      setLogs: [set('missing-lifter')],
+    });
+    expect(first.status).toBe(200);
+    expect(await stored()).toBeNull();
+
+    // An unknown lifter doesn't fill it either; a known one does.
+    expect((await push({ setLogs: [set('still-missing')] })).status).toBe(200);
+    expect(await stored()).toBeNull();
+    expect((await push({ setLogs: [set(DEFAULT_USERS.USER_TWO_ID)] })).status).toBe(200);
+    expect(await stored()).toBe(DEFAULT_USERS.USER_TWO_ID);
+  });
+
   it("MCP strength history lists a set under its own lifter, not the session's owner", async () => {
     const bench = await prisma.exercise.findUniqueOrThrow({ where: { name: 'Bench Press' } });
     const stamp = Date.now();

@@ -34,7 +34,8 @@ interface HistoryHost {
  * [createView] is called each time the page is shown and whenever the selected lifter changes;
  * the returned view fills the area under the tab bar (scroll inside it if needed). Tab instances
  * live as long as the screen, so fields (e.g. the month shown) survive tab and lifter switches.
- * Sub-screens are rebuilt from their route when shown again.
+ * A sub-screen object lives as long as its back-stack entry, so Back returns to the same object;
+ * keep its loaded range and scroll position in fields and restore them in [createView].
  */
 interface HistoryPage {
     val title: String

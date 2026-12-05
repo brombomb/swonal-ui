@@ -9,6 +9,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.File
@@ -105,6 +106,22 @@ class WeekStartSaveTest {
         assertTrue(done.await(10, TimeUnit.SECONDS))
         assertEquals(Calendar.MONDAY, repo.localEngine.listUsers().first { it.id == uid }.weekStart)
         assertEquals(Calendar.MONDAY, repo.uiStateFlow.value.activeUser?.weekStart)
+        assertNull(repo.pendingWeekStartChoice(uid))
+    }
+
+    @Test
+    fun `a stored choice is retired so it can't overwrite a later change`() = withRepo { repo ->
+        val uid = repo.uiStateFlow.value.activeUser!!.id
+        val done = CountDownLatch(2)
+        repo.setWeekStart(uid, Calendar.SUNDAY) { done.countDown() }
+        repo.setWeekStart(uid, Calendar.MONDAY) { done.countDown() }
+        assertTrue(done.await(5, TimeUnit.SECONDS))
+        assertEquals(Calendar.MONDAY, repo.localEngine.listUsers().first { it.id == uid }.weekStart)
+        // Nothing is left for a queued save to replay once the latest tap is stored.
+        assertNull(repo.pendingWeekStartChoice(uid))
+        // A later write to the profile (e.g. PATCH /users) stands.
+        repo.localEngine.updateUser(uid, weekStart = Calendar.SATURDAY)
+        assertEquals(Calendar.SATURDAY, repo.localEngine.listUsers().first { it.id == uid }.weekStart)
     }
 
     @Test
