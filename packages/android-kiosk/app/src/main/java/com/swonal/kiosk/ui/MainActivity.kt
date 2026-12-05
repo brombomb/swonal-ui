@@ -460,7 +460,18 @@ class MainActivity : AppCompatActivity() {
         binding.tvVoiceControl.text = if (inlineVoiceLoading) "..." else "Voice"
     }
 
-    private fun showWorkoutSummary(effect: KioskEffect.ShowWorkoutSummary) {
+    /**
+     * Shows a summary held while the kiosk was locked, once it is unlocked and the weight is off: never
+     * a modal over the WEIGHT OFF dial. Re-checked on unlock and on every engaged-to-off transition.
+     */
+    private fun maybeShowPendingWorkoutSummary() {
+        val pending = pendingWorkoutSummary ?: return
+        if (app.repository.uiStateFlow.value.authRequired || app.repository.isWeightCurrentlyEngaged()) return
+        pendingWorkoutSummary = null
+        showWorkoutSummary(pending)
+    }
+
+        private fun showWorkoutSummary(effect: KioskEffect.ShowWorkoutSummary) {
         showDialogOnce("summary") { PostWorkoutSummaryDialog.newInstance(effect.session, effect.prHits) }
     }
 
@@ -956,6 +967,7 @@ class MainActivity : AppCompatActivity() {
                                 maybeShowSafetyDisclaimer()
                             }
                             maybeShowPendingAutoUpdate()
+                            maybeShowPendingWorkoutSummary()
                         }
                         lastObservedWeightEngaged = engagedNow
                     }
@@ -970,6 +982,7 @@ class MainActivity : AppCompatActivity() {
                                 maybeShowSafetyDisclaimer()
                             }
                             maybeShowPendingAutoUpdate()
+                            maybeShowPendingWorkoutSummary()
                         }
                         lastObservedWeightEngaged = engagedNow
                     }
@@ -1012,7 +1025,8 @@ class MainActivity : AppCompatActivity() {
                             }
                             is KioskEffect.ShowWorkoutSummary -> {
                                 // Locked: its own window would sit above the scrim with the PRs and
-                                // lifter names, so it waits for the unlock (renderDiscreteUiState).
+                                // lifter names, so it waits for the unlock (renderDiscreteUiState), and
+                                // for weight off. In memory only: a recreated activity drops it.
                                 if (repo.uiStateFlow.value.authRequired) {
                                     pendingWorkoutSummary = effect
                                 } else {
@@ -1264,7 +1278,7 @@ class MainActivity : AppCompatActivity() {
         if (ui.authRequired) {
             prCelebration?.dismiss()
         } else {
-            pendingWorkoutSummary?.let { pendingWorkoutSummary = null; showWorkoutSummary(it) }
+            maybeShowPendingWorkoutSummary()
         }
         if (ui.authRequired) {
             showDialogOnce("auth_lock") { AuthLockDialog() }

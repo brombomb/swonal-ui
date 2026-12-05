@@ -4306,7 +4306,8 @@ class SwonalRepository(
                 duckMusicForCue(1200)
             }
             // PR 13: celebration overlay / "First time!" note (sound and music dip stay above).
-            celebrationFor(ui, user, exercise.name, telemetry.targetWeightLb, reps, resp)?.let {
+            // From the saved set: the engine clamps the weight and caps reps, and the PR log judged those.
+            celebrationFor(ui, user, exercise.name, resp.setLog.weightLb, resp.setLog.repsCompleted, resp)?.let {
                 _effectsFlow.tryEmit(KioskEffect.CelebratePr(it))
             }
 
@@ -4928,10 +4929,12 @@ class SwonalRepository(
         if (!resp.newPr && !resp.firstTime) return
         val ui = _uiStateFlow.value
         val set = resp.setLog
+        // A set added to an older workout isn't "just lifted": no overlay mid-way through today's.
+        if (set.sessionId != ui.sessionState.activeSessionId) return
         val lifter = ui.users.firstOrNull { it.id == set.userId } ?: return
         val exerciseName = ui.exercises.firstOrNull { it.id == set.exerciseId }?.name
             ?: set.exercise?.name ?: return
-        if (resp.newPr && set.sessionId == ui.sessionState.activeSessionId) {
+        if (resp.newPr) {
             val hit = PrHit(
                 exerciseName, Units.estimateEpley1Rm(set.weightLb, set.repsCompleted), set.weightLb,
                 set.repsCompleted, userId = lifter.id, lifterName = lifter.name

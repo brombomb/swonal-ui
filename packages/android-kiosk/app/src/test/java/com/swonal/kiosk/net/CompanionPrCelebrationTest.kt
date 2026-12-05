@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.db.ExerciseCatalog
 import com.swonal.kiosk.ui.history.PrCelebration
+import androidx.sqlite.execSQL
+import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.PlaintextTestCipher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -96,11 +98,18 @@ class CompanionPrCelebrationTest {
                 val session = engine.createSession(alex, null)
                 engine.setPartnerMode(true, listOf(alex, taylor))
                 repo.refreshAppState()
+                var second = 0
                 fun log(user: String, w: Double, reps: Int) = runBlocking {
-                    // Sets in the same millisecond replay in set-id order (random): keep them in log order.
-                    Thread.sleep(5)
                     val res = engine.logSet(sessionId = session.id, userId = user, exerciseId = bench,
                         setNumber = 1, mode = "standard", weightLb = w, repsCompleted = reps, restSeconds = 0)
+                    // Sets in one millisecond replay in set-id order (random): give each its own past
+                    // second, in log order, so the next set always replays last. No sleeps.
+                    second++
+                    val iso = String.format(java.util.Locale.US, "2026-01-01T00:00:%02d.000Z", second)
+                    repo.localDb.withDb { c ->
+                        c.execSQL("UPDATE set_logs SET timestamp = '$iso' WHERE id = '${res.setLog.id}'")
+                        c.execSQL("UPDATE pr_events SET achieved_at = '$iso', achieved_at_ms = ${IsoTime.parseUtcMs(iso)} WHERE set_log_id = '${res.setLog.id}'")
+                    }
                     repo.refreshAppState()
                     repo.noteSetLoggedElsewhere(res)
                 }
@@ -121,6 +130,19 @@ class CompanionPrCelebrationTest {
                 assertEquals(listOf("Bench Press" to alex), hits.map { it.exerciseName to it.userId })
                 assertEquals("Alex", hits.single().lifterName)
                 assertTrue(effects.none { it is KioskEffect.ShowMessage })
+
+                // A heavier set added to an older, non-active workout: no overlay, not in this summary.
+                val before = celebrations().size
+                val old = engine.createSession(taylor, null) // becomes the active one ...
+                engine.createSession(alex, null)              // ... and is replaced: "old" is not active
+                repo.refreshAppState()
+                val backDated = engine.logSet(sessionId = old.id, userId = alex, exerciseId = bench,
+                    setNumber = 1, mode = "standard", weightLb = 150.0, repsCompleted = 8, restSeconds = 0)
+                assertTrue(backDated.newPr)
+                repo.refreshAppState()
+                repo.noteSetLoggedElsewhere(backDated)
+                assertEquals(before, celebrations().size)
+                assertEquals(1, repo.uiStateFlow.value.sessionPrHits.size)
             }
         } finally {
             collector.cancel()
