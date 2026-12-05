@@ -1021,6 +1021,13 @@ const PUBLIC_USER_SELECT = {
         });
       });
       if (!completed) {
+        // A workout a sync deleted may still be the active one here: stop advertising it (no
+        // completion event), as a sync push does when it deletes the active workout.
+        const deleted = await prisma.workoutSession.findFirst({
+          where: { id: req.params.id, NOT: LIVE_SESSION },
+          select: { id: true },
+        });
+        if (deleted) sessionCoordinator.clearActiveSessionIf(deleted.id);
         res.status(404).json({ error: 'Workout session not found' });
         return;
       }

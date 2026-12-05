@@ -89,6 +89,19 @@ class SessionCoordinator extends EventEmitter {
     return this.getState();
   }
 
+  /**
+   * Clears the active workout (and its exercise and rest timer) only if it is [sessionId]: e.g. a
+   * sync deleted that workout. Sends no completion event; another active workout is left alone.
+   */
+  clearActiveSessionIf(sessionId: string): boolean {
+    if (this.state.activeSessionId !== sessionId) return false;
+    this.state.activeSessionId = null;
+    this.state.activeExerciseId = null;
+    this.state.restTimerEndsAt = null;
+    this.emit('state_changed', this.getState());
+    return true;
+  }
+
   setRestTimer(endsAt: number | null): SharedSessionState {
     this.state.restTimerEndsAt = endsAt;
     this.emit('state_changed', this.getState());
