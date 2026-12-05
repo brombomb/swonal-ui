@@ -696,6 +696,14 @@ class SwonalDatabase(
         return out
     }
 
+    /** The owner of [sessionId] (its `user_id`), or null if there is no such session. */
+    suspend fun getSessionOwnerId(sessionId: String): String? = withDb { c ->
+        c.prepare("SELECT user_id FROM workout_sessions WHERE id = ?").useStmt { s ->
+            s.bindText(1, sessionId)
+            if (s.step()) s.getText(0) else null
+        }
+    }
+
     suspend fun getUserById(userId: String): User? = withDb { c ->
         c.prepare(
             """

@@ -631,6 +631,16 @@ class LocalWorkoutEngine(
             ?.takeIf { db.getUserById(it) != null }
 
     /**
+     * [omittedSetLifter], or else the session's owner while a live profile: the lifter a set logged to
+     * [sessionId] without one is saved for, resolved once so a caller can check and save that same
+     * lifter. Null only if the session is missing or its owner's profile is deleted (the save then
+     * applies its own rule).
+     */
+    suspend fun setLifterForOmitted(sessionId: String): String? =
+        omittedSetLifter(sessionId)
+            ?: db.getSessionOwnerId(sessionId)?.takeIf { db.getUserById(it) != null }
+
+    /**
      * Saves a set. In partner "Work In" mode the lifter rotates to the next partner, with their
      * weight sent and the reps reset, all in here: the kiosk's own log follows that up. It rotates
      * only if the lifter who logged is still the active one, on the logged session (checked with
