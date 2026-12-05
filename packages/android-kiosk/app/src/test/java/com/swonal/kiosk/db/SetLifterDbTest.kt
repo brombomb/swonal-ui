@@ -155,6 +155,14 @@ class SetLifterDbTest {
             // and a later pull carries the real one. Pulling never marks rows dirty.
             f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(f.pulledSet("pulled-old", f.taylor))))
             assertEquals(f.taylor to 0, f.db.storedLifters()["pulled-old"])
+            // A pulled record naming another session isn't this set: it doesn't take its lifter.
+            f.db.exec("UPDATE set_logs SET user_id_inferred = 1 WHERE id = 'pulled-old'")
+            f.db.applyPulledSync(
+                SyncPullResponse(setLogs = listOf(f.pulledSet("pulled-old", f.alex).copy(sessionId = "another-session")))
+            )
+            assertEquals(f.taylor, f.db.storedLifters()["pulled-old"]!!.first)
+            f.db.exec("UPDATE set_logs SET user_id_inferred = 0 WHERE id = 'pulled-old'")
+
             // Once recorded, it's final.
             f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(f.pulledSet("pulled-old", f.alex, updatedAtMs = newer))))
             assertEquals(f.taylor to 0, f.db.storedLifters()["pulled-old"])

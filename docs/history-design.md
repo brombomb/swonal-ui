@@ -196,6 +196,13 @@ would never reach the server or other devices.
   Outside Docker (no `db push`), the startup helper adds them; if adding `SetLog.userId` fails,
   startup stops (HTTP server and MCP stdio entry alike, via `runStartupSchemaUpgrades`) rather than
   serving set reads and writes that would fail.
+- **Rolling the server back past PR 1 is not a plain image swap.** The older image's start command
+  (`prisma db push --skip-generate`) sees `SetLog.userId` as a column to drop, and Prisma's
+  data-loss guard refuses, so the container won't start. Forcing it (`--accept-data-loss`) deletes
+  the stored lifters. Rollback plan: take a database snapshot first (`GET /api/admin/backup/db`, or
+  copy the SQLite file) and either stay on the new image, or roll back with `--accept-data-loss`
+  and restore the snapshot when upgrading again. Kiosks are unaffected: each keeps the lifters it
+  recorded, and a later push of a set fills in a lifter the server lacks.
 - **New kiosk columns** use the existing `ensureColumnUnlocked`; back-fills are idempotent
   (`WHERE … IS NULL`). The PR-log rebuild is guarded by a version flag in `app_settings`.
 - **History never reads `workout_sessions.total_volume` or `personal_records`.** Both are merged

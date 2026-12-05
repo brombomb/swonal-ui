@@ -936,7 +936,8 @@ suspend fun SwonalDatabase.applyPulledSync(
 
     // 4. Sessions & SetLogs (append-only union + monotonic total_volume recompute). A set's lifter
     // never changes once recorded. A row with no lifter, or with one inferred from its session's owner
-    // (user_id_inferred = 1: back-filled, or pulled without one), takes the next pulled lifter. Push and
+    // (user_id_inferred = 1: back-filled, or pulled without one), takes the next pulled lifter for the
+    // same set (same session; a set id under another session is left alone). Push and
     // export send NULL for an inferred lifter, so a fallback never travels as a recorded one.
     for (sess in pull.sessions) {
         c.prepare(
@@ -966,9 +967,11 @@ suspend fun SwonalDatabase.applyPulledSync(
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0,
                 COALESCE(?13, (SELECT user_id FROM workout_sessions WHERE id = ?2)), ?13 IS NULL)
             ON CONFLICT(id) DO UPDATE SET
-                user_id = CASE WHEN ?13 IS NOT NULL AND (set_logs.user_id IS NULL OR set_logs.user_id_inferred = 1)
+                user_id = CASE WHEN ?13 IS NOT NULL AND set_logs.session_id = ?2
+                        AND (set_logs.user_id IS NULL OR set_logs.user_id_inferred = 1)
                     THEN ?13 ELSE set_logs.user_id END,
-                user_id_inferred = CASE WHEN ?13 IS NOT NULL AND (set_logs.user_id IS NULL OR set_logs.user_id_inferred = 1)
+                user_id_inferred = CASE WHEN ?13 IS NOT NULL AND set_logs.session_id = ?2
+                        AND (set_logs.user_id IS NULL OR set_logs.user_id_inferred = 1)
                     THEN 0 ELSE set_logs.user_id_inferred END
             """.trimIndent()
         ).useStmt { s ->
