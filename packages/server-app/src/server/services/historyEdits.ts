@@ -35,7 +35,11 @@ export function clampHistoryMs(v: number): number {
  * keep (revision + 1, saturated back to the ceiling) still takes effect instead of being refused.
  */
 export function isNewerRevision(incoming: number | null | undefined, stored: number): boolean {
-  return incoming != null && (incoming > stored || (incoming === stored && stored >= MAX_HISTORY_MS));
+  if (incoming == null) return false;
+  // A row from before PR 14b uses its set or start time as its revision, which can lie past the
+  // ceiling: compare it saturated too, so a capped repair isn't refused.
+  const capped = clampHistoryMs(stored);
+  return incoming > capped || (incoming === capped && capped >= MAX_HISTORY_MS);
 }
 
 /** Where-clause for a live (not deleted) workout. */

@@ -291,6 +291,38 @@ class HistoryEditSyncDbTest {
     }
 
     @Test
+    fun `at the year-9999 ceiling an equal pulled revision applies, below it it doesn't`() = runBlocking {
+        val f = fixture()
+        val set = f.log(100.0, 5)
+        val ceiling = HistoryEditSync.MAX_HISTORY_MS
+        val (sessions, sets) = f.records()
+        // This kiosk holds a saturated deletion (its own repair would stamp past the ceiling).
+        f.pull(
+            sessions = listOf(sessions.getValue(f.workout).copy(deletedAtMs = ceiling, revisionMs = ceiling)),
+            sets = listOf(sets.getValue(set).copy(deletedAtMs = ceiling, revisionMs = ceiling))
+        )
+        f.db.exec("UPDATE set_logs SET updated_at_ms = ${ceiling + 1} WHERE id = '$set'")
+        assertNotNull(f.db.long("SELECT deleted_at_ms FROM workout_sessions WHERE id = ?", f.workout))
+        // Another kiosk's repair arrives saturated to the ceiling: equal, and it wins.
+        f.pull(
+            sessions = listOf(sessions.getValue(f.workout).copy(deletedAtMs = null, revisionMs = ceiling)),
+            sets = listOf(sets.getValue(set).copy(weightLb = 90.0, volumeLb = 450.0, deletedAtMs = null, revisionMs = ceiling))
+        )
+        assertNull(f.db.long("SELECT deleted_at_ms FROM workout_sessions WHERE id = ?", f.workout))
+        assertNull(f.db.long("SELECT deleted_at_ms FROM set_logs WHERE id = ?", set))
+        assertEquals(90.0, f.weight(set))
+        assertEquals(ceiling + 1, f.db.long("SELECT updated_at_ms FROM set_logs WHERE id = ?", set), "never moves back")
+
+        // Below the ceiling an equal revision changes nothing.
+        val other = f.log(120.0, 5)
+        val stamp = f.db.long("SELECT updated_at_ms FROM set_logs WHERE id = ?", other)!!
+        val (_, sets2) = f.records()
+        f.pull(sets = listOf(sets2.getValue(other).copy(weightLb = 10.0, volumeLb = 50.0, revisionMs = stamp)))
+        assertEquals(120.0, f.weight(other))
+        f.db.close()
+    }
+
+    @Test
     fun `a pulled edit under another workout id is ignored`() = runBlocking {
         val f = fixture()
         val set = f.log(100.0, 5)
