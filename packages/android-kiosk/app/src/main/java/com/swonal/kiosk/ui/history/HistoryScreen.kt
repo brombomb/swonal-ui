@@ -54,6 +54,9 @@ object HistoryEntry {
 /**
  * New full-screen History (design §4): lifter pills that apply to every tab, the tab bar, and a
  * stack of sub-screens opened through [HistoryNavigator]. Tabs and sub-screens are [HistoryPage]s.
+ *
+ * Safety: the header always has a WEIGHT OFF button that calls `disableWeight()` unconditionally,
+ * and the screen closes itself as soon as either telemetry stream reports weight engaged.
  */
 class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
 
@@ -152,6 +155,19 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
         val pills = LinearLayout(requireContext()).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            // Always-reachable stop, whatever telemetry says (stale, missing or an engage still pending).
+            addView(makePillButton("WEIGHT OFF") {
+                repo.disableWeight()
+                dismissAllowingStateLoss()
+            }.apply {
+                textSize = 14f
+                typeface = SwonalFonts.interExtraBold(requireContext())
+                setTextColor(p.criticalText)
+                background = p.criticalBannerDrawable(d, 12f, interactive = true)
+                setPadding(dp(18), dp(9), dp(18), dp(9))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48))
+                    .apply { marginEnd = dp(8) }
+            })
             ui.users.forEach { u ->
                 val isSelected = u.id == selectedLifterId
                 addView(TextView(requireContext()).apply {
