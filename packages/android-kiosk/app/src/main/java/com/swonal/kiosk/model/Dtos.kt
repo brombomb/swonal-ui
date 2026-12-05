@@ -116,7 +116,9 @@ data class User(
     val accentColor: String = "#00F0FF",
     val weightUnit: String = "LB",
     val createdAt: String = "",
-    val updatedAt: String = ""
+    val updatedAt: String = "",
+    /** First day of the week as a java.util.Calendar day constant; null = device region default. */
+    val weekStart: Int? = null
 )
 
 @Serializable

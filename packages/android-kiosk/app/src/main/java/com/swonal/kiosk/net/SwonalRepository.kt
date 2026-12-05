@@ -12,6 +12,7 @@ import com.swonal.kiosk.model.*
 import com.swonal.kiosk.music.LocalLanMusicProviders
 import com.swonal.kiosk.music.LocalSpotifyController
 import com.swonal.kiosk.social.LocalNostrSwocialEngine
+import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.PlaintextTestCipher
 import com.swonal.kiosk.util.SecretCipher
 import com.swonal.kiosk.util.WeightOffConfirmation
@@ -625,6 +626,20 @@ class SwonalRepository(
     private val autoCompleteLatestChoice = HashMap<String, Int>()
     private val autoCompleteSaveMutex = Mutex()
 
+    // Week Starts On saves run one at a time; each writes the latest choice for its profile, so
+    // quick taps can't leave an older choice stored by finishing last.
+    private val weekStartSaveMutex = Mutex()
+    private val weekStartLatestChoice = HashMap<String, Int>()
+
+    /** Counts saves published by [updateUserInState]; a refresh notes it before it reads. */
+    private val userSaveSeq = AtomicLong()
+    /** The [userSaveSeq] of each profile's latest published save. Guarded by itself. */
+    private val userSavedAtSeq = HashMap<String, Long>()
+
+    /** Week start chosen for [userId] and not yet saved (tests). */
+    internal fun pendingWeekStartChoice(userId: String): Int? =
+        synchronized(weekStartLatestChoice) { weekStartLatestChoice[userId] }
+
     /**
      * Holds automatic attachment changes until resistance is off and the Kiosk is unlocked
      * (see [applyMotorAccessory]); an explicit pick ([setAccessory]) replaces anything waiting.
@@ -1181,6 +1196,7 @@ class SwonalRepository(
         runCatching {
             ensureLocalDatabaseReady()
             val daemonOk = localDaemon.connected.value || _uiStateFlow.value.daemonConnected
+            val saveMark = userSaveMark()
             val state = localEngine.getAppState(daemonConnected = daemonOk)
             val current = _uiStateFlow.value
             // Keep a selection even when its exercise is gone from the library: swapping in another
@@ -1193,7 +1209,7 @@ class SwonalRepository(
             _uiStateFlow.update {
                 it.copy(
                     daemonConnected = daemonOk,
-                    users = state.users,
+                    users = mergeRefreshedUsers(state.users, it.users, usersSavedSince(saveMark)),
                     exercises = state.exercises,
                     exercisesLoaded = true,
                     templates = state.templates,
@@ -1212,8 +1228,9 @@ class SwonalRepository(
                 refreshUserScopedData(activeUid)
             }
             runCatching {
-                if (state.users.isNotEmpty()) {
-                    prefs.cachedUsersJson = SwonalJson.encodeToString(state.users)
+                val publishedUsers = _uiStateFlow.value.users
+                if (publishedUsers.isNotEmpty()) {
+                    prefs.cachedUsersJson = SwonalJson.encodeToString(publishedUsers)
                 }
                 if (state.exercises.isNotEmpty()) {
                     prefs.cachedExercisesJson = SwonalJson.encodeToString(state.exercises)
@@ -3475,6 +3492,51 @@ class SwonalRepository(
         }
     }
 
+    /**
+     * Saves the active profile's first day of the week (a java.util.Calendar day constant).
+     * [onDone] runs once the save has finished or was refused, on the repository's scope.
+     */
+    fun setWeekStart(forUserId: String?, day: Int, onDone: () -> Unit = {}) {
+        // Saves only to the profile the row was drawn for, and only while it is still the active one.
+        fun stillActive() = !_uiStateFlow.value.authRequired && forUserId != null &&
+            _uiStateFlow.value.activeUser?.id == forUserId
+        if (!stillActive()) {
+            onDone()
+            return
+        }
+        val uid = forUserId!!
+        synchronized(weekStartLatestChoice) { weekStartLatestChoice[uid] = day }
+        scope.launch {
+            try {
+                weekStartSaveMutex.withLock {
+                    // Take the pending choice and retire it, so a later queued save can't replay an
+                    // already stored choice over a newer write to this profile. None left: an earlier
+                    // queued save already stored the latest tap.
+                    val latest = synchronized(weekStartLatestChoice) { weekStartLatestChoice.remove(uid) }
+                    if (latest == null || !stillActive()) return@withLock
+                    try {
+                        localEngine.updateUser(uid, weekStart = latest)?.let { updated ->
+                            updateUserInState(updated)
+                            emitLocalBroadcast("user_updated") {
+                                put("user", SwonalJson.encodeToJsonElement(User.serializer(), updated))
+                            }
+                            notifyDirtySync()
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // A failed write (e.g. SQLite) must not escape the scope and end the kiosk;
+                        // the row then shows what is actually stored.
+                        runCatching { android.util.Log.w("SwonalRepo", "Week start save failed: ${e.message}", e) }
+                        _effectsFlow.tryEmit(KioskEffect.ShowMessage(e.message ?: "Failed to save week start"))
+                    }
+                }
+            } finally {
+                onDone()
+            }
+        }
+    }
+
     fun toggleTheme() {
         if (_uiStateFlow.value.authRequired) return
         val user = _uiStateFlow.value.activeUser ?: return
@@ -3611,9 +3673,48 @@ class SwonalRepository(
         _uiStateFlow.update { it.copy(developerMode = enabled) }
     }
 
-    private fun updateUserInState(updated: User) {
+    /**
+     * Publishes a saved profile, unless the copy on screen is already newer (e.g. a refresh
+     * published a later sync winner before this save's callback ran).
+     */
+    internal fun updateUserInState(updated: User) {
+        // Noted before the copy reaches the screen, so a refresh whose read began earlier sees it.
+        val seq = userSaveSeq.incrementAndGet()
+        synchronized(userSavedAtSeq) { userSavedAtSeq[updated.id] = seq }
         _uiStateFlow.update { st ->
-            st.copy(users = st.users.map { if (it.id == updated.id) updated else it })
+            st.copy(users = st.users.map { if (it.id == updated.id && !isNewerRevision(it, updated)) updated else it })
+        }
+    }
+
+    internal fun userSaveMark(): Long = userSaveSeq.get()
+
+    /** The profiles a save was published for after [mark]. */
+    internal fun usersSavedSince(mark: Long): Set<String> =
+        synchronized(userSavedAtSeq) { userSavedAtSeq.filterValues { it > mark }.keys.toSet() }
+
+    /**
+     * True when [a]'s revision is strictly newer than [b]'s. A profile's updatedAt is its stored
+     * `updated_at_ms` (see SwonalDatabase.readUserFromRow), the revision sync and restore compare.
+     */
+    private fun isNewerRevision(a: User, b: User): Boolean {
+        val aRev = IsoTime.parseUtcMs(a.updatedAt, Long.MIN_VALUE)
+        return aRev != Long.MIN_VALUE && aRev > IsoTime.parseUtcMs(b.updatedAt, Long.MIN_VALUE)
+    }
+
+    /**
+     * The users a refresh publishes: the rows it read ([fresh]). The on-screen copy ([current]) is
+     * kept only for a profile with a save published while the refresh was reading
+     * ([savedDuringRead]) and a newer revision than the row read, so a snapshot taken just before
+     * the save can't undo it. Otherwise the database row is published, even an older one (e.g. a
+     * first sync import that replaced an untouched local profile), and so is a newer row the
+     * database already holds (e.g. a later sync winner). A tie or an unreadable time takes the row.
+     */
+    internal fun mergeRefreshedUsers(fresh: List<User>, current: List<User>, savedDuringRead: Set<String>): List<User> {
+        if (current.isEmpty() || savedDuringRead.isEmpty()) return fresh
+        val currentById = current.associateBy { it.id }
+        return fresh.map { u ->
+            val c = currentById[u.id]?.takeIf { it.id in savedDuringRead } ?: return@map u
+            if (isNewerRevision(c, u)) c else u
         }
     }
 

@@ -185,11 +185,13 @@ class LocalWorkoutEngine(
         accentColor: String = "#00F0FF",
         themeMode: String = "dark",
         weightUnit: String = "LB",
-        preferredMusicProvider: String = "spotify"
+        preferredMusicProvider: String = "spotify",
+        /** A java.util.Calendar day; null = none stored (each device shows its region's), as on the server. */
+        weekStart: Int? = null
     ): User {
         val trimmed = name.trim()
         require(trimmed.isNotEmpty() && trimmed.length <= 40) { "Name must be 1..40 characters" }
-        val user = db.createUser(trimmed, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider)
+        val user = db.createUser(trimmed, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider, weekStart)
         val users = db.listUsers()
         if (users.size >= 2) {
             updateSessionState {
@@ -206,8 +208,12 @@ class LocalWorkoutEngine(
         accentColor: String? = null,
         themeMode: String? = null,
         weightUnit: String? = null,
-        preferredMusicProvider: String? = null
-    ): User? = db.updateUser(userId, name?.trim()?.takeIf { it.isNotEmpty() }, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider)
+        preferredMusicProvider: String? = null,
+        weekStart: Int? = null
+    ): User? {
+        require(weekStart == null || weekStart in java.util.Calendar.SUNDAY..java.util.Calendar.SATURDAY) { "Invalid week start" }
+        return db.updateUser(userId, name?.trim()?.takeIf { it.isNotEmpty() }, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider, weekStart)
+    }
 
     suspend fun deleteUser(userId: String): Boolean {
         val deleted = db.deleteUser(userId)

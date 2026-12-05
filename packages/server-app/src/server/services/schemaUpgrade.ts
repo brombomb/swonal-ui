@@ -47,3 +47,57 @@ export async function ensureExerciseColumns(
   }
   return added;
 }
+
+/** User columns added after the first release, same rules as [EXERCISE_COLUMNS]. */
+const USER_COLUMNS: ReadonlyArray<readonly [name: string, sqlType: string]> = [['weekStart', 'INTEGER']];
+
+/** Adds any missing User column from [USER_COLUMNS] (nullable). Returns the columns added. */
+export async function ensureUserColumns(
+  client: PrismaClient,
+  log: (message: string) => void = console.log
+): Promise<string[]> {
+  const columns = await client.$queryRawUnsafe<Array<{ name: string }>>('PRAGMA table_info("User")');
+  if (columns.length === 0) return [];
+  const present = new Set(columns.map((c) => c.name));
+  const added: string[] = [];
+  for (const [name, sqlType] of USER_COLUMNS) {
+    if (present.has(name)) continue;
+    try {
+      await client.$executeRawUnsafe(`ALTER TABLE "User" ADD COLUMN "${name}" ${sqlType}`);
+    } catch (err) {
+      // Another process starting on the same database may have added it between our check and the
+      // ALTER (duplicate column). Startup only needs the column to exist, so check again.
+      const now = await client.$queryRawUnsafe<Array<{ name: string }>>('PRAGMA table_info("User")');
+      if (now.some((c) => c.name === name)) continue;
+      throw err;
+    }
+    added.push(name);
+  }
+  if (added.length > 0) log(`[schema] added User columns: ${added.join(', ')}`);
+  return added;
+}
+
+/**
+ * The startup column upgrades, shared by the HTTP server and the MCP stdio entry so they fail the
+ * same way. A failed Exercise upgrade is logged and startup continues (the server still runs on the
+ * columns it has). A failed User upgrade is fatal: Prisma selects User.weekStart on every user read,
+ * so without it /api/users, /api/state, sync pull/restore and MCP user lookups would fail until the
+ * next restart; it rethrows and the caller doesn't start.
+ */
+export async function runStartupSchemaUpgrades(
+  client: PrismaClient,
+  log: (message: string) => void = console.log,
+  logError: (message: string, err: unknown) => void = console.error
+): Promise<void> {
+  try {
+    await ensureExerciseColumns(client, log);
+  } catch (err) {
+    logError('[schema] adding Exercise columns failed:', err);
+  }
+  try {
+    await ensureUserColumns(client, log);
+  } catch (err) {
+    logError('[schema] adding User columns failed; not starting:', err);
+    throw err;
+  }
+}

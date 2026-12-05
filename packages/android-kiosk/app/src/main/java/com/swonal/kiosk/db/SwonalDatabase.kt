@@ -102,7 +102,8 @@ class SwonalDatabase(
                 updated_at TEXT NOT NULL,
                 updated_at_ms INTEGER NOT NULL,
                 deleted_at_ms INTEGER,
-                dirty_sync INTEGER NOT NULL DEFAULT 0
+                dirty_sync INTEGER NOT NULL DEFAULT 0,
+                week_start INTEGER
             );
             """.trimIndent()
         )
@@ -149,6 +150,8 @@ class SwonalDatabase(
         ensureColumnUnlocked(c, "exercises", "place", "TEXT")
         ensureColumnUnlocked(c, "exercises", "sides", "TEXT")
         ensureColumnUnlocked(c, "exercises", "tracking", "TEXT")
+        // Existing installs: per-profile week start (Calendar day constant, NULL = region default).
+        ensureColumnUnlocked(c, "users", "week_start", "INTEGER")
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS workout_templates (
@@ -545,7 +548,7 @@ class SwonalDatabase(
         val out = mutableListOf<User>()
         c.prepare(
             """
-            SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, created_at, updated_at
+            SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, created_at, updated_at, week_start, updated_at_ms
             FROM users WHERE deleted_at_ms IS NULL ORDER BY created_at ASC
             """.trimIndent()
         ).useStmt { s ->
@@ -559,7 +562,7 @@ class SwonalDatabase(
     suspend fun getUserById(userId: String): User? = withDb { c ->
         c.prepare(
             """
-            SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, created_at, updated_at
+            SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, created_at, updated_at, week_start, updated_at_ms
             FROM users WHERE id = ? AND deleted_at_ms IS NULL
             """.trimIndent()
         ).useStmt { s ->
@@ -574,7 +577,9 @@ class SwonalDatabase(
         accentColor: String = "#00F0FF",
         themeMode: String = "dark",
         weightUnit: String = "LB",
-        preferredMusicProvider: String = "spotify"
+        preferredMusicProvider: String = "spotify",
+        /** A java.util.Calendar day; null (the default) = none stored, so each device shows its region's. */
+        weekStart: Int? = null
     ): User = withTx { c ->
         val id = UUID.randomUUID().toString()
         val nowMs = System.currentTimeMillis()
@@ -583,8 +588,8 @@ class SwonalDatabase(
             """
             INSERT INTO users(
                 id, name, avatar_color, preferred_music_provider, theme_mode, accent_color,
-                weight_unit, share_workouts, demo_pip_enabled, created_at, updated_at, updated_at_ms, dirty_sync
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, 1)
+                weight_unit, share_workouts, demo_pip_enabled, created_at, updated_at, updated_at_ms, dirty_sync, week_start
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, 1, ?)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, id)
@@ -597,9 +602,10 @@ class SwonalDatabase(
             s.bindText(8, nowIso)
             s.bindText(9, nowIso)
             s.bindLong(10, nowMs)
+            bindNullableLong(s, 11, weekStart?.toLong())
             s.step()
         }
-        User(id, name, avatarColor, preferredMusicProvider, themeMode, accentColor, weightUnit, nowIso, nowIso)
+        User(id, name, avatarColor, preferredMusicProvider, themeMode, accentColor, weightUnit, nowIso, nowIso, weekStart)
     }
 
     suspend fun updateUser(
@@ -609,16 +615,17 @@ class SwonalDatabase(
         accentColor: String? = null,
         themeMode: String? = null,
         weightUnit: String? = null,
-        preferredMusicProvider: String? = null
+        preferredMusicProvider: String? = null,
+        weekStart: Int? = null
     ): User? = withTx { c ->
         val existing = c.prepare(
-            "SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, created_at, updated_at FROM users WHERE id = ? AND deleted_at_ms IS NULL"
+            "SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, created_at, updated_at, week_start, updated_at_ms FROM users WHERE id = ? AND deleted_at_ms IS NULL"
         ).useStmt { s ->
             s.bindText(1, userId)
             if (s.step()) readUserFromRow(s) else null
         } ?: return@withTx null
 
-        val nowMs = System.currentTimeMillis()
+        val nowMs = nextUserRevisionUnlocked(c, userId)
         val nowIso = IsoTime.formatUtc(nowMs)
         val updated = existing.copy(
             name = name ?: existing.name,
@@ -627,13 +634,14 @@ class SwonalDatabase(
             themeMode = themeMode ?: existing.themeMode,
             accentColor = accentColor ?: existing.accentColor,
             weightUnit = weightUnit ?: existing.weightUnit,
+            weekStart = weekStart ?: existing.weekStart,
             updatedAt = nowIso
         )
         c.prepare(
             """
             UPDATE users SET
                 name = ?, avatar_color = ?, preferred_music_provider = ?, theme_mode = ?,
-                accent_color = ?, weight_unit = ?, updated_at = ?, updated_at_ms = ?, dirty_sync = 1
+                accent_color = ?, weight_unit = ?, updated_at = ?, updated_at_ms = ?, dirty_sync = 1, week_start = ?
             WHERE id = ?
             """.trimIndent()
         ).useStmt { s ->
@@ -645,16 +653,30 @@ class SwonalDatabase(
             s.bindText(6, updated.weightUnit)
             s.bindText(7, nowIso)
             s.bindLong(8, nowMs)
-            s.bindText(9, userId)
+            bindNullableLong(s, 9, updated.weekStart?.toLong())
+            s.bindText(10, userId)
             s.step()
         }
         updated
     }
 
+    /**
+     * The revision for the next write to a profile: strictly after the stored one (both
+     * `updated_at_ms` and `updated_at`), so two writes in the same millisecond, or after the device
+     * clock steps back, still order. A refresh and sync both compare revisions to pick the newer copy.
+     */
+    internal fun nextUserRevisionUnlocked(c: SQLiteConnection, userId: String): Long {
+        val stored = c.prepare("SELECT updated_at_ms, updated_at FROM users WHERE id = ?").useStmt { s ->
+            s.bindText(1, userId)
+            if (s.step()) maxOf(s.getLong(0), IsoTime.parseUtcMs(s.getText(1), 0L)) else 0L
+        }
+        return maxOf(System.currentTimeMillis(), stored + 1)
+    }
+
     suspend fun deleteUser(userId: String): Boolean = withTx { c ->
         val count = queryLongUnlocked(c, "SELECT COUNT(*) FROM users WHERE deleted_at_ms IS NULL")
         if (count <= 1L) return@withTx false
-        val nowMs = System.currentTimeMillis()
+        val nowMs = nextUserRevisionUnlocked(c, userId)
         c.prepare("UPDATE users SET deleted_at_ms = ?, updated_at_ms = ?, dirty_sync = 1 WHERE id = ? AND deleted_at_ms IS NULL")
             .useStmt { s ->
                 s.bindLong(1, nowMs)
@@ -673,11 +695,12 @@ class SwonalDatabase(
     }
 
     suspend fun setDemoPip(userId: String, enabled: Boolean): Boolean = withTx { c ->
-        val nowMs = System.currentTimeMillis()
-        c.prepare("UPDATE users SET demo_pip_enabled = ?, updated_at_ms = ?, dirty_sync = 1 WHERE id = ?").useStmt { s ->
+        val nowMs = nextUserRevisionUnlocked(c, userId)
+        c.prepare("UPDATE users SET demo_pip_enabled = ?, updated_at = ?, updated_at_ms = ?, dirty_sync = 1 WHERE id = ?").useStmt { s ->
             s.bindInt(1, if (enabled) 1 else 0)
-            s.bindLong(2, nowMs)
-            s.bindText(3, userId)
+            s.bindText(2, IsoTime.formatUtc(nowMs))
+            s.bindLong(3, nowMs)
+            s.bindText(4, userId)
             s.step()
         }
         enabled
@@ -1649,8 +1672,19 @@ class SwonalDatabase(
         accentColor = s.getText(5),
         weightUnit = s.getText(6),
         createdAt = s.getText(7),
-        updatedAt = s.getText(8)
+        updatedAt = userRevisionIso(s.getText(8), getNullableLong(s, 10)),
+        weekStart = getNullableLong(s, 9)?.toInt()
     )
+
+    /**
+     * A profile's updatedAt as its revision: `updated_at_ms`, which sync, restore and the next save
+     * compare, so a refresh picks the same copy the database would. Older writes could move only
+     * `updated_at_ms` (e.g. the demo video setting), leaving `updated_at` behind; a missing or zero
+     * `updated_at_ms` keeps the stored text.
+     */
+    private fun userRevisionIso(updatedAt: String, updatedAtMs: Long?): String =
+        if (updatedAtMs == null || updatedAtMs <= 0L || IsoTime.parseUtcMs(updatedAt, -1L) == updatedAtMs) updatedAt
+        else IsoTime.formatUtc(updatedAtMs)
 
     /** Reads the [EXERCISE_COLUMNS] projection starting at [offset]. */
     internal fun readExerciseFromRow(s: SQLiteStatement, offset: Int = 0): Exercise {
