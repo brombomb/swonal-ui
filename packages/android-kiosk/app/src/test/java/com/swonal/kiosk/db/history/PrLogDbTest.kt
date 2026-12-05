@@ -215,6 +215,31 @@ class PrLogDbTest {
     }
 
     @Test
+    fun `a repeated pull replays nothing and a pull that sets a lifter replays`() = runBlocking {
+        val f = fixture()
+        fun remote(userId: String?) = SyncPullResponse(
+            setLogs = listOf(
+                StoredSetLogSyncRecord(
+                    id = "remote-1", sessionId = f.session, exerciseId = f.ex, weightLb = 60.0, repsCompleted = 5,
+                    volumeLb = 300.0, timestamp = com.swonal.kiosk.util.IsoTime.formatUtc(1_000L), updatedAtMs = 1, userId = userId
+                )
+            )
+        )
+        f.db.applyPulledSync(remote(f.alex))
+        assertEquals(1, f.db.events().size)
+        // Marker: if the same pull replayed the pair again, the deleted event would come back.
+        f.db.exec("DELETE FROM pr_events")
+        f.db.applyPulledSync(remote(f.alex))
+        assertEquals(emptyList<List<Any?>>(), f.db.events())
+
+        // A set stored without a lifter gets one from a later pull: that pair replays.
+        f.db.exec("UPDATE set_logs SET user_id = NULL WHERE id = 'remote-1'")
+        f.db.applyPulledSync(remote(f.taylor))
+        assertEquals(listOf("remote-1" to f.taylor), f.db.events().map { it[0] to it[1] })
+        f.db.close()
+    }
+
+    @Test
     fun `current best agrees with the rule's weight tolerance`() = runBlocking {
         val f = fixture()
         // A synced set a hair over 50 lb, then two live 50 lb x 10 sets: only the first one is a pr.

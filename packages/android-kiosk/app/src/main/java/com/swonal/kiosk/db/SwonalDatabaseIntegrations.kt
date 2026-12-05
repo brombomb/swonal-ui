@@ -967,17 +967,20 @@ suspend fun SwonalDatabase.applyPulledSync(
         }
     }
 
-    // (lifter, exercise) pairs whose PR log the pulled sets change: where an already-logged set had
-    // its event (its lifter can change on pull), and where each set is after the pull.
-    val prPairs = LinkedHashSet<Pair<String, String>>()
-    fun collectPrPairs(sql: String) = c.prepare(sql).useStmt { s ->
+    // The PR log changes only for a set that is new here or whose (lifter, exercise) the pull
+    // changes; a set already stored as it is changes nothing, so a repeated pull replays nothing.
+    fun storedPrPairs(): Map<String, Pair<String?, String>> = c.prepare(
+        "SELECT user_id, exercise_id FROM set_logs WHERE id = ?"
+    ).useStmt { s ->
+        val out = HashMap<String, Pair<String?, String>>()
         for (sl in pull.setLogs) {
             s.bindText(1, sl.id)
-            if (s.step()) prPairs += s.getText(0) to s.getText(1)
+            if (s.step()) out[sl.id] = (if (s.isNull(0)) null else s.getText(0)) to s.getText(1)
             s.reset()
         }
+        out
     }
-    if (!rebuildWholePrLog) collectPrPairs("SELECT user_id, exercise_id FROM pr_events WHERE set_log_id = ?")
+    val prPairsBefore = if (rebuildWholePrLog) emptyMap() else storedPrPairs()
     val touchedSessions = mutableSetOf<String>()
     for (sl in pull.setLogs) {
         c.prepare(
@@ -1002,7 +1005,14 @@ suspend fun SwonalDatabase.applyPulledSync(
     if (rebuildWholePrLog) {
         PrLog.rebuildUnlocked(c)
     } else {
-        collectPrPairs("SELECT user_id, exercise_id FROM set_logs WHERE id = ? AND user_id IS NOT NULL")
+        val prPairs = LinkedHashSet<Pair<String, String>>()
+        for ((id, after) in storedPrPairs()) {
+            val before = prPairsBefore[id]
+            if (before == after) continue
+            for ((userId, exerciseId) in listOfNotNull(before, after)) {
+                if (userId != null) prPairs += userId to exerciseId
+            }
+        }
         for ((userId, exerciseId) in prPairs) PrLog.rebuildUnlocked(c, userId, exerciseId)
     }
     for (sid in touchedSessions) {
