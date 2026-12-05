@@ -67,3 +67,36 @@ export async function recomputeSessionVolume(tx: Prisma.TransactionClient, sessi
     data: { totalVolume: Math.round((agg._sum.volumeLb ?? 0) * 10) / 10 },
   });
 }
+
+/**
+ * The lifter's heaviest weight on an exercise for picking a working weight (partner rotation,
+ * overload hint), from their live sets with at least one rep, like the kiosk's derived records.
+ * The stored PersonalRecord only goes up (sync keeps the higher of two), so it can't follow an edited
+ * or deleted set: it is used only where the lifter has no counted set (one with a rep) of the
+ * exercise here, deleted or not (seeded records, records synced without their sets), like the
+ * kiosk's derived records: a 0-rep set logged as such never earned a record, so it hides none.
+ * Null when there is no record.
+ */
+export async function workingMaxWeightLb(
+  db: Prisma.TransactionClient,
+  userId: string,
+  exerciseId: string,
+): Promise<number | null> {
+  // The set's own lifter (partner mode); an older set without one belongs to its session's owner.
+  const counted = {
+    exerciseId,
+    repsCompleted: { gte: 1 },
+    OR: [{ userId }, { userId: null, session: { userId } }],
+  } satisfies Prisma.SetLogWhereInput;
+  const live = await db.setLog.aggregate({
+    where: { ...counted, ...LIVE_SET },
+    _max: { weightLb: true },
+  });
+  if (live._max.weightLb != null) return live._max.weightLb;
+  if ((await db.setLog.count({ where: counted })) > 0) return null;
+  const stored = await db.personalRecord.findUnique({
+    where: { userId_exerciseId: { userId, exerciseId } },
+    select: { maxWeightLb: true },
+  });
+  return stored?.maxWeightLb ?? null;
+}

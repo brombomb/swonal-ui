@@ -9,10 +9,10 @@ import com.swonal.kiosk.model.Units
 // Rules every operation here follows:
 //  - the workout in progress is never changed. The workouts in progress ([InProgressWorkouts]) are
 //    read inside the transaction and held still until the write is done: the engine changes its
-//    active workout only under the same guard (engine/ActiveWorkoutGuard.kt), and a workout start
-//    that may still put the previous workout back holds that one too, so History can't change a
-//    workout that is about to become active again. Making a workout active again checks that
-//    History hasn't deleted it (engine/HistoryEditing.kt restoreActiveSessionIfStill);
+//    active workout only under the same guard (engine/ActiveWorkoutGuard.kt), and a finish holds
+//    the workout it completes until its completion is written. A new workout is saved hidden
+//    (prepared) until its start applies, so History never sees it before it is active. Making an
+//    existing workout active checks that History hasn't deleted it (activateSessionIfLive);
 //  - deletions are marks (deleted_at_ms), never row deletes, and undo clears only its own mark;
 //  - every change rebuilds the PR log of each affected (lifter, exercise), so deleting a PR set
 //    restores the earlier record;

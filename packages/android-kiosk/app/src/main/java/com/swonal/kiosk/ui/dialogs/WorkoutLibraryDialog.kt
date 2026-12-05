@@ -13,20 +13,30 @@ import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.Space
 import android.widget.TextView
+import android.widget.Toast
+import androidx.lifecycle.lifecycleScope
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.model.Exercise
+import com.swonal.kiosk.model.RoutineListOrder
+import com.swonal.kiosk.model.RoutineSort
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.theme.SwonalFonts
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
  * Native Routines & Exercises Workout Library Dialog matching `KioskView.tsx`:
  * - Supports filtering routines by Active Lifter, All Lifters, or any individual household member
  * - Uses `elevatedPillDrawable` cards for crisp Light Mode contrast and matched row heights
+ * - Sorts routines (Newest, Recently done, Name A-Z; remembered on this device) and archives them:
+ *   archived routines leave the main list for the Archived view, where they can still be started
+ *   or restored (their history is untouched)
  */
 class WorkoutLibraryDialog : BaseSwonalDialog() {
 
@@ -34,6 +44,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
 
     private var selectedTab = 0 // 0 = Routines, 1 = Exercises
     private var selectedLifterFilter: String = "ACTIVE" // "ACTIVE", "ALL", or specific userId
+    private var showArchived = false
     private var searchQuery = ""
     private var selectedMuscle = "ALL"
     private var selectedAccessory = "ALL"
@@ -59,7 +70,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply { bottomMargin = dp(12) }
         }
-        tabRoutines = makePillButton("Saved Routines (${ui.templates.size})", active = true) {
+        tabRoutines = makePillButton(routinesTabLabel(), active = true) {
             selectedTab = 0
             renderContent()
         }.apply {
@@ -91,6 +102,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
     private fun renderContent() {
         val p = palette
         val d = resources.displayMetrics.density
+        tabRoutines.text = routinesTabLabel()
         tabRoutines.background = if (selectedTab == 0) p.accentPillDrawable(d, 10f) else p.elevatedPillDrawable(d, 10f)
         tabRoutines.setTextColor(if (selectedTab == 0) p.accentTextColor else p.textPrimary)
         tabExercises.background = if (selectedTab == 1) p.accentPillDrawable(d, 10f) else p.elevatedPillDrawable(d, 10f)
@@ -98,6 +110,71 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
 
         contentContainer.removeAllViews()
         if (selectedTab == 0) renderRoutinesTab() else renderExercisesTab()
+    }
+
+    private fun routinesTabLabel(): String =
+        "Saved Routines (${repo.uiStateFlow.value.templates.count { it.archivedAt == null }})"
+
+    /** Sort chips (remembered on this device) and the Archived toggle, under the lifter filter. */
+    private fun buildSortRow(archivedCount: Int): LinearLayout {
+        val row = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+        val current = repo.prefs.routineSort
+        RoutineSort.values().forEach { option ->
+            row.addView(makePillButton(option.label, active = current == option) {
+                repo.prefs.routineSort = option
+                renderContent()
+            }.apply {
+                textSize = 11.5f
+                contentDescription = "Sort routines: ${option.label}"
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)).apply {
+                    marginEnd = dp(6)
+                }
+            })
+        }
+        row.addView(View(requireContext()).apply {
+            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        })
+        row.addView(makePillButton(if (showArchived) "Back to Saved" else "Archived ($archivedCount)", active = showArchived) {
+            showArchived = !showArchived
+            renderContent()
+        }.apply {
+            textSize = 11.5f
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48))
+        })
+        return row
+    }
+
+    /** Archive or restore, then refresh the list. History, schedule and blocks are kept either way. */
+    private fun setArchived(tpl: WorkoutTemplate, archived: Boolean) {
+        // Read now: once the write suspends, the dialog may be closed, and `repo` (requireActivity())
+        // would throw then.
+        val r = repo
+        viewLifecycleOwner.lifecycleScope.launch {
+            // Not cancelled by closing the dialog: the write commits either way, and the list and
+            // sync have to follow it.
+            val updated = withContext(NonCancellable) {
+                val result = runCatching { r.localEngine.setTemplateArchived(tpl.id, archived) }.getOrNull()
+                r.refreshAppState()
+                r.notifyDirtySync()
+                r.emitLocalBroadcast("templates_updated")
+                result
+            }
+            if (!isAdded) return@launch
+            val msg = when {
+                updated == null -> if (archived) "Could not archive \"${tpl.name}\"" else "Could not restore \"${tpl.name}\""
+                archived -> "Archived \"${tpl.name}\". Find it under Archived."
+                else -> "Restored \"${tpl.name}\" to Saved Routines."
+            }
+            Toast.makeText(requireContext(), msg, Toast.LENGTH_SHORT).show()
+            renderContent()
+        }
     }
 
     private fun renderRoutinesTab() {
@@ -134,7 +211,7 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
                 renderContent()
             }.apply {
                 textSize = 11.5f
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply {
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(48)).apply {
                     marginEnd = dp(6)
                 }
             })
@@ -152,17 +229,23 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
         })
         contentContainer.addView(topControls)
 
-        val filtered = ui.templates.filter { tpl ->
+        val lifterTemplates = ui.templates.filter { tpl ->
             when (selectedLifterFilter) {
                 "ALL" -> true
                 "ACTIVE" -> activeUserId == null || tpl.userId == activeUserId
                 else -> tpl.userId == selectedLifterFilter
             }
         }
+        contentContainer.addView(buildSortRow(lifterTemplates.count { it.archivedAt != null }))
+        val filtered = RoutineListOrder.visible(lifterTemplates, showArchived, repo.prefs.routineSort)
 
         if (filtered.isEmpty()) {
             contentContainer.addView(TextView(requireContext()).apply {
-                text = "No saved routines found. Tap '+ New Routine' to create one directly on Tonal!"
+                text = if (showArchived) {
+                    "No archived routines. Archive one-off workouts you've done to keep the saved list short; they keep their history and can be restored."
+                } else {
+                    "No saved routines found. Tap '+ New Routine' to create one directly on Tonal!"
+                }
                 setTextColor(p.textMuted)
                 textSize = 13f
                 setPadding(dp(8), dp(20), dp(8), dp(20))
@@ -170,8 +253,10 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
             return
         }
 
+        // Today's scheduled routines stay on top in the main list; the chosen sort orders the rest
+        // (sortedByDescending is stable).
         val todayDow = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_WEEK) - 1 // 0=Sun..6=Sat
-        val sortedFiltered = filtered.sortedByDescending { tpl -> todayDow in tpl.scheduleDays }
+        val sortedFiltered = if (showArchived) filtered else filtered.sortedByDescending { tpl -> todayDow in tpl.scheduleDays }
 
         sortedFiltered.chunked(2).forEach { pair ->
             val row = LinearLayout(requireContext()).apply {
@@ -209,7 +294,9 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
         }
         val totalSets = blocks.sumOf { blk -> blk.items.sumOf { it.sets } }
         val todayDow = java.util.Calendar.getInstance().get(java.util.Calendar.DAY_OF_WEEK) - 1
-        val isScheduledToday = todayDow in tpl.scheduleDays
+        val isArchived = tpl.archivedAt != null
+        // An archived routine keeps its schedule (for when it's restored) but isn't today's.
+        val isScheduledToday = !isArchived && todayDow in tpl.scheduleDays
 
         return LinearLayout(requireContext()).apply {
             orientation = LinearLayout.VERTICAL
@@ -232,6 +319,20 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
                         cornerRadius = dpf(8f)
                     }
                     setPadding(dp(8), dp(2), dp(8), dp(2))
+                })
+            }
+            if (isArchived) {
+                meta.addView(TextView(requireContext()).apply {
+                    text = "ARCHIVED"
+                    textSize = 9.5f
+                    typeface = SwonalFonts.interExtraBold(requireContext())
+                    setTextColor(p.textMuted)
+                    background = p.elevatedPillDrawable(d, 7f, interactive = false)
+                    setPadding(dp(6), dp(2), dp(6), dp(2))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { marginStart = dp(6) }
                 })
             }
             if (isScheduledToday) {
@@ -355,14 +456,25 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
                 textSize = 12f
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT,
-                    dp(38)
+                    dp(48)
                 ).apply { marginEnd = dp(8) }
             })
-            actionRow.addView(makeAccentButton(if (isScheduledToday) "Start Today's Routine" else "Start Routine") {
+            actionRow.addView(makePillButton(if (isArchived) "Restore" else "Archive") {
+                setArchived(tpl, archived = !isArchived)
+            }.apply {
+                textSize = 12f
+                contentDescription = if (isArchived) "Restore ${tpl.name} to saved routines" else "Archive ${tpl.name}"
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    dp(48)
+                ).apply { marginEnd = dp(8) }
+            })
+            // "Start Today" (not "Start Today's Routine") so the label fits beside Edit and Archive.
+            actionRow.addView(makeAccentButton(if (isScheduledToday) "Start Today" else "Start Routine") {
                 repo.startWorkoutTemplate(tpl)
                 dismiss()
             }.apply {
-                layoutParams = LinearLayout.LayoutParams(0, dp(38), 1f)
+                layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
             })
             addView(actionRow)
         }

@@ -50,6 +50,8 @@ export interface WorkoutBlockItem {
   targetWeightLb: number;
   /** HANDLES / BAR / ROPE for this item; null/absent = the lifter's default, else the exercise's own. */
   accessory?: AccessoryType | null;
+  /** Kiosk "AUTO" starting weight; the kiosk picks the lifter's first-time weight. */
+  autoWeight?: boolean;
 }
 
 export interface WorkoutBlock {
@@ -67,6 +69,10 @@ export interface WorkoutTemplate {
   blocks: WorkoutBlock[];
   scheduleDays?: number[];
   createdAt: string;
+  /** Set when archived: hidden from the main routine list, still startable, restorable. */
+  archivedAt?: string | null;
+  /** When a session using this routine was last completed (for the "Recently done" sort). */
+  lastCompletedAt?: string | null;
 }
 
 export interface PersonalRecord {

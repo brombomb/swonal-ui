@@ -2,14 +2,12 @@ package com.swonal.kiosk.engine
 
 import com.swonal.kiosk.db.history.HistoryEditResult
 import com.swonal.kiosk.db.history.HistoryEditStatus
-import com.swonal.kiosk.db.history.HistoryEditSync
 import com.swonal.kiosk.db.history.HistoryUndo
 import com.swonal.kiosk.db.history.InProgressWorkouts
 import com.swonal.kiosk.db.history.deleteHistorySet
 import com.swonal.kiosk.db.history.deleteHistoryWorkout
 import com.swonal.kiosk.db.history.editHistorySet
 import com.swonal.kiosk.db.history.isLiveWorkoutUnlocked
-import com.swonal.kiosk.db.history.keepWorkoutLiveUnlocked
 import com.swonal.kiosk.db.history.undoHistoryEdit
 import com.swonal.kiosk.model.SharedSessionState
 
@@ -45,9 +43,8 @@ suspend fun LocalWorkoutEngine.undoHistoryEdit(undo: HistoryUndo): HistoryEditSt
     db.undoHistoryEdit(undo, inProgressWorkouts)
 
 /**
- * Reads the session state and holds its active workout in one step, so History can't change the
- * workout this state would put back: taken by a workout start that restores [SharedSessionState]
- * if it doesn't apply, and by a finish until its completion is written. Release it once that is over.
+ * Reads the session state and holds its active workout in one step, so History can't change that
+ * workout until the hold is released, even once it stops being active. Release it once done.
  */
 fun LocalWorkoutEngine.holdActiveWorkout(): Pair<ActiveWorkoutGuard.Hold, SharedSessionState> =
     activeWorkoutGuard.hold({ getSessionState() }) { it.activeSessionId }
@@ -80,37 +77,6 @@ suspend fun LocalWorkoutEngine.activateSessionIfLive(
             // Published only once the writes are committed, still under the guard.
             if (live) activateWorkout(sessionId, exerciseId, user?.id)
             live
-        }
-    }
-}
-
-/**
- * Puts [restoreTo] back as the active workout, and [restoreUserId] (if it names a lifter) as the
- * active lifter, if [current] is still the active workout: in one step with History edits and with
- * other activations, so it never overwrites a newer start. A [restoreTo] deleted meanwhile (by a
- * pull: History refuses it while a start holds it) is brought back, as the workout in progress is
- * never deleted (14b); one that doesn't exist leaves no workout active. Returns whether [current]
- * was still active (and so was replaced).
- */
-suspend fun LocalWorkoutEngine.restoreActiveSessionIfStill(
-    current: String,
-    restoreTo: String?,
-    restoreUserId: String? = null,
-): Boolean {
-    val user = restoreUserId?.takeIf { it.isNotBlank() }?.let { db.getUserById(it) }
-    return db.withDb { c ->
-        activeWorkoutGuard.activating {
-            if (getSessionState().activeSessionId != current) return@activating false
-            val target = db.inTxUnlocked(c) {
-                restoreTo?.let { HistoryEditSync.keepWorkoutLiveUnlocked(c, it) }
-                user?.let { db.setSettingUnlocked(c, LocalWorkoutEngine.SETTING_ACTIVE_USER_ID, it.id) }
-                activeWorkoutGuard.beforeActivationCommitForTest?.invoke()
-                restoreTo?.takeIf { isLiveWorkoutUnlocked(c, it) }
-            }
-            // Published only once the undelete and the lifter are committed, still under the guard:
-            // a failed commit leaves the engine as it was, so a retry finds [current] still active.
-            activateWorkout(target, null, user?.id)
-            true
         }
     }
 }

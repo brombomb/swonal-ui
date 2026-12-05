@@ -130,7 +130,7 @@ describe('ensureSetLogColumns when another process adds the columns first', () =
 
 // Both entry points (HTTP and MCP stdio) run these; a SetLog or User failure must stop startup in both.
 describe('runStartupSchemaUpgrades', () => {
-  const failingClient = (failOn: 'Exercise' | 'SetLog' | 'WorkoutSession' | 'User') =>
+  const failingClient = (failOn: 'Exercise' | 'WorkoutTemplate' | 'SetLog' | 'WorkoutSession' | 'User') =>
     ({
       $queryRawUnsafe: async (sql: string) => {
         if (sql.includes(`"${failOn}"`)) throw new Error(`locked: ${failOn}`);
@@ -187,5 +187,12 @@ describe('runStartupSchemaUpgrades', () => {
 
   it('rethrows a failed User upgrade (user reads select weekStart)', async () => {
     await expect(runStartupSchemaUpgrades(failingClient('User'), quiet, quiet)).rejects.toThrow('locked: User');
+  });
+
+  it('logs a failed WorkoutTemplate upgrade and carries on to SetLog', async () => {
+    const errors: string[] = [];
+    const client = failingClient('WorkoutTemplate');
+    await expect(runStartupSchemaUpgrades(client, quiet, (m) => errors.push(m))).resolves.toBeUndefined();
+    expect(errors).toEqual(['[schema] adding WorkoutTemplate columns failed:']);
   });
 });

@@ -321,53 +321,6 @@ class RoutineLogAdvanceTest {
     }
 
     @Test
-    fun `a start whose new workout is deleted before it activates changes nothing`() = withRepo { repo ->
-        val (alexId, sessionId) = startRoutine(repo, sets = 3)
-        val taylor = repo.localEngine.createUser("Taylor")
-        repo.refreshAppState()
-        val benchId = repo.uiStateFlow.value.exercises.first { it.name == "Bench Press" }.id
-        val deleted = kotlinx.coroutines.CompletableDeferred<String>()
-        // The start's own end: the message it shows when it stops.
-        val stopped = CoroutineScope(Dispatchers.IO).async(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
-            repo.effectsFlow.first { it == KioskEffect.ShowMessage(WORKOUT_NOT_STARTED) }
-        }
-        // History deletes the new workout between its insert and its activation.
-        repo.localEngine.afterSessionCreatedForTest = { id ->
-            repo.localDb.deleteHistoryWorkout(id, activeSessionId = sessionId)
-            deleted.complete(id)
-        }
-        // Never switched to the new lifter, not even for a moment: there is nothing to put back, so a
-        // failed start can't put an old lifter back over a newer start.
-        val lifters = java.util.Collections.synchronizedList(mutableListOf<String>())
-        repo.localEngine.beforeSessionStatePublishForTest = { lifters += repo.localEngine.getSessionState().activeUserId }
-        repo.startWorkoutTemplate(
-            WorkoutTemplate(
-                id = "",
-                userId = taylor.id,
-                name = "Taylor Bench",
-                blocks = listOf(
-                    WorkoutBlock(
-                        blockType = "STRAIGHT_SET",
-                        restSeconds = 60,
-                        items = listOf(WorkoutBlockItem(exerciseId = benchId, sets = 1, targetReps = 10, targetWeightLb = 30.0))
-                    )
-                )
-            )
-        )
-        val newId = withTimeout(5_000) { deleted.await() }
-        withTimeout(5_000) { stopped.await() }
-
-        val state = repo.localEngine.getSessionState()
-        assertEquals(sessionId, state.activeSessionId, "the workout shown stays active")
-        repo.localEngine.beforeSessionStatePublishForTest = null
-        assertEquals(alexId, state.activeUserId, "the lifter never switched")
-        assertFalse(taylor.id in lifters, "the new lifter was never active")
-        assertTrue(newId != state.activeSessionId)
-        assertEquals("Bench", repo.uiStateFlow.value.activeTemplateName, "the new routine isn't published")
-        assertEquals(3, repo.uiStateFlow.value.routineSteps.size)
-    }
-
-    @Test
     fun `finish holds its workout from leaving it until it is complete`() = withRepo { repo ->
         val (alexId, sessionId) = startRoutine(repo, sets = 3)
         val engine = repo.localEngine
@@ -384,6 +337,26 @@ class RoutineLogAdvanceTest {
         withTimeout(5_000) {
             while (engine.activeWorkoutGuard.heldIds().isNotEmpty()) delay(20)
         }
+    }
+
+    @Test
+    fun `a remote finish holds its workout while it is active nowhere`() = withRepo { repo ->
+        val (alexId, sessionId) = startRoutine(repo, sets = 3)
+        val engine = repo.localEngine
+        var heldMidFinish: Set<String>? = null
+        var inProgressMidFinish: Set<String>? = null
+        repo.afterRemoteFinishCommitForTest = {
+            heldMidFinish = engine.activeWorkoutGuard.heldIds()
+            inProgressMidFinish = engine.inProgressSessionIds()
+        }
+        assertTrue(repo.completeSessionUnlessLoaded(sessionId) is SwonalRepository.RemoteFinish.Completed)
+        repo.afterRemoteFinishCommitForTest = null
+        assertEquals(null, engine.getSessionState().activeSessionId)
+        assertEquals(setOf(sessionId), heldMidFinish, "History can't delete or edit it mid-finish")
+        assertEquals(setOf(sessionId), inProgressMidFinish, "a pull treats it as in progress mid-finish")
+        assertTrue(engine.activeWorkoutGuard.heldIds().isEmpty(), "released once finished")
+        assertTrue(engine.inProgressSessionIds().isEmpty())
+        assertTrue(engine.listSessions(alexId).first { it.id == sessionId }.completedAt != null)
     }
 
     private companion object {

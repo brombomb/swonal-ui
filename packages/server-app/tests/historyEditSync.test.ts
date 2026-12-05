@@ -7,7 +7,7 @@ import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
 import { getUserStrengthHistory, getUserWorkouts } from '../src/server/mcp/mcpServer';
 import { MAX_HISTORY_MS } from '../src/server/routes/syncRoutes';
-import { isNewerRevision } from '../src/server/services/historyEdits';
+import { isNewerRevision, workingMaxWeightLb } from '../src/server/services/historyEdits';
 import { homeAssistantBus } from '../src/server/integrations/homeAssistantBus';
 import { sessionCoordinator } from '../src/server/services/sessionState';
 
@@ -311,6 +311,80 @@ describe('History edits and deletion marks over sync', () => {
     expect(addSet.status).toBe(404);
     const complete = await fetch(`${baseUrl}/api/sessions/${deadSid}/complete`, { method: 'POST' });
     expect(complete.status).toBe(404);
+  });
+
+  it("a deleted or lowered set stops raising the working weight that partner rotation and the overload hint start from", async () => {
+    const prExerciseId = randomUUID();
+    const seededExerciseId = randomUUID();
+    await prisma.exercise.create({ data: { id: prExerciseId, name: `Edit Sync Press ${stamp}`, muscleGroup: 'Chest' } });
+    await prisma.exercise.create({ data: { id: seededExerciseId, name: `Edit Sync Fly ${stamp}`, muscleGroup: 'Chest' } });
+    try {
+      const sid = newSession('pr');
+      const heavy = `edit-sync-pr-heavy-${stamp}`;
+      const light = `edit-sync-pr-light-${stamp}`;
+      // The stored record keeps 180 lb: sync only ever raises it.
+      await push({
+        sessions: [session(sid, { revisionMs: t0 })],
+        setLogs: [
+          set(heavy, sid, { exerciseId: prExerciseId, weightLb: 180, volumeLb: 900, revisionMs: t0 + 60_000 }),
+          set(light, sid, {
+            exerciseId: prExerciseId,
+            weightLb: 100,
+            volumeLb: 500,
+            timestamp: new Date(t0 + 120_000).toISOString(),
+            revisionMs: t0 + 120_000,
+          }),
+        ],
+        personalRecords: [{ id: randomUUID(), userId, exerciseId: prExerciseId, oneRepMaxEst: 210, maxWeightLb: 180 }],
+      });
+      expect(await workingMaxWeightLb(prisma, userId, prExerciseId)).toBe(180);
+
+      // Lowered on a kiosk: the record stays 180, the working weight follows the set.
+      await push({ setLogs: [set(heavy, sid, { exerciseId: prExerciseId, weightLb: 140, volumeLb: 700, revisionMs: t0 + 200_000 })] });
+      expect((await prisma.personalRecord.findFirstOrThrow({ where: { userId, exerciseId: prExerciseId } })).maxWeightLb).toBe(180);
+      expect(await workingMaxWeightLb(prisma, userId, prExerciseId)).toBe(140);
+
+      // Deleted: the next live set counts.
+      await push({
+        setLogs: [set(heavy, sid, { exerciseId: prExerciseId, weightLb: 140, volumeLb: 700, revisionMs: t0 + 300_000, deletedAtMs: t0 + 300_000 })],
+      });
+      expect(await workingMaxWeightLb(prisma, userId, prExerciseId)).toBe(100);
+
+      // Every set deleted: no record, so the overload hint starts at its default, not 85% of 180.
+      await push({
+        setLogs: [set(light, sid, {
+          exerciseId: prExerciseId,
+          weightLb: 100,
+          volumeLb: 500,
+          timestamp: new Date(t0 + 120_000).toISOString(),
+          revisionMs: t0 + 300_000,
+          deletedAtMs: t0 + 300_000,
+        })],
+      });
+      expect(await workingMaxWeightLb(prisma, userId, prExerciseId)).toBeNull();
+      const overload = (await (await fetch(`${baseUrl}/api/overload/${userId}/${prExerciseId}`)).json()) as {
+        recommendedWeightLb: number;
+      };
+      expect(overload.recommendedWeightLb).toBe(45);
+
+      // A record with no sets here (seeded, or synced without them) still counts.
+      await prisma.personalRecord.create({ data: { userId, exerciseId: seededExerciseId, oneRepMaxEst: 120, maxWeightLb: 100 } });
+      expect(await workingMaxWeightLb(prisma, userId, seededExerciseId)).toBe(100);
+      const seeded = (await (await fetch(`${baseUrl}/api/overload/${userId}/${seededExerciseId}`)).json()) as {
+        recommendedWeightLb: number;
+      };
+      expect(seeded.recommendedWeightLb).toBe(85);
+
+      // A 0-rep set logged as such never earned a record, so it doesn't hide the stored one.
+      await push({
+        sessions: [session(sid, { revisionMs: t0 + 300_000 })],
+        setLogs: [set(`edit-sync-pr-zero-${stamp}`, sid, { exerciseId: seededExerciseId, weightLb: 150, repsCompleted: 0, volumeLb: 0, revisionMs: t0 + 60_000 })],
+      });
+      expect(await workingMaxWeightLb(prisma, userId, seededExerciseId)).toBe(100);
+    } finally {
+      await prisma.workoutSession.deleteMany({ where: { id: { in: sessionIds.filter((id) => id.includes('-pr-')) } } }).catch(() => {});
+      await prisma.exercise.deleteMany({ where: { id: { in: [prExerciseId, seededExerciseId] } } }).catch(() => {});
+    }
   });
 
   it('a REST-logged set re-totals the workout from its live sets in the same transaction', async () => {

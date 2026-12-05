@@ -67,7 +67,7 @@ describe('Exercise catalog (packages/catalog/exercises.json)', () => {
   });
 
   it('every entry has exactly the known fields with the right types', () => {
-    expect(RAW.exercises.length).toBe(145);
+    expect(RAW.exercises.length).toBe(146);
     for (const entry of RAW.exercises) {
       expect(Object.keys(entry).sort(), String(entry.key)).toEqual(Object.keys(FIELDS).sort());
       for (const [field, type] of Object.entries(FIELDS)) {
@@ -139,7 +139,7 @@ describe('Exercise catalog (packages/catalog/exercises.json)', () => {
     expect(legacyKeys.size).toBe(50);
     expect(CATALOG_EXERCISES.slice(0, 50).every((e) => legacyKeys.has(e.key))).toBe(true);
     const newer = CATALOG_EXERCISES.slice(50);
-    expect(newer).toHaveLength(95);
+    expect(newer).toHaveLength(96);
     for (const e of newer) expect(legacyKeys.has(e.key), e.key).toBe(false);
     // A newer move's name is no older seed's name either, so it can never adopt an old seed's row by name.
     const oldNames = new Set(LEGACY_SEED.flatMap((l) => l.values.map((v) => v.name.toLowerCase())));
@@ -147,18 +147,54 @@ describe('Exercise catalog (packages/catalog/exercises.json)', () => {
     expect(newer.filter((e) => e.accessory === 'ANKLE_STRAPS').map((e) => e.key)).toHaveLength(5);
   });
 
+  it('uses the attachment a Tonal uses for the moves fixed in rev 2; Barbell Bench Press keeps the bar version', () => {
+    const fixed: Record<string, string> = {
+      'bench-press': 'HANDLES',
+      'standing-overhead-press': 'HANDLES',
+      'front-raise': 'HANDLES',
+      'goblet-squat': 'HANDLES',
+      'straight-arm-pulldown': 'HANDLES',
+      'upright-row': 'ROPE',
+      'rotational-lift': 'ROPE',
+    };
+    for (const [key, accessory] of Object.entries(fixed)) {
+      const e = CATALOG_EXERCISES.find((x) => x.key === key)!;
+      expect(e.accessory, key).toBe(accessory);
+      expect(e.rev, key).toBeGreaterThanOrEqual(2);
+    }
+    const bench = CATALOG_EXERCISES.find((e) => e.key === 'bench-press')!;
+    const barbell = CATALOG_EXERCISES.find((e) => e.key === 'barbell-bench-press')!;
+    expect(barbell).toMatchObject({ name: 'Barbell Bench Press', accessory: 'BAR', muscleGroup: 'Chest', rev: 1 });
+    expect([barbell.recommendedHeight, barbell.recommendedAngle]).toEqual([bench.recommendedHeight, bench.recommendedAngle]);
+  });
+
+  it('a name or note that names an attachment agrees with the move’s accessory', () => {
+    const words: [RegExp, string][] = [
+      [/\bbar\b|barbell/i, 'BAR'],
+      [/\brope\b/i, 'ROPE'],
+      [/\bhandles?\b/i, 'HANDLES'],
+      [/\bankle straps?\b/i, 'ANKLE_STRAPS'],
+    ];
+    for (const e of CATALOG_EXERCISES) {
+      for (const [re, accessory] of words) {
+        if (re.test(e.name)) expect(e.accessory, `${e.key} name`).toBe(accessory);
+        if (re.test(e.notes)) expect(e.accessory, `${e.key} notes`).toBe(accessory);
+      }
+    }
+  });
+
   it('managedHash: the cross-engine vectors the kiosk test asserts too', () => {
     const fields = (key: string) => managedFieldsFromEntry(CATALOG_EXERCISES.find((e) => e.key === key)!);
     const hash = (key: string) => managedHash(fields(key));
-    expect(hash('bench-press')).toBe('51f982010d873eecdd1dc501be62f2ee53eb130acb476161573b4b05f11685ca');
+    expect(hash('bench-press')).toBe('0d7cbc15131718dfb44ea1fc5dec3995bb4928e73748ac6dbc2fc46f1c81e4e5');
     expect(hash('cable-fly')).toBe('a51e21fd8890debbfd1d1ea9a1cb321d39a9568b4b042f7c8ac0550409ac5c61');
     expect(hash('push-up')).toBe('4aa8ba7c46b2e9120674ccf3310cfd3bf388737666bc057150430c1b9b7b54c2');
     expect(hash('alternating-reverse-lunge')).toBe('0bdaed6e511beea242b760b5b27a2a142e7771f86b72c8fdf46339b4b478ee62');
     expect(hash('single-arm-chest-press')).toBe('92e8ace80b80499e3e4b0af9ea93cbf8005a395c4a0f1c748f04f0c53102889b');
     // The previous version's hash (no muscleGroups/sides/place/tracking), still recognised on upgrade.
-    // Unchanged from that version: the old fields of these entries didn't change.
+    // Bench Press's is its rev 2 values (handles); the others are unchanged from that version.
     const old = (key: string) => part2Hash(fields(key));
-    expect(old('bench-press')).toBe('5d5483db3ade4f3e912ca7118c8d5bf703ab76f46a8452aa96957b1dbd75c058');
+    expect(old('bench-press')).toBe('094b6d567d412e2c3be3b608f369ebdaa9b46ce09b901e3f5776577427f0f0b6');
     expect(old('cable-fly')).toBe('587a6f4cf51635925d56f36cd3f73054d500baf5874a6cda37e2f216e00cb76c');
     expect(old('push-up')).toBe('a6e85ca5de43b203ca5bdbfe89396701b14f6ad10acce196ea50af64fefc6da4');
     expect(old('single-arm-chest-press')).toBe('2fd9ee850ffb1a8492177930dc89894f2d23ee0dab208711f929f3b4125bdf22');
