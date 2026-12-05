@@ -36,7 +36,8 @@ describe('Partner Work-In rotation whose lookup spans a daemon disconnect', () =
     });
     const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     let sessionId = '';
-    const realFindUnique = prisma.personalRecord.findUnique.bind(prisma.personalRecord);
+    // The partner's best comes from their live sets (workingMaxWeightLb), so the lookup is the set aggregate for them.
+    const realAggregate = prisma.setLog.aggregate.bind(prisma.setLog);
     // The rotation's lookup of lifter two's best (the log's own PR check is lifter one's) waits until released.
     let delayArmed = false;
     let delayedStarted = false;
@@ -44,16 +45,16 @@ describe('Partner Work-In rotation whose lookup spans a daemon disconnect', () =
     const delayed = new Promise<void>((resolve) => {
       releaseDelayed = resolve;
     });
-    const spy = vi.spyOn(prisma.personalRecord, 'findUnique').mockImplementation(((
-      args: Parameters<typeof prisma.personalRecord.findUnique>[0]
+    const spy = vi.spyOn(prisma.setLog, 'aggregate').mockImplementation(((
+      args: Parameters<typeof prisma.setLog.aggregate>[0]
     ) => {
-      if (delayArmed && args.where.userId_exerciseId?.userId === DEFAULT_USERS.USER_TWO_ID) {
+      if (delayArmed && JSON.stringify(args.where ?? {}).includes(DEFAULT_USERS.USER_TWO_ID)) {
         delayArmed = false;
         delayedStarted = true;
-        return delayed.then(() => realFindUnique(args));
+        return delayed.then(() => realAggregate(args));
       }
-      return realFindUnique(args);
-    }) as unknown as typeof prisma.personalRecord.findUnique);
+      return realAggregate(args);
+    }) as unknown as typeof prisma.setLog.aggregate);
     try {
       const bench = await prisma.exercise.findFirst({ where: { name: 'Bench Press' } });
       const sessResp = await fetch(`${baseUrl}/api/sessions`, {
