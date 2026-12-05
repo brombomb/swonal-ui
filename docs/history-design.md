@@ -196,21 +196,15 @@ would never reach the server or other devices.
   Outside Docker (no `db push`), the startup helper adds them; if adding `SetLog.userId` fails,
   startup stops (HTTP server and MCP stdio entry alike, via `runStartupSchemaUpgrades`) rather than
   serving set reads and writes that would fail.
-- **Rolling the server back past PR 1 is not a plain image swap.** The older image's start command
-  (`prisma db push --skip-generate`) sees `SetLog.userId` as a column to drop, and Prisma's
-  data-loss guard refuses, so the container won't start. Forcing it (`--accept-data-loss`) deletes
-  the stored lifters. Rollback plan:
-  1. Take a consistent snapshot first with `GET /api/admin/backup/db` (it uses `VACUUM INTO`). Only
-     copy the SQLite file by hand with the server stopped; a live copy can be inconsistent.
-  2. Either stay on the new image, or roll back with `--accept-data-loss`.
-  3. When upgrading again, don't restore the whole snapshot: it would drop any workout written to
-     the server while the old image ran (kiosk sets come back through sync, but server-only writes
-     such as web-logged sets would not, and a kiosk doesn't re-send rows it already synced). Instead,
-     after the new image has re-added the column, copy just the lifters back from the snapshot:
-     `ATTACH 'snapshot.db' AS snap; UPDATE "SetLog" SET "userId" = (SELECT s."userId" FROM snap."SetLog" s WHERE s."id" = "SetLog"."id") WHERE "userId" IS NULL;`
-     Sets created during the rollback have no lifter and read as the session owner's.
-  Kiosks are unaffected: each keeps the lifters it recorded, and a later push of a set fills in a
-  lifter the server lacks.
+- **Rolling the server back past PR 1 is not supported without data loss.** The older image's start
+  command (`prisma db push --skip-generate`) sees the new columns (`SetLog.userId`, and any column a
+  later History PR adds, such as the week start from PR 2) as columns to drop. Prisma's data-loss
+  guard refuses, so the container won't start.
+  - Before upgrading, take a backup with `GET /api/admin/backup/db`.
+  - To roll back, stop the server and restore that pre-upgrade backup. Anything written to the
+    server after the upgrade is lost from the server, including set lifters and week starts. Each
+    kiosk keeps its own data.
+  - Forcing `--accept-data-loss` instead drops the stored lifters (and week starts).
 - **Known limit: two different recorded lifters for one set never converge.** The server keeps the
   first lifter it stores (a later push with another one is accepted but doesn't change it), and a
   kiosk keeps a lifter it recorded. This needs two devices to record a lifter for the same set id
