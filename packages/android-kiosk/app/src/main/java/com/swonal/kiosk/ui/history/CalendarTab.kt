@@ -43,6 +43,9 @@ class CalendarTab : HistoryPage {
     /** Any instant in the month shown; null = the current month. Kept across tab and lifter switches. */
     private var monthAnchorMs: Long? = null
 
+    /** The calendar's scroll position, so Back from a workout returns to the same place. */
+    private var scrollY = 0
+
     override fun createView(host: HistoryHost, lifterId: String): View = CalendarView(host, lifterId).root
 
     private inner class CalendarView(private val host: HistoryHost, private val lifterId: String) {
@@ -64,6 +67,11 @@ class CalendarTab : HistoryPage {
         private val grid = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         private val footnote = text("", 13f, null, p.textMuted)
         private var overlay: View? = null
+        private val scroller = ScrollView(ctx).apply {
+            // View.setOnScrollChangeListener is API 23, the kiosk's minSdk.
+            setOnScrollChangeListener { _, _, y, _, _ -> this@CalendarTab.scrollY = y }
+        }
+        private val restoreScrollY = this@CalendarTab.scrollY
 
         /** Bumped on every load so a slow, stale result never paints over a newer month. */
         private var loadToken = 0
@@ -93,7 +101,7 @@ class CalendarTab : HistoryPage {
             column.addView(footnote, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 topMargin = host.dp(12)
             })
-            root.addView(ScrollView(ctx).apply { addView(column) })
+            root.addView(scroller.apply { addView(column) })
             load()
         }
 
@@ -132,8 +140,11 @@ class CalendarTab : HistoryPage {
                 // A lifter or tab switch removes this view; its late result is dropped.
                 if (token != loadToken || root.parent == null) return@launch
                 renderGrid(month, shownMonth, now)
+                val firstRender = renderedToken == 0
                 renderedToken = token
                 grid.alpha = 1f
+                // Back to this tab (or a new lifter): put the calendar where it was once the grid has its height.
+                if (firstRender && restoreScrollY > 0) scroller.post { scroller.scrollTo(0, restoreScrollY) }
             }
         }
 

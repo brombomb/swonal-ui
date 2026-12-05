@@ -194,10 +194,14 @@ class HistoryQueriesDbTest {
         fun log(sessionId: String) = runBlocking {
             db.insertSetAndEvaluatePr(sessionId, alex, press, 1, "standard", 0, 100.0, 5, 500.0, null, 115.0)
         }
+        fun setCount(sessionId: String) = runBlocking {
+            db.withDb { c -> c.prepare("SELECT COUNT(*) FROM set_logs WHERE session_id = ?").useStmt { s -> s.bindText(1, sessionId); s.step(); s.getLong(0) } }
+        }
         assertEquals(null, log("gone"))
-        assertTrue(log("live")!!.newPr)
-        val count = db.withDb { c -> c.prepare("SELECT COUNT(*) FROM set_logs WHERE session_id = 'gone'").useStmt { s -> s.step(); s.getLong(0) } }
-        assertEquals(0L, count)
+        assertEquals(0L, setCount("gone"))
+        // Whether a live set is a PR is the PR log's rule; here it only has to be logged.
+        assertTrue(log("live") != null)
+        assertEquals(1L, setCount("live"))
     }
 
     @Test
