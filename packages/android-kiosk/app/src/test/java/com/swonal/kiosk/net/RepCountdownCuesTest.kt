@@ -9,6 +9,7 @@ import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.util.PlaintextTestCipher
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -114,6 +115,10 @@ class RepCountdownCuesTest {
 
     private suspend fun startRoutine(repo: SwonalRepository, targetReps: Int) {
         val ui = repo.uiStateFlow.value
+        // The start publishes the routine before it resets the rep count: wait for the whole start,
+        // or that reset could clear reps lifted right after the routine shows.
+        val started = CompletableDeferred<Unit>()
+        repo.afterWorkoutStartedForTest = { started.complete(Unit) }
         repo.startWorkoutTemplate(
             WorkoutTemplate(
                 id = "",
@@ -135,11 +140,10 @@ class RepCountdownCuesTest {
                 )
             )
         )
-        withTimeout(5_000) {
-            while (repo.uiStateFlow.value.sessionState.activeSessionId == null ||
-                repo.uiStateFlow.value.routineSteps.size != 2
-            ) delay(20)
-        }
+        withTimeout(5_000) { started.await() }
+        repo.afterWorkoutStartedForTest = null
+        assertEquals(2, repo.uiStateFlow.value.routineSteps.size)
+        assertTrue(repo.uiStateFlow.value.sessionState.activeSessionId != null)
     }
 
     private suspend fun loggedReps(repo: SwonalRepository): List<Int> =
@@ -182,6 +186,40 @@ class RepCountdownCuesTest {
         assertEquals(1, chimes.size)
         val gapMs = (chimes.single().atNs - weightOff.atNs) / 1_000_000L
         assertTrue(gapMs >= RepCuePolicy.WEIGHT_OFF_CUE_GAP_MS - 50L, "chime ${gapMs} ms after the weight-off cue")
+    }
+
+    @Test
+    fun `reps counted after a log and before the routine advances get no countdown cues`() = withRepo { repo, played ->
+        startRoutine(repo, targetReps = 3)
+        lift(repo, listOf(2, 3)) // weight still on
+        // Complete & Log Set with the weight on. While the set is saved and before the routine
+        // advances (or holds the step until the weight is off), the board counts three more reps:
+        // they are not for the logged step's set.
+        val pastLog = CompletableDeferred<Unit>()
+        repo.beforeLogSetAdvanceForTest = {
+            listOf(4, 5, 6).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+            pastLog.complete(Unit)
+        }
+        repo.logCompletedSet()
+        withTimeout(5_000) { pastLog.await() }
+        repo.beforeLogSetAdvanceForTest = null
+        withTimeout(5_000) { while (loggedReps(repo).isEmpty()) delay(20) }
+        assertEquals(listOf(3), loggedReps(repo))
+        assertEquals(
+            listOf(
+                Cue.REP_CLOSING_IN, Cue.REP_TARGET_REACHED, // set 1 (the V1's first rep comes late: 0 -> 2)
+                Cue.REP_COMPLETE, Cue.REP_COMPLETE, Cue.REP_COMPLETE // logged, not yet advanced
+            ),
+            played.repCues()
+        )
+
+        // Weight off, then on to set 2: its reps count toward its own target again.
+        repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = false, repCount = 0))
+        repo.stepRoutine(1)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+        val before = played.repCues().size
+        lift(repo, listOf(2, 3))
+        assertEquals(listOf(Cue.REP_CLOSING_IN, Cue.REP_TARGET_REACHED), played.repCues().drop(before))
     }
 
     @Test

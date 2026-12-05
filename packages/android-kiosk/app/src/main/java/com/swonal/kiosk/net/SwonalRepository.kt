@@ -613,6 +613,14 @@ class SwonalRepository(
      */
     private var loggedAwaitingAdvance: LoggedStep? = null
     /**
+     * The routine step a set was just logged on, and the set count ([SetRepTracker.generation]) its
+     * log started: reps counted on that step from the log until it advances or is held
+     * ([loggedAwaitingAdvance]) are not for its set, so they get no countdown cues
+     * ([repCueTarget]). A new set (step, exercise or lifter change, another reset) ends it.
+     * Guarded by [telemetryLock].
+     */
+    private var repCuesLoggedSet: Pair<Long, LoggedStep>? = null
+    /**
      * Number of workout finishes in progress (they can overlap). While above 0, turning the weight
      * off can't release-auto-log leftover reps and the Auto-Complete timer can't start or log.
      */
@@ -2038,6 +2046,9 @@ class SwonalRepository(
     private fun repCueTarget(ui: KioskUiState): Int? {
         val step = ui.currentStep ?: return null
         if (loggedAwaitingAdvance?.isShownIn(ui) == true) return null
+        // Nor while the log that just saved this step's set is still on its way to advancing.
+        val logged = repCuesLoggedSet
+        if (logged != null && logged.first == setRepTracker.generation && logged.second.isShownIn(ui)) return null
         return step.targetReps
     }
 
@@ -3811,6 +3822,7 @@ class SwonalRepository(
             resetReps()
             refreshOverload(uid, step0.exerciseId)
             notifyDirtySync()
+            afterWorkoutStartedForTest?.invoke()
         }
     }
 
@@ -3989,6 +4001,10 @@ class SwonalRepository(
 
     /** Unit tests only: how many sets [logCompletedSetInternal] has counted as committed. */
     internal fun committedSetCountForTest(): Long = committedSetSeq.get()
+
+    /** Unit tests only: run once a workout start has applied, after its rep reset (the start's last step). */
+    @Volatile
+    internal var afterWorkoutStartedForTest: (() -> Unit)? = null
 
     /** Unit tests only: run on the logging thread once a set is saved and broadcast, before the routine advances. */
     @Volatile
@@ -4265,8 +4281,15 @@ class SwonalRepository(
             // Free Lift stays on this exercise, so a tap from now on is for its next set. A routine
             // step counts once the routine has advanced from it (or holds it as logged), below.
             if (loggedSteps.isEmpty()) synchronized(telemetryLock) { countCommitted() }
-            // Logged (counted, entered or auto-logged): the next set starts at 0.
-            resetSetReps()
+            // Logged (counted, entered or auto-logged): the next set starts at 0. A routine step's
+            // reps from here until it advances get no countdown cues (repCueTarget): its set is logged.
+            synchronized(telemetryLock) {
+                resetSetReps()
+                if (loggedSteps.isNotEmpty()) {
+                    repCuesLoggedSet = setRepTracker.generation to
+                        LoggedStep(loggedSteps, loggedIdx, loggedExerciseId, user.id, message = "")
+                }
+            }
 
             emitLocalBroadcast("set_logged") {
                 put("setLog", SwonalJson.encodeToJsonElement(SetLog.serializer(), resp.setLog))
