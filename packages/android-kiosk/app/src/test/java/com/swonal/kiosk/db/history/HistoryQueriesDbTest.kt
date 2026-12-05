@@ -224,8 +224,10 @@ class HistoryQueriesDbTest {
         session("live", alex, t0)
         session("gone", alex, t0)
         exec("UPDATE workout_sessions SET deleted_at_ms = 1, dirty_sync = 0 WHERE id = 'gone'")
-        // Still returned, so a caller can clear it as the active workout, but not stamped or queued for sync.
-        assertEquals(null, db.markSessionCompleted("gone")!!.completedAt)
+        // Returned as missing, and neither stamped nor queued for sync.
+        assertEquals(null, db.markSessionCompleted("gone"))
+        val stamped = db.withDb { c -> c.prepare("SELECT completed_at FROM workout_sessions WHERE id = 'gone'").useStmt { s -> s.step(); s.isNull(0) } }
+        assertTrue(stamped)
         val dirty = db.withDb { c -> c.prepare("SELECT dirty_sync FROM workout_sessions WHERE id = 'gone'").useStmt { s -> s.step(); s.getInt(0) } }
         assertEquals(0, dirty)
         assertTrue(db.markSessionCompleted("live")!!.completedAt != null)

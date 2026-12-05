@@ -539,7 +539,12 @@ class LocalWorkoutEngine(
     }
 
     suspend fun completeSession(sessionId: String): WorkoutSession? {
-        val completed = db.markSessionCompleted(sessionId) ?: return null
+        val completed = db.markSessionCompleted(sessionId) ?: run {
+            // Missing or deleted: nothing to finish and no completion event or hook, but a stale
+            // reference to it as the active workout is still dropped.
+            clearActiveSessionIf(sessionId)
+            return null
+        }
         // Only if it is still the active one: completing an old session never clears a newer one.
         // [wasActive] is read in the same locked step as the clear: the hook can't tell afterwards, and
         // the repository's copy of the session state may already show no active session when it runs.
