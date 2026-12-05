@@ -3475,6 +3475,21 @@ class SwonalRepository(
         }
     }
 
+    /** Saves the active profile's first day of the week (a java.util.Calendar day constant). */
+    fun setWeekStart(day: Int) {
+        if (_uiStateFlow.value.authRequired) return
+        val user = _uiStateFlow.value.activeUser ?: return
+        scope.launch {
+            localEngine.updateUser(user.id, weekStart = day)?.let { updated ->
+                updateUserInState(updated)
+                emitLocalBroadcast("user_updated") {
+                    put("user", SwonalJson.encodeToJsonElement(User.serializer(), updated))
+                }
+                notifyDirtySync()
+            }
+        }
+    }
+
     fun toggleTheme() {
         if (_uiStateFlow.value.authRequired) return
         val user = _uiStateFlow.value.activeUser ?: return

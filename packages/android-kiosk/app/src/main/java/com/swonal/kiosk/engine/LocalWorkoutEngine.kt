@@ -206,8 +206,12 @@ class LocalWorkoutEngine(
         accentColor: String? = null,
         themeMode: String? = null,
         weightUnit: String? = null,
-        preferredMusicProvider: String? = null
-    ): User? = db.updateUser(userId, name?.trim()?.takeIf { it.isNotEmpty() }, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider)
+        preferredMusicProvider: String? = null,
+        weekStart: Int? = null
+    ): User? {
+        require(weekStart == null || weekStart in java.util.Calendar.SUNDAY..java.util.Calendar.SATURDAY) { "Invalid week start" }
+        return db.updateUser(userId, name?.trim()?.takeIf { it.isNotEmpty() }, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider, weekStart)
+    }
 
     suspend fun deleteUser(userId: String): Boolean {
         val deleted = db.deleteUser(userId)

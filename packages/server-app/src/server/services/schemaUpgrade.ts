@@ -47,3 +47,24 @@ export async function ensureExerciseColumns(
   }
   return added;
 }
+
+/** User columns added after the first release, same rules as [EXERCISE_COLUMNS]. */
+const USER_COLUMNS: ReadonlyArray<readonly [name: string, sqlType: string]> = [['weekStart', 'INTEGER']];
+
+/** Adds any missing User column from [USER_COLUMNS] (nullable). Returns the columns added. */
+export async function ensureUserColumns(
+  client: PrismaClient,
+  log: (message: string) => void = console.log
+): Promise<string[]> {
+  const columns = await client.$queryRawUnsafe<Array<{ name: string }>>('PRAGMA table_info("User")');
+  if (columns.length === 0) return [];
+  const present = new Set(columns.map((c) => c.name));
+  const added: string[] = [];
+  for (const [name, sqlType] of USER_COLUMNS) {
+    if (present.has(name)) continue;
+    await client.$executeRawUnsafe(`ALTER TABLE "User" ADD COLUMN "${name}" ${sqlType}`);
+    added.push(name);
+  }
+  if (added.length > 0) log(`[schema] added User columns: ${added.join(', ')}`);
+  return added;
+}
