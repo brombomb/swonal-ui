@@ -222,6 +222,13 @@ describe('Milestone 3: MCP Server Layer, HTTP SSE, REST API, & Partner Rotation'
     const stored = await prisma.setLog.findMany({ where: { sessionId: session.id }, orderBy: { timestamp: 'asc' } });
     expect(stored.map((l) => l.userId)).toEqual([DEFAULT_USERS.USER_ONE_ID, DEFAULT_USERS.USER_TWO_ID]);
 
+    // Overload history follows the set's lifter, not the session owner (parity with the kiosk).
+    const overload = async (userId: string) =>
+      ((await (await fetch(`${baseUrl}/api/overload/${userId}/${bench.id}`)).json()) as { lastWeightLb: number | null })
+        .lastWeightLb;
+    expect(await overload(DEFAULT_USERS.USER_TWO_ID)).toBe(40);
+    expect(await overload(DEFAULT_USERS.USER_ONE_ID)).toBe(55);
+
     ws.close();
   });
 

@@ -947,7 +947,9 @@ suspend fun SwonalDatabase.applyPulledSync(
         }
     }
 
-    // 4. Sessions & SetLogs (append-only union + monotonic total_volume recompute)
+    // 4. Sessions & SetLogs (append-only union + monotonic total_volume recompute). A set's lifter
+    // never changes once recorded: a pulled/restored one only fills a row that has none (an incoming
+    // value may be another kiosk's session-owner fallback, so it must not replace a known partner).
     for (sess in pull.sessions) {
         c.prepare(
             """
@@ -986,7 +988,7 @@ suspend fun SwonalDatabase.applyPulledSync(
                 reps_completed, volume_lb, rpe, timestamp, updated_at_ms, dirty_sync, user_id
             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0,
                 COALESCE(?13, (SELECT user_id FROM workout_sessions WHERE id = ?2)))
-            ON CONFLICT(id) DO UPDATE SET user_id = COALESCE(?13, set_logs.user_id)
+            ON CONFLICT(id) DO UPDATE SET user_id = COALESCE(set_logs.user_id, ?13)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, sl.id); s.bindText(2, sl.sessionId); s.bindText(3, sl.exerciseId)
