@@ -7,6 +7,8 @@ import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.engine.deleteHistorySet
 import com.swonal.kiosk.engine.deleteHistoryWorkout
 import com.swonal.kiosk.engine.editHistorySet
+import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -332,6 +334,47 @@ class HistoryEditsDbTest {
         // After the workout comes back, the set's own undo works.
         assertEquals(HistoryEditStatus.DONE, f.db.undoHistoryEdit(delWorkout, null))
         assertEquals(HistoryEditStatus.DONE, f.db.undoHistoryEdit(delSet, null))
+        f.db.close()
+    }
+
+    @Test
+    fun `a set pulled into a workout deleted here stays hidden`() = runBlocking {
+        val f = fixture()
+        f.log(f.alex, 100.0, 5)
+        f.db.deleteHistoryWorkout(f.old, null)
+        // A pull or restore inserts a never-seen set with no mark of its own.
+        f.db.exec(
+            "INSERT INTO set_logs(id, session_id, exercise_id, set_number, weight_lb, reps_completed, volume_lb, timestamp, updated_at_ms, user_id) " +
+                "VALUES ('pulled', '${f.old}', '${f.ex}', 2, 120.0, 5, 600.0, '2026-01-01T00:00:00.000Z', 1, '${f.alex}')"
+        )
+        assertNull(f.db.getSessionWithLogs(f.old))
+        assertTrue(f.db.listSessions(f.alex).isEmpty())
+        assertNull(f.db.getPrForExercise(f.alex, f.ex))
+        assertTrue(f.db.getRecentSetLogsForExercise(f.alex, f.ex).isEmpty())
+        f.db.withTx { c -> PrLog.rebuildUnlocked(c, f.alex, f.ex) }
+        assertTrue(f.prKinds().isEmpty())
+        f.db.close()
+    }
+
+    @Test
+    fun `the workout in progress is read when the change runs, not when it was asked for`() = runBlocking {
+        val f = fixture()
+        f.log(f.alex, 100.0, 5)
+        val active = java.util.concurrent.atomic.AtomicReference<String?>(null)
+        val holding = kotlinx.coroutines.CompletableDeferred<Unit>()
+        val release = kotlinx.coroutines.CompletableDeferred<Unit>()
+        // Another database user holds the lock while the workout becomes active (e.g. a routine switch).
+        val holder = launch(kotlinx.coroutines.Dispatchers.Default) {
+            f.db.withTx { _ -> holding.complete(Unit); runBlocking { release.await() } }
+        }
+        holding.await()
+        val change = async(kotlinx.coroutines.Dispatchers.Default) { f.db.deleteHistoryWorkout(f.old) { active.get() } }
+        kotlinx.coroutines.delay(100) // the change has been asked for and is waiting for the lock
+        active.set(f.old)
+        release.complete(Unit)
+        holder.join()
+        assertEquals(HistoryEditStatus.IN_PROGRESS, change.await().status)
+        assertNull(f.db.long("SELECT deleted_at_ms FROM workout_sessions WHERE id = ?", f.old))
         f.db.close()
     }
 

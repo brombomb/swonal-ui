@@ -1277,7 +1277,7 @@ class SwonalDatabase(
             SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, $LIVE_SESSION_VOLUME_SQL, wt.name
             FROM workout_sessions ws
             LEFT JOIN workout_templates wt ON wt.id = ws.template_id
-            WHERE ws.id = ?
+            WHERE ws.id = ? AND ws.deleted_at_ms IS NULL
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, sessionId)
@@ -1310,7 +1310,7 @@ class SwonalDatabase(
             FROM set_logs sl
             JOIN workout_sessions ws ON ws.id = sl.session_id
             LEFT JOIN exercises ex ON ex.id = sl.exercise_id
-            WHERE sl.session_id = ? AND sl.deleted_at_ms IS NULL
+            WHERE sl.session_id = ? AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
             ORDER BY sl.timestamp ASC
             """.trimIndent()
         ).useStmt { s ->
