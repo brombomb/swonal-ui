@@ -5,7 +5,8 @@
  * Everything here is taken from the code, not from the stock Tonal app:
  * - daemon: packages/tonal-daemon/src/motor_bridge.py `_set_target_weight_unlocked` (safety
  *   check, mode -> firmware profile, 60% cap for eccentric/smart_flex);
- * - motor protocol: packages/tonal-daemon/swolectl/messages.py `ResistanceProfile.for_mode`;
+ * - motor protocol: packages/tonal-daemon/swolectl/messages.py `ResistanceProfile.for_mode`
+ *   (the drop-set words' meaning comes from swolectl's docs/protocol.md, not from swonal tests);
  * - kiosk: packages/android-kiosk `Units.effectiveModifierPct` / `clampModifierPctForMode` /
  *   `dynamicModeDefaultPct` / `clampWeightForDynamicMode` and the mode help text in MainActivity.
  * Keep it in step with those when a mode changes.
@@ -141,13 +142,14 @@ export const RESISTANCE_MODE_GUIDE: Record<ResistanceMode, ResistanceModeGuide> 
       'motor firmware drop set, lowering the weight in steps as the lifter slows (modifierPct ignored)',
     whatItDoes:
       'Turns on the motor firmware\'s drop-set mode (in the motor protocol it is "drop set", not "burnout"). ' +
-      'The firmware lowers the weight in steps when rep speed drops, set to about 8% per drop. swonal does not lower the weight itself.',
+      'The firmware lowers the weight in steps when rep speed drops. swonal does not lower the weight itself. ' +
+      'The drop size is not verified: swolectl\'s protocol notes read the profile swonal sends as 8% per drop, but that has not been measured on a full set.',
     modifierPct: {
       used: false,
       effectiveMax: 0,
       appDefault: 0,
       meaning:
-        'Ignored: the drop size and trigger are fixed in the profile swonal sends. Send 0.',
+        'Ignored: the drop size and trigger are fixed values in the profile swonal sends. Send 0.',
     },
     whenToUse:
       'A last set taken close to failure, to get extra reps at a lower weight without stopping.',
@@ -155,7 +157,7 @@ export const RESISTANCE_MODE_GUIDE: Record<ResistanceMode, ResistanceModeGuide> 
       'Program the starting weight in targetWeightLb; the reps logged are at that weight even if the firmware dropped it during the set.',
     ],
     status:
-      'Sent as the firmware\'s drop-set profile; when drops trigger, and whether there is a floor, have not been verified in swonal.',
+      'Sent as the firmware\'s drop-set profile; the drop size, when drops trigger, and whether there is a floor have not been verified in swonal.',
   },
   smart_flex: {
     id: 'smart_flex',
@@ -190,6 +192,8 @@ export const MODE_PROGRAMMING_RULES: string[] = [
   'modifierPct is a percentage of targetWeightLb, not pounds. Effective range: eccentric and smart_flex 0-60 (higher is capped to 60), chains 0-100.',
   'targetWeightLb is the base weight, the one number on the Tonal weight dial (not per arm, not doubled). For eccentric, chains and smart_flex the heaviest point is targetWeightLb x (1 + modifierPct/100).',
   'Weights are limited by the Tonal: at least 5 lb, at most 200 lb, and the owner may set a lower maximum. The server only clamps to 5-200. When the set loads, the Tonal app lowers a weight above its maximum, and lowers targetWeightLb further if the mode\'s heaviest point would pass the maximum; the motor daemon refuses anything outside its range. So the lifter may get less than programmed.',
+  'If even the Tonal\'s minimum weight is too heavy for the mode (minimum x (1 + modifierPct/100) above the maximum, possible when the owner set a low maximum), the set is not lowered but refused: the Tonal keeps the minimum, mode and modifierPct, and the motor daemon rejects it. Lowering targetWeightLb does not help then; use a lower modifierPct or standard mode.',
+  'Weights are read in the tool call\'s unit. When unit is left out, the lifter\'s own weight unit setting is used, so a KG lifter\'s targetWeightLb: 40 is stored as 40 kg (88 lb). Send unit "LB" whenever the weights are in pounds.',
   'When moving an exercise from standard to eccentric, chains or smart_flex, keep or lower targetWeightLb and start modifierPct around 20-25, then progress.',
   'Spotter and burnout are run by the motor firmware; swonal has not verified when they act. Do not program them as a safety net.',
   'Workout history (get_user_strength_history) logs weightLb as the base weight together with mode and modifierPct. Compare a set with sets of the same mode and modifierPct, and base progression on standard sets.',
@@ -211,14 +215,20 @@ export const MODIFIER_PCT_DESCRIPTION =
 /** Description of WorkoutItem.targetWeightLb. */
 export const TARGET_WEIGHT_DESCRIPTION =
   'Base weight per set: the one number on the Tonal weight dial, not per arm and not doubled. ' +
-  'In LB unless the tool call sets unit KG. Stored clamped to 5-200 lb; the Tonal app also lowers it to the Tonal\'s own maximum when the set loads. ' +
+  'Despite the name, read in the tool call\'s unit: LB or KG, and when unit is left out the lifter\'s own weight unit setting (KG for a KG lifter). Send unit "LB" when giving pounds. Stored in pounds, clamped to 5-200 lb; the Tonal app also lowers it to the Tonal\'s own maximum when the set loads. ' +
   'eccentric, chains and smart_flex add modifierPct % on top of it.';
 
 /** Description of WorkoutItem.accessory. */
 export const ITEM_ACCESSORY_DESCRIPTION =
-  'Optional attachment override for this item: HANDLES, BAR or ROPE. Leave it out (or null) to use the lifter\'s default, ' +
-  'else the exercise\'s own accessory from the catalog. ANKLE_STRAPS and BODYWEIGHT are not overrides: those exercises keep their own. ' +
-  'Unknown values are dropped.';
+  'Optional attachment override for this item: HANDLES, BAR or ROPE. An override applies to any exercise, ankle-strap and bodyweight moves included. ' +
+  'Leave it out (or null) to use the lifter\'s default attachment (Tonal app), else the exercise\'s own accessory from the catalog; ' +
+  'exercises whose own accessory is ANKLE_STRAPS or BODYWEIGHT keep it when no override is given (the lifter\'s default does not replace it). ' +
+  'ANKLE_STRAPS and BODYWEIGHT cannot be sent as overrides. Unknown values are dropped.';
+
+/** Description of the workout tools' unit field. */
+export const WEIGHT_UNIT_DESCRIPTION =
+  'Unit of every targetWeightLb in blocks. Left out: the lifter\'s own weight unit setting, so KG for a KG lifter. ' +
+  'Send "LB" whenever the weights are in pounds.';
 
 /** The `swonal://modes` resource body. */
 export function resistanceModesDocument() {
@@ -230,6 +240,7 @@ export function resistanceModesDocument() {
       modifierPct: MODIFIER_PCT_DESCRIPTION,
       targetWeightLb: TARGET_WEIGHT_DESCRIPTION,
       accessory: ITEM_ACCESSORY_DESCRIPTION,
+      unit: WEIGHT_UNIT_DESCRIPTION,
     },
   };
 }

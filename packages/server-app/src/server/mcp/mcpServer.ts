@@ -13,6 +13,7 @@ import {
   RESISTANCE_MODES,
   resistanceModesDocument,
   TARGET_WEIGHT_DESCRIPTION,
+  WEIGHT_UNIT_DESCRIPTION,
 } from './resistanceModes';
 
 export const WorkoutItemSchema = z.object({
@@ -43,7 +44,7 @@ export type WorkoutBlockInput = z.infer<typeof WorkoutBlockSchema>;
 
 /** Appended to the tools that take workout blocks, so agents see the mode rules without reading the resource. */
 const WORKOUT_ITEM_TOOL_NOTE =
-  'Each item: targetWeightLb is the base weight on the Tonal dial (not per arm). mode defaults to standard (constant weight); ' +
+  'Each item: targetWeightLb is the base weight on the Tonal dial (not per arm), in the call\'s unit (left out: the lifter\'s own setting, so send unit LB for pounds). mode defaults to standard (constant weight); ' +
   'eccentric adds modifierPct % on the lowering half, chains adds up to modifierPct % by full extension, smart_flex adds up to modifierPct % at the strongest point; ' +
   'spotter and burnout are motor-firmware assists that ignore modifierPct. Set modifierPct (e.g. 20-25) for eccentric/chains/smart_flex, since 0 adds nothing; ' +
   'effective max 60 for eccentric/smart_flex, 100 for chains. The heaviest point is targetWeightLb x (1 + modifierPct/100) and must fit under the Tonal\'s maximum. ' +
@@ -580,13 +581,13 @@ export function createSwonalMcpServer(): McpServer {
     {
       title: 'Create Custom Workout',
       description:
-        'Design and store a new structured workout template for a user. Weights are converted to canonical pounds (5-200 lb) if unit is KG. ' +
+        'Design and store a new structured workout template for a user. Weights are in unit (left out: the lifter\'s own unit setting) and stored as pounds (5-200 lb). ' +
         WORKOUT_ITEM_TOOL_NOTE,
       schema: z.object({
         userId: z.string().uuid(),
         name: z.string().min(1),
         description: z.string().optional(),
-        unit: z.enum(['LB', 'KG']).optional(),
+        unit: z.enum(['LB', 'KG']).optional().describe(WEIGHT_UNIT_DESCRIPTION),
         blocks: z.array(WorkoutBlockSchema).min(1),
       }),
     },
@@ -626,7 +627,7 @@ export function createSwonalMcpServer(): McpServer {
         templateId: z.string().uuid(),
         name: z.string().min(1).optional(),
         description: z.string().optional(),
-        unit: z.enum(['LB', 'KG']).optional(),
+        unit: z.enum(['LB', 'KG']).optional().describe(WEIGHT_UNIT_DESCRIPTION),
         blocks: z.array(WorkoutBlockSchema).min(1).optional(),
       }),
     },

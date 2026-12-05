@@ -3,7 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
-import { WorkoutItemSchema } from '../src/server/mcp/mcpServer';
+import { createCustomWorkoutTemplate, WorkoutItemSchema } from '../src/server/mcp/mcpServer';
 import { RESISTANCE_MODE_GUIDE, RESISTANCE_MODES } from '../src/server/mcp/resistanceModes';
 
 type JsonSchema = {
@@ -57,7 +57,11 @@ describe('MCP resistance mode guidance', () => {
     };
     expect(doc.modes.map((m) => m.id)).toEqual([...RESISTANCE_MODES]);
     expect(doc.programmingRules.length).toBeGreaterThan(3);
-    expect(Object.keys(doc.fields).sort()).toEqual(['accessory', 'mode', 'modifierPct', 'targetWeightLb']);
+    expect(Object.keys(doc.fields).sort()).toEqual(['accessory', 'mode', 'modifierPct', 'targetWeightLb', 'unit']);
+    // The drop size is only swolectl's reading of the profile words, so it is not stated as a fact.
+    const burnout = doc.modes.find((m) => m.id === 'burnout')!;
+    expect(burnout.whatItDoes).toMatch(/drop size is not verified/);
+    expect(burnout.whatItDoes).not.toMatch(/set to about 8%/);
   });
 
   it('describes mode, modifierPct, targetWeightLb and accessory in the workout tools', async () => {
@@ -76,6 +80,31 @@ describe('MCP resistance mode guidance', () => {
       expect(item.modifierPct.description).toMatch(/percentage of targetWeightLb/);
       expect(item.targetWeightLb.description).toMatch(/not per arm/);
       expect(item.accessory.description).toMatch(/ANKLE_STRAPS/);
+      // An item override wins even for ankle-strap and bodyweight moves (both engines' resolvers).
+      expect(item.accessory.description).toMatch(/ankle-strap and bodyweight moves included/);
+      expect(item.accessory.description).not.toMatch(/those exercises keep their own/);
+      // A left-out unit is the lifter's setting, not LB.
+      const unit = (tool!.inputSchema as JsonSchema).properties!.unit;
+      expect(unit.description).toMatch(/lifter's own weight unit setting/);
+      expect(item.targetWeightLb.description).toMatch(/unit is left out/);
+      expect(item.targetWeightLb.description).not.toMatch(/In LB unless/);
     }
+  });
+
+  it('reads targetWeightLb in a KG lifter\'s unit when unit is left out, as the descriptions say', async () => {
+    const exercise = await prisma.exercise.findFirstOrThrow({ where: { deletedAt: null } });
+    const user = await prisma.user.create({ data: { name: 'Unit check', weightUnit: 'KG' } });
+    const blocks = [
+      {
+        blockType: 'STRAIGHT_SET' as const,
+        restSeconds: 60,
+        items: [{ exerciseId: exercise.id, sets: 1, targetReps: 5, mode: 'standard' as const, modifierPct: 0, targetWeightLb: 40 }],
+      },
+    ];
+    const implicit = await createCustomWorkoutTemplate({ userId: user.id, name: 'implicit', blocks });
+    const explicit = await createCustomWorkoutTemplate({ userId: user.id, name: 'explicit', unit: 'LB', blocks });
+    const weightOf = (t: { blocksJson: string }) => JSON.parse(t.blocksJson)[0].items[0].targetWeightLb as number;
+    expect(weightOf(implicit)).toBe(88); // 40 kg, on the half-pound grid
+    expect(weightOf(explicit)).toBe(40);
   });
 });
