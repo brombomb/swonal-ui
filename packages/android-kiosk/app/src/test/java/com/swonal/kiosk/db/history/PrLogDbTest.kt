@@ -165,6 +165,26 @@ class PrLogDbTest {
     }
 
     @Test
+    fun `current best agrees with the rule's weight tolerance`() = runBlocking {
+        val f = fixture()
+        // A synced set a hair over 50 lb, then two live 50 lb x 10 sets: only the first one is a pr.
+        f.db.applyPulledSync(
+            SyncPullResponse(
+                setLogs = listOf(
+                    StoredSetLogSyncRecord(
+                        id = "remote-1", sessionId = f.session, exerciseId = f.ex, weightLb = 50.0000005, repsCompleted = 5,
+                        volumeLb = 250.0, timestamp = com.swonal.kiosk.util.IsoTime.formatUtc(1_000L), updatedAtMs = 1, userId = f.alex
+                    )
+                )
+            )
+        )
+        assertTrue(f.log(f.alex, 50.0, 10).newPr)
+        assertFalse(f.log(f.alex, 50.0, 10).newPr)
+        assertEquals(PrRule.Best(50.0, 10), f.db.currentPrBest(f.alex, f.ex))
+        f.db.close()
+    }
+
+    @Test
     fun `exercise merge replays both exercises as one`() = runBlocking {
         val f = fixture()
         val other = f.db.createExercise("PR Log Press Dupe", "Chest").id

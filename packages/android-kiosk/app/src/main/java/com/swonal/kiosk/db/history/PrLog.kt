@@ -140,10 +140,14 @@ object PrLog {
         return outcome
     }
 
+    /**
+     * The latest event in replay order: each event beat the one before it by [PrRule], so the latest
+     * is the best by that same rule (sorting by raw weight could disagree within its tolerance).
+     */
     internal fun currentBestUnlocked(c: SQLiteConnection, userId: String, exerciseId: String): PrRule.Best? =
         c.prepare(
             "SELECT weight_lb, reps FROM pr_events WHERE user_id = ? AND exercise_id = ? " +
-                "ORDER BY weight_lb DESC, reps DESC LIMIT 1"
+                "ORDER BY achieved_at DESC, set_log_id DESC LIMIT 1"
         ).useStmt { s ->
             s.bindText(1, userId)
             s.bindText(2, exerciseId)
