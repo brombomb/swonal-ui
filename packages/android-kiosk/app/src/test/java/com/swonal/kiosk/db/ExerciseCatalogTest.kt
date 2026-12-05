@@ -80,7 +80,7 @@ class ExerciseCatalogTest {
     @Test
     fun `every entry has exactly the known fields`() {
         val raw = SwonalJson.parseToJsonElement(catalogJson()).jsonObject["exercises"]!!.jsonArray
-        assertEquals(145, raw.size)
+        assertEquals(146, raw.size)
         for (entry in raw) {
             val obj = entry as JsonObject
             assertEquals(FIELDS, obj.keys, "fields of ${obj["key"]}")
@@ -144,6 +144,47 @@ class ExerciseCatalogTest {
                 // Both engines would add a missing recommended value on their own; the catalog must not rely on it.
                 assertTrue(allowed.isEmpty() || recommended in allowed, "${e.key} allowed $axis $allowed has $recommended")
                 assertEquals(allowed, ArmPositionSets.normalize(allowed, recommended, range), "${e.key} $axis already normalised")
+            }
+        }
+    }
+
+    @Test
+    fun `the moves fixed in rev 2 use the attachment a Tonal uses, and Barbell Bench Press keeps the bar version`() {
+        val fixed = mapOf(
+            "bench-press" to "HANDLES",
+            "standing-overhead-press" to "HANDLES",
+            "front-raise" to "HANDLES",
+            "goblet-squat" to "HANDLES",
+            "straight-arm-pulldown" to "HANDLES",
+            "upright-row" to "ROPE",
+            "rotational-lift" to "ROPE"
+        )
+        val entries = catalog().associateBy { it.key }
+        for ((key, accessory) in fixed) {
+            assertEquals(accessory, entries.getValue(key).accessory, "accessory of $key")
+            assertTrue(entries.getValue(key).rev >= 2, "rev of $key")
+        }
+        val bench = entries.getValue("bench-press")
+        val barbell = entries.getValue("barbell-bench-press")
+        assertEquals("Barbell Bench Press", barbell.name)
+        assertEquals("BAR", barbell.accessory)
+        assertEquals("Chest", barbell.muscleGroup)
+        assertEquals(1, barbell.rev)
+        assertEquals(bench.recommendedHeight to bench.recommendedAngle, barbell.recommendedHeight to barbell.recommendedAngle)
+    }
+
+    @Test
+    fun `a name or note that names an attachment agrees with the move's accessory`() {
+        val words = listOf(
+            Regex("\\bbar\\b|barbell", RegexOption.IGNORE_CASE) to "BAR",
+            Regex("\\brope\\b", RegexOption.IGNORE_CASE) to "ROPE",
+            Regex("\\bhandles?\\b", RegexOption.IGNORE_CASE) to "HANDLES",
+            Regex("\\bankle straps?\\b", RegexOption.IGNORE_CASE) to "ANKLE_STRAPS"
+        )
+        for (e in catalog()) {
+            for ((re, accessory) in words) {
+                if (re.containsMatchIn(e.name)) assertEquals(accessory, e.accessory, "${e.key} name")
+                if (re.containsMatchIn(e.notes)) assertEquals(accessory, e.accessory, "${e.key} notes")
             }
         }
     }

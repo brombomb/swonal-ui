@@ -33,6 +33,13 @@ class BootMotorGate {
 
     fun stockHandoffAllowed(): Boolean = !bootWorkRunning.get()
 
+    /**
+     * False while the boot motor handoff runs. Automatic motor settings the kiosk loads on its own at
+     * launch (the lifter's remembered Free Lift settings) wait for this, so they are never sent while
+     * the motor is still being handed to the daemon; the lifter's own commands are not gated.
+     */
+    fun launchMotorSettingsAllowed(): Boolean = !bootWorkRunning.get()
+
     companion object {
         /** The kiosk process's gate (BootReceiver and the repository live in the same process). */
         val shared = BootMotorGate()
