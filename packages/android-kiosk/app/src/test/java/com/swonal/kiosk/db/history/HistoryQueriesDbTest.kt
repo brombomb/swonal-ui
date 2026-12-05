@@ -187,6 +187,21 @@ class HistoryQueriesDbTest {
     }
 
     @Test
+    fun `set times in an offset count by instant for the duration and the order`() = runBlocking {
+        session("w1", alex, t0)
+        set("early", "w1", alex, t0 + 5 * min)
+        // 10:40 New York = 15:40Z, the later set, though its text sorts first.
+        exec(
+            "INSERT INTO set_logs(id, session_id, exercise_id, set_number, weight_lb, reps_completed, volume_lb, timestamp, updated_at_ms, user_id) " +
+                "VALUES ('late', 'w1', '$press', 2, 100, 10, 1000, '2026-12-04T10:40:00-05:00', 0, '$alex')"
+        )
+        val w = workouts(alex).single()
+        assertEquals(listOf(40 * min, true), listOf(w.durationMs, w.approximate))
+        val sets = db.historyWorkoutSets("w1", alex)
+        assertEquals(listOf("early" to t0 + 5 * min, "late" to t0 + 40 * min), sets.map { it.id to it.timestampMs })
+    }
+
+    @Test
     fun `a deleted workout takes no new sets`() = runBlocking {
         session("live", alex, t0)
         session("gone", alex, t0)
@@ -209,8 +224,10 @@ class HistoryQueriesDbTest {
         session("live", alex, t0)
         session("gone", alex, t0)
         exec("UPDATE workout_sessions SET deleted_at_ms = 1, dirty_sync = 0 WHERE id = 'gone'")
-        // Still returned, so a caller can clear it as the active workout, but not stamped or queued for sync.
-        assertEquals(null, db.markSessionCompleted("gone")!!.completedAt)
+        // Returned as missing, and neither stamped nor queued for sync.
+        assertEquals(null, db.markSessionCompleted("gone"))
+        val stamped = db.withDb { c -> c.prepare("SELECT completed_at FROM workout_sessions WHERE id = 'gone'").useStmt { s -> s.step(); s.isNull(0) } }
+        assertTrue(stamped)
         val dirty = db.withDb { c -> c.prepare("SELECT dirty_sync FROM workout_sessions WHERE id = 'gone'").useStmt { s -> s.step(); s.getInt(0) } }
         assertEquals(0, dirty)
         assertTrue(db.markSessionCompleted("live")!!.completedAt != null)
