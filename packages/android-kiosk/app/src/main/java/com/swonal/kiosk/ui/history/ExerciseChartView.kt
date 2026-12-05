@@ -7,6 +7,7 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -112,6 +113,31 @@ object ExerciseChartMath {
         return 3
     }
 
+    /**
+     * The caption for a selected workout: "Nov 28, 2026 · 105 lb × 8 · Eccentric · PR". [date] is the
+     * workout's formatted date; weights are shown in [unit]. The mode is that of the set the value came from.
+     */
+    fun caption(pt: ExerciseChartPoint, metric: ExerciseChartRules.Metric, unit: String, date: String): String {
+        val unitLabel = if (Units.isKg(unit)) "kg" else "lb"
+        fun w(lb: Double) = Units.formatCompactWeight(lb, unit, exact = true)
+        val parts = ArrayList<String>()
+        parts += date
+        parts += when (metric) {
+            ExerciseChartRules.Metric.REPS -> "${pt.maxReps} reps"
+            ExerciseChartRules.Metric.BEST_WEIGHT -> "${w(pt.best.weightLb)} $unitLabel × ${pt.best.reps}"
+            ExerciseChartRules.Metric.ESTIMATED_1RM ->
+                "Est. 1RM ${w(pt.estimated1RmLb)} $unitLabel (${w(pt.estimated1RmSet.weightLb)} × ${pt.estimated1RmSet.reps})"
+        }
+        val mode = when (metric) {
+            ExerciseChartRules.Metric.BEST_WEIGHT -> pt.bestMode
+            ExerciseChartRules.Metric.ESTIMATED_1RM -> pt.estimated1RmMode
+            ExerciseChartRules.Metric.REPS -> null // bodyweight reps are mode-free
+        }
+        if (mode != null && !ExerciseHistoryRules.isStandardMode(mode)) parts += ExerciseHistoryRules.modeLabel(mode)
+        if (pt.hadPr) parts += "PR"
+        return parts.joinToString(" · ")
+    }
+
     /** A tick label with as many decimals as [step] needs, so adjacent labels always differ: "105", "47.5", "0.25". */
     fun tickLabel(value: Double, step: Double): String {
         val decimals = decimalsFor(step)
@@ -178,6 +204,14 @@ class ExerciseChartView(context: Context, private val palette: SwonalPalette) : 
     private var startLabel = ""
     private var endLabel = ""
     private var selected = -1
+
+    // Touch: a tap selects; a drag selects only once it is clearly horizontal, so a page scroll that
+    // starts on the chart never moves the selection.
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var downX = 0f
+    private var downY = 0f
+    private var scrubbing = false
+    private var moved = false
 
     /** Called with the tapped point's index into the last [setData] list. */
     var onSelect: ((Int) -> Unit)? = null
@@ -296,10 +330,34 @@ class ExerciseChartView(context: Context, private val palette: SwonalPalette) : 
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (count == 0) return super.onTouchEvent(event)
-        // A vertical drag still scrolls the page: the ScrollView intercepts it and this view gets CANCEL.
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> select(event.x)
-            MotionEvent.ACTION_UP -> performClick()
+            MotionEvent.ACTION_DOWN -> {
+                downX = event.x
+                downY = event.y
+                scrubbing = false
+                moved = false
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val dx = abs(event.x - downX)
+                val dy = abs(event.y - downY)
+                if (!scrubbing && (dx > touchSlop || dy > touchSlop)) {
+                    moved = true
+                    if (dx > dy) {
+                        scrubbing = true
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                    }
+                }
+                if (scrubbing) select(event.x)
+            }
+            MotionEvent.ACTION_UP -> {
+                if (!moved) {
+                    select(event.x)
+                    performClick()
+                }
+                scrubbing = false
+            }
+            // A vertical drag: the ScrollView took the gesture, so nothing is selected.
+            MotionEvent.ACTION_CANCEL -> scrubbing = false
         }
         return true
     }
@@ -325,8 +383,6 @@ internal object ExerciseChartSection {
         val tz = TimeZone.getDefault()
         val nowMs = System.currentTimeMillis()
         val kg = Units.isKg(unit)
-        val unitLabel = if (kg) "kg" else "lb"
-
         var range = ExerciseChartRules.defaultRange(points, nowMs, tz)
         var metric = if (bodyweight) ExerciseChartRules.Metric.REPS else ExerciseChartRules.Metric.BEST_WEIGHT
         var shown: List<ExerciseChartPoint> = emptyList()
@@ -349,26 +405,10 @@ internal object ExerciseChartSection {
 
         fun display(lb: Double): Double = if (kg) Units.lbToKgExact(lb) else lb
 
-        fun describe(pt: ExerciseChartPoint): String {
-            val parts = ArrayList<String>()
-            parts += ExerciseUi.date(pt.startMs)
-            parts += when (metric) {
-                ExerciseChartRules.Metric.REPS -> "${pt.maxReps} reps"
-                ExerciseChartRules.Metric.BEST_WEIGHT ->
-                    "${Units.formatCompactWeight(pt.best.weightLb, unit, exact = true)} $unitLabel × ${pt.best.reps}"
-                ExerciseChartRules.Metric.ESTIMATED_1RM ->
-                    "Est. 1RM ${Units.formatCompactWeight(pt.estimated1RmLb, unit, exact = true)} $unitLabel " +
-                        "(${Units.formatCompactWeight(pt.estimated1RmSet.weightLb, unit, exact = true)} × ${pt.estimated1RmSet.reps})"
-            }
-            // The mode of the set the shown value came from (bodyweight's reps are mode-free).
-            val mode = when (metric) {
-                ExerciseChartRules.Metric.BEST_WEIGHT -> pt.bestMode
-                ExerciseChartRules.Metric.ESTIMATED_1RM -> pt.estimated1RmMode
-                ExerciseChartRules.Metric.REPS -> null
-            }
-            if (mode != null && !ExerciseHistoryRules.isStandardMode(mode)) parts += ExerciseHistoryRules.modeLabel(mode)
-            if (pt.hadPr) parts += "PR"
-            return parts.joinToString(" · ")
+        fun showCaption(pt: ExerciseChartPoint) {
+            caption.text = ExerciseChartMath.caption(pt, metric, unit, ExerciseUi.date(pt.startMs))
+            // TalkBack reads the selected workout, not just "chart".
+            chart.contentDescription = "Exercise progress chart. Selected: ${caption.text}"
         }
 
         lateinit var render: () -> Unit
@@ -421,10 +461,10 @@ internal object ExerciseChartSection {
                     wholeNumbers = metric == ExerciseChartRules.Metric.REPS,
                     selectedIndex = shown.lastIndex
                 )
-                caption.text = describe(shown.last())
+                showCaption(shown.last())
             }
         }
-        chart.onSelect = { i -> shown.getOrNull(i)?.let { caption.text = describe(it) } }
+        chart.onSelect = { i -> shown.getOrNull(i)?.let { showCaption(it) } }
 
         render()
         return LinearLayout(ctx).apply {
@@ -443,6 +483,12 @@ internal object ExerciseChartSection {
             })
         }
     }
+
+    /**
+     * The section's height, reserved while it loads: metric pills (not for bodyweight) and range pills
+     * (48dp + gaps each), caption, chart (240dp) and footnote.
+     */
+    fun reservedHeightDp(bodyweight: Boolean): Int = (if (bodyweight) 0 else 48) + 56 + 44 + 240 + 24
 
     private fun pillParams(host: HistoryHost) =
         LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, host.dp(48)).apply { marginEnd = host.dp(8) }

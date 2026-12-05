@@ -1,5 +1,8 @@
 package com.swonal.kiosk.ui.history
 
+import com.swonal.kiosk.db.history.ExerciseChartPoint
+import com.swonal.kiosk.db.history.ExerciseChartRules.Metric
+import com.swonal.kiosk.db.history.PrRule
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -79,5 +82,31 @@ class ExerciseChartMathTest {
         val fine = ExerciseChartMath.scale(99.0, 99.08, minStep = 0.0)
         val fineLabels = fine.ticks.map { ExerciseChartMath.tickLabel(it, fine.step) }
         assertEquals(fineLabels.size, fineLabels.toSet().size)
+    }
+
+    private val point = ExerciseChartPoint(
+        sessionId = "w1",
+        startMs = 0L,
+        best = PrRule.Best(110.0, 6),
+        bestMode = "eccentric",
+        estimated1RmLb = 135.0,
+        estimated1RmSet = PrRule.Best(90.0, 15),
+        estimated1RmMode = "standard",
+        maxReps = 15,
+        hadPr = true
+    )
+
+    @Test
+    fun `caption names the value, the mode of the set it came from, and a PR`() {
+        assertEquals("Nov 28 · 110 lb × 6 · Eccentric · PR", ExerciseChartMath.caption(point, Metric.BEST_WEIGHT, "LB", "Nov 28"))
+        assertEquals("Nov 28 · Est. 1RM 135 lb (90 × 15) · PR", ExerciseChartMath.caption(point, Metric.ESTIMATED_1RM, "LB", "Nov 28"))
+        val chains = point.copy(estimated1RmMode = "chains", hadPr = false)
+        assertEquals("Nov 28 · Est. 1RM 135 lb (90 × 15) · Chains", ExerciseChartMath.caption(chains, Metric.ESTIMATED_1RM, "LB", "Nov 28"))
+    }
+
+    @Test
+    fun `caption converts to kg and bodyweight shows reps without a mode`() {
+        assertEquals("Nov 28 · 49.9 kg × 6 · Eccentric · PR", ExerciseChartMath.caption(point, Metric.BEST_WEIGHT, "KG", "Nov 28"))
+        assertEquals("Nov 28 · 15 reps · PR", ExerciseChartMath.caption(point, Metric.REPS, "LB", "Nov 28"))
     }
 }

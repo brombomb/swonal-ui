@@ -17,6 +17,7 @@ import com.swonal.kiosk.db.history.exerciseHistoryHeader
 import com.swonal.kiosk.db.history.exerciseHistoryWorkouts
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.theme.SwonalFonts
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 
 /**
@@ -105,6 +106,10 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
             }
         }
 
+        // The chart's points load alongside the header and first page, in their own load, so a slow or
+        // failed all-time read never holds up or breaks the rest of the page.
+        val chartPoints = host.scope.async { ExerciseUi.load { host.repo.localDb.exerciseChartPoints(lifterId, exerciseId) } }
+
         host.scope.launch {
             val loaded = ExerciseUi.load {
                 val db = host.repo.localDb
@@ -123,16 +128,20 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
                 showFooter("No workouts with this exercise yet.")
                 return@launch
             }
+            // The chart's space is reserved before the list renders, so rows never shift under a tap
+            // when the chart arrives.
+            chartSlot.visibility = View.VISIBLE
+            chartSlot.addView(sectionLabel(host, "Progress"))
+            val chartBox = LinearLayout(ctx).apply {
+                orientation = LinearLayout.VERTICAL
+                minimumHeight = host.dp(ExerciseChartSection.reservedHeightDp(header.bodyweight))
+            }
+            chartSlot.addView(chartBox)
+            chartBox.addView(ExerciseUi.message(host, "Loading chart…"))
             addEntries(firstPage.entries)
             showFooter()
 
-            // The chart loads after the list so a slow all-time read never holds up the page.
-            chartSlot.visibility = View.VISIBLE
-            chartSlot.addView(sectionLabel(host, "Progress"))
-            val chartBox = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-            chartSlot.addView(chartBox)
-            chartBox.addView(ExerciseUi.message(host, "Loading chart…"))
-            val points = ExerciseUi.load { host.repo.localDb.exerciseChartPoints(lifterId, exerciseId) }
+            val points = chartPoints.await()
             chartBox.removeAllViews()
             chartBox.addView(
                 if (points == null) ExerciseUi.message(host, "Couldn't load the chart.")
