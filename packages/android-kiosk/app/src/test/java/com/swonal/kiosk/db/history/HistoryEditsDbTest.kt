@@ -256,6 +256,63 @@ class HistoryEditsDbTest {
     }
 
     @Test
+    fun `undo of an edit is refused after a later edit back to the same values`() = runBlocking {
+        val f = fixture()
+        val set = f.log(f.alex, 100.0, 5)
+        val first = f.db.editHistorySet(set, 110.0, null, null).undo!!
+        f.db.editHistorySet(set, 120.0, null, null)
+        f.db.editHistorySet(set, 110.0, null, null)
+        assertEquals(HistoryEditStatus.NOT_FOUND, f.db.undoHistoryEdit(first, null))
+        assertEquals(110.0, f.db.double("SELECT weight_lb FROM set_logs WHERE id = ?", set))
+        f.db.close()
+    }
+
+    @Test
+    fun `workout undo keeps a set deleted earlier even with the same stamp`() = runBlocking {
+        val f = fixture()
+        val kept = f.log(f.alex, 100.0, 5)
+        val deletedFirst = f.log(f.alex, 90.0, 5)
+        f.db.deleteHistorySet(deletedFirst, null)
+        val undo = f.db.deleteHistoryWorkout(f.old, null).undo as HistoryUndo.WorkoutDelete
+        assertEquals(listOf(kept), undo.setLogIds)
+        // Both deletes in the same millisecond: the earlier set mark equals the workout's.
+        f.db.exec("UPDATE set_logs SET deleted_at_ms = ${undo.deletedAtMs} WHERE id = '$deletedFirst'")
+
+        assertEquals(HistoryEditStatus.DONE, f.db.undoHistoryEdit(undo, null))
+        assertNull(f.db.long("SELECT deleted_at_ms FROM set_logs WHERE id = ?", kept))
+        assertNotNull(f.db.long("SELECT deleted_at_ms FROM set_logs WHERE id = ?", deletedFirst))
+        f.db.close()
+    }
+
+    @Test
+    fun `changes in the same millisecond get distinct stamps`() = runBlocking {
+        val f = fixture()
+        val set = f.log(f.alex, 100.0, 5)
+        val future = System.currentTimeMillis() + 60_000
+        f.db.exec("UPDATE set_logs SET updated_at_ms = $future WHERE id = '$set'")
+        val delete = f.db.deleteHistorySet(set, null).undo as HistoryUndo.SetDelete
+        assertTrue(delete.deletedAtMs > future)
+        f.db.undoHistoryEdit(delete, null)
+        val again = f.db.deleteHistorySet(set, null).undo as HistoryUndo.SetDelete
+        assertTrue(again.deletedAtMs > delete.deletedAtMs)
+        assertEquals(HistoryEditStatus.NOT_FOUND, f.db.undoHistoryEdit(delete, null), "an old token can't clear a newer mark")
+        f.db.close()
+    }
+
+    @Test
+    fun `recent sets for the overload hint skip deleted sets and workouts`() = runBlocking {
+        val f = fixture()
+        val live = f.log(f.alex, 80.0, 10)
+        val deleted = f.log(f.alex, 100.0, 10)
+        f.db.deleteHistorySet(deleted, null)
+        val other = f.db.createSession(f.alex, null).id
+        f.log(f.alex, 105.0, 10, session = other)
+        f.db.deleteHistoryWorkout(other, null)
+        assertEquals(listOf(live), f.db.getRecentSetLogsForExercise(f.alex, f.ex).map { it.id })
+        f.db.close()
+    }
+
+    @Test
     fun `a full rebuild and best set per mode skip a deleted set`() = runBlocking {
         val f = fixture()
         f.log(f.alex, 100.0, 5)
