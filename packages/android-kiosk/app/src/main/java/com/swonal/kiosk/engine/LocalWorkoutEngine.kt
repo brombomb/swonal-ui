@@ -185,11 +185,17 @@ class LocalWorkoutEngine(
         accentColor: String = "#00F0FF",
         themeMode: String = "dark",
         weightUnit: String = "LB",
-        preferredMusicProvider: String = "spotify"
+        preferredMusicProvider: String = "spotify",
+        /** A java.util.Calendar day; null = the region default. */
+        weekStart: Int? = null
     ): User {
         val trimmed = name.trim()
         require(trimmed.isNotEmpty() && trimmed.length <= 40) { "Name must be 1..40 characters" }
-        val user = db.createUser(trimmed, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider)
+        val user = if (weekStart == null) {
+            db.createUser(trimmed, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider)
+        } else {
+            db.createUser(trimmed, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider, weekStart)
+        }
         val users = db.listUsers()
         if (users.size >= 2) {
             updateSessionState {

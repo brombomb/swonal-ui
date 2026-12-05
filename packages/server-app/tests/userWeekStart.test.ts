@@ -49,7 +49,13 @@ describe('User weekStart sync', () => {
     expect((await push({ weekStart: 9, updatedAtMs: Date.now() + 2000 })).status).toBe(400);
   });
 
-  it('PATCH /api/users/:id sets it, keeps it when omitted, and rejects out-of-range days', async () => {
+  it('PATCH /api/users/:id sets it, keeps it when omitted or null, and rejects out-of-range days', async () => {
+    // Its own user, so the test also passes when run alone (-t).
+    await prisma.user.upsert({
+      where: { id: userId },
+      create: { id: userId, name: 'Weeks' },
+      update: { deletedAt: null },
+    });
     const patch = (body: Record<string, unknown>) =>
       fetch(`${baseUrl}/api/users/${userId}`, {
         method: 'PATCH',
@@ -61,6 +67,10 @@ describe('User weekStart sync', () => {
     expect(((await res.json()) as { weekStart: number }).weekStart).toBe(1);
     expect((await patch({ name: 'Weeks' })).status).toBe(200);
     expect((await prisma.user.findUniqueOrThrow({ where: { id: userId } })).weekStart).toBe(1);
+    const withNull = await patch({ weekStart: null, name: 'Weeks Null' });
+    expect(withNull.status).toBe(200);
+    expect(((await withNull.json()) as { name: string; weekStart: number }).weekStart).toBe(1);
+    expect((await prisma.user.findUniqueOrThrow({ where: { id: userId } })).name).toBe('Weeks Null');
     expect((await patch({ weekStart: 0 })).status).toBe(400);
     expect((await prisma.user.findUniqueOrThrow({ where: { id: userId } })).weekStart).toBe(1);
   });
