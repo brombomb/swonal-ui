@@ -149,8 +149,10 @@ suspend fun SwonalDatabase.historyExercises(userId: String): List<ExerciseListIt
 }
 
 /**
- * The header of [exerciseId]'s page for the lifter. The PR is the best live event in the PR log
- * (a deleted set's event no longer counts, so the earlier record shows until the log is rebuilt).
+ * The header of [exerciseId]'s page for the lifter. The PR is the latest live event in the PR log:
+ * each event beats the one before it by the log's own rule (PrRule, which treats bodyweight
+ * differently), so the latest is the record, as in PrLog.currentBestUnlocked. A deleted set's event
+ * no longer counts, so the earlier record shows until the log is rebuilt.
  */
 suspend fun SwonalDatabase.exerciseHistoryHeader(userId: String, exerciseId: String): ExerciseHistoryHeader = withDb { c ->
     var name: String? = null
@@ -185,7 +187,7 @@ suspend fun SwonalDatabase.exerciseHistoryHeader(userId: String, exerciseId: Str
         JOIN workout_sessions ws ON ws.id = sl.session_id
         WHERE pe.user_id = ? AND pe.exercise_id = ?
           AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
-        ORDER BY ${if (bodyweight) "pe.reps DESC, pe.weight_lb DESC" else "pe.weight_lb DESC, pe.reps DESC"}
+        ORDER BY pe.achieved_at DESC, pe.set_log_id DESC
         LIMIT 1
         """.trimIndent()
     ).useStmt { s ->

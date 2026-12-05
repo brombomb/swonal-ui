@@ -158,7 +158,29 @@ class ExerciseHistoryQueriesDbTest {
         val h = db.exerciseHistoryHeader(alex, pullUp)
         assertTrue(h.bodyweight)
         assertEquals(listOf(ModeBest("eccentric", PrRule.Best(5.0, 12))), h.modeBests)
-        // h.pr comes from the PR log, whose rule (PrRule, PR #135) decides which sets become events.
+        // The header's PR is the PR log's current record, whatever rule the log uses for bodyweight.
+        assertEquals(db.currentPrBest(alex, pullUp), h.pr)
+    }
+
+    @Test
+    fun `header PR is the PR log's latest record, not the highest-ranked event`() = runBlocking {
+        session("w1", alex, t0)
+        set("a1", "w1", alex, t0 + min, weight = 0.0, reps = 15, exercise = pullUp)
+        set("a2", "w1", alex, t0 + 2 * min, weight = 25.0, reps = 5, exercise = pullUp)
+        rebuildPrLog()
+        assertEquals(db.currentPrBest(alex, pullUp), db.exerciseHistoryHeader(alex, pullUp).pr)
+
+        // A hand-written log where a later event ranks lower by reps still yields the later one.
+        exec("DELETE FROM pr_events")
+        exec(
+            "INSERT INTO pr_events(id, user_id, exercise_id, session_id, set_log_id, kind, weight_lb, reps, mode, modifier_pct, achieved_at, achieved_at_ms) VALUES " +
+                "('e1', '$alex', '$pullUp', 'w1', 'a1', 'first', 0, 15, 'standard', 0, '${IsoTime.formatUtc(t0 + min)}', ${t0 + min}), " +
+                "('e2', '$alex', '$pullUp', 'w1', 'a2', 'pr', 25, 5, 'standard', 0, '${IsoTime.formatUtc(t0 + 2 * min)}', ${t0 + 2 * min})"
+        )
+        assertEquals(PrRule.Best(25.0, 5), db.exerciseHistoryHeader(alex, pullUp).pr)
+        // Deleting the latest event's set falls back to the one before it.
+        exec("UPDATE set_logs SET deleted_at_ms = 1 WHERE id = 'a2'")
+        assertEquals(PrRule.Best(0.0, 15), db.exerciseHistoryHeader(alex, pullUp).pr)
     }
 
     @Test
