@@ -29,11 +29,13 @@ private const val MAX_ISO_MS = 253_402_300_799_999L
 private fun isoBound(ms: Long): String = IsoTime.formatUtc(ms.coerceIn(0L, MAX_ISO_MS))
 
 /**
- * ws.started_at rewritten in [isoBound]'s exact format (completed_at is read the same way), so text
- * comparison matches time order even for a timestamp stored without milliseconds or with an offset
- * (a JSON restore). NULL if unparseable, so such a workout never matches a range.
+ * [column] (a stored ISO timestamp) rewritten in [isoBound]'s exact format, so text comparison,
+ * MIN/MAX and ORDER BY follow time order even for one stored without milliseconds or with an offset
+ * (a JSON restore), and IsoTime can parse it. NULL if unparseable, so it never matches a range.
  */
-private const val STARTED_AT = "strftime('%Y-%m-%dT%H:%M:%fZ', ws.started_at)"
+private fun utcIso(column: String) = "strftime('%Y-%m-%dT%H:%M:%fZ', $column)"
+
+private val STARTED_AT = utcIso("ws.started_at")
 
 /**
  * The lifter's workouts started in [fromMs, untilMs), newest first. A workout appears only if the
@@ -43,10 +45,10 @@ private const val STARTED_AT = "strftime('%Y-%m-%dT%H:%M:%fZ', ws.started_at)"
 suspend fun SwonalDatabase.historyWorkouts(userId: String, fromMs: Long, untilMs: Long): List<WorkoutSummary> = withDb { c ->
     c.prepare(
         """
-        SELECT ws.id, wt.name, $STARTED_AT, strftime('%Y-%m-%dT%H:%M:%fZ', ws.completed_at),
+        SELECT ws.id, wt.name, $STARTED_AT, ${utcIso("ws.completed_at")},
                COUNT(*), COALESCE(SUM(sl.reps_completed), 0), COALESCE(SUM(sl.volume_lb), 0.0),
                COUNT(DISTINCT sl.exercise_id),
-               (SELECT MAX(a.timestamp) FROM set_logs a WHERE a.session_id = ws.id AND a.deleted_at_ms IS NULL)
+               (SELECT MAX(${utcIso("a.timestamp")}) FROM set_logs a WHERE a.session_id = ws.id AND a.deleted_at_ms IS NULL)
         $OWN_SETS
           AND $STARTED_AT >= ? AND $STARTED_AT < ?
         GROUP BY ws.id
@@ -84,10 +86,10 @@ suspend fun SwonalDatabase.historyWorkoutSets(sessionId: String, userId: String)
     c.prepare(
         """
         SELECT sl.id, sl.session_id, sl.exercise_id, ex.name, ex.muscle_group, ex.accessory,
-               sl.set_number, sl.mode, sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.timestamp
+               sl.set_number, sl.mode, sl.weight_lb, sl.reps_completed, sl.volume_lb, ${utcIso("sl.timestamp")}
         $OWN_SETS
           AND sl.session_id = ?
-        ORDER BY sl.timestamp ASC, sl.rowid ASC
+        ORDER BY ${utcIso("sl.timestamp")} ASC, sl.rowid ASC
         """.trimIndent()
     ).useStmt { s ->
         s.bindText(1, userId)
@@ -106,7 +108,7 @@ suspend fun SwonalDatabase.historyWorkoutSets(sessionId: String, userId: String)
                 weightLb = s.getDouble(8),
                 reps = s.getInt(9),
                 volumeLb = s.getDouble(10),
-                timestampMs = IsoTime.parseUtcMs(s.getText(11))
+                timestampMs = IsoTime.parseUtcMs(getNullableText(s, 11))
             )
         }
         out
