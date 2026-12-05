@@ -625,6 +625,11 @@ class SwonalRepository(
     private val autoCompleteLatestChoice = HashMap<String, Int>()
     private val autoCompleteSaveMutex = Mutex()
 
+    // Week Starts On saves run one at a time; each writes the latest choice for its profile, so
+    // quick taps can't leave an older choice stored by finishing last.
+    private val weekStartSaveMutex = Mutex()
+    private val weekStartLatestChoice = HashMap<String, Int>()
+
     /**
      * Holds automatic attachment changes until resistance is off and the Kiosk is unlocked
      * (see [applyMotorAccessory]); an explicit pick ([setAccessory]) replaces anything waiting.
@@ -3487,15 +3492,29 @@ class SwonalRepository(
             onDone()
             return
         }
+        val uid = forUserId!!
+        synchronized(weekStartLatestChoice) { weekStartLatestChoice[uid] = day }
         scope.launch {
             try {
-                if (!stillActive()) return@launch
-                localEngine.updateUser(forUserId!!, weekStart = day)?.let { updated ->
-                    updateUserInState(updated)
-                    emitLocalBroadcast("user_updated") {
-                        put("user", SwonalJson.encodeToJsonElement(User.serializer(), updated))
+                weekStartSaveMutex.withLock {
+                    if (!stillActive()) return@withLock
+                    val latest = synchronized(weekStartLatestChoice) { weekStartLatestChoice[uid] } ?: day
+                    try {
+                        localEngine.updateUser(uid, weekStart = latest)?.let { updated ->
+                            updateUserInState(updated)
+                            emitLocalBroadcast("user_updated") {
+                                put("user", SwonalJson.encodeToJsonElement(User.serializer(), updated))
+                            }
+                            notifyDirtySync()
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // A failed write (e.g. SQLite) must not escape the scope and end the kiosk;
+                        // the row then shows what is actually stored.
+                        runCatching { android.util.Log.w("SwonalRepo", "Week start save failed: ${e.message}", e) }
+                        _effectsFlow.tryEmit(KioskEffect.ShowMessage(e.message ?: "Failed to save week start"))
                     }
-                    notifyDirtySync()
                 }
             } finally {
                 onDone()
