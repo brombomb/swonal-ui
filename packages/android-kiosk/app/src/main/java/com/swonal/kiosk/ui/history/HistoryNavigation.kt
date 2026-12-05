@@ -1,9 +1,12 @@
 package com.swonal.kiosk.ui.history
 
+import com.swonal.kiosk.history.HistoryCalendar.PeriodKind
+
 /** A sub-screen shown inside the History screen, above the tabs. */
 sealed class HistoryRoute {
     data class Workout(val sessionId: String) : HistoryRoute()
     data class Exercise(val exerciseId: String) : HistoryRoute()
+    /** A week/month/year summary; [anchorMs] is any instant inside the period. */
     data class Period(val kind: PeriodKind, val anchorMs: Long) : HistoryRoute()
 
     /** Compact form for saved instance state; see [decode]. */
@@ -29,9 +32,6 @@ sealed class HistoryRoute {
         }
     }
 }
-
-/** A calendar period a summary covers; the anchor is any instant inside it. */
-enum class PeriodKind { WEEK, MONTH, YEAR }
 
 /** How pages move around the History screen. Sub-screens open on top of the current tab. */
 interface HistoryNavigator {
