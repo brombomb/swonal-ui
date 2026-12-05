@@ -215,6 +215,45 @@ class PrLogDbTest {
     }
 
     @Test
+    fun `a padded bodyweight accessory counts as bodyweight everywhere`() = runBlocking {
+        val f = fixture()
+        val dips = f.db.createExercise("PR Log Dip", "Chest", accessory = " BODYWEIGHT ").id
+        suspend fun log(weightLb: Double, reps: Int) =
+            f.db.insertSetAndEvaluatePr(f.session, f.alex, dips, 1, "standard", 0, weightLb, reps, weightLb * reps, null, weightLb)!!
+        assertTrue(log(100.0, 5).firstTime)
+        assertTrue(log(95.0, 20).newPr, "live logging compares reps")
+        assertFalse(log(110.0, 8).newPr)
+        assertEquals(mapOf("standard" to PrRule.Best(95.0, 20)), f.db.bestSetPerMode(f.alex, dips))
+        val live = f.db.events()
+        f.db.rebuild()
+        assertEquals(live, f.db.events(), "the replay compares reps too")
+
+        // A change to a padded value marks the exercise like a plain one.
+        f.log(f.alex, 50.0, 10)
+        f.log(f.alex, 60.0, 5)
+        f.db.updateExercise(f.ex, accessory = "\tbodyweight \n")
+        assertEquals(PrRule.Best(50.0, 10), f.db.currentPrBest(f.alex, f.ex), "5 reps doesn't beat 10")
+        f.db.updateExercise(f.ex, accessory = "BODYWEIGHT")
+        f.db.updateExercise(f.ex, accessory = " HANDLES")
+        assertEquals(PrRule.Best(60.0, 5), f.db.currentPrBest(f.alex, f.ex))
+        f.db.close()
+    }
+
+    @Test
+    fun `the untrimmed bodyweight trigger is replaced`() = runBlocking {
+        val f = fixture()
+        val triggers = f.db.withDb { c ->
+            c.prepare("SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'trg_pr_log_%'").useStmt { s ->
+                val out = mutableListOf<String>()
+                while (s.step()) out += s.getText(0)
+                out
+            }
+        }
+        assertEquals(listOf("trg_pr_log_bodyweight_v2"), triggers)
+        f.db.close()
+    }
+
+    @Test
     fun `personal_records keeps its own rule`() = runBlocking {
         val f = fixture()
         f.log(f.alex, 100.0, 5)
