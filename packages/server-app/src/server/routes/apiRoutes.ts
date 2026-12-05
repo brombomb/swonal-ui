@@ -15,6 +15,7 @@ import {
 } from '../mcp/mcpServer';
 import { sessionCoordinator } from '../services/sessionState';
 import { aiCoachService } from '../services/aiCoach';
+import { computeOverloadSuggestion, OVERLOAD_RECENT_SET_COUNT } from '../services/overloadSuggestion';
 import {
   getDemoPipEnabled,
   getEffectivePublicBaseUrl,
@@ -1070,35 +1071,12 @@ const PUBLIC_USER_SELECT = {
           session: { userId },
         },
         orderBy: { timestamp: 'desc' },
-        take: 4,
+        take: OVERLOAD_RECENT_SET_COUNT,
       });
       const pr = await prisma.personalRecord.findUnique({
         where: { userId_exerciseId: { userId, exerciseId } },
       });
-      const latest = recentSets[0];
-      const twoStrongSets =
-        recentSets.length >= 2 &&
-        recentSets[0].repsCompleted >= 8 &&
-        recentSets[1].repsCompleted >= 8 &&
-        recentSets[0].weightLb >= recentSets[1].weightLb;
-      const highRepLatest = Boolean(latest && latest.repsCompleted >= 10);
-      const ready = Boolean(latest && (twoStrongSets || highRepLatest) && latest.weightLb < MAX_WEIGHT_LB);
-      const recommendedWeightLb = latest
-        ? Math.min(MAX_WEIGHT_LB, latest.weightLb + (ready ? 5 : 0))
-        : pr
-          ? Math.min(MAX_WEIGHT_LB, Math.max(MIN_WEIGHT_LB, Math.round((pr.maxWeightLb * 0.85) / 5) * 5))
-          : 45;
-
-      res.json({
-        ready,
-        recommendedBumpLb: ready ? 5 : 0,
-        recommendedWeightLb,
-        lastWeightLb: latest?.weightLb ?? null,
-        lastReps: latest?.repsCompleted ?? null,
-        reason: ready
-          ? 'Strong rep consistency detected — ready for +5 lb progressive overload'
-          : 'Log 8+ reps across 2 sets (or 10+ reps) to unlock +5 lb overload suggestion',
-      });
+      res.json(computeOverloadSuggestion(recentSets, pr));
     } catch (err) {
       next(err);
     }
