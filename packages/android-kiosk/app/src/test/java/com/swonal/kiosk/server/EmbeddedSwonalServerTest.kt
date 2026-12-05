@@ -19,6 +19,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -244,12 +245,12 @@ class EmbeddedSwonalServerTest {
                 assertEquals(201, code)
                 assertEquals(7, SwonalJson.parseToJsonElement(body).jsonObject["weekStart"]!!.jsonPrimitive.content.toInt())
             }
-            postUser("""{"name":"Kim","weekStart":null}""").let { (code, body) ->
-                assertEquals(201, code)
-                assertEquals(
-                    java.util.Calendar.getInstance().firstDayOfWeek,
-                    SwonalJson.parseToJsonElement(body).jsonObject["weekStart"]!!.jsonPrimitive.content.toInt()
-                )
+            // Left out or null: none stored (each device shows its region's first day), as on the server.
+            for (noDay in listOf("""{"name":"Kim","weekStart":null}""", """{"name":"Lee"}""")) {
+                postUser(noDay).let { (code, body) ->
+                    assertEquals(201, code, noDay)
+                    assertEquals(JsonNull, SwonalJson.parseToJsonElement(body).jsonObject["weekStart"], noDay)
+                }
             }
             for (bad in listOf("8", "2.5", "\"2\"")) {
                 assertEquals(400, postUser("""{"name":"Bad","weekStart":$bad}""").first, bad)
