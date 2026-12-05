@@ -229,6 +229,20 @@ describe('a workout start or finish changes this client only once the server sai
     expect(body).toContain('showMotorNotice(FINISH_UNREACHABLE);');
   });
 
+  it("a finished workout's PRs and last-done date are settled even if this client moved on meanwhile", () => {
+    const body = callback('completeWorkout');
+    const notOk = body.indexOf('if (!resp.ok) {');
+    const sameSeq = body.indexOf('if (seq !== workoutStartSeqRef.current) return true;');
+    // Cleared on every finish the server took, so a later workout's summary never lists these PRs.
+    const cleared = body.indexOf('sessionPrsRef.current = [];');
+    expect(cleared).toBeGreaterThan(notOk);
+    expect(cleared).toBeLessThan(sameSeq);
+    // The routine list's last-done date (applyCompletedSession) follows every completed session.
+    const applied = body.indexOf('applyCompletedSession(prev, completed)');
+    expect(applied).toBeGreaterThan(notOk);
+    expect(applied).toBeLessThan(sameSeq);
+  });
+
   it('a set logged or a step taken while a finish is out does not move the routine on', () => {
     const finish = callback('completeWorkout');
     const inFlight = finish.indexOf('finishesInFlightRef.current += 1;');

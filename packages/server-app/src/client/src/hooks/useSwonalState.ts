@@ -1266,6 +1266,11 @@ export function useSwonalState() {
         }
         completed = body as WorkoutSession | null;
       }
+      // Settled for every finish the server took, also one this client moved on from: its PRs never show in a
+      // later workout's summary, and the routine list gets its last-done date.
+      const sessionPrs = [...sessionPrsRef.current];
+      sessionPrsRef.current = [];
+      if (completed) setTemplates((prev) => applyCompletedSession(prev, completed));
       // Finished, but this client moved on meanwhile (another workout or exercise): leave what it shows alone.
       if (seq !== workoutStartSeqRef.current) return true;
       workoutStartSeqRef.current += 1;
@@ -1274,16 +1279,11 @@ export function useSwonalState() {
       if (loadAccessory && wasInRoutine && activeExercise && !sendStepIntent(activeExercise.accessory, null, lifterId)) {
         showMotorNotice(LOAD_NOT_SENT);
       }
-      const sessionPrs = [...sessionPrsRef.current];
-      sessionPrsRef.current = [];
       setActiveTemplateName(null);
       setRoutineSteps([]);
       setCurrentStepIdx(0);
       resetSetReps();
-      if (completed) {
-        setLastCompletedWorkoutSummary(buildWorkoutSummary(completed, sessionPrs));
-        setTemplates((prev) => applyCompletedSession(prev, completed));
-      }
+      if (completed) setLastCompletedWorkoutSummary(buildWorkoutSummary(completed, sessionPrs));
       return true;
     },
     [routineSteps, activeExercise, activeUser?.id, sendWs, sendStepIntent, showMotorNotice, resetSetReps]
