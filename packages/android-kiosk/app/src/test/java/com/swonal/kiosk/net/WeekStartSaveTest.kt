@@ -2,6 +2,7 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.PlaintextTestCipher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -125,24 +126,25 @@ class WeekStartSaveTest {
     }
 
     @Test
-    fun `a refresh that read the users before a save can't undo it`() = withRepo { repo ->
+    fun `a refresh publishes the newest revision of each profile`() = withRepo { repo ->
         val uid = repo.uiStateFlow.value.activeUser!!.id
-        repo.localEngine.updateUser(uid, weekStart = Calendar.SUNDAY)
-        repo.refreshAppState()
-        // A refresh reads the users (Sunday) ...
-        val readSeq = repo.currentUserWriteSeq()
-        val staleUsers = repo.localEngine.listUsers()
-        // ... then the save commits Monday before the refresh publishes.
+        val base = repo.localEngine.listUsers().first { it.id == uid }
+        fun at(day: Int, revMs: Long) = base.copy(weekStart = day, updatedAt = IsoTime.formatUtc(revMs))
+        // The refresh read Sunday (revision 1000); a save then put Monday (2000) on screen.
+        val readSunday = listOf(at(Calendar.SUNDAY, 1_000))
+        val onScreenMonday = listOf(at(Calendar.MONDAY, 2_000))
+        assertEquals(Calendar.MONDAY, repo.mergeRefreshedUsers(readSunday, onScreenMonday).single().weekStart)
+        // The refresh read a later winner (Saturday, 3000), e.g. a newer sync write: it's published,
+        // although the Monday save reached the screen after the refresh started.
+        val readSaturday = listOf(at(Calendar.SATURDAY, 3_000))
+        assertEquals(Calendar.SATURDAY, repo.mergeRefreshedUsers(readSaturday, onScreenMonday).single().weekStart)
+        // A tie takes the database row.
+        assertEquals(Calendar.SUNDAY, repo.mergeRefreshedUsers(readSunday, listOf(at(Calendar.MONDAY, 1_000))).single().weekStart)
+
+        // End to end: a save, then a refresh, shows (and caches) what the database holds.
         val done = CountDownLatch(1)
         repo.setWeekStart(uid, Calendar.MONDAY) { done.countDown() }
         assertTrue(done.await(5, TimeUnit.SECONDS))
-        assertEquals(Calendar.SUNDAY, staleUsers.first { it.id == uid }.weekStart)
-        val published = repo.mergeRefreshedUsers(staleUsers, repo.uiStateFlow.value.users, readSeq)
-        assertEquals(Calendar.MONDAY, published.first { it.id == uid }.weekStart)
-        // A refresh that read after the save takes what it read.
-        val laterRead = repo.currentUserWriteSeq()
-        assertEquals(staleUsers, repo.mergeRefreshedUsers(staleUsers, repo.uiStateFlow.value.users, laterRead))
-        // And a real refresh leaves the saved day on screen.
         repo.refreshAppState()
         assertEquals(Calendar.MONDAY, repo.uiStateFlow.value.activeUser?.weekStart)
     }

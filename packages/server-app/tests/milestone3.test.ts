@@ -305,6 +305,10 @@ describe('Milestone 3: MCP Server Layer, HTTP SSE, REST API, & Partner Rotation'
       // Choosing Taylor deliberately makes them the lifter.
       sessionCoordinator.setActiveUser(DEFAULT_USERS.USER_TWO_ID);
       expect(await postDefault(6)).toBe(DEFAULT_USERS.USER_TWO_ID);
+      // Queueing for Taylor while Taylor is already chosen keeps the choice, through acknowledgement.
+      sessionCoordinator.queueWorkout({ userId: DEFAULT_USERS.USER_TWO_ID, templateId: 't', templateName: 'Next', blocks: [] });
+      sessionCoordinator.clearQueuedWorkout();
+      expect(await postDefault(7)).toBe(DEFAULT_USERS.USER_TWO_ID);
       sessionCoordinator.setActiveUser(DEFAULT_USERS.USER_ONE_ID);
     } finally {
       sessionCoordinator.clearQueuedWorkout();
