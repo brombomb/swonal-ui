@@ -11,13 +11,23 @@ import java.util.Locale
 // workout_sessions.total_volume or personal_records. Deleted exercises still show (their sets are history),
 // and a merged exercise's sets already point at the exercise it was merged into, so they show under its name.
 
-/** "This lifter's live sets" (aliases sl, ws, ex): bind the lifter first. Mirrors HistoryQueries.kt's private fragment. */
+/**
+ * ws.started_at in one exact format, as HistoryQueries.kt reads it, so text order is time order even for a
+ * timestamp stored with an offset or without milliseconds (a JSON restore). NULL when unparseable.
+ */
+private const val STARTED_AT = "strftime('%Y-%m-%dT%H:%M:%fZ', ws.started_at)"
+
+/**
+ * "This lifter's live sets" (aliases sl, ws, ex): bind the lifter first. Mirrors HistoryQueries.kt's private
+ * fragment, and also leaves out workouts whose start can't be parsed (they can't be placed in time).
+ */
 private const val LIFTER_SETS = """
     FROM set_logs sl
     JOIN workout_sessions ws ON ws.id = sl.session_id
     LEFT JOIN exercises ex ON ex.id = sl.exercise_id
     WHERE COALESCE(sl.user_id, ws.user_id) = ?
       AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
+      AND $STARTED_AT IS NOT NULL
 """
 
 /** One exercise the lifter has done, for the Exercises tab. */
@@ -130,10 +140,10 @@ object ExerciseHistoryRules {
 suspend fun SwonalDatabase.historyExercises(userId: String): List<ExerciseListItem> = withDb { c ->
     c.prepare(
         """
-        SELECT sl.exercise_id, ex.name, ex.muscle_group, MAX(ws.started_at), COUNT(DISTINCT ws.id)
+        SELECT sl.exercise_id, ex.name, ex.muscle_group, MAX($STARTED_AT), COUNT(DISTINCT ws.id)
         $LIFTER_SETS
         GROUP BY sl.exercise_id
-        ORDER BY MAX(ws.started_at) DESC, ex.name COLLATE NOCASE ASC, sl.exercise_id ASC
+        ORDER BY MAX($STARTED_AT) DESC, ex.name COLLATE NOCASE ASC, sl.exercise_id ASC
         """.trimIndent()
     ).useStmt { s ->
         s.bindText(1, userId)
@@ -172,7 +182,7 @@ suspend fun SwonalDatabase.exerciseHistoryHeader(userId: String, exerciseId: Str
 
     var timesDone = 0
     var firstMs: Long? = null
-    c.prepare("SELECT COUNT(DISTINCT ws.id), MIN(ws.started_at) $LIFTER_SETS AND sl.exercise_id = ?").useStmt { s ->
+    c.prepare("SELECT COUNT(DISTINCT ws.id), MIN($STARTED_AT) $LIFTER_SETS AND sl.exercise_id = ?").useStmt { s ->
         s.bindText(1, userId)
         s.bindText(2, exerciseId)
         if (s.step()) {
@@ -238,7 +248,7 @@ suspend fun SwonalDatabase.exerciseHistoryWorkouts(
     val rows = ArrayList<Row>()
     c.prepare(
         """
-        SELECT ws.id, wt.name, ws.started_at, COUNT(*), COALESCE(SUM(sl.reps_completed), 0), COALESCE(SUM(sl.volume_lb), 0.0),
+        SELECT ws.id, wt.name, $STARTED_AT, COUNT(*), COALESCE(SUM(sl.reps_completed), 0), COALESCE(SUM(sl.volume_lb), 0.0),
                EXISTS(SELECT 1 FROM pr_events pe JOIN set_logs ps ON ps.id = pe.set_log_id
                       WHERE pe.session_id = ws.id AND pe.user_id = ? AND pe.exercise_id = sl.exercise_id
                         AND pe.kind = '${PrLog.KIND_PR}' AND ps.deleted_at_ms IS NULL)
@@ -248,9 +258,10 @@ suspend fun SwonalDatabase.exerciseHistoryWorkouts(
         WHERE COALESCE(sl.user_id, ws.user_id) = ?
           AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
           AND sl.exercise_id = ?
-          ${if (after != null) "AND (ws.started_at < ? OR (ws.started_at = ? AND ws.id < ?))" else ""}
+          AND $STARTED_AT IS NOT NULL
+          ${if (after != null) "AND ($STARTED_AT < ? OR ($STARTED_AT = ? AND ws.id < ?))" else ""}
         GROUP BY ws.id
-        ORDER BY ws.started_at DESC, ws.id DESC
+        ORDER BY $STARTED_AT DESC, ws.id DESC
         LIMIT ?
         """.trimIndent()
     ).useStmt { s ->

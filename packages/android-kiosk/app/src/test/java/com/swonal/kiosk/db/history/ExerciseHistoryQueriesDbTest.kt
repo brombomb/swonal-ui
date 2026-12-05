@@ -186,6 +186,32 @@ class ExerciseHistoryQueriesDbTest {
     }
 
     @Test
+    fun `restored start times in other formats sort by time, and unparseable ones are left out`() = runBlocking {
+        // 15:00Z with milliseconds, 15:30Z written with an offset, 15:15Z without milliseconds.
+        session("w1", alex, t0)
+        set("a1", "w1", alex, t0 + min)
+        exec("INSERT INTO workout_sessions(id, user_id, started_at, updated_at_ms) VALUES ('w2', '$alex', '2026-12-04T10:30:00-05:00', 0)")
+        set("a2", "w2", alex, t0 + 31 * min)
+        exec("INSERT INTO workout_sessions(id, user_id, started_at, updated_at_ms) VALUES ('w3', '$alex', '2026-12-04T15:15:00Z', 0)")
+        set("a3", "w3", alex, t0 + 16 * min)
+        exec("INSERT INTO workout_sessions(id, user_id, started_at, updated_at_ms) VALUES ('bad', '$alex', 'not a time', 0)")
+        set("a4", "bad", alex, t0 + 40 * min)
+
+        assertEquals(listOf("w2", "w3", "w1"), db.exerciseHistoryWorkouts(alex, press).entries.map { it.sessionId })
+        val page1 = db.exerciseHistoryWorkouts(alex, press, limit = 1)
+        assertEquals(listOf("w2"), page1.entries.map { it.sessionId })
+        assertEquals(t0 + 30 * min, page1.entries.single().startMs)
+        assertEquals(listOf("w3"), db.exerciseHistoryWorkouts(alex, press, page1.next, limit = 1).entries.map { it.sessionId })
+
+        val item = db.historyExercises(alex).single()
+        assertEquals(t0 + 30 * min, item.lastDoneMs)
+        assertEquals(3, item.timesDone)
+        val h = db.exerciseHistoryHeader(alex, press)
+        assertEquals(3, h.timesDone)
+        assertEquals(t0, h.firstDoneMs)
+    }
+
+    @Test
     fun `workouts page 20 at a time, newest first, without repeats`() = runBlocking {
         for (i in 0 until 45) {
             session(String.format(Locale.US, "w%02d", i), alex, t0 + i * day, routine = if (i % 2 == 0) "Push" else null)

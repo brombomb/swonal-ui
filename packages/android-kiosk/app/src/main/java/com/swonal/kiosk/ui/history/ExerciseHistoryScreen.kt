@@ -27,6 +27,11 @@ import kotlinx.coroutines.launch
 class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
     override val title: String = "Exercise history"
 
+    // The shell keeps this object while it's on the back stack, so Back from a workout returns here:
+    // these fields bring back how many workouts were loaded and where the list was scrolled.
+    private var loadedCount = 0
+    private var scrollY = 0
+
     override fun createView(host: HistoryHost, lifterId: String): View {
         val ctx = host.context
         val ui = host.repo.uiStateFlow.value
@@ -42,6 +47,11 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
         val footer = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
+        }
+        val scroll = ScrollView(ctx).apply {
+            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+            // View.setOnScrollChangeListener is API 23.
+            setOnScrollChangeListener { _, _, y, _, _ -> scrollY = y }
         }
         val body = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
@@ -99,15 +109,21 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
                     return@launch
                 }
                 next = page.next
+                loadedCount += page.entries.size
                 addEntries(page.entries)
                 showFooter()
             }
         }
 
+        // Shown again (Back from a workout): reload as many workouts as were loaded, so edits show, then
+        // return to the same scroll position.
+        val restoreCount = loadedCount
+        val restoreScroll = scrollY
         host.scope.launch {
             val loaded = ExerciseUi.load {
                 val db = host.repo.localDb
-                db.exerciseHistoryHeader(lifterId, exerciseId) to db.exerciseHistoryWorkouts(lifterId, exerciseId)
+                db.exerciseHistoryHeader(lifterId, exerciseId) to
+                    db.exerciseHistoryWorkouts(lifterId, exerciseId, limit = maxOf(ExerciseHistoryRules.PAGE_SIZE, restoreCount))
             }
             headerBox.removeAllViews()
             if (loaded == null) {
@@ -118,18 +134,18 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
             bodyweight = header.bodyweight
             renderHeader(host, headerBox, header, unit)
             next = firstPage.next
+            loadedCount = firstPage.entries.size
             if (firstPage.entries.isEmpty()) {
                 showFooter("No workouts with this exercise yet.")
             } else {
                 addEntries(firstPage.entries)
                 showFooter()
+                if (restoreScroll > 0) scroll.post { scroll.scrollTo(0, restoreScroll) }
             }
         }
 
-        return ScrollView(ctx).apply {
-            layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            addView(body)
-        }
+        scroll.addView(body)
+        return scroll
     }
 
     private fun renderHeader(host: HistoryHost, box: LinearLayout, h: ExerciseHistoryHeader, unit: String) {
