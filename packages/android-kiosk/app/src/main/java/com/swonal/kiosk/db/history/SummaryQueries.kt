@@ -97,7 +97,7 @@ suspend fun SwonalDatabase.historyPrCount(userId: String, fromMs: Long, untilMs:
         JOIN workout_sessions ws ON ws.id = sl.session_id
         WHERE pe.user_id = ? AND COALESCE(sl.user_id, ws.user_id) = ? AND pe.kind = '${PrLog.KIND_PR}'
           AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
-          AND ws.started_at >= ? AND ws.started_at < ?
+          AND $SUMMARY_STARTED_AT >= ? AND $SUMMARY_STARTED_AT < ?
         """.trimIndent()
     ).useStmt { s ->
         s.bindText(1, userId)
@@ -133,6 +133,21 @@ suspend fun SwonalDatabase.historyPeriodSummary(
         previous = historyPeriodStats(userId, w.previousFromMs, w.previousUntilMs)
     )
 }
+
+/**
+ * The lifter's weekly streak as of [nowMs] using [weekStart] as given (the one the summary's periods
+ * use, so the two always agree), counting only workouts started up to now like
+ * [historyWeeklyStreak]: one stamped ahead by a skewed clock doesn't count early.
+ */
+suspend fun SwonalDatabase.historyWeeklyStreakFor(userId: String, nowMs: Long, tz: TimeZone, weekStart: Int): HistoryCalendar.Streak =
+    HistoryCalendar.weeklyStreak(historyWorkoutDayKeys(userId, tz, nowMs), HistoryCalendar.dayKey(nowMs, tz), weekStart)
+
+/**
+ * ws.started_at in the exact format of [summaryIsoBound], as HistoryQueries compares it (kept
+ * private there; not restructured here), so a timestamp stored without milliseconds or with an
+ * offset (a JSON restore) lands in the same period as its workout's totals.
+ */
+private const val SUMMARY_STARTED_AT = "strftime('%Y-%m-%dT%H:%M:%fZ', ws.started_at)"
 
 /** 9999-12-31T23:59:59.999Z, as in HistoryQueries (kept private there; not restructured here). */
 private const val SUMMARY_MAX_ISO_MS = 253_402_300_799_999L

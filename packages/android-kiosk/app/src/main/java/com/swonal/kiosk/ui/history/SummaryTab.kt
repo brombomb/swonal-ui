@@ -16,9 +16,12 @@ class SummaryTab : HistoryPage {
     /** Any instant in the period shown; null = the current week/month (follows the clock). */
     private var anchorMs: Long? = null
 
+    /** The last panel shown, so switching back to this tab returns to the same scroll position. */
+    private var panel: PeriodSummaryPanel? = null
+
     override fun createView(host: HistoryHost, lifterId: String): View =
-        PeriodSummaryPanel(host, lifterId, kind, anchorMs, showKindToggle = true) { k, a ->
+        PeriodSummaryPanel(host, lifterId, kind, anchorMs, showKindToggle = true, restoreScrollY = panel?.scrollY ?: 0) { k, a ->
             kind = k
             anchorMs = a
-        }.root
+        }.also { panel = it }.root
 }

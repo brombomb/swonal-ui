@@ -182,6 +182,28 @@ class SummaryQueriesDbTest {
     }
 
     @Test
+    fun `a PR in a workout whose start was stored with an offset lands in the same week as its totals`() = runBlocking {
+        session("w0", at("2026-11-20 09:00")); set("b0", "w0", at("2026-11-20 09:05"), weight = 100)
+        // A JSON restore kept Mon Nov 30 00:30 New York as "-05:00" text, which sorts before the week's UTC bound.
+        exec("INSERT INTO workout_sessions(id, user_id, started_at, updated_at_ms) VALUES ('wo', '$alex', '2026-11-30T00:30:00-05:00', 0)")
+        set("b1", "wo", at("2026-11-30 00:35"), weight = 110)
+        rebuildPrLog()
+        val thisWeek = week(now)
+        assertEquals(1, db.historyPeriodStats(alex, thisWeek.startMs, thisWeek.endMs).totals.workouts)
+        assertEquals(1, db.historyPrCount(alex, thisWeek.startMs, thisWeek.endMs))
+    }
+
+    @Test
+    fun `streak with the summary's week start ignores a workout stamped after now`() = runBlocking {
+        session("s1", at("2026-11-25 09:00")); set("s1a", "s1", at("2026-11-25 09:05"))
+        // Stamped tomorrow by a clock running ahead: this week has no workout yet.
+        session("s2", at("2026-12-05 09:00")); set("s2a", "s2", at("2026-12-05 09:05"))
+        assertEquals(HistoryCalendar.Streak(1, 1), db.historyWeeklyStreakFor(alex, now, ny, Calendar.MONDAY))
+        // Its own week start is used as given: on Sunday weeks, Nov 25 and Dec 5 are still different weeks.
+        assertEquals(HistoryCalendar.Streak(1, 1), db.historyWeeklyStreakFor(alex, now, ny, Calendar.SUNDAY))
+    }
+
+    @Test
     fun `window compares a past or future period whole`() {
         val now = at("2026-12-04 10:00")
         val past = week(at("2026-11-10 12:00"))

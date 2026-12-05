@@ -15,7 +15,7 @@ import com.swonal.kiosk.db.history.PeriodStats
 import com.swonal.kiosk.db.history.PeriodSummary
 import com.swonal.kiosk.db.history.SummaryRules
 import com.swonal.kiosk.db.history.historyPeriodSummary
-import com.swonal.kiosk.db.history.historyWorkoutDayKeys
+import com.swonal.kiosk.db.history.historyWeeklyStreakFor
 import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.history.HistoryCalendar.PeriodKind
 import com.swonal.kiosk.model.Units
@@ -35,15 +35,21 @@ import java.util.Locale
 import java.util.TimeZone
 
 /** Summary sub-screen (design §6): one week/month opened from elsewhere in History, with arrows to step. */
-class PeriodSummaryScreen(private val kind: PeriodKind, private val anchorMs: Long) : HistoryPage {
+class PeriodSummaryScreen(private var kind: PeriodKind, private var anchorMs: Long?) : HistoryPage {
     override val title: String = when (kind) {
         PeriodKind.WEEK -> "Week summary"
         PeriodKind.MONTH -> "Month summary"
         PeriodKind.YEAR -> "Year summary"
     }
 
+    /** The last panel shown; Back returns to this same object, so its period and scroll come back too. */
+    private var panel: PeriodSummaryPanel? = null
+
     override fun createView(host: HistoryHost, lifterId: String): View =
-        PeriodSummaryPanel(host, lifterId, kind, anchorMs, showKindToggle = false).root
+        PeriodSummaryPanel(host, lifterId, kind, anchorMs, showKindToggle = false, restoreScrollY = panel?.scrollY ?: 0) { k, a ->
+            kind = k
+            anchorMs = a
+        }.also { panel = it }.root
 }
 
 /**
@@ -60,6 +66,8 @@ internal class PeriodSummaryPanel(
     private var kind: PeriodKind,
     private var anchorMs: Long?,
     private val showKindToggle: Boolean,
+    /** Scroll position to restore once the first load has drawn (0 = top). */
+    private var restoreScrollY: Int = 0,
     private val onChange: (PeriodKind, Long?) -> Unit = { _, _ -> }
 ) {
     private val ctx = host.context
@@ -84,7 +92,15 @@ internal class PeriodSummaryPanel(
     }
     private val body = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
 
-    val root: View = ScrollView(ctx).apply {
+    private val scroller = ScrollView(ctx)
+
+    /**
+     * Where the user has scrolled to, so a page shown again can come back to the same place. Still
+     * the position to restore if this panel was replaced before its first load drew.
+     */
+    val scrollY: Int get() = if (restoreScrollY > 0) restoreScrollY else scroller.scrollY
+
+    val root: View = scroller.apply {
         layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         isFillViewport = true
         addView(LinearLayout(ctx).apply {
@@ -148,8 +164,7 @@ internal class PeriodSummaryPanel(
         host.scope.launch {
             val loaded = try {
                 withContext(Dispatchers.IO) {
-                    val streak = HistoryCalendar.weeklyStreak(db.historyWorkoutDayKeys(lifterId, tz), HistoryCalendar.dayKey(now, tz), ws)
-                    db.historyPeriodSummary(lifterId, period, now, tz) to streak
+                    db.historyPeriodSummary(lifterId, period, now, tz) to db.historyWeeklyStreakFor(lifterId, now, tz, ws)
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -163,6 +178,9 @@ internal class PeriodSummaryPanel(
                 body.addView(mutedText("Couldn't load this summary.", 14f).apply { setPadding(0, host.dp(24), 0, 0) })
             } else {
                 renderBody(loaded.first, loaded.second)
+                val y = restoreScrollY
+                restoreScrollY = 0
+                if (y > 0) scroller.post { scroller.scrollTo(0, y) }
             }
         }
     }
