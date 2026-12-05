@@ -199,6 +199,27 @@ describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
     expect(byId.get(`sync-lifter-partner-${stamp}`)?.userId).toBe(DEFAULT_USERS.USER_TWO_ID);
     expect(byId.get(`sync-lifter-old-${stamp}`)?.userId).toBeNull();
     expect(byId.get(`sync-lifter-null-${stamp}`)?.userId).toBeNull();
+
+    // A re-push fills in a lifter the server never stored, but never replaces a stored one.
+    const again = await fetch(`${baseUrl}/api/sync/push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'tonal-test-lifter',
+        setLogs: [
+          set(`sync-lifter-old-${stamp}`, { userId: DEFAULT_USERS.USER_TWO_ID }),
+          set(`sync-lifter-partner-${stamp}`, { userId: DEFAULT_USERS.USER_ONE_ID }),
+        ],
+      }),
+    });
+    expect(again.status).toBe(200);
+    const stored = await prisma.setLog.findMany({
+      where: { id: { in: [`sync-lifter-old-${stamp}`, `sync-lifter-partner-${stamp}`] } },
+      select: { id: true, userId: true },
+    });
+    const storedById = new Map(stored.map((l) => [l.id, l.userId]));
+    expect(storedById.get(`sync-lifter-old-${stamp}`)).toBe(DEFAULT_USERS.USER_TWO_ID);
+    expect(storedById.get(`sync-lifter-partner-${stamp}`)).toBe(DEFAULT_USERS.USER_TWO_ID);
   });
 
   it('persists MCP queued workouts while Tonal is offline and delivers via pull & /ws/sync', async () => {

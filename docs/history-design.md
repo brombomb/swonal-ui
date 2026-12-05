@@ -186,8 +186,9 @@ would never reach the server or other devices.
   pull never replaces a recorded one (`ON CONFLICT … SET user_id = COALESCE(set_logs.user_id, pulled)`).
 - **The server trusts a pushed set's lifter**, like every other pushed field: the sync API has one
   trust level (an authorized kiosk on the home network), and the server keeps no partner list for a
-  synced session to check against. A lifter is stored only when a set is first created, and a kiosk
-  never replaces a lifter it already recorded.
+  synced session to check against. The server stores a lifter when a set is created and fills in
+  one it never stored on a later push, but never replaces a stored lifter; neither does a kiosk.
+  The REST set route (`POST /sessions/:id/sets`) does refuse a `userId` that isn't a live user.
 - **Server columns** are nullable so `prisma db push` (run by Docker on start) adds them without
   data loss. If brombomb/swonal-ui#103 lands first, use its startup column helper too.
   Outside Docker (no `db push`), the startup helper adds them; if adding `SetLog.userId` fails,

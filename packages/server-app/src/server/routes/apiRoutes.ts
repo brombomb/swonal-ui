@@ -810,6 +810,17 @@ const PUBLIC_USER_SELECT = {
         res.status(404).json({ error: 'Workout session not found' });
         return;
       }
+      // SetLog.userId has no foreign key: refuse an unknown or deleted lifter before writing anything.
+      if (parsed.userId) {
+        const lifter = await prisma.user.findFirst({
+          where: { id: parsed.userId, deletedAt: null },
+          select: { id: true },
+        });
+        if (!lifter) {
+          res.status(400).json({ error: 'Unknown userId for this set' });
+          return;
+        }
+      }
 
       const activeState = sessionCoordinator.getState();
       // The coordinator's active user only lifts in the coordinator's active session; a set posted

@@ -229,6 +229,24 @@ describe('Milestone 3: MCP Server Layer, HTTP SSE, REST API, & Partner Rotation'
     expect(await overload(DEFAULT_USERS.USER_TWO_ID)).toBe(40);
     expect(await overload(DEFAULT_USERS.USER_ONE_ID)).toBe(55);
 
+    // An unknown lifter is refused before anything is written.
+    const volumeBefore = (await prisma.workoutSession.findUniqueOrThrow({ where: { id: session.id } })).totalVolume;
+    const unknownResp = await fetch(`${baseUrl}/api/sessions/${session.id}/sets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        userId: '00000000-0000-4000-8000-000000000000',
+        exerciseId: bench.id,
+        setNumber: 3,
+        mode: 'standard',
+        weightLb: 50,
+        repsCompleted: 5,
+      }),
+    });
+    expect(unknownResp.status).toBe(400);
+    expect(await prisma.setLog.count({ where: { sessionId: session.id } })).toBe(2);
+    expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id: session.id } })).totalVolume).toBe(volumeBefore);
+
     // A newer session (USER_TWO) becomes the active one; a set posted to Alex's older session
     // without a userId belongs to Alex, not to the coordinator's active user.
     sessionCoordinator.setPartnerMode(false);
