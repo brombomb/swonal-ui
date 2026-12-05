@@ -38,7 +38,6 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import java.io.Closeable
 import java.io.File
-import java.util.Calendar
 import java.util.UUID
 
 /**
@@ -596,7 +595,8 @@ class SwonalDatabase(
         themeMode: String = "dark",
         weightUnit: String = "LB",
         preferredMusicProvider: String = "spotify",
-        weekStart: Int = Calendar.getInstance().firstDayOfWeek
+        /** A java.util.Calendar day; null (the default) = none stored, so each device shows its region's. */
+        weekStart: Int? = null
     ): User = withTx { c ->
         val id = UUID.randomUUID().toString()
         val nowMs = System.currentTimeMillis()
@@ -619,7 +619,7 @@ class SwonalDatabase(
             s.bindText(8, nowIso)
             s.bindText(9, nowIso)
             s.bindLong(10, nowMs)
-            s.bindInt(11, weekStart)
+            bindNullableLong(s, 11, weekStart?.toLong())
             s.step()
         }
         User(id, name, avatarColor, preferredMusicProvider, themeMode, accentColor, weightUnit, nowIso, nowIso, weekStart)
@@ -1508,7 +1508,8 @@ class SwonalDatabase(
     suspend fun markSessionCompleted(sessionId: String): WorkoutSession? = withTx { c ->
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
-        // A deleted workout isn't stamped finished; the row is still returned so the caller clears it if active.
+        // A deleted workout isn't finished: it isn't stamped, and it's returned as missing (null), so
+        // no completion event or hook runs for it. The engine still clears it if it was active.
         c.prepare(
             "UPDATE workout_sessions SET completed_at = COALESCE(completed_at, ?), updated_at_ms = ?, dirty_sync = 1 WHERE id = ? AND deleted_at_ms IS NULL"
         ).useStmt { s ->
@@ -1522,7 +1523,7 @@ class SwonalDatabase(
             SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, ws.total_volume, wt.name
             FROM workout_sessions ws
             LEFT JOIN workout_templates wt ON wt.id = ws.template_id
-            WHERE ws.id = ?
+            WHERE ws.id = ? AND ws.deleted_at_ms IS NULL
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, sessionId)
