@@ -141,6 +141,49 @@ class WeekStartSaveTest {
         // A tie takes the database row.
         assertEquals(Calendar.SUNDAY, repo.mergeRefreshedUsers(readSunday, listOf(at(Calendar.MONDAY, 1_000))).single().weekStart)
 
+        // Saves back to back (same millisecond or not) get strictly newer revisions, so a refresh
+        // that read Sunday just before a Monday save can't tie with it and keep Sunday.
+        repo.localEngine.updateUser(uid, weekStart = Calendar.SUNDAY)
+        val readBeforeSave = repo.localEngine.listUsers()
+        val saved = repo.localEngine.updateUser(uid, weekStart = Calendar.MONDAY)!!
+        assertTrue(
+            IsoTime.parseUtcMs(saved.updatedAt) > IsoTime.parseUtcMs(readBeforeSave.first { it.id == uid }.updatedAt)
+        )
+        assertEquals(Calendar.MONDAY, repo.mergeRefreshedUsers(readBeforeSave, listOf(saved)).first { it.id == uid }.weekStart)
+        var last = IsoTime.parseUtcMs(saved.updatedAt)
+        repeat(20) { i ->
+            val next = IsoTime.parseUtcMs(repo.localEngine.updateUser(uid, weekStart = Calendar.SUNDAY + i % 2)!!.updatedAt)
+            assertTrue(next > last)
+            last = next
+        }
+
+        // A save's callback that runs after a refresh already published a newer row (Monday saved,
+        // then a later sync winner Saturday is refreshed in, then Monday's callback publishes):
+        // the older Monday doesn't replace Saturday on screen or in the cache.
+        val mondaySave = repo.localEngine.updateUser(uid, weekStart = Calendar.MONDAY)!!
+        repo.localEngine.updateUser(uid, weekStart = Calendar.SATURDAY)
+        repo.refreshAppState()
+        assertEquals(Calendar.SATURDAY, repo.uiStateFlow.value.activeUser?.weekStart)
+        repo.updateUserInState(mondaySave)
+        assertEquals(Calendar.SATURDAY, repo.uiStateFlow.value.activeUser?.weekStart)
+        repo.refreshAppState()
+        assertEquals(Calendar.SATURDAY, repo.uiStateFlow.value.activeUser?.weekStart)
+        // A newer save still publishes.
+        repo.updateUserInState(repo.localEngine.updateUser(uid, weekStart = Calendar.SUNDAY)!!)
+        assertEquals(Calendar.SUNDAY, repo.uiStateFlow.value.activeUser?.weekStart)
+
+        // Any other profile update goes through the same guard: a theme change whose callback is
+        // delayed past a newer Monday save and a refresh doesn't put Sunday (or the old theme) back.
+        val themeBefore = repo.uiStateFlow.value.activeUser!!.themeMode
+        val delayedTheme = repo.localEngine.updateUser(uid, themeMode = if (themeBefore == "light") "dark" else "light")!!
+        val mondayAfter = repo.localEngine.updateUser(uid, weekStart = Calendar.MONDAY)!!
+        repo.refreshAppState()
+        repo.updateUserInState(delayedTheme)
+        assertEquals(Calendar.MONDAY, repo.uiStateFlow.value.activeUser?.weekStart)
+        assertEquals(mondayAfter.updatedAt, repo.uiStateFlow.value.activeUser?.updatedAt)
+        // The theme change itself is in the newer row, so it isn't lost.
+        assertEquals(delayedTheme.themeMode, repo.uiStateFlow.value.activeUser?.themeMode)
+
         // End to end: a save, then a refresh, shows (and caches) what the database holds.
         val done = CountDownLatch(1)
         repo.setWeekStart(uid, Calendar.MONDAY) { done.countDown() }
