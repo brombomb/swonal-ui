@@ -205,13 +205,53 @@ class HistoryEditGuardTest {
     }
 
     @Test
-    fun `createSession fails, without activating, when its workout is deleted first`() = runBlocking {
+    fun `createSession fails, without activating or switching lifter, when its workout is deleted first`() = runBlocking {
         val f = fixture()
         val current = f.startWorkout()
+        val blair = f.db.createUser("Blair").id
         f.engine.afterSessionCreatedForTest = { id -> f.db.deleteHistoryWorkout(id, activeSessionId = current) }
-        val thrown = runCatching { f.engine.createSession(f.alex) }.exceptionOrNull()
+        val thrown = runCatching { f.engine.createSession(blair) }.exceptionOrNull()
         assertTrue(thrown is WorkoutDeletedException)
         assertEquals(current, f.engine.getSessionState().activeSessionId)
+        assertEquals(f.alex, f.engine.getSessionState().activeUserId)
+        assertEquals(f.alex, f.db.getSetting(LocalWorkoutEngine.SETTING_ACTIVE_USER_ID))
+    }
+
+    @Test
+    fun `a started workout and its lifter become active together`() = runBlocking {
+        val f = fixture()
+        f.startWorkout()
+        val blair = f.db.createUser("Blair").id
+        val seen = mutableListOf<Pair<String, String?>>()
+        f.engine.beforeSessionStatePublishForTest = {
+            val s = f.engine.getSessionState()
+            seen += s.activeUserId to s.activeSessionId
+        }
+        val created = f.engine.createSession(blair).id
+        f.engine.beforeSessionStatePublishForTest = null
+        // One state change: never Blair with the old workout.
+        assertEquals(listOf(blair to created), seen)
+        assertEquals(blair, f.db.getSetting(LocalWorkoutEngine.SETTING_ACTIVE_USER_ID))
+    }
+
+    @Test
+    fun `a restore puts the lifter back with the workout, never over a newer start`() = runBlocking {
+        val f = fixture()
+        val shown = f.startWorkout()
+        val blair = f.db.createUser("Blair").id
+        val created = f.engine.createSession(blair).id
+        assertTrue(f.engine.restoreActiveSessionIfStill(created, shown, f.alex))
+        assertEquals(shown, f.engine.getSessionState().activeSessionId)
+        assertEquals(f.alex, f.engine.getSessionState().activeUserId)
+        assertEquals(f.alex, f.db.getSetting(LocalWorkoutEngine.SETTING_ACTIVE_USER_ID))
+
+        // A stale restore (another start took over) changes neither the workout nor the lifter.
+        val stale = f.engine.createSession(blair).id
+        val newer = f.engine.createSession(blair).id
+        assertFalse(f.engine.restoreActiveSessionIfStill(stale, shown, f.alex))
+        assertEquals(newer, f.engine.getSessionState().activeSessionId)
+        assertEquals(blair, f.engine.getSessionState().activeUserId)
+        assertEquals(blair, f.db.getSetting(LocalWorkoutEngine.SETTING_ACTIVE_USER_ID))
     }
 
     @Test

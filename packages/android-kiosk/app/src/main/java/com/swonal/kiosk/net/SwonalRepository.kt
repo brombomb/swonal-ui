@@ -3791,8 +3791,8 @@ class SwonalRepository(
             if (session == null) {
                 // No new workout (History deleted it before it became active, or the database
                 // failed): publishing the routine would log its sets into the workout still active.
-                // Put back the lifter the start may already have switched to, and stop.
-                restoreActiveUser(before)
+                // Stop. The lifter only switches with the activation, so nothing needs putting back
+                // (and putting it back here could undo a newer start).
                 if (exerciseChangeSeq.get() == request && !_uiStateFlow.value.authRequired) {
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage(WORKOUT_NOT_STARTED))
                 }
@@ -3858,15 +3858,9 @@ class SwonalRepository(
      * workout History deleted meanwhile isn't made active again (no workout is active then).
      */
     private suspend fun restoreActiveSession(before: SharedSessionState, createdId: String) {
-        if (localEngine.restoreActiveSessionIfStill(createdId, before.activeSessionId)) restoreActiveUser(before)
+        // The lifter goes back in the same step, and only if no newer start has taken over.
+        localEngine.restoreActiveSessionIfStill(createdId, before.activeSessionId, before.activeUserId)
         runCatching { localEngine.discardUnusedSession(createdId) }
-    }
-
-    /** Puts back the active lifter of [before] if a workout start changed it. */
-    private suspend fun restoreActiveUser(before: SharedSessionState) {
-        if (before.activeUserId.isNotBlank() && before.activeUserId != localEngine.getSessionState().activeUserId) {
-            runCatching { localEngine.setActiveUser(before.activeUserId) }
-        }
     }
 
     fun selectFreeExercise(exercise: Exercise) {

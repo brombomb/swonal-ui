@@ -140,11 +140,26 @@ class LocalWorkoutEngine(
     suspend fun setActiveUser(userId: String): SharedSessionState {
         val user = db.getUserById(userId) ?: return getSessionState()
         db.setSetting(SETTING_ACTIVE_USER_ID, user.id)
-        return updateSessionState {
-            val idx = partnerUserIds.indexOf(user.id).let { if (it >= 0) it else 0 }
-            copy(activeUserId = user.id, activePartnerIndex = idx)
-        }
+        return updateSessionState { withActiveUser(user.id) }
     }
+
+    private fun SharedSessionState.withActiveUser(userId: String): SharedSessionState {
+        val idx = partnerUserIds.indexOf(userId).let { if (it >= 0) it else 0 }
+        return copy(activeUserId = userId, activePartnerIndex = idx)
+    }
+
+    /**
+     * Makes [sessionId] the active workout and, if given, [userId] the active lifter, in one state
+     * change under the guard: no one sees the lifter switched without the workout. The caller has
+     * already saved [userId] as the active lifter (see activateSessionIfLive).
+     */
+    internal fun activateWorkout(sessionId: String?, exerciseId: String?, userId: String?): SharedSessionState =
+        activeWorkoutGuard.activating {
+            updateSessionState {
+                val s = if (userId != null) withActiveUser(userId) else this
+                s.copy(activeSessionId = sessionId, activeExerciseId = exerciseId ?: s.activeExerciseId)
+            }
+        }
 
     fun setPartnerMode(enabled: Boolean, partnerUserIds: List<String>? = null): SharedSessionState {
         return updateSessionState {
@@ -441,9 +456,9 @@ class LocalWorkoutEngine(
     suspend fun createSession(userId: String, templateId: String? = null): WorkoutSession {
         val sess = db.createSession(userId, templateId)
         afterSessionCreatedForTest?.invoke(sess.id)
-        setActiveUser(userId)
-        // Only if History hasn't deleted it meanwhile: a deleted workout is never made active.
-        if (!activateSessionIfLive(sess.id)) throw WorkoutDeletedException(sess.id)
+        // Only if History hasn't deleted it meanwhile: a deleted workout is never made active. The
+        // lifter switches in the same step, so a refused start leaves the lifter as it was too.
+        if (!activateSessionIfLive(sess.id, userId = userId)) throw WorkoutDeletedException(sess.id)
         return sess
     }
 

@@ -20,6 +20,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.File
@@ -335,6 +336,10 @@ class RoutineLogAdvanceTest {
             repo.localDb.deleteHistoryWorkout(id, activeSessionId = sessionId)
             deleted.complete(id)
         }
+        // Never switched to the new lifter, not even for a moment: there is nothing to put back, so a
+        // failed start can't put an old lifter back over a newer start.
+        val lifters = java.util.Collections.synchronizedList(mutableListOf<String>())
+        repo.localEngine.beforeSessionStatePublishForTest = { lifters += repo.localEngine.getSessionState().activeUserId }
         repo.startWorkoutTemplate(
             WorkoutTemplate(
                 id = "",
@@ -354,7 +359,9 @@ class RoutineLogAdvanceTest {
 
         val state = repo.localEngine.getSessionState()
         assertEquals(sessionId, state.activeSessionId, "the workout shown stays active")
-        assertEquals(alexId, state.activeUserId, "the lifter the start switched to is put back")
+        repo.localEngine.beforeSessionStatePublishForTest = null
+        assertEquals(alexId, state.activeUserId, "the lifter never switched")
+        assertFalse(taylor.id in lifters, "the new lifter was never active")
         assertTrue(newId != state.activeSessionId)
         assertEquals("Bench", repo.uiStateFlow.value.activeTemplateName, "the new routine isn't published")
         assertEquals(3, repo.uiStateFlow.value.routineSteps.size)

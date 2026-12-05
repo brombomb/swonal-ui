@@ -53,28 +53,45 @@ fun LocalWorkoutEngine.holdActiveWorkout(): Pair<ActiveWorkoutGuard.Hold, Shared
 fun LocalWorkoutEngine.holdWorkout(sessionId: String?): ActiveWorkoutGuard.Hold = activeWorkoutGuard.hold(sessionId)
 
 /**
- * Makes [sessionId] the active workout unless History deleted it (or it doesn't exist), in one step
- * with History edits. Returns whether it is active now.
+ * Makes [sessionId] the active workout, and [userId] (if it names a lifter) the active lifter,
+ * unless History deleted the workout (or it doesn't exist): in one step with History edits and with
+ * other activations. A refusal changes nothing. Returns whether it is active now.
  */
-suspend fun LocalWorkoutEngine.activateSessionIfLive(sessionId: String, exerciseId: String? = null): Boolean =
-    db.withDb { c ->
+suspend fun LocalWorkoutEngine.activateSessionIfLive(
+    sessionId: String,
+    exerciseId: String? = null,
+    userId: String? = null,
+): Boolean {
+    val user = userId?.let { db.getUserById(it) }
+    return db.withTx { c ->
         activeWorkoutGuard.activating {
             if (!isLiveWorkoutUnlocked(c, sessionId)) return@activating false
-            setActiveSession(sessionId, exerciseId)
+            user?.let { db.setSettingUnlocked(c, LocalWorkoutEngine.SETTING_ACTIVE_USER_ID, it.id) }
+            activateWorkout(sessionId, exerciseId, user?.id)
             true
         }
     }
+}
 
 /**
- * Puts [restoreTo] back as the active workout if [current] is still the active one, in one step
- * with History edits. A workout History deleted meanwhile (or that doesn't exist) isn't made active
- * again: no workout is active then. Returns whether [current] was still active (and so was replaced).
+ * Puts [restoreTo] back as the active workout, and [restoreUserId] (if it names a lifter) as the
+ * active lifter, if [current] is still the active workout: in one step with History edits and with
+ * other activations, so it never overwrites a newer start. A workout History deleted meanwhile (or
+ * that doesn't exist) isn't made active again: no workout is active then. Returns whether [current]
+ * was still active (and so was replaced).
  */
-suspend fun LocalWorkoutEngine.restoreActiveSessionIfStill(current: String, restoreTo: String?): Boolean =
-    db.withDb { c ->
+suspend fun LocalWorkoutEngine.restoreActiveSessionIfStill(
+    current: String,
+    restoreTo: String?,
+    restoreUserId: String? = null,
+): Boolean {
+    val user = restoreUserId?.takeIf { it.isNotBlank() }?.let { db.getUserById(it) }
+    return db.withTx { c ->
         activeWorkoutGuard.activating {
             if (getSessionState().activeSessionId != current) return@activating false
-            setActiveSession(restoreTo?.takeIf { isLiveWorkoutUnlocked(c, it) })
+            user?.let { db.setSettingUnlocked(c, LocalWorkoutEngine.SETTING_ACTIVE_USER_ID, it.id) }
+            activateWorkout(restoreTo?.takeIf { isLiveWorkoutUnlocked(c, it) }, null, user?.id)
             true
         }
     }
+}
