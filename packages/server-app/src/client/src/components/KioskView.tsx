@@ -87,7 +87,7 @@ import { PostWorkoutSummaryModal } from './PostWorkoutSummaryModal';
 import { RepCountDialog } from './RepCountDialog';
 import { MusicPickerDialog } from './MusicPickerDialog';
 import { RoutineListControls, useRoutineSort } from './RoutineListControls';
-import { isArchived, setRoutineArchived, visibleRoutines } from '../utils/routineList';
+import { archiveRoutine, isArchived, visibleRoutines } from '../utils/routineList';
 import {
   AiCoachPublicConfig,
   CoachSuggestedAction,
@@ -256,6 +256,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
   const [routineUserFilter, setRoutineUserFilter] = useState<string>('ACTIVE');
   const [routineSort, setRoutineSort] = useRoutineSort();
   const [showArchivedRoutines, setShowArchivedRoutines] = useState(false);
+  const [routineArchiveError, setRoutineArchiveError] = useState<string | null>(null);
   const [exerciseSearch, setExerciseSearch] = useState('');
   const [muscleFilter, setMuscleFilter] = useState<string>('ALL');
   const [accessoryFilter, setAccessoryFilter] = useState<string>('ALL');
@@ -2591,6 +2592,11 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                   ))}
               </select>
             </div>
+            {routineArchiveError && (
+              <p role="alert" className="text-sm font-bold rounded-2xl px-4 py-3 bg-red-500/15 border border-red-500/40 text-red-300">
+                {routineArchiveError}
+              </p>
+            )}
             {listedTemplates.length === 0 && (
               <p className="text-sm opacity-70 elevated-pill rounded-2xl p-4">
                 {showArchivedRoutines
@@ -2639,7 +2645,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                       type="button"
                       onClick={() => {
                         void (async () => {
-                          if (await setRoutineArchived(tpl.id, !isArchived(tpl))) await refreshBootstrap();
+                          setRoutineArchiveError(null);
+                          setRoutineArchiveError(await archiveRoutine(tpl.id, !isArchived(tpl), refreshBootstrap));
                         })();
                       }}
                       className="elevated-pill px-4 py-3 rounded-xl text-sm font-bold flex items-center gap-1.5"

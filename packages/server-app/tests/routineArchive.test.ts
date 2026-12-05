@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { PrismaClient } from '@prisma/client';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_USERS } from '../prisma/seed';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
@@ -18,6 +18,8 @@ import {
   sortRoutines as serverSortRoutines,
 } from '../src/server/services/routineList';
 import {
+  applyCompletedSession,
+  archiveRoutine,
   loadRoutineSort,
   ROUTINE_SORT_STORAGE_KEY,
   saveRoutineSort,
@@ -99,6 +101,44 @@ describe('Routine sort orders (server and web share them)', () => {
     expect(names(visibleRoutines(list, { archivedView: true, sort: 'name' }))).toEqual(['bravo']);
   });
 
+  it('a completed session moves its routine\'s lastCompletedAt forward right away', () => {
+    const list = [
+      { id: 'a', lastCompletedAt: '2026-12-01T10:00:00.000Z' },
+      { id: 'b', lastCompletedAt: null },
+    ];
+    const done = applyCompletedSession(list, { templateId: 'b', completedAt: '2026-12-05T10:00:00.000Z' });
+    expect(done.map((t) => t.lastCompletedAt)).toEqual(['2026-12-01T10:00:00.000Z', '2026-12-05T10:00:00.000Z']);
+    // So "Recently done" puts it first.
+    const named = done.map((t) => ({ ...t, name: t.id, createdAt: '2026-11-01T00:00:00.000Z' }));
+    expect(names(clientSortRoutines(named, 'recent'))).toEqual(['b', 'a']);
+    // An older completion, a free lift (no routine) or no completion time changes nothing.
+    expect(applyCompletedSession(list, { templateId: 'a', completedAt: '2026-11-01T10:00:00.000Z' })).toBe(list);
+    expect(applyCompletedSession(list, { templateId: null, completedAt: '2026-12-05T10:00:00.000Z' })).toBe(list);
+    expect(applyCompletedSession(list, { templateId: 'b', completedAt: null })).toBe(list);
+    expect(applyCompletedSession(list, null)).toBe(list);
+  });
+
+  describe('archiveRoutine (web Archive / Unarchive buttons)', () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('refreshes on success and reports nothing', async () => {
+      const fetchMock = vi.fn(async () => new Response('{}', { status: 200 }));
+      vi.stubGlobal('fetch', fetchMock);
+      const refresh = vi.fn(async () => {});
+      expect(await archiveRoutine('t1', true, refresh)).toBeNull();
+      expect(fetchMock).toHaveBeenCalledWith('/api/templates/t1/archive', { method: 'POST' });
+      expect(refresh).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns a message when the request fails or is refused, without refreshing', async () => {
+      const refresh = vi.fn(async () => {});
+      vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 500 })));
+      expect(await archiveRoutine('t1', true, refresh)).toMatch(/Could not archive/);
+      vi.stubGlobal('fetch', vi.fn(async () => { throw new Error('offline'); }));
+      expect(await archiveRoutine('t1', false, refresh)).toMatch(/Could not restore/);
+      expect(refresh).not.toHaveBeenCalled();
+    });
+  });
 });
 
 describe('Routine archive: REST, sync and MCP', () => {

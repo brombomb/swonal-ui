@@ -1,4 +1,4 @@
-import type { WorkoutTemplate } from '../types';
+import type { WorkoutSession, WorkoutTemplate } from '../types';
 
 /**
  * Routine list helpers for every web view that lists saved routines (Kiosk library, Companion
@@ -87,6 +87,45 @@ export function visibleRoutines<T extends Sortable & Pick<WorkoutTemplate, 'arch
     list.filter((t) => isArchived(t) === opts.archivedView),
     opts.sort
   );
+}
+
+/**
+ * Archives or restores, then runs `refresh` when it worked. Returns null on success, else a message
+ * to show, so a failed request is never silent and the lifter can try again.
+ */
+export async function archiveRoutine(
+  templateId: string,
+  archived: boolean,
+  refresh: () => Promise<void>
+): Promise<string | null> {
+  if (await setRoutineArchived(templateId, archived)) {
+    await refresh();
+    return null;
+  }
+  return archived ? 'Could not archive the routine. Try again.' : 'Could not restore the routine. Try again.';
+}
+
+/**
+ * The routine list after `session` was completed: its routine's lastCompletedAt moves to the
+ * session's completedAt (when later), so "Recently done" and "Last done" are right without waiting
+ * for the next full refresh. Same list back when nothing changes.
+ */
+export function applyCompletedSession<T extends Pick<WorkoutTemplate, 'id' | 'lastCompletedAt'>>(
+  templates: T[],
+  session: Pick<WorkoutSession, 'templateId' | 'completedAt'> | null | undefined
+): T[] {
+  const templateId = session?.templateId;
+  const doneMs = ms(session?.completedAt);
+  if (!templateId || Number.isNaN(doneMs)) return templates;
+  let changed = false;
+  const next = templates.map((t) => {
+    if (t.id !== templateId) return t;
+    const prevMs = ms(t.lastCompletedAt);
+    if (!Number.isNaN(prevMs) && prevMs >= doneMs) return t;
+    changed = true;
+    return { ...t, lastCompletedAt: session!.completedAt };
+  });
+  return changed ? next : templates;
 }
 
 /** POST /api/templates/:id/archive or /unarchive (server and kiosk). True when it worked. */
