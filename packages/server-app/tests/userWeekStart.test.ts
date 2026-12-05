@@ -49,6 +49,27 @@ describe('User weekStart sync', () => {
     expect((await push({ weekStart: 9, updatedAtMs: Date.now() + 2000 })).status).toBe(400);
   });
 
+  it('a lifter profile snapshot creates a missing profile with its week start, and never changes one it has', async () => {
+    const snapshotId = `week-start-snapshot-${Date.now()}`;
+    const pushSnapshot = (weekStart: number) =>
+      fetch(`${baseUrl}/api/sync/push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'week-start-test',
+          lifterProfiles: [{ id: snapshotId, name: 'Snapshot', weekStart, updatedAtMs: Date.now() }],
+        }),
+      });
+    try {
+      expect((await pushSnapshot(3)).status).toBe(200);
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: snapshotId } })).weekStart).toBe(3);
+      expect((await pushSnapshot(5)).status).toBe(200);
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: snapshotId } })).weekStart).toBe(3);
+    } finally {
+      await prisma.user.delete({ where: { id: snapshotId } }).catch(() => {});
+    }
+  });
+
   it('PATCH /api/users/:id sets it, keeps it when omitted or null, and rejects out-of-range days', async () => {
     // Its own user, so the test also passes when run alone (-t).
     await prisma.user.upsert({
