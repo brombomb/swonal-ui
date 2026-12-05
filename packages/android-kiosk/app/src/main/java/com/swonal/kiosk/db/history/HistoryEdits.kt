@@ -8,7 +8,13 @@ import com.swonal.kiosk.model.Units
 // Editing and deleting history (docs/history-design.md §13), kiosk data side (PR 14a).
 // Rules every operation here follows:
 //  - the workout in progress is never changed. It is read inside the transaction, just before the
-//    write, so a workout that became active while the change waited for the database is refused;
+//    write, so a workout that became active while the change waited for the database is refused.
+//    TODO(PR 15): the DB mutex does not serialize LocalWorkoutEngine.setActiveSession (it uses the
+//    engine's own state lock), so a workout can still become active between this check and the
+//    write, and a failed routine switch's recovery (SwonalRepository.restoreActiveSession) can make
+//    a workout active again after History deleted it. PR 15 must not offer edits while a routine
+//    switch is in flight, the restore must refuse a deleted workout (no active workout instead), and
+//    tests must cover a mutation overlapping an active-session change and a restore after deletion;
 //  - deletions are marks (deleted_at_ms), never row deletes, and undo clears only its own mark;
 //  - every change rebuilds the PR log of each affected (lifter, exercise), so deleting a PR set
 //    restores the earlier record;
