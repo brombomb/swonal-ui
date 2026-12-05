@@ -77,6 +77,24 @@ class PrLogDbTest {
     }
 
     @Test
+    fun `events in the same millisecond list in replay order`() = runBlocking {
+        val f = fixture()
+        val ts = com.swonal.kiosk.util.IsoTime.formatUtc(1_000L)
+        fun set(id: String, weightLb: Double) = StoredSetLogSyncRecord(
+            id = id, sessionId = f.session, exerciseId = f.ex, weightLb = weightLb, repsCompleted = 5,
+            volumeLb = weightLb * 5, timestamp = ts, updatedAtMs = 1, userId = f.alex
+        )
+        f.db.applyPulledSync(SyncPullResponse(setLogs = listOf(set("set-a", 40.0), set("set-b", 50.0))))
+        // Event ids are random: make the pr's sort before the first's, so only set_log_id orders them.
+        f.db.exec("UPDATE pr_events SET id = 'z' WHERE set_log_id = 'set-a'")
+        f.db.exec("UPDATE pr_events SET id = '0' WHERE set_log_id = 'set-b'")
+        val expected = listOf("set-a" to PrLog.KIND_FIRST, "set-b" to PrLog.KIND_PR)
+        assertEquals(expected, f.db.prEventsForSession(f.session).map { it.setLogId to it.kind })
+        assertEquals(expected, f.db.prEventsForLifter(f.alex, 0L, Long.MAX_VALUE, includeFirsts = true).map { it.setLogId to it.kind })
+        f.db.close()
+    }
+
+    @Test
     fun `each lifter has their own record in a partner workout`() = runBlocking {
         val f = fixture()
         f.log(f.alex, 100.0, 5)
