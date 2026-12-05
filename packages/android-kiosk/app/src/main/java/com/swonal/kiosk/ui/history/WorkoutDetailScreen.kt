@@ -46,8 +46,13 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
         const val TAG = "WorkoutDetail"
     }
 
+    /** This page lives on the back stack, so Back from an exercise returns to where the lifter had scrolled. */
+    private val scroll = ScrollMemory()
+
     override fun createView(host: HistoryHost, lifterId: String): View {
         val ctx = host.context
+        scroll.beginView()
+        val scroller = ScrollView(ctx)
         val body = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(host.dp(24), host.dp(8), host.dp(24), host.dp(32))
@@ -73,11 +78,14 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
             val unit = ui.users.firstOrNull { it.id == lifterId }?.weightUnit ?: ui.activeUnit
             body.addView(header(host, detail, unit))
             detail.exercises.forEach { body.addView(exerciseCard(host, it, unit)) }
+            // After layout, so the content is tall enough to scroll back to where it was.
+            scroller.post { scroller.scrollTo(0, scroll.restoreTarget()); scroll.restored() }
         }
-        return ScrollView(ctx).apply {
+        return scroller.apply {
             isFillViewport = true
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
             addView(body)
+            setOnScrollChangeListener { _, _, y, _, _ -> scroll.onScrolled(y) }
         }
     }
 
@@ -264,4 +272,29 @@ internal object WorkoutDetailFormat {
     /** "Taylor", "Taylor and Sam", "Taylor, Sam and Jo". */
     fun joinNames(names: List<String>): String =
         if (names.size <= 1) names.joinToString() else names.dropLast(1).joinToString(", ") + " and " + names.last()
+}
+
+/**
+ * The scroll offset of a page that is rebuilt when shown again. While a rebuilt view is still loading
+ * (and too short to scroll), its scroll events don't overwrite the offset waiting to be restored.
+ */
+internal class ScrollMemory {
+    var y: Int = 0
+        private set
+    private var restoring = false
+
+    /** A new view was built: hold [y] until [restored]. */
+    fun beginView() {
+        restoring = true
+    }
+
+    fun restoreTarget(): Int = y
+
+    fun restored() {
+        restoring = false
+    }
+
+    fun onScrolled(newY: Int) {
+        if (!restoring) y = newY
+    }
 }
