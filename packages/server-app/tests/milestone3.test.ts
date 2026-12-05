@@ -247,6 +247,29 @@ describe('Milestone 3: MCP Server Layer, HTTP SSE, REST API, & Partner Rotation'
     expect(await prisma.setLog.count({ where: { sessionId: session.id } })).toBe(2);
     expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id: session.id } })).totalVolume).toBe(volumeBefore);
 
+    // An explicit lifter is checked even when it's the session owner: a deleted owner is refused,
+    // while an omitted lifter still falls back to the owner.
+    const goneOwner = await prisma.user.create({ data: { name: `Gone owner ${Date.now()}` } });
+    const goneSession = await prisma.workoutSession.create({ data: { userId: goneOwner.id } });
+    try {
+      await prisma.user.update({ where: { id: goneOwner.id }, data: { deletedAt: new Date() } });
+      const postToGone = (body: Record<string, unknown>) =>
+        fetch(`${baseUrl}/api/sessions/${goneSession.id}/sets`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ exerciseId: bench.id, setNumber: 1, mode: 'standard', weightLb: 45, repsCompleted: 5, ...body }),
+        });
+      expect((await postToGone({ userId: goneOwner.id })).status).toBe(400);
+      expect(await prisma.setLog.count({ where: { sessionId: goneSession.id } })).toBe(0);
+      const omitted = await postToGone({});
+      expect(omitted.status).toBe(201);
+      expect(((await omitted.json()) as { setLog: { userId: string } }).setLog.userId).toBe(goneOwner.id);
+    } finally {
+      await prisma.setLog.deleteMany({ where: { sessionId: goneSession.id } });
+      await prisma.workoutSession.delete({ where: { id: goneSession.id } }).catch(() => {});
+      await prisma.user.delete({ where: { id: goneOwner.id } }).catch(() => {});
+    }
+
     // An active user that isn't a live profile (set over the WebSocket) falls back to the session owner.
     sessionCoordinator.setActiveUser('00000000-0000-4000-8000-000000000001');
     const ghostResp = await fetch(`${baseUrl}/api/sessions/${session.id}/sets`, {

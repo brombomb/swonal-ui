@@ -810,11 +810,11 @@ const PUBLIC_USER_SELECT = {
         res.status(404).json({ error: 'Workout session not found' });
         return;
       }
-      // SetLog.userId has no foreign key, so every lifter other than the session owner is checked
-      // before anything is written.
+      // SetLog.userId has no foreign key, so every explicitly supplied lifter (the session owner
+      // included) must be a live profile before anything is written. An omitted one falls back below.
       const isLiveUser = async (id: string) =>
         (await prisma.user.findFirst({ where: { id, deletedAt: null }, select: { id: true } })) !== null;
-      if (parsed.userId && parsed.userId !== session.userId && !(await isLiveUser(parsed.userId))) {
+      if (parsed.userId && !(await isLiveUser(parsed.userId))) {
         res.status(400).json({ error: 'Unknown userId for this set' });
         return;
       }
