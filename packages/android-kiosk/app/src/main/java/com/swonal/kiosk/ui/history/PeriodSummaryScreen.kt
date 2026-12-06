@@ -24,6 +24,8 @@ import com.swonal.kiosk.ui.PressFeedback
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -79,6 +81,9 @@ internal class PeriodSummaryPanel(
     /** The week start the shown summary was built with; compared on every emission, so no change is missed. */
     private var loadedWeekStart = 0
 
+    /** The period on screen: the arrows step from it, even once the clock has moved into the next one. */
+    private lateinit var shownPeriod: HistoryCalendar.Period
+
     /** The lifter's week start as the repository has it now (sync can change it while History is open). */
     private val weekStart: Int
         get() = HistoryCalendar.resolveWeekStart(host.repo.uiStateFlow.value.users.firstOrNull { it.id == lifterId }?.weekStart)
@@ -113,17 +118,19 @@ internal class PeriodSummaryPanel(
 
     init {
         refresh()
-        watchWeekStart()
+        watchForReload()
     }
 
     /**
      * Reloads (same kind and anchor) when the lifter's week start differs from the one shown, e.g.
-     * after a sync pull. Runs only while the panel is on screen, so tab and lifter switches don't
-     * pile up collectors, and only while the screen is STARTED (lifecycle-aware, AGENTS.md §4). The
-     * StateFlow replays its value on every (re)start, so a change made while the panel was detached or
-     * stopped, or between a load and the collector starting, is still caught.
+     * after a sync pull, or when the current period shown has ended (midnight into a new week or
+     * month while History stays open; an explicit past period stays put). Runs only while the panel
+     * is on screen, so tab and lifter switches don't pile up collectors, and only while the screen is
+     * STARTED (lifecycle-aware, AGENTS.md §4). The StateFlow replays its value and the clock is checked
+     * at once on every (re)start, so a change made while the panel was detached or stopped, or between
+     * a load and the collector starting, is still caught.
      */
-    private fun watchWeekStart() {
+    private fun watchForReload() {
         var job: Job? = null
         root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
             override fun onViewAttachedToWindow(v: View) {
@@ -131,10 +138,18 @@ internal class PeriodSummaryPanel(
                 val owner = v.findViewTreeLifecycleOwner()
                 job = host.scope.launch {
                     val watch: suspend () -> Unit = {
-                        host.repo.uiStateFlow
-                            .map { ui -> HistoryCalendar.resolveWeekStart(ui.users.firstOrNull { it.id == lifterId }?.weekStart) }
-                            .distinctUntilChanged()
-                            .collect { if (it != loadedWeekStart) refresh() }
+                        coroutineScope {
+                            launch {
+                                while (true) {
+                                    if (anchorMs == null && System.currentTimeMillis() !in shownPeriod) refresh()
+                                    delay(CLOCK_CHECK_MS)
+                                }
+                            }
+                            host.repo.uiStateFlow
+                                .map { ui -> HistoryCalendar.resolveWeekStart(ui.users.firstOrNull { it.id == lifterId }?.weekStart) }
+                                .distinctUntilChanged()
+                                .collect { if (it != loadedWeekStart) refresh() }
+                        }
                     }
                     if (owner != null) owner.repeatOnLifecycle(Lifecycle.State.STARTED) { watch() } else watch()
                 }
@@ -156,6 +171,7 @@ internal class PeriodSummaryPanel(
         val ws = weekStart
         loadedWeekStart = ws
         val period = currentPeriod(now, ws)
+        shownPeriod = period
         renderControls(period, now)
         body.removeAllViews()
         body.addView(mutedText("Loading…", 14f).apply { setPadding(0, host.dp(24), 0, 0) })
@@ -187,7 +203,7 @@ internal class PeriodSummaryPanel(
 
     private fun step(by: Int) {
         val now = System.currentTimeMillis()
-        val target = HistoryCalendar.shift(currentPeriod(now), by, tz)
+        val target = HistoryCalendar.shift(shownPeriod, by, tz)
         anchorMs = if (now in target) null else target.startMs
         onChange(kind, anchorMs)
         refresh()
@@ -377,6 +393,9 @@ internal class PeriodSummaryPanel(
 
     private companion object {
         const val TAG = "PeriodSummary"
+
+        /** How often an on-screen current period checks whether it has ended. */
+        const val CLOCK_CHECK_MS = 60_000L
 
         fun formatDuration(ms: Long): String {
             val totalMin = ms / 60_000L
