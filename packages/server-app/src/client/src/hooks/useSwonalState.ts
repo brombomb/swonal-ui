@@ -1336,6 +1336,10 @@ export function useSwonalState() {
       expected?: { generation: number; workoutSeq: number }
     ): Promise<LogSetResult> => {
       if (!activeUser || !activeExercise) return 'not_logged';
+      // A finish is out (the routine is still shown, so a weight-off auto-log or a voice "complete set" can get
+      // here): a set posted now could be stored after the server took the finish, in the finished workout but not
+      // in its summary. Not logged; its reps stay held, so it can still be logged on this step if the finish fails.
+      if (finishesInFlightRef.current > 0) return 'not_logged';
       // Who lifted it, taken before any await: the next step's load is for them only.
       const lifterId = activeUser.id;
       // The set this log is for: the prompt's, or the current one now (taken before any await, and in

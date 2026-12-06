@@ -288,6 +288,14 @@ describe('a workout start or finish changes this client only once the server sai
     expect(stepGate).toBeLessThan(step.indexOf('sendStepIntent('));
   });
 
+  it('logs no set while a finish is out, so none is stored in the finished workout after its summary', () => {
+    const log = callback('logCompletedSet');
+    const gate = log.indexOf("if (finishesInFlightRef.current > 0) return 'not_logged';");
+    expect(gate).toBeGreaterThanOrEqual(0);
+    expect(gate).toBeLessThan(log.indexOf('fetch('));
+    expect(gate).toBeLessThan(log.indexOf('await '));
+  });
+
   it('a set logged or a step taken while a start is out does not move the old routine on', () => {
     const start = callback('startWorkoutTemplate');
     const inFlight = start.indexOf('startsInFlightRef.current += 1;');
