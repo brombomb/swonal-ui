@@ -83,10 +83,11 @@ suspend fun SwonalDatabase.currentPrBest(userId: String, exerciseId: String): Pr
  * exercise: most reps, then weight).
  */
 suspend fun SwonalDatabase.bestSetPerMode(userId: String, exerciseId: String): Map<String, PrRule.Best> = withDb { c ->
-    val order = if (PrLog.isBodyweightUnlocked(c, exerciseId)) "reps_completed DESC, weight_lb DESC" else "weight_lb DESC, reps_completed DESC"
+    val order = if (PrLog.isBodyweightUnlocked(c, exerciseId)) "sl.reps_completed DESC, sl.weight_lb DESC" else "sl.weight_lb DESC, sl.reps_completed DESC"
     c.prepare(
-        "SELECT mode, weight_lb, reps_completed FROM set_logs " +
-            "WHERE user_id = ? AND exercise_id = ? AND reps_completed >= 1 " +
+        "SELECT sl.mode, sl.weight_lb, sl.reps_completed FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id " +
+            "WHERE sl.user_id = ? AND sl.exercise_id = ? AND sl.reps_completed >= 1 " +
+            "AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL " +
             "ORDER BY $order"
     ).useStmt { s ->
         s.bindText(1, userId)

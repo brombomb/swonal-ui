@@ -5,7 +5,12 @@ import {
   LEGACY_SEED,
   reconcileExerciseCatalog,
 } from '../src/server/services/exerciseCatalog';
-import { ensureExerciseColumns, ensureUserColumns } from '../src/server/services/schemaUpgrade';
+import {
+  ensureExerciseColumns,
+  ensureSetLogColumns,
+  ensureUserColumns,
+  ensureWorkoutSessionColumns,
+} from '../src/server/services/schemaUpgrade';
 
 export const DEFAULT_USERS = {
   USER_ONE_ID: '11111111-1111-4111-8111-111111111111',
@@ -24,6 +29,8 @@ export async function seedDatabase(
   // edited, renamed or deleted alone; existing rows keep their ids.
   await ensureExerciseColumns(prisma);
   await ensureUserColumns(prisma);
+  await ensureSetLogColumns(prisma);
+  await ensureWorkoutSessionColumns(prisma);
   await reconcileExerciseCatalog(prisma, { entries });
   // Demo data below refers to built-ins by their original seed names (soft-deleted rows included, as
   // before). Each one resolves to the row the reconcile keeps for that move, renamed by the owner or

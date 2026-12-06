@@ -32,17 +32,18 @@ describe("Partner Work-In rotation with a client's set_weight forwarded during t
     });
     const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     let sessionId = '';
-    const realFindUnique = prisma.personalRecord.findUnique.bind(prisma.personalRecord);
+    // The partner's best comes from their live sets (workingMaxWeightLb), so the lookup is the set aggregate for them.
+    const realAggregate = prisma.setLog.aggregate.bind(prisma.setLog);
     // The partner's best is looked up after the rotation to lifter two; a client's set_weight is forwarded to the
     // daemon (index.ts tells the hold) before it returns.
-    const spy = vi.spyOn(prisma.personalRecord, 'findUnique').mockImplementation(((
-      args: Parameters<typeof prisma.personalRecord.findUnique>[0]
+    const spy = vi.spyOn(prisma.setLog, 'aggregate').mockImplementation(((
+      args: Parameters<typeof prisma.setLog.aggregate>[0]
     ) => {
-      if (args.where.userId_exerciseId?.userId === DEFAULT_USERS.USER_TWO_ID) {
+      if (JSON.stringify(args.where ?? {}).includes(DEFAULT_USERS.USER_TWO_ID)) {
         rotationWeightHold.otherSetWeightSent();
       }
-      return realFindUnique(args);
-    }) as unknown as typeof prisma.personalRecord.findUnique);
+      return realAggregate(args);
+    }) as unknown as typeof prisma.setLog.aggregate);
     try {
       const bench = await prisma.exercise.findFirst({ where: { name: 'Bench Press' } });
       const sessResp = await fetch(`${baseUrl}/api/sessions`, {
@@ -72,7 +73,10 @@ describe("Partner Work-In rotation with a client's set_weight forwarded during t
       const body = (await setResp.json()) as { partnerRotation: unknown; partnerRotationSuperseded: unknown };
       expect(spy).toHaveBeenCalledWith(
         expect.objectContaining({
-          where: { userId_exerciseId: { userId: DEFAULT_USERS.USER_TWO_ID, exerciseId: bench!.id } },
+          where: expect.objectContaining({
+            exerciseId: bench!.id,
+            OR: expect.arrayContaining([{ userId: DEFAULT_USERS.USER_TWO_ID }]),
+          }),
         })
       );
       expect(sessionCoordinator.getState().activeUserId).toBe(DEFAULT_USERS.USER_TWO_ID);

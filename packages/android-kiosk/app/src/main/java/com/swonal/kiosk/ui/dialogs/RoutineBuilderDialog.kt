@@ -386,6 +386,8 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                 }
                 itemRow.addView(nameRow)
 
+                // Sets, reps, weight, mode and % steppers: 48dp tall, the kiosk's touch-target minimum.
+                val paramHeight = dp(48)
                 val paramsRow = LinearLayout(requireContext()).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -394,14 +396,14 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     item.sets = if (item.sets >= 6) 1 else item.sets + 1
                     renderBlocks()
                 }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, dp(32), 1f).apply { marginEnd = dp(4) }
+                    layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1f).apply { marginEnd = dp(4) }
                 })
                 paramsRow.addView(makeStepperButton("${item.targetReps} reps") {
                     val steps = listOf(5, 6, 8, 10, 12, 15, 20)
                     item.targetReps = steps.firstOrNull { it > item.targetReps } ?: steps.first()
                     renderBlocks()
                 }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, dp(32), 1f).apply { marginEnd = dp(4) }
+                    layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1f).apply { marginEnd = dp(4) }
                 })
                 val weightLabel = if (item.autoWeight) "AUTO" else "${formatWeight(item.targetWeightDisplay)} $unit"
                 paramsRow.addView(makeStepperButton(weightLabel) {
@@ -424,23 +426,23 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     }
                     renderBlocks()
                 }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, dp(32), 1.2f).apply { marginEnd = dp(4) }
+                    layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1.2f).apply { marginEnd = dp(4) }
                 })
                 val modes = listOf("standard", "chains", "eccentric", "spotter", "burnout", "smart_flex")
                 val modeLower = item.mode.lowercase(Locale.US)
-                val supportsModifierPct = modeLower == "chains" || modeLower == "eccentric"
+                val supportsModifierPct = Units.supportsModifierPct(modeLower)
                 paramsRow.addView(makeStepperButton(item.mode.uppercase(Locale.US)) {
                     val nextIdx = (modes.indexOf(modeLower) + 1) % modes.size
                     val nextMode = modes[nextIdx]
                     item.mode = nextMode
-                    if (nextMode == "chains" || nextMode == "eccentric") {
+                    if (Units.supportsModifierPct(nextMode)) {
                         if (item.modifierPct <= 0) item.modifierPct = 20
                     } else {
                         item.modifierPct = 0
                     }
                     renderBlocks()
                 }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, dp(32), 1.2f).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1.2f).apply {
                         if (supportsModifierPct) marginEnd = dp(4)
                     }
                 })
@@ -450,7 +452,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                         item.modifierPct = pctSteps.firstOrNull { it > item.modifierPct } ?: pctSteps.first()
                         renderBlocks()
                     }.apply {
-                        layoutParams = LinearLayout.LayoutParams(0, dp(32), 0.9f)
+                        layoutParams = LinearLayout.LayoutParams(0, paramHeight, 0.9f)
                     })
                 }
                 itemRow.addView(paramsRow)
@@ -587,18 +589,12 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
         val uid = repo.uiStateFlow.value.activeUser?.id ?: return
         val blocks = draftBlocks.mapNotNull { blk ->
             val validItems = blk.items.filter { it.exerciseId.isNotBlank() }.map { item ->
-                val cleanMode = item.mode.lowercase(Locale.US)
-                val preservedModifier = if (cleanMode == "chains" || cleanMode == "eccentric") {
-                    item.modifierPct.coerceIn(0, 100)
-                } else {
-                    0
-                }
                 WorkoutBlockItem(
                     exerciseId = item.exerciseId,
                     sets = item.sets.coerceIn(1, 20),
                     targetReps = item.targetReps.coerceIn(1, 200),
                     mode = item.mode,
-                    modifierPct = preservedModifier,
+                    modifierPct = Units.routineItemModifierPct(item.mode, item.modifierPct),
                     // AUTO items store 45 lb as the first-time weight for lifters with Auto-Adjust OFF
                     // (and for clients that don't know the flag); converted to canonical lb on save.
                     targetWeightLb = if (item.autoWeight) {
