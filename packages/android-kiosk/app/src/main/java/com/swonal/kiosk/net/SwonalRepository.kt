@@ -90,6 +90,10 @@ data class KioskUiState(
     val prsUserId: String? = null,
     val overloadSuggestion: OverloadSuggestion? = null,
     val lastPrBanner: String? = null,
+    /**
+     * PRs of the open workouts, each with its [PrHit.sessionId]: a finish takes only its own
+     * workout's, so one put back or still being finished keeps them, and none carry into the next.
+     */
     val sessionPrHits: List<PrHit> = emptyList(),
     val safetyEvent: SafetyEvent? = null,
     val restSecondsRemaining: Int = 0,
@@ -480,7 +484,7 @@ class SwonalRepository(
     }
 
     private fun handleLocalSessionCompleted(completed: WorkoutSession) {
-        val sessionPrHits = _uiStateFlow.value.sessionPrHits
+        val sessionPrHits = _uiStateFlow.value.sessionPrHits.filter { it.sessionId == completed.id }
         // Partner mode: publish only the completing lifter's own PRs, as with their sets.
         val prLabels = sessionPrHits.ownedBy(completed.userId).map {
             "${it.exerciseName}: ${round(it.oneRepMaxEst).toInt()} lb 1RM"
@@ -727,15 +731,12 @@ class SwonalRepository(
     /**
      * A remote finish's hold on its session's put-back ([remoteFinishSeqs]): its [seq], what the engine
      * and the kiosk's copy had when the session was taken, and [finishEpoch] at that moment.
-     * [heldPrHits]: companion PRs saved to the session after the take ([addSessionPrHit]), which join
-     * its summary list again if the kiosk's copy gets the session back.
      */
     private class RemoteFinishOwner(
         val seq: Long,
         val engineTook: LocalWorkoutEngine.TakenSession?,
         val uiHad: Boolean,
-        val epoch: Long,
-        val heldPrHits: MutableList<PrHit> = mutableListOf()
+        val epoch: Long
     )
     private var remoteFinishSeq = 0L
     private val autoCompleteTimer = AutoCompleteSetTimer()
@@ -6797,7 +6798,7 @@ class SwonalRepository(
                 // The weight the set was logged at (a confirmed prompt's lift, see logSet above)
                 val loggedWeightLb = prompted?.weightLb ?: telemetry.targetWeightLb
                 val est1Rm = Units.estimateEpley1Rm(loggedWeightLb, reps)
-                val hit = PrHit(exercise.name, est1Rm, loggedWeightLb, reps, userId = user.id)
+                val hit = PrHit(exercise.name, est1Rm, loggedWeightLb, reps, userId = user.id, sessionId = resp.setLog.sessionId)
                 _uiStateFlow.update {
                     it.copy(
                         lastPrBanner = exercise.name,
@@ -7551,7 +7552,7 @@ class SwonalRepository(
             // on what that one took (and its epoch), or both writes failing would leave the open
             // workout active nowhere. The earlier one no longer puts back.
             remoteFinishSeqs[sessionId] = if (engineTook == null && !uiHad && earlier != null) {
-                RemoteFinishOwner(mySeq, earlier.engineTook, earlier.uiHad, earlier.epoch, earlier.heldPrHits)
+                RemoteFinishOwner(mySeq, earlier.engineTook, earlier.uiHad, earlier.epoch)
             } else {
                 RemoteFinishOwner(mySeq, engineTook, uiHad, finishEpoch)
             }
@@ -7600,12 +7601,9 @@ class SwonalRepository(
                     when {
                         it.sessionState.activeSessionId != null -> it
                         // The engine has it back: take its state, exercise and rest timer included.
-                        active == sessionId -> it.copy(sessionState = engineNow, sessionPrHits = it.sessionPrHits + mine.heldPrHits)
+                        active == sessionId -> it.copy(sessionState = engineNow)
                         // Only the kiosk's copy had it (the engine had none active): put back the id alone.
-                        else -> it.copy(
-                            sessionState = it.sessionState.copy(activeSessionId = sessionId),
-                            sessionPrHits = it.sessionPrHits + mine.heldPrHits
-                        )
+                        else -> it.copy(sessionState = it.sessionState.copy(activeSessionId = sessionId))
                     }
                 }
             }
@@ -7647,7 +7645,12 @@ class SwonalRepository(
             return RemoteFinish.Completed(completed)
         } finally {
             // Done with this session: its entry goes, unless a later finish of it holds it now.
-            synchronized(telemetryLock) { if (remoteFinishSeqs[sessionId]?.seq == mySeq) remoteFinishSeqs.remove(sessionId) }
+            synchronized(telemetryLock) {
+                if (remoteFinishSeqs[sessionId]?.seq == mySeq) remoteFinishSeqs.remove(sessionId)
+                // Saved: its PRs went out with its completion and belong to no summary now. Not put
+                // back or still open: they stay, for whichever finish completes it.
+                if (saved) _uiStateFlow.update { st -> st.copy(sessionPrHits = st.sessionPrHits.filterNot { it.sessionId == sessionId }) }
+            }
         }
     }
 
@@ -7712,7 +7715,8 @@ class SwonalRepository(
             // A remote finish's put-back now yields to this one, of whichever session ([completeSessionUnlessLoaded]).
             finishEpoch++
             sessionId = expectedSessionId ?: cur.sessionState.activeSessionId
-            prHits = cur.sessionPrHits
+            // Only this workout's PRs: another's (one a client is still finishing) stays with it.
+            prHits = cur.sessionPrHits.filter { it.sessionId == sessionId }
             val wasInRoutine = cur.routineSteps.isNotEmpty()
             // What the step shown had (a pick made on it included), to tell whether leaving changes it.
             val shownAttachment = cur.activeExercise?.let { attachmentOwedFor(it, cur) }
@@ -7730,7 +7734,7 @@ class SwonalRepository(
                     activeTemplateName = null,
                     routineSteps = emptyList(),
                     currentStepIdx = 0,
-                    sessionPrHits = emptyList(),
+                    sessionPrHits = it.sessionPrHits.filterNot { hit -> hit.sessionId == sessionId },
                     sessionState = it.sessionState.copy(activeSessionId = null, restTimerEndsAt = null)
                 )
             }
@@ -8093,7 +8097,10 @@ class SwonalRepository(
         }
     }
 
-    /** A companion-logged PR joins the summary list of its workout, if that is still the active one. */
+    /**
+     * A companion-logged PR joins the summary list for its workout, if that workout is still open
+     * here: shown, active in the engine, or being finished by a client ([remoteFinishSeqs]).
+     */
     private fun addSessionPrHit(resp: SetLogResponse) {
         if (!resp.newPr) return
         val ui = _uiStateFlow.value
@@ -8102,19 +8109,18 @@ class SwonalRepository(
         val exerciseName = ui.exercises.firstOrNull { it.id == set.exerciseId }?.name ?: set.exercise?.name ?: return
         val hit = PrHit(
             exerciseName, Units.estimateEpley1Rm(set.weightLb, set.repsCompleted), set.weightLb,
-            set.repsCompleted, userId = set.userId
+            set.repsCompleted, userId = set.userId, sessionId = set.sessionId
         )
-        // Under telemetryLock, where Finish takes the workout's list and clears it: the PR is in the
-        // list it takes, or (that workout finished, maybe another started) left out. Never added to
-        // the next workout's. A client's finish still writing the workout's completion holds it
-        // instead, for the list again if the write fails and the workout is put back on the kiosk.
+        // Under telemetryLock, where a Finish takes its workout and that workout's PRs: the PR is in
+        // what the kiosk's Finish takes, or (that workout finished) left out. A client's finish keeps
+        // the workout open here until its completion is saved, so a PR saved meanwhile stays with
+        // the workout if the write fails and it is put back. The engine's state lock nests inside.
         synchronized(telemetryLock) {
-            var added = false
+            val open = remoteFinishSeqs.containsKey(set.sessionId) ||
+                localEngine.getSessionState().activeSessionId == set.sessionId
             _uiStateFlow.update {
-                added = it.sessionState.activeSessionId == set.sessionId
-                if (added) it.copy(sessionPrHits = it.sessionPrHits + hit) else it
+                if (open || it.sessionState.activeSessionId == set.sessionId) it.copy(sessionPrHits = it.sessionPrHits + hit) else it
             }
-            if (!added) remoteFinishSeqs[set.sessionId]?.takeIf { it.uiHad }?.heldPrHits?.add(hit)
         }
     }
 
