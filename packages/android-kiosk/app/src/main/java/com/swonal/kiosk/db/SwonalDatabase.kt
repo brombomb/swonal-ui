@@ -80,6 +80,10 @@ class SwonalDatabase(
     @Volatile
     internal var beforeCloseLockForTest: (() -> Unit)? = null
 
+    /** Test hook: runs with each connection [ensureOpenUnlocked] opens, before it's set up. */
+    @Volatile
+    internal var afterDriverOpenForTest: ((SQLiteConnection) -> Unit)? = null
+
     @Volatile
     private var conn: SQLiteConnection? = null
 
@@ -114,14 +118,23 @@ class SwonalDatabase(
             File(dbPath).parentFile?.mkdirs()
         }
         val opened = driver.open(dbPath)
-        runCatching { opened.execSQL("PRAGMA journal_mode = WAL;") }
-        opened.execSQL("PRAGMA synchronous = NORMAL;")
-        opened.execSQL("PRAGMA foreign_keys = ON;")
-        opened.execSQL("PRAGMA busy_timeout = 5000;")
-        migrateSchemaUnlocked(opened)
-        if (!preparedSweepDone) {
-            preparedSweepDone = true
-            runCatching { sweepPreparedSessionsUnlocked(opened) }
+        // Set up before it's published: if a step throws (a migration, the PR log's replay), the
+        // connection is closed here, as [close] only sees a published one, and the next call
+        // opens a fresh one.
+        try {
+            afterDriverOpenForTest?.invoke(opened)
+            runCatching { opened.execSQL("PRAGMA journal_mode = WAL;") }
+            opened.execSQL("PRAGMA synchronous = NORMAL;")
+            opened.execSQL("PRAGMA foreign_keys = ON;")
+            opened.execSQL("PRAGMA busy_timeout = 5000;")
+            migrateSchemaUnlocked(opened)
+            if (!preparedSweepDone) {
+                preparedSweepDone = true
+                runCatching { sweepPreparedSessionsUnlocked(opened) }
+            }
+        } catch (t: Throwable) {
+            runCatching { opened.close() }
+            throw t
         }
         conn = opened
         return opened
