@@ -198,7 +198,6 @@ describe('a workout start or finish changes this client only once the server sai
     expect(notOk).toBeGreaterThan(post);
     expect(body.slice(notOk, body.indexOf('}', notOk))).toContain("startFailedNotice(resp.status, body)");
     for (const change of [
-      'workoutStartSeqRef.current += 1;',
       "sendWs({ type: 'clear_queued_workout' });",
       'setActiveTemplateName(template.name);',
       'setRoutineSteps(steps);',
@@ -209,6 +208,19 @@ describe('a workout start or finish changes this client only once the server sai
       expect(body.indexOf(change), change).toBeGreaterThan(notOk);
     }
     expect(body).toContain('showMotorNotice(START_UNREACHABLE);');
+  });
+
+  it('start: a pick made while the start is out is newer, and the start leaves it alone', () => {
+    const body = callback('startWorkoutTemplate');
+    const moved = body.indexOf('const seq = ++workoutStartSeqRef.current;');
+    expect(moved, 'the start moves the workout sequence on before it awaits anything').toBeGreaterThanOrEqual(0);
+    expect(moved).toBeLessThan(body.indexOf('await '));
+    const notOk = body.indexOf('if (!resp.ok) {');
+    const sameSeq = body.indexOf("if (seq !== workoutStartSeqRef.current) return 'started';");
+    expect(sameSeq).toBeGreaterThan(notOk);
+    for (const change of ['setActiveTemplateName(template.name);', 'setRoutineSteps(steps);', 'setSelectedExerciseId(', 'sendStepIntent(']) {
+      expect(body.indexOf(change), change).toBeGreaterThan(sameSeq);
+    }
   });
 
   it('finish: the workout is left only after a 2xx, and only if nothing moved on meanwhile', () => {

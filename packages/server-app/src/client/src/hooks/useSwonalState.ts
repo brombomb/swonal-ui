@@ -1171,6 +1171,9 @@ export function useSwonalState() {
         return 'failed';
       }
 
+      // Moved on before anything is awaited, as main did: a pick made while the start is out (the exercise library,
+      // a voice change) is newer, and the start then leaves it alone; a set log already waiting doesn't advance.
+      const seq = ++workoutStartSeqRef.current;
       // The server starts the workout or refuses it (a kiosk refuses while the weight may be on): nothing changes
       // here until it has said yes, and a refusal is shown as the server worded it.
       setBusy('start');
@@ -1197,8 +1200,10 @@ export function useSwonalState() {
         return 'failed';
       }
       const session = body as WorkoutSession | null;
+      // The lifter moved on while it was out: the server started it (its session_state brings the session in), but
+      // this client keeps the newer pick and asks for no load.
+      if (seq !== workoutStartSeqRef.current) return 'started';
 
-      workoutStartSeqRef.current += 1;
       sendWs({ type: 'clear_queued_workout' });
       const steps = flattenTemplateBlocks(template.blocks);
       setActiveTemplateName(template.name);
