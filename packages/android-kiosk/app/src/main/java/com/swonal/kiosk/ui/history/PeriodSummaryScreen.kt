@@ -22,6 +22,7 @@ import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.ui.PressFeedback
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -134,7 +135,7 @@ internal class PeriodSummaryPanel(
                 job?.cancel()
                 val owner = v.findViewTreeLifecycleOwner()
                 job = host.scope.launch {
-                    val watch: suspend () -> Unit = {
+                    val watch: suspend CoroutineScope.() -> Unit = {
                         // Catch a period boundary crossed while stopped/detached without triggering on unchanged weekStart.
                         val nowOnStart = System.currentTimeMillis()
                         val shown = displayedPeriod
