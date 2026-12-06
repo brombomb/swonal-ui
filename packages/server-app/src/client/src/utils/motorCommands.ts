@@ -167,8 +167,11 @@ export function finishFailedNotice(status: number, body: unknown): string {
 
 /** A start that got no answer: the server may still have started it (its session_state then shows the workout). */
 export const START_UNREACHABLE = "Couldn't reach the server; check the workout before trying again.";
-/** A finish that got no answer: the workout is kept here, and finishing again is safe. */
-export const FINISH_UNREACHABLE = "Couldn't reach the server, so the workout wasn't finished. Try again.";
+/**
+ * A finish that got no answer: the workout is kept here, but the server may still have finished it (its
+ * session_state then ends the session and the Finish button goes; finishing it again is a no-op there).
+ */
+export const FINISH_UNREACHABLE = "Couldn't reach the server; the workout may have finished. Check before trying again.";
 /** A step or exercise change with the socket closed: nothing could be sent, so nothing changes. */
 export const NOT_CONNECTED = 'Not connected: nothing changed.';
 /** A logged set's next step with the socket closed: the screen moves on, but its load could not be asked for. */

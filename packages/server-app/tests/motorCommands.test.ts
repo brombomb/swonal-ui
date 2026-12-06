@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   ACCESSORY_REFUSED_WEIGHT_ON,
+  FINISH_UNREACHABLE,
   finishFailedNotice,
   LOAD_REFUSED_LINK_LOST,
   LOAD_REFUSED_LOCKED,
@@ -167,6 +168,11 @@ describe('startFailedNotice and finishFailedNotice', () => {
     const finishRefused = 'The weight is on. Turn it off on the kiosk, then finish the workout.';
     expect(finishFailedNotice(409, { error: finishRefused })).toBe(finishRefused);
     expect(finishFailedNotice(404, {})).toBe("The workout didn't finish (404). Try again.");
+  });
+
+  it('a finish with no answer is not told it failed: the server may have taken it', () => {
+    expect(FINISH_UNREACHABLE).not.toMatch(/wasn't finished/);
+    expect(FINISH_UNREACHABLE).toMatch(/may have finished/);
   });
 });
 
