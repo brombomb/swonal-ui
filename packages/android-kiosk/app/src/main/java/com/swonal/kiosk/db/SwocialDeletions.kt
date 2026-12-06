@@ -168,23 +168,17 @@ suspend fun SwonalDatabase.deleteFriendActivitiesByEventIds(eventIds: Collection
 }
 
 /**
- * The ids among [sessionIds] that still exist as workout sessions (any lifter; a prepared row counts).
- * Sessions are deleted outright today; if the schema gains a deletion mark (`deleted_at_ms`, as the
- * History delete work proposes), a marked session counts as gone.
+ * The ids among [sessionIds] that still exist as live workout sessions (any lifter; a prepared row
+ * counts). A workout deleted from History (or whose deletion mark synced in) has `deleted_at_ms` set
+ * and counts as gone, like a row deleted outright.
  */
 suspend fun SwonalDatabase.existingSessionIds(sessionIds: Collection<String>): Set<String> = withDb { c ->
     val ids = sessionIds.distinct()
     if (ids.isEmpty()) return@withDb emptySet()
-    val hasDeletionMark = c.prepare("PRAGMA table_info(workout_sessions)").useStmt { s ->
-        var found = false
-        while (s.step()) if (s.getText(1) == "deleted_at_ms") found = true
-        found
-    }
-    val notDeleted = if (hasDeletionMark) " AND deleted_at_ms IS NULL" else ""
     val out = mutableSetOf<String>()
     for (chunk in ids.chunked(400)) {
         val placeholders = chunk.joinToString(",") { "?" }
-        c.prepare("SELECT id FROM workout_sessions WHERE id IN ($placeholders)$notDeleted").useStmt { s ->
+        c.prepare("SELECT id FROM workout_sessions WHERE id IN ($placeholders) AND deleted_at_ms IS NULL").useStmt { s ->
             chunk.forEachIndexed { i, id -> s.bindText(i + 1, id) }
             while (s.step()) out += s.getText(0)
         }

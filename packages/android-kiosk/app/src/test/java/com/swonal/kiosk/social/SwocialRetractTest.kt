@@ -4,6 +4,9 @@ import androidx.sqlite.execSQL
 import com.swonal.kiosk.db.ExerciseCatalogTest
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.getNostrCredentials
+import com.swonal.kiosk.db.history.HistoryEditStatus
+import com.swonal.kiosk.db.history.deleteHistoryWorkout
+import com.swonal.kiosk.db.history.undoHistoryEdit
 import com.swonal.kiosk.db.listNostrDeletions
 import com.swonal.kiosk.db.saveNostrIdentity
 import com.swonal.kiosk.db.useStmt
@@ -393,6 +396,42 @@ class SwocialRetractTest {
         } finally {
             server.shutdown()
         }
+    }
+
+    @Test
+    fun `a workout deleted from History (deletion mark) is an orphan, and Undo makes it kept again`() = runBlocking<Unit> {
+        val s = storedSession()
+        val p = post(s.copy(completedAt = IsoTime.nowIso()))
+        assertEquals(listOf(s.id), social.retractOrphanWorkoutPosts(alex.id).keptSessionIds)
+
+        val deleted = db.deleteHistoryWorkout(s.id, activeSessionId = null)
+        assertEquals(HistoryEditStatus.DONE, deleted.status)
+        val dry = social.retractOrphanWorkoutPosts(alex.id)
+        assertEquals(listOf(s.id), dry.orphans.map { it.sessionId })
+        assertTrue(dry.keptSessionIds.isEmpty())
+        assertTrue(sends.isEmpty(), "a History delete alone sends nothing")
+
+        assertEquals(HistoryEditStatus.DONE, db.undoHistoryEdit(deleted.undo!!, activeSessionId = null))
+        val restored = social.retractOrphanWorkoutPosts(alex.id)
+        assertTrue(restored.orphans.isEmpty())
+        assertEquals(listOf(s.id), restored.keptSessionIds)
+        assertTrue(p.id in feedIds())
+    }
+
+    @Test
+    fun `a post retracted after a History delete stays retracted when the workout is restored`() = runBlocking<Unit> {
+        val s = storedSession()
+        val p = post(s.copy(completedAt = IsoTime.nowIso()))
+        val deleted = db.deleteHistoryWorkout(s.id, activeSessionId = null)
+        val real = social.retractOrphanWorkoutPosts(alex.id, dryRun = false, onlySessionIds = setOf(s.id))
+        assertEquals(listOf(s.id), real.retraction!!.sessionIds)
+
+        // NIP-09 has no undo: restoring the workout brings back its History, not its post.
+        assertEquals(HistoryEditStatus.DONE, db.undoHistoryEdit(deleted.undo!!, activeSessionId = null))
+        assertFalse(p.id in feedIds())
+        val after = social.retractOrphanWorkoutPosts(alex.id)
+        assertTrue(after.orphans.isEmpty())
+        assertEquals(listOf(s.id), after.retracted.single().sessionIds)
     }
 
     private fun friendPost(sessionId: String) = NostrCrypto.signEvent(
