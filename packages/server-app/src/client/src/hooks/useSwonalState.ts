@@ -1288,8 +1288,14 @@ export function useSwonalState() {
       if (seq !== workoutStartSeqRef.current) return true;
       workoutStartSeqRef.current += 1;
       // Back to a free lift: the exercise's own attachment instead of the routine item's pick. A free-lift
-      // session keeps whatever attachment the lifter chose.
-      if (loadAccessory && wasInRoutine && activeExercise && !sendStepIntent(activeExercise.accessory, null, lifterId)) {
+      // session keeps whatever attachment the lifter chose. Not once another client started a newer workout while
+      // this finish was out (its session_state came first): that workout's first step's load stands.
+      const replacedElsewhere =
+        sessionId !== null && sharedSessionIdRef.current !== null && sharedSessionIdRef.current !== sessionId;
+      if (
+        loadAccessory && wasInRoutine && activeExercise && !replacedElsewhere &&
+        !sendStepIntent(activeExercise.accessory, null, lifterId)
+      ) {
         showMotorNotice(LOAD_NOT_SENT);
       }
       setActiveTemplateName(null);

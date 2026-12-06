@@ -291,6 +291,16 @@ describe('a workout start or finish changes this client only once the server sai
     );
   });
 
+  it("a finish asks for no attachment once another client's newer workout is the shared one", () => {
+    const body = callback('completeWorkout');
+    const replaced = body.indexOf(
+      'sessionId !== null && sharedSessionIdRef.current !== null && sharedSessionIdRef.current !== sessionId;'
+    );
+    expect(replaced).toBeGreaterThan(body.indexOf('if (seq !== workoutStartSeqRef.current) return true;'));
+    const ask = body.indexOf('sendStepIntent(activeExercise.accessory, null, lifterId)');
+    expect(body.slice(replaced, ask)).toContain('!replacedElsewhere &&');
+  });
+
   it('Finish Workout and a logged last set run the same finish', () => {
     expect(callback('finishActiveWorkout')).toContain('completeWorkout(sessionState.activeSessionId, true)');
     expect(callback('logCompletedSet')).toContain('await completeWorkout(sessionId, !result.partnerRotation);');
