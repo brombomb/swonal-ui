@@ -14,6 +14,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -210,13 +211,15 @@ class WeekStartSaveTest {
         repo.localEngine.updateUser(uid, weekStart = Calendar.SUNDAY)
         repo.refreshAppState()
         // Refresh A reads Sunday and pauses before it publishes; later refreshes run straight through.
+        // A stays paused until the test releases it (always, in the finally below): a timed wait could
+        // let A publish before the PATCH, and the test would pass without the race it's here for.
         val first = AtomicBoolean(true)
         val aRead = CountDownLatch(1)
         val releaseA = CountDownLatch(1)
         repo.afterRefreshSnapshotForTest = {
             if (first.getAndSet(false)) {
                 aRead.countDown()
-                releaseA.await(10, TimeUnit.SECONDS)
+                releaseA.await()
             }
         }
         // The server notes each request as activity; SystemClock isn't available in unit tests.
@@ -242,9 +245,12 @@ class WeekStartSaveTest {
                     .build()
             ).execute().use { assertEquals(200, it.code, it.body?.string()) }
             assertEquals(Calendar.SATURDAY, repo.uiStateFlow.value.activeUser?.weekStart)
+            // A is still holding its Sunday snapshot, so it publishes after the PATCH.
+            assertTrue(refreshA.isAlive, "refresh A published before the PATCH")
             // A then publishes its Sunday snapshot: it must not replace the saved Saturday.
             releaseA.countDown()
             refreshA.join(10_000)
+            assertFalse(refreshA.isAlive, "refresh A didn't finish")
             assertEquals(Calendar.SATURDAY, repo.localEngine.listUsers().first { it.id == uid }.weekStart)
             assertEquals(Calendar.SATURDAY, repo.uiStateFlow.value.activeUser?.weekStart)
         } finally {
