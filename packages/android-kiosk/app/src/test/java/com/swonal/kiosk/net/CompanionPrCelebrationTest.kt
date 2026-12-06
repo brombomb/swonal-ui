@@ -245,4 +245,78 @@ class CompanionPrCelebrationTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun `a companion PR saved while a client's Finish fails stays in the workout's summary`() {
+        val tempDir = Files.createTempDirectory("swonal-companion-pr-remote-finish-test-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val repo = SwonalRepository(
+            prefs = SwonalPreferences(testContext(tempDir)),
+            scope = scope,
+            localDaemonOverride = LocalDaemonFailSafeClient(
+                daemonBaseUrlProvider = { "http://127.0.0.1:9" },
+                scope = scope,
+                uiAliveCheck = { true }
+            ),
+            localDbPath = ":memory:",
+            seedCatalogJson = seedJson,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        val effects = Collections.synchronizedList(mutableListOf<KioskEffect>())
+        val collector = scope.launch(Dispatchers.Unconfined) { repo.effectsFlow.collect { effects += it } }
+        try {
+            runBlocking {
+                val engine = repo.localEngine
+                engine.initialize(seedJson, includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+                val alex = engine.listUsers().first { it.name == "Alex" }.id
+                val bench = engine.getAppState(daemonConnected = false).exercises.first { it.name == "Bench Press" }.id
+                val session = engine.createSession(alex, null)
+                repo.refreshAppState()
+                suspend fun save(w: Double) =
+                    engine.logSet(sessionId = session.id, userId = alex, exerciseId = bench,
+                        setNumber = 1, mode = "standard", weightLb = w, repsCompleted = 8, restSeconds = 0)
+                val first = save(100.0) // the lifter's first set
+                pinToSecond(repo, first.setLog.id, 1) // so the 110 lb set replays after it
+                repo.noteSetLoggedElsewhere(first, kioskLocked = false)
+
+                // A client's Finish has left the workout but not completed it: the companion saves a
+                // PR right then, and the completion write then fails (a SQLite error).
+                repo.afterRemoteFinishCommitForTest = {
+                    repo.logSetFromCompanion({ false }) { afterSave ->
+                        val res = save(110.0)
+                        assertTrue(res.newPr)
+                        afterSave(res)
+                        repo.refreshAppState()
+                        Result.success(res)
+                    }.getOrThrow()
+                    repo.localDb.withDb {
+                        it.execSQL(
+                            "CREATE TRIGGER fail_complete BEFORE UPDATE ON workout_sessions " +
+                                "BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END"
+                        )
+                    }
+                }
+                val thrown = runCatching { repo.completeSessionUnlessLoaded(session.id) }.exceptionOrNull()
+                assertTrue(thrown != null, "the completion write did not fail")
+                repo.afterRemoteFinishCommitForTest = null
+                assertEquals(session.id, repo.uiStateFlow.value.sessionState.activeSessionId, "the workout was not put back")
+                repo.localDb.withDb { it.execSQL("DROP TRIGGER fail_complete") }
+
+                // The kiosk's Finish of the workout that was put back lists the PR.
+                val finished = CompletableDeferred<Unit>()
+                repo.afterFinishWorkoutForTest = { finished.complete(Unit) }
+                repo.finishWorkout()
+                withTimeout(10_000) { finished.await() }
+                val summary = effects.filterIsInstance<KioskEffect.ShowWorkoutSummary>().single()
+                assertEquals(session.id, summary.session.id)
+                assertEquals(listOf("Bench Press"), summary.prHits.map { it.exerciseName })
+            }
+        } finally {
+            repo.afterRemoteFinishCommitForTest = null
+            repo.afterFinishWorkoutForTest = null
+            collector.cancel()
+            scope.cancel()
+            tempDir.deleteRecursively()
+        }
+    }
 }
