@@ -2571,15 +2571,21 @@ class StepChangeWeightOffTest {
     // --- Sets logged by another client (the embedded API) ---
 
     /** Runs [body] with the kiosk's embedded server up, given its port. */
+    /** The server [withEmbeddedServer] is running, if any. */
+    @Volatile
+    private var embeddedServer: EmbeddedSwonalServer? = null
+
     private suspend fun Harness.withEmbeddedServer(body: suspend (Int) -> Unit) {
         // The server notes Companion activity for the screen sleep timeout; SystemClock is stubbed on the JVM.
         IdleActivityTracker.clock = { System.nanoTime() / 1_000_000L }
         val mediaDir = Files.createTempDirectory("swonal-remote-set-media-").toFile()
         val server = EmbeddedSwonalServer(repo = repo, port = 0, mediaDir = mediaDir, webAssetOpener = { null }, mediaAssetOpener = { null })
         server.startServer()
+        embeddedServer = server
         try {
             body(server.listeningPort)
         } finally {
+            embeddedServer = null
             server.stopServer()
             mediaDir.deleteRecursively()
         }
@@ -5560,6 +5566,8 @@ class StepChangeWeightOffTest {
                     failure
                 }
                 assertTrue(cutOff != null, "the server never ended a client that stopped reading its replies")
+                // Its reply writer, blocked on the full socket, has finished too, with the flooder still open.
+                withTimeout(5_000) { while (embeddedServer!!.activeReplyWritersForTest > 0) delay(20) }
                 // Its blocked sends no longer hold up the server: with the flooder still open on this side (never
                 // read, never closed), another client connects, is answered, and gets the daemon's live telemetry.
                 val (other, received) = companion(port)

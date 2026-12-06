@@ -498,6 +498,12 @@ class EmbeddedSwonalServer(
         return response
     }
 
+    /** Clients' reply coroutines still running ([SwonalWsClient.replies]): one ends once its client is closed. */
+    private val activeReplyWriters = java.util.concurrent.atomic.AtomicInteger()
+
+    /** Unit tests only: [activeReplyWriters]. */
+    internal val activeReplyWritersForTest: Int get() = activeReplyWriters.get()
+
     override fun openWebSocket(handshake: IHTTPSession): WebSocket = SwonalWsClient(handshake)
 
     private inner class SwonalWsClient(handshake: IHTTPSession) : WebSocket(handshake) {
@@ -509,7 +515,14 @@ class EmbeddedSwonalServer(
         private val replies = Channel<String>(REPLY_BACKLOG_MAX)
 
         init {
-            scope.launch { for (text in replies) runCatching { send(text) } }
+            activeReplyWriters.incrementAndGet()
+            scope.launch {
+                try {
+                    for (text in replies) runCatching { send(text) }
+                } finally {
+                    activeReplyWriters.decrementAndGet()
+                }
+            }
         }
 
         override fun onOpen() {
