@@ -4,11 +4,13 @@ import com.swonal.kiosk.db.BuiltInExerciseCatalog
 import com.swonal.kiosk.db.CatalogReconcileReport
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.model.Accessories
+import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.AppStateResponse
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.AuthStatus
 import com.swonal.kiosk.model.AutoCompleteSetTimer
 import com.swonal.kiosk.model.Exercise
+import com.swonal.kiosk.model.ExercisePref
 import com.swonal.kiosk.model.OverloadSuggestion
 import com.swonal.kiosk.model.PartnerRotation
 import com.swonal.kiosk.model.PersonalRecord
@@ -23,6 +25,8 @@ import com.swonal.kiosk.model.User
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutSession
 import com.swonal.kiosk.model.WorkoutTemplate
+import com.swonal.kiosk.model.ArchivedFilter
+import com.swonal.kiosk.model.RoutineSort
 import com.swonal.kiosk.util.CryptoCompat
 import com.swonal.kiosk.util.IsoTime
 import kotlinx.coroutines.CancellationException
@@ -446,7 +450,15 @@ class LocalWorkoutEngine(
 
     // --- Templates CRUD & Queue ---
 
-    suspend fun listTemplates(userId: String? = null): List<WorkoutTemplate> = db.listTemplates(userId)
+    suspend fun listTemplates(
+        userId: String? = null,
+        archived: ArchivedFilter = ArchivedFilter.INCLUDE,
+        sort: RoutineSort = RoutineSort.NEWEST
+    ): List<WorkoutTemplate> = db.listTemplates(userId, archived, sort)
+
+    /** Archive (hide from the main list, keep history) or restore a routine. Null = not found. */
+    suspend fun setTemplateArchived(templateId: String, archived: Boolean): WorkoutTemplate? =
+        db.setTemplateArchived(templateId, archived)
 
     suspend fun createTemplate(
         userId: String,
@@ -625,6 +637,10 @@ class LocalWorkoutEngine(
      *   exercise or routine step, session and load), passed to [daemonSetLifterWeight] to be checked
      *   with the Work-In partner's send: the lookup of that weight suspends, and an exercise or step
      *   change can apply meanwhile and send its own weight. Not used by [daemonSetWeight].
+     * @param rememberedPartnerWeightLb set by the kiosk for a Free Lift set only: the next Work-In
+     *   partner's remembered Free Lift weight on [exerciseId] (null: none), used for their weight
+     *   before the PR-based target ([partnerTargetLb]). Null (the default) keeps the PR-based target,
+     *   so Free Lift memory never reaches a routine step's partner.
      */
     suspend fun logSet(
         sessionId: String,
@@ -639,7 +655,8 @@ class LocalWorkoutEngine(
         restSeconds: Int = 60,
         remote: Boolean = false,
         resetReps: () -> Unit = daemonResetReps,
-        partnerWeightStillValid: () -> Boolean = { true }
+        partnerWeightStillValid: () -> Boolean = { true },
+        rememberedPartnerWeightLb: (suspend (userId: String, exerciseId: String) -> Double?)? = null
     ): SetLogResponse {
         val safeWeight = Units.clampWeightForDynamicMode(weightLb, mode, modifierPct)
         val safeReps = repsCompleted.coerceIn(0, 500)
@@ -673,7 +690,7 @@ class LocalWorkoutEngine(
             // Due only after the active lifter's own set; another lifter's set rotates no one.
             if (curState.partnerModeEnabled && curState.partnerUserIds.size >= 2 && effectiveUserId == curState.activeUserId) {
                 val nextUserId = curState.partnerUserIds[(curState.activePartnerIndex + 1) % curState.partnerUserIds.size]
-                rotation = PartnerRotation(nextUserId, partnerTargetLb(nextUserId, exerciseId, safeWeight, mode, modifierPct))
+                rotation = PartnerRotation(nextUserId, partnerTargetLb(nextUserId, exerciseId, safeWeight, mode, modifierPct, rememberedPartnerWeightLb))
             }
         } else {
             beforeWorkInRotationForTest?.invoke()
@@ -701,7 +718,7 @@ class LocalWorkoutEngine(
                 persistCurrentActiveUser()
 
                 beforeWorkInPartnerWeightForTest?.invoke()
-                val partnerTargetLb = partnerTargetLb(nextUserId, exerciseId, safeWeight, mode, modifierPct)
+                val partnerTargetLb = partnerTargetLb(nextUserId, exerciseId, safeWeight, mode, modifierPct, rememberedPartnerWeightLb)
                 val setLifterWeight = daemonSetLifterWeight
                 if (setLifterWeight != null) setLifterWeight(nextUserId, partnerTargetLb, mode, modifierPct, partnerWeightStillValid)
                 else daemonSetWeight(partnerTargetLb, mode, modifierPct)
@@ -730,10 +747,24 @@ class LocalWorkoutEngine(
         )
     }
 
-    /** A Work-In partner's weight: 85% of their PR on [exerciseId] (to 5 lb), else the set's own [setWeightLb]. */
-    private suspend fun partnerTargetLb(userId: String, exerciseId: String, setWeightLb: Double, mode: String, modifierPct: Int): Double {
-        val partnerPr = db.getPrForExercise(userId, exerciseId)
-        val rawTarget = if (partnerPr != null && partnerPr.maxWeightLb > 0.0) {
+    /**
+     * A Work-In partner's weight: their remembered Free Lift weight on [exerciseId] when [remembered] is given
+     * and has one (a Free Lift set; weight only, the set's mode and modifier stay), else 85% of their PR on it
+     * (to 5 lb), else the set's own [setWeightLb].
+     */
+    private suspend fun partnerTargetLb(
+        userId: String,
+        exerciseId: String,
+        setWeightLb: Double,
+        mode: String,
+        modifierPct: Int,
+        remembered: (suspend (userId: String, exerciseId: String) -> Double?)? = null
+    ): Double {
+        val rememberedLb = remembered?.invoke(userId, exerciseId)
+        val partnerPr = if (rememberedLb == null) db.getPrForExercise(userId, exerciseId) else null
+        val rawTarget = if (rememberedLb != null) {
+            rememberedLb
+        } else if (partnerPr != null && partnerPr.maxWeightLb > 0.0) {
             round((partnerPr.maxWeightLb * 0.85) / 5.0) * 5.0
         } else {
             setWeightLb
@@ -818,6 +849,48 @@ class LocalWorkoutEngine(
     }
 
     suspend fun getPrs(userId: String): List<PersonalRecord> = db.listPrs(userId)
+
+    /** Remembered settings for one scope: Free Lift (default) or a routine rep goal ([ExercisePref.routineScope]). */
+    suspend fun getExercisePref(
+        userId: String,
+        exerciseId: String,
+        scope: String = ExercisePref.SCOPE_FREE_LIFT
+    ): ExercisePref? = db.getExercisePref(userId, exerciseId, scope)
+
+    /**
+     * The lifter's most recent remembered settings for an exercise (e.g. its last attachment), in any scope
+     * or, with [routineOnly], in a routine scope only.
+     */
+    suspend fun getMostRecentExercisePref(userId: String, exerciseId: String, routineOnly: Boolean = false): ExercisePref? =
+        db.getMostRecentExercisePref(userId, exerciseId, routineOnly)
+
+    suspend fun getLatestExercisePref(userId: String): ExercisePref? =
+        db.getLatestExercisePref(userId)
+
+    /** Every remembered row, oldest save first. */
+    suspend fun listExercisePrefs(): List<ExercisePref> = db.listExercisePrefs()
+
+    suspend fun saveExercisePref(pref: ExercisePref): ExercisePref =
+        db.upsertExercisePref(
+            pref.copy(
+                weightLb = pref.weightLb.coerceIn(Units.MIN_WEIGHT_LB, Units.MAX_WEIGHT_LB),
+                mode = pref.mode.lowercase(Locale.US),
+                modifierPct = Units.effectiveModifierPct(pref.mode, pref.modifierPct),
+                accessory = AccessoryCatalog.normalizeOrNull(pref.accessory) ?: pref.accessory.uppercase(Locale.US),
+                lastReps = pref.lastReps?.coerceIn(0, 500),
+                lastTargetReps = pref.lastTargetReps?.coerceIn(1, 500)
+            )
+        )
+
+    /** Per-lifter "Auto-Adjust Weights" preference (default OFF). */
+    suspend fun getAutoAdjustWeights(userId: String): Boolean =
+        db.getSetting(autoAdjustSettingKey(userId)) == "true"
+
+    suspend fun setAutoAdjustWeights(userId: String, enabled: Boolean) {
+        db.setSetting(autoAdjustSettingKey(userId), if (enabled) "true" else "false")
+    }
+
+    private fun autoAdjustSettingKey(userId: String) = "$SETTING_AUTO_ADJUST_WEIGHTS_PREFIX$userId"
 
     /**
      * Progressive overload hint for the pill. [limits] is the daemon's weight range: at its top
@@ -1082,6 +1155,7 @@ class LocalWorkoutEngine(
 
     companion object {
         const val SETTING_ACTIVE_USER_ID = "active_user_id"
+        const val SETTING_AUTO_ADJUST_WEIGHTS_PREFIX = "auto_adjust_weights:"
         const val SETTING_AUTH_HASH = "auth_passcode_hash"
         const val SETTING_AUTH_TRUST_LOCALHOST = "auth_trust_localhost"
         const val SETTING_LOCAL_API_TOKEN = "local_api_token"

@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
+  Archive,
+  ArchiveRestore,
   ArrowDown,
   ArrowUp,
   Check,
@@ -39,6 +41,8 @@ import { useSwonalState } from '../hooks/useSwonalState';
 import { MusicPickerDialog } from './MusicPickerDialog';
 import { ProgressionAnalytics } from './ProgressionAnalytics';
 import { RepCountDialog } from './RepCountDialog';
+import { RoutineListControls, useRoutineSort } from './RoutineListControls';
+import { isArchived, setRoutineArchived, visibleRoutines } from '../utils/routineList';
 import { BlockType, CoachSuggestedAction, DynamicMode, WorkoutBlock, WorkoutTemplate } from '../types';
 import { normalizeAccessory, SELECTABLE_ACCESSORIES } from '../utils/accessories';
 import { soundEngine } from '../utils/soundEngine';
@@ -135,6 +139,19 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
   const [showArmInfo, setShowArmInfo] = useState(false);
   const [showRpeInfo, setShowRpeInfo] = useState(false);
   const [routineUserFilter, setRoutineUserFilter] = useState<string>('ACTIVE');
+  const [routineSort, setRoutineSort] = useRoutineSort();
+  const [showArchivedRoutines, setShowArchivedRoutines] = useState(false);
+  // The lifter filter's routines, then the shown ones: main list or Archived view, sorted.
+  const lifterTemplates = useMemo(() => {
+    if (routineUserFilter === 'ALL') return templates;
+    const targetUserId = routineUserFilter === 'ACTIVE' ? activeUser?.id : routineUserFilter;
+    return templates.filter((t) => t.userId === targetUserId);
+  }, [templates, routineUserFilter, activeUser?.id]);
+  const archivedRoutineCount = lifterTemplates.filter(isArchived).length;
+  const listedTemplates = useMemo(
+    () => visibleRoutines(lifterTemplates, { archivedView: showArchivedRoutines, sort: routineSort }),
+    [lifterTemplates, showArchivedRoutines, routineSort]
+  );
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const musicDialogRef = useRef<HTMLDialogElement>(null);
   const workoutPickerDialogRef = useRef<HTMLDialogElement>(null);
@@ -663,11 +680,20 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     );
   }, [exercises, exerciseSearch, allGroupedExercises]);
 
-  // Called whenever blocks shift position or a different routine loads, so search text
-  // never ends up attached to the wrong block.
+  // What is being typed in a step's weight field, keyed by `${blockIdx}-${itemIdx}`. Committed on blur or
+  // Enter, so a partial value (the "1" of "120") is never clamped while typing. The unit is the one active
+  // at the first keystroke, so a lifter / unit change before the commit can't reinterpret the number.
+  const [weightDraft, setWeightDraft] = useState<
+    Record<string, { text: string; unit: 'LB' | 'KG' }>
+  >({});
+
+  // Called whenever blocks or steps shift position or a different routine loads, so search text and
+  // uncommitted weight drafts never end up attached to the wrong block or step. (A field removed while
+  // focused, e.g. its routine deleted, gets no blur, so its draft would otherwise carry over.)
   const clearBlockSearch = () => {
     setExerciseSearch('');
     setSearchBlockIdx(null);
+    setWeightDraft({});
   };
 
   const loadTemplateIntoBuilder = (tpl: WorkoutTemplate) => {
@@ -768,7 +794,28 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     );
   };
 
+  const commitWeightDraft = (blockIdx: number, itemIdx: number) => {
+    const key = `${blockIdx}-${itemIdx}`;
+    const draft = weightDraft[key];
+    if (draft === undefined) return;
+    setWeightDraft((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+    const val = Number(draft.text);
+    // Empty or not a number: change nothing (an AUTO step stays AUTO)
+    if (draft.text.trim() === '' || !Number.isFinite(val)) return;
+    const lb =
+      draft.unit === 'KG'
+        ? Math.min(200, Math.max(5, Math.round(val * KG_TO_LB * 2) / 2))
+        : Math.min(200, Math.max(5, val));
+    updateBlockItem(blockIdx, itemIdx, { targetWeightLb: lb, autoWeight: false });
+  };
+
   const removeBlockItem = (blockIdx: number, itemIdx: number) => {
+    // Later steps shift up a position: their drafts would land on the wrong step
+    setWeightDraft({});
     setBlocks((prev) =>
       prev.map((b, bi) =>
         bi === blockIdx
@@ -853,6 +900,16 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       await refreshBootstrap();
       if (editingTemplateId === templateId) resetBuilder();
       showToast('Deleted routine');
+    }
+  };
+
+  const toggleTemplateArchived = async (tpl: WorkoutTemplate) => {
+    const archive = !isArchived(tpl);
+    if (await setRoutineArchived(tpl.id, archive)) {
+      await refreshBootstrap();
+      showToast(archive ? `Archived "${tpl.name}"` : `Restored "${tpl.name}"`);
+    } else {
+      showToast(archive ? 'Failed to archive routine' : 'Failed to restore routine');
     }
   };
 
@@ -1495,7 +1552,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                 <div className="flex items-center gap-2">
                   <Dumbbell size={20} style={{ color: 'var(--accent-ink)' }} />
                   <h2 id="companion-workout-picker-title" className="text-xl font-black">
-                    Saved Workouts
+                    {showArchivedRoutines ? 'Archived Workouts' : 'Saved Workouts'}
                   </h2>
                 </div>
                 <select
@@ -1517,18 +1574,24 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                     ))}
                 </select>
               </div>
+              <div className="flex flex-wrap items-center justify-end gap-2 mb-3">
+                <RoutineListControls
+                  sort={routineSort}
+                  onSortChange={setRoutineSort}
+                  archivedView={showArchivedRoutines}
+                  onArchivedViewChange={setShowArchivedRoutines}
+                  archivedCount={archivedRoutineCount}
+                />
+              </div>
               <div className="space-y-2.5">
                 {(() => {
-                  const targetUserId =
-                    routineUserFilter === 'ACTIVE' ? activeUser?.id : routineUserFilter;
-                  const visibleTemplates =
-                    routineUserFilter === 'ALL'
-                      ? templates
-                      : templates.filter((t) => t.userId === targetUserId);
+                  const visibleTemplates = listedTemplates;
                   if (visibleTemplates.length === 0) {
                     return (
                       <p className="text-xs opacity-70 elevated-pill rounded-2xl p-4">
-                        No saved workouts for this lifter yet. Create one in the Builder tab.
+                        {showArchivedRoutines
+                          ? 'No archived workouts for this lifter.'
+                          : 'No saved workouts for this lifter yet. Create one in the Builder tab.'}
                       </p>
                     );
                   }
@@ -1620,8 +1683,10 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
             {/* Existing Routines + One-Tap Send to Tonal */}
             <section className="surface-card rounded-3xl p-5 space-y-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="text-lg font-black">Saved Routines</h2>
-                <div className="flex items-center gap-2">
+                <h2 className="text-lg font-black">
+                  {showArchivedRoutines ? 'Archived Routines' : 'Saved Routines'}
+                </h2>
+                <div className="flex flex-wrap items-center gap-2">
                   <select
                     aria-label="Filter routines by lifter"
                     value={routineUserFilter}
@@ -1648,21 +1713,25 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                     <Plus size={14} />
                     <span>New Routine</span>
                   </button>
+                  <RoutineListControls
+                    sort={routineSort}
+                    onSortChange={setRoutineSort}
+                    archivedView={showArchivedRoutines}
+                    onArchivedViewChange={setShowArchivedRoutines}
+                    archivedCount={archivedRoutineCount}
+                  />
                 </div>
               </div>
 
               <div className="space-y-2.5">
                 {(() => {
-                  const targetUserId =
-                    routineUserFilter === 'ACTIVE' ? activeUser?.id : routineUserFilter;
-                  const visibleTemplates =
-                    routineUserFilter === 'ALL'
-                      ? templates
-                      : templates.filter((t) => t.userId === targetUserId);
+                  const visibleTemplates = listedTemplates;
                   if (visibleTemplates.length === 0) {
                     return (
                       <p className="text-xs opacity-70 elevated-pill rounded-2xl p-4">
-                        No saved routines for this lifter yet. Build one below and save it!
+                        {showArchivedRoutines
+                          ? 'No archived routines for this lifter. Archive one-off workouts you have done to keep this list short.'
+                          : 'No saved routines for this lifter yet. Build one below and save it!'}
                       </p>
                     );
                   }
@@ -1701,6 +1770,15 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                         >
                           <Send size={13} />
                           <span>Send to Tonal</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void toggleTemplateArchived(tpl)}
+                          className="p-2 rounded-xl hover:bg-[var(--accent-primary)]/15"
+                          title={isArchived(tpl) ? 'Restore Routine' : 'Archive Routine'}
+                          aria-label={isArchived(tpl) ? `Restore ${tpl.name}` : `Archive ${tpl.name}`}
+                        >
+                          {isArchived(tpl) ? <ArchiveRestore size={15} /> : <Archive size={15} />}
                         </button>
                         <button
                           type="button"
@@ -1847,6 +1925,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                           item.targetWeightLb,
                           activeUnit
                         );
+                        const draft = weightDraft[`${bIdx}-${iIdx}`];
+                        const fieldUnit = draft?.unit ?? activeUnit;
                         return (
                           <div
                             key={iIdx}
@@ -1920,20 +2000,34 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                 />
                               </label>
                               <label className="flex flex-col gap-1">
-                                <span className="opacity-65">{activeUnit}</span>
+                                <span className="opacity-65">{fieldUnit}</span>
                                 <input
                                   type="number"
-                                  min={activeUnit === 'KG' ? 2.5 : 5}
-                                  max={activeUnit === 'KG' ? 91 : 200}
-                                  step={activeUnit === 'KG' ? 0.5 : 5}
-                                  value={shownItemWeight}
+                                  min={fieldUnit === 'KG' ? 2.5 : 5}
+                                  max={fieldUnit === 'KG' ? 91 : 200}
+                                  step={fieldUnit === 'KG' ? 0.5 : 5}
+                                  // AUTO steps (kiosk Auto-Adjust Weights) have no fixed weight: show AUTO, and
+                                  // entering a weight turns the step into a fixed weight
+                                  value={
+                                    draft?.text ?? (item.autoWeight ? '' : shownItemWeight)
+                                  }
+                                  placeholder={item.autoWeight ? 'AUTO' : undefined}
+                                  title={
+                                    item.autoWeight
+                                      ? `AUTO: lifters with Auto-Adjust Weights turned on in kiosk Settings (off by default) get their own weight, adjusted after each set. Everyone else gets the routine's stored weight (${shownItemWeight} ${activeUnit === 'KG' ? 'kg' : 'lb'}). Enter a weight to make it fixed.`
+                                      : undefined
+                                  }
                                   onChange={(e) => {
-                                    const val = Number(e.target.value);
-                                    const lb =
-                                      activeUnit === 'KG'
-                                        ? Math.min(200, Math.max(5, Math.round(val * KG_TO_LB * 2) / 2))
-                                        : Math.min(200, Math.max(5, val));
-                                    updateBlockItem(bIdx, iIdx, { targetWeightLb: lb });
+                                    const text = e.target.value;
+                                    const key = `${bIdx}-${iIdx}`;
+                                    setWeightDraft((prev) => ({
+                                      ...prev,
+                                      [key]: { text, unit: prev[key]?.unit ?? activeUnit },
+                                    }));
+                                  }}
+                                  onBlur={() => commitWeightDraft(bIdx, iIdx)}
+                                  onKeyDown={(e) => {
+                                    if (e.key === 'Enter') commitWeightDraft(bIdx, iIdx);
                                   }}
                                   className="elevated-pill px-2 py-1.5 rounded-lg font-mono"
                                 />

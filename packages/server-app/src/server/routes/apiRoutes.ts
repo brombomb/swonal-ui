@@ -14,7 +14,15 @@ import {
   WorkoutBlockSchema,
 } from '../mcp/mcpServer';
 import { sessionCoordinator } from '../services/sessionState';
+import {
+  lastCompletedByTemplate,
+  listWorkoutTemplates,
+  parseArchivedFilter,
+  parseRoutineSort,
+  setTemplateArchived,
+} from '../services/routineList';
 import { aiCoachService } from '../services/aiCoach';
+import { computeOverloadSuggestion, OVERLOAD_RECENT_SET_COUNT } from '../services/overloadSuggestion';
 import {
   getDemoPipEnabled,
   getEffectivePublicBaseUrl,
@@ -55,16 +63,24 @@ export interface DaemonCommandSender {
   isDaemonConnected: () => boolean;
 }
 
-const CreateUserSchema = z.object({
+const UserBaseSchema = z.object({
   name: z.string().min(1).max(40),
-  avatarColor: z.string().regex(/^#[0-9A-Fa-f]{6}$/).default('#3B82F6'),
-  accentColor: z.string().regex(/^#[0-9A-Fa-f]{6}$/).default('#00F0FF'),
-  themeMode: z.enum(['dark', 'light', 'system']).default('dark'),
-  weightUnit: z.enum(['LB', 'KG']).default('LB'),
-  preferredMusicProvider: z.string().default('spotify'),
+  avatarColor: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
+  accentColor: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
+  themeMode: z.enum(['dark', 'light', 'system']),
+  weightUnit: z.enum(['LB', 'KG']),
+  preferredMusicProvider: z.string(),
 });
 
-const UpdateUserSchema = CreateUserSchema.partial();
+const CreateUserSchema = UserBaseSchema.extend({
+  avatarColor: UserBaseSchema.shape.avatarColor.default('#3B82F6'),
+  accentColor: UserBaseSchema.shape.accentColor.default('#00F0FF'),
+  themeMode: UserBaseSchema.shape.themeMode.default('dark'),
+  weightUnit: UserBaseSchema.shape.weightUnit.default('LB'),
+  preferredMusicProvider: UserBaseSchema.shape.preferredMusicProvider.default('spotify'),
+});
+
+const UpdateUserSchema = UserBaseSchema.partial();
 
 const ScheduleDaysSchema = z.array(z.number().int().min(0).max(6)).max(7);
 
@@ -206,7 +222,9 @@ const PUBLIC_USER_SELECT = {
           orderBy: { createdAt: 'asc' },
         }),
         getExercisesCatalog(),
-        prisma.workoutTemplate.findMany({ where: { deletedAt: null }, orderBy: { createdAt: 'desc' } }),
+        // Archived routines included (each has archivedAt): clients built before archiving keep
+        // seeing them, and newer ones filter. lastCompletedAt feeds the "Recently done" sort.
+        listWorkoutTemplates({ archived: 'include', sort: 'newest' }),
       ]);
       res.json({
         sessionState: sessionCoordinator.getState(),
@@ -386,7 +404,7 @@ const PUBLIC_USER_SELECT = {
     }
   });
 
-  const ExerciseSchema = z.object({
+  const ExerciseBaseSchema = z.object({
     name: z.string().min(1).max(80),
     // Short coaching cue shown during the set. Trimmed; null or "" clears it, leaving it out keeps it.
     notes: z
@@ -398,15 +416,15 @@ const PUBLIC_USER_SELECT = {
       .transform((v) => (v === '' ? null : v)),
     // Required on create unless muscleGroups gives it (its first entry).
     muscleGroup: z.string().min(1).max(40).optional(),
-    accessory: AccessorySchema.default('HANDLES'),
+    accessory: AccessorySchema,
     unilateral: z.boolean().optional(),
     isUnilateral: z.boolean().optional(),
-    recommendedHeight: positionValueSchema('height').default(4),
-    recommendedRotation: positionValueSchema('rotation').default(2),
-    recommendedAngle: positionValueSchema('angle').default(1),
-    allowedHeights: positionSetSchema('height').default([]),
-    allowedRotations: positionSetSchema('rotation').default([]),
-    allowedAngles: positionSetSchema('angle').default([]),
+    recommendedHeight: positionValueSchema('height'),
+    recommendedRotation: positionValueSchema('rotation'),
+    recommendedAngle: positionValueSchema('angle'),
+    allowedHeights: positionSetSchema('height'),
+    allowedRotations: positionSetSchema('rotation'),
+    allowedAngles: positionSetSchema('angle'),
     mediaUrl: SafeMediaUrlSchema.nullable().optional(),
     // Optional; left out on update = keep. muscleGroups (main one first) also sets muscleGroup, and
     // sides also sets unilateral.
@@ -415,6 +433,18 @@ const PUBLIC_USER_SELECT = {
     sides: z.enum(SIDES).optional(),
     tracking: z.enum(TRACKING).optional(),
   });
+
+  const ExerciseSchema = ExerciseBaseSchema.extend({
+    accessory: ExerciseBaseSchema.shape.accessory.default('HANDLES'),
+    recommendedHeight: ExerciseBaseSchema.shape.recommendedHeight.default(4),
+    recommendedRotation: ExerciseBaseSchema.shape.recommendedRotation.default(2),
+    recommendedAngle: ExerciseBaseSchema.shape.recommendedAngle.default(1),
+    allowedHeights: ExerciseBaseSchema.shape.allowedHeights.default([]),
+    allowedRotations: ExerciseBaseSchema.shape.allowedRotations.default([]),
+    allowedAngles: ExerciseBaseSchema.shape.allowedAngles.default([]),
+  });
+
+  const UpdateExerciseSchema = ExerciseBaseSchema.partial();
 
   router.post('/exercises', async (req, res, next) => {
     try {
@@ -499,7 +529,7 @@ const PUBLIC_USER_SELECT = {
 
   router.patch('/exercises/:id', async (req, res, next) => {
     try {
-      const parsed = ExerciseSchema.partial().parse(req.body);
+      const parsed = UpdateExerciseSchema.parse(req.body);
       const {
         isUnilateral,
         unilateral,
@@ -671,13 +701,20 @@ const PUBLIC_USER_SELECT = {
   });
 
   // Templates
+  // ?archived=exclude|only|include (default include, as before archiving existed: older clients
+  // still list every routine) and ?sort=newest|recent|name (default newest = created, newest first).
   router.get('/templates', async (req, res, next) => {
     try {
       const userId = typeof req.query.userId === 'string' ? req.query.userId : undefined;
-      const templates = await prisma.workoutTemplate.findMany({
-        where: { deletedAt: null, ...(userId ? { userId } : {}) },
-        orderBy: { createdAt: 'desc' },
-      });
+      const archived = parseArchivedFilter(req.query.archived, 'include');
+      const sort = parseRoutineSort(req.query.sort);
+      if (!archived || !sort) {
+        res.status(400).json({
+          error: 'Invalid query: archived must be exclude, only or include; sort must be newest, recent or name',
+        });
+        return;
+      }
+      const templates = await listWorkoutTemplates({ userId, archived, sort });
       res.json(
         templates.map((t) => ({
           ...t,
@@ -744,6 +781,35 @@ const PUBLIC_USER_SELECT = {
     }
   });
 
+  // Archive hides a routine from the main list without deleting it; unarchive brings it back.
+  for (const [action, archived] of [
+    ['archive', true],
+    ['unarchive', false],
+  ] as const) {
+    router.post(`/templates/:id/${action}`, async (req, res, next) => {
+      try {
+        const updated = await setTemplateArchived(req.params.id, archived);
+        if (!updated) {
+          res.status(404).json({ error: 'Template not found' });
+          return;
+        }
+        bridge.broadcastToClients({ type: 'templates_updated' });
+        // With lastCompletedAt, like the list and the kiosk's embedded API.
+        const lastCompleted = await lastCompletedByTemplate([updated.id]);
+        res.json({
+          ...updated,
+          blocks: JSON.parse(updated.blocksJson),
+          scheduleDays: parseScheduleDays(updated.scheduleDays),
+          lastCompletedAt: lastCompleted.get(updated.id) ?? null,
+        });
+      } catch (err) {
+        next(err);
+      }
+    });
+  }
+
+  // Queueing an archived routine works and leaves it archived (it is still reachable from the
+  // Archived view); the queue carries its own copy of the blocks.
   router.post('/templates/:id/queue', async (req, res, next) => {
     try {
       const template = await prisma.workoutTemplate.findFirst({
@@ -1145,35 +1211,12 @@ const PUBLIC_USER_SELECT = {
           session: { userId },
         },
         orderBy: { timestamp: 'desc' },
-        take: 4,
+        take: OVERLOAD_RECENT_SET_COUNT,
       });
       const pr = await prisma.personalRecord.findUnique({
         where: { userId_exerciseId: { userId, exerciseId } },
       });
-      const latest = recentSets[0];
-      const twoStrongSets =
-        recentSets.length >= 2 &&
-        recentSets[0].repsCompleted >= 8 &&
-        recentSets[1].repsCompleted >= 8 &&
-        recentSets[0].weightLb >= recentSets[1].weightLb;
-      const highRepLatest = Boolean(latest && latest.repsCompleted >= 10);
-      const ready = Boolean(latest && (twoStrongSets || highRepLatest) && latest.weightLb < MAX_WEIGHT_LB);
-      const recommendedWeightLb = latest
-        ? Math.min(MAX_WEIGHT_LB, latest.weightLb + (ready ? 5 : 0))
-        : pr
-          ? Math.min(MAX_WEIGHT_LB, Math.max(MIN_WEIGHT_LB, Math.round((pr.maxWeightLb * 0.85) / 5) * 5))
-          : 45;
-
-      res.json({
-        ready,
-        recommendedBumpLb: ready ? 5 : 0,
-        recommendedWeightLb,
-        lastWeightLb: latest?.weightLb ?? null,
-        lastReps: latest?.repsCompleted ?? null,
-        reason: ready
-          ? 'Strong rep consistency detected — ready for +5 lb progressive overload'
-          : 'Log 8+ reps across 2 sets (or 10+ reps) to unlock +5 lb overload suggestion',
-      });
+      res.json(computeOverloadSuggestion(recentSets, pr));
     } catch (err) {
       next(err);
     }
