@@ -953,6 +953,44 @@ class ServerPathLoadHoldTest {
     }
 
     @Test
+    fun `a server frame held up past freshness sends no owed step weight`() {
+        val fake = FakeServer()
+        val repo = serverOnlyRepo(fake)
+        fun serverFrame(weightOn: Boolean) = repo.handleServerMessageForTest(
+            WsInboundMessage.Telemetry(
+                TelemetryFrame(weightEnabled = weightOn, targetWeightLb = fake.weightLb.get(), accessory = fake.accessory.get())
+            )
+        )
+        // Under load: the Companion's step weight (no attachment) is owed.
+        serverFrame(weightOn = true)
+        val statuses = CopyOnWriteArrayList<StepLoadStatus>()
+        repo.applyRemoteStepLoad("s1", null, 60.0, null, null, null) { statuses += it }
+        assertEquals(StepLoadStatus.OWED, statuses.last().state)
+
+        // A frame reading the weight off that waits past freshness before it is reconciled no longer says the weight
+        // is off now, so the weight stays owed.
+        fake.received.clear()
+        repo.afterFrameArrivedForTest = { Thread.sleep(MotorAccessoryGate.TELEMETRY_FRESH_MS + 300L) }
+        try {
+            serverFrame(weightOn = false)
+        } finally {
+            repo.afterFrameArrivedForTest = null
+        }
+        Thread.sleep(200)
+        assertTrue(fake.loads("set_weight").isEmpty(), "${fake.received}")
+        assertEquals(25.0, fake.weightLb.get())
+        assertEquals(StepLoadStatus.OWED, statuses.last().state)
+
+        // Prompt frames then send it, flagged.
+        waitUntil({ "the weight sent (${fake.received}, ${statuses.map { it.state }})" }) {
+            serverFrame(weightOn = false)
+            Thread.sleep(40)
+            fake.weightLb.get() == 60.0
+        }
+        assertTrue(fake.loads("set_weight").all { it.flagged() }, "${fake.received}")
+    }
+
+    @Test
     fun `a server frame that goes stale waiting for the telemetry lock sends no owed step attachment`() {
         val fake = FakeServer()
         val repo = serverOnlyRepo(fake)

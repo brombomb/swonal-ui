@@ -2335,7 +2335,7 @@ class SwonalRepository(
                 resendPendingAttachment(frame, sourceSwitched)
                 // A Companion's step load: its attachment before its weight (owedWeight), as a step's.
                 deliverOwedRemoteAttachment(frame, sourceSwitched)
-                deliverOwedWeight(frame, sourceSwitched)
+                deliverOwedWeight(frame, sourceSwitched, arrivedAtMs)
                 settleRemoteStepLoad(frame)
                 applyHeldServerExercise()
             }
@@ -2403,7 +2403,7 @@ class SwonalRepository(
             synchronized(telemetryLock) {
                 if (owedStepRetryFresh()) {
                     deliverOwedRemoteAttachment(frame, frameSourceSwitched)
-                    deliverOwedWeight(frame, frameSourceSwitched)
+                    deliverOwedWeight(frame, frameSourceSwitched, arrivedAtMs)
                     settleRemoteStepLoad(frame)
                 }
             }
@@ -4793,12 +4793,14 @@ class SwonalRepository(
      * current one: sends the weight a refusal left owed ([owedWeight]) while it is still the newest
      * asked for, once the hardware is connected, the frame reads the weight off with the board link
      * up, no engage request is unresolved ([loadBlockedNow]) and a refusal's backoff is over; a
-     * refusal of it owes it again. Not while reps are counted
+     * refusal of it owes it again. Not on a frame that came in ([arrivedAtMs]) more than
+     * [MotorAccessoryGate.TELEMETRY_FRESH_MS] ago: one held up behind the locks no longer says the
+     * weight is off now, so the weight stays owed for the next frame. Not while reps are counted
      * on what is shown: that set was lifted at the weight the motor kept, and is logged at it (the
      * next one gets the owed weight, unless the step's advance sends its own). Still owed if no link
      * takes it after all. Nothing to do on most frames.
      */
-    private fun deliverOwedWeight(frame: TelemetryFrame, sourceSwitched: Boolean) {
+    private fun deliverOwedWeight(frame: TelemetryFrame, sourceSwitched: Boolean, arrivedAtMs: Long) {
         synchronized(weightSendLock) {
             val owed = owedWeight ?: return
             if (owed.seq != weightIntentSeq.get()) {
@@ -4807,6 +4809,7 @@ class SwonalRepository(
             }
             if (dropOwedWeightForAnotherLifterLocked(owed)) return
             if (sourceSwitched || frame.weightEnabled || frame.linkLost || _setRepCountFlow.value > 0) return
+            if ((monotonicNowMs() - arrivedAtMs) !in 0L..MotorAccessoryGate.TELEMETRY_FRESH_MS) return
             val ui = _uiStateFlow.value
             if (ui.authRequired || !ui.hardwareConnected || monotonicNowMs() < loadRefusalRetryAtMs) return
             // Nor while an engage request no frame has resolved may be turning the weight on
