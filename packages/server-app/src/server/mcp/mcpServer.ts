@@ -470,7 +470,7 @@ export function createSwonalMcpServer(): McpServer {
       description:
         'Complete list of Tonal movements, muscle groups, accessories, and arm positions: recommended* plus allowed* sets ' +
         '(empty = recommended only). Height 1 bottom-9 top; rotation 1 stowed, 2-6 latches; angle 1 down-5 up. ' +
-        'sides: together, alternating (targetReps counts both sides) or one-side (targetReps is per side); see list_exercises.',
+        'sides: together, alternating or one-side; list_exercises says how targetReps counts for each.',
       mimeType: 'application/json',
     },
     async (uri) => {

@@ -50,11 +50,10 @@ describe('MCP guidance for exercise sides (together, alternating, one-side)', ()
     const tool = tools.find((t) => t.name === 'list_exercises')!;
     for (const s of SIDES) expect(tool.description, s).toContain(`${s} = `);
     expect(tool.description).toMatch(/alternating = .*total for both sides/);
-    expect(tool.description).toMatch(/one-side = .*targetReps is per side/);
+    expect(tool.description).toMatch(/one-side = .*one step for ONE side.*targetReps is the reps for that one side/);
     const sides = (tool.inputSchema as JsonSchema).properties!.sides;
     expect(sides.enum).toEqual([...SIDES]);
-    expect(sides.description).toMatch(/counts both sides/);
-    expect(sides.description).toMatch(/per side/);
+    expect(sides.description).toMatch(/sides value/);
   });
 
   it('filters by the effective sides, so a row with no stored sides follows unilateral', async () => {
@@ -90,21 +89,22 @@ describe('MCP guidance for exercise sides (together, alternating, one-side)', ()
     expect(bad.isError).toBe(true);
   });
 
-  it('the routine tools say how targetReps counts for alternating and one-side moves', async () => {
+  it('the routine tools say a one-side item is one side per set and how to program both sides', async () => {
     const { tools } = await client.listTools();
     for (const name of ['create_custom_workout', 'update_workout_template']) {
       const tool = tools.find((t) => t.name === name);
       expect(tool, name).toBeDefined();
-      expect(tool!.description).toMatch(/alternating targetReps is the total for both sides/);
-      expect(tool!.description).toMatch(/one-side targetReps is per side/);
-      // How to get both sides today: two items in a row in a SUPERSET or CIRCUIT block.
-      expect(tool!.description).toMatch(/list it twice in a row as two items/);
-      expect(tool!.description).toMatch(/SUPERSET or CIRCUIT/);
+      expect(tool!.description).toMatch(/alternating targetReps counts both sides/);
+      expect(tool!.description).toMatch(/one-side item is ONE side per set/);
+      // How to get both sides today: the move twice in a row in a SUPERSET or CIRCUIT block, set for set the same.
+      expect(tool!.description).toMatch(/add it twice in a row in a SUPERSET or CIRCUIT block/);
+      expect(tool!.description).toMatch(/same sets, reps and weight/);
 
       const blocks = (tool!.inputSchema as JsonSchema).properties!.blocks;
       const item = blocks.items!.properties!.items.items!.properties!;
       expect(item.targetReps.description).toMatch(/alternating = total for both sides/);
-      expect(item.targetReps.description).toMatch(/one-side = per side/);
+      expect(item.targetReps.description).toMatch(/one-side = the reps for ONE side, done in that step/);
+      expect(item.targetReps.description).not.toMatch(/per side,|is per side/);
     }
     const catalog = (await client.listResources()).resources.find((r) => r.uri === 'swonal://exercises/catalog');
     expect(catalog?.description).toMatch(/sides: together, alternating/);
@@ -148,5 +148,6 @@ describe('MCP guidance for exercise sides (together, alternating, one-side)', ()
     expect(byName.get('Pallof Press')).toMatchObject({ sides: 'one-side', setsDone: 2 });
     expect(byName.get('Bench Press')).not.toHaveProperty('sides');
     expect(history.notes.sides).toMatch(/Alternating reps are the total for both sides/);
+    expect(history.notes.sides).toMatch(/about twice its target likely covers both sides in one step/);
   });
 });

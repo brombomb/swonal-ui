@@ -114,7 +114,8 @@ const NOTES = {
   sides:
     'sides appears on alternating and one-side exercises (absent = together). Alternating reps are the total for ' +
     'both sides. A one-side set is one side; swonal does not record which, so a move programmed as two items ' +
-    '(one per side) shows as one exercise with each set number twice.',
+    '(one per side) shows as one exercise with each set number twice. A one-side set logged with about twice its ' +
+    'target likely covers both sides in one step: don\'t read it as too easy.',
 };
 
 type PlanSource = 'set' | 'routine' | 'routine-edited-later' | 'routine-deleted' | 'routine-unreadable' | 'none';
