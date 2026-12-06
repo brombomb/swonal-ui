@@ -34,12 +34,15 @@ internal fun SwonalDatabase.derivedPrsUnlocked(c: SQLiteConnection, userId: Stri
     // Aggregated in SQL per exercise (not row by row), so refreshing after every logged set stays
     // cheap: it walks idx_setlogs_user_ex_time and returns one row per exercise. A set's lifter is
     // always stored (PR 1 back-fills it; sync and logging fill it), so user_id can use the index.
+    // Timestamps are rewritten to canonical UTC (as in HistoryQueries) so MIN follows time order even
+    // for one a JSON restore stored with an offset or without milliseconds.
     class Acc(val maxWeight: Double, val max1Rm: Double, val updatedAt: String)
     val derived = LinkedHashMap<String, Acc>()
     c.prepare(
         """
         WITH r AS (
-            SELECT sl.exercise_id AS ex, sl.weight_lb AS w, sl.timestamp AS ts,
+            SELECT sl.exercise_id AS ex, sl.weight_lb AS w,
+                   COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', sl.timestamp), sl.timestamp) AS ts,
                    10.0 * CASE WHEN sl.reps_completed = 1 THEN sl.weight_lb
                                ELSE sl.weight_lb * (1.0 + sl.reps_completed / 30.0) END AS x
             FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
@@ -72,9 +75,11 @@ internal fun SwonalDatabase.derivedPrsUnlocked(c: SQLiteConnection, userId: Stri
 
     val out = ArrayList<PersonalRecord>()
     val storedIds = HashMap<String, String>()
+    // updated_at in the same canonical UTC as the derived dates, so the newest-first sort is time order.
     c.prepare(
         """
-        SELECT pr.id, pr.exercise_id, pr.one_rep_max_est, pr.max_weight_lb, pr.updated_at,
+        SELECT pr.id, pr.exercise_id, pr.one_rep_max_est, pr.max_weight_lb,
+               COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', pr.updated_at), pr.updated_at),
                EXISTS (SELECT 1 FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
                        WHERE sl.exercise_id = pr.exercise_id AND sl.user_id = pr.user_id
                          AND sl.reps_completed >= 1)

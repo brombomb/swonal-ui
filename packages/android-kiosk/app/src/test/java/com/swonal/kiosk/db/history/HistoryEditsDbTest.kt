@@ -504,6 +504,35 @@ class HistoryEditsDbTest {
     }
 
     @Test
+    fun `a derived record is dated by time, not by the text of an offset timestamp`() = runBlocking {
+        val f = fixture()
+        val first = f.log(f.alex, 100.0, 5)
+        val later = f.log(f.alex, 100.0, 5) // ties the record, so it raises nothing
+        // A JSON restore stores timestamps as given: the later set sorts first as text.
+        f.db.exec("UPDATE set_logs SET timestamp = '2026-12-04T15:05:00.000Z' WHERE id = '$first'")
+        f.db.exec("UPDATE set_logs SET timestamp = '2026-12-04T10:40:00-05:00' WHERE id = '$later'")
+        assertEquals("2026-12-04T15:05:00.000Z", f.db.getPrForExercise(f.alex, f.ex)!!.updatedAt)
+        f.db.close()
+    }
+
+    @Test
+    fun `records stay newest first when a stored-only record was restored with an offset`() = runBlocking {
+        val f = fixture()
+        val rowOnly = f.db.createExercise("Row Only", "Back").id
+        // A JSON restore stores a record's updated_at as given: 05:40Z, written in +05:00.
+        f.db.exec(
+            "INSERT INTO personal_records(id, user_id, exercise_id, one_rep_max_est, max_weight_lb, updated_at, updated_at_ms) " +
+                "VALUES ('restored', '${f.alex}', '$rowOnly', 85.0, 65.0, '2026-12-04T10:40:00+05:00', 1)"
+        )
+        val set = f.log(f.alex, 100.0, 5)
+        f.db.exec("UPDATE set_logs SET timestamp = '2026-12-04T10:50:00+05:00' WHERE id = '$set'") // 05:50Z
+        val prs = f.db.listPrs(f.alex)
+        assertEquals(listOf(f.ex, rowOnly), prs.map { it.exerciseId })
+        assertEquals("2026-12-04T05:40:00.000Z", prs.last().updatedAt)
+        f.db.close()
+    }
+
+    @Test
     fun `a derived 1RM rounds a tie like logging does`() = runBlocking {
         val f = fixture()
         f.log(f.alex, 100.25, 1) // 1002.5 tenths: ties to even
