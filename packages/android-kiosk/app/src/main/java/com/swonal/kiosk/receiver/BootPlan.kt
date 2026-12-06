@@ -82,14 +82,27 @@ data class BootNotice(val title: String, val body: String)
  */
 object BootPlanner {
     const val MCB_SERVICE_PACKAGE = "com.riptlabs.mcb.service"
+    const val STOCK_APP_PACKAGE = "com.tonal.apps.machineclient2.beta"
+    const val LEGACY_STOCK_APP_PACKAGE = "com.tonal.app"
     const val MOTOR_PORT = "/dev/ttyACM0"
 
     const val EXIT_TONAL_KIOSK = "am broadcast -a com.tonal.apps.machineclient2.EXIT_KIOSK"
     const val KEEP_WIFI_ADB =
         "setprop persist.adb.tcp.port 5555; setprop service.adb.tcp.port 5555; stop adbd; start adbd"
+    /**
+     * Disables and force-stops the stock Tonal app packages so Android cannot relaunch them in the
+     * background while [MCB_SERVICE_PACKAGE] is disabled (which otherwise triggers repeated
+     * "Unfortunately, Tonal has stopped." crash dialogs).
+     */
+    const val DISABLE_STOCK_APPS =
+        "pm disable $STOCK_APP_PACKAGE 2>/dev/null || true; am force-stop $STOCK_APP_PACKAGE 2>/dev/null || true; " +
+            "pm disable $LEGACY_STOCK_APP_PACKAGE 2>/dev/null || true; am force-stop $LEGACY_STOCK_APP_PACKAGE 2>/dev/null || true"
+    const val ENABLE_STOCK_APPS =
+        "pm enable $STOCK_APP_PACKAGE 2>/dev/null || true; pm enable $LEGACY_STOCK_APP_PACKAGE 2>/dev/null || true"
     const val TAKE_OVER_MOTOR =
-        "pm disable $MCB_SERVICE_PACKAGE; am force-stop $MCB_SERVICE_PACKAGE; chown 0:0 /dev/ttyACM0; chmod 0600 /dev/ttyACM0"
-    const val RETURN_MOTOR_TO_STOCK = "pm enable $MCB_SERVICE_PACKAGE"
+        "pm disable $MCB_SERVICE_PACKAGE; am force-stop $MCB_SERVICE_PACKAGE; $DISABLE_STOCK_APPS; chown 0:0 /dev/ttyACM0; chmod 0600 /dev/ttyACM0"
+    const val RETURN_MOTOR_TO_STOCK =
+        "pm enable $MCB_SERVICE_PACKAGE; $ENABLE_STOCK_APPS"
 
     /**
      * Upper bound for each boot root command. On a V1, `su` right after BOOT_COMPLETED has been
@@ -272,7 +285,7 @@ object BootPlanner {
         )
         MotorBootOutcome.RETURNED_TO_STOCK -> BootNotice(
             "MOTOR LEFT WITH STOCK TONAL",
-            "'Take over motor on boot' is off (Settings → Admin & System), so the stock motor service was re-enabled. " +
+            "'Take over motor on boot' is off (Settings → Admin & System), so the stock motor service and stock Tonal app were re-enabled. " +
                 if (daemon == DaemonPresence.INSTALLED) {
                     "The Swonal daemon's own boot scripts still claim the motor while they are installed: " +
                         "to go fully back to stock, remove them ($DAEMON_BOOT_SCRIPTS_HINT; see SECURITY.md, " +

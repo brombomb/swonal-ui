@@ -21,6 +21,7 @@ import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.swonal.kiosk.SwonalApp
+import com.swonal.kiosk.receiver.BootPlanner
 import com.swonal.kiosk.theme.SwonalFonts
 import com.swonal.kiosk.ui.MainActivity
 import com.swonal.kiosk.util.RootShell
@@ -216,10 +217,11 @@ class StockOverlayService : Service() {
         scope.launch(Dispatchers.IO) {
             try {
                 // 1. Break Android LockTaskMode pinning via Tonal's own internal broadcast
-                RootShell.run("am broadcast -a com.tonal.apps.machineclient2.EXIT_KIOSK")
+                RootShell.run(BootPlanner.EXIT_TONAL_KIOSK)
 
-                // 2. Kill stock Tonal app and Tonal launcher holding hardware / lock task
-                RootShell.run("am force-stop com.tonal.apps.machineclient2.beta")
+                // 2. Kill and disable stock Tonal app (preventing background crash popups once
+                //    com.riptlabs.mcb.service is disabled) and stop Tonal launcher
+                RootShell.run(BootPlanner.DISABLE_STOCK_APPS)
                 RootShell.run("am force-stop com.tonal.tonallauncher")
 
                 // 3. Launch Swonal Kiosk MainActivity
