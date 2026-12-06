@@ -5482,6 +5482,9 @@ class StepChangeWeightOffTest {
                     assertTrue(messages.any { "rope for this step first" in it }, "$messages")
                     // After the backoff a weight-off frame sends it again, flagged.
                     withTimeout(5_000) { while (motorLog().count { it == "set_accessory:ROPE!" } < 2) delay(20) }
+                    // That retry went out on the same daemon socket after any engage the Weight On queued, so the
+                    // daemon has recorded such an engage by now.
+                    assertTrue("enable_weight" !in motorLog(), "${motorLog()}")
                 }
             } finally {
                 collector.cancel()
@@ -5526,6 +5529,9 @@ class StepChangeWeightOffTest {
                     assertTrue(messages.any { "rope for this step first" in it }, "$messages")
                     // After the backoff a weight-off frame sends it again, flagged.
                     withTimeout(5_000) { while (motorLog().count { it == "set_accessory:ROPE!" } < 2) delay(20) }
+                    // That retry went out on the same daemon socket after any engage the Weight On queued, so the
+                    // daemon has recorded such an engage by now.
+                    assertTrue("enable_weight" !in motorLog(), "${motorLog()}")
                 }
             } finally {
                 collector.cancel()
