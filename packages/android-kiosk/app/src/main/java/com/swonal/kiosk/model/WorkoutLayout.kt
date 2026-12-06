@@ -186,8 +186,9 @@ object WorkoutLayoutCodec {
 /**
  * Holds layout changes back while the weight is on: the screen only re-lays itself out with the
  * weight off, so nothing moves under a lifter mid-set. [offer] is called with the lifter's current
- * layout on every state update and on every weight-off; while the weight is engaged (or unknown,
- * which callers report as engaged) it keeps [applied] and remembers the newest wish in [pending].
+ * layout on every state update and on every weight-off; while the weight is engaged (callers pass
+ * the kiosk's own check, `frame.weightEnabled || repo.isWeightCurrentlyEngaged()`, which counts stale
+ * live telemetry as engaged) it keeps [applied] and remembers the newest wish in [pending].
  */
 class WorkoutLayoutGate(initial: WorkoutLayout = WorkoutLayout.DEFAULT) {
     var applied: WorkoutLayout = initial
