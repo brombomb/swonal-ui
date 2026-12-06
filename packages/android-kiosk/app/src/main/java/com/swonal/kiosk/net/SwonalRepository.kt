@@ -12,6 +12,7 @@ import com.swonal.kiosk.model.*
 import com.swonal.kiosk.music.LocalLanMusicProviders
 import com.swonal.kiosk.music.LocalSpotifyController
 import com.swonal.kiosk.social.LocalNostrSwocialEngine
+import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.PlaintextTestCipher
 import com.swonal.kiosk.util.SecretCipher
 import com.swonal.kiosk.util.WeightOffConfirmation
@@ -292,6 +293,13 @@ const val REMOTE_START_WEIGHT_UNKNOWN =
     "Can't confirm the weight is off yet: waiting for fresh motor telemetry to show it off. Wait a moment and start the workout again; if this keeps happening, check the motor connection on the kiosk."
 /** Another client logged the routine step shown; the kiosk holds it until the lifter taps Next. */
 const val SET_LOGGED_REMOTE = "Set logged from another device. Tap Next when ready."
+/** [SET_LOGGED_REMOTE] on a routine's last step: Next does nothing there, the lifter taps Finish. */
+const val SET_LOGGED_REMOTE_LAST_STEP = "Set logged from another device. Tap Finish when ready."
+/**
+ * Another client logged the set shown and nothing waits for Next: Free Lift (the next reps are a new
+ * set), or a Work-In rotation moves on to the partner, who has their own set to do on that step.
+ */
+const val SET_LOGGED_REMOTE_NOT_HELD = "Set logged from another device."
 /** A client tried to log the routine step shown again: it is already logged and waiting for Next. */
 const val REMOTE_SET_ALREADY_LOGGED = "This set is already logged. Tap Next on the kiosk first."
 const val REMOTE_SET_NO_LIFTER = "Choose who lifted this set."
@@ -452,7 +460,10 @@ class SwonalRepository(
             handleLocalSessionCompleted(completed)
             sessionCompletedListener?.invoke(completed)
             notifyDirtySync()
-        }
+        },
+        // Completing a deleted active workout (e.g. from the companion) isn't a completion, but it
+        // still ends the workout's set: drop the held count and close any open rep prompt.
+        onActiveSessionDropped = { resetSetReps() }
     )
 
     private fun handleLocalSessionEvent(evType: String, payload: JsonObject) {
@@ -742,6 +753,20 @@ class SwonalRepository(
     /** The most recent choice per user; saves are serialized and always write this, so the last tap wins. */
     private val autoCompleteLatestChoice = HashMap<String, Int>()
     private val autoCompleteSaveMutex = Mutex()
+
+    // Week Starts On saves run one at a time; each writes the latest choice for its profile, so
+    // quick taps can't leave an older choice stored by finishing last.
+    private val weekStartSaveMutex = Mutex()
+    private val weekStartLatestChoice = HashMap<String, Int>()
+
+    /** Counts saves published by [updateUserInState]; a refresh notes it before it reads. */
+    private val userSaveSeq = AtomicLong()
+    /** The [userSaveSeq] of each profile's latest published save. Guarded by itself. */
+    private val userSavedAtSeq = HashMap<String, Long>()
+
+    /** Week start chosen for [userId] and not yet saved (tests). */
+    internal fun pendingWeekStartChoice(userId: String): Int? =
+        synchronized(weekStartLatestChoice) { weekStartLatestChoice[userId] }
 
     /**
      * Holds automatic attachment changes until resistance is off and the Kiosk is unlocked
@@ -1592,6 +1617,7 @@ class SwonalRepository(
         runCatching {
             ensureLocalDatabaseReady()
             val daemonOk = localDaemon.connected.value || _uiStateFlow.value.daemonConnected
+            val saveMark = userSaveMark()
             val state = localEngine.getAppState(daemonConnected = daemonOk)
             val dirty = runCatching { localDb.countDirtySyncRows() }.getOrDefault(0)
             afterRefreshSnapshotForTest?.invoke()
@@ -1602,7 +1628,7 @@ class SwonalRepository(
             _uiStateFlow.update {
                 it.copy(
                     daemonConnected = localDaemon.connected.value || it.daemonConnected,
-                    users = state.users,
+                    users = mergeRefreshedUsers(state.users, it.users, usersSavedSince(saveMark)),
                     exercises = state.exercises,
                     exercisesLoaded = true,
                     templates = state.templates,
@@ -1634,8 +1660,9 @@ class SwonalRepository(
                 refreshUserScopedData(activeUid)
             }
             runCatching {
-                if (state.users.isNotEmpty()) {
-                    prefs.cachedUsersJson = SwonalJson.encodeToString(state.users)
+                val publishedUsers = _uiStateFlow.value.users
+                if (publishedUsers.isNotEmpty()) {
+                    prefs.cachedUsersJson = SwonalJson.encodeToString(publishedUsers)
                 }
                 if (state.exercises.isNotEmpty()) {
                     prefs.cachedExercisesJson = SwonalJson.encodeToString(state.exercises)
@@ -5263,6 +5290,51 @@ class SwonalRepository(
         }
     }
 
+    /**
+     * Saves the active profile's first day of the week (a java.util.Calendar day constant).
+     * [onDone] runs once the save has finished or was refused, on the repository's scope.
+     */
+    fun setWeekStart(forUserId: String?, day: Int, onDone: () -> Unit = {}) {
+        // Saves only to the profile the row was drawn for, and only while it is still the active one.
+        fun stillActive() = !_uiStateFlow.value.authRequired && forUserId != null &&
+            _uiStateFlow.value.activeUser?.id == forUserId
+        if (!stillActive()) {
+            onDone()
+            return
+        }
+        val uid = forUserId!!
+        synchronized(weekStartLatestChoice) { weekStartLatestChoice[uid] = day }
+        scope.launch {
+            try {
+                weekStartSaveMutex.withLock {
+                    // Take the pending choice and retire it, so a later queued save can't replay an
+                    // already stored choice over a newer write to this profile. None left: an earlier
+                    // queued save already stored the latest tap.
+                    val latest = synchronized(weekStartLatestChoice) { weekStartLatestChoice.remove(uid) }
+                    if (latest == null || !stillActive()) return@withLock
+                    try {
+                        localEngine.updateUser(uid, weekStart = latest)?.let { updated ->
+                            updateUserInState(updated)
+                            emitLocalBroadcast("user_updated") {
+                                put("user", SwonalJson.encodeToJsonElement(User.serializer(), updated))
+                            }
+                            notifyDirtySync()
+                        }
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        // A failed write (e.g. SQLite) must not escape the scope and end the kiosk;
+                        // the row then shows what is actually stored.
+                        runCatching { android.util.Log.w("SwonalRepo", "Week start save failed: ${e.message}", e) }
+                        _effectsFlow.tryEmit(KioskEffect.ShowMessage(e.message ?: "Failed to save week start"))
+                    }
+                }
+            } finally {
+                onDone()
+            }
+        }
+    }
+
     fun toggleTheme() {
         if (_uiStateFlow.value.authRequired) return
         val user = _uiStateFlow.value.activeUser ?: return
@@ -5438,9 +5510,56 @@ class SwonalRepository(
         _uiStateFlow.update { it.copy(developerMode = enabled) }
     }
 
-    private fun updateUserInState(updated: User) {
+    /**
+     * Publishes a saved profile, unless the copy on screen is already newer (e.g. a refresh
+     * published a later sync winner before this save's callback ran).
+     */
+    internal fun updateUserInState(updated: User) {
+        // Noted before the copy reaches the screen, so a refresh whose read began earlier sees it.
+        noteUserSaved(updated.id, userSaveSeq.incrementAndGet())
         _uiStateFlow.update { st ->
-            st.copy(users = st.users.map { if (it.id == updated.id) updated else it })
+            st.copy(users = st.users.map { if (it.id == updated.id && !isNewerRevision(it, updated)) updated else it })
+        }
+    }
+
+    /**
+     * Notes [seq] as [userId]'s latest published save. Two saves of one profile can reach here in
+     * either order (they run on the IO scope), so the higher sequence is kept: a late callback
+     * lowering it would hide the newer save from a refresh whose mark falls between the two.
+     */
+    internal fun noteUserSaved(userId: String, seq: Long) {
+        synchronized(userSavedAtSeq) { userSavedAtSeq[userId] = maxOf(userSavedAtSeq[userId] ?: 0L, seq) }
+    }
+
+    internal fun userSaveMark(): Long = userSaveSeq.get()
+
+    /** The profiles a save was published for after [mark]. */
+    internal fun usersSavedSince(mark: Long): Set<String> =
+        synchronized(userSavedAtSeq) { userSavedAtSeq.filterValues { it > mark }.keys.toSet() }
+
+    /**
+     * True when [a]'s revision is strictly newer than [b]'s. A profile's updatedAt is its stored
+     * `updated_at_ms` (see SwonalDatabase.readUserFromRow), the revision sync and restore compare.
+     */
+    private fun isNewerRevision(a: User, b: User): Boolean {
+        val aRev = IsoTime.parseUtcMs(a.updatedAt, Long.MIN_VALUE)
+        return aRev != Long.MIN_VALUE && aRev > IsoTime.parseUtcMs(b.updatedAt, Long.MIN_VALUE)
+    }
+
+    /**
+     * The users a refresh publishes: the rows it read ([fresh]). The on-screen copy ([current]) is
+     * kept only for a profile with a save published while the refresh was reading
+     * ([savedDuringRead]) and a newer revision than the row read, so a snapshot taken just before
+     * the save can't undo it. Otherwise the database row is published, even an older one (e.g. a
+     * first sync import that replaced an untouched local profile), and so is a newer row the
+     * database already holds (e.g. a later sync winner). A tie or an unreadable time takes the row.
+     */
+    internal fun mergeRefreshedUsers(fresh: List<User>, current: List<User>, savedDuringRead: Set<String>): List<User> {
+        if (current.isEmpty() || savedDuringRead.isEmpty()) return fresh
+        val currentById = current.associateBy { it.id }
+        return fresh.map { u ->
+            val c = currentById[u.id]?.takeIf { it.id in savedDuringRead } ?: return@map u
+            if (isNewerRevision(c, u)) c else u
         }
     }
 
@@ -6636,7 +6755,9 @@ class SwonalRepository(
                         { partnerId, exerciseId -> rememberedFreeLiftWeightLb(partnerId, exerciseId) }
                     } else {
                         null
-                    }
+                    },
+                    // What the routine planned for this set (none in a free lift).
+                    plan = SetPlan.forStep(step, ui.currentStepIdx, exercise.id)
                 )
             }.getOrElse { err ->
                 // The set may be saved even so: the engine's work after the save (rest timer, Work-In
@@ -6981,8 +7102,10 @@ class SwonalRepository(
      * exercise change and no reset since the log began, so not a new set the lifter started after
      * switching away and back, and the same workout session as the one shown then), is that set used up: its held reps reset, the Auto-Complete countdown cancelled, a waiting tap told it was
      * logged ([countCommittedSet]), and a routine step held as logged ([SET_LOGGED_REMOTE]) until
-     * the lifter taps Next. A Work-In rotation that is due then goes through [switchUser], like a
-     * profile tap (a newer one wins), with the partner's weight owed until the weight is off
+     * the lifter taps Next ([SET_LOGGED_REMOTE_LAST_STEP] on the last step: Finish). The lifter is
+     * told at once (that message if the lifter shown next is one the step is held for, else
+     * [SET_LOGGED_REMOTE_NOT_HELD]), as their live reps go to 0 under them, unless the kiosk is locked. A Work-In rotation
+     * that is due then goes through [switchUser], like a profile tap (a newer one wins), with the partner's weight owed until the weight is off
      * ([applyWorkInWeight]).
      *
      * @return failure ([IllegalStateException], its message for the client) when nothing was
@@ -7052,6 +7175,8 @@ class SwonalRepository(
         var remoteNoted: RememberedLift? = null
         var remoteNextStep: RoutineStep? = null
         var remoteExerciseName = ""
+        // What the lifter is told about the set [consumed] ended, once the locks are released.
+        var endedMessage: String? = null
         val resp = try {
             lifterId = explicitLifterId ?: localEngine.setLifterForOmitted(sessionId)
                 // No live lifter to check and save it for (the owner's profile is deleted and no live
@@ -7103,7 +7228,11 @@ class SwonalRepository(
                 if (shown) {
                     // Not a step the lifter came back to while it saved: theirs to log again.
                     if (ui.routineSteps.isNotEmpty() && consumed) {
-                        holdStepAsLogged(ui.routineSteps, ui.currentStepIdx, ui.activeExerciseId, lifterId, changeSeqAtLog, SET_LOGGED_REMOTE)
+                        val lastStep = ui.currentStepIdx == ui.routineSteps.lastIndex
+                        holdStepAsLogged(
+                            ui.routineSteps, ui.currentStepIdx, ui.activeExerciseId, lifterId, changeSeqAtLog,
+                            if (lastStep) SET_LOGGED_REMOTE_LAST_STEP else SET_LOGGED_REMOTE
+                        )
                     }
                     if (consumed) countCommittedSet(setKeyOf(ui))
                     frameAtLog = _telemetryFlow.value
@@ -7124,6 +7253,12 @@ class SwonalRepository(
                     cancelAutoCompleteLocked()
                     resetSetRepsLocked()
                     resetGen = setRepTracker.generation
+                    // The held step's wording only for a lifter it is held for: the one who logged, or
+                    // a Work-In rotation's partner who logged it already (back to the first lifter once
+                    // everyone has). A partner still to lift there has their own set to do.
+                    val held = loggedAwaitingAdvance?.takeIf { it.isShownFor(ui, lifterId) }
+                    val shownNext = saved.partnerRotation?.rotatedToUserId ?: lifterId
+                    endedMessage = held?.takeIf { shownNext in it.userIds }?.message ?: SET_LOGGED_REMOTE_NOT_HELD
                 }
             }
             afterRemoteLogResetForTest?.invoke()
@@ -7140,6 +7275,17 @@ class SwonalRepository(
             saved
         } finally {
             logSetMutex.unlock()
+        }
+        // Told at once, not only when the lifter next taps Log Set: the reps they were lifting just
+        // went to 0. Not while the kiosk is locked (a Log Set tap after unlocking still says the step
+        // is held), and the held step's wording only while that step is still shown.
+        endedMessage?.let { msg ->
+            val ui = _uiStateFlow.value
+            if (!ui.authRequired) {
+                val stillOnStep = ui.routineSteps === stepsAtLog && ui.currentStepIdx == idxAtLog && ui.activeExerciseId == exerciseId
+                val told = if (msg == SET_LOGGED_REMOTE_NOT_HELD || stillOnStep) msg else SET_LOGGED_REMOTE_NOT_HELD
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage(told))
+            }
         }
         // The saved set (rest timer, history) reaches the kiosk's state before a rotation's switch
         // publishes the next lifter: a refresh read before that switch and applied after it would
@@ -7386,7 +7532,7 @@ class SwonalRepository(
      * Set race. It is not put back either once another finish went ahead after it took the session
      * (the kiosk's Finish: [finishEpoch], or another client's finish of this same session not
      * refused, such as a phone retrying this one: [remoteFinishSeqs]; a finish of another session
-     * doesn't count), or once its row reads completed (read before the lock). A second finish of the
+     * doesn't count), or once its row reads completed or deleted (read before the lock). A second finish of the
      * same session that found it already taken carries on what the first one took, so if both writes
      * fail the latest still puts the workout back. A Skip Rest (or any rest timer change) made
      * meanwhile is kept: the old timer does not come back. Once the completion is saved, a later step
@@ -7473,9 +7619,10 @@ class SwonalRepository(
         suspend fun putBack() {
             beforePutBackForTest?.invoke()
             // Read before taking the lock: no DB I/O under a monitor. Not cancellable, like the write.
-            // A failed read keeps the put-back (the row is taken as still open).
+            // A failed read keeps the put-back (the row is taken as still open). A deleted workout is
+            // not open: completing it found nothing (NotFound), and it must not come back as active.
             val stillOpen = withContext(NonCancellable) {
-                runCatching { localDb.getSessionWithLogs(sessionId)?.completedAt == null }.getOrDefault(true)
+                runCatching { localDb.isSessionOpen(sessionId) }.getOrDefault(true)
             }
             synchronized(telemetryLock) { putBackLocked(stillOpen) }
         }
@@ -7582,7 +7729,8 @@ class SwonalRepository(
             // Nor is a weight a refusal left owed for the workout's step (owedWeight).
             bumpWeightIntent()
             // The engine's state too (the UI mirrors it), so nothing puts this session back as active.
-            sessionId?.let { localEngine.clearActiveSessionIf(it) }
+            // Held first, until completed below: a pull in between treats it as in progress.
+            sessionId?.let { localEngine.holdSession(it); localEngine.clearActiveSessionIf(it) }
             _uiStateFlow.update {
                 it.copy(
                     activeTemplateName = null,
@@ -7611,7 +7759,9 @@ class SwonalRepository(
         val completed = try {
             disableWeight()
             skipRestTimer()
-            sessionId?.let { id -> runCatching { localEngine.completeSession(id) }.getOrNull() }
+            // keepLive: the engine already stopped calling it active (above), so a pull may have
+            // deleted it since; finishing brings it back in the same transaction.
+            sessionId?.let { id -> runCatching { localEngine.completeSession(id, keepLive = true) }.getOrNull() }
         } finally {
             // The routine is cleared now, so a later weight-off frame has no step to auto-log.
             synchronized(telemetryLock) {
@@ -7620,6 +7770,7 @@ class SwonalRepository(
                 autoCompleteTickSec = 0
                 finishHolds--
             }
+            sessionId?.let { localEngine.releaseSession(it) }
             _uiStateFlow.update { it.copy(autoCompleteCountdown = null) }
         }
         resetSetReps()

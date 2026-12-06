@@ -23,8 +23,9 @@ This project also lays the data groundwork for a future achievements system (not
 - **Workout duration.** Start → finish. If the workout was never finished, or finished more than
   30 minutes after its last set, the last set's time is the end and the duration is marked approximate.
   Workouts with no sets are hidden.
-- **All-time means all-time.** History is queried by date range with totals summed in SQL — no more
-  "last 25/50 sessions" caps. Indexes on sets by (lifter, time) and (lifter, exercise, time).
+- **All-time means all-time.** History is queried by date range with each workout's sets, reps and
+  volume summed in SQL (one grouped query); period totals add those up in Kotlin, because time needs
+  each workout's duration rule — no more "last 25/50 sessions" caps. Indexes on sets by (lifter, time) and (lifter, exercise, time).
 - **Server copy.** server-app stores the same synced data (set lifter, week start, edits and
   deletion marks) so sync keeps working. No web screens yet. Today sync treats sets as
   append-only on both sides, so edits/deletes need sync changes (PR 14b).
@@ -212,13 +213,15 @@ would never reach the server or other devices.
   serving set reads and writes that would fail.
 - **Rolling the server back past PR 1 is not supported without data loss.** The older image's start
   command (`prisma db push --skip-generate`) sees the new columns (`SetLog.userId`, and any column a
-  later History PR adds, such as the week start from PR 2) as columns to drop. Prisma's data-loss
+  later History PR adds, such as the week start from PR 2 and PR 14b's `deletedAtMs`/`revisionMs` on
+  sets and workouts) as columns to drop. Prisma's data-loss
   guard refuses, so the container won't start.
   - Back up right before upgrading (`GET /api/admin/backup/db`). Rolling back means stopping the
     server and restoring that backup, which loses anything written to the server after the backup
     was taken. Kiosks keep their own copy, but they won't re-send workouts they already synced, so
     those stay missing on the server.
-  - Forcing `--accept-data-loss` instead drops the stored lifters (and week starts).
+  - Forcing `--accept-data-loss` instead drops the stored lifters (and week starts, edits' revisions
+    and deletion marks: deleted sets and workouts show again on the server until kiosks re-send them).
 - **Known limit: two different recorded lifters for one set never converge.** The server keeps the
   first lifter it stores (a later push with another one is accepted but doesn't change it), and a
   kiosk keeps a lifter it recorded. This needs two devices to record a lifter for the same set id
@@ -252,6 +255,60 @@ would never reach the server or other devices.
   on both sides, and filters deleted rows from server reads (REST, exports, MCP, AI coach).
   Known limits: the web's existing PR cards may stay high after a delete until the web history
   is rebuilt; a workout already shared to friends (Nostr) isn't un-shared.
+  How 14b does it:
+  - Sets and workouts sync two new optional fields, `deletedAtMs` and `revisionMs` (the row's
+    `updated_at_ms` on the kiosk; stored as `SetLog`/`WorkoutSession.revisionMs` on the server).
+    A row with `revisionMs` comes from an edit-aware peer: its `deletedAtMs` is authoritative
+    (null = live; omitted = keep the stored mark) and it replaces a set's weight, reps, volume and
+    mark, or a workout's mark, only when its revision is newer. A row without it (an older kiosk or server) stays append-only, so a
+    missing field never reverts an edit or clears a mark. A server row synced before 14b has no
+    revision; its set or start time stands in, so any later edit wins.
+  - The workout in progress is never changed by a pull: the kiosk keeps its row, re-stamps it newer
+    and pushes it back. A workout being finished (no longer active, not yet completed) counts as in
+    progress too, for pulls and for History's own edits and deletes (they answer "in progress").
+  - When a pushed deletion hits the workout the Home Server advertises as active (another client's),
+    the server sends WEIGHT OFF to the daemon first, then ends that workout (no completion event).
+    REST completion of such a deleted workout does the same before answering 404. A set request
+    that finishes after that doesn't start a rest timer for the ended workout.
+  - Known limit: that WEIGHT OFF carries no workout identity (the daemon's commands have none) and
+    isn't confirmed (no daemon ack, as for every other server-side disable). It is sent only while
+    the deleted workout is still the active one, but if a new workout takes the motor in the
+    milliseconds before it lands, the new workout's weight turns off too. The daemon's heartbeat
+    watchdog, disconnect and inactivity cutoffs stay the backstop for a lost command.
+  - The stored `PersonalRecord` still only goes up (sync keeps the higher of two), so the server's
+    weight targets don't read it. Partner rotation starts from 85% of the next lifter's heaviest
+    live set with a rep (`workingMaxWeightLb`, the kiosk's derived-record rule). The overload hint
+    starts from the lifter's latest live set, whatever its reps, and uses 85% of
+    `workingMaxWeightLb` only when there is none. The stored record is used only where the lifter
+    has no counted set (one with a rep) of the exercise, deleted or not, on the server and the
+    kiosk, so a 0-rep set logged as such doesn't hide a seeded record.
+  - Known limit: a set edited down to 0 reps stops counting, so if it was the lifter's only counted
+    set of the exercise, the stored (only-up) record serves as the working weight again. Nothing
+    makes such an edit: the kiosk's History refuses reps outside 1–500 and the server has no editor,
+    so only a hand-made push can. The target stays within 5–200 lb.
+  - Revisions and deletion marks saturate at the end of year 9999 (no real clock gets there); at
+    that ceiling an equal revision wins, so a kiosk's +1 repair of a saturated row still applies.
+  - The push response says `historyEditSync: true`. The first time a server says so, the kiosk
+    re-sends every deleted row and every set whose revision is later than the time it was logged (any
+    edit, however soon), which an older server would have dropped. The server applies each only if
+    it is newer than what it holds.
+  - A workout made active again (a failed routine switch's recovery) is brought back if a pull or a
+    History change marked it meanwhile, under the database lock, so the workout in progress is never
+    deleted. Session writes never move a workout's revision back, even with the kiosk clock behind.
+  - Known limit: an Undo acknowledged by an older server (after the server was rolled back from 14b)
+    isn't re-sent when it is upgraded again; only rows still marked deleted are. A kiosk that still
+    holds the old mark can then delete the workout again.
+  - Known limit: the newest change wins. A set edited on one kiosk after another kiosk deleted its
+    workout, before the two sync, brings the workout back with just that set: the edit also
+    updates the workout. Deleting it again settles it on every device.
+  - Sync trusts every authorized kiosk (one trust level, as for set lifters): a sync client can edit
+    or delete any profile's history on that server, the same scope as History on an unlocked kiosk.
+    With an app passcode set, `/api/sync` requires it like every other `/api` route; with none set,
+    the Home Server trusts its LAN, as it already does for every other write (profiles, routines,
+    workouts).
+  - Server reads (REST sessions and overload, CSV/JSON exports, MCP, AI coach) skip deleted sets and
+    workouts; REST refuses to add a set to or complete a deleted workout. Sync pull and the restore
+    bundle still return deleted rows, with their marks, so every device learns of a deletion.
 - **Testing.** Data PRs are covered by JVM unit tests (the kiosk DB runs on JVM SQLite). UI PRs
   have no automated UI tests in this repo, so each needs a check on a real kiosk.
 - **Follow `AGENTS.md`.** In particular the WEIGHT OFF rule: every History screen and dialog

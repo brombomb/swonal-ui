@@ -90,8 +90,8 @@ export async function createSwonalServer(
 ): Promise<SwonalServerHandle> {
   const serverConfig = getServerConfig();
 
-  // Existing installs that skipped `prisma db push`: add the newer columns first. A failed SetLog
-  // upgrade throws, so the server doesn't start serving set writes that would fail.
+  // Existing installs that skipped `prisma db push`: add the newer columns first. A failed SetLog or
+  // User upgrade throws, so the server doesn't start serving set writes or user reads that would fail.
   await runStartupSchemaUpgrades(prisma);
 
   // Bring built-in exercises up to date with packages/catalog on every start (idempotent).
@@ -356,6 +356,24 @@ export async function createSwonalServer(
     if (daemonWs && daemonWs.readyState === WebSocket.OPEN) {
       daemonWs.send(JSON.stringify(msg));
       return true;
+    }
+    return false;
+  };
+
+  // Fail-safe WEIGHT OFF: over the daemon socket and its loopback HTTP endpoint, whether or not
+  // either is up and whatever the last telemetry said (never trust it to mean "off"). Neither path
+  // confirms the motor disengaged (no daemon ack protocol); the daemon's heartbeat watchdog and
+  // disconnect/inactivity cutoffs stay the backstop. Resolves true when the HTTP endpoint accepted
+  // it; a refused or failed request is logged loudly instead of passing silently.
+  const disableResistance = async (): Promise<boolean> => {
+    const viaSocket = sendToDaemon({ type: 'disable_weight' });
+    const socketNote = viaSocket ? 'the socket command was sent' : 'the daemon socket is down too';
+    try {
+      const res = await fetch(`${daemonHttpUrl}/api/motor/disable`, { method: 'POST' });
+      if (res.ok) return true;
+      console.error(`[SwonalServer] WEIGHT OFF: daemon HTTP disable answered ${res.status}; ${socketNote}.`);
+    } catch (err) {
+      console.error(`[SwonalServer] WEIGHT OFF: daemon HTTP disable failed (${String(err)}); ${socketNote}.`);
     }
     return false;
   };
@@ -736,8 +754,7 @@ export async function createSwonalServer(
         latestTelemetry.weight_enabled
       ) {
         console.warn('[SwonalServer] Legacy WS watchdog: last client disconnected while weight engaged — disabling resistance.');
-        sendToDaemon({ type: 'disable_weight' });
-        fetch(`${daemonHttpUrl}/api/motor/disable`, { method: 'POST' }).catch(() => {});
+        void disableResistance();
       }
     });
   });
@@ -809,6 +826,7 @@ export async function createSwonalServer(
       broadcastToClients,
       notifyTonalSyncPoke: () => broadcastToSyncClients({ type: 'sync_poke' }),
       isTonalSyncConnected: () => tonalSyncClients.size > 0,
+      disableResistance,
     })
   );
   app.use(
@@ -817,6 +835,7 @@ export async function createSwonalServer(
       sendToDaemon,
       broadcastToClients,
       isDaemonConnected: () => daemonConnected,
+      disableResistance,
     })
   );
   app.use('/api/music', createMusicRouter(broadcastToClients));

@@ -126,7 +126,8 @@ class LocalWorkoutEngineTest {
         val bench = state.exercises.first { it.name == "Bench Press" }
 
         val session = engine.createSession(alex.id, templateId = null)
-        // Set 1: higher than Alex's seeded 65 lb PR -> new PR
+        // Set 1: Alex's first logged Bench Press set. The seeded 65 lb record isn't a set, so the
+        // PR log counts this as a "first", not a PR.
         val res1 = engine.logSet(
             sessionId = session.id,
             userId = alex.id,
@@ -137,7 +138,7 @@ class LocalWorkoutEngineTest {
             repsCompleted = 10,
             restSeconds = 45
         )
-        assertTrue(res1.newPr)
+        assertFalse(res1.newPr)
         assertEquals(900.0, res1.totalVolume, 0.01)
         assertNotNull(engine.getSessionState().restTimerEndsAt)
         assertEquals(1, repsResetCount)
@@ -358,12 +359,12 @@ class LocalWorkoutEngineTest {
         assertEquals(benchPrBefore.maxWeightLb, benchPrAfter.maxWeightLb, 0.001)
         assertEquals(benchPrBefore.oneRepMaxEst, benchPrAfter.oneRepMaxEst, 0.001)
 
-        // A real set on the fresh exercise still sets its first PR
+        // A real set on the fresh exercise creates its record; it's a "first", not a PR
         val real = engine.logSet(
             sessionId = session.id, userId = alex.id, exerciseId = fresh.id,
             setNumber = 2, weightLb = 40.0, repsCompleted = 8, restSeconds = 0
         )
-        assertTrue(real.newPr)
+        assertFalse(real.newPr)
         assertEquals(40.0, engine.getPrs(alex.id).first { it.exerciseId == fresh.id }.maxWeightLb, 0.001)
     }
 
@@ -907,6 +908,53 @@ class LocalWorkoutEngineTest {
     }
 
     @Test
+    fun `completing a deleted workout runs no completion event or hook and drops it as active`() = runBlocking {
+        val events = mutableListOf<String>()
+        val hooks = mutableListOf<String>()
+        val dropped = mutableListOf<String>()
+        val hooked = LocalWorkoutEngine(
+            db = db,
+            onSessionEvent = { type, _ -> events += type },
+            onSessionCompletedHook = { session, _ -> hooks += session.id },
+            onActiveSessionDropped = { dropped += it }
+        )
+        hooked.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        val alex = hooked.listUsers()[0]
+        fun delete(id: String) = runBlocking {
+            db.withDb { c -> c.prepare("UPDATE workout_sessions SET deleted_at_ms = 1 WHERE id = ?").useStmt { s -> s.bindText(1, id); s.step() } }
+        }
+
+        // Unfinished, then deleted while still the active workout.
+        val open = hooked.createSession(alex.id, templateId = null)
+        delete(open.id)
+        assertNull(hooked.completeSession(open.id))
+        assertNull(hooked.getSessionState().activeSessionId)
+
+        // Already finished, then deleted: completing it again isn't a success either.
+        val done = hooked.createSession(alex.id, templateId = null)
+        assertNotNull(hooked.completeSession(done.id)?.completedAt)
+        events.clear()
+        hooks.clear()
+        hooked.setActiveSession(done.id)
+        delete(done.id)
+        assertNull(hooked.completeSession(done.id))
+        assertNull(hooked.getSessionState().activeSessionId)
+
+        // Deleted but not the active one: the active workout and its set are left alone.
+        val other = hooked.createSession(alex.id, templateId = null)
+        val current = hooked.createSession(alex.id, templateId = null)
+        hooked.setActiveSession(current.id)
+        delete(other.id)
+        assertNull(hooked.completeSession(other.id))
+        assertEquals(current.id, hooked.getSessionState().activeSessionId)
+
+        assertEquals(emptyList<String>(), events)
+        assertEquals(emptyList<String>(), hooks)
+        // Only the two that were active end their set (held reps, rep prompt).
+        assertEquals(listOf(open.id, done.id), dropped)
+    }
+
+    @Test
     fun `a session put back keeps a Skip Rest made while it was taken`() {
         engine.setActiveSession("s", "ex-1")
         engine.startRestTimerSeconds(60)
@@ -983,10 +1031,11 @@ class LocalWorkoutEngineTest {
         engine.setPartnerMode(true, listOf(alex.id, taylor.id))
         val session = engine.createSession(alex.id, templateId = null)
 
-        // Taylor's own set, logged while Alex is up: no rotation is due.
+        // Taylor's own set (at Taylor's 135 lb Bench PR, which her live sets now give), logged while
+        // Alex is up: no rotation is due.
         val other = engine.logSet(
             sessionId = session.id, userId = taylor.id, exerciseId = bench.id, setNumber = 1,
-            weightLb = 100.0, repsCompleted = 5, remote = true
+            weightLb = 135.0, repsCompleted = 5, remote = true
         )
         assertNull(other.partnerRotation)
 
@@ -1114,10 +1163,11 @@ class LocalWorkoutEngineTest {
         assertEquals(95.0, freeLift.partnerRotation!!.targetWeightLb, 0.01)
         assertEquals(95.0, daemonWeights.last().first, 0.01)
 
-        // Nothing remembered: the PR-based target, as before
+        // Nothing remembered: the PR-based target, as before. Taylor's set is at her 135 lb PR, so her
+        // live sets (which the PR comes from once she has any) still give it.
         val noMemory = engine.logSet(
             sessionId = session.id, userId = taylor.id, exerciseId = bench.id, setNumber = 2,
-            weightLb = 85.0, repsCompleted = 8,
+            weightLb = 135.0, repsCompleted = 8,
             rememberedPartnerWeightLb = { _, _ -> null }
         )
         assertEquals(alex.id, noMemory.partnerRotation!!.rotatedToUserId)

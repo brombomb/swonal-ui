@@ -116,7 +116,9 @@ data class User(
     val accentColor: String = "#00F0FF",
     val weightUnit: String = "LB",
     val createdAt: String = "",
-    val updatedAt: String = ""
+    val updatedAt: String = "",
+    /** First day of the week as a java.util.Calendar day constant; null = device region default. */
+    val weekStart: Int? = null
 )
 
 @Serializable
@@ -345,6 +347,11 @@ data class SetLog(
     val repsCompleted: Int = 0,
     val volumeLb: Double? = null,
     val rpe: Double? = null,
+    /** The routine's plan for this set ([SetPlan]); null for a free lift or an older set. */
+    val targetReps: Int? = null,
+    val targetWeightLb: Double? = null,
+    val blockIndex: Int? = null,
+    val stepIndex: Int? = null,
     val timestamp: String = "",
     val createdAt: String = "",
     val exercise: SetLogExerciseSummary? = null

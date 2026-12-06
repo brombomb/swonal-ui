@@ -158,9 +158,7 @@ class LastTimeQueriesTest {
     }
 
     @Test
-    fun `skips deleted sets and workouts once deletion marks exist`() = runBlocking {
-        exec("ALTER TABLE set_logs ADD COLUMN deleted_at_ms INTEGER")
-        exec("ALTER TABLE workout_sessions ADD COLUMN deleted_at_ms INTEGER")
+    fun `skips deleted sets and workouts`() = runBlocking {
         val older = workout(alex, 10)
         set(older, alex, 50.0, 10)
         val w = workout(alex, 20)
@@ -175,7 +173,6 @@ class LastTimeQueriesTest {
 
     @Test
     fun `the record comes from the lifter's live sets, not personal_records`() = runBlocking {
-        exec("ALTER TABLE set_logs ADD COLUMN deleted_at_ms INTEGER")
         val w = workout(alex, 20)
         set(w, alex, 60.0, 10)
         val heavy = set(w, alex, 80.0, 3)
@@ -195,10 +192,7 @@ class LastTimeQueriesTest {
 
     @Test
     fun `finds the last workout through the lifter and exercise index, in both lifter branches`() = runBlocking {
-        // The real query, with the deletion filter it gets once the columns exist.
-        exec("ALTER TABLE set_logs ADD COLUMN deleted_at_ms INTEGER")
-        exec("ALTER TABLE workout_sessions ADD COLUMN deleted_at_ms INTEGER")
-        val sql = LastTimeQueries.lastWorkoutSql(" AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL")
+        val sql = LastTimeQueries.lastWorkoutSql()
         val plan = db.withDb { c ->
             c.prepare("EXPLAIN QUERY PLAN $sql").useStmt { s ->
                 val out = mutableListOf<String>()

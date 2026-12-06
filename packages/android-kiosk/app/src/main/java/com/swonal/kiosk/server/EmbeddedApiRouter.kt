@@ -13,6 +13,7 @@ import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.NetworkInfo
 import com.swonal.kiosk.model.PersonalRecord
 import com.swonal.kiosk.model.RoutineSort
+import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutSession
@@ -271,19 +272,49 @@ class EmbeddedApiRouter(
 
     // --- Users ---
 
+    private val WEEK_START_ERROR = "weekStart must be a whole number 1-7"
+
+    private sealed class WeekStartField {
+        /** [day] is null when the field is left out or null. */
+        class Value(val day: Int?) : WeekStartField()
+        object Invalid : WeekStartField()
+    }
+
+    /**
+     * A body's `weekStart`: a java.util.Calendar day (1 = Sunday … 7 = Saturday). A supplied value
+     * that isn't a whole number 1..7 (2.5, "2", 2147483648, true, an object) is invalid, not silently
+     * ignored.
+     */
+    private fun weekStartField(b: JsonObject): WeekStartField {
+        val json = b["weekStart"]?.takeUnless { it is JsonNull } ?: return WeekStartField.Value(null)
+        // An integral number in any JSON spelling (2, 2.0, 2e0) is accepted, as zod does on the server.
+        val n = (json as? JsonPrimitive)?.takeUnless { it.isString }?.doubleOrNull
+        return if (n != null && n >= 1.0 && n <= 7.0 && n == Math.floor(n)) {
+            WeekStartField.Value(n.toInt())
+        } else {
+            WeekStartField.Invalid
+        }
+    }
+
     private suspend fun handleUsers(session: IHTTPSession, m: Method, segs: List<String>): Response {
         if (segs.size == 2 && m == Method.GET) {
             return jsonOk(SwonalJson.encodeToString(engine.listUsers()))
         }
         if (segs.size == 2 && m == Method.POST) {
             val b = parseJsonBody(session)
+            // Left out (or null): none stored, as on the server; each device shows its region's day.
+            val weekStart = when (val w = weekStartField(b)) {
+                is WeekStartField.Invalid -> return server.jsonError(Status.BAD_REQUEST, WEEK_START_ERROR)
+                is WeekStartField.Value -> w.day
+            }
             val created = engine.createUser(
                 name = b["name"]?.jsonPrimitive?.contentOrNull.orEmpty(),
                 avatarColor = b["avatarColor"]?.jsonPrimitive?.contentOrNull ?: "#3B82F6",
                 accentColor = b["accentColor"]?.jsonPrimitive?.contentOrNull ?: "#00F0FF",
                 themeMode = b["themeMode"]?.jsonPrimitive?.contentOrNull ?: "dark",
                 weightUnit = b["weightUnit"]?.jsonPrimitive?.contentOrNull ?: "LB",
-                preferredMusicProvider = b["preferredMusicProvider"]?.jsonPrimitive?.contentOrNull ?: "spotify"
+                preferredMusicProvider = b["preferredMusicProvider"]?.jsonPrimitive?.contentOrNull ?: "spotify",
+                weekStart = weekStart
             )
             repo.refreshAppState()
             repo.notifyDirtySync()
@@ -307,6 +338,11 @@ class EmbeddedApiRouter(
         }
         if (segs.size == 3 && (m == Method.PATCH || m == Method.PUT)) {
             val b = parseJsonBody(session)
+            // Left out (or null) keeps the stored value.
+            val weekStart = when (val w = weekStartField(b)) {
+                is WeekStartField.Invalid -> return server.jsonError(Status.BAD_REQUEST, WEEK_START_ERROR)
+                is WeekStartField.Value -> w.day
+            }
             val updated = engine.updateUser(
                 userId = uid,
                 name = b["name"]?.jsonPrimitive?.contentOrNull,
@@ -314,8 +350,12 @@ class EmbeddedApiRouter(
                 accentColor = b["accentColor"]?.jsonPrimitive?.contentOrNull,
                 themeMode = b["themeMode"]?.jsonPrimitive?.contentOrNull,
                 weightUnit = b["weightUnit"]?.jsonPrimitive?.contentOrNull,
-                preferredMusicProvider = b["preferredMusicProvider"]?.jsonPrimitive?.contentOrNull
+                preferredMusicProvider = b["preferredMusicProvider"]?.jsonPrimitive?.contentOrNull,
+                weekStart = weekStart
             ) ?: return server.jsonError(Status.NOT_FOUND, "User not found")
+            // Published as a save, like the kiosk's own profile edits, so a refresh that read the
+            // older row before this write can't put it back on screen after this one.
+            repo.updateUserInState(updated)
             repo.refreshAppState()
             repo.notifyDirtySync()
             server.broadcastWsEvent("users_updated")
@@ -632,7 +672,14 @@ class EmbeddedApiRouter(
                 rpe = rpe,
                 restSeconds = restSeconds,
                 remote = true,
-                rememberedPartnerWeightLb = repo.remoteFreeLiftPartnerWeightLb(sessionId, exerciseId)
+                rememberedPartnerWeightLb = repo.remoteFreeLiftPartnerWeightLb(sessionId, exerciseId),
+                // The routine's plan (server-app's SetPlanSchema); absent, null or not a number = no plan.
+                plan = SetPlan(
+                    targetReps = (b["targetReps"] as? JsonPrimitive)?.intOrNull,
+                    targetWeightLb = (b["targetWeightLb"] as? JsonPrimitive)?.doubleOrNull,
+                    blockIndex = (b["blockIndex"] as? JsonPrimitive)?.intOrNull,
+                    stepIndex = (b["stepIndex"] as? JsonPrimitive)?.intOrNull
+                )
             )
         }.getOrElse { err -> return server.jsonError(Status.CONFLICT, err.message ?: "Set not logged") }
         // logRemoteSet refreshed the kiosk's state already (before any Work-In switch it started).
@@ -704,7 +751,7 @@ class EmbeddedApiRouter(
                     personalRecords = bundle.personalRecords,
                     friends = bundle.friends
                 )
-                repo.localDb.applyPulledSync(pull)
+                repo.localDb.applyPulledSync(pull) { engine.inProgressSessionIds() }
                 repo.refreshAppState()
                 repo.notifyDirtySync()
                 server.broadcastWsEvent("users_updated")
