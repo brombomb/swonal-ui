@@ -5226,6 +5226,8 @@ class StepChangeWeightOffTest {
                     stream.cancel()
                 }
             }
+            // "sent" is told once the command is queued: the daemon's socket records it on its own thread.
+            withTimeout(5_000) { while (commands("set_weight").size < 2) delay(20) }
             assertEquals(listOf("set_weight:60.0!", "set_weight:30.0!"), motorLog().filter { it.startsWith("set_weight") })
             ws.close(1000, null)
         }
@@ -5452,6 +5454,8 @@ class StepChangeWeightOffTest {
                 ws.send("""{"type":"step_load","id":"ok","weight_lb":40,"userId":null,"profile":null,"modifier_pct":null}""")
                 received.awaitStepLoad("ok", "sent")
             }
+            // "sent" is told once the command is queued: the daemon's socket records it on its own thread.
+            withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
             assertEquals(listOf("set_weight:40.0!"), motorLog().filter { it.startsWith("set_weight") })
             ws.close(1000, null)
         }
