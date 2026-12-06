@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.17.0](https://github.com/brombomb/swonal-ui/compare/v2.16.1...v2.17.0) (2026-12-06)
+
+
+### New Features
+
+* record the routine's plan on each set (target reps, target weight, block and step) ([#103](https://github.com/brombomb/swonal-ui/issues/103)) ([0d4597e](https://github.com/brombomb/swonal-ui/commit/0d4597e200d31bba5e6bd9dbfdf1422d992a29cd))
+
 ## [2.16.1](https://github.com/brombomb/swonal-ui/compare/v2.16.0...v2.16.1) (2026-12-06)
 
 
