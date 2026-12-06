@@ -78,20 +78,73 @@ describe('Finishing a workout', () => {
 
   it('a finish whose read fails marks nothing, so its retry still posts the workout', async () => {
     const id = await newSession();
-    // The delegate's own method, bound: Prisma's model delegates don't survive a spy's restore.
-    const delegate = prisma.workoutSession;
-    const original = delegate.findUniqueOrThrow.bind(delegate) as typeof delegate.findUniqueOrThrow;
-    const read = vi.spyOn(delegate, 'findUniqueOrThrow').mockRejectedValueOnce(new Error('database busy'));
+    // The finish reads inside its transaction: fail that read once.
+    const original = prisma.$transaction.bind(prisma) as (fn: (tx: unknown) => Promise<unknown>) => Promise<unknown>;
+    const txn = vi.spyOn(prisma, '$transaction').mockImplementationOnce(((fn: (tx: unknown) => Promise<unknown>) =>
+      original((tx) =>
+        fn(
+          new Proxy(tx as object, {
+            get(target, key) {
+              const value = Reflect.get(target, key);
+              if (key !== 'workoutSession') return value;
+              return new Proxy(value as object, {
+                get(delegate, method) {
+                  if (method === 'findUniqueOrThrow') return () => Promise.reject(new Error('database busy'));
+                  return Reflect.get(delegate, method);
+                },
+              });
+            },
+          }),
+        ),
+      )) as never);
     try {
       expect((await finish(id)).status).toBe(500);
     } finally {
-      read.mockImplementation(original);
+      txn.mockRestore();
     }
     expect((await prisma.workoutSession.findUnique({ where: { id } }))?.completedAt).toBeNull();
 
     expect((await finish(id)).status).toBe(200);
     expect(completedEvents()).toHaveLength(1);
     expect(publishWorkout).toHaveBeenCalledTimes(1);
+  });
+
+  it('a set logged just before the finish marks the workout is in the workout it posts', async () => {
+    const id = await newSession();
+    const exercise = await prisma.exercise.findFirstOrThrow({ where: { deletedAt: null } });
+    let logged = false;
+    const logSet = async () => {
+      if (logged) return;
+      logged = true;
+      const res = await fetch(`${baseUrl}/api/sessions/${id}/sets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ exerciseId: exercise.id, setNumber: 1, weightLb: 50, repsCompleted: 10 }),
+      });
+      expect(res.status).toBeLessThan(300);
+    };
+    // The set lands right before the mark, whichever way the finish makes it.
+    const originalTxn = prisma.$transaction.bind(prisma) as (...a: unknown[]) => Promise<unknown>;
+    const txn = vi.spyOn(prisma, '$transaction').mockImplementationOnce((async (...a: unknown[]) => {
+      await logSet();
+      return originalTxn(...a);
+    }) as never);
+    const delegate = prisma.workoutSession;
+    const originalMark = delegate.updateMany.bind(delegate) as (...a: unknown[]) => Promise<unknown>;
+    const mark = vi.spyOn(delegate, 'updateMany').mockImplementationOnce((async (...a: unknown[]) => {
+      await logSet();
+      return originalMark(...a);
+    }) as never);
+    try {
+      expect((await finish(id)).status).toBe(200);
+    } finally {
+      txn.mockRestore();
+      mark.mockImplementation(originalMark as never);
+    }
+    expect(logged).toBe(true);
+    expect(completedEvents()).toHaveLength(1);
+    expect(completedEvents()[0][1]).toMatchObject({ setsCount: 1, totalVolumeLb: 500 });
+    expect(vi.mocked(publishWorkout).mock.calls[0][1].setLogs).toHaveLength(1);
   });
 
   it('a late finish of an old workout leaves the workout started since active', async () => {
