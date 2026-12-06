@@ -182,6 +182,25 @@ class SummaryQueriesDbTest {
     }
 
     @Test
+    fun `a set a sync writes while the summary loads is in all of its numbers or none`() = runBlocking {
+        seed()
+        val thisWeek = week(now)
+        // A sync pull's write reaches the database right after the totals are read.
+        var writer: Thread? = null
+        db.afterSummaryTotalsForTest = {
+            db.afterSummaryTotalsForTest = null
+            writer = Thread { set("a10", "w4", at("2026-12-04 09:30"), weight = 130) }.apply { start(); join(500) }
+        }
+        val stats = try {
+            db.historyPeriodStats(alex, thisWeek.startMs, thisWeek.endMs)
+        } finally {
+            db.afterSummaryTotalsForTest = null
+        }
+        writer?.join(5_000)
+        assertEquals(stats.totals.sets, stats.setsPerGroup.values.sum())
+    }
+
+    @Test
     fun `a PR in a workout whose start was stored with an offset lands in the same week as its totals`() = runBlocking {
         session("w0", at("2026-11-20 09:00")); set("b0", "w0", at("2026-11-20 09:05"), weight = 100)
         // A JSON restore kept Mon Nov 30 00:30 New York as "-05:00" text, which sorts before the week's UTC bound.
