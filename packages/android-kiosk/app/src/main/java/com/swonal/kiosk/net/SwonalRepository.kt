@@ -251,6 +251,13 @@ data class KioskUiState(
     val musicConfigured: Boolean
         get() = musicProviders.any { it.configured } || musicState.isConnected
 
+    /**
+     * A cloud or self-hosted AI coach is set up: a provider other than the built-in local one, an
+     * API key or a base URL. Only then does the workout screen show the AI coach bar.
+     */
+    val coachConfigured: Boolean
+        get() = coachConfig?.let { it.provider != "local" || it.hasApiKey || !it.baseUrl.isNullOrBlank() } == true
+
     val isStandaloneMode: Boolean
         get() = syncMode == SyncMode.STANDALONE
 

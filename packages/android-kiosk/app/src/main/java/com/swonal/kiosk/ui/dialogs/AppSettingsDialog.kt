@@ -556,8 +556,16 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 repo.setWorkoutLayout(cardUserId, next)
                 valueTv.text = card.label(shownLayout().modeOf(card))
             }
+            // Without an AI coach the bar never shows: dim the row and say why, but keep it
+            // tappable and keep the stored choice, so it applies once a coach is set up.
+            if (card == WorkoutCard.COACH && !ui.coachConfigured) row.alpha = 0.55f
             screenCard.addView(row)
             val note = when (card) {
+                WorkoutCard.COACH -> if (!ui.coachConfigured) {
+                    "Shown only when an AI coach is set up in the AI Coach tab."
+                } else {
+                    null
+                }
                 WorkoutCard.VELOCITY ->
                     "Symmetry and Velocity show only while VBT & Symmetry Telemetry is On. Hiding Velocity also hides its fatigue prompt to switch on Spotter."
                 WorkoutCard.AUDIO -> if (!ui.musicConfigured) {

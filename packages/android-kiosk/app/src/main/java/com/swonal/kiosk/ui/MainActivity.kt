@@ -1668,8 +1668,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         val coachCfg = ui.coachConfig
-        val showCoach = coachCfg != null &&
-            (coachCfg.provider != "local" || coachCfg.hasApiKey || !coachCfg.baseUrl.isNullOrBlank())
+        val showCoach = ui.coachConfigured
         binding.inlineCoachRow.visibility =
             if (showCoach && !shownLayout.isHidden(WorkoutCard.COACH)) View.VISIBLE else View.GONE
         if (showCoach) {
