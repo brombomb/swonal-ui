@@ -476,6 +476,18 @@ class SwonalRepository(
         }
     }
 
+    /**
+     * Call after workout sessions are deleted (History delete, a cleanup): retracts their Swocial posts
+     * in the background (NIP-09 deletion request, see [LocalNostrSwocialEngine.retractWorkoutPosts]).
+     * Returns at once and never throws: relays being offline never blocks or fails the delete. Relays
+     * that did not accept the request get it again on later feed syncs (with backoff, capped).
+     */
+    fun onWorkoutSessionsDeleted(userId: String, sessionIds: Collection<String>) {
+        if (sessionIds.isEmpty()) return
+        val ids = sessionIds.toList()
+        scope.launch { localNostr.retractWorkoutPostsBestEffort(userId, ids) }
+    }
+
     private fun handleLocalSessionCompleted(completed: WorkoutSession) {
         val sessionPrHits = _uiStateFlow.value.sessionPrHits
         // Partner mode: publish only the completing lifter's own PRs, as with their sets.

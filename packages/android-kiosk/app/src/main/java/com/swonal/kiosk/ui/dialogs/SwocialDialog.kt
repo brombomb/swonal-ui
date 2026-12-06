@@ -1,5 +1,6 @@
 package com.swonal.kiosk.ui.dialogs
 
+import android.app.AlertDialog
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -481,6 +482,81 @@ class SwocialDialog : BaseSwonalDialog() {
                     }
                     bodyContainer.addView(row)
                 }
+            }
+
+            bodyContainer.addView(makeSectionLabel("Posts of Deleted Workouts"))
+            bodyContainer.addView(TextView(requireContext()).apply {
+                text = "Workouts you deleted may still be posted. Find them and ask your relays to delete them."
+                textSize = 11f
+                setTextColor(p.textMuted)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(6) }
+            })
+            bodyContainer.addView(makePillButton("Find Posts to Retract") { findOrphanPosts(uid) }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(40)
+                ).apply { bottomMargin = dp(12) }
+            })
+        }
+    }
+
+    /** Dry run first; the confirm dialog lists each post, and the retraction is limited to those. */
+    private fun findOrphanPosts(uid: String) {
+        if (uid.isBlank()) return
+        Toast.makeText(requireContext(), "Checking your relays...", Toast.LENGTH_SHORT).show()
+        viewLifecycleOwner.lifecycleScope.launch {
+            val scan = runCatching { repo.localNostr.retractOrphanWorkoutPosts(uid, dryRun = true) }
+            if (!isAdded) return@launch
+            val report = scan.getOrElse { err ->
+                Toast.makeText(requireContext(), err.message ?: "Could not check posts", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            if (report.orphans.isEmpty()) {
+                Toast.makeText(requireContext(), "No posts of deleted workouts found.", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val lines = report.orphans.joinToString("\n") { o ->
+                val day = o.completedAt?.take(10) ?: o.postedAt.take(10)
+                "• $day ${o.routineName ?: "Workout"}${o.totalVolumeLb?.let { " ($it lb)" } ?: ""}"
+            }
+            val n = report.orphans.size
+            AlertDialog.Builder(requireContext())
+                .setTitle("Retract $n post${if (n == 1) "" else "s"}?")
+                .setMessage(
+                    "These posts belong to workouts that no longer exist on this Tonal:\n\n$lines\n\n" +
+                        "Your relays are asked to delete them. Most do; a copy someone already saved may remain."
+                )
+                .setPositiveButton("Retract") { _, _ ->
+                    retractOrphanPosts(uid, report.orphans.map { it.sessionId }.toSet(), report.orphans.flatMap { it.eventIds }.toSet())
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+    }
+
+    /** Retracts exactly the posts the confirm dialog listed (no second relay query). */
+    private fun retractOrphanPosts(uid: String, sessionIds: Set<String>, eventIds: Set<String>) {
+        viewLifecycleOwner.lifecycleScope.launch {
+            val res = runCatching {
+                repo.localNostr.retractOrphanWorkoutPosts(uid, dryRun = false, onlySessionIds = sessionIds, knownEventIds = eventIds)
+            }
+            if (!isAdded) return@launch
+            res.onSuccess { report ->
+                val r = report.retraction
+                val msg = if (r == null) {
+                    "Nothing to retract."
+                } else {
+                    "Retracted ${r.sessionIds.size}: ${r.relaysOk} of ${r.relayResults.size} relays accepted." +
+                        (if (r.relaysOk < r.relayResults.size) " The others are retried on later syncs." else "") +
+                        (if (report.ignoredSessionIds.isNotEmpty()) " ${report.ignoredSessionIds.size} skipped." else "")
+                }
+                Toast.makeText(requireContext(), msg, Toast.LENGTH_LONG).show()
+                loadSwocialData()
+            }.onFailure { err ->
+                Toast.makeText(requireContext(), err.message ?: "Retract failed", Toast.LENGTH_SHORT).show()
             }
         }
     }

@@ -329,6 +329,28 @@ class SwonalDatabase(
             );
             """.trimIndent()
         )
+        // Signed Nostr deletion requests (NIP-09, kind 5): ours and those our friends published. The
+        // feed hides what they delete even when a relay keeps it. For ours, relay_status_json records
+        // each relay's answer; relays that did not accept are sent the same signed request again.
+        c.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS nostr_deletions (
+                id TEXT PRIMARY KEY,
+                author_pubkey_hex TEXT NOT NULL,
+                created_at_sec INTEGER NOT NULL,
+                event_json TEXT NOT NULL,
+                own INTEGER NOT NULL DEFAULT 0,
+                relay_status_json TEXT NOT NULL DEFAULT '{}',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_attempt_ms INTEGER NOT NULL DEFAULT 0,
+                received_at_ms INTEGER NOT NULL
+            );
+            """.trimIndent()
+        )
+        // An early build of this table had a single relays_ok count instead of per-relay answers.
+        ensureColumnUnlocked(c, "nostr_deletions", "relay_status_json", "TEXT NOT NULL DEFAULT '{}'")
+        ensureColumnUnlocked(c, "nostr_deletions", "attempts", "INTEGER NOT NULL DEFAULT 0")
+        ensureColumnUnlocked(c, "nostr_deletions", "last_attempt_ms", "INTEGER NOT NULL DEFAULT 0")
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS app_settings (
