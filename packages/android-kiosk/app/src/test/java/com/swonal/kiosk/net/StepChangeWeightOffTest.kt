@@ -5355,13 +5355,13 @@ class StepChangeWeightOffTest {
     }
 
     @Test
-    fun `a step attachment handed to an engage that didn't go out is still answered owed`() = withRepo {
+    fun `a Weight On refused for an owed step attachment leaves it owed until a weight-off frame sends it flagged`() = withRepo {
         startRepo()
         startRoutine()
         withEmbeddedServer { port ->
             val (ws, received) = companion(port)
             whileDaemonStreams(weightOn = false) {
-                // A refusal starts the backoff: the next step's bar is owed, and the gate only holds it.
+                // A refusal starts the backoff: the next step's bar is owed.
                 refuseLoads.set(LOAD_REFUSED_ENGAGED)
                 ws.send("""{"type":"step_load","id":"s0","accessory":"ROPE"}""")
                 received.awaitStepLoad("s0", "owed")
@@ -5369,24 +5369,21 @@ class StepChangeWeightOffTest {
                 ws.send("""{"type":"step_load","id":"s1","accessory":"BAR"}""")
                 received.awaitStepLoad("s1", "owed")
                 clearCommands()
-                // Weight On takes the bar, but a frame reading the weight on stops the engage.
-                repo.afterEngageAdmissionCheckForTest = { daemonReports(weightOn = true) }
-                try {
-                    repo.toggleWeight()
-                } finally {
-                    repo.afterEngageAdmissionCheckForTest = null
-                }
-                assertTrue("enable_weight" !in motorLog(), "${motorLog()}")
+                // Weight On is refused while the bar is owed: nothing goes out, and the bar is still owed.
+                repo.toggleWeight()
                 delay(150)
-                // Not out yet: still owed.
-                if ("BAR" !in accessoriesSent()) {
-                    assertEquals("owed", received.ofType("step_load_status").last { it.str("id") == "s1" }.str("state"))
-                }
+                assertTrue("enable_weight" !in motorLog(), "${motorLog()}")
+                assertTrue("BAR" !in accessoriesSent(), "${motorLog()}")
+                assertEquals("owed", received.ofType("step_load_status").last { it.str("id") == "s1" }.str("state"))
+                // Once the backoff is over, a weight-off frame sends it, flagged, while the motor still reports
+                // the old attachment.
+                withTimeout(5_000) { while ("set_accessory:BAR!" !in motorLog()) delay(20) }
             }
             whileDaemonStreams(weightOn = false, accessory = "BAR") {
                 received.awaitStepLoad("s1", "sent")
             }
-            assertTrue(commands("set_accessory").filter { it["accessory"]?.jsonPrimitive?.content == "BAR" }.all { it.requiresDisengaged() })
+            assertTrue("set_accessory:BAR!" in motorLog(), "${motorLog()}")
+            assertTrue(motorLog().none { it == "set_accessory:BAR" }, "${motorLog()}")
             ws.close(1000, null)
         }
     }
