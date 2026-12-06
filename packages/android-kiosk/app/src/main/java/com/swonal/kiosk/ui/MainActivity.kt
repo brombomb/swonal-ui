@@ -224,7 +224,16 @@ class MainActivity : AppCompatActivity() {
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         binding = ActivityKioskBinding.inflate(layoutInflater)
         setContentView(binding.root)
-        audioPopup = AudioControlsPopup(binding.musicDock, binding.deviceVolumeRow, binding.centerLoadStage)
+        audioPopup = AudioControlsPopup(
+            dock = binding.musicDock,
+            row = binding.deviceVolumeRow,
+            keepClear = listOf(
+                binding.queuedWorkoutBanner,
+                binding.safetyCutoutBanner,
+                binding.bootMotorNoticeBanner,
+                binding.centerLoadStage
+            )
+        )
         // PR 13: touch-through celebration layer that keeps clear of the WEIGHT OFF dial; under the
         // auth-lock scrim so a locked kiosk shows nothing.
         prCelebration = PrCelebrationOverlay(this, listOf(binding.loadDialView, binding.restTimerOverlay))
@@ -800,8 +809,15 @@ class MainActivity : AppCompatActivity() {
             showDialogOnce("diagnostics") { DiagnosticsDialog() }
         }
         binding.btnAudioControls.setOnClickListener { anchor ->
+            // Only with the weight off: it closes as the weight comes on, so it is never up mid-set.
+            if (audioPopup?.isShowing != true && repo.isWeightCurrentlyEngaged()) {
+                Toast.makeText(this, "Turn the weight off to change the volume", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
             syncDeviceVolumeSlider()
-            audioPopup?.toggle(anchor, currentPalette)
+            if (audioPopup?.toggle(anchor, currentPalette) == AudioControlsPopup.ShowResult.NO_ROOM) {
+                Toast.makeText(this, "No room for the volume popup while a banner is showing", Toast.LENGTH_SHORT).show()
+            }
         }
 
         // Banners
@@ -1872,10 +1888,10 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
-    /** Per telemetry frame: closes the audio popup as the weight comes on, applies a held layout once it is off. */
+    /** Per telemetry frame: closes the audio popup while the weight is on, applies a held layout once it is off. */
     private fun onWeightObserved(engagedNow: Boolean) {
         if (engagedNow) {
-            if (!lastObservedWeightEngaged) audioPopup?.dismiss()
+            if (audioPopup?.isShowing == true) audioPopup?.dismiss()
         } else if (layoutGate.pending != null) {
             val repo = app.repository
             val ui = repo.uiStateFlow.value

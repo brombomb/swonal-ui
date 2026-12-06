@@ -47,7 +47,7 @@ import java.util.Locale
 /**
  * Full-page native Kiosk Application Settings & Hardware Admin screen
  * (replaces GeckoView /settings and /admin on-device with zero nested modal jumps):
- *   - Tab 0: Profiles (Active lifter Units, Theme, Form Demo Video, VBT & Symmetry, Accent swatches, Household roster)
+ *   - Tab 0: Profiles (Active lifter Units, Theme, VBT & Symmetry, Accent swatches, Workout Screen cards, Household roster)
  *   - Tab 1: AI Coach (Local Offline or BYOK OpenAI / Anthropic / Gemini / Ollama + Vosk info)
  *   - Tab 2: Network & TLS (Embedded :53013 HTTP, opt-in :53443 HTTPS + /api/tls/ca.crt)
  *   - Tab 3: Admin & System (Latest main release check, Boot & Motor Handoff, embedded Hardware Diagnostics & Motor Controls,
@@ -366,7 +366,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             "Units, theme, default accessory, VBT/symmetry telemetry, auto-complete set timer, rest timer, auto-adjust weights, and accent color"
         ))
 
-        // Toggle rows: Theme, Units, Form Demo Video, VBT & Symmetry
+        // Toggle rows: Theme, Units, VBT & Symmetry (Form Demo Video is in the Workout Screen card)
         var localDark = p.isDark
         var localUnit = ui.activeUnit
         var localDemoPip = ui.showDemoPip
@@ -632,7 +632,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 WorkoutCard.AUDIO -> if (!ui.musicConfigured) {
                     "Shown only when an audio provider is set up."
                 } else {
-                    "Speaker button: a top-bar button opens the volume and Voice; it closes on its own, on a tap elsewhere or when the weight comes on. Hidden: no volume control on screen."
+                    "Speaker button: a top-bar button opens the volume and Voice while the weight is off; it closes on its own, on a tap elsewhere or when the weight comes on. Hidden: no volume control on screen."
                 }
                 else -> null
             }
