@@ -37,6 +37,33 @@ class SleepEngageGateTest {
     }
 
     @Test
+    fun `the block holds until every overlay is gone, whichever is dismissed first`() {
+        gate.overlayShown()
+        val first = gate.wakeStarted() // still waiting for its backlight restore
+        gate.overlayShown() // asleep again meanwhile
+        val second = gate.wakeStarted()
+        gate.overlayDismissed(second) // e.g. this sleep never touched the backlight
+        assertTrue(blocked, "the first overlay still covers WEIGHT OFF")
+        assertTrue(gate.overlayOnScreen)
+        gate.overlayDismissed(first)
+        assertFalse(blocked)
+        assertFalse(gate.overlayOnScreen)
+    }
+
+    @Test
+    fun `an overlay counts as on screen while asleep and while waking`() {
+        assertFalse(gate.overlayOnScreen)
+        gate.overlayShown()
+        assertTrue(gate.overlayOnScreen)
+        val token = gate.wakeStarted()
+        assertTrue(gate.overlayOnScreen, "the tick still turns weight off in this window")
+        gate.overlayDismissed(token)
+        assertFalse(gate.overlayOnScreen)
+        gate.overlayDismissed(token) // a repeated dismissal changes nothing
+        assertFalse(blocked)
+    }
+
+    @Test
     fun `a late dismissal doesn't release the block of a newer overlay`() {
         gate.overlayShown()
         val old = gate.wakeStarted()

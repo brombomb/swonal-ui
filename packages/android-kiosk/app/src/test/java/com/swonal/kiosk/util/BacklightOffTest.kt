@@ -430,21 +430,66 @@ class BacklightOffTest {
     }
 
     @Test
-    fun `a zero write that times out while asleep and lands after wake is undone by the check after wake`() {
+    fun `checks after wake keep retrying a failed restore until the backlight reads on`() {
         val io = FakeIo(mutableMapOf(led to 10))
         val store = FakeStore()
         val b = blanker(io, store)
         assertTrue(b.turnOff())
-        io.nodes[led] = 10 // Android rewrote it while asleep
-        io.writeTimesOut = true
-        io.writeBeforeTimeout = false // the re-check's write hangs and runs later
-        assertFalse(b.recheck(stillAsleep = true))
+        io.restoreFails = true
+        assertTrue(b.restore())
+        repeat(3) { assertTrue(b.checkAfterWake(asleep = false)) }
+        assertEquals(0, io.nodes[led])
+        assertEquals(10, store.value, "still owed while root keeps failing")
+        assertEquals(10, b.restoreValue)
 
-        assertTrue(b.restore()) // wake: reads 10, nothing to write
-        assertNull(store.value)
-        io.nodes[led] = 0 // the late write lands after the restore
+        io.restoreFails = false
         assertTrue(b.checkAfterWake(asleep = false))
         assertEquals(10, io.nodes[led])
+        assertNull(store.value)
+        assertNull(b.restoreValue, "confirmed: no more checks")
+        val calls = io.rootCalls
+        assertFalse(b.checkAfterWake(asleep = false))
+        assertEquals(calls, io.rootCalls)
+    }
+
+    @Test
+    fun `a check after wake that reads the node lit without root confirms the restore`() {
+        val io = FakeIo(mutableMapOf(led to 10)).apply { directWorks = true }
+        val store = FakeStore()
+        val b = blanker(io, store)
+        assertTrue(b.turnOff())
+        io.restoreFails = true
+        b.restore()
+        io.nodes[led] = 255 // Android re-applied its brightness when the overlay went away
+        val calls = io.rootCalls
+        assertFalse(b.checkAfterWake(asleep = false))
+        assertEquals(calls, io.rootCalls, "no root call")
+        assertNull(store.value)
+        assertNull(b.restoreValue)
+    }
+
+    @Test
+    fun `a wake restores when this sleep may have darkened the screen or an earlier restore is still owed`() {
+        assertTrue(BacklightOffPolicy.restoreOnWake(armed = true, restoreOwed = false))
+        assertTrue(BacklightOffPolicy.restoreOnWake(armed = false, restoreOwed = true), "a sleep with the setting off doesn't drop it")
+        assertFalse(BacklightOffPolicy.restoreOnWake(armed = false, restoreOwed = false))
+    }
+
+    @Test
+    fun `an owed restore carries over to the next sleep and its wake`() {
+        val io = FakeIo(mutableMapOf(led to 10))
+        val store = FakeStore()
+        val b = blanker(io, store)
+        assertTrue(b.turnOff())
+        io.restoreFails = true
+        b.restore() // fails: still owed
+        // Next sleep (setting on): the restore value carries over, the node is turned off again.
+        io.restoreFails = false
+        assertTrue(b.turnOff())
+        assertEquals(10, b.restoreValue)
+        assertTrue(b.restore())
+        assertEquals(10, io.nodes[led])
+        assertNull(store.value)
     }
 
     @Test
@@ -460,10 +505,16 @@ class BacklightOffTest {
     }
 
     @Test
-    fun `the checks after wake are few and bounded`() {
-        val delays = BacklightOffPolicy.WAKE_CHECK_MS
-        assertTrue(delays.size in 1..3)
-        assertEquals(delays.sorted(), delays)
-        assertTrue(delays.last() <= 30_000L)
+    fun `the checks after wake start soon, back off, and settle at every 5 min`() {
+        val gaps = (0..10).map { BacklightOffPolicy.wakeCheckDelayMs(it) }
+        assertTrue(gaps.first() <= 5_000L)
+        assertEquals(gaps.sorted(), gaps, "never speeds up")
+        assertEquals(300_000L, gaps.last())
+    }
+
+    @Test
+    fun `a zero write can't land after its su times out`() {
+        assertTrue(BacklightOffPolicy.ZERO_WRITE_DEADLINE_MS < BacklightOffPolicy.ROOT_TIMEOUT_MS)
+        assertTrue(BacklightOffPolicy.ZERO_WRITE_DEADLINE_MS >= 500L, "room for a normal su start")
     }
 }

@@ -184,8 +184,10 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
         trackCableMovement()
 
         // Weight is never left on while asleep (e.g. engaged by the server app straight at the
-        // daemon): turn it off; the blocking check below then wakes the screen.
-        if (blankOverlay != null && app.repository.isWeightCurrentlyEngaged()) {
+        // daemon): turn it off; the blocking check below then wakes the screen. The same holds while
+        // a waking overlay still covers WEIGHT OFF (waiting for the backlight restore): a handle or
+        // bar button press reaches the daemon without passing the kiosk's engage block.
+        if ((blankOverlay != null || engageGate.overlayOnScreen) && app.repository.isWeightCurrentlyEngaged()) {
             app.repository.disableWeight()
         }
 

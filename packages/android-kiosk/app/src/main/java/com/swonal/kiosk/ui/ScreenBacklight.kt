@@ -74,21 +74,22 @@ object ScreenBacklight {
     }
 
     /**
-     * Waking: restores the backlight first (if this sleep turned it off), then runs [then] on the
-     * main thread. [then] runs at once when the backlight was never touched, and never later than
-     * [BacklightOffPolicy.RESTORE_WAIT_MS]. Afterwards checks the backlight again a few seconds
-     * later ([BacklightOffPolicy.WAKE_CHECK_MS]) when the restore isn't confirmed or a zero write
-     * timed out during the sleep.
+     * Waking: restores the backlight first (if this sleep turned it off, or an earlier one still
+     * owes a restore), then runs [then] on the main thread. [then] runs at once when there is
+     * nothing to restore, and never later than [BacklightOffPolicy.RESTORE_WAIT_MS]. While the
+     * restore isn't confirmed, checks again after wake ([BacklightOffPolicy.wakeCheckDelayMs]) until
+     * the backlight reads on or the screen sleeps again.
      */
     fun wake(then: () -> Unit) {
         val id = session.incrementAndGet()
         asleep = false
         val b = backlight
-        if (!armed || b == null) {
+        val wasArmed = armed
+        armed = false
+        if (b == null || !BacklightOffPolicy.restoreOnWake(wasArmed, b.restoreValue != null)) {
             then()
             return
         }
-        armed = false
         val done = AtomicBoolean(false)
         val finish = Runnable { if (done.compareAndSet(false, true)) then() }
         mainHandler.postDelayed(finish, BacklightOffPolicy.RESTORE_WAIT_MS)
@@ -100,18 +101,16 @@ object ScreenBacklight {
         }
     }
 
-    /** See [BacklightOff.checkAfterWake]: a few bounded checks, dropped once a new sleep starts. */
+    /** See [BacklightOff.checkAfterWake]: only while a restore is owed; dropped once a new sleep starts. */
     private fun scheduleWakeCheck(b: BacklightOff, id: Int, index: Int) {
-        val delays = BacklightOffPolicy.WAKE_CHECK_MS
-        if (index >= delays.size) return
-        val delay = delays[index] - (if (index == 0) 0L else delays[index - 1])
+        if (b.restoreValue == null) return
         worker.schedule({
             if (session.get() == id && !asleep) {
                 runCatching { b.checkAfterWake(asleep = false) }
                     .onFailure { Log.w(TAG, "backlight check after wake failed", it) }
                 scheduleWakeCheck(b, id, index + 1)
             }
-        }, delay, TimeUnit.MILLISECONDS)
+        }, BacklightOffPolicy.wakeCheckDelayMs(index), TimeUnit.MILLISECONDS)
     }
 
     /** Kiosk started or resumed: if the backlight was left at 0 while not asleep, turn it back on. */

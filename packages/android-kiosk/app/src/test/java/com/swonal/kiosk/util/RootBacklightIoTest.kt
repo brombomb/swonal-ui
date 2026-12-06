@@ -53,7 +53,7 @@ class RootBacklightIoTest {
         assertFalse(RootBacklightIo.isSafePath("/sys/class/leds/x'; reboot; '/brightness"))
         assertFalse(RootBacklightIo.isSafePath("/sys/class/../../data/brightness"))
         assertFalse(RootBacklightIo.isSafePath("/data/local/tmp/brightness"))
-        assertNull(RootBacklightIo.writeZeroCommand("/data/local/tmp/brightness"))
+        assertNull(RootBacklightIo.writeZeroCommand("/data/local/tmp/brightness", 1L))
         assertNull(RootBacklightIo.restoreCommand(BacklightOffPolicy.LED_BACKLIGHT, 0))
     }
 
@@ -68,10 +68,47 @@ class RootBacklightIoTest {
     }
 
     @Test
+    fun `the zero write only writes before its deadline, on the uptime clock`() {
+        val cmd = RootBacklightIo.writeZeroCommand(BacklightOffPolicy.LED_BACKLIGHT, 123_456L)!!
+        assertTrue(cmd.contains("read u r < /proc/uptime; d=\${u#*.}; u=\${u%.*}\${d%?}; "))
+        assertTrue(
+            cmd.contains("if [ \"\$u\" -le 123456 ] 2>/dev/null; then echo 0 > \"\$f\"; "),
+            "the check comes right before the write"
+        )
+        assertTrue(cmd.endsWith("else echo SWBL_LATE; exit 3; fi"), "late (or no clock): no write")
+        assertNull(RootBacklightIo.parseWrite(BoundedShell.Result(3, "SWBL_LATE", "", timedOut = false)))
+    }
+
+    @Test
+    fun `the deadline is sent with the command, from the same clock`() {
+        val sent = mutableListOf<String>()
+        val io = RootBacklightIo(
+            su = { sent += it; ok("SWBL|10|0") },
+            readFile = { "12345.67 54321.00\n" }
+        )
+        assertEquals(BacklightWrite(10, 0), io.writeZero(BacklightOffPolicy.LED_BACKLIGHT))
+        val deadline = 123_456L + BacklightOffPolicy.ZERO_WRITE_DEADLINE_MS / 100
+        assertTrue(sent.single().contains("-le $deadline ]"))
+
+        // No readable clock: no zero write is sent at all.
+        val noClock = RootBacklightIo(su = { sent += it; ok("SWBL|10|0") }, readFile = { "" })
+        assertNull(noClock.writeZero(BacklightOffPolicy.LED_BACKLIGHT))
+        assertEquals(1, sent.size)
+    }
+
+    @Test
+    fun `parses uptime like the shell does`() {
+        assertEquals(123_456L, RootBacklightIo.parseUptimeTenths("12345.67 54321.00\n"))
+        assertEquals(0L, RootBacklightIo.parseUptimeTenths("0.05 0.00"))
+        assertNull(RootBacklightIo.parseUptimeTenths("12345 1"))
+        assertNull(RootBacklightIo.parseUptimeTenths(""))
+    }
+
+    @Test
     fun `io returns null when su fails and reads directly without root`() {
         val io = RootBacklightIo(
             su = { BoundedShell.Result(1, "", "denied", timedOut = false) },
-            readFile = { "  42\n" }
+            readFile = { if (it == "/proc/uptime") "100.00 1.00" else "  42\n" }
         )
         assertNull(io.listNodes())
         assertNull(io.writeZero(BacklightOffPolicy.LED_BACKLIGHT))

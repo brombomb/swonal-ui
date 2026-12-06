@@ -30,15 +30,12 @@ class BacklightOff(
      * Value to write back if the node reads 0. Non-null from the moment this class may have put the
      * backlight at 0 (a zero write that worked, or one whose outcome is unknown, e.g. a timed-out
      * `su`) until a read-back shows the backlight on again. The saved marker follows the same rule.
+     * A timed-out zero write can't land later than its own timeout (see [RootBacklightIo]), so a
+     * read-back after that is final.
      */
+    @Volatile
     var restoreValue: Int? = null
         private set
-
-    /** The last restore value, for the checks after wake ([checkAfterWake]). */
-    private var lastRestoreValue: Int? = null
-
-    /** A zero write timed out during this sleep, so it may still land late (see [BoundedShell]). */
-    private var zeroWriteMayLand = false
 
     /** Set once turning the backlight off can't work in this process (no root, no node, driver ignores 0). */
     @Volatile
@@ -59,7 +56,6 @@ class BacklightOff(
         if (unavailable) return false
         if (isHoldingOff) return true
         val n = findNode() ?: return false
-        zeroWriteMayLand = false
         val planned = restoreValue ?: BacklightOffPolicy.restoreValue(n.value, n.max)
         // Marker first, so a kiosk killed right after the write still restores on its next start.
         // Without it on disk, don't go dark at all.
@@ -67,12 +63,11 @@ class BacklightOff(
             warnOnce("couldn't save the backlight restore value; keeping the dimmed screen")
             return false
         }
-        setRestoreValue(planned)
+        restoreValue = planned
         val r = io.writeZero(n.path)
         if (r == null) {
-            // Unknown outcome: the write may have run (or may still run late). Keep the marker and
-            // the restore value; restoring only writes when the node reads 0.
-            zeroWriteMayLand = true
+            // Unknown outcome: the write may have run before the timeout. Keep the marker and the
+            // restore value; restoring only writes when the node reads 0.
             rootFailed("couldn't write the backlight node ${n.path}")
             return false
         }
@@ -81,7 +76,7 @@ class BacklightOff(
             // The driver ignored 0 (or the node can't be read back): don't leave it in an unknown state.
             val back = BacklightOffPolicy.restoreValue(r.before, n.max)
             if (r.after == null) {
-                setRestoreValue(back)
+                restoreValue = back
                 store.save(back)
                 confirmRestored(io.restoreIfZero(n.path, back))
             } else {
@@ -92,7 +87,7 @@ class BacklightOff(
         }
         // Prefer the level read just now; a node already at 0 (left dark earlier) keeps the planned value.
         val value = if (r.before != null && r.before > 0) BacklightOffPolicy.restoreValue(r.before, n.max) else planned
-        setRestoreValue(value)
+        restoreValue = value
         store.save(value)
         isHoldingOff = true
         return true
@@ -130,35 +125,29 @@ class BacklightOff(
             directReadable = v != null
             if (v != null && !BacklightOffPolicy.needsReassert(v)) return false
         }
-        val r = io.writeZero(n.path)
-        if (r == null) {
-            zeroWriteMayLand = true
-            return false
-        }
+        val r = io.writeZero(n.path) ?: return false
         val reasserted = r.before != null && BacklightOffPolicy.needsReassert(r.before)
         if (reasserted) log("backlight was rewritten to ${r.before} while asleep; set it to 0 again")
         return reasserted
     }
 
     /**
-     * A few seconds after wake (see [BacklightOffPolicy.WAKE_CHECK_MS]): if the restore isn't
-     * confirmed yet, or a zero write timed out during the sleep and may have landed after the
-     * restore, puts the backlight back if it reads 0. Nothing to do otherwise (no root call).
-     * True if it ran a root restore.
+     * After wake, while the restore isn't confirmed yet (it failed, timed out or read back 0):
+     * puts the backlight back if it reads 0, and clears the restore value once it reads on.
+     * [com.swonal.kiosk.ui.ScreenBacklight] repeats it on [BacklightOffPolicy.wakeCheckDelayMs]
+     * until then. Nothing owed means nothing to do (no root call). True if it ran a root restore.
      */
     fun checkAfterWake(asleep: Boolean): Boolean {
         if (asleep || isHoldingOff) return false
-        if (restoreValue == null && !zeroWriteMayLand) return false
+        val value = restoreValue ?: return false
         val n = node ?: return false
         val direct = io.readDirect(n.path)
         if (direct != null && direct > 0) {
-            // Readable without root and on: nothing to do.
-            if (restoreValue != null) confirmRestored(direct)
+            // Readable without root and on: confirmed.
+            confirmRestored(direct)
             return false
         }
-        val value = restoreValue ?: lastRestoreValue ?: BacklightOffPolicy.restoreValue(null, n.max)
-        val after = io.restoreIfZero(n.path, value) ?: return true
-        if (restoreValue != null) confirmRestored(after)
+        confirmRestored(io.restoreIfZero(n.path, value))
         return true
     }
 
@@ -187,11 +176,6 @@ class BacklightOff(
         store.save(null)
         log("backlight was left at 0 while awake; restored it to $after")
         return true
-    }
-
-    private fun setRestoreValue(value: Int) {
-        restoreValue = value
-        lastRestoreValue = value
     }
 
     /** Clears the restore value and the marker when [after] (a read-back) shows the backlight on. */
@@ -283,17 +267,29 @@ object BacklightOffPolicy {
      */
     const val SETTLE_MS = 1_500L
 
-    /** On wake, the overlay waits at most this long for the restore before it goes anyway. */
+    /**
+     * On wake, the overlay waits at most this long for the restore before it goes anyway (and the
+     * engage block with it). Removing the overlay drops its brightness override, and Android then
+     * writes its own brightness to the backlight, so the overlay never waits on root for longer.
+     */
     const val RESTORE_WAIT_MS = 2_500L
 
     /**
-     * Checks after wake (delays from the restore): a zero write that timed out during the sleep can
-     * still run late and darken the screen again, and a restore that failed gets another try.
+     * Gaps between the checks after wake ([BacklightOff.checkAfterWake]), which run only while a
+     * restore is still owed and continue (every 5 min after the last gap) until the backlight reads
+     * on or the screen sleeps again.
      */
-    val WAKE_CHECK_MS: List<Long> = listOf(3_000L, 10_000L)
+    val WAKE_CHECK_MS: List<Long> = listOf(3_000L, 10_000L, 30_000L, 60_000L, 300_000L)
 
     /** Bound for each root command. */
     const val ROOT_TIMEOUT_MS = 2_000L
+
+    /**
+     * A zero write that the root shell starts later than this after it was sent writes nothing
+     * (see [RootBacklightIo.writeZeroCommand]). Well inside [ROOT_TIMEOUT_MS], so a zero write has
+     * landed or been dropped by the time its `su` times out.
+     */
+    const val ZERO_WRITE_DEADLINE_MS = 1_000L
 
     /** Re-check interval while asleep when the node can be read without root (cheap file read). */
     const val DIRECT_RECHECK_MS = 5_000L
@@ -325,6 +321,16 @@ object BacklightOffPolicy {
     }
 
     fun shouldRecheck(stillAsleep: Boolean, holdingOff: Boolean): Boolean = stillAsleep && holdingOff
+
+    /**
+     * Whether a wake has to go through the restore: this sleep may have turned the backlight off,
+     * or an earlier sleep still owes a restore (a later sleep with the setting off or root given up
+     * doesn't cancel that).
+     */
+    fun restoreOnWake(armed: Boolean, restoreOwed: Boolean): Boolean = armed || restoreOwed
+
+    /** Gap before check number [index] (0-based) after a wake whose restore isn't confirmed yet. */
+    fun wakeCheckDelayMs(index: Int): Long = WAKE_CHECK_MS[index.coerceIn(0, WAKE_CHECK_MS.size - 1)]
 
     fun needsReassert(value: Int): Boolean = value != 0
 
