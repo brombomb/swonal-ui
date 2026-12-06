@@ -2352,8 +2352,13 @@ class SwonalRepository(
         }
         // A server frame's "off" confirms nothing until its timestamp is stamped (above), so a Companion's owed
         // step attachment (and its weight, which waits for it) found no send on it then: tried again now, under the
-        // same gates, still before any newer frame (frameAdmissionLock).
-        if (source == TelemetrySource.SERVER && !frame.weightEnabled && remoteStepLoad?.accessory != null) {
+        // same gates, still before any newer frame (frameAdmissionLock). Only for a frame that came in fresh and after
+        // the last engage request: the stamp is the time it was reconciled, and one held up behind the locks would
+        // pass as fresh on it. A late one leaves the step owed for the next frame.
+        if (source == TelemetrySource.SERVER && !frame.weightEnabled && remoteStepLoad?.accessory != null &&
+            (monotonicNowMs() - arrivedAtMs) in 0L..MotorAccessoryGate.TELEMETRY_FRESH_MS &&
+            arrivedAtMs > lastEngageRequestAtMs()
+        ) {
             synchronized(telemetryLock) {
                 deliverOwedRemoteAttachment(frame, frameSourceSwitched)
                 deliverOwedWeight(frame, frameSourceSwitched)

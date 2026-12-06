@@ -819,9 +819,11 @@ class ServerPathLoadHoldTest {
         assertEquals(squat, shown())
     }
 
-    @Test
-    fun `a Companion's owed step attachment goes out from a server frame reading the weight off`() {
-        val fake = FakeServer()
+    /**
+     * A kiosk linked to [fake] through the server only (no local daemon link), up and settled, its frames then
+     * coming from the test.
+     */
+    private fun serverOnlyRepo(fake: FakeServer): SwonalRepository {
         // No local daemon link: frames and loads go through the server only.
         val noDaemon = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
@@ -879,6 +881,13 @@ class ServerPathLoadHoldTest {
         ticker.join(2_000)
         Thread.sleep(500) // startup's own attachment sends are done
 
+        return repo
+    }
+
+    @Test
+    fun `a Companion's owed step attachment goes out from a server frame reading the weight off`() {
+        val fake = FakeServer()
+        val repo = serverOnlyRepo(fake)
         fun serverFrame(weightOn: Boolean) = repo.handleServerMessageForTest(
             WsInboundMessage.Telemetry(
                 TelemetryFrame(weightEnabled = weightOn, targetWeightLb = fake.weightLb.get(), accessory = fake.accessory.get())
@@ -901,5 +910,42 @@ class ServerPathLoadHoldTest {
         serverFrame(weightOn = false)
         assertTrue(fake.loads("set_accessory").all { it.flagged() }, "${fake.received}")
         assertEquals(StepLoadStatus.SENT, statuses.last().state)
+    }
+
+    @Test
+    fun `a server frame held up past freshness sends no owed step attachment on its reconciliation stamp`() {
+        val fake = FakeServer()
+        val repo = serverOnlyRepo(fake)
+        fun serverFrame(weightOn: Boolean) = repo.handleServerMessageForTest(
+            WsInboundMessage.Telemetry(
+                TelemetryFrame(weightEnabled = weightOn, targetWeightLb = fake.weightLb.get(), accessory = fake.accessory.get())
+            )
+        )
+        serverFrame(weightOn = true)
+        val statuses = CopyOnWriteArrayList<StepLoadStatus>()
+        repo.applyRemoteStepLoad("s1", "BAR", null, null, null, null) { statuses += it }
+        assertEquals(StepLoadStatus.OWED, statuses.last().state)
+
+        // A frame reading the weight off that waits past freshness before it is reconciled: stamped late, it must
+        // not pass as fresh, so the bar stays owed.
+        fake.received.clear()
+        repo.afterFrameArrivedForTest = { Thread.sleep(MotorAccessoryGate.TELEMETRY_FRESH_MS + 300L) }
+        try {
+            serverFrame(weightOn = false)
+        } finally {
+            repo.afterFrameArrivedForTest = null
+        }
+        Thread.sleep(200)
+        assertTrue(fake.loads("set_accessory").none { it["accessory"]?.jsonPrimitive?.content == "BAR" }, "${fake.received}")
+        assertEquals("HANDLES", fake.accessory.get())
+        assertEquals(StepLoadStatus.OWED, statuses.last().state)
+
+        // Prompt frames then send it, flagged.
+        waitUntil({ "the bar sent (${fake.received}, ${statuses.map { it.state }})" }) {
+            serverFrame(weightOn = false)
+            Thread.sleep(40)
+            fake.accessory.get() == "BAR"
+        }
+        assertTrue(fake.loads("set_accessory").all { it.flagged() }, "${fake.received}")
     }
 }
