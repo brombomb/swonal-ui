@@ -5523,6 +5523,57 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    @org.junit.jupiter.api.Timeout(90)
+    fun `a client flooding step loads without reading its replies is cut off, and other clients still get telemetry`() = withRepo {
+        startRepo()
+        withEmbeddedServer { port ->
+            whileDaemonStreams(weightOn = false) {
+                val flooder = java.net.Socket()
+                // A small window, so the server's sends to it block soon.
+                flooder.receiveBufferSize = 4096
+                flooder.connect(java.net.InetSocketAddress("127.0.0.1", port), 5_000)
+                val out = flooder.getOutputStream()
+                val key = java.util.Base64.getEncoder().encodeToString(ByteArray(16) { it.toByte() })
+                out.write(
+                    ("GET /ws HTTP/1.1\r\nHost: 127.0.0.1:$port\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" +
+                        "Sec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\n\r\n").toByteArray()
+                )
+                out.flush()
+                // A masked text frame; with no id, each is refused through the same bounded reply queue.
+                val payload = """{"type":"step_load"}""".toByteArray()
+                val mask = byteArrayOf(1, 2, 3, 4)
+                val frame = byteArrayOf(0x81.toByte(), (0x80 or payload.size).toByte()) + mask +
+                    ByteArray(payload.size) { (payload[it].toInt() xor mask[it % 4].toInt()).toByte() }
+                // Never reads a byte back. Stops once the server has closed the connection.
+                val cutOff = withContext(Dispatchers.IO) {
+                    // The loop never suspends, so it checks its own deadline (the @Timeout covers a blocked write).
+                    val deadline = System.nanoTime() + 30_000_000_000L
+                    var failure: java.io.IOException? = null
+                    while (failure == null && System.nanoTime() < deadline) {
+                        try {
+                            repeat(100) { out.write(frame) }
+                            out.flush()
+                        } catch (e: java.io.IOException) {
+                            failure = e
+                        }
+                    }
+                    failure
+                }
+                runCatching { flooder.close() }
+                assertTrue(cutOff != null, "the server never ended a client that stopped reading its replies")
+                // Its blocked sends no longer hold up the server: another client connects, is answered, and
+                // gets the daemon's live telemetry again.
+                val (other, received) = companion(port)
+                other.send("""{"type":"ping"}""")
+                withTimeout(5_000) { while (received.ofType("pong").isEmpty()) delay(20) }
+                val live = received.ofType("telemetry").size
+                withTimeout(5_000) { while (received.ofType("telemetry").size < live + 3) delay(20) }
+                other.close(1000, null)
+            }
+        }
+    }
+
+    @Test
     fun `a step attachment owed between the Weight On check and its admission holds the engage`() = withRepo {
         startRepo()
         startRoutine()
