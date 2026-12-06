@@ -76,6 +76,10 @@ class SwonalDatabase(
     @Volatile
     internal var beforeMarkSessionDirtyForTest: (() -> Unit)? = null
 
+    /** Test hook: runs in historyPeriodStats after the totals are read, before the PR count and muscle groups. */
+    @Volatile
+    internal var afterSummaryTotalsForTest: (() -> Unit)? = null
+
     /** Test hook: runs in [close] on the closing thread, right before it waits for [dbMutex]. */
     @Volatile
     internal var beforeCloseLockForTest: (() -> Unit)? = null
