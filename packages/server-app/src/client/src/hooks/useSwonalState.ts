@@ -289,6 +289,10 @@ export function useSwonalState() {
   // Finishes waiting on /complete: the routine is still shown, but a set logged or a step taken meanwhile must not
   // move it on and ask for the next step's load (the seq the finish bumped would let it).
   const finishesInFlightRef = useRef(0);
+  // Starts waiting on POST /api/sessions: the old routine is still shown, but a set logged (the weight-off auto-log,
+  // a voice "complete set") or a step taken meanwhile must not move it on, or the start's reply would find the seq
+  // moved and leave the old routine shown over the new workout's session.
+  const startsInFlightRef = useRef(0);
   // What the lifter is told about a motor change the kiosk owes or the server refused, or a start or finish that
   // failed.
   const [motorNotice, setMotorNotice] = useState<string | null>(null);
@@ -1183,6 +1187,7 @@ export function useSwonalState() {
       // The server starts the workout or refuses it (a kiosk refuses while the weight may be on): nothing changes
       // here until it has said yes, and a refusal is shown as the server worded it.
       setBusy('start');
+      startsInFlightRef.current += 1;
       let resp: Response | null = null;
       // Read before the buttons come back: nothing between here and the routine change below awaits.
       let body: unknown = null;
@@ -1196,6 +1201,7 @@ export function useSwonalState() {
       } catch {
         resp = null;
       } finally {
+        startsInFlightRef.current -= 1;
         setBusy(null);
       }
       if (!resp) {
@@ -1426,10 +1432,11 @@ export function useSwonalState() {
 
       // Advance routine step if running a structured workout, unless another workout took over
       // while the set was logged (here, or the shared session replaced by another client).
-      // Nor while a finish is out: if it fails, the workout stays on the step this set was logged at.
+      // Nor while a finish or a start is out: if it fails, the workout stays on the step this set was logged at.
       if (
         routineSteps.length > 0 &&
         finishesInFlightRef.current === 0 &&
+        startsInFlightRef.current === 0 &&
         isRoutineStillCurrent(routineSeq, workoutStartSeqRef.current, sessionId, sharedSessionIdRef.current)
       ) {
         const nextIdx = currentStepIdx + 1;
@@ -1690,8 +1697,9 @@ export function useSwonalState() {
       // attachment and weight never come.
       const socketOpen = wsRef.current?.readyState === WebSocket.OPEN;
       if (routineSteps.length > 0) {
-        // A finish is out (a voice "next" during it): stay put, or the finish would leave this client on that step.
-        if (finishesInFlightRef.current > 0) return;
+        // A finish or start is out (a voice "next" during it): stay put, or the finish would leave this client on
+        // that step, and the start would leave the old routine shown over the new workout's session.
+        if (finishesInFlightRef.current > 0 || startsInFlightRef.current > 0) return;
         const nextIdx = Math.max(0, Math.min(routineSteps.length - 1, currentStepIdx + delta));
         // A press at either end changes nothing, so it leaves a pending start alone.
         if (nextIdx === currentStepIdx) return;

@@ -271,7 +271,24 @@ describe('a workout start or finish changes this client only once the server sai
     expect(gate).toBeGreaterThanOrEqual(0);
     expect(gate).toBeLessThan(log.indexOf('setCurrentStepIdx(nextIdx);'));
     const step = callback('stepRoutine');
-    const stepGate = step.indexOf('if (finishesInFlightRef.current > 0) return;');
+    const stepGate = step.indexOf('if (finishesInFlightRef.current > 0');
+    expect(stepGate).toBeGreaterThanOrEqual(0);
+    expect(stepGate).toBeLessThan(step.indexOf('sendStepIntent('));
+  });
+
+  it('a set logged or a step taken while a start is out does not move the old routine on', () => {
+    const start = callback('startWorkoutTemplate');
+    const inFlight = start.indexOf('startsInFlightRef.current += 1;');
+    expect(inFlight).toBeGreaterThanOrEqual(0);
+    expect(inFlight).toBeLessThan(start.indexOf("fetch('/api/sessions'"));
+    expect(start.slice(start.indexOf('} finally {'))).toContain('startsInFlightRef.current -= 1;');
+    expect(start.indexOf('startsInFlightRef.current -= 1;')).toBeGreaterThan(start.indexOf('body = await resp.json()'));
+    const log = callback('logCompletedSet');
+    const gate = log.indexOf('startsInFlightRef.current === 0 &&');
+    expect(gate).toBeGreaterThanOrEqual(0);
+    expect(gate).toBeLessThan(log.indexOf('setCurrentStepIdx(nextIdx);'));
+    const step = callback('stepRoutine');
+    const stepGate = step.indexOf('if (finishesInFlightRef.current > 0 || startsInFlightRef.current > 0) return;');
     expect(stepGate).toBeGreaterThanOrEqual(0);
     expect(stepGate).toBeLessThan(step.indexOf('sendStepIntent('));
   });
