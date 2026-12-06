@@ -352,6 +352,9 @@ class EmbeddedApiRouter(
                 preferredMusicProvider = b["preferredMusicProvider"]?.jsonPrimitive?.contentOrNull,
                 weekStart = weekStart
             ) ?: return server.jsonError(Status.NOT_FOUND, "User not found")
+            // Published as a save, like the kiosk's own profile edits, so a refresh that read the
+            // older row before this write can't put it back on screen after this one.
+            repo.updateUserInState(updated)
             repo.refreshAppState()
             repo.notifyDirtySync()
             server.broadcastWsEvent("users_updated")
