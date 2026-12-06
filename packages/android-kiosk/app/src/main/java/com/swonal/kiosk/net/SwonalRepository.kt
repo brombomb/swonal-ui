@@ -127,7 +127,9 @@ data class KioskUiState(
     /** Per-profile "Auto-Complete Set" timer seconds (0 / missing = Off), keyed by user id. */
     val autoCompleteTimerSecByUser: Map<String, Int> = emptyMap(),
     /** The running auto-complete countdown, or null when none is showing. */
-    val autoCompleteCountdown: AutoCompleteCountdown? = null
+    val autoCompleteCountdown: AutoCompleteCountdown? = null,
+    /** Per-profile rest-timer preferences, keyed by user id (missing = On, 60 s). */
+    val restTimerPrefsByUser: Map<String, RestTimerPrefs> = emptyMap()
 ) {
     val activeUser: User?
         get() = users.firstOrNull { it.id == sessionState.activeUserId } ?: users.firstOrNull()
@@ -145,6 +147,10 @@ data class KioskUiState(
     /** The active lifter's Auto-Complete Set timer in seconds (0 = Off). */
     val autoCompleteTimerSec: Int
         get() = activeUser?.id?.let { autoCompleteTimerSecByUser[it] } ?: 0
+
+    /** The active lifter's rest-timer preferences (On, 60 s when never set). */
+    val restTimerPrefs: RestTimerPrefs
+        get() = activeUser?.id?.let { restTimerPrefsByUser[it] } ?: RestTimerPrefs()
 
     val activeThemeMode: String
         get() = activeUser?.themeMode ?: "dark"
@@ -778,6 +784,12 @@ class SwonalRepository(
     /** The most recent choice per user; saves are serialized and always write this, so the last tap wins. */
     private val autoCompleteLatestChoice = HashMap<String, Int>()
     private val autoCompleteSaveMutex = Mutex()
+
+    /** Rest-timer setting saves, as for the Auto-Complete timer above (edits, saves in flight, latest choice). */
+    private val restTimerSettingEdits = HashMap<String, Long>()
+    private val restTimerPendingSaves = HashMap<String, Int>()
+    private val restTimerLatestChoice = HashMap<String, RestTimerPrefs>()
+    private val restTimerSaveMutex = Mutex()
 
     // Week Starts On saves run one at a time; each writes the latest choice for its profile, so
     // quick taps can't leave an older choice stored by finishing last.
@@ -1674,6 +1686,7 @@ class SwonalRepository(
             _setsLoggedFlow.update { it + 1 }
             noteActiveLifterShown(_uiStateFlow.value.activeUser?.id)
             refreshAutoCompleteSettings(state.users)
+            refreshRestTimerSettings(state.users)
             // Every lifter's default, so starting another lifter's routine or a partner rotation
             // resolves their attachment without waiting for them to become the active user first.
             loadPreferredAccessories(state.users.map { it.id })
@@ -2704,6 +2717,83 @@ class SwonalRepository(
                     }
                 }
                 state.copy(autoCompleteTimerSecByUser = merged)
+            }
+        }
+    }
+
+    /** Turns the active lifter's rest timer On or Off (Off: no countdown after a logged set). */
+    fun setRestTimerEnabled(enabled: Boolean) = updateRestTimerPrefs { it.copy(enabled = enabled) }
+
+    /** The active lifter's Default Rest: Free Lift's rest and a new builder block's rest (0 = none). */
+    fun setDefaultRestSec(seconds: Int) =
+        updateRestTimerPrefs { it.copy(defaultSec = RestTimerSettings.normalizeSeconds(seconds)) }
+
+    /**
+     * Applies [change] to the active lifter's latest rest-timer choice, shows it at once and saves it.
+     * Saves run one at a time and each writes the latest choice, so the last tap wins; a failed save
+     * shows what is stored again. Takes effect on the next logged set; a running rest is left alone.
+     */
+    private fun updateRestTimerPrefs(change: (RestTimerPrefs) -> RestTimerPrefs) {
+        if (_uiStateFlow.value.authRequired) return
+        val uid = _uiStateFlow.value.activeUser?.id ?: return
+        val (thisEdit, chosen) = synchronized(restTimerSettingEdits) {
+            val base = restTimerLatestChoice[uid] ?: _uiStateFlow.value.restTimerPrefsByUser[uid] ?: RestTimerPrefs()
+            val next = change(base)
+            val edit = (restTimerSettingEdits[uid] ?: 0L) + 1L
+            restTimerSettingEdits[uid] = edit
+            restTimerPendingSaves[uid] = (restTimerPendingSaves[uid] ?: 0) + 1
+            restTimerLatestChoice[uid] = next
+            _uiStateFlow.update { it.copy(restTimerPrefsByUser = it.restTimerPrefsByUser + (uid to next)) }
+            edit to next
+        }
+        scope.launch {
+            try {
+                restTimerSaveMutex.withLock {
+                    val latest = synchronized(restTimerSettingEdits) { restTimerLatestChoice[uid] } ?: chosen
+                    val err = runCatchingCancellable { localEngine.setRestTimerPrefs(uid, latest) }.exceptionOrNull()
+                    if (err != null) {
+                        val stored = runCatchingCancellable { localEngine.getRestTimerPrefs(uid) }.getOrNull() ?: RestTimerPrefs()
+                        synchronized(restTimerSettingEdits) {
+                            if (restTimerSettingEdits[uid] == thisEdit) {
+                                restTimerLatestChoice[uid] = stored
+                                _uiStateFlow.update { it.copy(restTimerPrefsByUser = it.restTimerPrefsByUser + (uid to stored)) }
+                            }
+                        }
+                        _effectsFlow.tryEmit(KioskEffect.ShowMessage(err.message ?: "Failed to save rest timer setting"))
+                    }
+                }
+            } finally {
+                synchronized(restTimerSettingEdits) {
+                    val stillSaving = (restTimerPendingSaves[uid] ?: 1) - 1
+                    if (stillSaving > 0) {
+                        restTimerPendingSaves[uid] = stillSaving
+                    } else {
+                        restTimerPendingSaves.remove(uid)
+                        // Nothing in flight: the next edit starts from what is shown (and stored).
+                        restTimerLatestChoice.remove(uid)
+                    }
+                }
+            }
+        }
+    }
+
+    /** Reads every lifter's stored rest-timer preferences; a choice still saving (or made meanwhile) wins. */
+    private suspend fun refreshRestTimerSettings(users: List<User>) {
+        val (editsBefore, savingBefore) = synchronized(restTimerSettingEdits) {
+            HashMap(restTimerSettingEdits) to HashSet(restTimerPendingSaves.keys)
+        }
+        val byUser = users.associate { u ->
+            u.id to (runCatchingCancellable { localEngine.getRestTimerPrefs(u.id) }.getOrNull() ?: RestTimerPrefs())
+        }
+        synchronized(restTimerSettingEdits) {
+            _uiStateFlow.update { state ->
+                val merged = HashMap(byUser)
+                for (uid in restTimerSettingEdits.keys) {
+                    if (uid in savingBefore || editsBefore[uid] != restTimerSettingEdits[uid]) {
+                        state.restTimerPrefsByUser[uid]?.let { merged[uid] = it }
+                    }
+                }
+                state.copy(restTimerPrefsByUser = merged)
             }
         }
     }
