@@ -1,0 +1,183 @@
+import type { AccessoryType, DynamicMode, StepLoadStatus } from '../types';
+import { setWeightCommand } from './units';
+
+// The motor messages this client sends and what it tells the lifter about the answers. The client only asks: a
+// kiosk owes a step's load until the weight is off, server-app refuses one while the weight is on, and nothing here
+// turns the weight off to make a change.
+
+/** A weight with its mode and modifier, as a routine step or a suggestion gives it. */
+export interface WeightLoad {
+  weightLb: number;
+  mode: DynamicMode;
+  modifierPct: number;
+}
+
+/** The weight fields for [load], sized as the kiosk sizes them ([setWeightCommand]). */
+function weightFields(load: WeightLoad): { weight_lb: number; profile: DynamicMode; modifier_pct: number } {
+  return { profile: load.mode, ...setWeightCommand(load.weightLb, load.mode, load.modifierPct) };
+}
+
+/**
+ * The set_weight for [weightLb] in [profile] (see [weightFields]). [requireDisengaged] for a load the app makes
+ * by itself, sent this way only to a server without step_load: refused under load instead of changing the
+ * weight mid-lift.
+ */
+export function setWeightMessage(
+  weightLb: number,
+  profile: DynamicMode,
+  modifierPct: number,
+  requireDisengaged = false
+): Record<string, unknown> {
+  return {
+    type: 'set_weight',
+    ...weightFields({ weightLb, mode: profile, modifierPct }),
+    ...(requireDisengaged ? { require_disengaged: true } : {}),
+  };
+}
+
+/** The set_accessory for [accessory]; [requireDisengaged] as for [setWeightMessage]. */
+export function setAccessoryMessage(accessory: AccessoryType, requireDisengaged = false): Record<string, unknown> {
+  return { type: 'set_accessory', accessory, ...(requireDisengaged ? { require_disengaged: true } : {}) };
+}
+
+/**
+ * The step_load asking a kiosk for a step's attachment and weight. The kiosk sends it while the weight is
+ * off and owes it while the weight is on, answering with step_load_status for [id]. [userId]: drop it if the
+ * active lifter is no longer this one by the time it arrives.
+ */
+export function stepLoadMessage(
+  id: string,
+  userId: string | null | undefined,
+  accessory: AccessoryType | null | undefined,
+  load: WeightLoad | null | undefined
+): Record<string, unknown> {
+  return {
+    type: 'step_load',
+    id,
+    ...(userId ? { userId } : {}),
+    ...(accessory ? { accessory } : {}),
+    ...(load ? weightFields(load) : {}),
+  };
+}
+
+/**
+ * What to tell the lifter about the server's answer to this client's step_load, or null when there is nothing
+ * to say (it went out). Owed, superseded, dropped and refused each carry the server's own wording.
+ */
+export function stepLoadStatusNotice(status: Pick<StepLoadStatus, 'state' | 'message'>): string | null {
+  if (status.state === 'sent') return null;
+  return typeof status.message === 'string' && status.message ? status.message : null;
+}
+
+/**
+ * What a step_load_status does to the notice shown: `{ show }` its message, `'clear'` a step load's notice that no
+ * longer holds, or null. Only the answer to this client's newest step load ([newestId]) counts. Once that one is
+ * sent, any step load's notice shown ([noticeStepLoadId] not null) is cleared, an older one's too: an owed load it
+ * spoke of was replaced by the one that just went out. A notice about something else (a refused manual load) stays.
+ */
+export function stepLoadAnswerEffect(
+  status: Pick<StepLoadStatus, 'id' | 'state' | 'message'>,
+  newestId: string | null,
+  noticeStepLoadId: string | null
+): { show: string } | 'clear' | null {
+  if (status.id === null || status.id !== newestId) return null;
+  const notice = stepLoadStatusNotice(status);
+  if (notice) return { show: notice };
+  return noticeStepLoadId !== null ? 'clear' : null;
+}
+
+export const ACCESSORY_REFUSED_WEIGHT_ON = 'Turn the weight off first to change the attachment.';
+export const WEIGHT_REFUSED_WEIGHT_ON = 'Turn the weight off first to change the weight.';
+export const LOAD_REFUSED_LINK_LOST = "The motor is reconnecting, so that change didn't load. Try again once it is back.";
+/**
+ * An app-made load (a step's attachment or weight) refused because the weight is on: it was not loaded, and nothing
+ * loads it later or offers to ask again, so the lifter sets them. The attachment and weight go out as two commands,
+ * each checked on its own, so the other one may have loaded: the notice doesn't say neither did. Shown until the
+ * step changes.
+ */
+export const STEP_LOAD_REFUSED_WEIGHT_ON =
+  "The weight was on, so this step's attachment, weight or both were not loaded. Turn the weight off and set them yourself before lifting.";
+/** As STEP_LOAD_REFUSED_WEIGHT_ON, for an app-made load refused because the motor was reconnecting. */
+export const STEP_LOAD_REFUSED_LINK_LOST =
+  "The motor was reconnecting, so this step's attachment, weight or both were not loaded. Once it is back, with the weight off, set them yourself before lifting.";
+/**
+ * Whether a step change clears a step-load refusal's notice kept until the step changes. [noticeLoadSeq]: how many
+ * app loads this client had sent when the notice came; [loadSeqAtLastStepChange]: how many it had sent when the step
+ * change before this one was handled. A refusal of the loads this step change sent can come back before the change
+ * is handled (it renders after an await), so a notice about loads sent since the step change before it stays.
+ */
+export function stepChangeClearsStepLoadRefusal(noticeLoadSeq: number, loadSeqAtLastStepChange: number): boolean {
+  return noticeLoadSeq <= loadSeqAtLastStepChange;
+}
+
+/** Whether [notice] says a step's load was refused: nothing loads it later, so it stays until the step changes. */
+export function isStepLoadRefusal(notice: string): boolean {
+  return notice === STEP_LOAD_REFUSED_WEIGHT_ON || notice === STEP_LOAD_REFUSED_LINK_LOST;
+}
+export const LOAD_REFUSED_LOCKED = "The kiosk is locked, so that change didn't load.";
+
+/**
+ * Whether this client's last set_weight and last set_accessory were each app-made (a step's), kept apart so a
+ * refusal is matched to the last load of its own command: the lifter's own tap of one kind, sent while the
+ * refusal of a step's load is still coming back, doesn't turn that refusal into a passing notice.
+ */
+export interface LastLoadWasApp {
+  set_weight: boolean;
+  set_accessory: boolean;
+}
+
+/**
+ * What to tell the lifter about an error frame refusing one of this client's loads, or null. The server marks a
+ * refusal that answers someone else's command (its own rotation load, another client's load) with an `origin`, so
+ * only an unmarked one with a motor code (ENGAGED, LINK_LOST, LOCKED) is reported. [appLoad]: the last load this
+ * client sent was an app-made one (a step's), so a weight-on or link-lost refusal says the step's load was not loaded;
+ * per command ([LastLoadWasApp]), the last load of the refused command's kind.
+ */
+export function refusalNotice(
+  msg: { type?: unknown; command?: unknown; code?: unknown; origin?: unknown },
+  lastLoadWasApp: boolean | LastLoadWasApp = false
+): string | null {
+  if (msg.type !== 'error' || msg.origin !== undefined) return null;
+  if (msg.command !== 'set_weight' && msg.command !== 'set_accessory') return null;
+  const appLoad = typeof lastLoadWasApp === 'boolean' ? lastLoadWasApp : lastLoadWasApp[msg.command];
+  if (msg.code === 'ENGAGED') {
+    if (appLoad) return STEP_LOAD_REFUSED_WEIGHT_ON;
+    return msg.command === 'set_accessory' ? ACCESSORY_REFUSED_WEIGHT_ON : WEIGHT_REFUSED_WEIGHT_ON;
+  }
+  if (msg.code === 'LINK_LOST') return appLoad ? STEP_LOAD_REFUSED_LINK_LOST : LOAD_REFUSED_LINK_LOST;
+  if (msg.code === 'LOCKED') return LOAD_REFUSED_LOCKED;
+  return null;
+}
+
+/** The server's reason from a failed request's body, if it gave one. */
+function bodyError(body: unknown): string | null {
+  const error = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined;
+  return typeof error === 'string' && error ? error : null;
+}
+
+/** What to tell the lifter when the server answered a workout start with an error: its reason, else a generic one. */
+export function startFailedNotice(status: number, body: unknown): string {
+  return bodyError(body) ?? `The workout didn't start (${status}). Try again.`;
+}
+
+/** What to tell the lifter when finishing the workout failed: the server's reason, else a generic one. */
+export function finishFailedNotice(status: number, body: unknown): string {
+  return bodyError(body) ?? `The workout didn't finish (${status}). Try again.`;
+}
+
+/** A start that got no answer: the server may still have started it (its session_state then shows the workout). */
+export const START_UNREACHABLE = "Couldn't reach the server; check the workout before trying again.";
+/**
+ * A finish that got no answer: the workout is kept here, but the server may still have finished it (its
+ * session_state then ends the session and the Finish button goes; finishing it again is a no-op there).
+ */
+export const FINISH_UNREACHABLE = "Couldn't reach the server; the workout may have finished. Check before trying again.";
+/** A step or exercise change with the socket closed: nothing could be sent, so nothing changes. */
+export const NOT_CONNECTED = 'Not connected: nothing changed.';
+/** A logged set's next step with the socket closed: the screen moves on, but its load could not be asked for. */
+export const NEXT_LOAD_NOT_SENT = "Not connected: the next step's weight wasn't sent.";
+/**
+ * A start, finish or lifter switch the server took while the socket closed: its attachment and weight could not be
+ * asked for (nothing resends them), so the lifter checks them before lifting.
+ */
+export const LOAD_NOT_SENT = "Not connected: the attachment and weight weren't sent. Check them before lifting.";

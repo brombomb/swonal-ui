@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
+  AlertTriangle,
   Archive,
   ArchiveRestore,
   ArrowDown,
@@ -112,6 +113,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     startWorkoutTemplate,
     stepRoutine,
     completeSet,
+    finishActiveWorkout,
     repConfirm,
     confirmRepCount,
     cancelRepConfirm,
@@ -1035,18 +1037,33 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         </div>
       </header>
 
-      {/* Toast Feedback */}
-      {toast && (
-        <div className="max-w-lg mx-auto w-full px-4 pt-3">
-          <div
-            className="surface-card rounded-2xl px-4 py-2.5 text-sm font-bold flex items-center gap-2 border"
-            style={{ borderColor: 'var(--accent-primary)', color: 'var(--accent-ink)' }}
-          >
-            <Sparkles size={16} />
-            <span>{toast}</span>
+      {/* Toast Feedback: a motor change owed or refused (or a start or finish that failed), and the generic toast,
+          each on its own line with its own timer (neither hides the other). The live region stays mounted, so its
+          first message is announced too. */}
+      <div role="status" aria-live="polite" className="max-w-lg mx-auto w-full px-4">
+        {swonal.motorNotice && (
+          <div className="pt-3">
+            <div
+              className="surface-card rounded-2xl px-4 py-2.5 text-sm font-bold flex items-center gap-2 border"
+              style={{ borderColor: 'var(--accent-primary)', color: 'var(--accent-ink)' }}
+            >
+              <AlertTriangle size={16} />
+              <span>{swonal.motorNotice}</span>
+            </div>
           </div>
-        </div>
-      )}
+        )}
+        {toast && (
+          <div className="pt-3">
+            <div
+              className="surface-card rounded-2xl px-4 py-2.5 text-sm font-bold flex items-center gap-2 border"
+              style={{ borderColor: 'var(--accent-primary)', color: 'var(--accent-ink)' }}
+            >
+              <Sparkles size={16} />
+              <span>{toast}</span>
+            </div>
+          </div>
+        )}
+      </div>
 
       {/* Main Content */}
       <main className="max-w-lg mx-auto w-full px-4 py-4 pb-24 space-y-4">
@@ -1152,7 +1169,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                     <button
                       type="button"
                       onClick={() => stepRoutine(-1)}
-                      className="h-8 px-2.5 rounded-lg elevated-pill inline-flex items-center gap-0.5 text-xs font-sans font-bold hover:opacity-90"
+                      disabled={swonal.busy !== null}
+                      className="h-8 px-2.5 rounded-lg elevated-pill inline-flex items-center gap-0.5 text-xs font-sans font-bold hover:opacity-90 disabled:opacity-40"
                     >
                       <ChevronLeft size={14} />
                       <span>Prev</span>
@@ -1160,11 +1178,25 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                     <button
                       type="button"
                       onClick={() => stepRoutine(1)}
-                      className="h-8 px-2.5 rounded-lg elevated-pill inline-flex items-center gap-0.5 text-xs font-sans font-bold hover:opacity-90"
+                      disabled={swonal.busy !== null}
+                      className="h-8 px-2.5 rounded-lg elevated-pill inline-flex items-center gap-0.5 text-xs font-sans font-bold hover:opacity-90 disabled:opacity-40"
                     >
                       <span>Next</span>
                       <ChevronRight size={14} />
                     </button>
+                    {sessionState.activeSessionId && (
+                      // The kiosk has Finish Workout beside its step buttons; without one here a Companion lifter
+                      // could end a workout only by logging its last set, and could not retry a refused finish.
+                      <button
+                        type="button"
+                        onClick={() => void finishActiveWorkout()}
+                        disabled={swonal.busy !== null}
+                        className="h-8 px-2.5 rounded-lg elevated-pill inline-flex items-center gap-0.5 text-xs font-sans font-bold hover:opacity-90 disabled:opacity-40"
+                      >
+                        <Check size={14} />
+                        <span>Finish Workout</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1432,7 +1464,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                         if (result === 'logged') showToast('Logged set!');
                       });
                     }}
-                    className="flex-1 py-3 rounded-2xl font-extrabold text-sm"
+                    disabled={swonal.busy !== null}
+                    className="flex-1 py-3 rounded-2xl font-extrabold text-sm disabled:opacity-40"
                     style={{ backgroundColor: 'var(--accent-primary)', color: accentTextColor }}
                   >
                     Log Set & Start Rest
@@ -1619,11 +1652,14 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                         <button
                           type="button"
                           onClick={() => {
-                            startWorkoutTemplate(tpl);
-                            void queueTemplateToTonal(tpl.id, tpl.name);
+                            // Queued to the kiosk only once the start has been answered: a start that goes ahead
+                            // clears the kiosk's queued workout, which must not wipe this one. A start that failed
+                            // is still queued, so the lifter can start it from the kiosk.
+                            void startWorkoutTemplate(tpl).then(() => queueTemplateToTonal(tpl.id, tpl.name));
                             workoutPickerDialogRef.current?.close();
                           }}
-                          className="px-3.5 py-2 rounded-xl text-xs font-extrabold text-slate-950 shrink-0"
+                          disabled={swonal.busy !== null}
+                          className="px-3.5 py-2 rounded-xl text-xs font-extrabold text-slate-950 shrink-0 disabled:opacity-40"
                           style={{ backgroundColor: 'var(--accent-primary)' }}
                         >
                           Start
@@ -2651,6 +2687,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           });
         }}
         onCancel={cancelRepConfirm}
+        onWeightOff={() => setWeightEnabled(false)}
       />
 
       <MusicPickerDialog

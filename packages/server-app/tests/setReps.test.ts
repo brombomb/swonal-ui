@@ -9,6 +9,10 @@ import {
   loggedSetOutcome,
   type LogSetResult,
   parseEnteredReps,
+  recordSessionPr,
+  takeSessionPrs,
+  repCountGuard,
+  resetRepsIfSameSet,
   SetRepTracker,
   setKeyOf,
   setLogGuard,
@@ -558,6 +562,64 @@ describe('a log applies its results only while its set is current', () => {
   });
 });
 
+describe('a stored log resets the count only while its set is current', () => {
+  it("keeps the next set's reps when the server's set_logged broadcast reset the count before the HTTP answer", () => {
+    const tracker = new SetRepTracker();
+    tracker.onFrame(8, 'u-alex:0:ex-bench');
+    const isSameCount = repCountGuard(tracker);
+    // The POST /sets is out. Its own set_logged broadcast comes first and resets the count...
+    tracker.reset();
+    // ...then the lifter does 3 reps of the next set (the board counts on from 8).
+    tracker.onFrame(11, 'u-alex:0:ex-bench');
+    expect(tracker.setReps).toBe(3);
+    // The 201 comes in late: no reset over the next set's reps.
+    expect(resetRepsIfSameSet(isSameCount, () => tracker.reset())).toBe(false);
+    expect(tracker.setReps).toBe(3);
+  });
+
+  it('leaves the count alone once the step, exercise or lifter moved on while the write was out', () => {
+    const tracker = new SetRepTracker();
+    tracker.onFrame(6, 'u-alex:2:ex-bench');
+    const isSameCount = repCountGuard(tracker);
+    // A new set key resets the tracker (the setKey effect, or the tracker's own key check).
+    tracker.onFrame(0, 'u-alex:3:ex-row');
+    let resets = 0;
+    expect(resetRepsIfSameSet(isSameCount, () => (resets += 1))).toBe(false);
+    expect(resets).toBe(0);
+  });
+
+  it('still clears the logged reps when only the workout seq moved (the same exercise re-picked), so they are not logged twice', () => {
+    const tracker = new SetRepTracker();
+    const workoutSeq = { current: 4 };
+    tracker.onFrame(8, 'u-alex:0:ex-bench');
+    const isSameSet = setLogGuard(tracker, workoutSeq);
+    const isSameCount = repCountGuard(tracker);
+    // Bench re-picked from the library while the POST was out: seq+1, same set key, tracker untouched.
+    workoutSeq.current += 1;
+    expect(isSameSet()).toBe(false);
+    expect(resetRepsIfSameSet(isSameCount, () => tracker.reset())).toBe(true);
+    expect(tracker.setReps).toBe(0);
+  });
+
+  it("takes the prompt's generation as the logged count's", () => {
+    const tracker = new SetRepTracker();
+    tracker.onFrame(0, 'u-alex:0:ex-bench');
+    const opened = tracker.generation;
+    tracker.reset();
+    expect(repCountGuard(tracker, { generation: opened })()).toBe(false);
+    expect(repCountGuard(tracker, { generation: tracker.generation })()).toBe(true);
+  });
+
+  it('starts the next set at 0 when the logged set is still current', () => {
+    const tracker = new SetRepTracker();
+    const workoutSeq = { current: 0 };
+    tracker.onFrame(8, 'u-alex:0:ex-bench');
+    expect(setLogGuard(tracker, workoutSeq)()).toBe(true);
+    expect(resetRepsIfSameSet(repCountGuard(tracker), () => tracker.reset())).toBe(true);
+    expect(tracker.setReps).toBe(0);
+  });
+});
+
 describe('a logged set advances or finishes only the routine it was logged in', () => {
   it('continues while the routine and its shared session are current', () => {
     expect(isRoutineStillCurrent(4, 4, 'session-1', 'session-1')).toBe(true);
@@ -607,5 +669,40 @@ describe('a set logged by another client clears the matching held count', () => 
     expect(isLoggedForCurrentSet(benchSet, 'session-2', 'ex-bench')).toBe(false);
     expect(isLoggedForCurrentSet(undefined, 'session-1', 'ex-bench')).toBe(false);
     expect(isLoggedForCurrentSet({ sessionId: 'session-1' }, 'session-1', 'ex-bench')).toBe(false);
+  });
+});
+
+describe('session PRs (recordSessionPr / takeSessionPrs)', () => {
+  const hit = (exerciseId: string, maxWeightLb: number) => ({
+    exerciseId,
+    exerciseName: exerciseId,
+    oneRepMaxEstLb: maxWeightLb,
+    maxWeightLb,
+  });
+
+  it("a failed finish of A followed by workout B keeps A's PR out of B's summary, and for A's retry", () => {
+    let list = recordSessionPr([], 'A', hit('squat', 100));
+    // A's finish fails: nothing is taken. B logs a PR on the same exercise.
+    list = recordSessionPr(list, 'B', hit('squat', 110));
+    expect(list).toHaveLength(2);
+    const b = takeSessionPrs(list, 'B');
+    expect(b.prs).toEqual([hit('squat', 110)]);
+    expect(b.rest).toEqual([{ sessionId: 'A', hit: hit('squat', 100) }]);
+    // A's finish retried: its own PR, unchanged.
+    const a = takeSessionPrs(b.rest, 'A');
+    expect(a.prs).toEqual([hit('squat', 100)]);
+    expect(a.rest).toEqual([]);
+  });
+
+  it("replaces a session's earlier PR on the same exercise in place", () => {
+    let list = recordSessionPr([], 'A', hit('squat', 100));
+    list = recordSessionPr(list, 'A', hit('bench', 80));
+    list = recordSessionPr(list, 'A', hit('squat', 105));
+    expect(takeSessionPrs(list, 'A').prs).toEqual([hit('squat', 105), hit('bench', 80)]);
+  });
+
+  it('takes nothing for no session', () => {
+    const list = recordSessionPr([], 'A', hit('squat', 100));
+    expect(takeSessionPrs(list, null)).toEqual({ prs: [], rest: list });
   });
 });
