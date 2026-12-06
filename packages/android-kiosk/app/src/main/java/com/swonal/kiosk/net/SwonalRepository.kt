@@ -2878,14 +2878,21 @@ class SwonalRepository(
             return
         }
 
+        // A Companion's step attachment still owed is never handed to this engage, which would send it without
+        // require_disengaged; nor does the set start on the old attachment. The tap is refused (not recorded as
+        // an engage) until a weight-off frame sends the attachment flagged ([deliverOwedRemoteAttachment]).
+        val owedRemote = synchronized(telemetryLock) { remoteAttachmentHoldsEngageLocked() }
+        if (owedRemote != null) {
+            val name = owedRemote.lowercase(Locale.US).replace('_', ' ')
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage("Loading the $name for this step first. Tap Weight On again once it shows, or pick the attachment yourself."))
+            return
+        }
+
         // Monotonic, like the telemetry timestamps the accessory gate compares this with: a wall-clock
         // step back can't make the debounce or the gate's "frame after the engage" check stick.
         lastEnableTapMs.set(now)
         // An engage is on its way: the "No reps counted" prompt (it covers WEIGHT OFF) closes now.
-        synchronized(telemetryLock) {
-            dismissRepPromptLocked()
-            handOwedRemoteAttachmentToEngageLocked()
-        }
+        synchronized(telemetryLock) { dismissRepPromptLocked() }
 
         // A held attachment change goes out first, then the enable, both on ONE connection and
         // inside the gate's lock, so no automatic change can slip in between and the set never
@@ -2934,8 +2941,9 @@ class SwonalRepository(
      * (see [MotorAccessoryGate.Handoff]). [held] goes without require_disengaged, like a lifter's
      * pick: the daemon applies it before the enable behind it (turning the weight off first if it
      * came on meanwhile), so this set starts on the attachment shown; a refusal would let that
-     * enable start it on the old one. A weight a refusal left owed for what is shown goes out
-     * between the two ([carryOwedWeight]).
+     * enable start it on the old one. A Companion's step attachment is never [held]: an engage is
+     * refused while one is owed ([remoteAttachmentHoldsEngageLocked]). A weight a refusal left owed
+     * for what is shown goes out between the two ([carryOwedWeight]).
      */
     private fun engageHandoff(held: String?, ws: WebSocket?): MotorAccessoryGate.Handoff {
         if (ws == null) return MotorAccessoryGate.Handoff.NOT_SENT
@@ -3429,8 +3437,8 @@ class SwonalRepository(
                     step.resendBefore = pendingAttachmentResend
                     pendingAttachmentResend = null
                     // Declared while owed, as a sent one is: the daemon holds a Smart Handle/Bar button engage
-                    // until it lands (a BAR step on HANDLES has the bar-tilt cutout disarmed). Any other engage
-                    // sends it ahead of the enable ([handOwedRemoteAttachmentToEngageLocked]).
+                    // until it lands (a BAR step on HANDLES has the bar-tilt cutout disarmed). The kiosk's Weight On
+                    // is refused until it goes out flagged ([remoteAttachmentHoldsEngageLocked]).
                     val before = PriorDeclaration(localDaemon.accessoryDeclaration().second)
                     declareAccessory(accessory)
                     step.declarationBefore = before
@@ -3475,29 +3483,23 @@ class SwonalRepository(
     }
 
     /**
-     * Under [telemetryLock], as an engage is about to go out: the attachment a Companion's step load still owes
-     * becomes the accessory gate's held change, which the engage sends ahead of the enable ([engageHandoff]), as
-     * it does the kiosk's own. Its declaration holds only a Smart Handle or Bar button engage, so without this a
-     * Weight On (the kiosk's or a Companion's) would start the set on the old attachment. Its weight then goes
-     * ahead of the enable too, where [carryOwedWeight] allows.
+     * Under [telemetryLock], as the kiosk's Weight On is tapped: the attachment a Companion's step load still owes
+     * (declared, not yet sent), if the engage must wait for it. It is never handed to the engage, which sends a
+     * held change without require_disengaged (a Companion attachment goes out flagged or not at all, as its picks
+     * do), and the set must not start on the old attachment either: the tap is refused, and a weight-off frame
+     * sends the attachment flagged ([deliverOwedRemoteAttachment]). Changes nothing.
      *
-     * Not while reps are counted on what is shown, nor with the board link down: [carryOwedWeight] then keeps the
-     * step's weight back, and the set shown goes on at the load it was lifted at, attachment included (as
-     * [deliverOwedRemoteAttachment] waits). The attachment stays owed, and declared, until a frame sends it.
+     * Null (the engage goes ahead) while reps are counted on what is shown, or with the board link down: the set
+     * shown goes on at the load it was lifted at, attachment included, and the step stays owed. Null too for a
+     * step load not followed ([followRemoteStepLoad]) or for another lifter.
      */
-    private fun handOwedRemoteAttachmentToEngageLocked() {
-        val step = remoteStepLoad ?: return
-        val accessory = step.accessory ?: return
-        if (_setRepCountFlow.value > 0 || motorBoardLinkLost()) return
-        if (!followRemoteStepLoad(step)) return
-        if (step.userId != null && step.userId != localEngine.getSessionState().activeUserId) return
-        step.accessory = null
-        step.sentAccessory = accessory
-        step.declarationBefore = null
-        step.resendBefore = null
-        motorAccessoryHydrated.set(true)
-        lifterAttachmentPick = _uiStateFlow.value.activeExercise?.let { PendingAttachment(it.id, accessory) }
-        motorAccessoryGate.apply(accessory)
+    private fun remoteAttachmentHoldsEngageLocked(): String? {
+        val step = remoteStepLoad ?: return null
+        val accessory = step.accessory ?: return null
+        if (_setRepCountFlow.value > 0 || motorBoardLinkLost()) return null
+        if (!followRemoteStepLoad(step)) return null
+        if (step.userId != null && step.userId != localEngine.getSessionState().activeUserId) return null
+        return accessory
     }
 
     /**
@@ -3628,8 +3630,8 @@ class SwonalRepository(
 
     /**
      * Under [telemetryLock]: whether the attachment [step] sent is owed again: a daemon refusal of it left the kiosk
-     * owing it ([pendingAttachmentResend]), or the accessory gate still holds it (handed to an engage that didn't
-     * go out: [handOwedRemoteAttachmentToEngageLocked]). Forgotten once [frame] shows the motor on it with nothing owed.
+     * owing it ([pendingAttachmentResend], which also puts it in the accessory gate), or the gate still holds it.
+     * Forgotten once [frame] shows the motor on it with nothing owed.
      */
     private fun stepAttachmentReowed(step: RemoteStepLoad, frame: TelemetryFrame): Boolean {
         val sent = step.sentAccessory ?: return false

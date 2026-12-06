@@ -5012,7 +5012,7 @@ class StepChangeWeightOffTest {
     }
 
     @Test
-    fun `an engage while a Companion's step attachment is owed sends that attachment ahead of the enable`() = withRepo {
+    fun `an engage while a Companion's step attachment is owed is held until that attachment goes out flagged`() = withRepo {
         startRepo()
         startRoutine()
         withEmbeddedServer { port ->
@@ -5023,21 +5023,38 @@ class StepChangeWeightOffTest {
             ws.send(stepLoad("s1", "BAR", 45.0, userId = userId("Alex")))
             assertEquals("ENGAGED", received.awaitStepLoad("s1", "owed").str("reason"))
 
-            // Weight off, but no frame's delivery finds a link: only the engage can send it.
+            // Weight off, but no frame's delivery finds a link yet. Weight On (not a button, which the declaration
+            // would hold) must neither start the set on the old attachment nor send the bar without the flag.
             repo.companionPickFindsNoLinkForTest = { it == "BAR" }
+            val messages = java.util.concurrent.CopyOnWriteArrayList<String>()
+            val collector = CoroutineScope(Dispatchers.Unconfined).launch(start = CoroutineStart.UNDISPATCHED) {
+                repo.effectsFlow.collect { if (it is KioskEffect.ShowMessage) messages += it.message }
+            }
             try {
-                // Weight On (not a button, which the declaration would hold): the set must start on the bar.
                 whileDaemonStreams(weightOn = false) {
                     delay(200)
                     repo.toggleWeight()
-                    withTimeout(5_000) { while ("enable_weight" !in motorLog()) delay(20) }
+                    delay(500)
                 }
             } finally {
                 repo.companionPickFindsNoLinkForTest = null
             }
+            assertTrue("enable_weight" !in motorLog(), "${motorLog()}")
+            assertTrue(motorLog().none { it == "set_accessory:BAR" }, "${motorLog()}")
+            assertTrue(messages.any { "bar for this step first" in it }, "$messages")
+
+            // A weight-off frame sends the bar flagged; the next tap then starts the set on it.
+            whileDaemonStreams(weightOn = false) {
+                withTimeout(5_000) { while (motorLog().none { it.startsWith("set_accessory:BAR") }) delay(20) }
+                delay(400)
+                repo.toggleWeight()
+                withTimeout(5_000) { while ("enable_weight" !in motorLog()) delay(20) }
+            }
+            collector.cancel()
             val log = motorLog()
             val enableAt = log.indexOf("enable_weight")
-            assertTrue(log.indexOfFirst { it.startsWith("set_accessory:BAR") } in 0 until enableAt, "$log")
+            assertTrue(log.indexOf("set_accessory:BAR!") in 0 until enableAt, "$log")
+            assertTrue(log.none { it == "set_accessory:BAR" }, "$log")
             ws.close(1000, null)
         }
     }
