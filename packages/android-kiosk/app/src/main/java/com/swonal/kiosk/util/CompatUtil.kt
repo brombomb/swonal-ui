@@ -1,6 +1,7 @@
 package com.swonal.kiosk.util
 
 import okhttp3.Dns
+import java.io.File
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.URL
@@ -11,7 +12,9 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
+import javax.crypto.Cipher
 import javax.crypto.Mac
+import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
@@ -120,6 +123,112 @@ interface SecretCipher {
 object PlaintextTestCipher : SecretCipher {
     override fun encrypt(plaintext: String): String = plaintext
     override fun decrypt(stored: String): String = stored
+}
+
+/**
+ * Software AES-256-GCM [SecretCipher] backed by a random 32-byte key stored in an app-private
+ * owner-only file (e.g. `noBackupFilesDir`). Used as a fallback when Android 6.0 (API 23)
+ * Keymaster/AndroidKeyStore throws [java.security.ProviderException] or [java.security.KeyStoreException].
+ * Compatible with Android 6.0 (API 23) and host JVM JUnit 5 tests.
+ */
+class LocalAesGcmCipher(
+    private val keyFile: File,
+    private val prefix: String = ENC_SW_PREFIX
+) : SecretCipher {
+    private val lock = Any()
+    @Volatile
+    private var cachedKey: SecretKeySpec? = null
+
+    override fun encrypt(plaintext: String): String {
+        if (plaintext.isBlank()) return ""
+        return synchronized(lock) {
+            val key = loadOrCreateKeyUnlocked()
+            val iv = CryptoCompat.randomBytes(GCM_IV_BYTES)
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(GCM_TAG_BITS, iv))
+            val ct = cipher.doFinal(plaintext.toByteArray(Charsets.UTF_8))
+            val combined = ByteArray(iv.size + ct.size)
+            System.arraycopy(iv, 0, combined, 0, iv.size)
+            System.arraycopy(ct, 0, combined, iv.size, ct.size)
+            prefix + Base64Compat.encodeStd(combined)
+        }
+    }
+
+    override fun decrypt(stored: String): String? {
+        if (stored.isBlank()) return null
+        if (!stored.startsWith(prefix)) return null
+        return synchronized(lock) {
+            runCatching {
+                val combined = Base64Compat.decode(stored.removePrefix(prefix))
+                if (combined.size <= GCM_IV_BYTES) return@runCatching null
+                val iv = combined.copyOfRange(0, GCM_IV_BYTES)
+                val ct = combined.copyOfRange(GCM_IV_BYTES, combined.size)
+                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                cipher.init(Cipher.DECRYPT_MODE, loadOrCreateKeyUnlocked(), GCMParameterSpec(GCM_TAG_BITS, iv))
+                String(cipher.doFinal(ct), Charsets.UTF_8)
+            }.getOrNull()
+        }
+    }
+
+    private fun loadOrCreateKeyUnlocked(): SecretKeySpec {
+        cachedKey?.let { return it }
+        if (keyFile.exists()) {
+            val raw = runCatching { keyFile.readBytes() }.getOrNull()
+            if (raw != null && raw.size == AES_KEY_BYTES) {
+                return SecretKeySpec(raw, "AES").also { cachedKey = it }
+            }
+        }
+        val keyBytes = CryptoCompat.randomBytes(AES_KEY_BYTES)
+        keyFile.parentFile?.mkdirs()
+        keyFile.writeBytes(keyBytes)
+        runCatching {
+            keyFile.setReadable(false, false)
+            keyFile.setWritable(false, false)
+            keyFile.setExecutable(false, false)
+            keyFile.setReadable(true, true)
+            keyFile.setWritable(true, true)
+        }
+        return SecretKeySpec(keyBytes, "AES").also { cachedKey = it }
+    }
+
+    companion object {
+        const val ENC_SW_PREFIX = "enc_v1_sw:"
+        private const val AES_KEY_BYTES = 32
+        private const val GCM_IV_BYTES = 12
+        private const val GCM_TAG_BITS = 128
+    }
+}
+
+/**
+ * Tries [primary] (AndroidKeyStore AES-GCM) first; if [primary.encrypt] fails (e.g. broken
+ * Android 6.0 Keymaster HAL), falls back to [fallback] ([LocalAesGcmCipher]) so secrets remain
+ * encrypted at rest without crashing or hanging callers.
+ */
+class FallbackSecretCipher(
+    private val primary: SecretCipher,
+    private val fallback: SecretCipher,
+    private val primaryPrefix: String = "enc_v1:",
+    private val fallbackPrefix: String = LocalAesGcmCipher.ENC_SW_PREFIX,
+    private val onPrimaryError: ((Throwable) -> Unit)? = null
+) : SecretCipher {
+    override fun encrypt(plaintext: String): String {
+        if (plaintext.isBlank()) return ""
+        return try {
+            primary.encrypt(plaintext)
+        } catch (err: Throwable) {
+            onPrimaryError?.invoke(err)
+            fallback.encrypt(plaintext)
+        }
+    }
+
+    override fun decrypt(stored: String): String? {
+        if (stored.isBlank()) return null
+        return when {
+            stored.startsWith(primaryPrefix) -> runCatching { primary.decrypt(stored) }.getOrNull()
+            stored.startsWith(fallbackPrefix) -> runCatching { fallback.decrypt(stored) }.getOrNull()
+            else -> stored
+        }
+    }
 }
 
 object CryptoCompat {

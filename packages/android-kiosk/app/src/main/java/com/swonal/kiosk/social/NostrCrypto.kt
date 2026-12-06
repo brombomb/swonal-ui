@@ -9,6 +9,7 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import java.math.BigInteger
 import java.security.MessageDigest
+import java.util.Locale
 
 @Serializable
 data class NostrSignedEvent(
@@ -341,7 +342,7 @@ object NostrCrypto {
         }
     }
 
-    fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
+    fun ByteArray.toHex(): String = joinToString("") { String.format(Locale.US, "%02x", it) }
 
     private val HEX_64 = Regex("^[0-9a-fA-F]{64}$")
     private val HEX_128 = Regex("^[0-9a-fA-F]{128}$")

@@ -24,6 +24,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.Serializable
@@ -90,6 +92,8 @@ class LocalNostrSwocialEngine(
     tlsConfig: SwonalTlsConfig? = null,
     httpClientOverride: OkHttpClient? = null
 ) {
+    private val identityMutex = Mutex()
+
     private val wsClient: OkHttpClient = httpClientOverride ?: OkHttpClient.Builder().apply {
         connectTimeout(4, TimeUnit.SECONDS)
         readTimeout(5, TimeUnit.SECONDS)
@@ -99,12 +103,12 @@ class LocalNostrSwocialEngine(
         }
     }.build()
 
-    suspend fun getOrCreateIdentity(userId: String): LocalNostrIdentity {
+    suspend fun getOrCreateIdentity(userId: String): LocalNostrIdentity = identityMutex.withLock {
         val creds = db.getNostrCredentials(userId)
             ?: throw IllegalArgumentException("User not found: $userId")
         val relays = creds.relays.ifEmpty { DEFAULT_RELAYS }
         if (!creds.privKeyHex.isNullOrBlank() && !creds.pubKeyHex.isNullOrBlank() && !creds.npub.isNullOrBlank()) {
-            return LocalNostrIdentity(
+            return@withLock LocalNostrIdentity(
                 userId = creds.userId,
                 userName = creds.userName,
                 npub = creds.npub,
@@ -113,11 +117,22 @@ class LocalNostrSwocialEngine(
                 relays = relays
             )
         }
-        val privHex = NostrCrypto.generateSecretKeyHex()
-        val pubHex = NostrCrypto.getPublicKeyHex(privHex)
-        val npub = NostrCrypto.npubEncode(pubHex)
+        val (privHex, pubHex, npub) = withContext(Dispatchers.Default) {
+            val existingPriv = creds.privKeyHex?.trim()?.takeIf { it.length == 64 }
+            val derivedFromExisting = existingPriv?.let { priv ->
+                runCatching {
+                    val pub = NostrCrypto.getPublicKeyHex(priv)
+                    Triple(priv, pub, NostrCrypto.npubEncode(pub))
+                }.getOrNull()
+            }
+            derivedFromExisting ?: run {
+                val priv = NostrCrypto.generateSecretKeyHex()
+                val pub = NostrCrypto.getPublicKeyHex(priv)
+                Triple(priv, pub, NostrCrypto.npubEncode(pub))
+            }
+        }
         db.saveNostrIdentity(userId, privHex, pubHex, npub, relays, null)
-        return LocalNostrIdentity(userId, creds.userName, npub, pubHex, creds.shareWorkouts, relays)
+        LocalNostrIdentity(userId, creds.userName, npub, pubHex, creds.shareWorkouts, relays)
     }
 
     suspend fun updateIdentitySettings(

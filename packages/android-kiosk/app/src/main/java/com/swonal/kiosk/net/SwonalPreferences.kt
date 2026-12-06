@@ -3,15 +3,21 @@ package com.swonal.kiosk.net
 import android.content.Context
 import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import android.util.Log
 import com.swonal.kiosk.model.RoutineSort
 import com.swonal.kiosk.receiver.DaemonPresence
 import com.swonal.kiosk.receiver.MotorBootOutcome
+import com.swonal.kiosk.util.FallbackSecretCipher
+import com.swonal.kiosk.util.LocalAesGcmCipher
 import com.swonal.kiosk.util.ScreenSleepPolicy
 import com.swonal.kiosk.util.SecretCipher
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import java.io.File
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
@@ -47,10 +53,12 @@ enum class TelemetryDisplayMode(val wireValue: String, val label: String) {
  * sensitive credentials (`apiToken`, `sessionCookie`, DB secrets) at rest.
  */
 class SwonalPreferences(context: Context) {
+    private val appContext: Context = context.applicationContext ?: context
     private val prefs: SharedPreferences =
         context.getSharedPreferences("swonal_kiosk_prefs", Context.MODE_PRIVATE)
+    private val cryptoLock = Any()
 
-    val secretCipher: SecretCipher = object : SecretCipher {
+    private val keystoreCipher: SecretCipher = object : SecretCipher {
         override fun encrypt(plaintext: String): String {
             if (plaintext.isBlank()) return ""
             return ENC_PREFIX + encryptForPref(plaintext)
@@ -62,6 +70,21 @@ class SwonalPreferences(context: Context) {
             return runCatching { decryptFromPref(stored.removePrefix(ENC_PREFIX)) }.getOrNull()
         }
     }
+
+    private val fallbackCipher: SecretCipher by lazy {
+        val dir = runCatching { appContext.noBackupFilesDir }.getOrNull() ?: appContext.filesDir
+        LocalAesGcmCipher(File(dir, ".swonal_local_aes_key"))
+    }
+
+    val secretCipher: SecretCipher = FallbackSecretCipher(
+        primary = keystoreCipher,
+        fallback = fallbackCipher,
+        primaryPrefix = ENC_PREFIX,
+        fallbackPrefix = LocalAesGcmCipher.ENC_SW_PREFIX,
+        onPrimaryError = { err ->
+            Log.w(TAG, "AndroidKeyStore AES-GCM unavailable (${err.javaClass.simpleName}); using local AES-256-GCM fallback")
+        }
+    )
 
     init {
         // Seamless upgrade detection: if a pre-Standalone installation explicitly saved a server_url,
@@ -292,12 +315,12 @@ class SwonalPreferences(context: Context) {
 
     private fun readSecret(key: String): String? {
         val raw = prefs.getString(key, null)?.takeIf { it.isNotBlank() } ?: return null
-        if (!raw.startsWith(ENC_PREFIX)) {
+        if (!raw.startsWith(ENC_PREFIX) && !raw.startsWith(LocalAesGcmCipher.ENC_SW_PREFIX)) {
             // Migrate legacy plaintext value transparently into encrypted storage
             writeSecret(key, raw)
             return raw
         }
-        return runCatching { decryptFromPref(raw.removePrefix(ENC_PREFIX)) }.getOrNull()
+        return secretCipher.decrypt(raw)
     }
 
     private fun writeSecret(key: String, value: String?) {
@@ -306,7 +329,7 @@ class SwonalPreferences(context: Context) {
             prefs.edit().remove(key).apply()
             return
         }
-        val encoded = runCatching { ENC_PREFIX + encryptForPref(trimmed) }.getOrNull()
+        val encoded = runCatching { secretCipher.encrypt(trimmed) }.getOrNull()
         if (encoded != null) {
             prefs.edit().putString(key, encoded).apply()
         }
@@ -314,8 +337,21 @@ class SwonalPreferences(context: Context) {
 
     private fun getOrCreateKey(): SecretKey {
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
-        val existing = ks.getKey(KEY_ALIAS, null) as? SecretKey
+        val existing = try {
+            ks.getKey(KEY_ALIAS, null) as? SecretKey
+        } catch (_: UnrecoverableKeyException) {
+            runCatching { ks.deleteEntry(KEY_ALIAS) }
+            null
+        } catch (_: KeyPermanentlyInvalidatedException) {
+            runCatching { ks.deleteEntry(KEY_ALIAS) }
+            null
+        }
         if (existing != null) return existing
+        return generateKeystoreKey(256) ?: generateKeystoreKey(128)
+            ?: throw IllegalStateException("AndroidKeyStore failed to generate AES-GCM key")
+    }
+
+    private fun generateKeystoreKey(keySizeBits: Int): SecretKey? = runCatching {
         val keyGen = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, ANDROID_KEYSTORE)
         keyGen.init(
             KeyGenParameterSpec.Builder(
@@ -324,13 +360,13 @@ class SwonalPreferences(context: Context) {
             )
                 .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                 .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
+                .setKeySize(keySizeBits)
                 .build()
         )
-        return keyGen.generateKey()
-    }
+        keyGen.generateKey()
+    }.getOrNull()
 
-    private fun encryptForPref(plaintext: String): String {
+    private fun encryptForPref(plaintext: String): String = synchronized(cryptoLock) {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, getOrCreateKey())
         val iv = cipher.iv
@@ -338,17 +374,17 @@ class SwonalPreferences(context: Context) {
         val combined = ByteArray(iv.size + ct.size)
         System.arraycopy(iv, 0, combined, 0, iv.size)
         System.arraycopy(ct, 0, combined, iv.size, ct.size)
-        return Base64.encodeToString(combined, Base64.NO_WRAP)
+        Base64.encodeToString(combined, Base64.NO_WRAP)
     }
 
-    private fun decryptFromPref(b64: String): String {
+    private fun decryptFromPref(b64: String): String = synchronized(cryptoLock) {
         val combined = Base64.decode(b64, Base64.NO_WRAP)
         if (combined.size <= 12) throw IllegalArgumentException("Corrupt secret blob")
         val iv = combined.copyOfRange(0, 12)
         val ct = combined.copyOfRange(12, combined.size)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, getOrCreateKey(), GCMParameterSpec(128, iv))
-        return String(cipher.doFinal(ct), Charsets.UTF_8)
+        String(cipher.doFinal(ct), Charsets.UTF_8)
     }
 
     companion object {
@@ -358,6 +394,7 @@ class SwonalPreferences(context: Context) {
         const val DEFAULT_EMBEDDED_HTTPS_PORT = 53443
         const val CURRENT_SAFETY_DISCLAIMER_VERSION = 1
 
+        private const val TAG = "SwonalPreferences"
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "swonal_kiosk_secret_key_v1"
         private const val ENC_PREFIX = "enc_v1:"
