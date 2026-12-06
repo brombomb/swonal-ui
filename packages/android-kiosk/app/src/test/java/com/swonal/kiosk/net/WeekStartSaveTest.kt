@@ -198,6 +198,21 @@ class WeekStartSaveTest {
     }
 
     @Test
+    fun `a late save callback doesn't hide a newer save from a refresh`() = withRepo { repo ->
+        val uid = repo.uiStateFlow.value.activeUser!!.id
+        // Save A takes sequence n+1 and pauses; a refresh then marks n+1 and reads A's row. Save B
+        // takes n+2 and is noted first; A's callback is noted last with its lower sequence.
+        val mark = repo.userSaveMark()
+        val a = mark + 1
+        val b = mark + 2
+        repo.noteUserSaved(uid, b)
+        repo.noteUserSaved(uid, a)
+        // The refresh that marked A's sequence must still see B as saved during its read, or it
+        // would put A's older row back over B.
+        assertTrue(uid in repo.usersSavedSince(a))
+    }
+
+    @Test
     fun `a save after the clock moves back is still the newest revision`() = withRepo { repo ->
         val uid = repo.uiStateFlow.value.activeUser!!.id
         // The stored row (and the screen) carry a time a day ahead of the clock, as after the device
