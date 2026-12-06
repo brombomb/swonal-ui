@@ -678,6 +678,13 @@ class SwonalRepository(
     private val _setRepCountFlow = MutableStateFlow(0)
     val setRepCountFlow: StateFlow<Int> = _setRepCountFlow.asStateFlow()
 
+    /**
+     * The lifter's +1 / −1 correction included in [setRepCountFlow] ([SetRepTracker.adjustment]),
+     * 0 when none: COMPLETED REPS says it was adjusted by hand.
+     */
+    private val _setRepAdjustmentFlow = MutableStateFlow(0)
+    val setRepAdjustmentFlow: StateFlow<Int> = _setRepAdjustmentFlow.asStateFlow()
+
     private val initialCachedUsers: List<User> = runCatching {
         prefs.cachedUsersJson?.let { SwonalJson.decodeFromString<List<User>>(it) }
     }.getOrNull().orEmpty()
@@ -2358,6 +2365,8 @@ class SwonalRepository(
                 deliverOwedWeight(frame, sourceSwitched)
                 applyHeldServerExercise()
             }
+            // A later engagement's first rep clears the lifter's correction (SetRepTracker.onFrame).
+            _setRepAdjustmentFlow.value = setRepTracker.adjustment
             _vbtFlow.value = vbtTracker.update(frame)
 
             if (live && !wasEnabled && frame.weightEnabled) onEngageLocked()
@@ -2386,7 +2395,7 @@ class SwonalRepository(
                 if (frame.repCount > oldReps) {
                     _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.REP_COMPLETE))
                 }
-                autoCompleteFire = updateAutoCompleteTimer(frame, setReps)
+                autoCompleteFire = updateAutoCompleteTimer(frame, setRepTracker.countedReps)
             }
 
             if (live) {
@@ -2561,10 +2570,15 @@ class SwonalRepository(
     }
 
     /**
-     * Called under [telemetryLock] for every frame, with the set's held rep count ([setRepTracker]).
-     * Returns non-null when the countdown just ran out.
+     * Called under [telemetryLock] for every frame, with the board's held count for the set
+     * ([SetRepTracker.countedReps]). Returns non-null when the countdown just ran out.
+     *
+     * The countdown follows the board's count, not the lifter's +1 / −1 correction: a tap is not a
+     * rep (the timer reads each new rep as the end of a cable cycle, and a drop as a reset), so it
+     * never starts or re-arms a countdown. A tap restarts one already running instead
+     * ([adjustSetReps]). The log the countdown makes stores the corrected count.
      */
-    private fun updateAutoCompleteTimer(frame: TelemetryFrame, setReps: Int): AutoCompleteFire? {
+    private fun updateAutoCompleteTimer(frame: TelemetryFrame, countedReps: Int): AutoCompleteFire? {
         val ui = _uiStateFlow.value
         // Off while locked, while the lock state is still being checked at startup, during a
         // safety cutout, while a workout is finishing, while the hardware shows as disconnected
@@ -2580,7 +2594,7 @@ class SwonalRepository(
         }
         val keys = autoCompleteKeys(ui, frame)
         val now = AutoCompleteSetTimer.nowMs()
-        val fire = autoCompleteTimer.onFrame(now, frame, keys.first, keys.second, seconds, setReps)
+        val fire = autoCompleteTimer.onFrame(now, frame, keys.first, keys.second, seconds, countedReps)
         val countdown = autoCompleteTimer.countdown
 
         if (countdown != null) {
@@ -2611,6 +2625,32 @@ class SwonalRepository(
             autoCompleteTimer.interrupt()
             autoCompleteTickSec = 0
             _uiStateFlow.update { it.copy(autoCompleteCountdown = null) }
+        }
+    }
+
+    /**
+     * The +1 / −1 buttons on COMPLETED REPS: add a rep the board missed (short moves such as a calf
+     * raise), or take back one it counted by mistake, without stopping the set. Corrects the current
+     * set's held count ([SetRepTracker.adjust]); the correction ends with the set (logged, reset, a
+     * lifter, step or exercise change, a Work-In rotation, a set logged elsewhere) or when a later
+     * engagement's reps replace the count. Refused below 0, above [SetRepsPolicy.MAX_REPS] and while
+     * the kiosk is locked.
+     *
+     * Changes only the count. Nothing goes to the motor, and nothing is logged here: the corrected
+     * count is what the next log stores, and what the weight-off auto-log compares with the step's
+     * target when the weight next turns off. Plays no rep cue (it isn't a rep the board counted). A
+     * running Auto-Complete countdown restarts, as for a counted rep, so the lifter has its full time
+     * to finish correcting; a ✕ still holds it off.
+     */
+    fun adjustSetReps(delta: Int) {
+        val ui = _uiStateFlow.value
+        if (ui.authRequired || ui.authChecking) return
+        synchronized(telemetryLock) {
+            // Applies a lifter, step or exercise change no frame has seen yet: the tap is for the set shown.
+            syncSetRepKey(_uiStateFlow.value)
+            if (!setRepTracker.adjust(delta)) return
+            publishSetRepsLocked()
+            if (autoCompleteTimer.countdown != null) interruptAutoComplete()
         }
     }
 
@@ -2728,7 +2768,7 @@ class SwonalRepository(
     private fun syncSetRepKey(ui: KioskUiState = _uiStateFlow.value): CurrentSet =
         synchronized(telemetryLock) {
             val reps = setRepTracker.onSetKey(setKeyOf(ui))
-            _setRepCountFlow.value = reps
+            publishSetRepsLocked()
             CurrentSet(reps, SetClaim(setRepTracker.generation, ui.sessionState.activeSessionId))
         }
 
@@ -2757,8 +2797,14 @@ class SwonalRepository(
     /** [resetSetReps] for a caller that already holds [telemetryLock]. Takes no other lock and never suspends. */
     private fun resetSetRepsLocked() {
         setRepTracker.reset()
-        _setRepCountFlow.value = setRepTracker.setReps
+        publishSetRepsLocked()
         dismissRepPromptLocked()
+    }
+
+    /** Show the held count ([setRepCountFlow]) and the lifter's correction in it. Under [telemetryLock]. */
+    private fun publishSetRepsLocked() {
+        _setRepCountFlow.value = setRepTracker.setReps
+        _setRepAdjustmentFlow.value = setRepTracker.adjustment
     }
 
     /** Whether [claim] still names the current set: same generation, and the same workout. */
@@ -4303,7 +4349,8 @@ class SwonalRepository(
                 return
             }
             if (dropOwedWeightForAnotherLifterLocked(owed)) return
-            if (sourceSwitched || frame.weightEnabled || frame.linkLost || _setRepCountFlow.value > 0) return
+            // The board's count: a +1 / −1 correction never changes what the motor is sent.
+            if (sourceSwitched || frame.weightEnabled || frame.linkLost || setRepTracker.countedReps > 0) return
             val ui = _uiStateFlow.value
             if (ui.authRequired || !ui.hardwareConnected || monotonicNowMs() < loadRefusalRetryAtMs) return
             // Nor while an engage request no frame has resolved may be turning the weight on
@@ -4329,7 +4376,7 @@ class SwonalRepository(
     private fun carryOwedWeight(ws: WebSocket, viaLocal: Boolean) {
         val c = synchronized(weightSendLock) {
             val owed = owedWeight ?: return
-            if (owed.seq != weightIntentSeq.get() || _setRepCountFlow.value > 0 || motorBoardLinkLost()) return
+            if (owed.seq != weightIntentSeq.get() || setRepTracker.countedReps > 0 || motorBoardLinkLost()) return
             if (dropOwedWeightForAnotherLifterLocked(owed)) return
             // Within the daemon's range as it is now, as setWeight sends it.
             val c = weightCommandFor(owed.command.weightLb, owed.command.mode, owed.command.modifierPct)
