@@ -3595,10 +3595,13 @@ class SwonalRepository(
      * [setWeight] sets as it sends. The copy alone can show a load the daemon then refused (nothing puts it back);
      * the frame alone can predate a newer send. A frame replaces the copy as a whole, so both can show [c] while a
      * send of another load ([lastWeightSend], not yet retired by a frame showing it) is still landing: then the
-     * motor may end on that one, and [c] is not taken as its load. Under [weightSendLock].
+     * motor may end on that one, and [c] is not taken as its load. Nor while that send is for [c] but the one before
+     * it asked for another load ([WeightSend.loadBefore], as [oweRefusedWeight] reads it): that one may still go in
+     * after the frame, and a refusal of [c] must stay owed, which it can't once this takes over the intent.
+     * Under [weightSendLock].
      */
     private fun motorHasLoad(c: WeightCommand): Boolean {
-        if (lastWeightSend?.command?.isSameLoadAs(c) == false) return false
+        lastWeightSend?.let { if (!it.command.isSameLoadAs(c) || it.loadBefore?.isSameLoadAs(c) == false) return false }
         val reported = currentConnectionMotorFrame() ?: return false
         return c.isShownBy(reported) && c.isShownBy(_telemetryFlow.value)
     }
