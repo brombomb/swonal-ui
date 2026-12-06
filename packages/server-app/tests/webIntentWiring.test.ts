@@ -271,6 +271,21 @@ describe('a workout start or finish changes this client only once the server sai
     expect(stepGate).toBeLessThan(step.indexOf('sendStepIntent('));
   });
 
+  it('a start or finish keeps its buttons and guards up until its reply body is read', () => {
+    for (const name of ['startWorkoutTemplate', 'completeWorkout']) {
+      const body = callback(name);
+      const read = body.indexOf('body = await resp.json()');
+      expect(read, name).toBeGreaterThanOrEqual(0);
+      expect(body.indexOf('} finally {'), name).toBeGreaterThan(read);
+      // No await after the guards drop, up to the routine change.
+      const after = body.slice(body.indexOf('} finally {'));
+      expect(after.slice(0, after.indexOf('sendStepIntent(')), name).not.toContain('await ');
+    }
+    expect(callback('completeWorkout').indexOf('finishesInFlightRef.current -= 1;')).toBeGreaterThan(
+      callback('completeWorkout').indexOf('body = await resp.json()')
+    );
+  });
+
   it('Finish Workout and a logged last set run the same finish', () => {
     expect(callback('finishActiveWorkout')).toContain('completeWorkout(sessionState.activeSessionId, true)');
     expect(callback('logCompletedSet')).toContain('await completeWorkout(sessionId, !result.partnerRotation);');

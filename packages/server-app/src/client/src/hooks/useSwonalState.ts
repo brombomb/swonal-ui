@@ -1178,12 +1178,15 @@ export function useSwonalState() {
       // here until it has said yes, and a refusal is shown as the server worded it.
       setBusy('start');
       let resp: Response | null = null;
+      // Read before the buttons come back: nothing between here and the routine change below awaits.
+      let body: unknown = null;
       try {
         resp = await fetch('/api/sessions', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ userId: targetUserId, templateId: template.id }),
         });
+        body = await resp.json().catch(() => null);
       } catch {
         resp = null;
       } finally {
@@ -1194,7 +1197,6 @@ export function useSwonalState() {
         showMotorNotice(START_UNREACHABLE);
         return 'failed';
       }
-      const body: unknown = await resp.json().catch(() => null);
       if (!resp.ok) {
         showMotorNotice(startFailedNotice(resp.status, body));
         return 'failed';
@@ -1252,8 +1254,12 @@ export function useSwonalState() {
         setBusy('finish');
         finishesInFlightRef.current += 1;
         let resp: Response | null = null;
+        // Read before the guards drop: a Next or a set log in between would move the routine on, and the finish
+        // the server took would then leave this client on a finished workout with no summary.
+        let body: unknown = null;
         try {
           resp = await fetch(`/api/sessions/${encodeURIComponent(sessionId)}/complete`, { method: 'POST' });
+          body = await resp.json().catch(() => null);
         } catch {
           resp = null;
         } finally {
@@ -1264,7 +1270,6 @@ export function useSwonalState() {
           showMotorNotice(FINISH_UNREACHABLE);
           return false;
         }
-        const body: unknown = await resp.json().catch(() => null);
         if (!resp.ok) {
           showMotorNotice(finishFailedNotice(resp.status, body));
           return false;
