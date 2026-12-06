@@ -125,9 +125,9 @@ object PrTimelineRules {
     /**
      * The record as the row shows it, in [unit]: "185 lb (+10)", "185 lb × 8 (+2 reps)" when only
      * reps went up, "15 reps (+3)" for a set with no added weight, and no "(…)" for a first. A
-     * bodyweight move done with added weight shows its weight ("20 lb × 16 (+1 rep)"), so the weight
-     * is never hidden. Weight gains are the difference of the shown weights, so a kg row never reads
-     * "60 kg (+0)".
+     * bodyweight move done with added weight shows its weight and reps ("20 lb × 16 (+1 rep)", or
+     * "20 lb × 5" for a first), so neither is hidden. Weight gains are the difference of the shown
+     * weights, so a kg row never reads "60 kg (+0)".
      */
     fun recordText(e: PrTimelineEntry, unit: String): String {
         val label = if (Units.isKg(unit)) "kg" else "lb"
@@ -138,7 +138,8 @@ object PrTimelineRules {
         val repsOnly = e.weightLb <= WEIGHT_EPSILON
         val base = when {
             repsOnly -> "${e.reps} ${if (e.reps == 1) "rep" else "reps"}"
-            gain is PrGain.Reps -> "$shownWeight × ${e.reps}"
+            // A bodyweight record is its reps, so even a first shows them beside the added weight.
+            gain is PrGain.Reps || e.bodyweight -> "$shownWeight × ${e.reps}"
             else -> shownWeight
         }
         val suffix = when (gain) {
