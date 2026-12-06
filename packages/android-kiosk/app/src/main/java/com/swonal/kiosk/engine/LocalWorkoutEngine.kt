@@ -392,11 +392,20 @@ class LocalWorkoutEngine(
         defaultSec = RestTimerSettings.parseDefaultSec(db.getSetting(SETTING_DEFAULT_REST_SEC_PREFIX + userId))
     )
 
-    /** Saves both rest-timer preferences for [userId] and returns what was stored. */
-    suspend fun setRestTimerPrefs(userId: String, prefs: RestTimerPrefs): RestTimerPrefs {
-        val normalized = prefs.copy(defaultSec = RestTimerSettings.normalizeSeconds(prefs.defaultSec))
-        db.setSetting(SETTING_REST_TIMER_ENABLED_PREFIX + userId, if (normalized.enabled) "1" else "0")
-        db.setSetting(SETTING_DEFAULT_REST_SEC_PREFIX + userId, normalized.defaultSec.toString())
+    /**
+     * Saves [userId]'s Rest Timer On / Off only: their Default Rest is left as stored. Each setting
+     * is saved on its own, so changing one never writes the other from a value shown before it
+     * was read (or after a read failed).
+     */
+    suspend fun setRestTimerEnabled(userId: String, enabled: Boolean): Boolean {
+        db.setSetting(SETTING_REST_TIMER_ENABLED_PREFIX + userId, if (enabled) "1" else "0")
+        return enabled
+    }
+
+    /** Saves [userId]'s Default Rest only (clamped to 0–600 s) and returns what was stored. */
+    suspend fun setDefaultRestSec(userId: String, seconds: Int): Int {
+        val normalized = RestTimerSettings.normalizeSeconds(seconds)
+        db.setSetting(SETTING_DEFAULT_REST_SEC_PREFIX + userId, normalized.toString())
         return normalized
     }
 
@@ -766,6 +775,18 @@ class LocalWorkoutEngine(
             throw IllegalArgumentException("Unknown userId for this set")
         }
         val lifterUserId = explicitUserId ?: omittedSetLifter(sessionId, state)
+        // The set's lifter's rest-timer setting, read now and not after the insert: between the
+        // insert and a local log's Work-In rotation and rep reset below nothing suspends (but a test
+        // hook), so no other change can land in between. The insert saves the set for this same
+        // lifter (the one named or active, else the session's owner). Unreadable: On with the 60 s
+        // default, so the step's rest or today's 60 s Free Lift rest.
+        val restPrefs = try {
+            (lifterUserId ?: db.getSessionOwnerId(sessionId))?.let { getRestTimerPrefs(it) } ?: RestTimerPrefs()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            RestTimerPrefs()
+        }
 
         val outcome = db.insertSetAndEvaluatePr(
             sessionId = sessionId,
@@ -783,17 +804,9 @@ class LocalWorkoutEngine(
         ) ?: throw IllegalArgumentException("Workout session not found: $sessionId")
         val effectiveUserId = outcome.setLog.userId
 
-        // The logged lifter's rest-timer setting decides (Off = none, Free Lift = their default).
-        // Unreadable: the step's rest, or today's 60 s Free Lift rest. Only the on-screen
-        // countdown; nothing here reaches the motor.
-        val prefs = try {
-            getRestTimerPrefs(effectiveUserId)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            RestTimerPrefs()
-        }
-        val rest = RestTimerSettings.restAfterSet(prefs, restSeconds)
+        // The logged lifter's rest-timer setting (read before the insert) decides: Off = none, Free
+        // Lift = their default. Only the on-screen countdown; nothing here reaches the motor.
+        val rest = RestTimerSettings.restAfterSet(restPrefs, restSeconds)
         if (rest > 0) {
             startRestTimerSeconds(rest)
         }

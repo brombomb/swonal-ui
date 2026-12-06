@@ -495,7 +495,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         }
         prefsCard.addView(defRestRow)
         prefsCard.addView(TextView(requireContext()).apply {
-            text = "Rest Timer Off: no rest countdown after a logged set, in Free Lift or routines. Default Rest is the rest after a Free Lift set and for new blocks in the routine builder. While the timer is On, a routine block's own rest still wins."
+            text = "Rest Timer Off: no rest countdown after a logged set, in Free Lift or routines. Default Rest is the rest after a Free Lift set and for new blocks in this kiosk's routine builder. While the timer is On, a routine block's own rest still wins. In Work-In, the setting of the lifter who logged the set applies."
             textSize = 12f
             setTextColor(p.textMuted)
             layoutParams = LinearLayout.LayoutParams(

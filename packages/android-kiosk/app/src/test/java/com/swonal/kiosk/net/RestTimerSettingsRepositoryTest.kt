@@ -13,6 +13,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import androidx.sqlite.execSQL
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -85,10 +86,68 @@ class RestTimerSettingsRepositoryTest {
             runBlocking { repo.localEngine.getRestTimerPrefs("u-alex") } == RestTimerPrefs(false, 600)
         }
         runBlocking {
-            repo.localEngine.setRestTimerPrefs("u-alex", RestTimerPrefs(true, 30))
+            repo.localEngine.setRestTimerEnabled("u-alex", true)
+            repo.localEngine.setDefaultRestSec("u-alex", 30)
             repo.refreshAppState()
         }
         assertEquals(RestTimerPrefs(true, 30), repo.uiStateFlow.value.restTimerPrefs)
+    }
+
+    @Test
+    fun `changing one setting saves only that one, even before the other was read`() {
+        // Stored without the kiosk having read them: it still shows On, 60 s.
+        runBlocking {
+            repo.localEngine.setRestTimerEnabled("u-alex", false)
+            repo.localEngine.setDefaultRestSec("u-alex", 90)
+        }
+        assertEquals(RestTimerPrefs(), repo.uiStateFlow.value.restTimerPrefs)
+
+        repo.setDefaultRestSec(45)
+        awaitTrue("default saved") { stored().defaultSec == 45 }
+        Thread.sleep(200) // the save is done
+        assertEquals(RestTimerPrefs(enabled = false, defaultSec = 45), stored(), "the timer stays Off")
+        // A refresh shows the stored Off with the new default.
+        runBlocking { repo.refreshAppState() }
+        assertEquals(RestTimerPrefs(enabled = false, defaultSec = 45), repo.uiStateFlow.value.restTimerPrefs)
+
+        // The other way: the default changes behind the kiosk's back, then the lifter turns it On.
+        runBlocking { repo.localEngine.setDefaultRestSec("u-alex", 120) }
+        repo.setRestTimerEnabled(true)
+        awaitTrue("On saved") { stored().enabled }
+        Thread.sleep(200)
+        assertEquals(RestTimerPrefs(enabled = true, defaultSec = 120), stored(), "the default stays 120")
+        // A refresh while nothing is saving shows the stored default, keeping the On just chosen.
+        runBlocking { repo.refreshAppState() }
+        assertEquals(RestTimerPrefs(enabled = true, defaultSec = 120), repo.uiStateFlow.value.restTimerPrefs)
+    }
+
+    @Test
+    fun `a refresh that can't read the settings keeps what is shown, and a save then writes only its own`() {
+        repo.setRestTimerEnabled(false)
+        repo.setDefaultRestSec(45)
+        repo.setAutoCompleteTimerSec(10)
+        awaitTrue("both saved") { stored() == RestTimerPrefs(false, 45) }
+        awaitTrue("Auto-Complete saved") { runBlocking { repo.localEngine.getAutoCompleteTimerSec("u-alex") } == 10 }
+        Thread.sleep(200)
+        runBlocking { repo.refreshAppState() }
+        assertEquals(RestTimerPrefs(false, 45), repo.uiStateFlow.value.restTimerPrefs)
+
+        renameSettingsTable("app_settings", "app_settings_away")
+        try {
+            runBlocking { repo.refreshAppState() }
+            // The refresh ran with its settings reads failing: the Auto-Complete row, read just
+            // before, falls back to Off (its own rule) ...
+            assertEquals(0, repo.uiStateFlow.value.autoCompleteTimerSec)
+            // ... while the rest timer is not reset to On / 60 s: what was shown stays.
+            assertEquals(RestTimerPrefs(false, 45), repo.uiStateFlow.value.restTimerPrefs)
+        } finally {
+            renameSettingsTable("app_settings_away", "app_settings")
+        }
+        // Readable again: unchanged, and a change of one leaves the other.
+        repo.setDefaultRestSec(30)
+        awaitTrue("default saved") { stored().defaultSec == 30 }
+        Thread.sleep(200)
+        assertEquals(RestTimerPrefs(false, 30), stored())
     }
 
     @Test
@@ -134,6 +193,12 @@ class RestTimerSettingsRepositoryTest {
         Thread.sleep(200)
         val endsAt = repo.localEngine.getSessionState().restTimerEndsAt ?: return 0
         return Math.round((endsAt - before) / 1000.0).toInt()
+    }
+
+    private fun stored(): RestTimerPrefs = runBlocking { repo.localEngine.getRestTimerPrefs("u-alex") }
+
+    private fun renameSettingsTable(from: String, to: String) = runBlocking {
+        repo.localEngine.db.withDb { c -> c.execSQL("ALTER TABLE $from RENAME TO $to") }
     }
 
     private fun storedSets(): Int =
