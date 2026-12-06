@@ -57,6 +57,10 @@ Standard BLE `0x180D` sensors (Polar H10/Verity Sense, Garmin HRM-Pro / Watch Br
 - **Stale & Gap Handling:** Readings older than **8 seconds** are cleared automatically, and offline gaps are excluded from monitored duration and zone totals.
 - **Persistence & Sync:** Completing a solo workout saves `heartRateSummary` (`averageBpm`, `peakBpm`, `sampleCount`, `monitoredMs`, `zoneMs`, `zones`) to `workout_sessions.heart_rate_summary_json` on the Kiosk and syncs it to `WorkoutSession.heartRateSummaryJson` on `server-app` (backward-compatible with older peers).
 
+| Tonal V1 Kiosk — Live HR Zone HUD | Tonal V1 Kiosk — Heart Rate & Wearables | Tonal V1 Kiosk — Post-Workout HR Summary |
+| :---: | :---: | :---: |
+| ![Tonal Kiosk Live HR HUD](screenshots/kiosk_hr_hud.png) | ![Tonal Kiosk Heart Rate Dialog](screenshots/kiosk_hr_dialog.png) | ![Tonal Kiosk Post-Workout HR Summary](screenshots/kiosk_hr_summary.png) |
+
 ## HTTP / WebSocket Heart Rate API
 
 Both the Kiosk embedded server and `packages/server-app` expose:
