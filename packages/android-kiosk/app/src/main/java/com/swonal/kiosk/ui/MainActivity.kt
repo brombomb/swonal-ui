@@ -1075,6 +1075,9 @@ class MainActivity : AppCompatActivity() {
                 launch {
                     repo.setRepCountFlow.collect { reps ->
                         renderCompletedReps(reps)
+                        // With the count: the repository publishes both together, so the label
+                        // never names a correction the count shown no longer has.
+                        binding.tvRepsLabel.text = RepAdjustPolicy.label(repo.setRepAdjustmentFlow.value)
                         renderRepAdjust()
                     }
                 }

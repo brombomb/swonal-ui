@@ -7,6 +7,7 @@ import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.model.WorkoutTemplate
+import com.swonal.kiosk.model.WsInboundMessage
 import com.swonal.kiosk.util.PlaintextTestCipher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -37,8 +38,9 @@ import java.util.concurrent.atomic.AtomicInteger
 /**
  * The +1 / −1 buttons on COMPLETED REPS ([SwonalRepository.adjustSetReps]) as the repository runs
  * them: the corrected count is shown and logged, the weight-off auto-log uses it but a tap never
- * logs by itself, the correction ends with the set, the Auto-Complete countdown follows the board's
- * count, and a tap sends nothing to the motor.
+ * logs by itself, the correction ends with the set (a log here or from a phone, a reset, a lifter
+ * switch, a Work-In rotation), the Auto-Complete countdown follows the board's count except that a
+ * set counted only by hand starts it at weight off, and a tap sends nothing to the motor.
  */
 class RepAdjustRepositoryTest {
 
@@ -73,7 +75,10 @@ class RepAdjustRepositoryTest {
 
     private val seedJson = """
         {
-          "users": [ { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" } ],
+          "users": [
+            { "id": "u-alex", "name": "Alex", "avatarColor": "#3B82F6", "weightUnit": "LB" },
+            { "id": "u-sam", "name": "Sam", "avatarColor": "#10B981", "weightUnit": "LB" }
+          ],
           "exercises": [
             { "id": "ex-calf", "name": "Resisted Calf Raise", "muscleGroup": "Legs", "accessory": "HANDLES", "defaultWeight": 20, "unilateral": false, "armAngle": "LOW", "armRotation": "OUT", "railHeight": "BENCH" }
           ]
@@ -218,6 +223,17 @@ class RepAdjustRepositoryTest {
 
     private suspend fun Harness.loggedReps(): List<Int> =
         repo.localEngine.listSessions("u-alex").flatMap { s -> s.setLogs.map { it.repsCompleted } }
+
+    private val Harness.calfId: String
+        get() = repo.uiStateFlow.value.exercises.first { it.name == "Resisted Calf Raise" }.id
+
+    private suspend fun Harness.awaitLifter(id: String) =
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != id) delay(20) }
+
+    private fun Harness.assertNoCorrection(reps: Int = 0) {
+        assertEquals(reps, repo.setRepCountFlow.value)
+        assertEquals(0, repo.setRepAdjustmentFlow.value)
+    }
 
     /** Weight on, then one frame per board rep count in [counts] (weight still on). */
     private fun Harness.lift(counts: List<Int>) {
@@ -368,5 +384,125 @@ class RepAdjustRepositoryTest {
         repeat(3) { weightOff(); delay(50) }
         assertNull(repo.uiStateFlow.value.autoCompleteCountdown)
         assertEquals(emptyList<Int>(), loggedReps())
+    }
+
+    @Test
+    fun `a lifter switch drops the correction, and switching back doesn't bring it back`() = withRepo {
+        startRoutine(targetReps = 10)
+        lift(listOf(1, 2, 3))
+        repo.adjustSetReps(+1)
+        weightOff()
+        assertEquals(4, repo.setRepCountFlow.value)
+        assertEquals(1, repo.setRepAdjustmentFlow.value)
+
+        repo.switchUser("u-sam")
+        awaitLifter("u-sam")
+        weightOff()
+        assertNoCorrection()
+        repo.switchUser("u-alex")
+        awaitLifter("u-alex")
+        weightOff()
+        assertNoCorrection()
+        assertEquals(emptyList<Int>(), loggedReps())
+    }
+
+    @Test
+    fun `a phone log of the set shown ends it, correction and all`() = withRepo {
+        startRoutine(targetReps = 10)
+        lift(listOf(1, 2, 3))
+        repo.adjustSetReps(+1)
+        repo.adjustSetReps(+1)
+        weightOff()
+        assertEquals(5, repo.setRepCountFlow.value)
+
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        repo.logRemoteSet(sessionId, calfId, "u-alex", setNumber = 1) { lifterId ->
+            repo.localEngine.logSet(
+                sessionId = sessionId, userId = lifterId, exerciseId = calfId, setNumber = 1,
+                weightLb = 20.0, repsCompleted = 3, remote = true
+            )
+        }.getOrThrow()
+        // The phone's own count is what it logged; the kiosk's corrected count went with the set.
+        assertEquals(listOf(3), loggedReps())
+        assertNoCorrection()
+        weightOff()
+        assertNoCorrection()
+    }
+
+    @Test
+    fun `a Work-In rotation starts the next lifter with no correction, from the kiosk or the server`() = withRepo {
+        repo.togglePartnerMode()
+        assertTrue(repo.uiStateFlow.value.sessionState.partnerModeEnabled)
+        startRoutine(targetReps = 5)
+        awaitLifter("u-alex")
+
+        // Alex's set, corrected to the target: the weight-off auto-log logs it and rotates to Sam.
+        lift(listOf(1, 2, 3))
+        repo.adjustSetReps(+1)
+        repo.adjustSetReps(+1)
+        weightOff()
+        withTimeout(5_000) { while (loggedReps().isEmpty()) delay(20) }
+        assertEquals(listOf(5), loggedReps())
+        awaitLifter("u-sam")
+        weightOff()
+        assertNoCorrection()
+
+        // Sam's set, corrected but not logged, when the server rotates back to Alex (a phone's log):
+        // a tap before any frame is for Alex's set, without Sam's correction.
+        lift(listOf(1, 2))
+        repo.adjustSetReps(+1)
+        weightOff()
+        assertEquals(3, repo.setRepCountFlow.value)
+        repo.localEngine.setActiveUser("u-alex")
+        repo.handleServerMessageForTest(WsInboundMessage.PartnerRotated("u-alex", 20.0, calfId))
+        awaitLifter("u-alex")
+        repo.adjustSetReps(+1)
+        assertEquals(1, repo.setRepCountFlow.value)
+        assertEquals(1, repo.setRepAdjustmentFlow.value)
+        weightOff()
+        assertEquals(1, repo.setRepCountFlow.value)
+    }
+
+    @Test
+    fun `with Auto-Complete on, a set counted only by hand starts the countdown at weight off and logs itself`() = withRepo {
+        repo.setAutoCompleteTimerSec(3)
+        // Frames stream before the workout starts, as on the Tonal: the timer sees the start's reset
+        // (the set before it ends, and with it the start's own cancel of any countdown).
+        weightOff()
+        startRoutine(targetReps = 12)
+
+        // Weight on, the board counts nothing (a short move), the lifter taps +1 four times.
+        lift(emptyList())
+        repeat(4) { repo.adjustSetReps(+1) }
+        repeat(5) { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = 0)); delay(20) }
+        assertNull(repo.uiStateFlow.value.autoCompleteCountdown, "never under load")
+        assertEquals(4, repo.setRepCountFlow.value)
+
+        // Weight off: the countdown starts as for a counted set, and logs the hand count when it runs out.
+        weightOff()
+        assertNotNull(repo.uiStateFlow.value.autoCompleteCountdown)
+        assertEquals(emptyList<Int>(), loggedReps())
+        withTimeout(8_000) {
+            while (loggedReps().isEmpty()) {
+                weightOff()
+                delay(50)
+            }
+        }
+        assertEquals(listOf(4), loggedReps())
+        withTimeout(5_000) { while (repo.setRepCountFlow.value != 0) delay(20) }
+        assertEquals(0, repo.setRepAdjustmentFlow.value)
+        assertNull(repo.uiStateFlow.value.autoCompleteCountdown)
+
+        // The next set, again counted only by hand: the last fire doesn't hold it off.
+        lift(emptyList())
+        repo.adjustSetReps(+1)
+        repo.adjustSetReps(+1)
+        weightOff()
+        assertNotNull(repo.uiStateFlow.value.autoCompleteCountdown)
+        // A ✕ holds it off: nothing more is logged.
+        repo.cancelAutoComplete()
+        repeat(20) { weightOff(); delay(200) }
+        assertNull(repo.uiStateFlow.value.autoCompleteCountdown)
+        assertEquals(listOf(4), loggedReps())
     }
 }

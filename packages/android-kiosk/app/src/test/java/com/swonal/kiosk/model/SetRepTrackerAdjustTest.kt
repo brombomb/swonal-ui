@@ -206,6 +206,26 @@ class SetRepTrackerAdjustTest {
         assertEquals(2, tracker.setReps)
     }
 
+    @Test
+    fun `a board restart below a correction keeps the sum at 0, so the next tap moves the count shown`() {
+        val tracker = SetRepTracker()
+        tracker.onFrame(0, KEY)
+        tracker.onFrame(5, KEY)
+        repeat(5) { assertTrue(tracker.adjust(-1)) }
+        assertEquals(0, tracker.setReps)
+        // Same engagement, no 0 frame between: the board's count drops to 2 (it restarted its count
+        // between two frames, a daemon restart say), so the held count goes down under the −5.
+        tracker.onFrame(2, KEY)
+        assertEquals(2, tracker.countedReps)
+        assertEquals(0, tracker.setReps)
+        assertEquals(-2, tracker.adjustment, "the correction is what the count shown has, not -5")
+        // A +1 now shows 1, not a hidden step from -3 to -2.
+        assertTrue(tracker.adjust(+1))
+        assertEquals(1, tracker.setReps)
+        assertEquals(-1, tracker.adjustment)
+        assertEquals(tracker.setReps, tracker.countedReps + tracker.adjustment)
+    }
+
     private companion object {
         const val KEY = "session-1:0:ex-bench"
     }

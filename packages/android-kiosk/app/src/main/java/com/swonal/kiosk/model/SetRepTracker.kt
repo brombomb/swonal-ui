@@ -53,7 +53,8 @@ class SetRepTracker {
     /**
      * Reps of the current set: what COMPLETED REPS shows, what the weight-off auto-log compares with
      * the target, and what a log without an explicit count stores. The board's held count plus the
-     * lifter's [adjustment], never below 0.
+     * lifter's [adjustment], never below 0 (the tracker keeps that sum at 0 or more, so the clamp
+     * is only a guard).
      */
     val setReps: Int
         get() = (countedReps + adjustment).coerceAtLeast(0)
@@ -88,6 +89,9 @@ class SetRepTracker {
             // The first rep of a later engagement replaces the held count, and the correction made to it.
             if (lastCounted <= 0 && countedReps > 0) adjustment = 0
             countedReps = counted
+            // The board restarted its count below a −1 correction: keep the sum at 0, not below it,
+            // so the stored correction is what the label shows and the next tap moves the count shown.
+            if (countedReps + adjustment < 0) adjustment = -countedReps
         }
         lastCounted = counted.coerceAtLeast(0)
         return setReps
@@ -97,12 +101,16 @@ class SetRepTracker {
      * Add [delta] reps to the current set by hand (+1: a rep the board missed, −1: one it counted by
      * mistake). Refused, returning false, if the count would go below 0 or above [maxReps]. Does not
      * start a new set or change [generation]: a log already queued for this set still runs.
+     *
+     * Checked against the count shown ([setReps]), and the correction is set so that the board's
+     * count plus it is exactly the new count: the sum never stays below 0 (where [setReps] would
+     * clamp it), so every accepted tap moves the count shown by [delta].
      */
     fun adjust(delta: Int, maxReps: Int = SetRepsPolicy.MAX_REPS): Boolean {
         if (delta == 0) return false
         val next = setReps + delta
         if (next < 0 || next > maxReps) return false
-        adjustment += delta
+        adjustment = next - countedReps
         return true
     }
 
