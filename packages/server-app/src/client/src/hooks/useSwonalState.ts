@@ -60,12 +60,15 @@ import {
   LogSetResult,
   RepConfirmRequest,
   repCountGuard,
+  recordSessionPr,
   resetRepsIfSameSet,
+  SessionPrEntry,
   SetRepTracker,
   setKeyOf,
   setLogGuard,
   setLogKey,
   singleFlight,
+  takeSessionPrs,
   trackSetReps,
 } from '../utils/setReps';
 
@@ -308,7 +311,7 @@ export function useSwonalState() {
   // The id of this client's newest step_load: only its answers are shown (an older one's are out of date).
   const lastStepLoadIdRef = useRef<string | null>(null);
   const stepLoadCounterRef = useRef(0);
-  const sessionPrsRef = useRef<SessionPrHit[]>([]);
+  const sessionPrsRef = useRef<SessionPrEntry[]>([]);
   // Bumped by each startWorkoutTemplate, and whenever the routine moves on (a step change, a free
   // lift, the end), so a start whose session request is still running doesn't apply its first
   // step's attachment and weight over what the lifter has moved on to.
@@ -1249,9 +1252,6 @@ export function useSwonalState() {
       // The lifter finishing: the kiosk drops the attachment asked for below if another lifter is active by then.
       const lifterId = activeUser?.id;
       sendWs({ type: 'skip_rest_timer' });
-      // This workout's PRs, taken before the finish is out: a set logged meanwhile (voice, auto-log) into a new
-      // session is that session's, and stays for its own summary.
-      const prsAtFinish = [...sessionPrsRef.current];
       let completed: WorkoutSession | null = null;
       if (sessionId) {
         setBusy('finish');
@@ -1280,9 +1280,11 @@ export function useSwonalState() {
         completed = body as WorkoutSession | null;
       }
       // Settled for every finish the server took, also one this client moved on from: its PRs never show in a
-      // later workout's summary, and the routine list gets its last-done date.
-      const sessionPrs = prsAtFinish;
-      sessionPrsRef.current = sessionPrsRef.current.filter((p) => !prsAtFinish.includes(p));
+      // later workout's summary, and the routine list gets its last-done date. Only this session's PRs: one logged
+      // into another session (a set logged while this finish was out, or a workout started after a failed finish)
+      // stays for that session's own summary. A failed finish returned above and keeps its PRs for a retry.
+      const { prs: sessionPrs, rest: otherSessionsPrs } = takeSessionPrs(sessionPrsRef.current, sessionId);
+      sessionPrsRef.current = otherSessionsPrs;
       if (completed) setTemplates((prev) => applyCompletedSession(prev, completed));
       // Finished, but this client moved on meanwhile (another workout or exercise): leave what it shows alone.
       if (seq !== workoutStartSeqRef.current) return true;
@@ -1401,9 +1403,6 @@ export function useSwonalState() {
         soundEngine.playPersonalRecord(activeProviderId, activeUser.id);
         setLastPrBanner(`NEW PR! ${activeExercise.name}`);
         setTimeout(() => setLastPrBanner(null), 5000);
-        const prIdx = sessionPrsRef.current.findIndex(
-          (p) => p.exerciseId === activeExercise.id
-        );
         const est1Rm =
           repsCompleted <= 1
             ? telemetry.target_weight_lb
@@ -1414,11 +1413,8 @@ export function useSwonalState() {
           oneRepMaxEstLb: est1Rm,
           maxWeightLb: telemetry.target_weight_lb,
         };
-        if (prIdx >= 0) {
-          sessionPrsRef.current[prIdx] = prHit;
-        } else {
-          sessionPrsRef.current.push(prHit);
-        }
+        // Kept per session: a workout whose finish failed keeps its PRs out of the next one's summary.
+        sessionPrsRef.current = recordSessionPr(sessionPrsRef.current, sessionId, prHit);
       } else {
         soundEngine.playSetComplete(activeProviderId, activeUser.id);
       }

@@ -1,3 +1,5 @@
+import type { SessionPrHit } from '../types';
+
 /**
  * How many reps a "Complete & Log Set" stores (upstream issue #16).
  *
@@ -337,4 +339,35 @@ export function setKeyOf(set: {
   exerciseId: string | null | undefined;
 }): string {
   return `${set.userId ?? 'none'}:${set.stepIdx}:${set.exerciseId ?? 'none'}`;
+}
+
+/** A PR hit with the session it was logged into, so one workout's PRs never show in another's summary. */
+export interface SessionPrEntry {
+  sessionId: string;
+  hit: SessionPrHit;
+}
+
+/**
+ * Records [hit] for [sessionId]: it replaces that session's earlier PR on the same exercise (in place, keeping the
+ * order), and another session's PR on that exercise stays.
+ */
+export function recordSessionPr(list: SessionPrEntry[], sessionId: string, hit: SessionPrHit): SessionPrEntry[] {
+  const idx = list.findIndex((e) => e.sessionId === sessionId && e.hit.exerciseId === hit.exerciseId);
+  if (idx < 0) return [...list, { sessionId, hit }];
+  return list.map((e, i) => (i === idx ? { sessionId, hit } : e));
+}
+
+/**
+ * The PRs of [sessionId] (for its summary), and what stays: every other session's, so a workout whose finish
+ * failed, or one left unfinished, keeps its own PRs out of the next workout's summary.
+ */
+export function takeSessionPrs(
+  list: SessionPrEntry[],
+  sessionId: string | null,
+): { prs: SessionPrHit[]; rest: SessionPrEntry[] } {
+  if (!sessionId) return { prs: [], rest: list };
+  return {
+    prs: list.filter((e) => e.sessionId === sessionId).map((e) => e.hit),
+    rest: list.filter((e) => e.sessionId !== sessionId),
+  };
 }

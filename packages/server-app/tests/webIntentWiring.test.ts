@@ -245,15 +245,15 @@ describe('a workout start or finish changes this client only once the server sai
     const body = callback('completeWorkout');
     const notOk = body.indexOf('if (!resp.ok) {');
     const sameSeq = body.indexOf('if (seq !== workoutStartSeqRef.current) return true;');
-    // Cleared on every finish the server took, so a later workout's summary never lists these PRs.
-    const cleared = body.indexOf('sessionPrsRef.current = sessionPrsRef.current.filter((p) => !prsAtFinish.includes(p));');
-    expect(cleared).toBeGreaterThan(notOk);
-    expect(cleared).toBeLessThan(sameSeq);
-    // Only the PRs there when the finish went out: one logged meanwhile into a new session stays for its summary.
-    const taken = body.indexOf('const prsAtFinish = [...sessionPrsRef.current];');
-    expect(taken).toBeGreaterThanOrEqual(0);
-    expect(taken).toBeLessThan(body.indexOf('await '));
-    expect(body).toContain('const sessionPrs = prsAtFinish;');
+    // Taken on every finish the server took, so a later workout's summary never lists these PRs; only this
+    // session's, so a PR logged into another session (or after a failed finish of this one) stays for its own.
+    const taken = body.indexOf('takeSessionPrs(sessionPrsRef.current, sessionId)');
+    expect(taken).toBeGreaterThan(notOk);
+    expect(taken).toBeLessThan(sameSeq);
+    expect(body).not.toContain('prsAtFinish');
+    const log = callback('logCompletedSet');
+    expect(log).toContain('recordSessionPr(sessionPrsRef.current, sessionId, prHit)');
+    expect(log).not.toContain('sessionPrsRef.current.push(');
     // The routine list's last-done date (applyCompletedSession) follows every completed session.
     const applied = body.indexOf('applyCompletedSession(prev, completed)');
     expect(applied).toBeGreaterThan(notOk);

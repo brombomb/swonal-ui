@@ -9,6 +9,8 @@ import {
   loggedSetOutcome,
   type LogSetResult,
   parseEnteredReps,
+  recordSessionPr,
+  takeSessionPrs,
   repCountGuard,
   resetRepsIfSameSet,
   SetRepTracker,
@@ -667,5 +669,40 @@ describe('a set logged by another client clears the matching held count', () => 
     expect(isLoggedForCurrentSet(benchSet, 'session-2', 'ex-bench')).toBe(false);
     expect(isLoggedForCurrentSet(undefined, 'session-1', 'ex-bench')).toBe(false);
     expect(isLoggedForCurrentSet({ sessionId: 'session-1' }, 'session-1', 'ex-bench')).toBe(false);
+  });
+});
+
+describe('session PRs (recordSessionPr / takeSessionPrs)', () => {
+  const hit = (exerciseId: string, maxWeightLb: number) => ({
+    exerciseId,
+    exerciseName: exerciseId,
+    oneRepMaxEstLb: maxWeightLb,
+    maxWeightLb,
+  });
+
+  it("a failed finish of A followed by workout B keeps A's PR out of B's summary, and for A's retry", () => {
+    let list = recordSessionPr([], 'A', hit('squat', 100));
+    // A's finish fails: nothing is taken. B logs a PR on the same exercise.
+    list = recordSessionPr(list, 'B', hit('squat', 110));
+    expect(list).toHaveLength(2);
+    const b = takeSessionPrs(list, 'B');
+    expect(b.prs).toEqual([hit('squat', 110)]);
+    expect(b.rest).toEqual([{ sessionId: 'A', hit: hit('squat', 100) }]);
+    // A's finish retried: its own PR, unchanged.
+    const a = takeSessionPrs(b.rest, 'A');
+    expect(a.prs).toEqual([hit('squat', 100)]);
+    expect(a.rest).toEqual([]);
+  });
+
+  it("replaces a session's earlier PR on the same exercise in place", () => {
+    let list = recordSessionPr([], 'A', hit('squat', 100));
+    list = recordSessionPr(list, 'A', hit('bench', 80));
+    list = recordSessionPr(list, 'A', hit('squat', 105));
+    expect(takeSessionPrs(list, 'A').prs).toEqual([hit('squat', 105), hit('bench', 80)]);
+  });
+
+  it('takes nothing for no session', () => {
+    const list = recordSessionPr([], 'A', hit('squat', 100));
+    expect(takeSessionPrs(list, null)).toEqual({ prs: [], rest: list });
   });
 });
