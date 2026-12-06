@@ -74,10 +74,28 @@ class UpdateDialog : BaseSwonalDialog() {
             background = p.elevatedPillDrawable(d, 10f, interactive = false)
             setPadding(dp(12), dp(6), dp(12), dp(6))
         })
-        if (info.apkSizeBytes > 0L) {
+        if (info.hasDeltaForCurrentVersion) {
+            val deltaMb = info.deltaSizeBytes / (1024.0 * 1024.0)
+            val label = if (info.apkSizeBytes > 0L) {
+                val fullMb = info.apkSizeBytes / (1024.0 * 1024.0)
+                String.format(java.util.Locale.US, "%.1f MB delta (%.1f MB full)", deltaMb, fullMb)
+            } else {
+                String.format(java.util.Locale.US, "%.1f MB delta", deltaMb)
+            }
+            verRow.addView(TextView(requireContext()).apply {
+                text = label
+                textSize = 11.5f
+                typeface = SwonalFonts.monoBold(requireContext())
+                setTextColor(p.accentInk)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { marginStart = dp(10) }
+            })
+        } else if (info.apkSizeBytes > 0L) {
             val sizeMb = info.apkSizeBytes / (1024.0 * 1024.0)
             verRow.addView(TextView(requireContext()).apply {
-                text = String.format("%.1f MB", sizeMb)
+                text = String.format(java.util.Locale.US, "%.1f MB", sizeMb)
                 textSize = 11.5f
                 typeface = SwonalFonts.monoBold(requireContext())
                 setTextColor(p.textMuted)
