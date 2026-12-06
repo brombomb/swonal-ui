@@ -3853,10 +3853,20 @@ class SwonalRepository(
      * (a lifter's Workout Screen layout) or open the audio popup. Only while live telemetry confirms
      * the weight off ([isWeightConfirmedOff]: before the first frame, or with no live source, the
      * default frame's "off" says nothing about the motor), that "off" can speak for the motor
-     * ([weightOffUnvouched]), and no engage request is still unresolved ([loadBlockedNow]).
+     * ([weightOffUnvouched]), it comes from a fresh frame on the current connection, and no engage
+     * request is still unresolved ([loadBlockedNow]).
+     *
+     * The fresh-frame part is the "No reps counted" prompt's rule: [weightOffConfirmed] (a frame
+     * within [MotorAccessoryGate.TELEMETRY_FRESH_MS] from a link that may speak for the motor now,
+     * nothing while a reopened local connection awaits its first frame) or [localFrameFresh] (the
+     * daemon client's own stamp on the current, reconciled connection, which can be ahead of the
+     * repository's). [isWeightConfirmedOff] alone accepts the local link's last frame as soon as the
+     * link is up again, even one kept from before a disconnect, and [loadBlockedNow] only checks
+     * frame times against an engage request, so with none it doesn't ask for a current frame.
      */
     fun workoutScreenMayChange(nowMs: Long = monotonicNowMs()): Boolean =
-        isWeightConfirmedOff() && !weightOffUnvouched() && !loadBlockedNow(nowMs)
+        isWeightConfirmedOff() && !weightOffUnvouched() &&
+            (weightOffConfirmed(nowMs) || localFrameFresh()) && !loadBlockedNow(nowMs)
 
     /**
      * Explicit idempotent engage/disengage:

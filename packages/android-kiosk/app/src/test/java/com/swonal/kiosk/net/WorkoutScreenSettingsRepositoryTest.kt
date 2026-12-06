@@ -119,6 +119,31 @@ class WorkoutScreenSettingsRepositoryTest {
     }
 
     @Test
+    fun `after the local link reconnects, the old connection's off frame doesn't let it change`() {
+        localDaemon.start()
+        awaitTrue("the daemon socket open") { sockets.isNotEmpty() && localDaemon.connected.value }
+        sendFrame(weightEnabled = false)
+        awaitTrue("live weight-off telemetry") { repo.workoutScreenMayChange() }
+
+        // The daemon drops the link and the client reconnects (a daemon restart): no frame yet on
+        // the new connection, so the kept "off" frame is from a socket that closed.
+        val oldSockets = sockets.toList()
+        oldSockets.forEach { runCatching { it.close(NanoWSD.WebSocketFrame.CloseCode.GoingAway, "restart", false) } }
+        awaitTrue("the old link down") { !localDaemon.connected.value }
+        awaitTrue("a new connection open") {
+            localDaemon.connected.value && sockets.any { it !in oldSockets } && localDaemon.currentSocket() != null
+        }
+        assertEquals(false, localDaemon.lastLocalTelemetry.value?.weightEnabled, "the old off frame is still held")
+        assertFalse(localDaemon.hasReconciledCurrentConnection())
+        assertFalse(repo.workoutScreenMayChange(), "the old connection's off frame let the screen change")
+
+        // A fresh off frame on the new connection confirms it again.
+        sendFrame(weightEnabled = false)
+        awaitTrue("a fresh off frame on the new connection") { repo.workoutScreenMayChange() }
+        assertTrue(localDaemon.hasReconciledCurrentConnection())
+    }
+
+    @Test
     fun `saving AI coach settings publishes them at once`() = runBlocking {
         assertFalse(repo.uiStateFlow.value.coachConfigured)
         repo.updateCoachConfig(provider = "openai", model = "gpt-4o-mini", apiKey = "sk-test", baseUrl = "")
