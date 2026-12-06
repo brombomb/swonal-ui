@@ -199,6 +199,7 @@ function buildWorkoutSummary(
 
 export function useSwonalState() {
   const [users, setUsers] = useState<UserProfile[]>([]);
+  const [serverMode, setServerMode] = useState<'sync-hub' | 'kiosk'>('kiosk');
   const [exercises, setExercises] = useState<Exercise[]>([]);
   // False until the first /api/state load, so an empty list can mean "still loading" or "no exercises".
   const [exercisesLoaded, setExercisesLoaded] = useState(false);
@@ -506,12 +507,14 @@ export function useSwonalState() {
     const resp = await fetch('/api/state');
     if (!resp.ok) return;
     const data = (await resp.json()) as {
+      serverMode?: 'sync-hub' | 'kiosk';
       users: UserProfile[];
       exercises: Exercise[];
       templates: WorkoutTemplate[];
       sessionState: SharedSessionState;
       daemonConnected: boolean;
     };
+    setServerMode(data.serverMode === 'sync-hub' ? 'sync-hub' : 'kiosk');
     setUsers(data.users);
     setExercises(data.exercises);
     setExercisesLoaded(true);
@@ -1735,5 +1738,8 @@ export function useSwonalState() {
     refreshBootstrap,
     refreshUserHistory,
     subscribeLiveTelemetry,
+    exercisesLoaded,
+    serverMode,
+    isSyncHub: serverMode === 'sync-hub',
   };
 }

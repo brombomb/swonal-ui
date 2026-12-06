@@ -50,6 +50,10 @@ function AuthenticatedApp({ onAuthLock }: { onAuthLock: () => void }) {
     content = <SettingsView swonal={swonal} onAuthLock={onAuthLock} />;
   } else if (isCompanion) {
     content = <CompanionView swonal={swonal} />;
+  } else if (!swonal.exercisesLoaded) {
+    content = <RouteLoadingFallback />;
+  } else if (swonal.isSyncHub) {
+    content = <CompanionView swonal={swonal} />;
   } else {
     content = (
       <div

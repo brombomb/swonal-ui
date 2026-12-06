@@ -28,6 +28,7 @@ LABEL org.opencontainers.image.source="https://github.com/brombomb/swonal-ui" \
 ENV NODE_ENV=production
 ENV PORT=3000
 ENV DATABASE_URL="file:/data/swonal.db"
+ENV SWONAL_SERVER_MODE=sync-hub
 
 EXPOSE 3000
 
