@@ -71,6 +71,18 @@ class CompanionPrCelebrationTest {
         File("../../catalog/legacy-seed.json").readText()
     )
 
+    /**
+     * Sets saved in one millisecond replay in set-id order (random): dates [setLogId] (and its PR
+     * event) to a fixed past [second], so a set saved later always replays after it. No sleeps.
+     */
+    private suspend fun pinToSecond(repo: SwonalRepository, setLogId: String, second: Int) {
+        val iso = String.format(java.util.Locale.US, "2026-01-01T00:00:%02d.000Z", second)
+        repo.localDb.withDb { c ->
+            c.execSQL("UPDATE set_logs SET timestamp = '$iso' WHERE id = '$setLogId'")
+            c.execSQL("UPDATE pr_events SET achieved_at = '$iso', achieved_at_ms = ${IsoTime.parseUtcMs(iso)} WHERE set_log_id = '$setLogId'")
+        }
+    }
+
     @Test
     fun `companion sets get the first-time note, then a PR celebration that joins the summary`() {
         val tempDir = Files.createTempDirectory("swonal-companion-pr-test-").toFile()
@@ -104,14 +116,7 @@ class CompanionPrCelebrationTest {
                 fun log(user: String, w: Double, reps: Int, locked: Boolean = false) = runBlocking {
                     val res = engine.logSet(sessionId = session.id, userId = user, exerciseId = bench,
                         setNumber = 1, mode = "standard", weightLb = w, repsCompleted = reps, restSeconds = 0)
-                    // Sets in one millisecond replay in set-id order (random): give each its own past
-                    // second, in log order, so the next set always replays last. No sleeps.
-                    second++
-                    val iso = String.format(java.util.Locale.US, "2026-01-01T00:00:%02d.000Z", second)
-                    repo.localDb.withDb { c ->
-                        c.execSQL("UPDATE set_logs SET timestamp = '$iso' WHERE id = '${res.setLog.id}'")
-                        c.execSQL("UPDATE pr_events SET achieved_at = '$iso', achieved_at_ms = ${IsoTime.parseUtcMs(iso)} WHERE set_log_id = '${res.setLog.id}'")
-                    }
+                    pinToSecond(repo, res.setLog.id, ++second)
                     repo.refreshAppState()
                     repo.noteSetLoggedElsewhere(res, kioskLocked = locked)
                 }
@@ -144,12 +149,7 @@ class CompanionPrCelebrationTest {
                     repo.logSetFromCompanion({ lockedNow }) { afterSave ->
                         val res = engine.logSet(sessionId = session.id, userId = alex, exerciseId = bench,
                             setNumber = 1, mode = "standard", weightLb = w, repsCompleted = 8, restSeconds = 0)
-                        second++
-                        val iso = String.format(java.util.Locale.US, "2026-01-01T00:00:%02d.000Z", second)
-                        repo.localDb.withDb { c ->
-                            c.execSQL("UPDATE set_logs SET timestamp = '$iso' WHERE id = '${res.setLog.id}'")
-                            c.execSQL("UPDATE pr_events SET achieved_at = '$iso', achieved_at_ms = ${IsoTime.parseUtcMs(iso)} WHERE set_log_id = '${res.setLog.id}'")
-                        }
+                        pinToSecond(repo, res.setLog.id, ++second)
                         if (lockDuringWrite) lockedNow = true
                         afterSave(res)
                         // As logRemoteSet does after the save: the refresh clears the lock flag.
@@ -217,7 +217,9 @@ class CompanionPrCelebrationTest {
                     engine.logSet(sessionId = session.id, userId = alex, exerciseId = bench,
                         setNumber = 1, mode = "standard", weightLb = w, repsCompleted = 8, restSeconds = 0)
                 }
-                repo.noteSetLoggedElsewhere(save(100.0), kioskLocked = false) // the lifter's first set
+                val first = save(100.0) // the lifter's first set
+                pinToSecond(repo, first.setLog.id, 1) // so the 110 lb set replays after it
+                repo.noteSetLoggedElsewhere(first, kioskLocked = false)
                 val finished = CompletableDeferred<Unit>()
                 repo.afterFinishWorkoutForTest = { finished.complete(Unit) }
                 repo.logSetFromCompanion({ false }) { afterSave ->
