@@ -4,6 +4,7 @@ import androidx.sqlite.SQLiteConnection
 import com.swonal.kiosk.db.StoredSessionSyncRecord
 import com.swonal.kiosk.db.StoredSetLogSyncRecord
 import com.swonal.kiosk.db.SwonalDatabase
+import com.swonal.kiosk.db.isOmittedMark
 import com.swonal.kiosk.db.useStmt
 
 // Sync of history edits and deletion marks (docs/history-design.md §13, PR 14b), kiosk side.
@@ -72,7 +73,8 @@ internal object HistoryEditSync {
     ) {
         val revision = sess.revisionMs ?: return
         if (before == null || !isNewerRevision(revision, before.updatedAtMs)) return
-        if (before.deletedAtMs == sess.deletedAtMs) return
+        // An omitted mark keeps the stored one; only an explicit null is an Undo.
+        if (sess.deletedAtMs.isOmittedMark() || before.deletedAtMs == sess.deletedAtMs) return
         if (sess.id in inProgress) {
             // The workout in progress stays as it is here; the newer stamp sends it back out.
             c.prepare("UPDATE workout_sessions SET updated_at_ms = ?, dirty_sync = 1 WHERE id = ?").useStmt { s ->
@@ -121,8 +123,10 @@ internal object HistoryEditSync {
             )
         } ?: return
         if (local.sessionId != sl.sessionId || !isNewerRevision(revision, local.updatedAtMs)) return
+        // An omitted mark keeps the stored one; only an explicit null is an Undo.
+        val mark = if (sl.deletedAtMs.isOmittedMark()) local.deletedAtMs else sl.deletedAtMs
         val same = local.weightLb == sl.weightLb && local.reps == sl.repsCompleted &&
-            local.volumeLb == sl.volumeLb && local.deletedAtMs == sl.deletedAtMs
+            local.volumeLb == sl.volumeLb && local.deletedAtMs == mark
         if (same) {
             c.prepare("UPDATE set_logs SET updated_at_ms = MAX(updated_at_ms, ?) WHERE id = ?").useStmt { s ->
                 s.bindLong(1, revision); s.bindText(2, sl.id); s.step()
@@ -139,7 +143,6 @@ internal object HistoryEditSync {
             "UPDATE set_logs SET weight_lb = ?, reps_completed = ?, volume_lb = ?, deleted_at_ms = ?, updated_at_ms = MAX(updated_at_ms, ?) WHERE id = ?"
         ).useStmt { s ->
             s.bindDouble(1, sl.weightLb); s.bindInt(2, sl.repsCompleted); s.bindDouble(3, sl.volumeLb)
-            val mark = sl.deletedAtMs
             if (mark != null) s.bindLong(4, mark) else s.bindNull(4)
             s.bindLong(5, revision); s.bindText(6, sl.id)
             s.step()

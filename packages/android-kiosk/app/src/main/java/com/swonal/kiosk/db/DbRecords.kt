@@ -177,6 +177,15 @@ data class StoredTemplateSyncRecord(
     }
 }
 
+/**
+ * A session's or set's deletedAtMs that the sender left out: keep the stored mark (an explicit null
+ * is an Undo). Records built from this database always carry the stored value, never this.
+ */
+const val DELETION_MARK_UNKNOWN = -1L
+
+/** True for a deletedAtMs the sender left out ([DELETION_MARK_UNKNOWN]; any negative reads so). */
+internal fun Long?.isOmittedMark(): Boolean = this != null && this < 0
+
 @Serializable
 data class StoredSessionSyncRecord(
     val id: String,
@@ -186,8 +195,11 @@ data class StoredSessionSyncRecord(
     val completedAt: String? = null,
     val totalVolume: Double = 0.0,
     val updatedAtMs: Long = 0L,
-    /** When the workout was deleted (null = live). Authoritative only when [revisionMs] is present. */
-    val deletedAtMs: Long? = null,
+    /**
+     * When the workout was deleted (null = live). Authoritative only when [revisionMs] is present.
+     * Left out of the JSON it reads as [DELETION_MARK_UNKNOWN]: the stored mark is kept.
+     */
+    val deletedAtMs: Long? = DELETION_MARK_UNKNOWN,
     /**
      * The row's revision for history edits (PR 14b): the kiosk's `updated_at_ms`, or the server's
      * stored one. Present only from an edit-aware peer; null/missing = an older peer, whose row
@@ -212,8 +224,8 @@ data class StoredSetLogSyncRecord(
     val updatedAtMs: Long = 0L,
     /** The set's own lifter (partner mode). Null/missing = older peer: use the session owner. */
     val userId: String? = null,
-    /** When the set was deleted (null = live). Authoritative only when [revisionMs] is present. */
-    val deletedAtMs: Long? = null,
+    /** When the set was deleted (null = live; omitted = keep, as in [StoredSessionSyncRecord.deletedAtMs]). */
+    val deletedAtMs: Long? = DELETION_MARK_UNKNOWN,
     /**
      * The row's revision for history edits (PR 14b), as in [StoredSessionSyncRecord.revisionMs]: an
      * existing set takes the weight, reps, volume and mark of a row whose revision is newer.

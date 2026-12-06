@@ -1032,7 +1032,7 @@ suspend fun SwonalDatabase.applyPulledSync(
             s.bindText(1, sess.id); s.bindText(2, sess.userId); bindNullableText(s, 3, sess.templateId)
             s.bindText(4, sess.startedAt); bindNullableText(s, 5, sess.completedAt)
             s.bindDouble(6, sess.totalVolume); s.bindLong(7, HistoryEditSync.storedRevision(sess.revisionMs, sess.updatedAtMs))
-            bindNullableLong(s, 8, if (sess.revisionMs != null) sess.deletedAtMs else null)
+            bindNullableLong(s, 8, if (sess.revisionMs != null && !sess.deletedAtMs.isOmittedMark()) sess.deletedAtMs else null)
             s.step()
         }
         HistoryEditSync.applyPulledSessionMarkUnlocked(c, sess, before, inProgressIds, historyChanges)
@@ -1088,7 +1088,7 @@ suspend fun SwonalDatabase.applyPulledSync(
             if (sl.rpe != null) s.bindDouble(10, sl.rpe) else s.bindNull(10)
             s.bindText(11, sl.timestamp); s.bindLong(12, HistoryEditSync.storedRevision(sl.revisionMs, sl.updatedAtMs))
             bindNullableText(s, 13, lifter)
-            bindNullableLong(s, 14, if (sl.revisionMs != null) sl.deletedAtMs else null)
+            bindNullableLong(s, 14, if (sl.revisionMs != null && !sl.deletedAtMs.isOmittedMark()) sl.deletedAtMs else null)
             s.step()
         }
         HistoryEditSync.applyPulledSetEditUnlocked(c, sl, inProgressIds, historyChanges)
