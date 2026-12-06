@@ -58,12 +58,21 @@ class SidesLabelTest {
     }
 
     @Test
-    fun `the Up next reps text uses the same wording`() {
+    fun `the reps text uses the same wording`() {
         assertEquals("12 reps (6 per side)", SidesLabel.repsText(12, ExerciseFields.SIDES_ALTERNATING))
         assertEquals("13 reps total", SidesLabel.repsText(13, ExerciseFields.SIDES_ALTERNATING))
         assertEquals("10 reps · one side", SidesLabel.repsText(10, ExerciseFields.SIDES_ONE_SIDE))
         assertEquals("10 reps", SidesLabel.repsText(10, ExerciseFields.SIDES_TOGETHER))
         assertEquals("10 reps", SidesLabel.repsText(10, null))
+    }
+
+    @Test
+    fun `the Up next heading carries the sides word, so a cut-off meta line can't hide it`() {
+        assertEquals("UP NEXT · ONE SIDE", SidesLabel.upNextLabel(ExerciseFields.SIDES_ONE_SIDE))
+        assertEquals("UP NEXT · ALTERNATING", SidesLabel.upNextLabel(ExerciseFields.SIDES_ALTERNATING))
+        assertEquals("UP NEXT", SidesLabel.upNextLabel(ExerciseFields.SIDES_TOGETHER))
+        assertEquals("UP NEXT", SidesLabel.upNextLabel(null))
+        assertEquals("UP NEXT", SidesLabel.upNextLabel("sideways"))
     }
 
     @Test

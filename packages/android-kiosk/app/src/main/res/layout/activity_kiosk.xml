@@ -1402,7 +1402,9 @@
                         android:id="@+id/tvUpNextLabel"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
+                        android:ellipsize="end"
                         android:letterSpacing="0.08"
+                        android:maxLines="1"
                         android:text="UP NEXT"
                         android:textSize="10sp"
                         android:textStyle="bold" />

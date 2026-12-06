@@ -13,6 +13,10 @@ package com.swonal.kiosk.model
  *   Auto-Complete would fire mid-set, and 20 reps would be logged against 10).
  * - together: nothing extra.
  *
+ * The Up next card puts the sides word in its heading ("UP NEXT · ONE SIDE") rather than after the
+ * reps: its one-line meta ("HANDLES • H3-6 R4-5 A3 • 10 reps") is cut off at the end on the Tonal's
+ * screen, and the sides wording was the part that got cut.
+ *
  * Same rules as server-app's client `utils/sidesLabel.ts`.
  */
 object SidesLabel {
@@ -41,8 +45,15 @@ object SidesLabel {
         else -> ""
     }
 
-    /** "N reps" plus the sides suffix (the set line and the Up next card). */
+    /** "N reps" plus the sides suffix (the set line). */
     fun repsText(targetReps: Int, sides: String?): String = "$targetReps reps${repsSuffix(targetReps, sides)}"
+
+    /** The Up next card's heading: "UP NEXT", plus the sides word for an alternating or one-side move. */
+    fun upNextLabel(sides: String?): String = when (sides) {
+        ExerciseFields.SIDES_ALTERNATING -> "UP NEXT · ALTERNATING"
+        ExerciseFields.SIDES_ONE_SIDE -> "UP NEXT · ONE SIDE"
+        else -> "UP NEXT"
+    }
 
     /** The routine set line under the exercise name. */
     fun setLine(step: RoutineStep, sides: String?): String =

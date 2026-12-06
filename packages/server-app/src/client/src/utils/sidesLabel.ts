@@ -9,6 +9,9 @@
  *   compared to the target and logged once. The line says so, "Target 10 reps · one side", so nobody does
  *   10 left + 10 right in one step (the count would reach 10 halfway and 20 reps would be logged against 10).
  * - together: nothing extra.
+ *
+ * The Up Next card puts the sides word in its heading ("Up Next · One side") rather than after the reps, as
+ * the kiosk does: there the one-line meta is cut off at the end and the sides wording was the part that got cut.
  */
 import type { Exercise } from '../types';
 
@@ -39,4 +42,11 @@ export function sidesRepsSuffix(targetReps: number, sides: Sides | null): string
   if (sides === 'alternating') return targetReps % 2 === 0 ? ` (${targetReps / 2} per side)` : ' total';
   if (sides === 'one-side') return ' · one side';
   return '';
+}
+
+/** The Up Next card's heading: "Up Next", plus the sides word for an alternating or one-side move. */
+export function upNextLabel(sides: Sides | null): string {
+  if (sides === 'alternating') return 'Up Next · Alternating';
+  if (sides === 'one-side') return 'Up Next · One side';
+  return 'Up Next';
 }

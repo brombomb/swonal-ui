@@ -96,7 +96,7 @@ import {
   HomeAssistantBusStatus,
 } from '../types';
 import { soundEngine } from '../utils/soundEngine';
-import { sidesOf, sidesRepsSuffix, sidesTag } from '../utils/sidesLabel';
+import { sidesOf, sidesRepsSuffix, sidesTag, upNextLabel } from '../utils/sidesLabel';
 import { armsMatchExercise, formatArmTarget } from '../utils/armPositions';
 import { resolveAccessory } from '../utils/accessories';
 import { ATTACHMENT_BUTTONS, accessoryLabel } from '../utils/accessoryLabels';
@@ -2306,15 +2306,15 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
 
             {/* Up Next Scheduled Movement Preview */}
             <div className="elevated-pill rounded-2xl px-5 py-3.5 text-left max-w-sm">
-              <p className="text-[11px] uppercase tracking-widest font-extrabold opacity-65">
-                Up Next
+              <p className="text-[11px] uppercase tracking-widest font-extrabold opacity-65 truncate">
+                {upNextLabel(nextExercise && nextStep ? sidesOf(nextExercise) : null)}
               </p>
               {nextExercise && nextStep ? (
                 <>
                   <p className="font-black text-base truncate">{nextExercise.name}</p>
                   <p className="text-xs font-mono font-bold opacity-80">
                     {resolveAccessory(nextExercise.accessory, nextStep.accessory)} • {formatArmTarget(nextExercise)} •{' '}
-                    {nextStep.targetReps} reps{sidesRepsSuffix(nextStep.targetReps, sidesOf(nextExercise))}
+                    {nextStep.targetReps} reps
                   </p>
                 </>
               ) : (

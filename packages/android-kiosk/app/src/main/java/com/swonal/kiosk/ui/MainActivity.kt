@@ -1602,12 +1602,14 @@ class MainActivity : AppCompatActivity() {
         // In Work-In the next set is the next partner's, so preview their attachment.
         val nextEx = ui.nextExercise?.let { ex -> ex.copy(accessory = ui.accessoryFor(ex, nextStep, ui.nextLifterId)) }
         if (nextStep != null && nextEx != null) {
+            // The sides word goes in the heading: the one-line meta is cut off at the end.
+            binding.tvUpNextLabel.text = SidesLabel.upNextLabel(SidesLabel.sidesOf(nextEx))
             binding.tvUpNextTitle.text = nextEx.name
             binding.tvUpNextMeta.visibility = View.VISIBLE
             binding.tvUpNextMeta.text =
-                "${nextEx.accessory} • ${ArmPositionSets.targetCoords(nextEx)} • " +
-                    SidesLabel.repsText(nextStep.targetReps, SidesLabel.sidesOf(nextEx))
+                "${nextEx.accessory} • ${ArmPositionSets.targetCoords(nextEx)} • ${nextStep.targetReps} reps"
         } else {
+            binding.tvUpNextLabel.text = SidesLabel.upNextLabel(null)
             binding.tvUpNextMeta.visibility = View.GONE
             binding.tvUpNextTitle.text = if (inRoutine) {
                 "Final Step in Routine"
