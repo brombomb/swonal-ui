@@ -87,6 +87,18 @@ class WorkoutDetailQueriesDbTest {
     }
 
     @Test
+    fun `a deleted partner profile isn't named, but the lifter's sets still show`() {
+        session("w1", t0, t0 + 40 * min)
+        set("a1", "w1", t0 + 5 * min, 60.0, 10)
+        set("t1", "w1", t0 + 10 * min, 40.0, 10, lifter = taylor)
+        assertTrue(runBlocking { db.deleteUser(taylor) })
+
+        val d = detail("w1")!!
+        assertEquals(emptyList<String>(), d.partnerNames)
+        assertEquals(listOf("a1"), d.exercises.single().sets.map { it.id })
+    }
+
+    @Test
     fun `missing, deleted and empty workouts have no detail`() {
         assertNull(detail("nope"))
         session("w1", t0)
