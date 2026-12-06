@@ -391,7 +391,12 @@ data class SetLogResponse(
      * first, another lifter's set, or a rotation the kiosk didn't apply): the partner's turn may
      * already be loaded, so the logging web client loads no next step. As `server-app` answers.
      */
-    val partnerTurnHeld: Boolean = false
+    val partnerTurnHeld: Boolean = false,
+    /** The lifter's first counted set of this exercise (a "first", not a PR). Absent from older engines. */
+    val firstTime: Boolean = false,
+    /** The best set this PR beat (base weight / reps); null when not a PR or unknown. */
+    val previousBestWeightLb: Double? = null,
+    val previousBestReps: Int? = null
 )
 
 /**

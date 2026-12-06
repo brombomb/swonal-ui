@@ -427,6 +427,17 @@
                     android:textSize="13sp"
                     android:textStyle="bold" />
 
+                <!-- "Last time" line: this lifter's sets from their last workout with this exercise -->
+                <TextView
+                    android:id="@+id/tvLastTime"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textSize="13sp"
+                    android:visibility="invisible" />
+
                 <!-- Routines & Exercises + 1-Click Today's Scheduled Routine Row -->
                 <LinearLayout
                     android:layout_width="match_parent"

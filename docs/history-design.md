@@ -94,6 +94,8 @@ comparisons, and the exercise chart.
   (information only — not PRs), times done, first date.
 - Chart: best set's weight per workout (optional estimated one-rep max view); 3 months / 1 year /
   All; PRs marked. Bodyweight exercises chart reps.
+  The estimate is the workout's highest Epley estimate of any set; bodyweight charts the most reps in
+  one set. It opens on the shortest range that has a workout; tap the chart to read a workout's value.
 - Workout list below, newest first, 20 at a time; tap to open the workout.
 - Deleted or merged exercises still show, under their current name.
 
@@ -309,6 +311,15 @@ would never reach the server or other devices.
   - Server reads (REST sessions and overload, CSV/JSON exports, MCP, AI coach) skip deleted sets and
     workouts; REST refuses to add a set to or complete a deleted workout. Sync pull and the restore
     bundle still return deleted rows, with their marks, so every device learns of a deletion.
+- **Edits vs the workout in progress (15).** An edit reads the workouts in progress inside its
+  transaction and holds them still until the write is done: the engine changes its active workout
+  only under the same guard (`ActiveWorkoutGuard`). A workout start holds the workout it may put
+  back if the start doesn't apply; putting it back is one guarded step that brings it back if a pull
+  deleted it meanwhile. A start switches the lifter only together with
+  activating its workout, so a refused start changes nothing (with one explicit fallback in
+  `startWorkoutFromBlocks`: if `prepareSession` fails while the motor operation still succeeds, the
+  requested lifter may appear in the UI without activating a new session, and any queued request
+  stays queued until it has a durable session). Edit dialogs close themselves and History when weight engages.
 - **Testing.** Data PRs are covered by JVM unit tests (the kiosk DB runs on JVM SQLite). UI PRs
   have no automated UI tests in this repo, so each needs a check on a real kiosk.
 - **Follow `AGENTS.md`.** In particular the WEIGHT OFF rule: every History screen and dialog

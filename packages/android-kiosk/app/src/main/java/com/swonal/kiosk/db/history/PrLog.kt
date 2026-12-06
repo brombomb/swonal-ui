@@ -16,7 +16,7 @@ object PrLog {
     const val KIND_FIRST = "first"
 
     /** Bump to replay every set again on the next open (e.g. after a rule change). */
-    internal const val VERSION = 3
+    internal const val VERSION = 4
     internal const val VERSION_SETTING_KEY = "pr_log_version"
 
     internal fun createSchemaUnlocked(c: SQLiteConnection) {
@@ -60,6 +60,13 @@ object PrLog {
     }
 
     private const val BODYWEIGHT = "BODYWEIGHT"
+
+    /**
+     * SQL for [column] (a stored ISO timestamp) in canonical UTC (`yyyy-MM-ddTHH:mm:ss.SSSZ`), so
+     * text order is time order even for one a JSON restore stored without milliseconds or with an
+     * offset; the raw text if SQLite can't parse it. Every replay-order comparison uses it.
+     */
+    private fun utcSql(column: String) = "COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', $column), $column)"
 
     /**
      * SQL that is 1 when [column] names the bodyweight accessory: case-insensitive, ignoring
@@ -146,9 +153,9 @@ object PrLog {
         val best = HashMap<Pair<String, String>, PrRule.Best>()
         c.prepare(
             "SELECT sl.id, sl.session_id, sl.user_id, sl.exercise_id, sl.mode, sl.modifier_pct, sl.weight_lb, " +
-                "sl.reps_completed, sl.timestamp, ${isBodyweightSql("e.accessory")} " +
+                "sl.reps_completed, ${utcSql("sl.timestamp")} AS ts, ${isBodyweightSql("e.accessory")} " +
                 "FROM set_logs sl LEFT JOIN exercises e ON e.id = sl.exercise_id WHERE " + setWhere.joinToString(" AND ") +
-                " ORDER BY sl.timestamp, sl.id"
+                " ORDER BY ts, sl.id"
         ).useStmt { s ->
             bindFilters(s)
             c.prepare(INSERT_SQL).useStmt { ins ->
@@ -204,10 +211,10 @@ object PrLog {
         if (exerciseMarked) return storedOutcomeUnlocked(c, set.setLogId)
         val sortsLast = c.prepare(
             "SELECT 1 FROM set_logs WHERE user_id = ? AND exercise_id = ? AND id != ? " +
-                "AND (timestamp > ? OR (timestamp = ? AND id > ?)) AND ${liveSet("set_logs")} LIMIT 1"
+                "AND (${utcSql("timestamp")} > ${utcSql("?4")} OR (${utcSql("timestamp")} = ${utcSql("?4")} AND id > ?5)) AND ${liveSet("set_logs")} LIMIT 1"
         ).useStmt { s ->
             s.bindText(1, set.userId); s.bindText(2, set.exerciseId); s.bindText(3, set.setLogId)
-            s.bindText(4, set.timestamp); s.bindText(5, set.timestamp); s.bindText(6, set.setLogId)
+            s.bindText(4, set.timestamp); s.bindText(5, set.setLogId)
             !s.step()
         }
         if (!sortsLast) {
@@ -237,7 +244,7 @@ object PrLog {
     internal fun currentBestUnlocked(c: SQLiteConnection, userId: String, exerciseId: String): PrRule.Best? =
         c.prepare(
             "SELECT weight_lb, reps FROM pr_events WHERE user_id = ? AND exercise_id = ? " +
-                "ORDER BY achieved_at DESC, set_log_id DESC LIMIT 1"
+                "ORDER BY ${utcSql("achieved_at")} DESC, set_log_id DESC LIMIT 1"
         ).useStmt { s ->
             s.bindText(1, userId)
             s.bindText(2, exerciseId)
