@@ -5382,6 +5382,35 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a step load with a malformed lifter, profile or modifier is refused as invalid, not taken as the current one`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            whileDaemonStreams(weightOn = false) {
+                clearCommands()
+                ws.send("""{"type":"step_load","id":"u","weight_lb":40,"userId":42}""")
+                ws.send("""{"type":"step_load","id":"p","weight_lb":40,"profile":{"mode":"eccentric"}}""")
+                ws.send("""{"type":"step_load","id":"m","weight_lb":40,"modifier_pct":"abc"}""")
+                ws.send("""{"type":"step_load","id":"f","weight_lb":40,"modifier_pct":50.5}""")
+                withTimeout(5_000) { while (received.ofType("step_load_status").size < 4) delay(20) }
+                delay(200)
+                val statuses = received.ofType("step_load_status")
+                assertEquals(listOf("u", "p", "m", "f"), statuses.map { it.str("id") })
+                assertEquals(listOf("refused"), statuses.map { it.str("state") }.distinct())
+                assertEquals(listOf("INVALID"), statuses.map { it.str("reason") }.distinct())
+                assertEquals(emptyList<JsonObject>(), motorChanges())
+
+                // Left out (or null), they are the current ones, as before.
+                ws.send("""{"type":"step_load","id":"ok","weight_lb":40,"userId":null,"profile":null}""")
+                received.awaitStepLoad("ok", "sent")
+            }
+            assertEquals(listOf("set_weight:40.0!"), motorLog().filter { it.startsWith("set_weight") })
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
     fun `a step load past the daemon's weight range is capped to it, and its attachment still goes out`() = withRepo {
         // The daemon caps resistance at 60 lb; the Companion's step asks for 150.
         healthJson.set("""{"minimum_resistance_lb":5,"maximum_resistance_lb":60}""")

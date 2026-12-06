@@ -685,15 +685,27 @@ class EmbeddedSwonalServer(
                     else -> WeightLimits().remoteWeightError(w)
                 }
                 if (rangeError != null) return invalid(rangeError)
+                // Given but not a string: refused, never taken as the current profile.
+                obj["profile"]?.takeIf { it !is JsonNull }?.let { raw ->
+                    if ((raw as? JsonPrimitive)?.isString != true) return invalid("Invalid weight profile")
+                }
                 val rawProfile = (obj["profile"] as? JsonPrimitive)?.contentOrNull?.trim()
                 // As set_weight: validated in upper case, sent lower case.
                 profile = rawProfile?.uppercase(Locale.US)?.takeIf { it in VALID_WEIGHT_PROFILES }?.lowercase(Locale.US)
                 if (rawProfile != null && profile == null) return invalid("Invalid weight profile")
-                mod = (obj["modifier_pct"] as? JsonPrimitive)?.intOrNull?.coerceIn(0, 100)
+                // Given but not a whole number: refused, never taken as the current modifier.
+                mod = obj["modifier_pct"]?.takeIf { it !is JsonNull }?.let { raw ->
+                    ((raw as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull ?: return invalid("Invalid modifier_pct"))
+                        .coerceIn(0, 100)
+                }
                 weightLb = repo.uiStateFlow.value.weightLimits.clamp(w!!)
             }
             if (accessory == null && weightLb == null) return invalid("A step load needs an accessory or a weight_lb")
-            val userId = (obj["userId"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+            // Given but not a lifter id: refused, never taken as the lifter active now.
+            val userId = obj["userId"]?.takeIf { it !is JsonNull }?.let { raw ->
+                (raw as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { it.isNotEmpty() }
+                    ?: return invalid("Invalid userId")
+            }
             repo.applyRemoteStepLoad(id, accessory, weightLb, profile, mod, userId, ::reply)
         }
 
