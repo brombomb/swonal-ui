@@ -1249,6 +1249,9 @@ export function useSwonalState() {
       // The lifter finishing: the kiosk drops the attachment asked for below if another lifter is active by then.
       const lifterId = activeUser?.id;
       sendWs({ type: 'skip_rest_timer' });
+      // This workout's PRs, taken before the finish is out: a set logged meanwhile (voice, auto-log) into a new
+      // session is that session's, and stays for its own summary.
+      const prsAtFinish = [...sessionPrsRef.current];
       let completed: WorkoutSession | null = null;
       if (sessionId) {
         setBusy('finish');
@@ -1278,8 +1281,8 @@ export function useSwonalState() {
       }
       // Settled for every finish the server took, also one this client moved on from: its PRs never show in a
       // later workout's summary, and the routine list gets its last-done date.
-      const sessionPrs = [...sessionPrsRef.current];
-      sessionPrsRef.current = [];
+      const sessionPrs = prsAtFinish;
+      sessionPrsRef.current = sessionPrsRef.current.filter((p) => !prsAtFinish.includes(p));
       if (completed) setTemplates((prev) => applyCompletedSession(prev, completed));
       // Finished, but this client moved on meanwhile (another workout or exercise): leave what it shows alone.
       if (seq !== workoutStartSeqRef.current) return true;
