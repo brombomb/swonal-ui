@@ -108,16 +108,23 @@ class WorkoutDetailQueriesDbTest {
         rebuildPrLog()
         // Another writer deletes the PR set right after the detail reads the lifter's sets.
         var writer: Thread? = null
+        var lockedAtHook = false
+        var deleted: HistoryEditStatus? = null
         db.afterWorkoutDetailSetsForTest = {
             db.afterWorkoutDetailSetsForTest = null
-            writer = Thread { runBlocking { db.deleteHistorySet("a1", activeSessionId = null) } }.apply { start(); join(500) }
+            // The detail must still hold the lock here, whatever the writer's scheduling.
+            lockedAtHook = db.dbMutex.isLocked
+            writer = Thread { deleted = runBlocking { db.deleteHistorySet("a1", activeSessionId = null) }.status }
+                .apply { start(); join(500) }
         }
         val d = try {
             detail("w1")!!
         } finally {
             db.afterWorkoutDetailSetsForTest = null
         }
-        writer?.join(5_000)
+        writer!!.join(5_000)
+        assertTrue(lockedAtHook)
+        assertEquals(HistoryEditStatus.DONE, deleted)
         val shown = d.exercises.flatMap { it.sets }.any { it.id == "a1" }
         assertEquals(shown, d.exercises.any { "a1" in it.prSetIds })
         assertEquals(if (shown) 1 else 0, d.prCount)
