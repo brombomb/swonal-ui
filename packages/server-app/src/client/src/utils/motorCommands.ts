@@ -99,7 +99,7 @@ export const STEP_LOAD_REFUSED_WEIGHT_ON =
   "The weight was on, so this step's attachment, weight or both were not loaded. Turn the weight off and set them yourself before lifting.";
 /** As STEP_LOAD_REFUSED_WEIGHT_ON, for an app-made load refused because the motor was reconnecting. */
 export const STEP_LOAD_REFUSED_LINK_LOST =
-  "The motor was reconnecting, so this step's attachment, weight or both were not loaded. Once it is back, set them yourself before lifting.";
+  "The motor was reconnecting, so this step's attachment, weight or both were not loaded. Once it is back, with the weight off, set them yourself before lifting.";
 /**
  * Whether a step change clears a step-load refusal's notice kept until the step changes. [noticeLoadSeq]: how many
  * app loads this client had sent when the notice came; [loadSeqAtLastStepChange]: how many it had sent when the step
