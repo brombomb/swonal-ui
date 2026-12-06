@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import com.swonal.kiosk.db.ExerciseCatalog
 import com.swonal.kiosk.db.history.prEventsForSession
 import com.swonal.kiosk.model.PrHit
+import com.swonal.kiosk.model.SetLogResponse
 import com.swonal.kiosk.model.WsInboundMessage
 import com.swonal.kiosk.ui.history.PrCelebration
 import androidx.sqlite.execSQL
@@ -17,6 +18,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -404,6 +407,7 @@ class CompanionPrCelebrationTest {
             repo.beforePutBackUiForTest = null
             repo.afterFinishWorkoutForTest = null
             repo.completedPrHitsForTest = null
+            repo.beforeWorkoutPrReadForTest = null
             collector.cancel()
             scope.cancel()
             tempDir.deleteRecursively()
@@ -540,5 +544,36 @@ class CompanionPrCelebrationTest {
             assertTrue(companionSet(110.0).newPr)
             assertEquals(listOf("Bench Press"), kioskFinish().prHits.map { it.exerciseName })
             assertEquals(listOf("Bench Press"), withTimeout(10_000) { published.await() }.map { it.exerciseName })
+        }
+
+    @Test
+    fun `a companion PR saved to a workout after it completed is in neither its summary nor its publish`() =
+        withWorkout("after-completion") {
+            val published = CompletableDeferred<List<PrHit>>()
+            repo.completedPrHitsForTest = { id, hits -> if (id == sessionId) published.complete(hits) }
+            // A PR committed before the completion counts.
+            val before = companionSet(110.0)
+            assertTrue(before.newPr)
+            pinToSecond(repo, before.setLog.id, 2) // so the later set replays after it
+            // The companion saves a heavier set to the finished workout once its completion is
+            // saved, before either read of its PRs (the summary's and the publish's) runs.
+            val lateLogged = Mutex()
+            var late: SetLogResponse? = null
+            repo.beforeWorkoutPrReadForTest = { id ->
+                lateLogged.withLock {
+                    if (id == sessionId && late == null) {
+                        late = repo.localEngine.logSet(sessionId = sessionId, userId = alex, exerciseId = bench,
+                            setNumber = 1, mode = "standard", weightLb = 120.0, repsCompleted = 8, restSeconds = 0)
+                    }
+                }
+            }
+            val summary = kioskFinish()
+            val hits = withTimeout(10_000) { published.await() }
+            repo.beforeWorkoutPrReadForTest = null
+            assertTrue(late!!.newPr, "the late set was not a PR")
+            assertTrue(workoutPrs(repo, sessionId).any { it.setLogId == late!!.setLog.id }, "the late PR is not in the PR log")
+            // The summary and the publish list the same PRs: the completed workout's, not the late one.
+            assertEquals(listOf(110.0), summary.prHits.map { it.weightLb })
+            assertEquals(listOf(110.0), hits.map { it.weightLb })
         }
 }

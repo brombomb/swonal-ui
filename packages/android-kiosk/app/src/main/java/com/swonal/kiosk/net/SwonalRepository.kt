@@ -481,8 +481,8 @@ class SwonalRepository(
 
     private fun handleLocalSessionCompleted(completed: WorkoutSession) {
         scope.launch {
-            // Read once its completion is saved: every set saved to it by then is in it.
-            val sessionPrHits = workoutPrHits(completed.id)
+            // The PRs of the sets its completion saved, as the summary lists them.
+            val sessionPrHits = workoutPrHits(completed)
             completedPrHitsForTest?.invoke(completed.id, sessionPrHits)
             // Partner mode: publish only the completing lifter's own PRs, as with their sets.
             val prLabels = sessionPrHits.ownedBy(completed.userId).map {
@@ -499,16 +499,30 @@ class SwonalRepository(
     }
 
     /**
-     * The PRs set in workout [sessionId], from the PR log (`pr_events`): those of every set saved to it,
-     * the kiosk's own or a client's, each with its lifter. Empty if the read fails.
+     * The PRs set in the [completed] workout, from the PR log (`pr_events`): those of the sets its
+     * completion saved ([WorkoutSession.setLogs]), the kiosk's own or a client's, each with its lifter.
+     * A set saved to it after it completed isn't in its totals, so its PR isn't listed either.
+     * Empty (and logged) if the read fails: the summary and the publish go ahead without PRs.
      */
-    private suspend fun workoutPrHits(sessionId: String): List<PrHit> = runCatching {
-        val names = _uiStateFlow.value.exercises.associate { it.id to it.name }
-        localDb.prEventsForSession(sessionId).filterNot { it.isFirst }.mapNotNull { ev ->
-            val name = names[ev.exerciseId] ?: localDb.getExerciseById(ev.exerciseId)?.name ?: return@mapNotNull null
-            PrHit(name, Units.estimateEpley1Rm(ev.weightLb, ev.reps), ev.weightLb, ev.reps, userId = ev.userId, sessionId = sessionId)
+    private suspend fun workoutPrHits(completed: WorkoutSession): List<PrHit> {
+        val sessionId = completed.id
+        beforeWorkoutPrReadForTest?.invoke(sessionId)
+        val setIds = completed.setLogs.mapTo(HashSet()) { it.id }
+        return runCatching {
+            val names = _uiStateFlow.value.exercises.associate { it.id to it.name }
+            localDb.prEventsForSession(sessionId).filter { !it.isFirst && it.setLogId in setIds }.mapNotNull { ev ->
+                val name = names[ev.exerciseId] ?: localDb.getExerciseById(ev.exerciseId)?.name ?: return@mapNotNull null
+                PrHit(name, Units.estimateEpley1Rm(ev.weightLb, ev.reps), ev.weightLb, ev.reps, userId = ev.userId, sessionId = sessionId)
+            }
+        }.getOrElse { t ->
+            runCatching { android.util.Log.w("SwonalRepo", "Reading workout $sessionId's PRs failed: ${t.message}", t) }
+            emptyList()
         }
-    }.getOrDefault(emptyList())
+    }
+
+    /** Unit tests only: runs just before a finished workout's PRs are read ([workoutPrHits]). */
+    @Volatile
+    internal var beforeWorkoutPrReadForTest: (suspend (sessionId: String) -> Unit)? = null
 
     /** Unit tests only: the PRs a completed workout publishes ([handleLocalSessionCompleted]). */
     @Volatile
@@ -7780,8 +7794,8 @@ class SwonalRepository(
                     }
                 }
             }
-            // Its PRs, read once its completion is saved: those of every set saved to it by then.
-            _effectsFlow.tryEmit(KioskEffect.ShowWorkoutSummary.forOwner(completed, workoutPrHits(completed.id)))
+            // Its PRs: those of the sets its completion saved.
+            _effectsFlow.tryEmit(KioskEffect.ShowWorkoutSummary.forOwner(completed, workoutPrHits(completed)))
         }
         afterFinishWorkoutForTest?.invoke()
     }
