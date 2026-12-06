@@ -14,10 +14,24 @@ android {
         applicationId = "com.swonal.wear"
         minSdk = 28
         targetSdk = 35
-        versionCode = 10000
-        versionName = "1.0.0"
+        val propVersionCode = (project.findProperty("swonalVersionCode") as String?)?.toIntOrNull()
+        val propVersionName = (project.findProperty("swonalVersionName") as String?)?.trim()?.takeIf { it.isNotEmpty() }
+        versionCode = propVersionCode ?: 10000
+        versionName = propVersionName ?: "1.0.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    signingConfigs {
+        val ksPath = System.getenv("SWONAL_KEYSTORE_PATH")
+        if (!ksPath.isNullOrBlank()) {
+            create("release") {
+                storeFile = file(ksPath)
+                storePassword = System.getenv("SWONAL_KEYSTORE_PASSWORD") ?: ""
+                keyAlias = System.getenv("SWONAL_KEY_ALIAS") ?: "swonal"
+                keyPassword = System.getenv("SWONAL_KEY_PASSWORD") ?: ""
+            }
+        }
     }
 
     buildTypes {
@@ -31,6 +45,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 
