@@ -149,6 +149,27 @@ export interface TelemetryFrame {
   snapshot?: boolean;
 }
 
+/**
+ * A kiosk's answer to this client's step_load (the next step's attachment and weight): sent now, owed until the
+ * weight is off, or not loaded (superseded by a newer load, dropped, or refused).
+ */
+export interface StepLoadStatus {
+  type: 'step_load_status';
+  id: string | null;
+  state: 'sent' | 'owed' | 'superseded' | 'dropped' | 'refused';
+  // LOCKED: a locked kiosk sends no load. SET_UNLOGGED: the kiosk holds a step load while the set it shows has
+  // reps not logged.
+  reason?:
+    | 'ENGAGED'
+    | 'LINK_LOST'
+    | 'NO_MOTOR'
+    | 'USER_CHANGED'
+    | 'INVALID'
+    | 'LOCKED'
+    | 'SET_UNLOGGED';
+  message: string;
+}
+
 export interface SafetyEvent {
   reason: string;
   delta?: number;
