@@ -172,6 +172,22 @@ class LastTimeQueriesTest {
     }
 
     @Test
+    fun `the last workout is the one that started last, not the one with the newest set`() = runBlocking {
+        val earlier = workout(alex, 20)
+        val late = set(earlier, alex, 60.0, 10)
+        val later = workout(alex, 21)
+        set(later, alex, 65.0, 8)
+        // A set of the earlier workout timed after the later one began (overlapping workouts on
+        // two kiosks, say): the later workout is still last time, as its date says.
+        exec("UPDATE set_logs SET timestamp = '2026-11-22T09:00:00.000Z' WHERE id = '$late'")
+
+        val lt = lastTime(alex, null)!!
+        assertEquals(later, lt.sessionId)
+        assertEquals("2026-11-21T15:00:00.000Z", lt.startedAt)
+        assertEquals(listOf(65.0 to 8), lt.pairs())
+    }
+
+    @Test
     fun `a set with no lifter belongs to its workout's owner`() = runBlocking {
         val w = workout(alex, 20)
         val s = set(w, alex, 60.0, 10)
