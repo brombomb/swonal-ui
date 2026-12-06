@@ -8578,13 +8578,13 @@ class SwonalRepository(
     @Volatile
     internal var beforeFinishCompletionForTest: (suspend () -> Unit)? = null
 
-    /** Unit tests only: runs just before a finish takes its summary's PRs ([completedWorkoutPrHits]). */
-    @Volatile
-    internal var beforeSummaryPrReadForTest: (suspend (completed: WorkoutSession) -> Unit)? = null
-
     /** Unit tests only: runs at the end of a finish that went ahead ([finishWorkoutInternal]). */
     @Volatile
     internal var afterFinishWorkoutForTest: (() -> Unit)? = null
+
+    /** Unit tests only: runs just before a finish takes its summary's PRs ([completedWorkoutPrHits]). */
+    @Volatile
+    internal var beforeSummaryPrReadForTest: (suspend (completed: WorkoutSession) -> Unit)? = null
 
     fun addRestSeconds(extraSec: Int) {
         if (_uiStateFlow.value.authRequired) return
