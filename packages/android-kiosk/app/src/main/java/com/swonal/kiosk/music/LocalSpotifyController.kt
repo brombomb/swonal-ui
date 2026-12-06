@@ -20,6 +20,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
@@ -85,6 +88,9 @@ class LocalSpotifyController(
     @Volatile
     var rateLimitedUntilMs: Long = 0L
         private set
+
+    private val _lastSpeakerPairedAtMs = MutableStateFlow(0L)
+    val lastSpeakerPairedAtMs: StateFlow<Long> = _lastSpeakerPairedAtMs.asStateFlow()
 
     fun resetRateLimit() {
         rateLimitedUntilMs = 0L
@@ -174,6 +180,7 @@ class LocalSpotifyController(
         )
 
         val speakerStatus = provisionTonalSpeakers(accessToken, reset = false)
+        _lastSpeakerPairedAtMs.value = System.currentTimeMillis()
         scope.launch {
             delay(1800L)
             runCatching { transferPlayback(session.userId, "tonal-gym-librespot") }
