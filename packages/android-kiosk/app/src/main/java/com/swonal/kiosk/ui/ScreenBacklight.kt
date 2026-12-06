@@ -76,10 +76,12 @@ object ScreenBacklight {
     /**
      * Waking: restores the backlight first (if this sleep turned it off), then runs [then] on the
      * main thread. [then] runs at once when the backlight was never touched, and never later than
-     * [BacklightOffPolicy.RESTORE_WAIT_MS].
+     * [BacklightOffPolicy.RESTORE_WAIT_MS]. Afterwards checks the backlight again a few seconds
+     * later ([BacklightOffPolicy.WAKE_CHECK_MS]) when the restore isn't confirmed or a zero write
+     * timed out during the sleep.
      */
     fun wake(then: () -> Unit) {
-        session.incrementAndGet()
+        val id = session.incrementAndGet()
         asleep = false
         val b = backlight
         if (!armed || b == null) {
@@ -94,7 +96,22 @@ object ScreenBacklight {
             runCatching { b.restore() }.onFailure { Log.w(TAG, "backlight restore failed", it) }
             mainHandler.removeCallbacks(finish)
             mainHandler.post(finish)
+            scheduleWakeCheck(b, id, 0)
         }
+    }
+
+    /** See [BacklightOff.checkAfterWake]: a few bounded checks, dropped once a new sleep starts. */
+    private fun scheduleWakeCheck(b: BacklightOff, id: Int, index: Int) {
+        val delays = BacklightOffPolicy.WAKE_CHECK_MS
+        if (index >= delays.size) return
+        val delay = delays[index] - (if (index == 0) 0L else delays[index - 1])
+        worker.schedule({
+            if (session.get() == id && !asleep) {
+                runCatching { b.checkAfterWake(asleep = false) }
+                    .onFailure { Log.w(TAG, "backlight check after wake failed", it) }
+                scheduleWakeCheck(b, id, index + 1)
+            }
+        }, delay, TimeUnit.MILLISECONDS)
     }
 
     /** Kiosk started or resumed: if the backlight was left at 0 while not asleep, turn it back on. */
@@ -112,10 +129,9 @@ object ScreenBacklight {
 
         override fun load(): Int? = prefs.getInt(KEY, -1).takeIf { it > 0 }
 
-        override fun save(value: Int?) {
+        override fun save(value: Int?): Boolean =
             // commit(): this runs on the worker thread, and the value must be on disk before going dark.
             if (value == null) prefs.edit().remove(KEY).commit() else prefs.edit().putInt(KEY, value).commit()
-        }
 
         private companion object {
             const val KEY = "restore_value"

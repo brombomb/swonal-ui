@@ -26,9 +26,19 @@ class BacklightOff(
     private var consecutiveRootFailures = 0
     private val warned = mutableSetOf<String>()
 
-    /** Value to write back on wake; non-null only while this class holds the backlight at 0. */
+    /**
+     * Value to write back if the node reads 0. Non-null from the moment this class may have put the
+     * backlight at 0 (a zero write that worked, or one whose outcome is unknown, e.g. a timed-out
+     * `su`) until a read-back shows the backlight on again. The saved marker follows the same rule.
+     */
     var restoreValue: Int? = null
         private set
+
+    /** The last restore value, for the checks after wake ([checkAfterWake]). */
+    private var lastRestoreValue: Int? = null
+
+    /** A zero write timed out during this sleep, so it may still land late (see [BoundedShell]). */
+    private var zeroWriteMayLand = false
 
     /** Set once turning the backlight off can't work in this process (no root, no node, driver ignores 0). */
     @Volatile
@@ -40,55 +50,70 @@ class BacklightOff(
     var directReadable: Boolean? = null
         private set
 
-    val isHoldingOff: Boolean get() = restoreValue != null
+    /** True while a confirmed zero write holds the backlight off (from [turnOff] until [restore]). */
+    var isHoldingOff: Boolean = false
+        private set
 
     /** Turns the backlight off. True when the node now reads 0 and [restore] will put it back. */
     fun turnOff(): Boolean {
         if (unavailable) return false
         if (isHoldingOff) return true
         val n = findNode() ?: return false
+        zeroWriteMayLand = false
+        val planned = restoreValue ?: BacklightOffPolicy.restoreValue(n.value, n.max)
         // Marker first, so a kiosk killed right after the write still restores on its next start.
-        store.save(BacklightOffPolicy.restoreValue(n.value, n.max))
+        // Without it on disk, don't go dark at all.
+        if (!store.save(planned)) {
+            warnOnce("couldn't save the backlight restore value; keeping the dimmed screen")
+            return false
+        }
+        setRestoreValue(planned)
         val r = io.writeZero(n.path)
         if (r == null) {
-            store.save(null)
+            // Unknown outcome: the write may have run (or may still run late). Keep the marker and
+            // the restore value; restoring only writes when the node reads 0.
+            zeroWriteMayLand = true
             rootFailed("couldn't write the backlight node ${n.path}")
             return false
         }
         consecutiveRootFailures = 0
         if (r.after != 0) {
             // The driver ignored 0 (or the node can't be read back): don't leave it in an unknown state.
-            store.save(null)
             val back = BacklightOffPolicy.restoreValue(r.before, n.max)
-            if (r.after == null) io.restoreIfZero(n.path, back)
+            if (r.after == null) {
+                setRestoreValue(back)
+                store.save(back)
+                confirmRestored(io.restoreIfZero(n.path, back))
+            } else {
+                clearRestore()
+            }
             giveUp("${n.path} reads ${r.after} after writing 0; keeping the dimmed screen")
             return false
         }
-        val value = BacklightOffPolicy.restoreValue(r.before, n.max)
-        restoreValue = value
+        // Prefer the level read just now; a node already at 0 (left dark earlier) keeps the planned value.
+        val value = if (r.before != null && r.before > 0) BacklightOffPolicy.restoreValue(r.before, n.max) else planned
+        setRestoreValue(value)
         store.save(value)
+        isHoldingOff = true
         return true
     }
 
     /**
-     * Puts the backlight back if [turnOff] turned it off. Only writes when the node still reads 0,
-     * so it never overrides a value Android has written since. True if it was holding the backlight.
+     * Puts the backlight back if [turnOff] may have turned it off. Only writes when the node still
+     * reads 0, so it never overrides a value Android has written since. Keeps the restore value and
+     * the marker until a read-back shows the backlight on. True if there was something to restore.
      */
     fun restore(): Boolean {
         val value = restoreValue ?: return false
-        restoreValue = null
-        val n = node
-        if (n == null) {
-            store.save(null)
-            return true
-        }
+        isHoldingOff = false
+        val n = node ?: return false
         val after = io.restoreIfZero(n.path, value)
         if (after == null) {
-            // Keep the marker: the next kiosk start tries again (see restoreIfLeftDark).
+            // Keep the marker: the checks after wake and the next kiosk start try again.
             rootFailed("couldn't restore the backlight node ${n.path}")
         } else {
             consecutiveRootFailures = 0
-            store.save(null)
+            if (!confirmRestored(after)) warnOnce("${n.path} still reads $after after restoring it")
         }
         return true
     }
@@ -105,33 +130,80 @@ class BacklightOff(
             directReadable = v != null
             if (v != null && !BacklightOffPolicy.needsReassert(v)) return false
         }
-        val r = io.writeZero(n.path) ?: return false
+        val r = io.writeZero(n.path)
+        if (r == null) {
+            zeroWriteMayLand = true
+            return false
+        }
         val reasserted = r.before != null && BacklightOffPolicy.needsReassert(r.before)
         if (reasserted) log("backlight was rewritten to ${r.before} while asleep; set it to 0 again")
         return reasserted
     }
 
     /**
+     * A few seconds after wake (see [BacklightOffPolicy.WAKE_CHECK_MS]): if the restore isn't
+     * confirmed yet, or a zero write timed out during the sleep and may have landed after the
+     * restore, puts the backlight back if it reads 0. Nothing to do otherwise (no root call).
+     * True if it ran a root restore.
+     */
+    fun checkAfterWake(asleep: Boolean): Boolean {
+        if (asleep || isHoldingOff) return false
+        if (restoreValue == null && !zeroWriteMayLand) return false
+        val n = node ?: return false
+        val direct = io.readDirect(n.path)
+        if (direct != null && direct > 0) {
+            // Readable without root and on: nothing to do.
+            if (restoreValue != null) confirmRestored(direct)
+            return false
+        }
+        val value = restoreValue ?: lastRestoreValue ?: BacklightOffPolicy.restoreValue(null, n.max)
+        val after = io.restoreIfZero(n.path, value) ?: return true
+        if (restoreValue != null) confirmRestored(after)
+        return true
+    }
+
+    /**
      * On kiosk start or resume while not asleep: restores a backlight left at 0 (e.g. the kiosk was
      * killed while dark; the Tonal has no power button). Only uses root when this class left a
-     * marker, or when a direct (non-root) read shows 0. True if it wrote the backlight.
+     * marker (or still owes a restore), or when a direct (non-root) read shows 0. The marker is
+     * cleared only when the backlight reads on, or when the node list confirms there is no backlight
+     * node; a root failure keeps it for the next start. True if the backlight now reads on.
      */
     fun restoreIfLeftDark(asleep: Boolean): Boolean {
         if (asleep) return false
-        if (isHoldingOff) return restore()
+        if (restoreValue != null) return restore() && restoreValue == null
         val pending = store.load()
         val known = node
         val directZero = known != null && io.readDirect(known.path) == 0
         if (pending == null && !directZero) return false
         val n = findNode()
         if (n == null) {
-            store.save(null)
+            // Only a node list that worked and found nothing means there's nothing to restore.
+            if (nodeSearched) store.save(null)
             return false
         }
         val after = io.restoreIfZero(n.path, BacklightOffPolicy.restoreValue(pending, n.max)) ?: return false
+        if (after <= 0) return false
         store.save(null)
         log("backlight was left at 0 while awake; restored it to $after")
         return true
+    }
+
+    private fun setRestoreValue(value: Int) {
+        restoreValue = value
+        lastRestoreValue = value
+    }
+
+    /** Clears the restore value and the marker when [after] (a read-back) shows the backlight on. */
+    private fun confirmRestored(after: Int?): Boolean {
+        if (after == null || after <= 0) return false
+        clearRestore()
+        return true
+    }
+
+    private fun clearRestore() {
+        restoreValue = null
+        store.save(null)
     }
 
     private fun findNode(): BacklightNode? {
@@ -188,10 +260,12 @@ interface BacklightIo {
     fun readDirect(path: String): Int?
 }
 
-/** Survives a kiosk crash: the value to restore while the backlight is held at 0, else null. */
+/** Survives a kiosk crash: the value to restore while the backlight may be at 0, else null. */
 interface BacklightRestoreStore {
     fun load(): Int?
-    fun save(value: Int?)
+
+    /** True once [value] is on disk (or removed, for null). */
+    fun save(value: Int?): Boolean
 }
 
 object BacklightOffPolicy {
@@ -211,6 +285,12 @@ object BacklightOffPolicy {
 
     /** On wake, the overlay waits at most this long for the restore before it goes anyway. */
     const val RESTORE_WAIT_MS = 2_500L
+
+    /**
+     * Checks after wake (delays from the restore): a zero write that timed out during the sleep can
+     * still run late and darken the screen again, and a restore that failed gets another try.
+     */
+    val WAKE_CHECK_MS: List<Long> = listOf(3_000L, 10_000L)
 
     /** Bound for each root command. */
     const val ROOT_TIMEOUT_MS = 2_000L

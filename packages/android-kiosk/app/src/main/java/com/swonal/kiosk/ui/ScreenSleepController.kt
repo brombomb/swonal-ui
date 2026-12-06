@@ -28,6 +28,7 @@ import com.swonal.kiosk.theme.SwonalPalette
 import com.swonal.kiosk.theme.SwonalThemeTokens
 import com.swonal.kiosk.util.IdleActivityTracker
 import com.swonal.kiosk.util.ScreenSleepPolicy
+import com.swonal.kiosk.util.SleepEngageGate
 import com.swonal.kiosk.util.WeightOffConfirmation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -67,6 +68,9 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
         activity.getSystemService(Context.POWER_SERVICE) as PowerManager
 
     private var warningDialog: ScreenSleepWarningDialog? = null
+
+    /** Keeps engaging blocked while an overlay is on screen, including while it waits to go on wake. */
+    private val engageGate = SleepEngageGate { app.repository.setEngageBlockedWhileAsleep(it) }
     private var blankOverlay: ScreenBlankOverlay? = null
     private var cableBaselineLeft: Double? = null
     private var cableBaselineRight: Double? = null
@@ -100,7 +104,7 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
         // request is stale: give up instead of blanking or touching the block again.
         if (generation != stopGeneration) return "Can't sleep right now"
         if (confirmation != WeightOffConfirmation.Result.CONFIRMED_OFF) {
-            if (blankOverlay == null) repo.setEngageBlockedWhileAsleep(false)
+            if (blankOverlay == null) engageGate.releaseWithoutOverlay()
             return if (confirmation == WeightOffConfirmation.Result.STILL_ENGAGED) {
                 "Tonal still reports weight engaged, so it won't sleep. Press WEIGHT OFF and try again."
             } else {
@@ -111,13 +115,13 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
         if (activity.isFinishing || activity.isDestroyed ||
             !activity.lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
         ) {
-            repo.setEngageBlockedWhileAsleep(false)
+            engageGate.releaseWithoutOverlay()
             return "Can't sleep right now"
         }
         dismissWarning()
         if (blankOverlay == null) blankScreen()
         if (blankOverlay == null) {
-            repo.setEngageBlockedWhileAsleep(false)
+            engageGate.releaseWithoutOverlay()
             return "Couldn't turn the screen off"
         }
         // The tap on "Sleep" was the last activity; anything noted after this point wakes up.
@@ -307,22 +311,28 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
             IdleActivityTracker.noteActivity()
             return
         }
-        app.repository.setEngageBlockedWhileAsleep(true)
+        engageGate.overlayShown()
         ScreenBacklight.sleep(activity, enabled = app.prefs.screenSleepBacklightOff)
     }
 
     /**
      * Restores the backlight (if Sleep turned it off), then removes the blank overlay (restoring
      * brightness), and restarts the idle countdown. The overlay stays up, swallowing touches,
-     * until the backlight is back (at most [com.swonal.kiosk.util.BacklightOffPolicy.RESTORE_WAIT_MS]).
+     * until the backlight is back (at most [com.swonal.kiosk.util.BacklightOffPolicy.RESTORE_WAIT_MS]),
+     * and engaging stays blocked until it's gone: the overlay hides WEIGHT OFF.
      */
     private fun wake() {
         manualSleepStartedMs = null
-        app.repository.setEngageBlockedWhileAsleep(false)
-        val overlay = blankOverlay ?: return
+        val overlay = blankOverlay
+        if (overlay == null) {
+            engageGate.releaseWithoutOverlay()
+            return
+        }
         blankOverlay = null
+        val token = engageGate.wakeStarted()
         ScreenBacklight.wake {
             runCatching { if (overlay.isShowing) overlay.dismiss() }
+            engageGate.overlayDismissed(token)
         }
         IdleActivityTracker.noteActivity()
     }

@@ -19,6 +19,14 @@ class BacklightOffTest {
         var directWorks = false
         /** A driver with a floor: writing 0 leaves this value instead. */
         var floor: Int? = null
+        /** The zero write's `su` times out (returns null); [writeBeforeTimeout] says whether 0 was written. */
+        var writeTimesOut = false
+        var writeBeforeTimeout = true
+        /** The node can't be read back after writing 0. */
+        var afterUnreadable = false
+        /** Restore commands fail (null), or run but the driver keeps the node at 0. */
+        var restoreFails = false
+        var restoreIgnored = false
         val calls = mutableListOf<String>()
 
         override fun listNodes(): List<BacklightNode>? {
@@ -30,15 +38,19 @@ class BacklightOffTest {
         override fun writeZero(path: String): BacklightWrite? {
             calls += "zero"
             if (!rootWorks) return null
+            if (writeTimesOut) {
+                if (writeBeforeTimeout && path in nodes) nodes[path] = 0
+                return null
+            }
             val before = nodes[path] ?: return BacklightWrite(null, null)
             nodes[path] = floor ?: 0
-            return BacklightWrite(before, nodes[path])
+            return BacklightWrite(before, if (afterUnreadable) null else nodes[path])
         }
 
         override fun restoreIfZero(path: String, value: Int): Int? {
             calls += "restore:$value"
-            if (!rootWorks) return null
-            if (nodes[path] == 0) nodes[path] = value
+            if (!rootWorks || restoreFails) return null
+            if (nodes[path] == 0 && !restoreIgnored) nodes[path] = value
             return nodes[path]
         }
 
@@ -48,9 +60,12 @@ class BacklightOffTest {
     }
 
     private class FakeStore(var value: Int? = null) : BacklightRestoreStore {
+        var saveWorks = true
         override fun load(): Int? = value
-        override fun save(value: Int?) {
+        override fun save(value: Int?): Boolean {
+            if (!saveWorks) return false
             this.value = value
+            return true
         }
     }
 
@@ -292,5 +307,163 @@ class BacklightOffTest {
         assertTrue(b.restoreIfLeftDark(asleep = false))
         assertEquals(10, io.nodes[led])
         assertFalse(b.isHoldingOff)
+    }
+
+    // --- unknown outcomes keep the recovery state (review round 1) --------------------------
+
+    @Test
+    fun `a restore value that can't be saved keeps the dimmed screen`() {
+        val io = FakeIo(mutableMapOf(led to 10))
+        val store = FakeStore().apply { saveWorks = false }
+        val b = blanker(io, store)
+        assertFalse(b.turnOff())
+        assertFalse("zero" in io.calls, "never goes dark without the marker on disk")
+        assertEquals(10, io.nodes[led])
+        assertNull(b.restoreValue)
+    }
+
+    @Test
+    fun `a timed-out zero write keeps the marker and the restore value, and wake restores`() {
+        val io = FakeIo(mutableMapOf(led to 10)).apply { writeTimesOut = true }
+        val store = FakeStore()
+        val b = blanker(io, store)
+        assertFalse(b.turnOff())
+        assertEquals(0, io.nodes[led], "the write ran before the timeout")
+        assertEquals(10, store.value)
+        assertEquals(10, b.restoreValue)
+        assertFalse(b.isHoldingOff, "not confirmed, so no re-checks while asleep")
+
+        assertTrue(b.restore())
+        assertEquals(10, io.nodes[led])
+        assertNull(store.value)
+        assertNull(b.restoreValue)
+    }
+
+    @Test
+    fun `a timed-out zero write that never ran leaves a lit screen alone and clears on wake`() {
+        val io = FakeIo(mutableMapOf(led to 10)).apply {
+            writeTimesOut = true
+            writeBeforeTimeout = false
+        }
+        val store = FakeStore()
+        val b = blanker(io, store)
+        assertFalse(b.turnOff())
+        assertEquals(10, store.value)
+        assertTrue(b.restore())
+        assertEquals(10, io.nodes[led])
+        assertNull(store.value)
+    }
+
+    @Test
+    fun `an unreadable read-back with a failed rollback keeps the marker for the next start`() {
+        val io = FakeIo(mutableMapOf(led to 10)).apply {
+            afterUnreadable = true
+            restoreFails = true
+        }
+        val store = FakeStore()
+        val b = blanker(io, store)
+        assertFalse(b.turnOff())
+        assertTrue(b.unavailable)
+        assertEquals(10, store.value)
+        assertEquals(10, b.restoreValue)
+
+        io.restoreFails = false
+        assertTrue(b.restoreIfLeftDark(asleep = false))
+        assertEquals(10, io.nodes[led])
+        assertNull(store.value)
+        assertNull(b.restoreValue)
+    }
+
+    @Test
+    fun `an unreadable read-back with a rollback that reads on clears the marker`() {
+        val io = FakeIo(mutableMapOf(led to 10)).apply { afterUnreadable = true }
+        val store = FakeStore()
+        val b = blanker(io, store)
+        assertFalse(b.turnOff())
+        assertEquals(10, io.nodes[led])
+        assertNull(store.value)
+        assertNull(b.restoreValue)
+    }
+
+    @Test
+    fun `a restore that reads back 0 keeps the marker, and the check after wake retries`() {
+        val io = FakeIo(mutableMapOf(led to 10))
+        val store = FakeStore()
+        val b = blanker(io, store)
+        assertTrue(b.turnOff())
+        io.restoreIgnored = true
+        assertTrue(b.restore())
+        assertEquals(0, io.nodes[led])
+        assertEquals(10, store.value, "0 isn't a confirmed restore")
+        assertEquals(10, b.restoreValue)
+
+        io.restoreIgnored = false
+        assertTrue(b.checkAfterWake(asleep = false))
+        assertEquals(10, io.nodes[led])
+        assertNull(store.value)
+        assertNull(b.restoreValue)
+    }
+
+    @Test
+    fun `on start, a restore that reads back 0 keeps the marker`() {
+        val io = FakeIo(mutableMapOf(led to 0)).apply { restoreIgnored = true }
+        val store = FakeStore(10)
+        assertFalse(blanker(io, store).restoreIfLeftDark(asleep = false))
+        assertEquals(10, store.value)
+    }
+
+    @Test
+    fun `on start, a failed node lookup keeps the marker, a confirmed missing node clears it`() {
+        val failing = FakeIo(mutableMapOf(led to 0)).apply { rootWorks = false }
+        val kept = FakeStore(10)
+        val b = blanker(failing, kept)
+        assertFalse(b.restoreIfLeftDark(asleep = false))
+        assertEquals(10, kept.value, "root timed out: try again next start")
+        failing.rootWorks = true
+        assertTrue(b.restoreIfLeftDark(asleep = false), "a later start retries")
+        assertEquals(10, failing.nodes[led])
+        assertNull(kept.value)
+
+        val cleared = FakeStore(10)
+        assertFalse(blanker(FakeIo(mutableMapOf()), cleared).restoreIfLeftDark(asleep = false))
+        assertNull(cleared.value)
+    }
+
+    @Test
+    fun `a zero write that times out while asleep and lands after wake is undone by the check after wake`() {
+        val io = FakeIo(mutableMapOf(led to 10))
+        val store = FakeStore()
+        val b = blanker(io, store)
+        assertTrue(b.turnOff())
+        io.nodes[led] = 10 // Android rewrote it while asleep
+        io.writeTimesOut = true
+        io.writeBeforeTimeout = false // the re-check's write hangs and runs later
+        assertFalse(b.recheck(stillAsleep = true))
+
+        assertTrue(b.restore()) // wake: reads 10, nothing to write
+        assertNull(store.value)
+        io.nodes[led] = 0 // the late write lands after the restore
+        assertTrue(b.checkAfterWake(asleep = false))
+        assertEquals(10, io.nodes[led])
+    }
+
+    @Test
+    fun `the check after wake makes no root call when nothing is owed, and never runs while asleep`() {
+        val io = FakeIo(mutableMapOf(led to 10))
+        val b = blanker(io)
+        assertTrue(b.turnOff())
+        assertFalse(b.checkAfterWake(asleep = true))
+        assertTrue(b.restore())
+        val calls = io.rootCalls
+        assertFalse(b.checkAfterWake(asleep = false))
+        assertEquals(calls, io.rootCalls)
+    }
+
+    @Test
+    fun `the checks after wake are few and bounded`() {
+        val delays = BacklightOffPolicy.WAKE_CHECK_MS
+        assertTrue(delays.size in 1..3)
+        assertEquals(delays.sorted(), delays)
+        assertTrue(delays.last() <= 30_000L)
     }
 }
