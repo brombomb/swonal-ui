@@ -1,5 +1,6 @@
 package com.swonal.kiosk.db.history
 
+import androidx.sqlite.SQLiteConnection
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.history.HistoryCalendar
@@ -82,8 +83,12 @@ suspend fun SwonalDatabase.historyWorkouts(userId: String, fromMs: Long, untilMs
 }
 
 /** The lifter's live sets in one workout, in the order they were logged. */
-suspend fun SwonalDatabase.historyWorkoutSets(sessionId: String, userId: String): List<HistorySet> = withDb { c ->
-    c.prepare(
+suspend fun SwonalDatabase.historyWorkoutSets(sessionId: String, userId: String): List<HistorySet> =
+    withDb { c -> historyWorkoutSetsUnlocked(c, sessionId, userId) }
+
+/** [historyWorkoutSets] on a connection the caller already holds (under dbMutex). */
+internal fun SwonalDatabase.historyWorkoutSetsUnlocked(c: SQLiteConnection, sessionId: String, userId: String): List<HistorySet> {
+    return c.prepare(
         """
         SELECT sl.id, sl.session_id, sl.exercise_id, ex.name, ex.muscle_group, ex.accessory,
                sl.set_number, sl.mode, sl.weight_lb, sl.reps_completed, sl.volume_lb, ${utcIso("sl.timestamp")}
