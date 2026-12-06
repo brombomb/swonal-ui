@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { prisma } from '../db';
+import { effectiveSides } from '../utils/exerciseFields';
 import { estimateOneRepMaxLb, formatWeight, WeightUnit } from '../utils/units';
 import {
   computeOverloadSuggestion,
@@ -110,6 +111,13 @@ const NOTES = {
     'and any setup, not just rest. plannedRestSeconds is the routine\'s rest.',
   repsInReserve:
     'rir (reps in reserve) is reserved for a future per-set estimate (e.g. from rep speed); absent until one exists.',
+  sides:
+    'sides appears on alternating and one-side exercises (absent = together). Alternating reps are the total for ' +
+    'both sides. A one-side set is one side; swonal does not record which, so a move programmed as two items ' +
+    '(one per side) shows as one exercise with each set number twice. A one-side set logged with about twice its ' +
+    'target (1.8x or more) likely covers both sides in one step: it carries likelyBothSides: true, its ' +
+    'lastSetSignal.reading says so, and it is left out of the too-easy signals (extraReps, repsVsTarget.over and ' +
+    'the effortSummary\'s extra-rep notes). Don\'t read it as too easy.',
 };
 
 type PlanSource = 'set' | 'routine' | 'routine-edited-later' | 'routine-deleted' | 'routine-unreadable' | 'none';
@@ -305,6 +313,19 @@ function bumpText(lb: number, unit: WeightUnit): string {
   return unit === 'KG' ? `+${formatWeight(lb, 'KG')} kg (${lb} lb)` : `+${lb} lb`;
 }
 
+/** At or above this share of a one-side target, a set likely covers both sides in one step. */
+const BOTH_SIDES_RATIO = 1.8;
+
+/**
+ * A one-side step is ONE side, so a set logged at about twice its target most likely covers both sides
+ * in one step (the count reaches the target halfway). Such a set is not a "too easy" signal.
+ */
+export function likelyBothSides(sides: string | undefined, reps: number, targetReps: number | null): boolean {
+  return sides === 'one-side' && targetReps !== null && targetReps >= 1 && reps >= targetReps * BOTH_SIDES_RATIO;
+}
+
+const BOTH_SIDES_READING = 'likely both sides in one step (about twice the one-side target), not too easy';
+
 function extraRepsReading(extra: number): string {
   if (extra >= 2) return 'likely too easy';
   if (extra === 1) return 'a bit easy';
@@ -354,7 +375,7 @@ export async function getWorkoutHistory(params: {
     take: limit,
     include: {
       template: true,
-      setLogs: { include: { exercise: { select: { name: true } } } },
+      setLogs: { include: { exercise: { select: { name: true, sides: true, unilateral: true } } } },
     },
   });
 
@@ -388,6 +409,7 @@ export async function getWorkoutHistory(params: {
     const sets = session.setLogs.filter((l) => isLifters(l, user.id)).sort(byTime);
     const setIds = new Set(sets.map((s) => s.id));
     const nameOf = new Map(session.setLogs.map((l) => [l.exerciseId, l.exercise.name]));
+    const sidesOf = new Map(session.setLogs.map((l) => [l.exerciseId, effectiveSides(l.exercise)]));
 
     // ---- Plan ----
     let routinePlanSource: PlanSource = 'none';
@@ -423,6 +445,7 @@ export async function getWorkoutHistory(params: {
       planned?: false;
       rpe?: number;
       rir?: number;
+      likelyBothSides?: true;
     };
     const perSet = sets.map((s) => {
       const step = matches.get(s.id);
@@ -437,7 +460,9 @@ export async function getWorkoutHistory(params: {
       if (!fromSet && !step && steps.length > 0) o.planned = false;
       if (s.rpe !== null) o.rpe = s.rpe;
       if (rir !== null) o.rir = rir;
-      return { row: s, step, targetReps, targetWeightLb, out: o };
+      const bothSides = likelyBothSides(sidesOf.get(s.exerciseId), s.repsCompleted, targetReps);
+      if (bothSides) o.likelyBothSides = true;
+      return { row: s, step, targetReps, targetWeightLb, bothSides, out: o };
     });
     const planSource: PlanSource | 'mixed' =
       planSources.size === 0
@@ -508,21 +533,22 @@ export async function getWorkoutHistory(params: {
       let lastSetSignal: Record<string, unknown> | null = null;
       if (lastPlan.targetReps !== null) {
         const extra = last.repsCompleted - lastPlan.targetReps;
-        const reading = extraRepsReading(extra);
+        const reading = lastPlan.bothSides ? BOTH_SIDES_READING : extraRepsReading(extra);
         lastSetSignal = {
           reps: last.repsCompleted,
           targetReps: lastPlan.targetReps,
           extraReps: extra,
           reading,
+          ...(lastPlan.bothSides ? { likelyBothSides: true } : {}),
           ...(lastPlan.out.rir !== undefined ? { rir: lastPlan.out.rir } : {}),
         };
-        if (extra > 0) {
+        if (extra > 0 && !lastPlan.bothSides) {
           lastSetNotes.push(
             `${name} last set ${last.repsCompleted}/${lastPlan.targetReps}: ${plural(extra, 'extra rep')}, ${reading}`
           );
         }
       }
-      const over = mine.filter((p) => p.targetReps !== null && p.row.repsCompleted > p.targetReps);
+      const over = mine.filter((p) => !p.bothSides && p.targetReps !== null && p.row.repsCompleted > p.targetReps);
 
       for (let i = 1; i < rows.length; i += 1) {
         if (rows[i].weightLb < rows[i - 1].weightLb - 0.25 && rows[i].repsCompleted > 0) {
@@ -532,9 +558,11 @@ export async function getWorkoutHistory(params: {
       }
 
       const plannedForExercise = steps.filter((s) => s.exerciseId === exerciseId).length;
+      const sides = sidesOf.get(exerciseId);
       return {
         name,
         exerciseId,
+        ...(sides && sides !== 'together' ? { sides } : {}),
         setsDone: rows.length,
         ...(plannedForExercise ? { setsPlanned: plannedForExercise } : {}),
         sets: mine.map((p) => p.out),
@@ -559,7 +587,8 @@ export async function getWorkoutHistory(params: {
     const compared = perSet.filter((p) => p.targetReps !== null);
     const hit = compared.filter((p) => p.row.repsCompleted >= (p.targetReps as number));
     const short = compared.filter((p) => p.row.repsCompleted < (p.targetReps as number));
-    const overSets = compared.filter((p) => p.row.repsCompleted > (p.targetReps as number));
+    const bothSidesSets = compared.filter((p) => p.bothSides);
+    const overSets = compared.filter((p) => !p.bothSides && p.row.repsCompleted > (p.targetReps as number));
     const weighed = perSet.filter((p) => p.targetWeightLb !== null);
     const lighter = weighed.filter((p) => p.row.weightLb < (p.targetWeightLb as number) - 0.25);
     const heavier = weighed.filter((p) => p.row.weightLb > (p.targetWeightLb as number) + 0.25);
@@ -595,6 +624,14 @@ export async function getWorkoutHistory(params: {
       if (overSets.length) {
         const extra = overSets.reduce((a, p) => a + p.row.repsCompleted - (p.targetReps as number), 0);
         parts.push(`${plural(overSets.length, 'set')} went past target (+${plural(extra, 'rep')})`);
+      }
+      if (bothSidesSets.length) {
+        const which = bothSidesSets
+          .slice(0, 3)
+          .map((p) => `${nameOf.get(p.row.exerciseId)} set ${p.row.setNumber}: ${p.row.repsCompleted}/${p.targetReps}`);
+        parts.push(
+          `${plural(bothSidesSets.length, 'one-side set')} logged at about twice target, likely both sides in one step, not too easy (${which.join('; ')}${bothSidesSets.length > 3 ? '; …' : ''})`
+        );
       }
       if (lastSetNotes.length) parts.push(lastSetNotes.join('; '));
     } else {
@@ -645,7 +682,13 @@ export async function getWorkoutHistory(params: {
         setsPlanned: steps.length || null,
         unplannedSets: unplanned,
         repsVsTarget: compared.length
-          ? { compared: compared.length, hit: hit.length, short: short.length, over: overSets.length }
+          ? {
+              compared: compared.length,
+              hit: hit.length,
+              short: short.length,
+              over: overSets.length,
+              ...(bothSidesSets.length ? { likelyBothSides: bothSidesSets.length } : {}),
+            }
           : null,
         weightVsPlan: weighed.length
           ? { compared: weighed.length, lighter: lighter.length, heavier: heavier.length }

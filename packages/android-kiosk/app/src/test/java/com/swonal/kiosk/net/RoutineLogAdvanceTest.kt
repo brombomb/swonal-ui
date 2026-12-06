@@ -2,6 +2,7 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.db.history.deleteHistoryWorkout
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.model.WorkoutTemplate
@@ -12,11 +13,14 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.File
@@ -314,6 +318,45 @@ class RoutineLogAdvanceTest {
         } finally {
             pause.release()
         }
+    }
+
+    @Test
+    fun `finish holds its workout from leaving it until it is complete`() = withRepo { repo ->
+        val (alexId, sessionId) = startRoutine(repo, sets = 3)
+        val engine = repo.localEngine
+        val heldWhenLeft = kotlinx.coroutines.CompletableDeferred<Set<String>>()
+        engine.beforeSessionStatePublishForTest = {
+            if (engine.getSessionState().activeSessionId == null) heldWhenLeft.complete(engine.activeWorkoutGuard.heldIds())
+        }
+        repo.finishWorkout()
+        assertEquals(setOf(sessionId), withTimeout(5_000) { heldWhenLeft.await() })
+        engine.beforeSessionStatePublishForTest = null
+        withTimeout(5_000) {
+            while (engine.listSessions(alexId).first { it.id == sessionId }.completedAt == null) delay(20)
+        }
+        withTimeout(5_000) {
+            while (engine.activeWorkoutGuard.heldIds().isNotEmpty()) delay(20)
+        }
+    }
+
+    @Test
+    fun `a remote finish holds its workout while it is active nowhere`() = withRepo { repo ->
+        val (alexId, sessionId) = startRoutine(repo, sets = 3)
+        val engine = repo.localEngine
+        var heldMidFinish: Set<String>? = null
+        var inProgressMidFinish: Set<String>? = null
+        repo.afterRemoteFinishCommitForTest = {
+            heldMidFinish = engine.activeWorkoutGuard.heldIds()
+            inProgressMidFinish = engine.inProgressSessionIds()
+        }
+        assertTrue(repo.completeSessionUnlessLoaded(sessionId) is SwonalRepository.RemoteFinish.Completed)
+        repo.afterRemoteFinishCommitForTest = null
+        assertEquals(null, engine.getSessionState().activeSessionId)
+        assertEquals(setOf(sessionId), heldMidFinish, "History can't delete or edit it mid-finish")
+        assertEquals(setOf(sessionId), inProgressMidFinish, "a pull treats it as in progress mid-finish")
+        assertTrue(engine.activeWorkoutGuard.heldIds().isEmpty(), "released once finished")
+        assertTrue(engine.inProgressSessionIds().isEmpty())
+        assertTrue(engine.listSessions(alexId).first { it.id == sessionId }.completedAt != null)
     }
 
     private companion object {

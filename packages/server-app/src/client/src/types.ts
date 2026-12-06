@@ -95,6 +95,14 @@ export interface SetLogEntry {
   repsCompleted: number;
   volumeLb: number;
   rpe?: number | null;
+  /** The set's own lifter (partner mode); null for an older set = the session's owner. */
+  userId?: string | null;
+  /** The routine's plan for this set; null for a free lift or a set logged before these existed. */
+  targetReps?: number | null;
+  targetWeightLb?: number | null;
+  /** 0-based block in the routine and position in its flattened steps. */
+  blockIndex?: number | null;
+  stepIndex?: number | null;
   timestamp: string;
   exercise?: {
     name: string;
@@ -139,6 +147,27 @@ export interface TelemetryFrame {
   };
   /** Set by the server on a frame replayed from its cache rather than just sent by the daemon. */
   snapshot?: boolean;
+}
+
+/**
+ * A kiosk's answer to this client's step_load (the next step's attachment and weight): sent now, owed until the
+ * weight is off, or not loaded (superseded by a newer load, dropped, or refused).
+ */
+export interface StepLoadStatus {
+  type: 'step_load_status';
+  id: string | null;
+  state: 'sent' | 'owed' | 'superseded' | 'dropped' | 'refused';
+  // LOCKED: a locked kiosk sends no load. SET_UNLOGGED: the kiosk holds a step load while the set it shows has
+  // reps not logged.
+  reason?:
+    | 'ENGAGED'
+    | 'LINK_LOST'
+    | 'NO_MOTOR'
+    | 'USER_CHANGED'
+    | 'INVALID'
+    | 'LOCKED'
+    | 'SET_UNLOGGED';
+  message: string;
 }
 
 export interface SafetyEvent {
@@ -232,6 +261,8 @@ export interface RoutineStep {
   exerciseId: string;
   /** The routine item's accessory pick, if any. */
   accessory?: AccessoryType | null;
+  /** An AUTO item: the weight depends on the lifter (Auto-Adjust), so targetWeightLb is not a fixed plan. */
+  autoWeight?: boolean;
 }
 
 export interface HomeAssistantEventRecord {

@@ -1,11 +1,439 @@
 package com.swonal.kiosk.ui.history
 
+import android.util.Log
+import android.view.Gravity
 import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.findViewTreeLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import com.swonal.kiosk.db.history.HistoryRules
+import com.swonal.kiosk.db.history.PeriodStats
+import com.swonal.kiosk.db.history.PeriodSummary
+import com.swonal.kiosk.db.history.SummaryRules
+import com.swonal.kiosk.db.history.historyPeriodSummary
+import com.swonal.kiosk.db.history.historyWeeklyStreakFor
+import com.swonal.kiosk.history.HistoryCalendar
+import com.swonal.kiosk.history.HistoryCalendar.PeriodKind
+import com.swonal.kiosk.model.Units
+import com.swonal.kiosk.theme.SwonalFonts
+import com.swonal.kiosk.ui.PressFeedback
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.GregorianCalendar
+import java.util.Locale
+import java.util.TimeZone
 
-/** Summary sub-screen (design §6). Placeholder: PR 8 replaces this file. */
-class PeriodSummaryScreen(private val kind: PeriodKind, private val anchorMs: Long) : HistoryPage {
-    override val title: String = "Summary"
+/** Summary sub-screen (design §6): one week/month opened from elsewhere in History, with arrows to step. */
+class PeriodSummaryScreen(private var kind: PeriodKind, private var anchorMs: Long?) : HistoryPage {
+    override val title: String = when (kind) {
+        PeriodKind.WEEK -> "Week summary"
+        PeriodKind.MONTH -> "Month summary"
+        PeriodKind.YEAR -> "Year summary"
+    }
+
+    /** The last panel shown; Back returns to this same object, so its period and scroll come back too. */
+    private var panel: PeriodSummaryPanel? = null
 
     override fun createView(host: HistoryHost, lifterId: String): View =
-        comingSoonView(host, title, "${kind.name.lowercase()} summary around $anchorMs.")
+        PeriodSummaryPanel(host, lifterId, kind, anchorMs, showKindToggle = false, restoreScrollY = panel?.scrollY ?: 0) { k, a ->
+            kind = k
+            anchorMs = a
+        }.also { panel = it }.root
+}
+
+/**
+ * The body shared by [SummaryTab] and [PeriodSummaryScreen]: optional Week/Month toggle, arrows,
+ * the period's numbers with their change vs the previous period, sets per muscle group, and the
+ * weekly streak. Data loads on Dispatchers.IO; a newer load (or a closed view) drops older results.
+ *
+ * [anchorMs] is any instant in the period shown; null means "the period holding now".
+ * [onChange] reports the kind/anchor the user moved to, so a tab can keep them.
+ */
+internal class PeriodSummaryPanel(
+    private val host: HistoryHost,
+    private val lifterId: String,
+    private var kind: PeriodKind,
+    private var anchorMs: Long?,
+    private val showKindToggle: Boolean,
+    /** Scroll position to restore once the first load has drawn (0 = top). */
+    private var restoreScrollY: Int = 0,
+    private val onChange: (PeriodKind, Long?) -> Unit = { _, _ -> }
+) {
+    private val ctx = host.context
+    private val p = host.palette
+    private val density = ctx.resources.displayMetrics.density
+    private val tz: TimeZone = TimeZone.getDefault()
+    private var generation = 0
+
+    /** The week start the shown summary was built with; compared on every emission, so no change is missed. */
+    private var loadedWeekStart = 0
+
+    /** The period currently displayed on screen; navigation steps relative to this period until refreshed. */
+    private var displayedPeriod: HistoryCalendar.Period? = null
+
+    /** The lifter's week start as the repository has it now (sync can change it while History is open). */
+    private val weekStart: Int
+        get() = HistoryCalendar.resolveWeekStart(host.repo.uiStateFlow.value.users.firstOrNull { it.id == lifterId }?.weekStart)
+
+    private val unit: String
+        get() = host.repo.uiStateFlow.value.let { ui -> ui.users.firstOrNull { it.id == lifterId }?.weightUnit ?: ui.activeUnit }
+
+    private val controls = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+    }
+    private val body = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+
+    private val scroller = ScrollView(ctx)
+
+    /**
+     * Where the user has scrolled to, so a page shown again can come back to the same place. Still
+     * the position to restore if this panel was replaced before its first load drew.
+     */
+    val scrollY: Int get() = if (restoreScrollY > 0) restoreScrollY else scroller.scrollY
+
+    val root: View = scroller.apply {
+        layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        isFillViewport = true
+        addView(LinearLayout(ctx).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(host.dp(24), host.dp(8), host.dp(24), host.dp(32))
+            addView(controls)
+            addView(body)
+        })
+    }
+
+    init {
+        refresh()
+        watchWeekStart()
+    }
+
+    /**
+     * Reloads (same kind and anchor) when the lifter's week start differs from the one shown, e.g.
+     * after a sync pull. Runs only while the panel is on screen, so tab and lifter switches don't
+     * pile up collectors, and only while the screen is STARTED (lifecycle-aware, AGENTS.md §4). The
+     * StateFlow replays its value on every (re)start, so a change made while the panel was detached or
+     * stopped, or between a load and the collector starting, is still caught.
+     */
+    private fun watchWeekStart() {
+        var job: Job? = null
+        root.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(v: View) {
+                job?.cancel()
+                val owner = v.findViewTreeLifecycleOwner()
+                job = host.scope.launch {
+                    val watch: suspend CoroutineScope.() -> Unit = {
+                        // Catch a period boundary crossed while stopped/detached without triggering on unchanged weekStart.
+                        val nowOnStart = System.currentTimeMillis()
+                        val shown = displayedPeriod
+                        if (shown != null && ((anchorMs == null && currentPeriod(nowOnStart) != shown) || (shown.endMs <= nowOnStart && !canGoForwardShown))) {
+                            refresh()
+                        }
+                        launch {
+                            host.repo.uiStateFlow
+                                .map { ui -> HistoryCalendar.resolveWeekStart(ui.users.firstOrNull { it.id == lifterId }?.weekStart) }
+                                .distinctUntilChanged()
+                                .collect { if (it != loadedWeekStart) refresh() }
+                        }
+                        launch {
+                            while (true) {
+                                val pNow = displayedPeriod ?: break
+                                val nowMs = System.currentTimeMillis()
+                                val waitMs = pNow.endMs - nowMs
+                                if (waitMs <= 0L) break
+                                delay(waitMs.coerceAtMost(60L * 60L * 1000L) + 100L)
+                                val after = System.currentTimeMillis()
+                                val currentShown = displayedPeriod
+                                if (currentShown != null && after >= currentShown.endMs) {
+                                    refresh()
+                                }
+                            }
+                        }
+                    }
+                    if (owner != null) owner.repeatOnLifecycle(Lifecycle.State.STARTED) { watch() } else watch()
+                }
+            }
+
+            override fun onViewDetachedFromWindow(v: View) {
+                job?.cancel()
+                job = null
+            }
+        })
+    }
+
+    private var canGoForwardShown = false
+
+    private fun currentPeriod(nowMs: Long, ws: Int = weekStart): HistoryCalendar.Period =
+        HistoryCalendar.periodContaining(kind, anchorMs ?: nowMs, tz, ws)
+
+    private fun refresh() {
+        val now = System.currentTimeMillis()
+        // The periods and the streak use this one week start, not a separate DB read.
+        val ws = weekStart
+        loadedWeekStart = ws
+        val period = currentPeriod(now, ws)
+        displayedPeriod = period
+        canGoForwardShown = period.endMs <= now
+        renderControls(period, now)
+        body.removeAllViews()
+        body.addView(mutedText("Loading…", 14f).apply { setPadding(0, host.dp(24), 0, 0) })
+        val gen = ++generation
+        val db = host.repo.localDb
+        host.scope.launch {
+            val loaded = try {
+                withContext(Dispatchers.IO) {
+                    db.historyPeriodSummary(lifterId, period, now, tz) to db.historyWeeklyStreakFor(lifterId, now, tz, ws)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "summary load failed", e)
+                null
+            }
+            if (gen != generation) return@launch
+            body.removeAllViews()
+            if (loaded == null) {
+                body.addView(mutedText("Couldn't load this summary.", 14f).apply { setPadding(0, host.dp(24), 0, 0) })
+            } else {
+                renderBody(loaded.first, loaded.second)
+                val y = restoreScrollY
+                restoreScrollY = 0
+                if (y > 0) scroller.post { scroller.scrollTo(0, y) }
+            }
+        }
+    }
+
+    private fun step(by: Int) {
+        val now = System.currentTimeMillis()
+        val base = displayedPeriod ?: currentPeriod(now)
+        val target = HistoryCalendar.shift(base, by, tz)
+        anchorMs = if (now in target) null else target.startMs
+        onChange(kind, anchorMs)
+        refresh()
+    }
+
+    private fun selectKind(k: PeriodKind) {
+        if (k == kind) return
+        // Keep roughly the same point in time: the new period holds the old period's start.
+        val now = System.currentTimeMillis()
+        val keep = anchorMs?.let { (displayedPeriod ?: currentPeriod(now)).startMs }
+        kind = k
+        anchorMs = keep?.takeUnless { now in HistoryCalendar.periodContaining(k, it, tz, weekStart) }
+        onChange(kind, anchorMs)
+        refresh()
+    }
+
+    private fun renderControls(period: HistoryCalendar.Period, now: Long) {
+        controls.removeAllViews()
+        if (showKindToggle) {
+            listOf(PeriodKind.WEEK to "Week", PeriodKind.MONTH to "Month").forEach { (k, label) ->
+                controls.addView(pill(label, active = k == kind) { selectKind(k) }.apply {
+                    layoutParams = LinearLayout.LayoutParams(host.dp(104), host.dp(48)).apply { marginEnd = host.dp(8) }
+                })
+            }
+        }
+        controls.addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
+        controls.addView(pill("‹") { step(-1) }.apply {
+            contentDescription = "Previous ${kind.name.lowercase(Locale.US)}"
+            layoutParams = LinearLayout.LayoutParams(host.dp(56), host.dp(48))
+        })
+        controls.addView(TextView(ctx).apply {
+            text = periodLabel(period)
+            textSize = 17f
+            typeface = SwonalFonts.interBlack(ctx)
+            setTextColor(p.textPrimary)
+            gravity = Gravity.CENTER
+            minWidth = host.dp(220)
+            setPadding(host.dp(12), 0, host.dp(12), 0)
+        })
+        val canGoForward = period.endMs <= now
+        controls.addView(pill("›") { if (canGoForward) step(1) }.apply {
+            contentDescription = "Next ${kind.name.lowercase(Locale.US)}"
+            isEnabled = canGoForward
+            alpha = if (canGoForward) 1f else 0.35f
+            layoutParams = LinearLayout.LayoutParams(host.dp(56), host.dp(48))
+        })
+    }
+
+    private fun renderBody(summary: PeriodSummary, streak: HistoryCalendar.Streak) {
+        val cur = summary.current
+        val prev = summary.previous
+        val name = periodNoun(summary.period.kind)
+        body.addView(mutedText(
+            if (summary.window.partial) "So far, compared with the same point last $name" else "Compared with the previous $name",
+            13f
+        ).apply { setPadding(0, host.dp(14), 0, host.dp(10)) })
+        if (cur.isEmpty) {
+            body.addView(mutedText("No workouts this $name.", 15f).apply { setPadding(0, 0, 0, host.dp(10)) })
+        }
+
+        val tiles = listOf(
+            Tile("Workouts", cur.totals.workouts.toString(), SummaryRules.percentChange(cur.totals.workouts, prev.totals.workouts)),
+            Tile("Total time", formatDuration(cur.totals.durationMs), SummaryRules.percentChange(cur.totals.durationMs, prev.totals.durationMs)),
+            Tile("Volume", formatVolume(cur.totals.volumeLb), SummaryRules.percentChange(cur.totals.volumeLb, prev.totals.volumeLb)),
+            Tile("Sets", cur.totals.sets.toString(), SummaryRules.percentChange(cur.totals.sets, prev.totals.sets)),
+            Tile("PRs", cur.prs.toString(), SummaryRules.percentChange(cur.prs, prev.prs)),
+            Tile("Weekly streak", weeks(streak.current), null, "Longest: ${weeks(streak.longest)}")
+        )
+        tiles.chunked(3).forEach { row ->
+            body.addView(LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                row.forEachIndexed { i, t ->
+                    addView(tileView(t), LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                        if (i < 2) marginEnd = host.dp(10)
+                        bottomMargin = host.dp(10)
+                    })
+                }
+            })
+        }
+        body.addView(muscleGroupCard(cur, prev))
+    }
+
+    private data class Tile(val label: String, val value: String, val change: Int?, val note: String? = null)
+
+    private fun tileView(t: Tile): View = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        background = p.surfaceCardDrawable(density, 16f)
+        setPadding(host.dp(16), host.dp(14), host.dp(16), host.dp(14))
+        addView(mutedText(t.label.uppercase(Locale.US), 11f).apply { typeface = SwonalFonts.interBold(ctx) })
+        addView(TextView(ctx).apply {
+            text = t.value
+            textSize = 26f
+            typeface = SwonalFonts.interBlack(ctx)
+            setTextColor(p.textPrimary)
+            setPadding(0, host.dp(4), 0, host.dp(2))
+        })
+        addView(t.note?.let { mutedText(it, 13f) } ?: changeText(t.change))
+    }
+
+    private fun changeText(pct: Int?): TextView = TextView(ctx).apply {
+        text = SummaryRules.formatChange(pct)
+        textSize = 13f
+        typeface = SwonalFonts.interBold(ctx)
+        setTextColor(if (pct != null && pct > 0) p.successText else p.textMuted)
+    }
+
+    private fun muscleGroupCard(cur: PeriodStats, prev: PeriodStats): View = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        background = p.surfaceCardDrawable(density, 16f)
+        setPadding(host.dp(16), host.dp(14), host.dp(16), host.dp(8))
+        addView(mutedText("SETS PER MUSCLE GROUP", 11f).apply {
+            typeface = SwonalFonts.interBold(ctx)
+            setPadding(0, 0, 0, host.dp(6))
+        })
+        val groups = HistoryRules.MUSCLE_GROUP_ORDER.filter { (cur.setsPerGroup[it] ?: 0) > 0 || (prev.setsPerGroup[it] ?: 0) > 0 }
+        if (groups.isEmpty()) {
+            addView(mutedText("No sets yet.", 14f).apply { setPadding(0, host.dp(4), 0, host.dp(8)) })
+        }
+        val max = groups.maxOfOrNull { cur.setsPerGroup[it] ?: 0 }?.coerceAtLeast(1) ?: 1
+        groups.forEach { g ->
+            val n = cur.setsPerGroup[g] ?: 0
+            addView(LinearLayout(ctx).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = host.dp(40)
+                addView(TextView(ctx).apply {
+                    text = g
+                    textSize = 15f
+                    typeface = SwonalFonts.interSemiBold(ctx)
+                    setTextColor(p.textPrimary)
+                }, LinearLayout.LayoutParams(host.dp(140), ViewGroup.LayoutParams.WRAP_CONTENT))
+                // Proportional bar: a filled part weighted by this group's sets, the rest empty.
+                addView(LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    if (n > 0) addView(View(ctx).apply { background = p.accentPillDrawable(density, 4f, interactive = false) },
+                        LinearLayout.LayoutParams(0, host.dp(10), n.toFloat()))
+                    if (max - n > 0) addView(View(ctx), LinearLayout.LayoutParams(0, host.dp(10), (max - n).toFloat()))
+                }, LinearLayout.LayoutParams(0, host.dp(10), 1f))
+                addView(TextView(ctx).apply {
+                    text = n.toString()
+                    textSize = 15f
+                    typeface = SwonalFonts.monoBold(ctx)
+                    setTextColor(p.textPrimary)
+                    gravity = Gravity.END
+                }, LinearLayout.LayoutParams(host.dp(48), ViewGroup.LayoutParams.WRAP_CONTENT))
+                addView(changeText(SummaryRules.percentChange(n, prev.setsPerGroup[g] ?: 0)).apply { gravity = Gravity.END },
+                    LinearLayout.LayoutParams(host.dp(72), ViewGroup.LayoutParams.WRAP_CONTENT))
+            })
+        }
+    }
+
+    private fun pill(label: String, active: Boolean = false, onClick: () -> Unit): TextView = TextView(ctx).apply {
+        text = label
+        textSize = 16f
+        gravity = Gravity.CENTER
+        includeFontPadding = false
+        typeface = SwonalFonts.interBold(ctx)
+        setTextColor(if (active) p.accentTextColor else p.textPrimary)
+        background = if (active) p.accentPillDrawable(density, 10f) else p.elevatedPillDrawable(density, 10f)
+        isClickable = true
+        isFocusable = true
+        setOnClickListener { onClick() }
+    }.also { PressFeedback.attachSingle(it) }
+
+    private fun mutedText(value: String, size: Float): TextView = TextView(ctx).apply {
+        text = value
+        textSize = size
+        setTextColor(p.textMuted)
+    }
+
+    private fun periodLabel(period: HistoryCalendar.Period): String = formatPeriodLabel(period, tz, Locale.getDefault())
+
+    private fun periodNoun(k: PeriodKind) = when (k) {
+        PeriodKind.WEEK -> "week"
+        PeriodKind.MONTH -> "month"
+        PeriodKind.YEAR -> "year"
+    }
+
+    private fun weeks(n: Int) = if (n == 1) "1 week" else "$n weeks"
+
+    private fun formatVolume(lb: Double): String {
+        val shown = Units.formatDisplayWeight(lb, unit)
+        val label = if (Units.isKg(unit)) "kg" else "lb"
+        val number = if (shown >= 1000) String.format(Locale.US, "%,d", Math.round(shown)) else Units.formatCompactWeight(lb, unit)
+        return "$number $label"
+    }
+
+    private companion object {
+        const val TAG = "PeriodSummary"
+
+        fun formatDuration(ms: Long): String {
+            val totalMin = ms / 60_000L
+            val h = totalMin / 60
+            val m = totalMin % 60
+            return if (h > 0) String.format(Locale.US, "%dh %02dm", h, m) else "${m}m"
+        }
+    }
+}
+
+/**
+ * "Nov 30 – Dec 6, 2026", "December 2026" or "2026" in [locale]'s language, always on the Gregorian
+ * calendar the periods are computed on (a th_TH device would otherwise label 2026 as 2569).
+ */
+internal fun formatPeriodLabel(period: HistoryCalendar.Period, tz: TimeZone, locale: Locale): String {
+    fun fmt(pattern: String, ms: Long) = SimpleDateFormat(pattern, locale).apply {
+        calendar = GregorianCalendar(tz, locale)
+        timeZone = tz
+    }.format(Date(ms))
+    val last = period.endMs - 1
+    return when (period.kind) {
+        PeriodKind.WEEK ->
+            if (fmt("yyyy", period.startMs) == fmt("yyyy", last)) "${fmt("MMM d", period.startMs)} – ${fmt("MMM d, yyyy", last)}"
+            else "${fmt("MMM d, yyyy", period.startMs)} – ${fmt("MMM d, yyyy", last)}"
+        PeriodKind.MONTH -> fmt("MMMM yyyy", period.startMs)
+        PeriodKind.YEAR -> fmt("yyyy", period.startMs)
+    }
 }

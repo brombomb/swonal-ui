@@ -210,6 +210,140 @@ describe('Milestone 3: MCP Server Layer, HTTP SSE, REST API, & Partner Rotation'
     expect(setData.partnerRotation?.targetWeightLb).toBeGreaterThanOrEqual(100);
     expect(sessionCoordinator.getState().activeUserId).toBe(DEFAULT_USERS.USER_TWO_ID);
 
+    // Taylor's turn: the set is stored with Taylor as its lifter, in Alex's session.
+    const partnerSetResp = await fetch(`${baseUrl}/api/sessions/${session.id}/sets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exerciseId: bench.id, setNumber: 1, mode: 'standard', weightLb: 40, repsCompleted: 8 }),
+    });
+    expect(partnerSetResp.status).toBe(201);
+    const partnerSet = (await partnerSetResp.json()) as { setLog: { userId: string | null; sessionId: string } };
+    expect(partnerSet.setLog).toMatchObject({ userId: DEFAULT_USERS.USER_TWO_ID, sessionId: session.id });
+    const stored = await prisma.setLog.findMany({ where: { sessionId: session.id }, orderBy: { timestamp: 'asc' } });
+    expect(stored.map((l) => l.userId)).toEqual([DEFAULT_USERS.USER_ONE_ID, DEFAULT_USERS.USER_TWO_ID]);
+
+    // Overload history follows the set's lifter, not the session owner (parity with the kiosk).
+    const overload = async (userId: string) =>
+      ((await (await fetch(`${baseUrl}/api/overload/${userId}/${bench.id}`)).json()) as { lastWeightLb: number | null })
+        .lastWeightLb;
+    expect(await overload(DEFAULT_USERS.USER_TWO_ID)).toBe(40);
+    expect(await overload(DEFAULT_USERS.USER_ONE_ID)).toBe(55);
+
+    // An unknown lifter is refused before anything is written.
+    const volumeBefore = (await prisma.workoutSession.findUniqueOrThrow({ where: { id: session.id } })).totalVolume;
+    const unknownResp = await fetch(`${baseUrl}/api/sessions/${session.id}/sets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        userId: '00000000-0000-4000-8000-000000000000',
+        exerciseId: bench.id,
+        setNumber: 3,
+        mode: 'standard',
+        weightLb: 50,
+        repsCompleted: 5,
+      }),
+    });
+    expect(unknownResp.status).toBe(400);
+    expect(await prisma.setLog.count({ where: { sessionId: session.id } })).toBe(2);
+    expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id: session.id } })).totalVolume).toBe(volumeBefore);
+
+    // An explicit lifter is checked even when it's the session owner: a deleted owner is refused,
+    // while an omitted lifter still falls back to the owner.
+    const goneOwner = await prisma.user.create({ data: { name: `Gone owner ${Date.now()}` } });
+    const goneSession = await prisma.workoutSession.create({ data: { userId: goneOwner.id } });
+    try {
+      await prisma.user.update({ where: { id: goneOwner.id }, data: { deletedAt: new Date() } });
+      const postToGone = (body: Record<string, unknown>) =>
+        fetch(`${baseUrl}/api/sessions/${goneSession.id}/sets`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ exerciseId: bench.id, setNumber: 1, mode: 'standard', weightLb: 45, repsCompleted: 5, ...body }),
+        });
+      expect((await postToGone({ userId: goneOwner.id })).status).toBe(400);
+      expect(await prisma.setLog.count({ where: { sessionId: goneSession.id } })).toBe(0);
+      const omitted = await postToGone({});
+      expect(omitted.status).toBe(201);
+      expect(((await omitted.json()) as { setLog: { userId: string } }).setLog.userId).toBe(goneOwner.id);
+    } finally {
+      await prisma.setLog.deleteMany({ where: { sessionId: goneSession.id } });
+      await prisma.workoutSession.delete({ where: { id: goneSession.id } }).catch(() => {});
+      await prisma.user.delete({ where: { id: goneOwner.id } }).catch(() => {});
+    }
+
+    // An active user that isn't a live profile (set over the WebSocket) falls back to the session owner.
+    sessionCoordinator.setActiveUser('00000000-0000-4000-8000-000000000001');
+    const ghostResp = await fetch(`${baseUrl}/api/sessions/${session.id}/sets`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ exerciseId: bench.id, setNumber: 3, mode: 'standard', weightLb: 45, repsCompleted: 5 }),
+    });
+    expect(ghostResp.status).toBe(201);
+    expect(((await ghostResp.json()) as { setLog: { userId: string } }).setLog.userId).toBe(DEFAULT_USERS.USER_ONE_ID);
+
+    sessionCoordinator.setPartnerMode(false);
+    const postDefault = async (setNumber: number) => {
+      const resp = await fetch(`${baseUrl}/api/sessions/${session.id}/sets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ exerciseId: bench.id, setNumber, mode: 'standard', weightLb: 45, repsCompleted: 5 }),
+      });
+      expect(resp.status).toBe(201);
+      return ((await resp.json()) as { setLog: { userId: string } }).setLog.userId;
+    };
+    // An empty active user falls back to the owner, not an empty lifter.
+    sessionCoordinator.setActiveUser('');
+    expect(await postDefault(4)).toBe(DEFAULT_USERS.USER_ONE_ID);
+    // Taylor queueing their next workout makes them active, but doesn't make them lift in Alex's session.
+    sessionCoordinator.queueWorkout({ userId: DEFAULT_USERS.USER_TWO_ID, templateId: 't', templateName: 'Next', blocks: [] });
+    try {
+      expect(sessionCoordinator.getState().activeUserId).toBe(DEFAULT_USERS.USER_TWO_ID);
+      expect(await postDefault(5)).toBe(DEFAULT_USERS.USER_ONE_ID);
+      // Still Alex's once the queued workout is acknowledged (cleared) and Taylor stays active.
+      sessionCoordinator.clearQueuedWorkout();
+      expect(sessionCoordinator.getState().activeUserId).toBe(DEFAULT_USERS.USER_TWO_ID);
+      expect(await postDefault(5)).toBe(DEFAULT_USERS.USER_ONE_ID);
+      // Choosing Taylor deliberately makes them the lifter.
+      sessionCoordinator.setActiveUser(DEFAULT_USERS.USER_TWO_ID);
+      expect(await postDefault(6)).toBe(DEFAULT_USERS.USER_TWO_ID);
+      // Taylor active only by queueing, then chosen deliberately while the workout is still queued:
+      // the set is Taylor's before the queue is cleared.
+      sessionCoordinator.setActiveUser(DEFAULT_USERS.USER_ONE_ID);
+      sessionCoordinator.queueWorkout({ userId: DEFAULT_USERS.USER_TWO_ID, templateId: 't', templateName: 'Next', blocks: [] });
+      expect(await postDefault(6)).toBe(DEFAULT_USERS.USER_ONE_ID);
+      sessionCoordinator.setActiveUser(DEFAULT_USERS.USER_TWO_ID);
+      expect(sessionCoordinator.getState().queuedWorkout?.userId).toBe(DEFAULT_USERS.USER_TWO_ID);
+      expect(await postDefault(6)).toBe(DEFAULT_USERS.USER_TWO_ID);
+      sessionCoordinator.clearQueuedWorkout();
+      // Queueing for Taylor while Taylor is already chosen keeps the choice, through acknowledgement.
+      sessionCoordinator.queueWorkout({ userId: DEFAULT_USERS.USER_TWO_ID, templateId: 't', templateName: 'Next', blocks: [] });
+      sessionCoordinator.clearQueuedWorkout();
+      expect(await postDefault(7)).toBe(DEFAULT_USERS.USER_TWO_ID);
+      sessionCoordinator.setActiveUser(DEFAULT_USERS.USER_ONE_ID);
+    } finally {
+      sessionCoordinator.clearQueuedWorkout();
+    }
+
+    // A newer session (USER_TWO) becomes the active one; a set posted to Alex's older session
+    // without a userId belongs to Alex, not to the coordinator's active user.
+    const otherResp = await fetch(`${baseUrl}/api/sessions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ userId: DEFAULT_USERS.USER_TWO_ID }),
+    });
+    const other = (await otherResp.json()) as { id: string };
+    try {
+      const lateResp = await fetch(`${baseUrl}/api/sessions/${session.id}/sets`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ exerciseId: bench.id, setNumber: 2, mode: 'standard', weightLb: 50, repsCompleted: 5 }),
+      });
+      expect(lateResp.status).toBe(201);
+      const late = (await lateResp.json()) as { setLog: { userId: string | null } };
+      expect(late.setLog.userId).toBe(DEFAULT_USERS.USER_ONE_ID);
+    } finally {
+      await prisma.workoutSession.delete({ where: { id: other.id } }).catch(() => {});
+    }
+
     ws.close();
   });
 

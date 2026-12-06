@@ -2,6 +2,64 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.20.0](https://github.com/brombomb/swonal-ui/compare/v2.19.0...v2.20.0) (2026-12-06)
+
+
+### New Features
+
+* **kiosk,server-app:** show alternating and one-side moves on the workout screen ([#189](https://github.com/brombomb/swonal-ui/issues/189)) ([0fe359c](https://github.com/brombomb/swonal-ui/commit/0fe359c2bf9b0e7a0ec2cca96dfa6f1deb9227cb))
+* **kiosk,web:** never turn the weight off for an app change; the kiosk owes a Companion's step load ([#130](https://github.com/brombomb/swonal-ui/issues/130)) ([dc34638](https://github.com/brombomb/swonal-ui/commit/dc34638f4aa38d8646332831343349b5d794a4a3))
+* **kiosk:** retract a deleted workout's Swocial post (NIP-09) ([#157](https://github.com/brombomb/swonal-ui/issues/157)) ([045b488](https://github.com/brombomb/swonal-ui/commit/045b488a0d726e92ad6de8ca51a880a29d05bd4a))
+* **server-app:** tell MCP agents what each resistance mode does ([#149](https://github.com/brombomb/swonal-ui/issues/149)) ([5ddcf53](https://github.com/brombomb/swonal-ui/commit/5ddcf530b4e4b9fbdb18945e3778b14aa3f326bb))
+
+
+### Bug Fixes
+
+* **kiosk,installer:** disable stock Tonal app during motor takeover to stop background crashes ([#168](https://github.com/brombomb/swonal-ui/issues/168)) ([11e31c0](https://github.com/brombomb/swonal-ui/commit/11e31c0208bf30ffe48c02f64d2e7dc63a85b6f2))
+* **kiosk:** prevent Swocial code generation from hanging on API 23 ([#169](https://github.com/brombomb/swonal-ui/issues/169)) ([97dcb66](https://github.com/brombomb/swonal-ui/commit/97dcb66c0bbf0cd56f64432fe101350ef77b7a9c))
+
+## [2.19.0](https://github.com/brombomb/swonal-ui/compare/v2.18.0...v2.19.0) (2026-12-06)
+
+
+### New Features
+
+* **kiosk:** complete History rework UI tabs, charts, Last time, PR celebration, edit/delete & fixups ([#184](https://github.com/brombomb/swonal-ui/issues/184)) ([531d40e](https://github.com/brombomb/swonal-ui/commit/531d40efffec076d3225a9e4baf647e78997f8ee))
+
+## [2.18.0](https://github.com/brombomb/swonal-ui/compare/v2.17.0...v2.18.0) (2026-12-06)
+
+
+### New Features
+
+* **docker,docs:** add standalone server-only docker compose and setup guide ([#166](https://github.com/brombomb/swonal-ui/issues/166)) ([3739ed0](https://github.com/brombomb/swonal-ui/commit/3739ed0813b8322a6787e2fe9c2e37345bd2246c))
+* **kiosk,server-app:** History rework (week start, PR log, tabs, charts, edits & sync) ([#148](https://github.com/brombomb/swonal-ui/issues/148)) ([349baab](https://github.com/brombomb/swonal-ui/commit/349baabc30d3eab817d626da59496c6f5beead0f))
+
+## [2.17.0](https://github.com/brombomb/swonal-ui/compare/v2.16.1...v2.17.0) (2026-12-06)
+
+
+### New Features
+
+* record the routine's plan on each set (target reps, target weight, block and step) ([#103](https://github.com/brombomb/swonal-ui/issues/103)) ([0d4597e](https://github.com/brombomb/swonal-ui/commit/0d4597e200d31bba5e6bd9dbfdf1422d992a29cd))
+
+## [2.16.1](https://github.com/brombomb/swonal-ui/compare/v2.16.0...v2.16.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **kiosk,server-app:** record the lifter on each set ([#132](https://github.com/brombomb/swonal-ui/issues/132)) ([ac70a2a](https://github.com/brombomb/swonal-ui/commit/ac70a2a42ec18023bd093861f548cd65b41bac47))
+* **kiosk:** keep and edit the Smart Flex percentage in the routine builder ([#153](https://github.com/brombomb/swonal-ui/issues/153)) ([216e4e6](https://github.com/brombomb/swonal-ui/commit/216e4e6040ca7610b15ce5891e26cbe4f5ad54e9))
+
+## [2.16.0](https://github.com/brombomb/swonal-ui/compare/v2.15.0...v2.16.0) (2026-12-06)
+
+
+### New Features
+
+* **daemon:** restart tonal-daemon if it exits ([#93](https://github.com/brombomb/swonal-ui/issues/93)) ([6c692cf](https://github.com/brombomb/swonal-ui/commit/6c692cf001b9e3d8ce47112f3d2e93ebe459e5df))
+
+
+### Bug Fixes
+
+* **kiosk:** tell the lifter when a phone's set log ends their live set ([#162](https://github.com/brombomb/swonal-ui/issues/162)) ([d436626](https://github.com/brombomb/swonal-ui/commit/d436626ec5d9c200237f46665056244a46a03a08))
+
 ## [2.15.0](https://github.com/brombomb/swonal-ui/compare/v2.14.0...v2.15.0) (2026-12-05)
 
 

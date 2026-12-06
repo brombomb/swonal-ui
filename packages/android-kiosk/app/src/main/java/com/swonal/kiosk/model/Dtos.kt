@@ -116,7 +116,9 @@ data class User(
     val accentColor: String = "#00F0FF",
     val weightUnit: String = "LB",
     val createdAt: String = "",
-    val updatedAt: String = ""
+    val updatedAt: String = "",
+    /** First day of the week as a java.util.Calendar day constant; null = device region default. */
+    val weekStart: Int? = null
 )
 
 @Serializable
@@ -345,6 +347,11 @@ data class SetLog(
     val repsCompleted: Int = 0,
     val volumeLb: Double? = null,
     val rpe: Double? = null,
+    /** The routine's plan for this set ([SetPlan]); null for a free lift or an older set. */
+    val targetReps: Int? = null,
+    val targetWeightLb: Double? = null,
+    val blockIndex: Int? = null,
+    val stepIndex: Int? = null,
     val timestamp: String = "",
     val createdAt: String = "",
     val exercise: SetLogExerciseSummary? = null
@@ -384,7 +391,12 @@ data class SetLogResponse(
      * first, another lifter's set, or a rotation the kiosk didn't apply): the partner's turn may
      * already be loaded, so the logging web client loads no next step. As `server-app` answers.
      */
-    val partnerTurnHeld: Boolean = false
+    val partnerTurnHeld: Boolean = false,
+    /** The lifter's first counted set of this exercise (a "first", not a PR). Absent from older engines. */
+    val firstTime: Boolean = false,
+    /** The best set this PR beat (base weight / reps); null when not a PR or unknown. */
+    val previousBestWeightLb: Double? = null,
+    val previousBestReps: Int? = null
 )
 
 /**
@@ -640,8 +652,13 @@ data class PrHit(
     val exerciseName: String,
     val oneRepMaxEst: Double,
     val weightLb: Double,
-    val reps: Int
+    val reps: Int,
+    /** Who set it (partner mode collects several lifters' PRs in one session); "" = unknown. */
+    val userId: String = ""
 )
+
+/** The PRs [userId] set themself; a hit with no recorded lifter counts as theirs. */
+fun List<PrHit>.ownedBy(userId: String): List<PrHit> = filter { it.userId.isEmpty() || it.userId == userId }
 
 /**
  * Field on set_weight / set_accessory: the daemon refuses the load if the weight is engaged, or its
