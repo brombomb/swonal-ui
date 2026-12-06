@@ -3335,9 +3335,8 @@ class SwonalRepository(
          */
         @Volatile var hasWeight = false
         /**
-         * The attachment it sent ([sendCompanionPickLocked]), until a frame shows the motor on it: a daemon refusal
-         * of it leaves the kiosk owing it again ([pendingAttachmentResend]), and then so does this step load
-         * ([stepAttachmentReowed]).
+         * The attachment it sent ([sendCompanionPickLocked]) or handed to an engage, until a frame shows the motor
+         * on it: while the kiosk owes or holds that attachment again, so does this step load ([stepAttachmentReowed]).
          */
         var sentAccessory: String? = null
         /**
@@ -3493,6 +3492,7 @@ class SwonalRepository(
         if (!followRemoteStepLoad(step)) return
         if (step.userId != null && step.userId != localEngine.getSessionState().activeUserId) return
         step.accessory = null
+        step.sentAccessory = accessory
         step.declarationBefore = null
         step.resendBefore = null
         motorAccessoryHydrated.set(true)
@@ -3628,11 +3628,13 @@ class SwonalRepository(
 
     /**
      * Under [telemetryLock]: whether the attachment [step] sent is owed again: a daemon refusal of it left the kiosk
-     * owing it ([pendingAttachmentResend]). Forgotten once [frame] shows the motor on it with nothing owed.
+     * owing it ([pendingAttachmentResend]), or the accessory gate still holds it (handed to an engage that didn't
+     * go out: [handOwedRemoteAttachmentToEngageLocked]). Forgotten once [frame] shows the motor on it with nothing owed.
      */
     private fun stepAttachmentReowed(step: RemoteStepLoad, frame: TelemetryFrame): Boolean {
         val sent = step.sentAccessory ?: return false
-        val reowed = pendingAttachmentResend?.accessory?.equals(sent, ignoreCase = true) == true
+        val reowed = pendingAttachmentResend?.accessory?.equals(sent, ignoreCase = true) == true ||
+            motorAccessoryGate.pending?.equals(sent, ignoreCase = true) == true
         if (!reowed && sent.equals(frame.accessory, ignoreCase = true)) step.sentAccessory = null
         return reowed
     }

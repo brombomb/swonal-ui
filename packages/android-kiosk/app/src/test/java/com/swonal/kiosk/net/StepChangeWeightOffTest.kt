@@ -5306,6 +5306,43 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a step attachment handed to an engage that didn't go out is still answered owed`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            whileDaemonStreams(weightOn = false) {
+                // A refusal starts the backoff: the next step's bar is owed, and the gate only holds it.
+                refuseLoads.set(LOAD_REFUSED_ENGAGED)
+                ws.send("""{"type":"step_load","id":"s0","accessory":"ROPE"}""")
+                received.awaitStepLoad("s0", "owed")
+                refuseLoads.set(null)
+                ws.send("""{"type":"step_load","id":"s1","accessory":"BAR"}""")
+                received.awaitStepLoad("s1", "owed")
+                clearCommands()
+                // Weight On takes the bar, but a frame reading the weight on stops the engage.
+                repo.afterEngageAdmissionCheckForTest = { daemonReports(weightOn = true) }
+                try {
+                    repo.toggleWeight()
+                } finally {
+                    repo.afterEngageAdmissionCheckForTest = null
+                }
+                assertTrue("enable_weight" !in motorLog(), "${motorLog()}")
+                delay(150)
+                // Not out yet: still owed.
+                if ("BAR" !in accessoriesSent()) {
+                    assertEquals("owed", received.ofType("step_load_status").last { it.str("id") == "s1" }.str("state"))
+                }
+            }
+            whileDaemonStreams(weightOn = false, accessory = "BAR") {
+                received.awaitStepLoad("s1", "sent")
+            }
+            assertTrue(commands("set_accessory").filter { it["accessory"]?.jsonPrimitive?.content == "BAR" }.all { it.requiresDisengaged() })
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
     fun `a lifter switch drops an owed step attachment even with no frame before switching back`() = withRepo {
         startRepo()
         startRoutine()
