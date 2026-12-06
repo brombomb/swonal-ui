@@ -4,6 +4,8 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
+import com.swonal.kiosk.db.history.HistoryEditSync
+import com.swonal.kiosk.db.history.keepWorkoutLiveUnlocked
 import com.swonal.kiosk.db.history.LIVE_SESSION_VOLUME_SQL
 import com.swonal.kiosk.db.history.PrLog
 import com.swonal.kiosk.db.history.derivedPrsUnlocked
@@ -22,6 +24,7 @@ import com.swonal.kiosk.model.RoutineSort
 import com.swonal.kiosk.model.SessionTemplateSummary
 import com.swonal.kiosk.model.SetLog
 import com.swonal.kiosk.model.SetLogExerciseSummary
+import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SharedExerciseRef
 import com.swonal.kiosk.model.SharedRoutineExercises
 import com.swonal.kiosk.model.SwonalJson
@@ -246,10 +249,19 @@ class SwonalDatabase(
                 rpe REAL,
                 timestamp TEXT NOT NULL,
                 updated_at_ms INTEGER NOT NULL,
-                dirty_sync INTEGER NOT NULL DEFAULT 0
+                dirty_sync INTEGER NOT NULL DEFAULT 0,
+                target_reps INTEGER,
+                target_weight_lb REAL,
+                block_index INTEGER,
+                step_index INTEGER
             );
             """.trimIndent()
         )
+        // Existing installs: the routine's plan for each set (SetPlan); older rows stay NULL = unknown.
+        ensureColumnUnlocked(c, "set_logs", "target_reps", "INTEGER")
+        ensureColumnUnlocked(c, "set_logs", "target_weight_lb", "REAL")
+        ensureColumnUnlocked(c, "set_logs", "block_index", "INTEGER")
+        ensureColumnUnlocked(c, "set_logs", "step_index", "INTEGER")
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS personal_records (
@@ -707,6 +719,14 @@ class SwonalDatabase(
             }
         }
         return out
+    }
+
+    /** The owner of [sessionId] (its `user_id`), or null if there is no such session. */
+    suspend fun getSessionOwnerId(sessionId: String): String? = withDb { c ->
+        c.prepare("SELECT user_id FROM workout_sessions WHERE id = ?").useStmt { s ->
+            s.bindText(1, sessionId)
+            if (s.step()) s.getText(0) else null
+        }
     }
 
     suspend fun getUserById(userId: String): User? = withDb { c ->
@@ -1518,7 +1538,8 @@ class SwonalDatabase(
             """
             SELECT sl.id, sl.session_id, COALESCE(sl.user_id, ws.user_id), sl.exercise_id, sl.set_number, sl.mode, sl.modifier_pct,
                    sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.rpe, sl.timestamp,
-                   ex.name, ex.muscle_group, ex.accessory
+                   ex.name, ex.muscle_group, ex.accessory,
+                   sl.target_reps, sl.target_weight_lb, sl.block_index, sl.step_index
             FROM set_logs sl
             JOIN workout_sessions ws ON ws.id = sl.session_id
             LEFT JOIN exercises ex ON ex.id = sl.exercise_id
@@ -1532,6 +1553,7 @@ class SwonalDatabase(
                 val exMuscle = getNullableText(s, 13)
                 val exAcc = getNullableText(s, 14)
                 val ts = s.getText(11)
+                val plan = readSetPlan(s, 15)
                 out += SetLog(
                     id = s.getText(0),
                     sessionId = s.getText(1),
@@ -1544,6 +1566,10 @@ class SwonalDatabase(
                     repsCompleted = s.getInt(8),
                     volumeLb = s.getDouble(9),
                     rpe = if (s.isNull(10)) null else s.getDouble(10),
+                    targetReps = plan.targetReps,
+                    targetWeightLb = plan.targetWeightLb,
+                    blockIndex = plan.blockIndex,
+                    stepIndex = plan.stepIndex,
                     timestamp = ts,
                     createdAt = ts,
                     exercise = exName?.let {
@@ -1583,7 +1609,8 @@ class SwonalDatabase(
         repsCompleted: Int,
         volumeLb: Double,
         rpe: Double?,
-        oneRepMaxEst: Double
+        oneRepMaxEst: Double,
+        plan: SetPlan = SetPlan.NONE
     ): DbLoggedSetOutcome? = withTx { c ->
         // A deleted workout takes no new sets (a stale session id), so it can't log a PR either.
         val sessionOwner = c.prepare("SELECT user_id FROM workout_sessions WHERE id = ? AND deleted_at_ms IS NULL").useStmt { s ->
@@ -1600,8 +1627,9 @@ class SwonalDatabase(
             """
             INSERT INTO set_logs(
                 id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb,
-                reps_completed, volume_lb, rpe, timestamp, updated_at_ms, dirty_sync, user_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+                reps_completed, volume_lb, rpe, timestamp, updated_at_ms, dirty_sync, user_id,
+                target_reps, target_weight_lb, block_index, step_index
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, setId)
@@ -1617,16 +1645,18 @@ class SwonalDatabase(
             s.bindText(11, nowIso)
             s.bindLong(12, nowMs)
             s.bindText(13, effectiveUserId)
+            bindSetPlan(s, 14, plan)
             s.step()
         }
 
-        // Recompute authoritative session total_volume from set_logs to stay drift-free
-        val newTotalVolume = c.prepare("SELECT COALESCE(SUM(volume_lb), 0.0) FROM set_logs WHERE session_id = ?").useStmt { s ->
+        // Recompute authoritative session total_volume from the live sets to stay drift-free
+        val newTotalVolume = c.prepare("SELECT COALESCE(SUM(volume_lb), 0.0) FROM set_logs WHERE session_id = ? AND deleted_at_ms IS NULL").useStmt { s ->
             s.bindText(1, sessionId)
             if (s.step()) kotlin.math.round(s.getDouble(0) * 10.0) / 10.0 else volumeLb
         }
 
-        c.prepare("UPDATE workout_sessions SET total_volume = ?, updated_at_ms = ?, dirty_sync = 1, prepared = 0 WHERE id = ?").useStmt { s ->
+        // The revision never moves back, even with the clock behind a stamp a pull left (history sync).
+        c.prepare("UPDATE workout_sessions SET total_volume = ?, updated_at_ms = MAX(?, updated_at_ms + 1), dirty_sync = 1, prepared = 0 WHERE id = ?").useStmt { s ->
             s.bindDouble(1, newTotalVolume)
             s.bindLong(2, nowMs)
             s.bindText(3, sessionId)
@@ -1686,6 +1716,10 @@ class SwonalDatabase(
             repsCompleted = repsCompleted,
             volumeLb = volumeLb,
             rpe = rpe,
+            targetReps = plan.targetReps,
+            targetWeightLb = plan.targetWeightLb,
+            blockIndex = plan.blockIndex,
+            stepIndex = plan.stepIndex,
             timestamp = nowIso,
             createdAt = nowIso
         )
@@ -1763,13 +1797,22 @@ class SwonalDatabase(
         Unit
     }
 
-    suspend fun markSessionCompleted(sessionId: String): WorkoutSession? = withTx { c ->
+    /**
+     * Completes a live workout. [keepLive]: it is the workout in progress being finished, which the
+     * engine has already stopped calling active, so a pull may have deleted it in between; it is
+     * brought back in this same transaction (the workout in progress is never deleted). Without it,
+     * a deleted workout is refused (null).
+     */
+    suspend fun markSessionCompleted(sessionId: String, keepLive: Boolean = false): WorkoutSession? = withTx { c ->
+        if (keepLive) HistoryEditSync.keepWorkoutLiveUnlocked(c, sessionId)
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
         // A deleted workout isn't finished: it isn't stamped, and it's returned as missing (null), so
         // no completion event or hook runs for it. The engine still clears it if it was active.
         c.prepare(
-            "UPDATE workout_sessions SET completed_at = COALESCE(completed_at, ?), updated_at_ms = ?, dirty_sync = 1, prepared = 0 WHERE id = ? AND deleted_at_ms IS NULL"
+            // The revision never moves back (see insertSetAndEvaluatePr).
+            "UPDATE workout_sessions SET completed_at = COALESCE(completed_at, ?), updated_at_ms = MAX(?, updated_at_ms + 1), dirty_sync = 1, prepared = 0 " +
+                "WHERE id = ? AND deleted_at_ms IS NULL"
         ).useStmt { s ->
             s.bindText(1, nowIso)
             s.bindLong(2, nowMs)
@@ -1958,7 +2001,8 @@ class SwonalDatabase(
         c.prepare(
             """
             SELECT sl.id, sl.session_id, COALESCE(sl.user_id, ws.user_id), sl.exercise_id, sl.set_number, sl.mode, sl.modifier_pct,
-                   sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.rpe, sl.timestamp
+                   sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.rpe, sl.timestamp,
+                   sl.target_reps, sl.target_weight_lb, sl.block_index, sl.step_index
             FROM set_logs sl
             JOIN workout_sessions ws ON ws.id = sl.session_id
             WHERE COALESCE(sl.user_id, ws.user_id) = ? AND sl.exercise_id = ?
@@ -1972,6 +2016,7 @@ class SwonalDatabase(
             s.bindInt(3, limit)
             while (s.step()) {
                 val ts = s.getText(11)
+                val plan = readSetPlan(s, 12)
                 out += SetLog(
                     id = s.getText(0),
                     sessionId = s.getText(1),
@@ -1984,6 +2029,10 @@ class SwonalDatabase(
                     repsCompleted = s.getInt(8),
                     volumeLb = s.getDouble(9),
                     rpe = if (s.isNull(10)) null else s.getDouble(10),
+                    targetReps = plan.targetReps,
+                    targetWeightLb = plan.targetWeightLb,
+                    blockIndex = plan.blockIndex,
+                    stepIndex = plan.stepIndex,
                     timestamp = ts,
                     createdAt = ts
                 )
@@ -2049,6 +2098,25 @@ class SwonalDatabase(
 
     internal fun getNullableLong(s: SQLiteStatement, idx: Int): Long? =
         if (s.isNull(idx)) null else s.getLong(idx)
+
+    internal fun getNullableInt(s: SQLiteStatement, idx: Int): Int? =
+        if (s.isNull(idx)) null else s.getInt(idx)
+
+    /** Binds a [SetPlan] to 4 consecutive parameters: target_reps, target_weight_lb, block_index, step_index. */
+    internal fun bindSetPlan(s: SQLiteStatement, firstIdx: Int, plan: SetPlan) {
+        if (plan.targetReps != null) s.bindInt(firstIdx, plan.targetReps) else s.bindNull(firstIdx)
+        if (plan.targetWeightLb != null) s.bindDouble(firstIdx + 1, plan.targetWeightLb) else s.bindNull(firstIdx + 1)
+        if (plan.blockIndex != null) s.bindInt(firstIdx + 2, plan.blockIndex) else s.bindNull(firstIdx + 2)
+        if (plan.stepIndex != null) s.bindInt(firstIdx + 3, plan.stepIndex) else s.bindNull(firstIdx + 3)
+    }
+
+    /** Reads a [SetPlan] from 4 consecutive columns in [bindSetPlan]'s order. */
+    internal fun readSetPlan(s: SQLiteStatement, firstIdx: Int): SetPlan = SetPlan(
+        targetReps = getNullableInt(s, firstIdx),
+        targetWeightLb = getNullableDouble(s, firstIdx + 1),
+        blockIndex = getNullableInt(s, firstIdx + 2),
+        stepIndex = getNullableInt(s, firstIdx + 3)
+    )
 
     /** Reads a stored comma list ("4,5"); '' / NULL = empty (recommended value only). */
     internal fun getAllowedList(s: SQLiteStatement, idx: Int, range: IntRange): List<Int> =
@@ -2138,7 +2206,6 @@ class SwonalDatabase(
                 "catalog_key, catalog_rev, muscle_groups, place, sides, tracking"
         /** Number of columns in [EXERCISE_COLUMNS]. */
         const val EXERCISE_COLUMN_COUNT = 19
-        val EXERCISE_COLUMNS_EX: String = EXERCISE_COLUMNS.split(", ").joinToString(", ") { "ex.$it" }
         /** The workout_templates columns [readTemplateFromRow] reads, table aliased `wt`. */
         const val TEMPLATE_COLUMNS =
             "wt.id, wt.user_id, wt.name, wt.description, wt.blocks_json, wt.schedule_days_json, " +

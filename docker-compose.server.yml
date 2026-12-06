@@ -1,0 +1,74 @@
+# Standalone Swonal Home / Cloud Sync Server (server-app only — zero motor/daemon dependencies)
+#
+# Use this compose file on a home server, NAS, Raspberry Pi, or VPS to run ONLY `server-app` for:
+#   - 24/7 MCP agent endpoints (/mcp Streamable HTTP and /mcp/sse legacy SSE)
+#   - Tonal Kiosk background sync (/api/sync/* and /ws/sync)
+#   - Persistent SQLite database + automatic rotating backups (/data)
+#   - Optional Home Assistant MQTT auto-discovery & webhooks
+#
+# The Android Kiosk APK operates 100% standalone if this server is offline and never depends
+# on this container for local motor control or emergency WEIGHT OFF.
+#
+# Quick start:
+#   docker compose -f docker-compose.server.yml up -d
+#
+# Full setup guide: docs/SERVER_DOCKER_SETUP.md
+
+services:
+  server-app:
+    image: ghcr.io/brombomb/swonal-ui:latest
+    # To build from local source instead of pulling the pre-built GHCR image,
+    # comment out `image:` above and uncomment the `build:` block below (requires Compose v2.17+):
+    # build:
+    #   context: ./packages/server-app
+    #   dockerfile: Dockerfile
+    #   additional_contexts:
+    #     catalog: ./packages/catalog
+    container_name: swonal-server
+    restart: unless-stopped
+    ports:
+      - "${SWONAL_PORT:-3000}:3000"
+    environment:
+      # Core server & persistent storage paths (all stored inside the /data volume)
+      - NODE_ENV=production
+      - PORT=3000
+      - DATABASE_URL=file:/data/swonal.db
+      - SWONAL_BACKUP_DIR=/data/backups
+      - MEDIA_DIR=/data/media
+      - PUBLIC_URL=${PUBLIC_URL:-}
+
+      # Optional passcode & API/MCP authentication (recommended if exposed beyond a trusted LAN)
+      # Pass SWONAL_API_TOKEN via `Authorization: Bearer <token>` from Kiosk Sync and MCP clients.
+      - SWONAL_AUTH_PASSCODE=${SWONAL_AUTH_PASSCODE:-}
+      - SWONAL_API_TOKEN=${SWONAL_API_TOKEN:-}
+      - SWONAL_SESSION_SECRET=${SWONAL_SESSION_SECRET:-}
+
+      # Optional Home Assistant MQTT Auto-Discovery & Webhook / REST integration
+      - MQTT_BROKER_URL=${MQTT_BROKER_URL:-}
+      - MQTT_TOPIC_PREFIX=${MQTT_TOPIC_PREFIX:-swonal}
+      - MQTT_USERNAME=${MQTT_USERNAME:-}
+      - MQTT_PASSWORD=${MQTT_PASSWORD:-}
+      - HA_WEBHOOK_URL=${HA_WEBHOOK_URL:-}
+      - HA_WEBHOOK_TOKEN=${HA_WEBHOOK_TOKEN:-}
+      - HA_URL=${HA_URL:-}
+      - HA_TOKEN=${HA_TOKEN:-}
+    volumes:
+      # Named volume persists SQLite DB (/data/swonal.db), daily backups (/data/backups),
+      # and self-hosted exercise media (/data/media). Swap for a bind mount (e.g. ./swonal-data:/data)
+      # if you prefer direct host filesystem access.
+      - swonal-data:/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  swonal-data:

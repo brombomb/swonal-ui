@@ -18,6 +18,7 @@ import { formatWeight, toCanonicalLb, WeightUnit } from '../utils/units';
 import { toApiExerciseRow } from '../utils/exerciseFields';
 import { QueuedWorkoutPayload, sessionCoordinator } from '../services/sessionState';
 import { assertExercisesExist } from '../services/exerciseValidation';
+import { LIVE_SESSION, LIVE_SET } from '../services/historyEdits';
 
 export const WorkoutItemSchema = z.object({
   exerciseId: z.string().uuid(),
@@ -127,6 +128,7 @@ export async function getUserProfileAndPrs(userId: string) {
         orderBy: { updatedAt: 'desc' },
       },
       sessions: {
+        where: LIVE_SESSION,
         orderBy: { startedAt: 'desc' },
         take: 10,
       },
@@ -177,11 +179,12 @@ export async function getUserWorkouts(userId: string) {
     where: { userId, deletedAt: null, archivedAt: { not: null } },
   });
   const sessions = await prisma.workoutSession.findMany({
-    where: { userId },
+    where: { userId, ...LIVE_SESSION },
     orderBy: { startedAt: 'desc' },
     take: 15,
     include: {
       setLogs: {
+        where: { deletedAtMs: null },
         include: { exercise: { select: { name: true, muscleGroup: true } } },
         orderBy: { timestamp: 'asc' },
       },
@@ -220,6 +223,7 @@ export async function getUserStrengthHistory(params: {
 
   const setLogs = await prisma.setLog.findMany({
     where: {
+      ...LIVE_SET,
       exerciseId: params.exerciseId,
       // The set's own lifter; a set with none belongs to its session's owner.
       OR: [{ userId: params.userId }, { userId: null, session: { userId: params.userId } }],

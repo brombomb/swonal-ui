@@ -7,6 +7,8 @@ import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.engine.deleteHistorySet
 import com.swonal.kiosk.engine.deleteHistoryWorkout
 import com.swonal.kiosk.engine.editHistorySet
+import com.swonal.kiosk.util.IsoTime
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
@@ -18,7 +20,13 @@ import org.junit.jupiter.api.Test
 
 class HistoryEditsDbTest {
 
-    private class Fixture(val db: SwonalDatabase, val alex: String, val taylor: String, val ex: String, val old: String)
+    private companion object {
+        const val FIXTURE_START_MS = 1_767_225_600_000L // 2026-01-01T00:00:00Z
+    }
+
+    private class Fixture(val db: SwonalDatabase, val alex: String, val taylor: String, val ex: String, val old: String) {
+        var logged = 0
+    }
 
     private fun fixture(db: SwonalDatabase = SwonalDatabase(":memory:")) = runBlocking {
         val alex = db.createUser("Alex").id
@@ -28,8 +36,14 @@ class HistoryEditsDbTest {
     }
 
     private fun Fixture.log(lifter: String, weightLb: Double, reps: Int, session: String = old) = runBlocking {
-        Thread.sleep(2) // distinct millisecond timestamps, so replay order matches logging order
-        db.insertSetAndEvaluatePr(session, lifter, ex, 1, "standard", 0, weightLb, reps, weightLb * reps, null, weightLb)!!.setLog.id
+        val id = db.insertSetAndEvaluatePr(session, lifter, ex, 1, "standard", 0, weightLb, reps, weightLb * reps, null, weightLb)!!.setLog.id
+        // Ordered timestamps one second apart (the clock can tie), then replay so the PR log follows them.
+        val at = IsoTime.formatUtc(FIXTURE_START_MS + 1000L * logged++)
+        db.withTx { c ->
+            c.execSQL("UPDATE set_logs SET timestamp = '$at' WHERE id = '$id'")
+            PrLog.rebuildUnlocked(c, lifter, ex)
+        }
+        id
     }
 
     private fun SwonalDatabase.exec(sql: String) = runBlocking { withDb { it.execSQL(sql) } }
@@ -49,6 +63,16 @@ class HistoryEditsDbTest {
                 args.forEachIndexed { i, a -> s.bindText(i + 1, a) }
                 s.step()
                 s.getDouble(0)
+            }
+        }
+    }
+
+    private fun SwonalDatabase.text(sql: String, vararg args: String): String = runBlocking {
+        withDb { c ->
+            c.prepare(sql).useStmt { s ->
+                args.forEachIndexed { i, a -> s.bindText(i + 1, a) }
+                s.step()
+                s.getText(0)
             }
         }
     }
@@ -93,6 +117,18 @@ class HistoryEditsDbTest {
         assertEquals(100.0, f.db.double("SELECT weight_lb FROM set_logs WHERE id = ?", set))
         assertEquals(HistoryEditStatus.DONE, f.db.editHistorySet(set, 0.0, null, null).status, "0 lb is bodyweight")
         assertEquals(8L, f.db.long("SELECT reps_completed FROM set_logs WHERE id = ?", set))
+        f.db.close()
+    }
+
+    @Test
+    fun `an edit can't exceed 200 lb with the mode's extra load`() = runBlocking {
+        val f = fixture()
+        val set = f.db.insertSetAndEvaluatePr(f.old, f.alex, f.ex, 1, "eccentric", 25, 100.0, 5, 500.0, null, 100.0)!!.setLog.id
+        assertEquals(HistoryEditStatus.INVALID, f.db.editHistorySet(set, 170.0, null, null).status, "170 + 25% = 212.5 lb")
+        assertEquals(HistoryEditStatus.DONE, f.db.editHistorySet(set, 160.0, null, null).status, "160 + 25% = 200 lb")
+        assertEquals(HistoryEditStatus.DONE, f.db.editHistorySet(set, null, 8, null).status, "reps alone are always fine")
+        val standard = f.log(f.alex, 100.0, 5)
+        assertEquals(HistoryEditStatus.DONE, f.db.editHistorySet(standard, 200.0, null, null).status)
         f.db.close()
     }
 
@@ -368,13 +404,122 @@ class HistoryEditsDbTest {
             f.db.withTx { _ -> holding.complete(Unit); runBlocking { release.await() } }
         }
         holding.await()
-        val change = async(kotlinx.coroutines.Dispatchers.Default) { f.db.deleteHistoryWorkout(f.old) { active.get() } }
-        kotlinx.coroutines.delay(100) // the change has been asked for and is waiting for the lock
+        // UNDISPATCHED: the change runs here until it suspends waiting for the lock, so an
+        // implementation reading the active workout before taking the lock would see null.
+        val change = async(kotlinx.coroutines.Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
+            f.db.deleteHistoryWorkout(f.old) { setOfNotNull(active.get()) }
+        }
         active.set(f.old)
         release.complete(Unit)
         holder.join()
         assertEquals(HistoryEditStatus.IN_PROGRESS, change.await().status)
         assertNull(f.db.long("SELECT deleted_at_ms FROM workout_sessions WHERE id = ?", f.old))
+        f.db.close()
+    }
+
+    @Test
+    fun `undo stamps after the row's current revision, which a pull can advance while keeping the mark`() = runBlocking {
+        val f = fixture()
+        f.log(f.alex, 100.0, 5)
+        val set = f.log(f.alex, 90.0, 5)
+        val future = System.currentTimeMillis() + 60_000
+        val setUndo = f.db.deleteHistorySet(set, null).undo as HistoryUndo.SetDelete
+        f.db.exec("UPDATE set_logs SET updated_at_ms = $future WHERE id = '$set'")
+        assertEquals(HistoryEditStatus.DONE, f.db.undoHistoryEdit(setUndo, null))
+        assertTrue(f.db.long("SELECT updated_at_ms FROM set_logs WHERE id = ?", set)!! > future)
+
+        val later = future + 60_000
+        val workoutUndo = f.db.deleteHistoryWorkout(f.old, null).undo as HistoryUndo.WorkoutDelete
+        f.db.exec("UPDATE workout_sessions SET updated_at_ms = $later WHERE id = '${f.old}'")
+        f.db.exec("UPDATE set_logs SET updated_at_ms = ${later + 5} WHERE id = '$set'")
+        assertEquals(HistoryEditStatus.DONE, f.db.undoHistoryEdit(workoutUndo, null))
+        assertTrue(f.db.long("SELECT updated_at_ms FROM workout_sessions WHERE id = ?", f.old)!! > later + 5)
+        assertTrue(f.db.long("SELECT updated_at_ms FROM set_logs WHERE id = ?", set)!! > later + 5)
+        f.db.close()
+    }
+
+    @Test
+    fun `a set logged into a workout with a deleted set leaves it out of the total`() = runBlocking {
+        val f = fixture()
+        f.log(f.alex, 50.0, 5)
+        val deleted = f.log(f.alex, 50.0, 5)
+        f.db.deleteHistorySet(deleted, null)
+        val outcome = f.db.insertSetAndEvaluatePr(f.old, f.alex, f.ex, 3, "standard", 0, 50.0, 5, 250.0, null, 50.0)!!
+        assertEquals(500.0, outcome.totalVolume)
+        assertEquals(500.0, f.db.double("SELECT total_volume FROM workout_sessions WHERE id = ?", f.old))
+        f.db.close()
+    }
+
+    @Test
+    fun `a deleted workout takes no sets and isn't marked finished`() = runBlocking {
+        val f = fixture()
+        f.log(f.alex, 50.0, 5)
+        f.db.deleteHistoryWorkout(f.old, null)
+        assertNull(f.db.insertSetAndEvaluatePr(f.old, f.alex, f.ex, 2, "standard", 0, 50.0, 5, 250.0, null, 50.0))
+        // Not stamped finished, and reported as missing (#136); the engine still clears it if active.
+        assertNull(f.db.markSessionCompleted(f.old))
+        assertNull(f.db.long("SELECT completed_at IS NOT NULL FROM workout_sessions WHERE id = ? AND completed_at IS NOT NULL", f.old))
+        assertEquals(1L, f.db.long("SELECT COUNT(*) FROM set_logs WHERE session_id = ?", f.old))
+        f.db.close()
+    }
+
+    @Test
+    fun `logging and completing never move the workout revision back`() = runBlocking {
+        val f = fixture()
+        val future = System.currentTimeMillis() + 60_000
+        f.db.exec("UPDATE workout_sessions SET updated_at_ms = $future WHERE id = '${f.old}'")
+        f.db.insertSetAndEvaluatePr(f.old, f.alex, f.ex, 1, "standard", 0, 50.0, 5, 250.0, null, 50.0)
+        assertEquals(future + 1, f.db.long("SELECT updated_at_ms FROM workout_sessions WHERE id = ?", f.old))
+        f.db.markSessionCompleted(f.old)
+        assertEquals(future + 2, f.db.long("SELECT updated_at_ms FROM workout_sessions WHERE id = ?", f.old))
+        f.db.close()
+    }
+
+    @Test
+    fun `derived records keep the stored rule and date the last raise`() = runBlocking {
+        val f = fixture()
+        f.log(f.alex, 100.0, 5) // 1RM 116.7
+        val heavier = f.log(f.alex, 110.0, 1) // heavier, 1RM 110
+        val more = f.log(f.alex, 90.0, 12) // lighter, 1RM 126
+        f.log(f.alex, 105.0, 1) // raises nothing
+        val record = f.db.getPrForExercise(f.alex, f.ex)!!
+        assertEquals(110.0, record.maxWeightLb)
+        assertEquals(126.0, record.oneRepMaxEst)
+        assertEquals(f.db.text("SELECT timestamp FROM set_logs WHERE id = ?", more), record.updatedAt)
+        assertTrue(record.updatedAt > f.db.text("SELECT timestamp FROM set_logs WHERE id = ?", heavier))
+        // Matches the stored personal_records the same sets produced.
+        assertEquals(f.db.double("SELECT max_weight_lb FROM personal_records WHERE user_id = ?", f.alex), record.maxWeightLb)
+        f.db.close()
+    }
+
+    @Test
+    fun `a derived 1RM is dated when its rounded value was first reached`() = runBlocking {
+        val f = fixture()
+        val first = f.log(f.alex, 101.0, 10) // 1RM 134.67, shows 134.7
+        f.log(f.alex, 94.0, 13) // 1RM 134.73, also 134.7: raises nothing the lifter sees
+        val record = f.db.getPrForExercise(f.alex, f.ex)!!
+        assertEquals(134.7, record.oneRepMaxEst)
+        assertEquals(f.db.text("SELECT timestamp FROM set_logs WHERE id = ?", first), record.updatedAt)
+        f.db.close()
+    }
+
+    @Test
+    fun `a derived record is dated by time, not by the text of an offset timestamp`() = runBlocking {
+        val f = fixture()
+        val first = f.log(f.alex, 100.0, 5)
+        val later = f.log(f.alex, 100.0, 5) // ties the record, so it raises nothing
+        // A JSON restore stores timestamps as given: the later set sorts first as text.
+        f.db.exec("UPDATE set_logs SET timestamp = '2026-12-04T15:05:00.000Z' WHERE id = '$first'")
+        f.db.exec("UPDATE set_logs SET timestamp = '2026-12-04T10:40:00-05:00' WHERE id = '$later'")
+        assertEquals("2026-12-04T15:05:00.000Z", f.db.getPrForExercise(f.alex, f.ex)!!.updatedAt)
+        f.db.close()
+    }
+
+    @Test
+    fun `a derived 1RM rounds a tie like logging does`() = runBlocking {
+        val f = fixture()
+        f.log(f.alex, 100.25, 1) // 1002.5 tenths: ties to even
+        assertEquals(com.swonal.kiosk.model.Units.estimateEpley1Rm(100.25, 1), f.db.getPrForExercise(f.alex, f.ex)!!.oneRepMaxEst)
         f.db.close()
     }
 
