@@ -3461,10 +3461,15 @@ class SwonalRepository(
      * it does the kiosk's own. Its declaration holds only a Smart Handle or Bar button engage, so without this a
      * Weight On (the kiosk's or a Companion's) would start the set on the old attachment. Its weight then goes
      * ahead of the enable too, where [carryOwedWeight] allows.
+     *
+     * Not while reps are counted on what is shown, nor with the board link down: [carryOwedWeight] then keeps the
+     * step's weight back, and the set shown goes on at the load it was lifted at, attachment included (as
+     * [deliverOwedRemoteAttachment] waits). The attachment stays owed, and declared, until a frame sends it.
      */
     private fun handOwedRemoteAttachmentToEngageLocked() {
         val step = remoteStepLoad ?: return
         val accessory = step.accessory ?: return
+        if (_setRepCountFlow.value > 0 || motorBoardLinkLost()) return
         if (!followRemoteStepLoad(step)) return
         if (step.userId != null && step.userId != localEngine.getSessionState().activeUserId) return
         step.accessory = null

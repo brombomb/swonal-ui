@@ -5016,6 +5016,37 @@ class StepChangeWeightOffTest {
         startRoutine()
         withEmbeddedServer { port ->
             val (ws, received) = companion(port)
+            // Under load: the Companion's bar step is owed and declared.
+            daemonReports(weightOn = true)
+            clearCommands()
+            ws.send(stepLoad("s1", "BAR", 45.0, userId = userId("Alex")))
+            assertEquals("ENGAGED", received.awaitStepLoad("s1", "owed").str("reason"))
+
+            // Weight off, but no frame's delivery finds a link: only the engage can send it.
+            repo.companionPickFindsNoLinkForTest = { it == "BAR" }
+            try {
+                // Weight On (not a button, which the declaration would hold): the set must start on the bar.
+                whileDaemonStreams(weightOn = false) {
+                    delay(200)
+                    repo.toggleWeight()
+                    withTimeout(5_000) { while ("enable_weight" !in motorLog()) delay(20) }
+                }
+            } finally {
+                repo.companionPickFindsNoLinkForTest = null
+            }
+            val log = motorLog()
+            val enableAt = log.indexOf("enable_weight")
+            assertTrue(log.indexOfFirst { it.startsWith("set_accessory:BAR") } in 0 until enableAt, "$log")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `an engage with reps counted on the set shown continues it, leaving a Companion's step load owed`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
             // Reps counted on the bench's handles, weight off: the Companion's bar step is owed and declared.
             listOf(0, 1, 2, 3).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
             whileDaemonStreams(weightOn = false) { delay(300) }
@@ -5023,14 +5054,14 @@ class StepChangeWeightOffTest {
             ws.send(stepLoad("s1", "BAR", 45.0, userId = userId("Alex")))
             assertEquals("SET_UNLOGGED", received.awaitStepLoad("s1", "owed").str("reason"))
 
-            // Weight On (not a button, which the declaration would hold): the set must start on the bar.
+            // Weight On continues the set lifted on the handles: neither part of the bar step goes ahead of it.
             whileDaemonStreams(weightOn = false) {
                 repo.toggleWeight()
                 withTimeout(5_000) { while ("enable_weight" !in motorLog()) delay(20) }
             }
-            val log = motorLog()
-            val enableAt = log.indexOf("enable_weight")
-            assertTrue(log.indexOfFirst { it.startsWith("set_accessory:BAR") } in 0 until enableAt, "$log")
+            assertEquals(emptyList<JsonObject>(), motorChanges(), "${motorLog()}")
+            assertEquals(45.0, repo.owedWeightForTest())
+            assertTrue(received.ofType("step_load_status").none { it.str("id") == "s1" && it.str("state") == "sent" })
             ws.close(1000, null)
         }
     }
