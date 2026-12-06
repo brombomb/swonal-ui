@@ -1,3 +1,4 @@
+import { ProfileSwitcher } from './ProfileSwitcher';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
@@ -946,31 +947,13 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
       {/* Mobile-First Header */}
       <header className="sticky top-0 z-20 backdrop-blur-xl border-b px-4 py-3" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}>
         <div className="max-w-lg mx-auto w-full flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 overflow-x-auto">
-            {users.map((u) => {
-              const active = u.id === activeUser?.id;
-              return (
-                <button
-                  key={u.id}
-                  type="button"
-                  onClick={() => void switchUser(u.id)}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold shrink-0 transition ${
-                    active ? '' : 'elevated-pill opacity-75'
-                  }`}
-                  style={
-                    active
-                      ? {
-                          backgroundColor: u.accentColor,
-                          color: getContrastTextColor(u.accentColor),
-                        }
-                      : undefined
-                  }
-                >
-                  <span>{u.name}</span>
-                </button>
-              );
-            })}
-          </div>
+          <ProfileSwitcher
+            users={users}
+            activeUserId={activeUser?.id}
+            onSelect={switchUser}
+            weightEnabled={telemetry.weight_enabled}
+            compact
+          />
 
           <div className="flex items-center gap-1.5 shrink-0">
             <button

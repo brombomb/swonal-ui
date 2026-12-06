@@ -18,6 +18,9 @@ import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.widget.LinearLayout
+import android.widget.PopupWindow
+import android.widget.ScrollView
+import com.swonal.kiosk.model.User
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
@@ -105,6 +108,7 @@ class MainActivity : AppCompatActivity() {
      */
     private var workoutSummaries = SummaryQueue<KioskEffect.ShowWorkoutSummary>()
     private var lastPaletteKey: String = ""
+    private var profileMenu: PopupWindow? = null
     private var lastUsersKey: String = ""
     private var lastMediaUrl: String? = null
     private var lastAlbumArtUrl: String? = null
@@ -340,6 +344,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        profileMenu?.dismiss()
         super.onStop()
         app.repository.markUiHeartbeat(false)
         // Physical safety: disengage live resistance if user switches away from kiosk
@@ -1031,6 +1036,7 @@ class MainActivity : AppCompatActivity() {
                         renderTelemetryHotPath(frame, repo.uiStateFlow.value)
                         val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
                         if (engagedNow) {
+                            profileMenu?.dismiss()
                             dismissWorkoutSummaryForWeight()
                         } else if (lastObservedWeightEngaged) {
                             if (!app.prefs.hasAcceptedSafetyDisclaimer) {
@@ -1048,6 +1054,7 @@ class MainActivity : AppCompatActivity() {
                     repo.localDaemon.localTelemetry.collect { frame ->
                         val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
                         if (engagedNow) {
+                            profileMenu?.dismiss()
                             dismissWorkoutSummaryForWeight()
                         } else if (lastObservedWeightEngaged) {
                             if (!app.prefs.hasAcceptedSafetyDisclaimer) {
@@ -1367,6 +1374,7 @@ class MainActivity : AppCompatActivity() {
         // 1. Opaque Auth Lock Privacy Scrim + Dialog
         binding.authLockScrim.visibility = if (ui.authRequired) View.VISIBLE else View.GONE
         if (ui.authRequired) {
+            profileMenu?.dismiss()
             prCelebration?.dismiss()
             hideWorkoutSummaryForLock()
         } else {
@@ -1877,61 +1885,105 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun rebuildProfilePills(ui: KioskUiState) {
+        profileMenu?.dismiss()
         val container = binding.profilePillsContainer
         container.removeAllViews()
+        if (ui.users.size > 2) {
+            val user = ui.users.firstOrNull { it.id == ui.activeUser?.id } ?: ui.users.first()
+            container.addView(profilePill(user, user.id == ui.activeUser?.id, isTrigger = true) { anchor ->
+                showProfileMenu(anchor, ui)
+            })
+        } else {
+            ui.users.forEach { user ->
+                container.addView(profilePill(user, user.id == ui.activeUser?.id) { app.repository.switchUser(user.id) })
+            }
+        }
+    }
+
+    private fun profilePill(user: User, isActive: Boolean, isTrigger: Boolean = false, onClick: (View) -> Unit): View {
         val p = currentPalette
         val d = resources.displayMetrics.density
         fun dp(v: Int) = (v * d).toInt()
-
-        ui.users.forEach { user ->
-            val isActive = user.id == ui.activeUser?.id
-            val userAccent = ColorMath.parseHexColor(user.accentColor)
-            // Use darkened accentInk border in Light Mode so Volt Lime/Cyan remain crisp on white
-            val ringBorderColor = if (p.isDark) userAccent else ColorMath.mixAccentInkLight(userAccent)
-            val pill = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = if (isActive) {
-                    GradientDrawable().apply {
-                        setColor(ColorMath.withAlpha(userAccent, 0.16f))
-                        cornerRadius = 12f * d
-                        setStroke(dp(2), ringBorderColor)
-                    }
-                } else {
-                    p.elevatedPillDrawable(d, 12f)
+        val userAccent = ColorMath.parseHexColor(user.accentColor)
+        // Use darkened accentInk border in Light Mode so Volt Lime/Cyan remain crisp on white
+        val ringBorderColor = if (p.isDark) userAccent else ColorMath.mixAccentInkLight(userAccent)
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = if (isActive) {
+                GradientDrawable().apply {
+                    setColor(ColorMath.withAlpha(userAccent, 0.16f))
+                    cornerRadius = 12f * d
+                    setStroke(dp(2), ringBorderColor)
                 }
-                alpha = if (isActive) 1f else 0.75f
-                setPadding(dp(8), dp(5), dp(12), dp(5))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    dp(40)
-                ).apply { marginEnd = dp(8) }
-                isClickable = true
-                isFocusable = true
-                setOnClickListener { app.repository.switchUser(user.id) }
+            } else {
+                p.elevatedPillDrawable(d, 12f)
+            }
+            alpha = if (isActive) 1f else 0.75f
+            setPadding(dp(8), dp(5), dp(12), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(48)
+            ).apply { marginEnd = dp(8) }
+            isClickable = true
+            isFocusable = true
+            if (isTrigger) {
+                contentDescription = "Switch profile, current profile: ${if (isActive) user.name else "none"}"
+            }
+            setOnClickListener(onClick)
 
-                addView(TextView(this@MainActivity).apply {
-                    text = user.name.take(1).uppercase(Locale.US)
-                    textSize = 12f
-                    gravity = Gravity.CENTER
-                    typeface = SwonalFonts.interBlack(this@MainActivity)
-                    setTextColor(ColorMath.getContrastTextColor(userAccent))
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.OVAL
-                        setColor(userAccent)
-                    }
-                    layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginEnd = dp(8) }
-                })
+            addView(TextView(this@MainActivity).apply {
+                text = user.name.take(1).uppercase(Locale.US)
+                textSize = 12f
+                gravity = Gravity.CENTER
+                typeface = SwonalFonts.interBlack(this@MainActivity)
+                setTextColor(ColorMath.getContrastTextColor(userAccent))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(userAccent)
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginEnd = dp(8) }
+            })
 
-                addView(TextView(this@MainActivity).apply {
-                    text = user.name
-                    textSize = 13f
-                    typeface = SwonalFonts.interBold(this@MainActivity)
-                    setTextColor(p.textPrimary)
-                })
-            }.also { PressFeedback.attachSingle(it) }
-            container.addView(pill)
+            addView(TextView(this@MainActivity).apply {
+                text = if (isTrigger && !isActive) "Select profile ▾" else if (isTrigger) "${user.name} ▾" else user.name
+                textSize = 13f
+                typeface = SwonalFonts.interBold(this@MainActivity)
+                setTextColor(p.textPrimary)
+            })
+        }.also { PressFeedback.attachSingle(it) }
+    }
+
+    private fun showProfileMenu(anchor: View, ui: KioskUiState) {
+        val repo = app.repository
+        if (repo.uiStateFlow.value.authRequired || repo.isWeightCurrentlyEngaged()) return
+        val density = resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+        val rows = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(4))
         }
+        val scroll = ScrollView(this).apply { addView(rows) }
+        val popup = PopupWindow(scroll, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true)
+        ui.users.forEach { user ->
+            val row = profilePill(user, user.id == ui.activeUser?.id) {
+                popup.dismiss()
+                if (!repo.isWeightCurrentlyEngaged()) repo.switchUser(user.id)
+            }
+            rows.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply {
+                topMargin = dp(4)
+                bottomMargin = dp(4)
+            })
+        }
+        rows.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+        popup.width = maxOf(rows.measuredWidth, anchor.width)
+        popup.height = minOf(rows.measuredHeight, binding.rootContainer.height / 2)
+        popup.setBackgroundDrawable(currentPalette.surfaceCardDrawable(density, 14f))
+        popup.elevation = dp(6).toFloat()
+        popup.isOutsideTouchable = true
+        popup.setOnDismissListener { profileMenu = null }
+        profileMenu = popup
+        popup.showAsDropDown(anchor)
     }
 
     private fun applyPaletteToAllViews(p: SwonalPalette) {
