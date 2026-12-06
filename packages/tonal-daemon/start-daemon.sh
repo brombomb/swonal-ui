@@ -12,10 +12,13 @@ if [ "$(getprop service.adb.tcp.port)" != "5555" ]; then
     start adbd
 fi
 
-# Early suppression of stock Tonal MCB motor service before it can touch /dev/ttyACM0
+# Early suppression of stock Tonal MCB motor service and stock app before they can touch /dev/ttyACM0
+# (disabling the stock app avoids "Unfortunately, Tonal has stopped." background crash dialogs while MCB is disabled)
 pm disable com.riptlabs.mcb.service 2>/dev/null || true
 am force-stop com.riptlabs.mcb.service 2>/dev/null || true
+pm disable com.tonal.app 2>/dev/null || true
 am force-stop com.tonal.app 2>/dev/null || true
+pm disable com.tonal.apps.machineclient2.beta 2>/dev/null || true
 am force-stop com.tonal.apps.machineclient2.beta 2>/dev/null || true
 
 # Restrict motor controller serial device strictly to root (UID 0)
@@ -32,6 +35,9 @@ done
 # Secondary enforcement after boot completion
 pm disable com.riptlabs.mcb.service 2>/dev/null || true
 am force-stop com.riptlabs.mcb.service 2>/dev/null || true
+pm disable com.tonal.app 2>/dev/null || true
+am force-stop com.tonal.app 2>/dev/null || true
+pm disable com.tonal.apps.machineclient2.beta 2>/dev/null || true
 am force-stop com.tonal.apps.machineclient2.beta 2>/dev/null || true
 
 if [ -c /dev/ttyACM0 ]; then

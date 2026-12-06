@@ -33,8 +33,10 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 /**
  * The +1 / −1 buttons on COMPLETED REPS ([SwonalRepository.adjustSetReps]) as the repository runs
@@ -91,8 +93,15 @@ class RepAdjustRepositoryTest {
         /** Every command the (fake) daemon received over its WebSocket, in order. */
         private val wsCommands: MutableList<JsonObject>,
         /** Every HTTP path the (fake) daemon was asked for, in order. */
-        private val daemonPaths: MutableList<String>
+        private val daemonPaths: MutableList<String>,
+        /** The (fake) daemon's end of the kiosk's local socket. */
+        private val daemonSocket: AtomicReference<WebSocket?>
     ) {
+        /** A message from the daemon over the local socket, as the real daemon sends its frames. */
+        fun daemonSends(json: String) {
+            assertTrue(daemonSocket.get()?.send(json) == true, "no daemon socket to send on")
+        }
+
         /** What went to the motor since [clearCommands]: WebSocket commands (not the keepalive) and motor HTTP calls. */
         fun motorTraffic(): List<String> {
             val ws = synchronized(wsCommands) {
@@ -121,9 +130,11 @@ class RepAdjustRepositoryTest {
         val paths = mutableListOf<String>()
         val wsCommands = mutableListOf<JsonObject>()
         val openSockets = AtomicInteger(0)
+        val daemonSocket = AtomicReference<WebSocket?>(null)
         val socketListener = object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
                 openSockets.incrementAndGet()
+                daemonSocket.set(webSocket)
             }
 
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
@@ -175,7 +186,7 @@ class RepAdjustRepositoryTest {
                 repo.start()
                 withTimeout(5_000) { while (!repo.uiStateFlow.value.hardwareConnected) delay(20) }
                 delay(300) // the start's own state refresh is done
-                Harness(repo, wsCommands, paths).body()
+                Harness(repo, wsCommands, paths, daemonSocket).body()
             }
         } finally {
             // Close the daemon socket first, or the mock server can't shut down.
@@ -698,5 +709,42 @@ class RepAdjustRepositoryTest {
             }
         }
         assertEquals(listOf(2), loggedReps())
+    }
+
+    @Test
+    fun `a Companion's step load reads the board's count - a tap neither holds it back nor lets it go`() = withRepo {
+        startRoutine(targetReps = 12)
+        val answers = CopyOnWriteArrayList<StepLoadStatus>()
+        /** The board's weight-off frame, from the daemon itself, so the kiosk knows the weight is off now. */
+        suspend fun daemonWeightOff() {
+            daemonSends("""{"type":"telemetry","weight_enabled":false,"rep_count":0,"accessory":"HANDLES"}""")
+            withTimeout(5_000) { while (!repo.weightOffConfirmedForTest()) delay(10) }
+        }
+
+        // Counted only by hand: the board counted nothing, so the step's weight goes out now.
+        lift(emptyList())
+        repeat(2) { repo.adjustSetReps(+1) }
+        daemonWeightOff()
+        clearCommands()
+        repo.applyRemoteStepLoad("s1", null, 30.0, null, null, null) { answers += it }
+        assertEquals(StepLoadStatus.SENT, answers.last().state, "${answers.map { it.state + "/" + it.reason }}")
+        withTimeout(5_000) { while ("set_weight" !in motorTraffic()) delay(20) }
+        assertEquals(2, repo.setRepCountFlow.value, "the hand count stays on the set shown")
+
+        // Board reps taken back to 0 by hand: that set was still lifted at the motor's load, so the next step's
+        // weight is owed while it is unlogged, as with no correction.
+        repo.resetReps()
+        lift(listOf(1, 2, 3))
+        repeat(3) { repo.adjustSetReps(-1) }
+        daemonWeightOff()
+        assertEquals(0, repo.setRepCountFlow.value)
+        clearCommands()
+        repo.applyRemoteStepLoad("s2", null, 40.0, null, null, null) { answers += it }
+        assertEquals(StepLoadStatus.OWED, answers.last().state, "${answers.map { it.state + "/" + it.reason }}")
+        assertEquals(StepLoadStatus.REASON_SET_UNLOGGED, answers.last().reason)
+        daemonWeightOff()
+        delay(300)
+        assertTrue("set_weight" !in motorTraffic(), "${motorTraffic()}")
+        assertEquals(40.0, repo.owedWeightForTest())
     }
 }

@@ -818,4 +818,300 @@ class ServerPathLoadHoldTest {
         assertNull(held())
         assertEquals(squat, shown())
     }
+
+    /**
+     * A kiosk linked to [fake] through the server only (no local daemon link), up and settled, its frames then
+     * coming from the test. With [cachedFramesOnly], the server only ever sends frames replayed from its cache.
+     */
+    private fun serverOnlyRepo(fake: FakeServer, cachedFramesOnly: Boolean = false): SwonalRepository {
+        // No local daemon link: frames and loads go through the server only.
+        val noDaemon = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(404)
+            }
+            start()
+        }
+        cleanup += { runCatching { fake.socket?.close(1000, "done") }; runCatching { fake.server.shutdown() } }
+        cleanup += { runCatching { noDaemon.shutdown() } }
+        // Streams until the link is up; then each frame comes from the test, on its own thread.
+        val linking = AtomicBoolean(true)
+        val ticker = Thread {
+            while (linking.get()) {
+                fake.socket?.let { runCatching { it.send("""{"type":"daemon_status","connected":true}""") } }
+                fake.socket?.let { f ->
+                    val frame = fake.frame()
+                    runCatching { f.send(if (cachedFramesOnly) frame.replace("{", "{\"snapshot\":true,") else frame) }
+                }
+                Thread.sleep(40)
+            }
+        }.apply { isDaemon = true; start() }
+        cleanup += { linking.set(false); ticker.join(2_000) }
+
+        val tempDir = Files.createTempDirectory("swonal-step-load-server-test-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefsStore = MemoryPrefs()
+        val context = object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): File = tempDir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefsStore
+            override fun getApplicationContext(): Context = this
+        }
+        val prefs = SwonalPreferences(context).also {
+            it.syncMode = SyncMode.SERVER_SYNC
+            it.syncServerUrl = fake.baseUrl
+        }
+        val repo = SwonalRepository(
+            prefs = prefs,
+            scope = scope,
+            apiClientOverride = SwonalApiClient(baseUrlProvider = { fake.baseUrl }),
+            localDaemonOverride = LocalDaemonFailSafeClient(
+                daemonBaseUrlProvider = { "http://127.0.0.1:${noDaemon.port}" },
+                scope = scope,
+                uiAliveCheck = { true }
+            ),
+            localDbPath = ":memory:",
+            seedCatalogJson = SEED,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        cleanup += { tempDir.deleteRecursively() }
+        cleanup += { scope.cancel() }
+        cleanup += { runCatching { repo.stop() } }
+        repo.start()
+        waitUntil("the server link up", timeoutMs = LINK_UP_TIMEOUT_MS) {
+            val ui = repo.uiStateFlow.value
+            ui.wsConnected && ui.daemonConnected && ui.exercisesLoaded && !ui.authRequired && ui.activeAccessory != null
+        }
+        linking.set(false)
+        ticker.join(2_000)
+        Thread.sleep(500) // startup's own attachment sends are done
+
+        return repo
+    }
+
+    @Test
+    fun `a Companion's owed step attachment goes out from a server frame reading the weight off`() {
+        val fake = FakeServer()
+        val repo = serverOnlyRepo(fake)
+        fun serverFrame(weightOn: Boolean) = repo.handleServerMessageForTest(
+            WsInboundMessage.Telemetry(
+                TelemetryFrame(weightEnabled = weightOn, targetWeightLb = fake.weightLb.get(), accessory = fake.accessory.get())
+            )
+        )
+        // Under load: the Companion's bar step is owed.
+        serverFrame(weightOn = true)
+        val statuses = CopyOnWriteArrayList<StepLoadStatus>()
+        repo.applyRemoteStepLoad("s1", "BAR", null, null, null, null) { statuses += it }
+        assertEquals(StepLoadStatus.OWED, statuses.last().state)
+        assertEquals("HANDLES", fake.accessory.get())
+
+        // Weight off: server frames are all there is, and one of them sends it.
+        fake.received.clear()
+        waitUntil({ "the bar sent (${fake.received}, ${statuses.map { it.state }})" }) {
+            serverFrame(weightOn = false)
+            Thread.sleep(40)
+            fake.accessory.get() == "BAR"
+        }
+        serverFrame(weightOn = false)
+        assertTrue(fake.loads("set_accessory").all { it.flagged() }, "${fake.received}")
+        assertEquals(StepLoadStatus.SENT, statuses.last().state)
+    }
+
+    @Test
+    fun `a server frame held up past freshness sends no owed step attachment on its reconciliation stamp`() {
+        val fake = FakeServer()
+        val repo = serverOnlyRepo(fake)
+        fun serverFrame(weightOn: Boolean) = repo.handleServerMessageForTest(
+            WsInboundMessage.Telemetry(
+                TelemetryFrame(weightEnabled = weightOn, targetWeightLb = fake.weightLb.get(), accessory = fake.accessory.get())
+            )
+        )
+        serverFrame(weightOn = true)
+        val statuses = CopyOnWriteArrayList<StepLoadStatus>()
+        repo.applyRemoteStepLoad("s1", "BAR", null, null, null, null) { statuses += it }
+        assertEquals(StepLoadStatus.OWED, statuses.last().state)
+
+        // A frame reading the weight off that waits past freshness before it is reconciled: stamped late, it must
+        // not pass as fresh, so the bar stays owed.
+        fake.received.clear()
+        repo.afterFrameArrivedForTest = { Thread.sleep(MotorAccessoryGate.TELEMETRY_FRESH_MS + 300L) }
+        try {
+            serverFrame(weightOn = false)
+        } finally {
+            repo.afterFrameArrivedForTest = null
+        }
+        Thread.sleep(200)
+        assertTrue(fake.loads("set_accessory").none { it["accessory"]?.jsonPrimitive?.content == "BAR" }, "${fake.received}")
+        assertEquals("HANDLES", fake.accessory.get())
+        assertEquals(StepLoadStatus.OWED, statuses.last().state)
+
+        // Prompt frames then send it, flagged.
+        waitUntil({ "the bar sent (${fake.received}, ${statuses.map { it.state }})" }) {
+            serverFrame(weightOn = false)
+            Thread.sleep(40)
+            fake.accessory.get() == "BAR"
+        }
+        assertTrue(fake.loads("set_accessory").all { it.flagged() }, "${fake.received}")
+    }
+
+    @Test
+    fun `a server frame held up past freshness sends no owed step weight`() {
+        val fake = FakeServer()
+        val repo = serverOnlyRepo(fake)
+        fun serverFrame(weightOn: Boolean) = repo.handleServerMessageForTest(
+            WsInboundMessage.Telemetry(
+                TelemetryFrame(weightEnabled = weightOn, targetWeightLb = fake.weightLb.get(), accessory = fake.accessory.get())
+            )
+        )
+        // Under load: the Companion's step weight (no attachment) is owed.
+        serverFrame(weightOn = true)
+        val statuses = CopyOnWriteArrayList<StepLoadStatus>()
+        repo.applyRemoteStepLoad("s1", null, 60.0, null, null, null) { statuses += it }
+        assertEquals(StepLoadStatus.OWED, statuses.last().state)
+
+        // A frame reading the weight off that waits past freshness before it is reconciled no longer says the weight
+        // is off now, so the weight stays owed.
+        fake.received.clear()
+        repo.afterFrameArrivedForTest = { Thread.sleep(MotorAccessoryGate.TELEMETRY_FRESH_MS + 300L) }
+        try {
+            serverFrame(weightOn = false)
+        } finally {
+            repo.afterFrameArrivedForTest = null
+        }
+        Thread.sleep(200)
+        assertTrue(fake.loads("set_weight").isEmpty(), "${fake.received}")
+        assertEquals(25.0, fake.weightLb.get())
+        assertEquals(StepLoadStatus.OWED, statuses.last().state)
+
+        // Prompt frames then send it, flagged.
+        waitUntil({ "the weight sent (${fake.received}, ${statuses.map { it.state }})" }) {
+            serverFrame(weightOn = false)
+            Thread.sleep(40)
+            fake.weightLb.get() == 60.0
+        }
+        assertTrue(fake.loads("set_weight").all { it.flagged() }, "${fake.received}")
+    }
+
+    @Test
+    fun `a server frame that goes stale waiting for the telemetry lock sends no owed step attachment`() {
+        val fake = FakeServer()
+        val repo = serverOnlyRepo(fake)
+        fun serverFrame(weightOn: Boolean) = repo.handleServerMessageForTest(
+            WsInboundMessage.Telemetry(
+                TelemetryFrame(weightEnabled = weightOn, targetWeightLb = fake.weightLb.get(), accessory = fake.accessory.get())
+            )
+        )
+        serverFrame(weightOn = true)
+        val statuses = CopyOnWriteArrayList<StepLoadStatus>()
+        repo.applyRemoteStepLoad("s1", "BAR", null, null, null, null) { statuses += it }
+        assertEquals(StepLoadStatus.OWED, statuses.last().state)
+
+        // A frame reading the weight off is held up before it is reconciled (still fresh at the check), then waits for
+        // the telemetry lock until it is past freshness. Its reconciliation stamp is still fresh then, but the frame
+        // no longer says the weight is off now, so the bar stays owed.
+        val heldMs = MotorAccessoryGate.TELEMETRY_FRESH_MS * 6 / 10
+        val lockWaitMs = MotorAccessoryGate.TELEMETRY_FRESH_MS * 7 / 10
+        fake.received.clear()
+        repo.afterFrameArrivedForTest = { Thread.sleep(heldMs) }
+        repo.beforeOwedStepRetryLockForTest = { Thread.sleep(lockWaitMs) }
+        try {
+            serverFrame(weightOn = false)
+        } finally {
+            repo.afterFrameArrivedForTest = null
+            repo.beforeOwedStepRetryLockForTest = null
+        }
+        Thread.sleep(200)
+        assertTrue(fake.loads("set_accessory").none { it["accessory"]?.jsonPrimitive?.content == "BAR" }, "${fake.received}")
+        assertEquals("HANDLES", fake.accessory.get())
+        assertEquals(StepLoadStatus.OWED, statuses.last().state)
+
+        // Prompt frames then send it, flagged.
+        waitUntil({ "the bar sent (${fake.received}, ${statuses.map { it.state }})" }) {
+            serverFrame(weightOn = false)
+            Thread.sleep(40)
+            fake.accessory.get() == "BAR"
+        }
+        assertTrue(fake.loads("set_accessory").all { it.flagged() }, "${fake.received}")
+    }
+
+    @Test
+    fun `a frame the server replays from its cache never shows a Companion's step attachment already fitted`() {
+        val fake = FakeServer()
+        // Only replayed frames so far: no live frame has said what the motor has.
+        val repo = serverOnlyRepo(fake, cachedFramesOnly = true)
+        repo.handleServerMessageForTest(
+            WsInboundMessage.Telemetry(
+                TelemetryFrame(weightEnabled = false, targetWeightLb = fake.weightLb.get(), accessory = "HANDLES", snapshot = true)
+            )
+        )
+        val statuses = CopyOnWriteArrayList<StepLoadStatus>()
+        repo.applyRemoteStepLoad("s1", "HANDLES", null, null, null, null) { statuses += it }
+        assertEquals(StepLoadStatus.OWED, statuses.last().state, "a replayed frame counted as the motor's attachment")
+
+        // A live frame from the motor showing it settles the step.
+        waitUntil({ "the step settled (${fake.received}, ${statuses.map { it.state }})" }) {
+            repo.handleServerMessageForTest(
+                WsInboundMessage.Telemetry(
+                    TelemetryFrame(weightEnabled = false, targetWeightLb = fake.weightLb.get(), accessory = fake.accessory.get())
+                )
+            )
+            Thread.sleep(40)
+            statuses.last().state == StepLoadStatus.SENT
+        }
+        assertTrue(fake.loads("set_accessory").all { it.flagged() }, "${fake.received}")
+    }
+
+    @Test
+    fun `a live server frame from before a reconnect never shows a Companion's step attachment already fitted`() {
+        val fake = FakeServer()
+        val repo = serverOnlyRepo(fake)
+        // The motor's last live frame on this socket: handles.
+        repo.handleServerMessageForTest(
+            WsInboundMessage.Telemetry(TelemetryFrame(weightEnabled = false, targetWeightLb = fake.weightLb.get(), accessory = "HANDLES"))
+        )
+        // The kiosk opens a new socket (new settings); meanwhile another client put the bar on. The server is slow
+        // with its daemon_status, and no live frame has come on the new socket.
+        val opensBefore = fake.opens.get()
+        fake.holdDaemonStatus.set(true)
+        fake.accessory.set("BAR")
+        repo.updateSyncConfiguration(SyncMode.SERVER_SYNC, fake.baseUrl, repo.uiStateFlow.value.localDaemonUrl)
+        waitUntil("the new socket open") { fake.opens.get() > opensBefore && repo.uiStateFlow.value.wsConnected }
+        assertTrue(repo.uiStateFlow.value.daemonConnected)
+        fake.received.clear()
+
+        val statuses = CopyOnWriteArrayList<StepLoadStatus>()
+        repo.applyRemoteStepLoad("s1", "HANDLES", null, null, null, null) { statuses += it }
+        assertEquals(StepLoadStatus.OWED, statuses.last().state, "the old socket's frame counted as the motor's attachment")
+
+        // A live frame on the new socket, reading off, sends it, flagged.
+        waitUntil({ "the handles sent (${fake.received}, ${statuses.map { it.state }})" }) {
+            repo.handleServerMessageForTest(
+                WsInboundMessage.Telemetry(
+                    TelemetryFrame(weightEnabled = false, targetWeightLb = fake.weightLb.get(), accessory = fake.accessory.get())
+                )
+            )
+            Thread.sleep(40)
+            fake.accessory.get() == "HANDLES"
+        }
+        assertTrue(fake.loads("set_accessory").all { it.flagged() }, "${fake.received}")
+    }
+
+    @Test
+    fun `a live server frame from before the daemon's daemon_status never shows a Companion's step attachment already fitted`() {
+        val fake = FakeServer()
+        val repo = serverOnlyRepo(fake)
+        repo.handleServerMessageForTest(
+            WsInboundMessage.Telemetry(TelemetryFrame(weightEnabled = false, targetWeightLb = fake.weightLb.get(), accessory = "HANDLES"))
+        )
+        // The server's daemon comes back (it may have restarted, or another client changed the attachment) and its
+        // cached frame is replayed; no live frame from it yet.
+        fake.accessory.set("BAR")
+        repo.handleServerMessageForTest(WsInboundMessage.DaemonStatus(connected = true))
+        repo.handleServerMessageForTest(
+            WsInboundMessage.Telemetry(
+                TelemetryFrame(weightEnabled = false, targetWeightLb = fake.weightLb.get(), accessory = "BAR", snapshot = true)
+            )
+        )
+        val statuses = CopyOnWriteArrayList<StepLoadStatus>()
+        repo.applyRemoteStepLoad("s1", "HANDLES", null, null, null, null) { statuses += it }
+        assertEquals(StepLoadStatus.OWED, statuses.last().state, "a frame from before the daemon_status counted as the motor's attachment")
+    }
 }

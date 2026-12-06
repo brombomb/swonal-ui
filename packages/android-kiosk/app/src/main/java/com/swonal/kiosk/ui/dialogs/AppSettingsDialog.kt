@@ -1192,8 +1192,10 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         card.addView(motorRow)
         addDescription(
             "On: if the Swonal daemon is installed, disable the stock motor service (com.riptlabs.mcb.service) " +
-                "and make /dev/ttyACM0 root-only so the daemon drives the motor. Without the daemon, stock Tonal is left alone. " +
-                "Off: re-enable the stock motor service and leave /dev/ttyACM0 as it is, giving the motor back to stock Tonal. " +
+                "and stock Tonal app, and make /dev/ttyACM0 root-only so the daemon drives the motor without background " +
+                "stock-app crash popups. Without the daemon, stock Tonal is left alone. " +
+                "Off: re-enable the stock motor service and stock Tonal app, and leave /dev/ttyACM0 as it is, giving " +
+                "the motor back to stock Tonal. " +
                 "The daemon's own boot scripts also claim the motor while the daemon is installed."
         )
 

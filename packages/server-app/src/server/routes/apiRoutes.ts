@@ -1138,29 +1138,34 @@ const PUBLIC_USER_SELECT = {
 
   router.post('/sessions/:id/complete', async (req, res, next) => {
     try {
-      // One conditional write: a sync deletion landing between a liveness check and the update can't
-      // complete a deleted workout (or send its completion events).
-      const completed = await prisma.$transaction(async (tx) => {
-        const { count } = await tx.workoutSession.updateMany({
-          where: { id: req.params.id, ...LIVE_SESSION },
-          data: { completedAt: new Date() },
-        });
-        if (count === 0) return null;
-        return tx.workoutSession.findUniqueOrThrow({
-          where: { id: req.params.id },
+      const include = {
+        template: { select: { name: true } },
+        setLogs: {
+          where: { deletedAtMs: null },
           include: {
-            template: { select: { name: true } },
-            setLogs: {
-              where: { deletedAtMs: null },
-              include: {
-                exercise: { select: { name: true, muscleGroup: true, accessory: true } },
-              },
-              orderBy: { timestamp: 'asc' },
-            },
+            exercise: { select: { name: true, muscleGroup: true, accessory: true } },
           },
+          orderBy: { timestamp: 'asc' as const },
+        },
+      };
+      // Only an unfinished session is marked finished. A Finish retried after a lost reply (or a second
+      // browser's Finish) then does not post the finished workout to Home Assistant and Nostr a second time.
+      // One conditional write also settles two Finishes that arrive together, so exactly one of them does the work,
+      // and a sync deletion landing between a liveness check and the update can't complete a deleted workout (or
+      // send its completion events).
+      // Mark, then read, in one transaction: the workout posted is the row as it stands once marked, so a set
+      // logged before the mark is in it (Prisma opens SQLite transactions with BEGIN IMMEDIATE, so a set written
+      // meanwhile waits for the commit). A read that fails rolls the mark back, so a retry still posts the workout.
+      const completedAt = new Date();
+      const finished = await prisma.$transaction(async (tx) => {
+        const marked = await tx.workoutSession.updateMany({
+          where: { id: req.params.id, completedAt: null, ...LIVE_SESSION },
+          data: { completedAt },
         });
+        const completed = await tx.workoutSession.findFirst({ where: { id: req.params.id, ...LIVE_SESSION }, include });
+        return completed ? { marked, completed } : null;
       });
-      if (!completed) {
+      if (!finished) {
         // A workout a sync deleted may still be the active one here: stop advertising it (no
         // completion event), as a sync push does when it deletes the active workout.
         const deleted = await prisma.workoutSession.findFirst({
@@ -1171,8 +1176,18 @@ const PUBLIC_USER_SELECT = {
         res.status(404).json({ error: 'Workout session not found' });
         return;
       }
-      sessionCoordinator.setActiveSession(null, null);
-      sessionCoordinator.setRestTimer(null);
+      const { marked, completed } = finished;
+      // The workout shown ends only if it is the one finished, whether this call marked it or it was already
+      // marked (a kiosk sync can mark it without ending it here). Finishing an older, unfinished workout leaves
+      // a workout started since active, with its rest timer.
+      if (sessionCoordinator.getState().activeSessionId === req.params.id) {
+        sessionCoordinator.setActiveSession(null, null);
+        sessionCoordinator.setRestTimer(null);
+      }
+      if (marked.count === 0) {
+        res.json(completed);
+        return;
+      }
       void homeAssistantBus.publishSessionEvent('workout_completed', {
         userId: completed.userId,
         sessionId: completed.id,

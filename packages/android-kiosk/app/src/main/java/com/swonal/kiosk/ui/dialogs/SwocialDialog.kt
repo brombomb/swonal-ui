@@ -1,9 +1,11 @@
 package com.swonal.kiosk.ui.dialogs
 
+import android.app.AlertDialog
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.util.Log
 import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
@@ -13,13 +15,18 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
 import com.swonal.kiosk.theme.SwonalFonts
-import com.swonal.kiosk.ui.PressFeedback
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -46,9 +53,11 @@ class SwocialDialog : BaseSwonalDialog() {
     private var loading: Boolean = false
     private var syncing: Boolean = false
     private var myNpub: String = ""
+    private var identityError: String? = null
     private var feedItems: List<JsonObject> = emptyList()
     private var friendsList: List<JsonObject> = emptyList()
     private var statusMessage: String? = null
+    private var loadJob: Job? = null
     private lateinit var bodyContainer: LinearLayout
 
     override fun onCreateView(
@@ -56,6 +65,7 @@ class SwocialDialog : BaseSwonalDialog() {
         container: ViewGroup?,
         savedInstanceState: Bundle?
     ): View {
+        savedInstanceState?.getString(STATE_ACTIVE_TAB)?.let { activeTab = it }
         val root = createCardRoot(18)
         root.addView(createDialogHeader("Swocial Feed"))
 
@@ -63,21 +73,67 @@ class SwocialDialog : BaseSwonalDialog() {
             orientation = LinearLayout.VERTICAL
         }
         root.addView(wrapScrollable(bodyContainer, 540))
-
-        loadSwocialData()
+        renderBody()
         return root
     }
 
-    private fun loadSwocialData() {
-        val uid = repo.uiStateFlow.value.activeUser?.id ?: return
-        loading = true
-        renderBody()
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
         viewLifecycleOwner.lifecycleScope.launch {
-            val ident = runCatching { repo.localNostr.getOrCreateIdentity(uid) }.getOrNull()
-            val friends = runCatching { repo.localNostr.listFriends(uid) }.getOrDefault(emptyList())
-            val feed = runCatching { repo.localNostr.getFeed(uid, 25) }.getOrDefault(emptyList())
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                repo.uiStateFlow
+                    .map { it.activeUser?.id }
+                    .distinctUntilChanged()
+                    .collect { uid ->
+                        loadSwocialData(uid)
+                    }
+            }
+        }
+    }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(STATE_ACTIVE_TAB, activeTab)
+    }
+
+    private fun loadSwocialData(userId: String? = repo.uiStateFlow.value.activeUser?.id) {
+        loadJob?.cancel()
+        val uid = userId?.takeIf { it.isNotBlank() }
+        if (uid == null) {
+            loading = false
+            myNpub = ""
+            friendsList = emptyList()
+            feedItems = emptyList()
+            identityError = "No active lifter profile selected."
+            renderBody()
+            return
+        }
+        loading = true
+        identityError = null
+        renderBody()
+        loadJob = viewLifecycleOwner.lifecycleScope.launch {
+            val identResult = runCatching { repo.localNostr.getOrCreateIdentity(uid) }
+                .onFailure { err ->
+                    if (err is CancellationException) throw err
+                    Log.w(TAG, "Failed to load or generate Swocial identity", err)
+                }
+            val ident = identResult.getOrNull()
+            val friends = runCatching { repo.localNostr.listFriends(uid) }
+                .onFailure { err -> if (err is CancellationException) throw err }
+                .getOrDefault(emptyList())
+            val feed = if (ident != null) {
+                runCatching { repo.localNostr.getFeed(uid, 25) }
+                    .onFailure { err -> if (err is CancellationException) throw err }
+                    .getOrDefault(emptyList())
+            } else {
+                emptyList()
+            }
+
+            if (!isAdded) return@launch
             myNpub = ident?.npub.orEmpty()
+            identityError = identResult.exceptionOrNull()?.let { err ->
+                err.message?.takeIf { it.isNotBlank() } ?: "Could not generate Swocial code."
+            }
             friendsList = friends.map { f ->
                 buildJsonObject {
                     put("id", f.id)
@@ -361,8 +417,10 @@ class SwocialDialog : BaseSwonalDialog() {
                 codeCard.addView(qrFrame)
                 val npubSnapshot = myNpub
                 viewLifecycleOwner.lifecycleScope.launch {
-                    val bmp = withContext(Dispatchers.Default) { encodeQr(npubSnapshot, 320) }
-                    if (isAdded) qrView.setImageBitmap(bmp)
+                    val bmp = withContext(Dispatchers.Default) {
+                        runCatching { encodeQr(npubSnapshot, 320) }.getOrNull()
+                    }
+                    if (isAdded && bmp != null) qrView.setImageBitmap(bmp)
                 }
             }
 
@@ -370,25 +428,62 @@ class SwocialDialog : BaseSwonalDialog() {
                 orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
-            codeCol.addView(TextView(requireContext()).apply {
-                text = if (myNpub.isNotBlank()) {
-                    "Scan this QR code with a friend's phone to share your Swocial code:"
-                } else {
-                    "Generating Swocial code..."
+            when {
+                myNpub.isNotBlank() -> {
+                    codeCol.addView(TextView(requireContext()).apply {
+                        text = "Scan this QR code with a friend's phone to share your Swocial code:"
+                        textSize = 11f
+                        setTextColor(p.textMuted)
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(6) }
+                    })
+                    codeCol.addView(TextView(requireContext()).apply {
+                        text = myNpub
+                        textSize = 11f
+                        typeface = SwonalFonts.monoBold(requireContext())
+                        setTextColor(p.accentInk)
+                    })
                 }
-                textSize = 11f
-                setTextColor(p.textMuted)
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(6) }
-            })
-            codeCol.addView(TextView(requireContext()).apply {
-                text = myNpub.ifBlank { "Generating Swocial code..." }
-                textSize = 11f
-                typeface = SwonalFonts.monoBold(requireContext())
-                setTextColor(p.accentInk)
-            })
+                loading -> {
+                    codeCol.addView(TextView(requireContext()).apply {
+                        text = "Generating Swocial code..."
+                        textSize = 12f
+                        typeface = SwonalFonts.monoBold(requireContext())
+                        setTextColor(p.accentInk)
+                    })
+                }
+                else -> {
+                    codeCol.addView(TextView(requireContext()).apply {
+                        text = "Unable to generate Swocial code"
+                        textSize = 13f
+                        typeface = SwonalFonts.interBold(requireContext())
+                        setTextColor(p.criticalText)
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(4) }
+                    })
+                    codeCol.addView(TextView(requireContext()).apply {
+                        text = identityError ?: "Could not generate Swocial code."
+                        textSize = 11.5f
+                        setTextColor(p.textMuted)
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.WRAP_CONTENT
+                        ).apply { bottomMargin = dp(10) }
+                    })
+                    codeCol.addView(makeAccentButton("Retry") {
+                        loadSwocialData()
+                    }.apply {
+                        layoutParams = LinearLayout.LayoutParams(
+                            ViewGroup.LayoutParams.WRAP_CONTENT,
+                            dp(48)
+                        )
+                    })
+                }
+            }
             codeCard.addView(codeCol)
             bodyContainer.addView(codeCard)
 
@@ -482,6 +577,81 @@ class SwocialDialog : BaseSwonalDialog() {
                     bodyContainer.addView(row)
                 }
             }
+
+            bodyContainer.addView(makeSectionLabel("Posts of Deleted Workouts"))
+            bodyContainer.addView(TextView(requireContext()).apply {
+                text = "Workouts you deleted may still be posted. Find them and ask your relays to delete them."
+                textSize = 11f
+                setTextColor(p.textMuted)
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(6) }
+            })
+            bodyContainer.addView(makePillButton("Find Posts to Retract") { findOrphanPosts(uid) }.apply {
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    dp(40)
+                ).apply { bottomMargin = dp(12) }
+            })
+        }
+    }
+
+    /** Dry run first; the confirm dialog lists each post, and the retraction is limited to those. */
+    private fun findOrphanPosts(uid: String) {
+        if (uid.isBlank()) return
+        Toast.makeText(requireContext(), "Checking your relays...", Toast.LENGTH_SHORT).show()
+        viewLifecycleOwner.lifecycleScope.launch {
+            val scan = runCatching { repo.localNostr.retractOrphanWorkoutPosts(uid, dryRun = true) }
+            if (!isAdded) return@launch
+            val report = scan.getOrElse { err ->
+                Toast.makeText(requireContext(), err.message ?: "Could not check posts", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            if (report.orphans.isEmpty()) {
+                Toast.makeText(requireContext(), "No posts of deleted workouts found.", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val lines = report.orphans.joinToString("\n") { o ->
+                val day = o.completedAt?.take(10) ?: o.postedAt.take(10)
+                "• $day ${o.routineName ?: "Workout"}${o.totalVolumeLb?.let { " ($it lb)" } ?: ""}"
+            }
+            val n = report.orphans.size
+            AlertDialog.Builder(requireContext())
+                .setTitle("Retract $n post${if (n == 1) "" else "s"}?")
+                .setMessage(
+                    "These posts belong to workouts that no longer exist on this Tonal:\n\n$lines\n\n" +
+                        "Your relays are asked to delete them. Most do; a copy someone already saved may remain."
+                )
+                .setPositiveButton("Retract") { _, _ ->
+                    retractOrphanPosts(uid, report.orphans.map { it.sessionId }.toSet(), report.orphans.flatMap { it.eventIds }.toSet())
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        }
+    }
+
+    /** Retracts exactly the posts the confirm dialog listed (no second relay query). */
+    private fun retractOrphanPosts(uid: String, sessionIds: Set<String>, eventIds: Set<String>) {
+        viewLifecycleOwner.lifecycleScope.launch {
+            val res = runCatching {
+                repo.localNostr.retractOrphanWorkoutPosts(uid, dryRun = false, onlySessionIds = sessionIds, knownEventIds = eventIds)
+            }
+            if (!isAdded) return@launch
+            res.onSuccess { report ->
+                val r = report.retraction
+                val msg = if (r == null) {
+                    "Nothing to retract."
+                } else {
+                    "Retracted ${r.sessionIds.size}: ${r.relaysOk} of ${r.relayResults.size} relays accepted." +
+                        (if (r.relaysOk < r.relayResults.size) " The others are retried on later syncs." else "") +
+                        (if (report.ignoredSessionIds.isNotEmpty()) " ${report.ignoredSessionIds.size} skipped." else "")
+                }
+                Toast.makeText(requireContext(), msg, Toast.LENGTH_LONG).show()
+                loadSwocialData()
+            }.onFailure { err ->
+                Toast.makeText(requireContext(), err.message ?: "Retract failed", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -504,5 +674,10 @@ class SwocialDialog : BaseSwonalDialog() {
         return Bitmap.createBitmap(dim, dim, Bitmap.Config.ARGB_8888).apply {
             setPixels(pixels, 0, dim, 0, 0, dim, dim)
         }
+    }
+
+    companion object {
+        private const val TAG = "SwocialDialog"
+        private const val STATE_ACTIVE_TAB = "active_tab"
     }
 }
