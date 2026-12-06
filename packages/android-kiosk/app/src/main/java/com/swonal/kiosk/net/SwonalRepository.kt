@@ -5512,6 +5512,10 @@ class SwonalRepository(
                     if (user != null && userId != _uiStateFlow.value.activeUser?.id) dismissRepPromptLocked()
                     val nextState = user?.let { localEngine.activateUser(it) } ?: localEngine.getSessionState()
                     _uiStateFlow.update { it.copy(sessionState = nextState) }
+                    // A Companion's step load for the previous lifter ends with the switch, not on the next frame:
+                    // with none between, a switch back would otherwise find it theirs again and send it.
+                    remoteStepLoad?.takeIf { it.userId != null && it.userId != nextState.activeUserId }
+                        ?.let { settleRemoteStepLoad(_telemetryFlow.value) }
                     lifterChangeAtPublish = lifterWeightChangeSeq.get()
                 }
                 afterSwitchPublishedForTest?.invoke()

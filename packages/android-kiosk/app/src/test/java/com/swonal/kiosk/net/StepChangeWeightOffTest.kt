@@ -5278,6 +5278,27 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a lifter switch drops an owed step attachment even with no frame before switching back`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            daemonReports(weightOn = true)
+            clearCommands()
+            ws.send("""{"type":"step_load","id":"s1","accessory":"ROPE","userId":"${userId("Alex")}"}""")
+            received.awaitStepLoad("s1", "owed")
+            // Bea's whole turn passes with no telemetry, then Alex is back.
+            switchTo("Bea")
+            switchTo("Alex")
+            assertEquals("USER_CHANGED", received.awaitStepLoad("s1", "dropped").str("reason"))
+            whileDaemonStreams(weightOn = false) { delay(500) }
+            assertTrue("ROPE" !in accessoriesSent(), "${motorLog()}")
+            assertTrue(received.ofType("step_load_status").none { it.str("id") == "s1" && it.str("state") == "sent" })
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
     fun `a step load with a bad id, attachment or weight is refused as invalid`() = withRepo {
         withEmbeddedServer { port ->
             val (ws, received) = companion(port)
