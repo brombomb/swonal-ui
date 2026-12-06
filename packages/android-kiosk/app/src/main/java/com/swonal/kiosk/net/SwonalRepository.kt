@@ -1119,8 +1119,10 @@ class SwonalRepository(
     private val liftSeq = AtomicLong(0L)
 
     /**
-     * The board's count rose during the current engagement ([noteLiftRepsLocked]); cleared on each
-     * engage. A release remembers the lift only then, and only with reps of its own
+     * The board's count rose during the current engagement ([noteLiftRepsLocked]), or the lifter
+     * corrected this engagement's count by hand with the weight on ([adjustSetReps]; not a count held
+     * from an earlier engagement); cleared on each engage. A release remembers the lift only then, and
+     * only with reps of its own
      * ([onReleaseLocked]): after a mid-lift log, only the reps counted since make a newer lift, and
      * nothing counted since still remembers nothing. Guarded by [telemetryLock].
      */
@@ -2776,6 +2778,11 @@ class SwonalRepository(
             // Applies a lifter, step or exercise change no frame has seen yet: the tap is for the set shown.
             syncSetRepKey(_uiStateFlow.value)
             if (!setRepTracker.adjust(delta)) return
+            // With the weight on, a count of this engagement corrected by hand is this lift's (a set
+            // the board counted nothing for is remembered at release, as a counted one): not a held
+            // count from an earlier engagement, which a re-grip that counted nothing doesn't own.
+            // Only a note for remembered settings; nothing goes to the motor.
+            if (prevWeightEnabled && !setRepTracker.heldFromEarlierEngagement) repsCountedThisLift = true
             publishSetRepsLocked()
             if (autoCompleteTimer.countdown != null) interruptAutoComplete()
         }
@@ -5292,8 +5299,9 @@ class SwonalRepository(
      *
      * A lift released with reps counted is remembered as lifted, for the lifter and exercise shown.
      * A Free Lift lift saves its weight, mode and modifier and its attachment; a routine step only
-     * its attachment. A release with nothing counted in that engagement ([repsCountedThisLift])
-     * remembers nothing, even while the held set count still shows an earlier lift's reps. Notes the in-memory cache
+     * its attachment. A release with nothing counted in that engagement ([repsCountedThisLift]: by
+     * the board, or by hand with the weight on) remembers nothing, even while the held set count
+     * still shows an earlier lift's reps. Notes the in-memory cache
      * and queues the save only.
      */
     private fun onReleaseLocked(frame: TelemetryFrame, ui: KioskUiState, setReps: Int) {

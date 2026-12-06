@@ -81,6 +81,14 @@ class SetRepTracker {
     val isHeld: Boolean
         get() = countedReps > 0 || adjustment != 0 || tapped
 
+    /**
+     * The count shown was held from an earlier engagement: the weight went off with it, and this
+     * engagement's board has counted nothing yet. A tap now edits that held count (it goes with it at
+     * the next counted rep), not a count of this engagement.
+     */
+    val heldFromEarlierEngagement: Boolean
+        get() = heldAcrossRelease
+
     /** A tap was accepted for the current set (cleared with the correction). */
     private var tapped = false
     /**

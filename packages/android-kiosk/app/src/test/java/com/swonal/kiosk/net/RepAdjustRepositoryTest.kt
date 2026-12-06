@@ -352,13 +352,15 @@ class RepAdjustRepositoryTest {
         repo.adjustSetReps(+1)
         repo.adjustSetReps(+1)
         repo.adjustSetReps(-1)
+        delay(500)
+        assertEquals(emptyList<String>(), motorTraffic(), "taps with the weight on")
         weightOff()
         clearCommands() // the weight-off frame's own traffic is not the taps'
         repo.adjustSetReps(+1)
         repo.adjustSetReps(-1)
         repo.adjustSetReps(+1)
         delay(500)
-        assertEquals(emptyList<String>(), motorTraffic())
+        assertEquals(emptyList<String>(), motorTraffic(), "taps on the held count")
         assertNull(repo.owedWeightForTest())
         assertEquals(6, repo.setRepCountFlow.value)
     }

@@ -313,6 +313,31 @@ class SetRepTrackerAdjustTest {
         assertTrue(tracker.isHeld)
     }
 
+    @Test
+    fun `a count held from an earlier engagement is told apart until the board counts again`() {
+        val tracker = SetRepTracker()
+        // Counted only by hand in this engagement: its own, not held from an earlier one.
+        tracker.onFrame(0, KEY, weightOn = true)
+        tracker.adjust(+1)
+        assertFalse(tracker.heldFromEarlierEngagement)
+        // The weight goes off with it held: the re-grip that follows counts nothing yet.
+        tracker.onFrame(0, KEY, weightOn = false)
+        tracker.onFrame(0, KEY, weightOn = true)
+        assertTrue(tracker.heldFromEarlierEngagement)
+        tracker.adjust(+1)
+        assertTrue(tracker.heldFromEarlierEngagement, "a tap on the held count doesn't make it this engagement's")
+        // The board's first rep replaces it: the count is this engagement's.
+        tracker.onFrame(1, KEY, weightOn = true)
+        assertFalse(tracker.heldFromEarlierEngagement)
+        // Weight off with nothing held, or the set ended: nothing held from earlier.
+        tracker.onFrame(0, KEY, weightOn = false)
+        tracker.reset()
+        assertFalse(tracker.heldFromEarlierEngagement)
+        tracker.onFrame(0, KEY, weightOn = false)
+        tracker.onFrame(0, KEY, weightOn = true)
+        assertFalse(tracker.heldFromEarlierEngagement)
+    }
+
     private companion object {
         const val KEY = "session-1:0:ex-bench"
     }
