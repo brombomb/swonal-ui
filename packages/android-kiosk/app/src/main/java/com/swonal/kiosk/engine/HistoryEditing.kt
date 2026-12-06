@@ -82,7 +82,15 @@ private suspend fun LocalWorkoutEngine.activateSessionIfLiveUnordered(
         activeWorkoutGuard.activating {
             val live = db.inTxUnlocked(c) {
                 if (!isLiveWorkoutUnlocked(c, sessionId)) return@inTxUnlocked false
-                user?.let { db.setSettingUnlocked(c, LocalWorkoutEngine.SETTING_ACTIVE_USER_ID, it.id) }
+                user?.let {
+                    try {
+                        db.setSettingUnlocked(c, LocalWorkoutEngine.SETTING_ACTIVE_USER_ID, it.id)
+                    } catch (e: kotlinx.coroutines.CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        runCatching { android.util.Log.w("LocalWorkoutEngine", "Active lifter not saved: ${t.message}", t) }
+                    }
+                }
                 activeWorkoutGuard.beforeActivationCommitForTest?.invoke()
                 true
             }

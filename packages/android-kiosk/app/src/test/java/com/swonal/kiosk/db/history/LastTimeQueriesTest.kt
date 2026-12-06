@@ -3,6 +3,7 @@ package com.swonal.kiosk.db.history
 import androidx.sqlite.execSQL
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
+import com.swonal.kiosk.model.Accessories
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -131,20 +132,43 @@ class LastTimeQueriesTest {
     }
 
     @Test
-    fun `bodyweight sets show reps and the most reps as the record`() = runBlocking {
+    fun `bodyweight exercises use the catalog flag and compare all counted sets by reps`() = runBlocking {
+        val pushup = db.createExercise("Push-up", "Chest", accessory = Accessories.BODYWEIGHT).id
         val first = workout(alex, 10)
-        set(first, alex, 0.0, 15)
+        // Loaded set on a bodyweight exercise still counts toward the rep record.
+        set(first, alex, 25.0, 20, exerciseId = pushup)
         val second = workout(alex, 20)
-        set(second, alex, 0.0, 10)
-        set(second, alex, 0.0, 12)
+        set(second, alex, 0.0, 10, exerciseId = pushup)
+        set(second, alex, 15.0, 12, exerciseId = pushup)
         val now = workout(alex, 28)
-        set(now, alex, 0.0, 9)
+        set(now, alex, 0.0, 9, exerciseId = pushup)
 
-        val lt = lastTime(alex, now)!!
+        val lt = LastTimeQueries.lastTime(db, alex, pushup, now)!!
         assertTrue(lt.bodyweight)
-        assertEquals(listOf(0.0 to 10, 0.0 to 12), lt.pairs())
-        assertEquals(15, lt.prReps)
+        assertEquals(listOf(0.0 to 10, 15.0 to 12), lt.pairs())
+        assertEquals(20, lt.prReps)
         assertNull(lt.prWeightLb)
+    }
+
+    @Test
+    fun `normalizes offset timestamps when selecting the latest workout and ordering sets`() = runBlocking {
+        val earlierUtc = workout(alex, 20)
+        val s1 = set(earlierUtc, alex, 50.0, 10)
+        exec("UPDATE workout_sessions SET started_at = '2026-11-20T15:00:00.000Z' WHERE id = '$earlierUtc'")
+        exec("UPDATE set_logs SET timestamp = '2026-11-20T15:05:00.000Z' WHERE id = '$s1'")
+
+        // 10:40-05:00 is 15:40 UTC — chronologically later than 15:05Z despite sorting earlier as text.
+        val laterOffset = workout(alex, 20)
+        val s2 = set(laterOffset, alex, 60.0, 8)
+        val s3 = set(laterOffset, alex, 65.0, 6)
+        exec("UPDATE workout_sessions SET started_at = '2026-11-20T10:30:00-05:00' WHERE id = '$laterOffset'")
+        exec("UPDATE set_logs SET timestamp = '2026-11-20T15:35:00.000Z' WHERE id = '$s2'")
+        exec("UPDATE set_logs SET timestamp = '2026-11-20T10:40:00-05:00' WHERE id = '$s3'")
+
+        val lt = lastTime(alex, null)!!
+        assertEquals(laterOffset, lt.sessionId)
+        assertEquals("2026-11-20T15:30:00.000Z", lt.startedAt)
+        assertEquals(listOf(60.0 to 8, 65.0 to 6), lt.pairs())
     }
 
     @Test

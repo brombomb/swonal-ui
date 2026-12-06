@@ -58,11 +58,12 @@ suspend fun SwonalDatabase.prTimeline(
         JOIN set_logs sl ON sl.id = pe.set_log_id
         JOIN workout_sessions ws ON ws.id = pe.session_id
         LEFT JOIN exercises ex ON ex.id = pe.exercise_id
-        WHERE pe.user_id = ?
+        WHERE pe.user_id = ?1
+          AND COALESCE(sl.user_id, ws.user_id) = ?1
           AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
         """.trimIndent() +
             (if (includeFirsts) "" else "\n  AND pe.kind = '${PrLog.KIND_PR}'") +
-            (if (exerciseId != null) "\n  AND pe.exercise_id = ?" else "") +
+            (if (exerciseId != null) "\n  AND pe.exercise_id = ?2" else "") +
             // Newest first in the PR log's replay order (timestamp, then set id), so events in the same
             // millisecond still list the later record above the one it beat.
             "\nORDER BY pe.achieved_at DESC, pe.set_log_id DESC"

@@ -24,6 +24,7 @@ import com.swonal.kiosk.ui.PressFeedback
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -79,6 +80,9 @@ internal class PeriodSummaryPanel(
     /** The week start the shown summary was built with; compared on every emission, so no change is missed. */
     private var loadedWeekStart = 0
 
+    /** The period currently displayed on screen; navigation steps relative to this period until refreshed. */
+    private var displayedPeriod: HistoryCalendar.Period? = null
+
     /** The lifter's week start as the repository has it now (sync can change it while History is open). */
     private val weekStart: Int
         get() = HistoryCalendar.resolveWeekStart(host.repo.uiStateFlow.value.users.firstOrNull { it.id == lifterId }?.weekStart)
@@ -131,10 +135,32 @@ internal class PeriodSummaryPanel(
                 val owner = v.findViewTreeLifecycleOwner()
                 job = host.scope.launch {
                     val watch: suspend () -> Unit = {
-                        host.repo.uiStateFlow
-                            .map { ui -> HistoryCalendar.resolveWeekStart(ui.users.firstOrNull { it.id == lifterId }?.weekStart) }
-                            .distinctUntilChanged()
-                            .collect { if (it != loadedWeekStart) refresh() }
+                        // Catch a period boundary crossed while stopped/detached without triggering on unchanged weekStart.
+                        val nowOnStart = System.currentTimeMillis()
+                        val shown = displayedPeriod
+                        if (shown != null && ((anchorMs == null && currentPeriod(nowOnStart) != shown) || (shown.endMs <= nowOnStart && !canGoForwardShown))) {
+                            refresh()
+                        }
+                        launch {
+                            host.repo.uiStateFlow
+                                .map { ui -> HistoryCalendar.resolveWeekStart(ui.users.firstOrNull { it.id == lifterId }?.weekStart) }
+                                .distinctUntilChanged()
+                                .collect { if (it != loadedWeekStart) refresh() }
+                        }
+                        launch {
+                            while (true) {
+                                val pNow = displayedPeriod ?: break
+                                val nowMs = System.currentTimeMillis()
+                                val waitMs = pNow.endMs - nowMs
+                                if (waitMs <= 0L) break
+                                delay(waitMs.coerceAtMost(60L * 60L * 1000L) + 100L)
+                                val after = System.currentTimeMillis()
+                                val currentShown = displayedPeriod
+                                if (currentShown != null && after >= currentShown.endMs) {
+                                    refresh()
+                                }
+                            }
+                        }
                     }
                     if (owner != null) owner.repeatOnLifecycle(Lifecycle.State.STARTED) { watch() } else watch()
                 }
@@ -147,6 +173,8 @@ internal class PeriodSummaryPanel(
         })
     }
 
+    private var canGoForwardShown = false
+
     private fun currentPeriod(nowMs: Long, ws: Int = weekStart): HistoryCalendar.Period =
         HistoryCalendar.periodContaining(kind, anchorMs ?: nowMs, tz, ws)
 
@@ -156,6 +184,8 @@ internal class PeriodSummaryPanel(
         val ws = weekStart
         loadedWeekStart = ws
         val period = currentPeriod(now, ws)
+        displayedPeriod = period
+        canGoForwardShown = period.endMs <= now
         renderControls(period, now)
         body.removeAllViews()
         body.addView(mutedText("Loading…", 14f).apply { setPadding(0, host.dp(24), 0, 0) })
@@ -187,7 +217,8 @@ internal class PeriodSummaryPanel(
 
     private fun step(by: Int) {
         val now = System.currentTimeMillis()
-        val target = HistoryCalendar.shift(currentPeriod(now), by, tz)
+        val base = displayedPeriod ?: currentPeriod(now)
+        val target = HistoryCalendar.shift(base, by, tz)
         anchorMs = if (now in target) null else target.startMs
         onChange(kind, anchorMs)
         refresh()
@@ -197,7 +228,7 @@ internal class PeriodSummaryPanel(
         if (k == kind) return
         // Keep roughly the same point in time: the new period holds the old period's start.
         val now = System.currentTimeMillis()
-        val keep = anchorMs?.let { currentPeriod(now).startMs }
+        val keep = anchorMs?.let { (displayedPeriod ?: currentPeriod(now)).startMs }
         kind = k
         anchorMs = keep?.takeUnless { now in HistoryCalendar.periodContaining(k, it, tz, weekStart) }
         onChange(kind, anchorMs)

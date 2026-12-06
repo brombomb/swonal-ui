@@ -5,10 +5,14 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.os.Bundle
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityEvent
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.swonal.kiosk.db.history.ExerciseChartPoint
@@ -326,7 +330,63 @@ class ExerciseChartView(context: Context, private val palette: SwonalPalette) : 
         }
     }
 
-    override fun performClick(): Boolean = super.performClick()
+    private var touchClickInProgress = false
+
+    init {
+        isFocusable = true
+        importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
+    }
+
+    override fun onInitializeAccessibilityNodeInfo(info: AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        if (count > 1) {
+            if (selected > 0) info.addAction(AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD)
+            if (selected in 0 until count - 1) info.addAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+        }
+    }
+
+    override fun performAccessibilityAction(action: Int, arguments: Bundle?): Boolean {
+        when (action) {
+            AccessibilityNodeInfo.ACTION_SCROLL_FORWARD -> return stepSelection(1)
+            AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD -> return stepSelection(-1)
+        }
+        return super.performAccessibilityAction(action, arguments)
+    }
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        when (keyCode) {
+            KeyEvent.KEYCODE_DPAD_LEFT -> if (stepSelection(-1)) return true
+            KeyEvent.KEYCODE_DPAD_RIGHT -> if (stepSelection(1)) return true
+        }
+        return super.onKeyDown(keyCode, event)
+    }
+
+    fun stepSelection(delta: Int): Boolean {
+        if (count <= 0) return false
+        val current = if (selected in 0 until count) selected else count - 1
+        val next = (current + delta).coerceIn(0, count - 1)
+        if (next == selected) return false
+        selected = next
+        invalidate()
+        onSelect?.invoke(next)
+        sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_SELECTED)
+        return true
+    }
+
+    override fun performClick(): Boolean {
+        val handled = super.performClick()
+        if (!touchClickInProgress && count > 1) {
+            val next = if (selected in 0 until count) (selected + 1) % count else count - 1
+            if (next != selected) {
+                selected = next
+                invalidate()
+                onSelect?.invoke(next)
+                sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_SELECTED)
+            }
+            return true
+        }
+        return handled
+    }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (count == 0) return super.onTouchEvent(event)
@@ -352,7 +412,12 @@ class ExerciseChartView(context: Context, private val palette: SwonalPalette) : 
             MotionEvent.ACTION_UP -> {
                 if (!moved) {
                     select(event.x)
-                    performClick()
+                    touchClickInProgress = true
+                    try {
+                        performClick()
+                    } finally {
+                        touchClickInProgress = false
+                    }
                 }
                 scrubbing = false
             }
@@ -456,14 +521,22 @@ internal object ExerciseChartSection {
                     ExerciseChartRules.Metric.ESTIMATED_1RM to "Est. 1RM"
                 ).forEach { (m, label) ->
                     metricRow.addView(ExerciseUi.pill(host, label, active = m == metric) {
-                        if (metric != m) { metric = m; render() }
+                        if (metric != m) {
+                            metric = m
+                            render()
+                            onState(State(range, metric))
+                        }
                     }.apply { layoutParams = pillParams(host) })
                 }
             }
             rangeRow.removeAllViews()
             ExerciseChartRules.Range.values().forEach { r ->
                 rangeRow.addView(ExerciseUi.pill(host, r.label, active = r == range) {
-                    if (range != r) { range = r; render() }
+                    if (range != r) {
+                        range = r
+                        render()
+                        onState(State(range, metric))
+                    }
                 }.apply { layoutParams = pillParams(host) })
             }
         }

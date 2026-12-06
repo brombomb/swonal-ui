@@ -3,6 +3,7 @@ package com.swonal.kiosk.db.history
 import androidx.sqlite.SQLiteConnection
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
+import com.swonal.kiosk.model.Accessories
 
 /** One set from the last workout, as logged: base weight (0 = bodyweight) and completed reps. */
 data class LastTimeSet(val weightLb: Double, val reps: Int)
@@ -11,20 +12,19 @@ data class LastTimeSet(val weightLb: Double, val reps: Int)
  * The "Last time" line's data (design §10): a lifter's sets of one exercise from the last workout
  * that included it, and their record on it.
  *
- * [prWeightLb] is the heaviest weight in the lifter's live sets (null for bodyweight);
- * [prReps] is the most reps in one bodyweight set, filled only when every set in [sets] is
- * bodyweight.
+ * [bodyweight] follows the exercise catalog's `BODYWEIGHT` attachment rule (matching `PrLog` and
+ * the History screens). [prWeightLb] is the heaviest weight in the lifter's live sets (null for
+ * bodyweight); [prReps] is the most reps in any counted set for a bodyweight exercise.
  */
 data class LastTime(
     val sessionId: String,
-    /** The workout's start (`workout_sessions.started_at`, UTC ISO): a workout counts on the day it started. */
+    /** The workout's start (`workout_sessions.started_at`, canonical UTC ISO): a workout counts on the day it started. */
     val startedAt: String,
     val sets: List<LastTimeSet>,
     val prWeightLb: Double?,
-    val prReps: Int?
-) {
-    val bodyweight: Boolean get() = sets.all { it.weightLb <= 0.0 }
-}
+    val prReps: Int?,
+    val bodyweight: Boolean = sets.all { it.weightLb <= 0.0 }
+)
 
 /**
  * Reads for the in-workout "Last time" line. Each call is a few indexed lookups:
@@ -70,7 +70,7 @@ object LastTimeQueries {
             FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
             WHERE sl.session_id = ? AND sl.exercise_id = ? AND COALESCE(sl.user_id, ws.user_id) = ?
               AND sl.reps_completed >= 1$live
-            ORDER BY sl.timestamp, sl.set_number, sl.rowid
+            ORDER BY COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', sl.timestamp), sl.timestamp), sl.set_number, sl.rowid
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, last.first)
@@ -82,59 +82,70 @@ object LastTimeQueries {
         }
         if (sets.isEmpty()) return null
 
-        // TODO(history PR 4, brombomb/swonal-ui#135): read the record from the PR log once it
-        // merges. Until then it is the best of the lifter's own live sets: the heaviest weight, or
-        // for bodyweight the most reps in one set. Not `personal_records`, which sync merges with
-        // MAX and so can't drop a deleted set (design: History never reads it).
-        val bodyweight = sets.all { it.weightLb <= 0.0 }
+        val bodyweight = isBodyweightExercise(c, exerciseId)
         val best = bestOfLiveSets(c, userId, exerciseId, live, bodyweight)
         val prWeight = if (bodyweight) null else best?.takeIf { it > 0.0 }
         val prReps = if (bodyweight) best?.toInt()?.takeIf { it >= 1 } else null
-        return LastTime(last.first, last.second, sets, prWeight, prReps)
+        return LastTime(last.first, last.second, sets, prWeight, prReps, bodyweight)
     }
+
+    private fun isBodyweightExercise(c: SQLiteConnection, exerciseId: String): Boolean =
+        c.prepare(
+            "SELECT 1 FROM exercises WHERE id = ? AND UPPER(TRIM(COALESCE(accessory, ''), char(32, 9, 10, 13))) = '${Accessories.BODYWEIGHT}'"
+        ).useStmt { s ->
+            s.bindText(1, exerciseId)
+            s.step()
+        }
 
     /**
      * The newest live set of the exercise by the lifter (?1 lifter, ?2 exercise, ?3 session to
-     * skip): one branch per index-friendly lifter test, newest of the two.
+     * skip): one branch per index-friendly lifter test, newest of the two. Timestamps are
+     * normalized to canonical UTC before each branch limit and in the final comparison so mixed
+     * UTC and offset timestamps compare in chronological order.
      */
     internal fun lastWorkoutSql(live: String): String =
         """
             SELECT session_id, started_at, ts FROM (
-                SELECT sl.session_id AS session_id, ws.started_at AS started_at, sl.timestamp AS ts
+                SELECT sl.session_id AS session_id,
+                       COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', ws.started_at), ws.started_at) AS started_at,
+                       COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', sl.timestamp), sl.timestamp) AS ts
                 FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
                 WHERE sl.user_id = ?1 AND sl.exercise_id = ?2 AND sl.session_id <> ?3
                   AND ws.prepared = 0 AND sl.reps_completed >= 1$live
-                ORDER BY sl.timestamp DESC LIMIT 1
+                ORDER BY ts DESC LIMIT 1
             )
             UNION ALL
             SELECT session_id, started_at, ts FROM (
-                SELECT sl.session_id AS session_id, ws.started_at AS started_at, sl.timestamp AS ts
+                SELECT sl.session_id AS session_id,
+                       COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', ws.started_at), ws.started_at) AS started_at,
+                       COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', sl.timestamp), sl.timestamp) AS ts
                 FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
                 WHERE sl.user_id IS NULL AND ws.user_id = ?1 AND sl.exercise_id = ?2 AND sl.session_id <> ?3
                   AND ws.prepared = 0 AND sl.reps_completed >= 1$live
-                ORDER BY sl.timestamp DESC LIMIT 1
+                ORDER BY ts DESC LIMIT 1
             )
             ORDER BY ts DESC LIMIT 1
         """.trimIndent()
 
     /**
      * The lifter's best on [exerciseId] over all their live sets with reps (the workout in
-     * progress included): the heaviest weight, or with [bodyweight] the most reps in one 0 lb set.
+     * progress included): the heaviest weight, or with [bodyweight] the most reps in any counted set
+     * (including loaded sets, matching `PrRule` and the exercise-history header).
      */
     private fun bestOfLiveSets(c: SQLiteConnection, userId: String, exerciseId: String, live: String, bodyweight: Boolean): Double? {
         val value = if (bodyweight) "sl.reps_completed" else "sl.weight_lb"
-        val which = if (bodyweight) "sl.weight_lb <= 0" else "sl.weight_lb > 0"
+        val which = if (bodyweight) "" else " AND sl.weight_lb > 0"
         return c.prepare(
             """
             SELECT MAX(v) FROM (
                 SELECT $value AS v
                 FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
-                WHERE sl.user_id = ?1 AND sl.exercise_id = ?2 AND $which AND sl.reps_completed >= 1
+                WHERE sl.user_id = ?1 AND sl.exercise_id = ?2$which AND sl.reps_completed >= 1
                   AND ws.prepared = 0$live
                 UNION ALL
                 SELECT $value AS v
                 FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
-                WHERE sl.user_id IS NULL AND ws.user_id = ?1 AND sl.exercise_id = ?2 AND $which
+                WHERE sl.user_id IS NULL AND ws.user_id = ?1 AND sl.exercise_id = ?2$which
                   AND sl.reps_completed >= 1 AND ws.prepared = 0$live
             )
             """.trimIndent()

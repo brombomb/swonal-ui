@@ -32,6 +32,9 @@ class PrsTab : HistoryPage {
     /** Selected exercise, or null for all. Kept across tab switches; dropped if the new lifter never did it. */
     private var exerciseFilter: String? = null
     private var showFirsts: Boolean = false
+    private var lastLifterId: String? = null
+    private var shownLimit: Int = PAGE_SIZE
+    private var scrollY: Int = 0
 
     /**
      * Bumped by every [createView]. The tab outlives its views; [HistoryHost.scope] already cancels
@@ -41,6 +44,12 @@ class PrsTab : HistoryPage {
     private var generation = 0
 
     override fun createView(host: HistoryHost, lifterId: String): View {
+        if (lastLifterId != lifterId) {
+            lastLifterId = lifterId
+            shownLimit = PAGE_SIZE
+            scrollY = 0
+        }
+        val restoreScroll = scrollY
         val ctx = host.context
         val ui = host.repo.uiStateFlow.value
         val unit = ui.users.firstOrNull { it.id == lifterId }?.weightUnit ?: ui.activeUnit
@@ -53,6 +62,12 @@ class PrsTab : HistoryPage {
             orientation = LinearLayout.VERTICAL
             setPadding(host.dp(24), 0, host.dp(24), host.dp(24))
         }
+        val scroller = ScrollView(ctx).apply {
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
+            // View.setOnScrollChangeListener is API 23.
+            setOnScrollChangeListener { _, _, y, _, _ -> scrollY = y }
+            addView(list)
+        }
         val root = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
@@ -60,16 +75,13 @@ class PrsTab : HistoryPage {
                 isHorizontalScrollBarEnabled = false
                 addView(filterRow)
             })
-            addView(ScrollView(ctx).apply {
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-                addView(list)
-            })
+            addView(scroller)
         }
 
         val myGeneration = ++generation
         var entries: List<PrTimelineEntry>? = null
         var failed = false
-        var shownLimit = PAGE_SIZE
+        var pendingRestoreScroll = restoreScroll
         // Assigned below; the error state's Retry button calls it.
         var load: () -> Unit = {}
 
@@ -131,6 +143,9 @@ class PrsTab : HistoryPage {
             }
             fun refresh() {
                 shownLimit = PAGE_SIZE
+                scrollY = 0
+                pendingRestoreScroll = 0
+                scroller.scrollTo(0, 0)
                 renderFilters()
                 renderList()
             }
@@ -166,10 +181,18 @@ class PrsTab : HistoryPage {
                     renderList()
                     return@launch
                 }
-                if (exerciseFilter != null && loaded.none { it.exerciseId == exerciseFilter }) exerciseFilter = null
+                if (exerciseFilter != null && loaded.none { it.exerciseId == exerciseFilter }) {
+                    exerciseFilter = null
+                    shownLimit = PAGE_SIZE
+                    scrollY = 0
+                    pendingRestoreScroll = 0
+                }
                 entries = loaded
                 renderFilters()
                 renderList()
+                val y = pendingRestoreScroll
+                pendingRestoreScroll = 0
+                if (y > 0) scroller.post { scroller.scrollTo(0, y) }
             }
         }
         renderFilters()

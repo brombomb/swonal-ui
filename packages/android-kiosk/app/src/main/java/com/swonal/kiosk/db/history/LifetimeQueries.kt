@@ -179,9 +179,9 @@ suspend fun SwonalDatabase.historyPrCountInRange(userId: String, fromMs: Long, u
         FROM pr_events pe
         JOIN set_logs sl ON sl.id = pe.set_log_id
         JOIN workout_sessions ws ON ws.id = sl.session_id
-        WHERE pe.user_id = ? AND pe.kind = '${PrLog.KIND_PR}'
+        WHERE pe.user_id = ?1 AND COALESCE(sl.user_id, ws.user_id) = ?1 AND pe.kind = '${PrLog.KIND_PR}'
           AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
-          AND $LIFETIME_STARTED_AT >= ? AND $LIFETIME_STARTED_AT < ?
+          AND $LIFETIME_STARTED_AT >= ?2 AND $LIFETIME_STARTED_AT < ?3
         """.trimIndent()
     ).useStmt { s ->
         s.bindText(1, userId)

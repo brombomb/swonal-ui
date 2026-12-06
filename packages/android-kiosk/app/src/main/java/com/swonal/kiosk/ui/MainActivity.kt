@@ -491,7 +491,8 @@ class MainActivity : AppCompatActivity() {
      */
     private fun maybeShowPendingWorkoutSummary() {
         val next = workoutSummaries.next() ?: return
-        if (app.repository.uiStateFlow.value.authRequired || app.repository.isWeightCurrentlyEngaged()) return
+        val ui = app.repository.uiStateFlow.value
+        if (ui.authRequired || ui.authChecking || app.repository.isWeightCurrentlyEngaged()) return
         // Stays queued while it can't open (another summary still showing, state saved): retried on
         // the next render, unlock, weight-off transition or when the open summary closes.
         if (supportFragmentManager.isStateSaved || supportFragmentManager.findFragmentByTag(SUMMARY_TAG) != null) return
@@ -507,6 +508,13 @@ class MainActivity : AppCompatActivity() {
         val open = supportFragmentManager.findFragmentByTag(SUMMARY_TAG) as? androidx.fragment.app.DialogFragment
         workoutSummaries.takeBackForLock(dialogOpen = open != null)
         open?.dismissAllowingStateLoss()
+    }
+
+    /** Safety: resistance engaged — return any open summary to the queue and dismiss it so WEIGHT OFF is exposed. */
+    private fun dismissWorkoutSummaryForWeight() {
+        val open = supportFragmentManager.findFragmentByTag(SUMMARY_TAG) as? androidx.fragment.app.DialogFragment ?: return
+        workoutSummaries.takeBackForLock(dialogOpen = true)
+        open.dismissAllowingStateLoss()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
@@ -1022,7 +1030,9 @@ class MainActivity : AppCompatActivity() {
                     repo.telemetryFlow.collect { frame ->
                         renderTelemetryHotPath(frame, repo.uiStateFlow.value)
                         val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
-                        if (lastObservedWeightEngaged && !engagedNow) {
+                        if (engagedNow) {
+                            dismissWorkoutSummaryForWeight()
+                        } else if (lastObservedWeightEngaged) {
                             if (!app.prefs.hasAcceptedSafetyDisclaimer) {
                                 maybeShowSafetyDisclaimer()
                             }
@@ -1037,7 +1047,9 @@ class MainActivity : AppCompatActivity() {
                 launch {
                     repo.localDaemon.localTelemetry.collect { frame ->
                         val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
-                        if (lastObservedWeightEngaged && !engagedNow) {
+                        if (engagedNow) {
+                            dismissWorkoutSummaryForWeight()
+                        } else if (lastObservedWeightEngaged) {
                             if (!app.prefs.hasAcceptedSafetyDisclaimer) {
                                 maybeShowSafetyDisclaimer()
                             }

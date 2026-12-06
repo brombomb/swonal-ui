@@ -316,7 +316,10 @@ would never reach the server or other devices.
   only under the same guard (`ActiveWorkoutGuard`). A workout start holds the workout it may put
   back if the start doesn't apply; putting it back is one guarded step that brings it back if a pull
   deleted it meanwhile. A start switches the lifter only together with
-  activating its workout, so a refused start changes nothing. Edit dialogs close themselves and History when weight engages.
+  activating its workout, so a refused start changes nothing (with one explicit fallback in
+  `startWorkoutFromBlocks`: if `prepareSession` fails while the motor operation still succeeds, the
+  requested lifter may appear in the UI without activating a new session, and any queued request
+  stays queued until it has a durable session). Edit dialogs close themselves and History when weight engages.
 - **Testing.** Data PRs are covered by JVM unit tests (the kiosk DB runs on JVM SQLite). UI PRs
   have no automated UI tests in this repo, so each needs a check on a real kiosk.
 - **Follow `AGENTS.md`.** In particular the WEIGHT OFF rule: every History screen and dialog

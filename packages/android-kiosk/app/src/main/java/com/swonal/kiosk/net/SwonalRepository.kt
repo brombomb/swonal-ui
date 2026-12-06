@@ -516,6 +516,7 @@ class SwonalRepository(
      * recent workouts and overload hint read the changed sets, and the changed rows sync.
      */
     suspend fun refreshAfterHistoryEdit() {
+        _setsLoggedFlow.update { it + 1 }
         notifyDirtySync()
         val uid = _uiStateFlow.value.activeUser?.id ?: return
         // Checked inside each update, against the state it replaces, and the records published with

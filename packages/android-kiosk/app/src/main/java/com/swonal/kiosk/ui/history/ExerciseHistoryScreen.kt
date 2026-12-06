@@ -29,9 +29,10 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
     override val title: String = "Exercise history"
 
     // The shell keeps this object while it's on the back stack, so Back from a workout returns here:
-    // these fields bring back how many workouts were loaded and where the list was scrolled.
+    // these fields bring back how many workouts were loaded, the chart toggles, and scroll position.
     private var loadedCount = 0
     private var scrollY = 0
+    private var chartState: ExerciseChartSection.State? = null
 
     override fun createView(host: HistoryHost, lifterId: String): View {
         val ctx = host.context
@@ -160,7 +161,14 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
             chartBox.removeAllViews()
             chartBox.addView(
                 if (points == null) ExerciseUi.message(host, "Couldn't load the chart.")
-                else ExerciseChartSection.build(host, points, header.bodyweight, unit)
+                else ExerciseChartSection.build(
+                    host,
+                    points,
+                    header.bodyweight,
+                    unit,
+                    initial = chartState,
+                    onState = { chartState = it }
+                )
             )
         }
 
