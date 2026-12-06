@@ -44,17 +44,26 @@ class SidesLabelTest {
     }
 
     @Test
-    fun `an odd alternating target has no per-side half`() {
-        assertEquals("Set 2 of 3 • Target 13 reps", SidesLabel.setLine(step(2, 3, 13), ExerciseFields.SIDES_ALTERNATING))
+    fun `an odd alternating target says total`() {
+        assertEquals("Set 2 of 3 • Target 13 reps total", SidesLabel.setLine(step(2, 3, 13), ExerciseFields.SIDES_ALTERNATING))
     }
 
     @Test
-    fun `a one-side target is per side`() {
+    fun `a one-side step is one side, so the line says one side, not per side`() {
         assertEquals(
-            "Set 1 of 2 • Target 10 reps per side",
+            "Set 1 of 2 • Target 10 reps · one side",
             SidesLabel.setLine(step(targetReps = 10), ExerciseFields.SIDES_ONE_SIDE)
         )
-        assertEquals(" per side", SidesLabel.repsSuffix(9, ExerciseFields.SIDES_ONE_SIDE))
+        assertEquals(" · one side", SidesLabel.repsSuffix(9, ExerciseFields.SIDES_ONE_SIDE))
+    }
+
+    @Test
+    fun `the Up next reps text uses the same wording`() {
+        assertEquals("12 reps (6 per side)", SidesLabel.repsText(12, ExerciseFields.SIDES_ALTERNATING))
+        assertEquals("13 reps total", SidesLabel.repsText(13, ExerciseFields.SIDES_ALTERNATING))
+        assertEquals("10 reps · one side", SidesLabel.repsText(10, ExerciseFields.SIDES_ONE_SIDE))
+        assertEquals("10 reps", SidesLabel.repsText(10, ExerciseFields.SIDES_TOGETHER))
+        assertEquals("10 reps", SidesLabel.repsText(10, null))
     }
 
     @Test

@@ -1605,7 +1605,8 @@ class MainActivity : AppCompatActivity() {
             binding.tvUpNextTitle.text = nextEx.name
             binding.tvUpNextMeta.visibility = View.VISIBLE
             binding.tvUpNextMeta.text =
-                "${nextEx.accessory} • ${ArmPositionSets.targetCoords(nextEx)} • ${nextStep.targetReps} reps"
+                "${nextEx.accessory} • ${ArmPositionSets.targetCoords(nextEx)} • " +
+                    SidesLabel.repsText(nextStep.targetReps, SidesLabel.sidesOf(nextEx))
         } else {
             binding.tvUpNextMeta.visibility = View.GONE
             binding.tvUpNextTitle.text = if (inRoutine) {

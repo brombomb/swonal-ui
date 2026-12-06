@@ -9,15 +9,15 @@ describe('sides label (web views)', () => {
     expect(sidesTag(null)).toBeNull();
   });
 
-  it('shows the per-side half of an even alternating target, nothing for an odd one', () => {
+  it('shows the per-side half of an even alternating target, "total" for an odd one', () => {
     expect(sidesRepsSuffix(12, 'alternating')).toBe(' (6 per side)');
     expect(sidesRepsSuffix(16, 'alternating')).toBe(' (8 per side)');
-    expect(sidesRepsSuffix(13, 'alternating')).toBe('');
+    expect(sidesRepsSuffix(13, 'alternating')).toBe(' total');
   });
 
-  it('says a one-side target is per side', () => {
-    expect(sidesRepsSuffix(10, 'one-side')).toBe(' per side');
-    expect(sidesRepsSuffix(9, 'one-side')).toBe(' per side');
+  it('says a one-side step is one side (not "per side": one step = one side)', () => {
+    expect(sidesRepsSuffix(10, 'one-side')).toBe(' · one side');
+    expect(sidesRepsSuffix(9, 'one-side')).toBe(' · one side');
   });
 
   it('adds nothing for together moves, no exercise or a zero target', () => {

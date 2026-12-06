@@ -3,9 +3,11 @@
  * changes steps, weights or logging. Same rules as the kiosk's `model/SidesLabel.kt`.
  *
  * - alternating: one side, then the other, rep by rep, in one set. The rep target counts both sides
- *   (Tonal's own convention, and the rep counter counts every rep), so an even target also shows the
- *   per-side half: "Target 12 reps (6 per side)".
- * - one-side: all reps on one side, then the other. The rep target is per side: "Target 10 reps per side".
+ *   (Tonal's own convention, and the rep counter counts every rep): an even target also shows the per-side
+ *   half, "Target 12 reps (6 per side)"; an odd one says "Target 13 reps total".
+ * - one-side: all reps on one side. swonal runs one step per set, so a step is ONE side: the board count is
+ *   compared to the target and logged once. The line says so, "Target 10 reps · one side", so nobody does
+ *   10 left + 10 right in one step (the count would reach 10 halfway and 20 reps would be logged against 10).
  * - together: nothing extra.
  */
 import type { Exercise } from '../types';
@@ -28,9 +30,13 @@ export function sidesTag(sides: Sides | null): string | null {
   return null;
 }
 
-/** Text added after "Target N reps": " (6 per side)" for an even alternating target, " per side" for one-side. */
+/**
+ * Text added after "N reps": " (6 per side)" for an even alternating target, " total" for an odd one,
+ * " · one side" for one-side.
+ */
 export function sidesRepsSuffix(targetReps: number, sides: Sides | null): string {
-  if (sides === 'alternating' && targetReps > 0 && targetReps % 2 === 0) return ` (${targetReps / 2} per side)`;
-  if (sides === 'one-side' && targetReps > 0) return ' per side';
+  if (targetReps <= 0) return '';
+  if (sides === 'alternating') return targetReps % 2 === 0 ? ` (${targetReps / 2} per side)` : ' total';
+  if (sides === 'one-side') return ' · one side';
   return '';
 }

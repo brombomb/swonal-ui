@@ -5,9 +5,12 @@ package com.swonal.kiosk.model
  * changes steps, weights or logging.
  *
  * - alternating: one side, then the other, rep by rep, in one set. The rep target counts both sides
- *   (Tonal's own convention, and the rep counter counts every rep), so an even target also shows
- *   the per-side half: "Target 12 reps (6 per side)".
- * - one-side: all reps on one side, then the other. The rep target is per side: "Target 10 reps per side".
+ *   (Tonal's own convention, and the rep counter counts every rep): an even target also shows the
+ *   per-side half, "Target 12 reps (6 per side)"; an odd one says "Target 13 reps total".
+ * - one-side: all reps on one side. swonal runs one step per set, so a step is ONE side: the board
+ *   count is compared to the target and logged once. The line says so, "Target 10 reps · one side",
+ *   so nobody does 10 left + 10 right in one step (the count would reach 10 halfway, cues and
+ *   Auto-Complete would fire mid-set, and 20 reps would be logged against 10).
  * - together: nothing extra.
  *
  * Same rules as server-app's client `utils/sidesLabel.ts`.
@@ -26,14 +29,22 @@ object SidesLabel {
         else -> null
     }
 
-    /** Text added after "Target N reps": " (6 per side)" for an even alternating target, " per side" for one-side. */
+    /**
+     * Text added after "N reps": " (6 per side)" for an even alternating target, " total" for an odd one,
+     * " · one side" for one-side.
+     */
     fun repsSuffix(targetReps: Int, sides: String?): String = when {
-        sides == ExerciseFields.SIDES_ALTERNATING && targetReps > 0 && targetReps % 2 == 0 -> " (${targetReps / 2} per side)"
-        sides == ExerciseFields.SIDES_ONE_SIDE && targetReps > 0 -> " per side"
+        targetReps <= 0 -> ""
+        sides == ExerciseFields.SIDES_ALTERNATING && targetReps % 2 == 0 -> " (${targetReps / 2} per side)"
+        sides == ExerciseFields.SIDES_ALTERNATING -> " total"
+        sides == ExerciseFields.SIDES_ONE_SIDE -> " · one side"
         else -> ""
     }
 
+    /** "N reps" plus the sides suffix (the set line and the Up next card). */
+    fun repsText(targetReps: Int, sides: String?): String = "$targetReps reps${repsSuffix(targetReps, sides)}"
+
     /** The routine set line under the exercise name. */
     fun setLine(step: RoutineStep, sides: String?): String =
-        "Set ${step.setNumber} of ${step.totalSetsInItem} • Target ${step.targetReps} reps${repsSuffix(step.targetReps, sides)}"
+        "Set ${step.setNumber} of ${step.totalSetsInItem} • Target ${repsText(step.targetReps, sides)}"
 }
