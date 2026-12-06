@@ -5434,10 +5434,16 @@ class StepChangeWeightOffTest {
                     ws.send(stepLoad("s2", "HANDLES", 30.0))
                     received.awaitStepLoad("s2", "sent")
                     withTimeout(5_000) { while (repo.telemetryFlow.value.targetWeightLb != 30.0) delay(20) }
+                    // No frame from the moment s3's set_weight goes out until the refusals are in: the next one
+                    // comes from after the weight came on. A 30 lb frame a second after that send would show it
+                    // landed (retiring it, so nothing is owed), however long its reply takes to come back.
+                    repo.afterWeightSentForTest = {
+                        repo.afterWeightSentForTest = null
+                        streaming.set(false)
+                    }
                     ws.send(stepLoad("s3", "HANDLES", 30.0))
                     received.awaitStepLoad("s3", "sent")
-                    // No frame until the refusals are in: the next one comes from after the weight came on.
-                    streaming.set(false)
+                    assertFalse(streaming.get(), "s3's set_weight did not stop the frames")
                     withTimeout(5_000) { while (commands("set_weight").size < 3) delay(20) }
                     // The daemon took the 60 lb, then the weight came on and it refused both 30 lb sends. A refusal
                     // names no send, and its last frame still reads 30 lb: that frame predates the 60 lb.
