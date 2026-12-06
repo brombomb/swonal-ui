@@ -105,6 +105,8 @@ suspend fun SwonalDatabase.exerciseChartPoints(userId: String, exerciseId: Strin
     // the PR marks below follow the current rule. A no-op when nothing is marked.
     PrLog.replayMarkedUnlocked(c)
     val sets = ArrayList<ExerciseChartRules.SetInWorkout>()
+    // Within a workout, oldest set first (by instant, then id, as the PR log replays them), so a full
+    // tie keeps the earlier set's mode.
     c.prepare(
         """
         SELECT ws.id, $CHART_STARTED_AT, sl.weight_lb, sl.reps_completed, sl.mode
@@ -114,7 +116,8 @@ suspend fun SwonalDatabase.exerciseChartPoints(userId: String, exerciseId: Strin
           AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
           AND sl.exercise_id = ? AND sl.reps_completed >= 1
           AND $CHART_STARTED_AT IS NOT NULL
-        ORDER BY $CHART_STARTED_AT ASC, ws.id ASC
+        ORDER BY $CHART_STARTED_AT ASC, ws.id ASC,
+                 COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', sl.timestamp), sl.timestamp) ASC, sl.id ASC
         """.trimIndent()
     ).useStmt { s ->
         s.bindText(1, userId)
