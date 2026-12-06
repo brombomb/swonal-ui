@@ -1054,10 +1054,13 @@ class StepChangeWeightOffTest {
         val answers = java.util.concurrent.CopyOnWriteArrayList<StepLoadStatus>()
         repo.applyRemoteStepLoad("s1", "HANDLES", null, null, null, null) { answers += it }
         assertEquals(StepLoadStatus.OWED, answers.last().state, "the closed socket's frame counted as the motor's attachment")
-        // The new socket's frames find the bar on, weight off: the handles go out.
+        // The new socket's frames find the bar on, weight off: the handles go out, flagged, and the Companion is
+        // told sent. The reconnect's own resend also sends the handles, so the answer is what shows s1 settled.
         whileDaemonStreams(weightOn = false, accessory = "BAR") {
-            withTimeout(5_000) { while ("HANDLES" !in accessoriesSent()) delay(20) }
+            withTimeout(5_000) { while (answers.last().state != StepLoadStatus.SENT) delay(20) }
+            withTimeout(5_000) { while ("set_accessory:HANDLES!" !in motorLog()) delay(20) }
         }
+        assertTrue(motorLog().none { it == "set_accessory:HANDLES" }, "${motorLog()}")
     }
 
     @Test
