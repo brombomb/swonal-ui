@@ -5820,6 +5820,8 @@ class StepChangeWeightOffTest {
             val statuses = received.ofType("step_load_status")
             assertEquals(listOf("INVALID"), statuses.map { it.str("reason") }.distinct())
             assertTrue(statuses.all { it.str("message")!!.length < 256 }, "${statuses.map { it.str("message")?.length }}")
+            assertTrue(statuses.first()["id"] is JsonNull, "${statuses.first()["id"].toString().take(64)}")
+            assertEquals(listOf("a", "b"), statuses.drop(1).map { it.str("id") })
             ws.close(1000, null)
         }
     }
