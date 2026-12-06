@@ -5410,6 +5410,108 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a load sent twice behind another load stays owed when the daemon takes the other and refuses both`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            // The daemon's frames keep reading 30 lb, weight off: built before it applies anything sent below.
+            val frame = AtomicReference("""{"type":"telemetry","weight_enabled":false,"accessory":"HANDLES","target_weight_lb":30.0}""")
+            val streaming = AtomicBoolean(true)
+            coroutineScope {
+                val stream = launch {
+                    while (true) {
+                        if (streaming.get()) daemonSends(frame.get())
+                        delay(30)
+                    }
+                }
+                try {
+                    withTimeout(5_000) { while (!repo.localDaemon.hasReconciledCurrentConnection()) delay(20) }
+                    delay(200)
+                    clearCommands()
+                    ws.send(stepLoad("s1", "HANDLES", 60.0))
+                    received.awaitStepLoad("s1", "sent")
+                    ws.send(stepLoad("s2", "HANDLES", 30.0))
+                    received.awaitStepLoad("s2", "sent")
+                    withTimeout(5_000) { while (repo.telemetryFlow.value.targetWeightLb != 30.0) delay(20) }
+                    ws.send(stepLoad("s3", "HANDLES", 30.0))
+                    received.awaitStepLoad("s3", "sent")
+                    // No frame until the refusals are in: the next one comes from after the weight came on.
+                    streaming.set(false)
+                    withTimeout(5_000) { while (commands("set_weight").size < 3) delay(20) }
+                    // The daemon took the 60 lb, then the weight came on and it refused both 30 lb sends. A refusal
+                    // names no send, and its last frame still reads 30 lb: that frame predates the 60 lb.
+                    repeat(2) {
+                        daemonSends("""{"type":"error","code":"$LOAD_REFUSED_ENGAGED","command":"set_weight","message":"Refused: weight is engaged"}""")
+                    }
+                    awaitOwedWeight(30.0)
+                    delay(200)
+                    assertEquals(30.0, repo.owedWeightForTest(), "the second refusal dropped the owed weight")
+                    // The motor reports 60 lb with the weight off: the 30 lb goes out again, flagged, after the backoff.
+                    frame.set("""{"type":"telemetry","weight_enabled":false,"accessory":"HANDLES","target_weight_lb":60.0}""")
+                    streaming.set(true)
+                    withTimeout(10_000) { while (commands("set_weight").size < 4) delay(20) }
+                    delay(300)
+                } finally {
+                    stream.cancel()
+                }
+            }
+            assertEquals(
+                listOf("set_weight:60.0!", "set_weight:30.0!", "set_weight:30.0!", "set_weight:30.0!"),
+                motorLog().filter { it.startsWith("set_weight") }
+            )
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a step load repeating a weight owed behind another load still landing keeps it owed`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            // The daemon's frames keep reading 30 lb, weight off: built before it applies the 60 lb sent below.
+            val frame = AtomicReference("""{"type":"telemetry","weight_enabled":false,"accessory":"HANDLES","target_weight_lb":30.0}""")
+            coroutineScope {
+                val stream = launch {
+                    while (true) {
+                        daemonSends(frame.get())
+                        delay(30)
+                    }
+                }
+                try {
+                    withTimeout(5_000) { while (!repo.localDaemon.hasReconciledCurrentConnection()) delay(20) }
+                    delay(200)
+                    clearCommands()
+                    ws.send(stepLoad("s1", "HANDLES", 60.0))
+                    received.awaitStepLoad("s1", "sent")
+                    // The daemon took the 60 lb, then the weight came on: it refuses the 30 lb, which is owed.
+                    refuseLoads.set(LOAD_REFUSED_ENGAGED)
+                    ws.send(stepLoad("s2", "HANDLES", 30.0))
+                    awaitOwedWeight(30.0)
+                    // The same 30 lb again: stale frames and what is shown read 30 lb, but the motor may be on 60 lb.
+                    ws.send(stepLoad("s3", "HANDLES", 30.0))
+                    withTimeout(5_000) {
+                        while (received.ofType("step_load_status").none { it.str("id") == "s3" }) delay(20)
+                    }
+                    delay(200)
+                    assertEquals(30.0, repo.owedWeightForTest(), "the step load took the stale 30 lb as the motor's")
+                    refuseLoads.set(null)
+                    clearCommands()
+                    // The motor reports 60 lb with the weight off: the 30 lb goes out, flagged, after the backoff.
+                    frame.set("""{"type":"telemetry","weight_enabled":false,"accessory":"HANDLES","target_weight_lb":60.0}""")
+                    withTimeout(10_000) { while (commands("set_weight").isEmpty()) delay(20) }
+                    delay(300)
+                } finally {
+                    stream.cancel()
+                }
+            }
+            assertEquals(listOf("set_weight:30.0!"), motorLog().filter { it.startsWith("set_weight") })
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
     fun `a weight-only step load after the daemon's frames stall is owed until a live frame reads the weight off`() = withRepo {
         startRepo()
         startRoutine()

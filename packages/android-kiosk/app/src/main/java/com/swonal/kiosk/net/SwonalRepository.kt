@@ -3600,13 +3600,14 @@ class SwonalRepository(
      * [setWeight] sets as it sends. The copy alone can show a load the daemon then refused (nothing puts it back);
      * the frame alone can predate a newer send. A frame replaces the copy as a whole, so both can show [c] while a
      * send of another load ([lastWeightSend], not yet retired by a frame showing it) is still landing: then the
-     * motor may end on that one, and [c] is not taken as its load. Nor while that send is for [c] but the one before
-     * it asked for another load ([WeightSend.loadBefore], as [oweRefusedWeight] reads it): that one may still go in
-     * after the frame, and a refusal of [c] must stay owed, which it can't once this takes over the intent.
-     * Under [weightSendLock].
+     * motor may end on that one, and [c] is not taken as its load. Nor while any send since a frame last showed one
+     * go in asked for another load ([otherLoadSinceShown], as [oweRefusedWeight] reads it), even one a refusal
+     * already used up: that one may still go in after the frame, and a refusal of [c], or a weight owed, must stay
+     * owed, which it can't once this takes over the intent. Under [weightSendLock].
      */
     private fun motorHasLoad(c: WeightCommand): Boolean {
-        lastWeightSend?.let { if (!it.command.isSameLoadAs(c) || it.loadBefore?.isSameLoadAs(c) == false) return false }
+        if (otherLoadSinceShown) return false
+        lastWeightSend?.let { if (!it.command.isSameLoadAs(c)) return false }
         val reported = currentConnectionMotorFrame() ?: return false
         return c.isShownBy(reported) && c.isShownBy(_telemetryFlow.value)
     }
@@ -3899,6 +3900,16 @@ class SwonalRepository(
      */
     private var lastWeightLoadShownOn: WebSocket? = null
 
+    /**
+     * Whether a `set_weight` for another load than the one before it went out ([noteWeightSent])
+     * since a frame last showed the kiosk's newest send go in ([retireShownWeightSend]). Until one
+     * does, any of those sends can be the motor's load, whatever an older frame shows, and a
+     * refusal names no send, so it can be matched to a later one than it answers: [lastWeightSend]
+     * only keeps the newest, and its [WeightSend.loadBefore] only the one before. Stays set through
+     * refusals. Guarded by [weightSendLock].
+     */
+    private var otherLoadSinceShown = false
+
     /** A weight the daemon refused, owed while it is still the newest ([seq] = [weightIntentSeq]). */
     private class OwedWeight(val seq: Long, val command: WeightCommand)
 
@@ -3989,6 +4000,7 @@ class SwonalRepository(
     private fun noteWeightSent(via: WebSocket, atMs: Long, command: WeightCommand, requireDisengaged: Boolean): Long {
         afterWeightSentForTest?.invoke()
         val seq = weightIntentSeq.incrementAndGet()
+        if (lastWeightLoad?.isSameLoadAs(command) == false) otherLoadSinceShown = true
         lastWeightSend = WeightSend(
             seq, via, atMs, requireDisengaged, command,
             loadBefore = lastWeightLoad, loadBeforeShownOn = lastWeightLoadShownOn
@@ -4737,6 +4749,8 @@ class SwonalRepository(
             if (!afterLoadBefore) return
             lastWeightSend = null
             lastWeightLoadShownOn = via
+            // Built after the daemon had every earlier send (it runs them in order): the motor has this one's load.
+            otherLoadSinceShown = false
         }
     }
 
@@ -4744,10 +4758,10 @@ class SwonalRepository(
      * Under [telemetryLock], once the daemon refused a set_weight on [via]: owes this kiosk's last
      * one ([owedWeight]) if it went out flagged on [via] and is still the newest weight asked for (no
      * weight of the lifter's own, other load, step change or Finish since), unless the link's own
-     * telemetry shows the motor has that load anyway. That report counts only if the `set_weight`
-     * before it asked for the same load too ([WeightSend.loadBefore]): one for another load can have
-     * gone in after the last frame (say Next twice within one frame), and the motor be on that one.
-     * Returns whether it is owed.
+     * telemetry shows the motor has that load anyway. That report counts only if no `set_weight`
+     * since a frame last showed one go in asked for another load ([otherLoadSinceShown]): that one
+     * can have gone in after the last frame (say Next twice within one frame, or 60, 30, 30 lb with
+     * both 30 lb refused), and the motor be on it. Returns whether it is owed.
      */
     private fun oweRefusedWeight(via: WebSocket, viaLocal: Boolean, now: Long): Boolean = synchronized(weightSendLock) {
         // Under the lock a send holds until it is recorded: a reply that beat its sender's record
@@ -4763,7 +4777,7 @@ class SwonalRepository(
         // Not the optimistic copy shown (setWeight already put this load on it): the daemon's own.
         val reported = if (viaLocal) localDaemon.lastLocalTelemetry.value else lastServerLiveFrame
         val c = sent.command
-        val reportCurrent = sent.loadBefore?.isSameLoadAs(c) != false
+        val reportCurrent = !otherLoadSinceShown
         if (reportCurrent && reported != null && c.isShownBy(reported)) return false
         owedWeight = OwedWeight(sent.seq, c)
         true
