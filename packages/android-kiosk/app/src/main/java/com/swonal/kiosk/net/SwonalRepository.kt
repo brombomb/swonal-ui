@@ -499,7 +499,11 @@ class SwonalRepository(
     private fun handleLocalSessionCompleted(completed: WorkoutSession) {
         // The PRs of the sets its completion saved, read once: the kiosk's summary of it lists the same ones.
         val prRead = scope.async { workoutPrHits(completed) }
-        completedPrRead = completed to prRead
+        synchronized(completedPrReads) {
+            completedPrReads.add(completed to prRead)
+            // Completions no Finish takes (a client's) drop out, oldest first.
+            if (completedPrReads.size > MAX_UNTAKEN_PR_READS) completedPrReads.removeAt(0)
+        }
         scope.launch {
             val sessionPrHits = prRead.await()
             completedPrHitsForTest?.invoke(completed.id, sessionPrHits)
@@ -539,27 +543,30 @@ class SwonalRepository(
         }
     }
 
-    /** The PR read of the completion that ran last ([handleLocalSessionCompleted]), for its summary. */
-    @Volatile
-    private var completedPrRead: Pair<WorkoutSession, Deferred<List<PrHit>>>? = null
+    /**
+     * Each completion's PR read ([handleLocalSessionCompleted]), kept until its summary takes it, by
+     * completion snapshot (the same object, not just the same workout). Guarded by itself.
+     */
+    private val completedPrReads = ArrayList<Pair<WorkoutSession, Deferred<List<PrHit>>>>()
 
     /**
-     * [completed]'s PRs for the kiosk's summary: the read its publish uses, so a History edit between
-     * two reads can't make them disagree. The read is that completion's own (the same snapshot, not
-     * just the same workout): if another completion ran since, even a retry of this workout that saw
-     * a later set, it reads its own, against [completed]'s sets.
+     * [completed]'s PRs for the kiosk's summary: the read its own completion started, the one its
+     * publish uses, so neither a History edit nor another completion (even a retry of this workout
+     * that saw a later set) can make them disagree. A read of its own, against [completed]'s sets,
+     * only if that read is gone (dropped as one of the oldest untaken).
      */
     private suspend fun completedWorkoutPrHits(completed: WorkoutSession): List<PrHit> {
-        val read = completedPrRead?.takeIf { it.first === completed } ?: return workoutPrHits(completed)
-        val hits = try {
-            read.second.await()
+        val read = synchronized(completedPrReads) {
+            val i = completedPrReads.indexOfFirst { it.first === completed }
+            if (i >= 0) completedPrReads.removeAt(i).second else null
+        } ?: return workoutPrHits(completed)
+        return try {
+            read.await()
         } catch (e: CancellationException) {
             // The shared read was cancelled (the repository's scope ended), not this caller: read here.
             if (!currentCoroutineContext().isActive) throw e
-            return workoutPrHits(completed)
+            workoutPrHits(completed)
         }
-        if (completedPrRead === read) completedPrRead = null
-        return hits
     }
 
     /** Unit tests only: runs just before a finished workout's PRs are read ([workoutPrHits]). */
@@ -9141,6 +9148,8 @@ class SwonalRepository(
         private const val MAX_ADMITTED_QUEUED_STARTS = 8
         /** How long a tap waits for a set log that is already running (it may be waiting for the weight to go off). */
         private const val LOG_SET_WAIT_MS = 10_000L
+        /** Completions' PR reads kept for a summary that may still take them ([completedPrReads]). */
+        private const val MAX_UNTAKEN_PR_READS = 8
         /** How long a reload of remembered settings waits for the queued saves before keeping the cache as it is. */
         private const val REMEMBERED_RELOAD_WAIT_MS = 5_000L
         /**
