@@ -42,7 +42,11 @@ import kotlinx.coroutines.launch
  *
  * "Sleep" blanks the screen instead of turning the display off: a black full-screen overlay
  * with the backlight forced to its minimum. The display stays on, so a touch anywhere wakes
- * it (a real screen-off on Android 6 disables the touchscreen and needs the power button).
+ * it. A real screen-off isn't used: on a Tonal V1 it also cuts power to the USB hub in front
+ * of the motor board, so the motor link would drop for the whole sleep. Android 6 won't take
+ * a window's brightness below its minimum (10/255 on a V1), so with root and "Turn the screen
+ * fully off while sleeping" on, [ScreenBacklight] also writes 0 to the backlight node and
+ * restores it before the overlay goes away on wake.
  * Because the kiosk never leaves the foreground, the UI heartbeat stays alive. Any activity
  * while blanked (Companion command, voice, cable or arm movement) or a blocking condition
  * wakes the screen within one tick.
@@ -127,6 +131,8 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
             activity.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 // Returning to (or waking up into) the kiosk always starts a fresh countdown.
                 resetIdleState()
+                // A kiosk killed while the backlight was off comes back to a dark screen: undo that.
+                if (blankOverlay == null) ScreenBacklight.restoreIfLeftDark(activity)
                 try {
                     while (isActive) {
                         tick()
@@ -302,15 +308,22 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
             return
         }
         app.repository.setEngageBlockedWhileAsleep(true)
+        ScreenBacklight.sleep(activity, enabled = app.prefs.screenSleepBacklightOff)
     }
 
-    /** Removes the blank overlay (restoring brightness) and restarts the idle countdown. */
+    /**
+     * Restores the backlight (if Sleep turned it off), then removes the blank overlay (restoring
+     * brightness), and restarts the idle countdown. The overlay stays up, swallowing touches,
+     * until the backlight is back (at most [com.swonal.kiosk.util.BacklightOffPolicy.RESTORE_WAIT_MS]).
+     */
     private fun wake() {
         manualSleepStartedMs = null
         app.repository.setEngageBlockedWhileAsleep(false)
         val overlay = blankOverlay ?: return
         blankOverlay = null
-        runCatching { if (overlay.isShowing) overlay.dismiss() }
+        ScreenBacklight.wake {
+            runCatching { if (overlay.isShowing) overlay.dismiss() }
+        }
         IdleActivityTracker.noteActivity()
     }
 
@@ -394,7 +407,8 @@ private class ScreenSleepWarningDialog(
 }
 
 /**
- * The "asleep" screen: solid black, backlight at its minimum, display still on so touch works.
+ * The "asleep" screen: solid black, backlight at its minimum (or off, see [ScreenBacklight]),
+ * display still on so touch works.
  * The first touch wakes it and is swallowed, so it never presses whatever is underneath.
  * Not focusable, so it never steals focus or breaks the kiosk's immersive mode.
  */

@@ -1157,6 +1157,25 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             valueTv.text = ScreenSleepPolicy.label(minutes)
         }
         card.addView(row)
+
+        fun onOff(value: Boolean) = if (value) "On" else "Off"
+        var backlightOff = app.prefs.screenSleepBacklightOff
+        val (offRow, offValueTv) = makeLargeToggleRow("Turn the screen fully off while sleeping", onOff(backlightOff))
+        offRow.setOnClickListener {
+            backlightOff = !backlightOff
+            app.prefs.screenSleepBacklightOff = backlightOff
+            offValueTv.text = onOff(backlightOff)
+        }
+        card.addView(offRow)
+        card.addView(TextView(requireContext()).apply {
+            text = "Needs root. On: Sleep switches the backlight off completely, so the screen is fully black " +
+                "(Android otherwise stops at its lowest brightness, which still glows). Tap the screen to wake it as before. " +
+                "Off, or without root: the screen dims to its lowest brightness. Applies to the inactivity timeout " +
+                "and to Quick Preferences → Sleep."
+            textSize = 13f
+            setTextColor(palette.textMuted)
+            setLineSpacing(dpf(3f), 1f)
+        })
         bodyContainer.addView(card)
     }
 
