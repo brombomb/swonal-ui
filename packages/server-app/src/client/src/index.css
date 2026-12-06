@@ -66,6 +66,27 @@ body {
   background-image: var(--bg-canvas-gradient);
 }
 
+.companion-shell {
+  height: 100vh;
+  height: 100dvh;
+  overflow: hidden;
+  overscroll-behavior: none;
+}
+
+.companion-scroll-area {
+  flex: 1 1 0%;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: clip;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-gutter: stable;
+}
+
+.companion-bottom-nav {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
 .swonal-dot-grid {
   background-image: var(--bg-grid-pattern);
   background-size: 36px 36px;

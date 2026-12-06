@@ -26,6 +26,18 @@ import {
 import { resolveAccessory } from '../utils/accessories';
 import { soundEngine } from '../utils/soundEngine';
 import { dynamicModeDefaultPct, hexToRgba, setWeightCommand, WeightUnit } from '../utils/units';
+import {
+  BOOTSTRAP_SLOW_THRESHOLD_MS,
+  BOOTSTRAP_TIMEOUT_MS,
+  BootstrapState,
+  completeBootstrapLoad,
+  failBootstrapLoad,
+  formatBootstrapError,
+  INITIAL_BOOTSTRAP_STATE,
+  markBootstrapSlow,
+  pickInitialExerciseId,
+  startBootstrapLoad,
+} from '../utils/bootstrapState';
 import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
 import { findMissingExerciseId } from '../utils/missingExercise';
 import { applyCompletedSession } from '../utils/routineList';
@@ -202,6 +214,13 @@ export function useSwonalState() {
   const [exercises, setExercises] = useState<Exercise[]>([]);
   // False until the first /api/state load, so an empty list can mean "still loading" or "no exercises".
   const [exercisesLoaded, setExercisesLoaded] = useState(false);
+  const [bootstrapState, setBootstrapState] = useState<BootstrapState>(INITIAL_BOOTSTRAP_STATE);
+  const bootstrapStateRef = useRef<BootstrapState>(INITIAL_BOOTSTRAP_STATE);
+  bootstrapStateRef.current = bootstrapState;
+  const bootstrapSeqRef = useRef(0);
+  const bootstrapAbortRef = useRef<AbortController | null>(null);
+  const bootstrapSlowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bootstrapTimeoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [templates, setTemplates] = useState<WorkoutTemplate[]>([]);
   const [personalRecords, setPersonalRecords] = useState<PersonalRecord[]>([]);
   const [sessions, setSessions] = useState<WorkoutSession[]>([]);
@@ -503,28 +522,79 @@ export function useSwonalState() {
   }, []);
 
   const refreshBootstrap = useCallback(async () => {
-    const resp = await fetch('/api/state');
-    if (!resp.ok) return;
-    const data = (await resp.json()) as {
-      users: UserProfile[];
-      exercises: Exercise[];
-      templates: WorkoutTemplate[];
-      sessionState: SharedSessionState;
-      daemonConnected: boolean;
-    };
-    setUsers(data.users);
-    setExercises(data.exercises);
-    setExercisesLoaded(true);
-    setTemplates(data.templates);
-    applySharedSessionId(data.sessionState?.activeSessionId);
-    setSessionState(data.sessionState);
-    setDaemonConnected(data.daemonConnected);
-
-    if (!selectedExerciseId && data.exercises.length > 0) {
-      const bench = data.exercises.find((e) => e.name === 'Bench Press') ?? data.exercises[0];
-      setSelectedExerciseId(bench.id);
+    const seq = ++bootstrapSeqRef.current;
+    bootstrapAbortRef.current?.abort();
+    if (bootstrapSlowTimerRef.current) {
+      clearTimeout(bootstrapSlowTimerRef.current);
+      bootstrapSlowTimerRef.current = null;
     }
-  }, [selectedExerciseId, applySharedSessionId]);
+    if (bootstrapTimeoutTimerRef.current) {
+      clearTimeout(bootstrapTimeoutTimerRef.current);
+      bootstrapTimeoutTimerRef.current = null;
+    }
+
+    const controller = new AbortController();
+    bootstrapAbortRef.current = controller;
+    setBootstrapState((prev) => startBootstrapLoad(prev));
+
+    bootstrapSlowTimerRef.current = setTimeout(() => {
+      if (bootstrapSeqRef.current === seq) {
+        setBootstrapState((prev) => markBootstrapSlow(prev));
+      }
+    }, BOOTSTRAP_SLOW_THRESHOLD_MS);
+
+    bootstrapTimeoutTimerRef.current = setTimeout(() => {
+      if (bootstrapSeqRef.current === seq) {
+        controller.abort();
+      }
+    }, BOOTSTRAP_TIMEOUT_MS);
+
+    try {
+      const resp = await fetch('/api/state', { signal: controller.signal });
+      if (bootstrapSeqRef.current !== seq) return;
+      if (!resp.ok) {
+        setBootstrapState((prev) => failBootstrapLoad(prev, formatBootstrapError(null, resp.status)));
+        return;
+      }
+      const data = (await resp.json()) as {
+        users: UserProfile[];
+        exercises: Exercise[];
+        templates: WorkoutTemplate[];
+        sessionState: SharedSessionState;
+        daemonConnected: boolean;
+      };
+      if (bootstrapSeqRef.current !== seq) return;
+      setUsers(data.users);
+      setExercises(data.exercises);
+      setExercisesLoaded(true);
+      setTemplates(data.templates);
+      applySharedSessionId(data.sessionState?.activeSessionId);
+      setSessionState(data.sessionState);
+      setDaemonConnected(data.daemonConnected);
+
+      if (data.exercises.length > 0) {
+        setSelectedExerciseId((prev) => pickInitialExerciseId(prev, data.exercises));
+      }
+      setBootstrapState((prev) => completeBootstrapLoad(prev));
+    } catch (err) {
+      if (bootstrapSeqRef.current !== seq) return;
+      setBootstrapState((prev) => failBootstrapLoad(prev, formatBootstrapError(err)));
+    } finally {
+      if (bootstrapSeqRef.current === seq) {
+        if (bootstrapSlowTimerRef.current) {
+          clearTimeout(bootstrapSlowTimerRef.current);
+          bootstrapSlowTimerRef.current = null;
+        }
+        if (bootstrapTimeoutTimerRef.current) {
+          clearTimeout(bootstrapTimeoutTimerRef.current);
+          bootstrapTimeoutTimerRef.current = null;
+        }
+        if (bootstrapAbortRef.current === controller) {
+          bootstrapAbortRef.current = null;
+        }
+      }
+    }
+  }, [applySharedSessionId]);
 
   const refreshUserHistory = useCallback(async (userId: string) => {
     if (!userId) return;
@@ -579,6 +649,19 @@ export function useSwonalState() {
 
   useEffect(() => {
     void refreshBootstrap();
+    return () => {
+      bootstrapSeqRef.current += 1;
+      bootstrapAbortRef.current?.abort();
+      bootstrapAbortRef.current = null;
+      if (bootstrapSlowTimerRef.current) {
+        clearTimeout(bootstrapSlowTimerRef.current);
+        bootstrapSlowTimerRef.current = null;
+      }
+      if (bootstrapTimeoutTimerRef.current) {
+        clearTimeout(bootstrapTimeoutTimerRef.current);
+        bootstrapTimeoutTimerRef.current = null;
+      }
+    };
   }, [refreshBootstrap]);
 
   useEffect(() => {
@@ -670,6 +753,9 @@ export function useSwonalState() {
       ws.onopen = () => {
         setWsConnected(true);
         ws.send(JSON.stringify({ type: 'ping' }));
+        if (bootstrapStateRef.current.status === 'error') {
+          void refreshBootstrapRef.current();
+        }
         pingTimer = setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'ping' }));
@@ -1647,6 +1733,11 @@ export function useSwonalState() {
   }, [webPlayerEnabled, activeProviderId, musicState.isConnected, activeUser?.id, refreshMusic]);
 
   return {
+    bootstrapState,
+    bootstrapLoading: bootstrapState.status === 'loading',
+    bootstrapReady: bootstrapState.hasLoadedOnce,
+    bootstrapSlow: bootstrapState.isSlow,
+    bootstrapError: bootstrapState.error,
     users,
     activeUser,
     activeUnit,
