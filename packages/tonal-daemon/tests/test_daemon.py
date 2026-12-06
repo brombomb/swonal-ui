@@ -1597,7 +1597,24 @@ async def test_mode_switcher_mock_and_hardware_transitions():
         res = await hw_switcher.switch_to_stock()
         assert res["status"] == "success"
         assert hw_bridge.state == "STOCK_MODE"
-        assert "com.tonal.app" in sub_mock.call_args.args[0]
+        stock_cmd = sub_mock.call_args.args[0]
+        assert "pm enable com.tonal.apps.machineclient2.beta" in stock_cmd
+        assert "pm enable com.riptlabs.mcb.service" in stock_cmd
+        assert "pm enable com.tonal.app" in stock_cmd
+
+    hw_bridge._controller = fake_ctrl
+    stream2 = _SampleStream(fake_ctrl, device_enabled=False)
+    try:
+        with patch("asyncio.create_subprocess_shell", AsyncMock(return_value=mock_proc)) as sub_mock:
+            custom_res = await hw_switcher.switch_to_custom()
+            assert custom_res["status"] == "success"
+            teardown_cmd = sub_mock.call_args_list[0].args[0]
+            assert "pm disable com.riptlabs.mcb.service" in teardown_cmd
+            assert "pm disable com.tonal.apps.machineclient2.beta" in teardown_cmd
+            assert "pm disable com.tonal.app" in teardown_cmd
+    finally:
+        stream2.stop()
+        await hw_bridge.release_port()
 
 
 def test_fastapi_rest_and_websocket_integration(monkeypatch):

@@ -13,9 +13,8 @@ import java.io.File
 /** The boot hook records what it measured after its motor command, not what it planned. */
 class MotorStateCheckTest {
 
-    private val legacyTakeover =
-        "pm disable com.riptlabs.mcb.service; am force-stop com.riptlabs.mcb.service; chown 0:0 /dev/ttyACM0; chmod 0600 /dev/ttyACM0"
-    private val enableStock = "pm enable com.riptlabs.mcb.service"
+    private val expectedTakeover = BootPlanner.TAKE_OVER_MOTOR
+    private val enableStock = BootPlanner.RETURN_MOTOR_TO_STOCK
 
     // Android 6 toolbox `ls -l` (as seen on a Tonal V1) and toybox `ls -l` (link count column)
     private val toolboxRootOnly = "crw------- root     root     166,   0 2026-11-28 10:00 ttyACM0"
@@ -31,7 +30,7 @@ class MotorStateCheckTest {
     fun `plan names its motor command only when it has one`() {
         for (adb in listOf(true, false)) {
             val takeOver = BootPlanner.plan(DaemonPresence.INSTALLED, takeOverMotor = true, keepWifiAdb = adb)
-            assertEquals(legacyTakeover, takeOver.motorCommand)
+            assertEquals(expectedTakeover, takeOver.motorCommand)
             assertEquals(takeOver.afterKioskExit.last(), takeOver.motorCommand)
             for (daemon in DaemonPresence.values()) {
                 val off = BootPlanner.plan(daemon, takeOverMotor = false, keepWifiAdb = adb)
