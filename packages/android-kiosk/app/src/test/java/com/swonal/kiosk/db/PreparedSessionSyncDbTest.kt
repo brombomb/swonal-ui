@@ -35,7 +35,7 @@ class PreparedSessionSyncDbTest {
     private suspend fun SwonalDatabase.logSet(sessionId: String, userId: String, exerciseId: String) =
         assertNotNull(
             insertSetAndEvaluatePr(
-                sessionId = sessionId, effectiveUserId = userId, exerciseId = exerciseId,
+                sessionId = sessionId, lifterUserId = userId, exerciseId = exerciseId,
                 setNumber = 1, mode = "STANDARD", modifierPct = 0, weightLb = 20.0,
                 repsCompleted = 10, volumeLb = 200.0, rpe = null, oneRepMaxEst = 26.0
             )

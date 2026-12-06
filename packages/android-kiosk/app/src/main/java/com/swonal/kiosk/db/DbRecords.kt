@@ -67,7 +67,9 @@ data class StoredUserSyncRecord(
     val createdAt: String,
     val updatedAt: String,
     val updatedAtMs: Long,
-    val deletedAtMs: Long? = null
+    val deletedAtMs: Long? = null,
+    /** Calendar day constant; null from an older peer keeps the local value on merge. */
+    val weekStart: Int? = null
 ) {
     fun toPublicUser(): User = User(
         id = id,
@@ -78,7 +80,8 @@ data class StoredUserSyncRecord(
         accentColor = accentColor,
         weightUnit = weightUnit,
         createdAt = createdAt,
-        updatedAt = updatedAt
+        updatedAt = updatedAt,
+        weekStart = weekStart
     )
 }
 
@@ -174,6 +177,15 @@ data class StoredTemplateSyncRecord(
     }
 }
 
+/**
+ * A session's or set's deletedAtMs that the sender left out: keep the stored mark (an explicit null
+ * is an Undo). Records built from this database always carry the stored value, never this.
+ */
+const val DELETION_MARK_UNKNOWN = -1L
+
+/** True for a deletedAtMs the sender left out ([DELETION_MARK_UNKNOWN]; any negative reads so). */
+internal fun Long?.isOmittedMark(): Boolean = this != null && this < 0
+
 @Serializable
 data class StoredSessionSyncRecord(
     val id: String,
@@ -182,7 +194,18 @@ data class StoredSessionSyncRecord(
     val startedAt: String = "",
     val completedAt: String? = null,
     val totalVolume: Double = 0.0,
-    val updatedAtMs: Long = 0L
+    val updatedAtMs: Long = 0L,
+    /**
+     * When the workout was deleted (null = live). Authoritative only when [revisionMs] is present.
+     * Left out of the JSON it reads as [DELETION_MARK_UNKNOWN]: the stored mark is kept.
+     */
+    val deletedAtMs: Long? = DELETION_MARK_UNKNOWN,
+    /**
+     * The row's revision for history edits (PR 14b): the kiosk's `updated_at_ms`, or the server's
+     * stored one. Present only from an edit-aware peer; null/missing = an older peer, whose row
+     * never changes an existing one's deletion mark (a missing field keeps the local value).
+     */
+    val revisionMs: Long? = null
 )
 
 @Serializable
@@ -197,8 +220,22 @@ data class StoredSetLogSyncRecord(
     val repsCompleted: Int = 0,
     val volumeLb: Double = 0.0,
     val rpe: Double? = null,
+    /** The routine's plan ([com.swonal.kiosk.model.SetPlan]); absent from older peers = null. */
+    val targetReps: Int? = null,
+    val targetWeightLb: Double? = null,
+    val blockIndex: Int? = null,
+    val stepIndex: Int? = null,
     val timestamp: String = "",
-    val updatedAtMs: Long = 0L
+    val updatedAtMs: Long = 0L,
+    /** The set's own lifter (partner mode). Null/missing = older peer: use the session owner. */
+    val userId: String? = null,
+    /** When the set was deleted (null = live; omitted = keep, as in [StoredSessionSyncRecord.deletedAtMs]). */
+    val deletedAtMs: Long? = DELETION_MARK_UNKNOWN,
+    /**
+     * The row's revision for history edits (PR 14b), as in [StoredSessionSyncRecord.revisionMs]: an
+     * existing set takes the weight, reps, volume and mark of a row whose revision is newer.
+     */
+    val revisionMs: Long? = null
 )
 
 @Serializable
@@ -273,7 +310,13 @@ data class SyncPushRequest(
     val sessions: List<StoredSessionSyncRecord> = emptyList(),
     val setLogs: List<StoredSetLogSyncRecord> = emptyList(),
     val personalRecords: List<StoredPrSyncRecord> = emptyList(),
-    val friends: List<StoredFriendRecord> = emptyList()
+    val friends: List<StoredFriendRecord> = emptyList(),
+    /**
+     * Unchanged profiles of lifters the pushed sets record. The server only creates one it doesn't
+     * have (so it can store the lifter); it never merges these over an existing profile. Older
+     * servers ignore the field.
+     */
+    val lifterProfiles: List<StoredUserSyncRecord> = emptyList()
 )
 
 @Serializable
@@ -281,7 +324,9 @@ data class SyncPushResponse(
     val ok: Boolean = true,
     val serverTimeMs: Long = 0L,
     val exerciseIdRemap: Map<String, String> = emptyMap(),
-    val acceptedCounts: Map<String, Int> = emptyMap()
+    val acceptedCounts: Map<String, Int> = emptyMap(),
+    /** The server stores history edits and deletion marks (PR 14b); an older server omits it. */
+    val historyEditSync: Boolean = false
 )
 
 @Serializable

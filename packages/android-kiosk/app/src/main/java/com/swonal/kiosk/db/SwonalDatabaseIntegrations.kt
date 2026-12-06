@@ -1,12 +1,18 @@
 package com.swonal.kiosk.db
 
 import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.SQLiteStatement
+import com.swonal.kiosk.db.history.HistoryEditSync
+import com.swonal.kiosk.db.history.PrLog
+import com.swonal.kiosk.db.history.PulledHistoryChanges
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.ExerciseFields
+import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.util.IsoTime
 import kotlinx.serialization.encodeToString
+import java.util.Calendar
 import java.util.UUID
 
 // --- Music Integrations ---
@@ -158,7 +164,7 @@ suspend fun SwonalDatabase.saveNostrIdentity(
     relays: List<String>,
     shareWorkouts: Boolean? = null
 ) = withTx { c ->
-    val nowMs = System.currentTimeMillis()
+    val nowMs = nextUserRevisionUnlocked(c, userId)
     val nowIso = IsoTime.formatUtc(nowMs)
     val privEnc = privKeyHex?.takeIf { it.isNotBlank() }?.let { cipher.encrypt(it) }
     val relaysJson = SwonalJson.encodeToString(relays)
@@ -364,6 +370,28 @@ suspend fun SwonalDatabase.updateFriendLastSeen(userId: String, pubkeyHex: Strin
 
 // --- Sync Outbox Collection, Merge & Restore ---
 
+/**
+ * set_logs columns for a [StoredSetLogSyncRecord], in [readSetLogSyncRecord]'s order. An inferred
+ * lifter (the session owner filled in for a set that had none) goes out as NULL, so a fallback is
+ * never passed on as a recorded lifter.
+ */
+private const val SET_LOG_SYNC_COLUMNS =
+    "id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb, reps_completed, volume_lb, rpe, " +
+        "timestamp, updated_at_ms, target_reps, target_weight_lb, block_index, step_index, " +
+        "CASE WHEN user_id_inferred = 1 THEN NULL ELSE user_id END, deleted_at_ms"
+
+private fun SwonalDatabase.readSetLogSyncRecord(s: SQLiteStatement): StoredSetLogSyncRecord {
+    val plan = readSetPlan(s, 12)
+    return StoredSetLogSyncRecord(
+        id = s.getText(0), sessionId = s.getText(1), exerciseId = s.getText(2), setNumber = s.getInt(3),
+        mode = s.getText(4), modifierPct = s.getInt(5), weightLb = s.getDouble(6), repsCompleted = s.getInt(7),
+        volumeLb = s.getDouble(8), rpe = getNullableDouble(s, 9), timestamp = s.getText(10), updatedAtMs = s.getLong(11),
+        targetReps = plan.targetReps, targetWeightLb = plan.targetWeightLb,
+        blockIndex = plan.blockIndex, stepIndex = plan.stepIndex,
+        userId = getNullableText(s, 16), deletedAtMs = getNullableLong(s, 17), revisionMs = s.getLong(11)
+    )
+}
+
 suspend fun SwonalDatabase.countDirtySyncRows(): Int = withDb { c ->
     val tables = listOf("users", "exercises", "workout_templates", "workout_sessions", "set_logs", "personal_records", "friends")
     var total = 0L
@@ -374,21 +402,32 @@ suspend fun SwonalDatabase.countDirtySyncRows(): Int = withDb { c ->
 }
 
 suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kiosk"): SyncPushRequest = withDb { c ->
-    val users = mutableListOf<StoredUserSyncRecord>()
-    c.prepare(
-        "SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, nostr_pub_key_hex, nostr_npub, nostr_relays_json, share_workouts, demo_pip_enabled, created_at, updated_at, updated_at_ms, deleted_at_ms FROM users WHERE dirty_sync = 1"
+    fun readUsers(where: String): List<StoredUserSyncRecord> = c.prepare(
+        "SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, nostr_pub_key_hex, nostr_npub, nostr_relays_json, share_workouts, demo_pip_enabled, created_at, updated_at, updated_at_ms, deleted_at_ms, week_start FROM users WHERE $where"
     ).useStmt { s ->
+        val out = mutableListOf<StoredUserSyncRecord>()
         while (s.step()) {
-            users += StoredUserSyncRecord(
+            out += StoredUserSyncRecord(
                 id = s.getText(0), name = s.getText(1), avatarColor = s.getText(2),
                 preferredMusicProvider = s.getText(3), themeMode = s.getText(4), accentColor = s.getText(5),
                 weightUnit = s.getText(6), nostrPubKeyHex = getNullableText(s, 7), nostrNpub = getNullableText(s, 8),
                 nostrRelays = getNullableText(s, 9), shareWorkouts = s.getInt(10) != 0,
                 demoPipEnabled = s.getInt(11) != 0, createdAt = s.getText(12), updatedAt = s.getText(13),
-                updatedAtMs = s.getLong(14), deletedAtMs = getNullableLong(s, 15)
+                updatedAtMs = s.getLong(14), deletedAtMs = getNullableLong(s, 15),
+                // Only a valid day is pushed (the server rejects the whole push otherwise); an invalid
+                // stored value is sent as missing, which keeps the server's value.
+                weekStart = getNullableLong(s, 16)?.takeIf { it in Calendar.SUNDAY..Calendar.SATURDAY }?.toInt()
             )
         }
+        out
     }
+    val users = readUsers("dirty_sync = 1")
+    // The unchanged profile of every lifter a pushed set records: the server stores a lifter only if
+    // it has that profile (it may never have had it, e.g. after a restore). Sent apart from users, so
+    // the server only creates a missing profile from it and never merges it over one it has.
+    val lifterProfiles = readUsers(
+        "dirty_sync = 0 AND id IN (SELECT user_id FROM set_logs WHERE dirty_sync = 1 AND user_id_inferred = 0 AND user_id IS NOT NULL)"
+    )
 
     val exercises = mutableListOf<StoredExerciseSyncRecord>()
     c.prepare(
@@ -431,28 +470,24 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
 
     val sessions = mutableListOf<StoredSessionSyncRecord>()
     c.prepare(
-        "SELECT id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms FROM workout_sessions WHERE dirty_sync = 1"
+        "SELECT id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, deleted_at_ms FROM workout_sessions WHERE dirty_sync = 1"
     ).useStmt { s ->
         while (s.step()) {
             sessions += StoredSessionSyncRecord(
                 id = s.getText(0), userId = s.getText(1), templateId = getNullableText(s, 2),
                 startedAt = s.getText(3), completedAt = getNullableText(s, 4),
-                totalVolume = s.getDouble(5), updatedAtMs = s.getLong(6)
+                totalVolume = s.getDouble(5), updatedAtMs = s.getLong(6),
+                deletedAtMs = getNullableLong(s, 7), revisionMs = s.getLong(6)
             )
         }
     }
 
     val setLogs = mutableListOf<StoredSetLogSyncRecord>()
     c.prepare(
-        "SELECT id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb, reps_completed, volume_lb, rpe, timestamp, updated_at_ms FROM set_logs WHERE dirty_sync = 1"
+        "SELECT $SET_LOG_SYNC_COLUMNS FROM set_logs WHERE dirty_sync = 1"
     ).useStmt { s ->
         while (s.step()) {
-            setLogs += StoredSetLogSyncRecord(
-                id = s.getText(0), sessionId = s.getText(1), exerciseId = s.getText(2),
-                setNumber = s.getInt(3), mode = s.getText(4), modifierPct = s.getInt(5),
-                weightLb = s.getDouble(6), repsCompleted = s.getInt(7), volumeLb = s.getDouble(8),
-                rpe = getNullableDouble(s, 9), timestamp = s.getText(10), updatedAtMs = s.getLong(11)
-            )
+            setLogs += readSetLogSyncRecord(s)
         }
     }
 
@@ -492,7 +527,8 @@ suspend fun SwonalDatabase.collectSyncPushRequest(deviceId: String = "tonal-kios
         sessions = sessions,
         setLogs = setLogs,
         personalRecords = prs,
-        friends = friends
+        friends = friends,
+        lifterProfiles = lifterProfiles
     )
 }
 
@@ -744,6 +780,12 @@ private fun SwonalDatabase.remapExerciseIdUnlocked(c: SQLiteConnection, oldId: S
         s.bindText(1, oldId)
         s.step()
     }
+    // The merged sets now replay as one exercise.
+    c.prepare("DELETE FROM pr_events WHERE exercise_id = ?").useStmt { s ->
+        s.bindText(1, oldId)
+        s.step()
+    }
+    PrLog.rebuildUnlocked(c, exerciseId = newId)
 }
 
 /** The record with the catalog part 3 columns as stored (null = no value yet). */
@@ -753,10 +795,22 @@ private fun StoredExerciseSyncRecord.withStoredFields(f: StoredExerciseFields) =
 /** A managedHash: 64 lowercase hex digits. */
 private val HASH_PATTERN = Regex("^[0-9a-f]{64}$")
 
+/**
+ * Merges [pull] into the local tables, then rebuilds the PR log for the (lifter, exercise) pairs
+ * of the pulled sets, or all of it when [rebuildWholePrLog] (a restore).
+ */
 suspend fun SwonalDatabase.applyPulledSync(
     pull: SyncPullResponse,
-    preferRemoteOnInitialImport: Boolean = false
+    preferRemoteOnInitialImport: Boolean = false,
+    rebuildWholePrLog: Boolean = false,
+    /**
+     * The workouts in progress (read inside the transaction): the active one and any being finished.
+     * A pull never edits or deletes them.
+     */
+    inProgress: () -> Set<String> = { emptySet() }
 ) = withTx { c ->
+    val inProgressIds = inProgress()
+    val historyChanges = PulledHistoryChanges()
     val exWins = if (preferRemoteOnInitialImport) "(exercises.dirty_sync = 0 OR excluded.updated_at_ms >= exercises.updated_at_ms)" else "excluded.updated_at_ms >= exercises.updated_at_ms"
     val userWins = if (preferRemoteOnInitialImport) "(users.dirty_sync = 0 OR excluded.updated_at_ms >= users.updated_at_ms)" else "excluded.updated_at_ms >= users.updated_at_ms"
     val tplWins = if (preferRemoteOnInitialImport) "(workout_templates.dirty_sync = 0 OR excluded.updated_at_ms >= workout_templates.updated_at_ms)" else "excluded.updated_at_ms >= workout_templates.updated_at_ms"
@@ -878,8 +932,8 @@ suspend fun SwonalDatabase.applyPulledSync(
             INSERT INTO users(
                 id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit,
                 nostr_pub_key_hex, nostr_npub, nostr_relays_json, share_workouts, demo_pip_enabled,
-                created_at, updated_at, updated_at_ms, deleted_at_ms, dirty_sync
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                created_at, updated_at, updated_at_ms, deleted_at_ms, dirty_sync, week_start
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
             ON CONFLICT(id) DO UPDATE SET
                 name = CASE WHEN $userWins THEN excluded.name ELSE users.name END,
                 avatar_color = CASE WHEN $userWins THEN excluded.avatar_color ELSE users.avatar_color END,
@@ -887,6 +941,7 @@ suspend fun SwonalDatabase.applyPulledSync(
                 theme_mode = CASE WHEN $userWins THEN excluded.theme_mode ELSE users.theme_mode END,
                 accent_color = CASE WHEN $userWins THEN excluded.accent_color ELSE users.accent_color END,
                 weight_unit = CASE WHEN $userWins THEN excluded.weight_unit ELSE users.weight_unit END,
+                week_start = CASE WHEN $userWins THEN COALESCE(excluded.week_start, users.week_start) ELSE users.week_start END,
                 nostr_pub_key_hex = CASE WHEN $userWins AND excluded.nostr_pub_key_hex IS NOT NULL THEN excluded.nostr_pub_key_hex ELSE users.nostr_pub_key_hex END,
                 nostr_npub = CASE WHEN $userWins AND excluded.nostr_npub IS NOT NULL THEN excluded.nostr_npub ELSE users.nostr_npub END,
                 nostr_relays_json = CASE WHEN $userWins AND excluded.nostr_relays_json IS NOT NULL THEN excluded.nostr_relays_json ELSE users.nostr_relays_json END,
@@ -906,11 +961,15 @@ suspend fun SwonalDatabase.applyPulledSync(
             s.bindText(13, u.createdAt.ifBlank { IsoTime.nowIso() })
             s.bindText(14, u.updatedAt.ifBlank { IsoTime.nowIso() })
             s.bindLong(15, u.updatedAtMs); bindNullableLong(s, 16, u.deletedAtMs)
+            // A value outside 1..7 (e.g. from an edited JSON backup) is dropped, so the local value is
+            // kept: stored, it would later make the server reject the whole sync push.
+            bindNullableLong(s, 17, u.weekStart?.takeIf { it in Calendar.SUNDAY..Calendar.SATURDAY }?.toLong())
             s.step()
         }
     }
 
-    // Prune untouched ghost demo users (dirty_sync = 0, no local sessions/templates/friends)
+    // Prune untouched ghost demo users (dirty_sync = 0, no local sessions/sets/templates/friends;
+    // a work-in partner may own sets only inside someone else's session)
     // that are not present on the server during initial import.
     if (preferRemoteOnInitialImport && pull.users.isNotEmpty()) {
         val remoteIds = pull.users.map { it.id }.toSet()
@@ -920,6 +979,7 @@ suspend fun SwonalDatabase.applyPulledSync(
             SELECT u.id FROM users u
             WHERE u.dirty_sync = 0
               AND NOT EXISTS (SELECT 1 FROM workout_sessions ws WHERE ws.user_id = u.id)
+              AND NOT EXISTS (SELECT 1 FROM set_logs sl WHERE sl.user_id = u.id)
               AND NOT EXISTS (SELECT 1 FROM workout_templates wt WHERE wt.user_id = u.id)
               AND NOT EXISTS (SELECT 1 FROM friends f WHERE f.user_id = u.id)
             """.trimIndent()
@@ -969,12 +1029,18 @@ suspend fun SwonalDatabase.applyPulledSync(
         }
     }
 
-    // 4. Sessions & SetLogs (append-only union + monotonic total_volume recompute)
+    // 4. Sessions & SetLogs (union; edits and deletion marks from an edit-aware server apply
+    // update-if-newer, see db/history/HistoryEditSync.kt; total_volume = the live sets). A set's lifter
+    // never changes once recorded. A row with no lifter, or with one inferred from its session's owner
+    // (user_id_inferred = 1: back-filled, or pulled without one), takes the next pulled lifter for the
+    // same set (same session; a set id under another session is left alone). Push and
+    // export send NULL for an inferred lifter, so a fallback never travels as a recorded one.
     for (sess in pull.sessions) {
+        val before = if (sess.revisionMs != null) HistoryEditSync.sessionStateUnlocked(c, sess.id) else null
         c.prepare(
             """
-            INSERT INTO workout_sessions(id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, dirty_sync)
-            VALUES (?, ?, ?, ?, ?, ?, ?, 0)
+            INSERT INTO workout_sessions(id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, dirty_sync, deleted_at_ms)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)
             ON CONFLICT(id) DO UPDATE SET
                 completed_at = COALESCE(workout_sessions.completed_at, excluded.completed_at),
                 total_volume = MAX(workout_sessions.total_volume, excluded.total_volume),
@@ -983,37 +1049,86 @@ suspend fun SwonalDatabase.applyPulledSync(
         ).useStmt { s ->
             s.bindText(1, sess.id); s.bindText(2, sess.userId); bindNullableText(s, 3, sess.templateId)
             s.bindText(4, sess.startedAt); bindNullableText(s, 5, sess.completedAt)
-            s.bindDouble(6, sess.totalVolume); s.bindLong(7, sess.updatedAtMs)
+            s.bindDouble(6, sess.totalVolume); s.bindLong(7, HistoryEditSync.storedRevision(sess.revisionMs, sess.updatedAtMs))
+            bindNullableLong(s, 8, if (sess.revisionMs != null && !sess.deletedAtMs.isOmittedMark()) sess.deletedAtMs else null)
             s.step()
         }
+        HistoryEditSync.applyPulledSessionMarkUnlocked(c, sess, before, inProgressIds, historyChanges)
+        historyChanges.sessions += sess.id
     }
 
-    val touchedSessions = mutableSetOf<String>()
+    // The PR log changes only for a set that is new here or whose (lifter, exercise) the pull
+    // changes; a set already stored as it is changes nothing, so a repeated pull replays nothing.
+    fun storedPrPairs(): Map<String, Pair<String?, String>> = c.prepare(
+        "SELECT user_id, exercise_id FROM set_logs WHERE id = ?"
+    ).useStmt { s ->
+        val out = HashMap<String, Pair<String?, String>>()
+        for (sl in pull.setLogs) {
+            s.bindText(1, sl.id)
+            if (s.step()) out[sl.id] = (if (s.isNull(0)) null else s.getText(0)) to s.getText(1)
+            s.reset()
+        }
+        out
+    }
+    val prPairsBefore = if (rebuildWholePrLog) emptyMap() else storedPrPairs()
+    // A lifter must name a profile this kiosk has (deleted ones count; the pull's users are merged
+    // above, and the server sends the profile of every lifter its sets name). "" or an id with no
+    // profile is stored as no lifter, i.e. the inferred session owner, never as a recorded lifter.
+    val knownLifters = mutableMapOf<String, Boolean>()
+    fun knownLifter(id: String?): String? {
+        if (id.isNullOrBlank()) return null
+        val known = knownLifters.getOrPut(id) {
+            c.prepare("SELECT 1 FROM users WHERE id = ?").useStmt { q -> q.bindText(1, id); q.step() }
+        }
+        return id.takeIf { known }
+    }
     for (sl in pull.setLogs) {
+        val lifter = knownLifter(sl.userId)
         c.prepare(
             """
-            INSERT OR IGNORE INTO set_logs(
+            INSERT INTO set_logs(
                 id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb,
-                reps_completed, volume_lb, rpe, timestamp, updated_at_ms, dirty_sync
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+                reps_completed, volume_lb, rpe, timestamp, updated_at_ms, dirty_sync, user_id, user_id_inferred,
+                deleted_at_ms, target_reps, target_weight_lb, block_index, step_index
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, 0,
+                COALESCE(?13, (SELECT user_id FROM workout_sessions WHERE id = ?2)), ?13 IS NULL,
+                ?14, ?15, ?16, ?17, ?18)
+            ON CONFLICT(id) DO UPDATE SET
+                user_id = CASE WHEN ?13 IS NOT NULL AND set_logs.session_id = ?2
+                        AND (set_logs.user_id IS NULL OR set_logs.user_id_inferred = 1)
+                    THEN ?13 ELSE set_logs.user_id END,
+                user_id_inferred = CASE WHEN ?13 IS NOT NULL AND set_logs.session_id = ?2
+                        AND (set_logs.user_id IS NULL OR set_logs.user_id_inferred = 1)
+                    THEN 0 ELSE set_logs.user_id_inferred END
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, sl.id); s.bindText(2, sl.sessionId); s.bindText(3, sl.exerciseId)
             s.bindInt(4, sl.setNumber); s.bindText(5, sl.mode); s.bindInt(6, sl.modifierPct)
             s.bindDouble(7, sl.weightLb); s.bindInt(8, sl.repsCompleted); s.bindDouble(9, sl.volumeLb)
             if (sl.rpe != null) s.bindDouble(10, sl.rpe) else s.bindNull(10)
-            s.bindText(11, sl.timestamp); s.bindLong(12, sl.updatedAtMs)
+            s.bindText(11, sl.timestamp); s.bindLong(12, HistoryEditSync.storedRevision(sl.revisionMs, sl.updatedAtMs))
+            bindNullableText(s, 13, lifter)
+            bindNullableLong(s, 14, if (sl.revisionMs != null && !sl.deletedAtMs.isOmittedMark()) sl.deletedAtMs else null)
+            bindSetPlan(s, 15, SetPlan(sl.targetReps, sl.targetWeightLb, sl.blockIndex, sl.stepIndex).sanitized())
             s.step()
         }
-        touchedSessions += sl.sessionId
+        HistoryEditSync.applyPulledSetEditUnlocked(c, sl, inProgressIds, historyChanges)
+        historyChanges.sessions += sl.sessionId
     }
-    for (sid in touchedSessions) {
-        c.prepare(
-            "UPDATE workout_sessions SET total_volume = MAX(total_volume, COALESCE((SELECT SUM(volume_lb) FROM set_logs WHERE session_id = ?), 0.0)) WHERE id = ?"
-        ).useStmt { s ->
-            s.bindText(1, sid); s.bindText(2, sid); s.step()
+    if (rebuildWholePrLog) {
+        PrLog.rebuildUnlocked(c)
+    } else {
+        val prPairs = LinkedHashSet(historyChanges.prPairs)
+        for ((id, after) in storedPrPairs()) {
+            val before = prPairsBefore[id]
+            if (before == after) continue
+            for ((userId, exerciseId) in listOfNotNull(before, after)) {
+                if (userId != null) prPairs += userId to exerciseId
+            }
         }
+        for ((userId, exerciseId) in prPairs) PrLog.rebuildUnlocked(c, userId, exerciseId)
     }
+    HistoryEditSync.recomputeVolumesUnlocked(c, historyChanges.sessions)
 
     // 5. PersonalRecords (max-envelope merge). A PR with no estimated 1RM came from a set with no
     // completed reps: skip it so it can't create a PR or raise an existing PR's max weight.
@@ -1070,7 +1185,7 @@ suspend fun SwonalDatabase.applyPulledSync(
 suspend fun SwonalDatabase.exportRestoreBundle(): RestoreBundleDto = withDb { c ->
     // Collect all rows including tombstones so FK parents (users/exercises/templates) never dangle on restore
     val users = mutableListOf<StoredUserSyncRecord>()
-    c.prepare("SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, nostr_pub_key_hex, nostr_npub, nostr_relays_json, share_workouts, demo_pip_enabled, created_at, updated_at, updated_at_ms, deleted_at_ms FROM users").useStmt { s ->
+    c.prepare("SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, nostr_pub_key_hex, nostr_npub, nostr_relays_json, share_workouts, demo_pip_enabled, created_at, updated_at, updated_at_ms, deleted_at_ms, week_start FROM users").useStmt { s ->
         while (s.step()) {
             users += StoredUserSyncRecord(
                 id = s.getText(0), name = s.getText(1), avatarColor = s.getText(2),
@@ -1078,7 +1193,8 @@ suspend fun SwonalDatabase.exportRestoreBundle(): RestoreBundleDto = withDb { c 
                 weightUnit = s.getText(6), nostrPubKeyHex = getNullableText(s, 7), nostrNpub = getNullableText(s, 8),
                 nostrRelays = getNullableText(s, 9), shareWorkouts = s.getInt(10) != 0,
                 demoPipEnabled = s.getInt(11) != 0, createdAt = s.getText(12), updatedAt = s.getText(13),
-                updatedAtMs = s.getLong(14), deletedAtMs = getNullableLong(s, 15)
+                updatedAtMs = s.getLong(14), deletedAtMs = getNullableLong(s, 15),
+                weekStart = getNullableLong(s, 16)?.toInt()
             )
         }
     }
@@ -1111,22 +1227,19 @@ suspend fun SwonalDatabase.exportRestoreBundle(): RestoreBundleDto = withDb { c 
         }
     }
     val sessions = mutableListOf<StoredSessionSyncRecord>()
-    c.prepare("SELECT id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms FROM workout_sessions WHERE prepared = 0").useStmt { s ->
+    c.prepare("SELECT id, user_id, template_id, started_at, completed_at, total_volume, updated_at_ms, deleted_at_ms FROM workout_sessions WHERE prepared = 0").useStmt { s ->
         while (s.step()) {
             sessions += StoredSessionSyncRecord(
                 id = s.getText(0), userId = s.getText(1), templateId = getNullableText(s, 2),
-                startedAt = s.getText(3), completedAt = getNullableText(s, 4), totalVolume = s.getDouble(5), updatedAtMs = s.getLong(6)
+                startedAt = s.getText(3), completedAt = getNullableText(s, 4), totalVolume = s.getDouble(5), updatedAtMs = s.getLong(6),
+                deletedAtMs = getNullableLong(s, 7), revisionMs = s.getLong(6)
             )
         }
     }
     val setLogs = mutableListOf<StoredSetLogSyncRecord>()
-    c.prepare("SELECT id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb, reps_completed, volume_lb, rpe, timestamp, updated_at_ms FROM set_logs").useStmt { s ->
+    c.prepare("SELECT $SET_LOG_SYNC_COLUMNS FROM set_logs").useStmt { s ->
         while (s.step()) {
-            setLogs += StoredSetLogSyncRecord(
-                id = s.getText(0), sessionId = s.getText(1), exerciseId = s.getText(2), setNumber = s.getInt(3),
-                mode = s.getText(4), modifierPct = s.getInt(5), weightLb = s.getDouble(6), repsCompleted = s.getInt(7),
-                volumeLb = s.getDouble(8), rpe = getNullableDouble(s, 9), timestamp = s.getText(10), updatedAtMs = s.getLong(11)
-            )
+            setLogs += readSetLogSyncRecord(s)
         }
     }
     val prs = mutableListOf<StoredPrSyncRecord>()
