@@ -2,6 +2,18 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.16.0](https://github.com/brombomb/swonal-ui/compare/v2.15.0...v2.16.0) (2026-12-06)
+
+
+### New Features
+
+* **daemon:** restart tonal-daemon if it exits ([#93](https://github.com/brombomb/swonal-ui/issues/93)) ([6c692cf](https://github.com/brombomb/swonal-ui/commit/6c692cf001b9e3d8ce47112f3d2e93ebe459e5df))
+
+
+### Bug Fixes
+
+* **kiosk:** tell the lifter when a phone's set log ends their live set ([#162](https://github.com/brombomb/swonal-ui/issues/162)) ([d436626](https://github.com/brombomb/swonal-ui/commit/d436626ec5d9c200237f46665056244a46a03a08))
+
 ## [2.15.0](https://github.com/brombomb/swonal-ui/compare/v2.14.0...v2.15.0) (2026-12-05)
 
 
