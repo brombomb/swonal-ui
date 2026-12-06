@@ -21,7 +21,7 @@ Complete Guide to Rooting Tonal V1 (`tonal-freedom`), Blocking OTA Updates, and 
   * **Either** `sedwardsnowden-hub/tonal-freedom` (for Linux/Raspberry Pi boot patching) **or** any Android phone/tablet + `scripts/patch-tonal-boot.py` from this repo (for macOS/Windows without Linux)
   * **Magisk v27.0 APK** (`Magisk-v27.0.apk`)
   * **Termux APK** (Android 5/6 legacy compatible build — bundled in `packages/device-assets/` and auto-downloaded/installed by `scripts/install-device.sh`)
-  * **Swonal Native Kiosk APK** (`swonal-kiosk.apk` from [GitHub Releases](https://github.com/brombomb/swonal-ui/releases) — includes built-in GeckoView browser engine & `:53013` embedded Companion server; Firefox/Bromite are no longer required)
+  * **Swonal Native Kiosk APK** (`swonal-kiosk.apk` from [GitHub Releases](https://github.com/brombomb/swonal-ui/releases) — 100% native Android UI with `:53013` embedded Companion server & QR-code Spotify pairing; Firefox/Bromite are no longer required)
 
 # **Phase 1: Dump Partitions & Root with `mtkclient` (`tonal-freedom`)**
 
@@ -296,7 +296,7 @@ adb -s <TONAL_LAN_IP>:5555 shell am start -n com.termux/.app.TermuxActivity
 
 *(If Termux is already installed and bootstrapped on your Tonal, run a single pass without `--skip-librespot --skip-daemon`: `./scripts/install-device.sh --target <TONAL_LAN_IP>:5555 --kiosk-apk /path/to/swonal-kiosk-vX.Y.Z.apk`. Alternatively, copy the downloaded APK to `packages/device-assets/swonal-kiosk.apk` for automatic discovery without `--kiosk-apk`.)*
 
-This automatically installs **Termux** (Android 5/6 legacy build), **Swonal Native Kiosk APK** (Standalone-First mode with embedded SQLite, `:53013` LAN Companion Web UI, and GeckoView ESR), **`librespot-aarch64`** (`99-swonal-librespot.sh`), and **`tonal-daemon`** (`98-swonal-daemon.sh`), and runs cleanly on macOS and Android 6.0 (handling `shasum`/`mktemp`/AppleDouble-free `tar`, preserving Termux's `3003` `inet` group during `su`, clearing expired Termux Android 5/6 `game.list`/`science.list` apt sources, propagating true remote exit codes, and detaching daemon/ADB restarts). Optionally pass `--server-url http://<SERVER_IP>:3000` only if pairing an external sync server.
+This automatically installs **Termux** (Android 5/6 legacy build), **Swonal Native Kiosk APK** (Standalone-First mode with embedded SQLite, `:53013` LAN Companion Web UI, and 100% native Kiosk screens), **`librespot-aarch64`** (`99-swonal-librespot.sh`), and **`tonal-daemon`** (`98-swonal-daemon.sh`), and runs cleanly on macOS and Android 6.0 (handling `shasum`/`mktemp`/AppleDouble-free `tar`, preserving Termux's `3003` `inet` group during `su`, clearing expired Termux Android 5/6 `game.list`/`science.list` apt sources, propagating true remote exit codes, and detaching daemon/ADB restarts). Optionally pass `--server-url http://<SERVER_IP>:3000` only if pairing an external sync server.
 
 The installer also grants the Swonal Kiosk **permanent root in Magisk** (no prompt). The kiosk uses it to hand the motor between Swonal and the stock app and for its in-app updater. On every boot the kiosk hands the motor to the daemon only if the daemon is installed and **Application Settings → Admin & System → Take over motor on boot** is on (the default); otherwise it leaves stock Tonal alone and shows a notice. To go back to stock later, follow *Going back to stock Tonal by hand* in [SECURITY.md](SECURITY.md) (setting off, daemon boot scripts removed, `pm enable com.riptlabs.mcb.service`, then reboot).
 

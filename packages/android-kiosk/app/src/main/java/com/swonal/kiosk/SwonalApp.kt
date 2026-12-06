@@ -34,8 +34,8 @@ class SwonalApp : Application(), ImageLoaderFactory {
     override fun onCreate() {
         super.onCreate()
         if (!isMainProcess()) {
-            // Child processes (e.g. GeckoView :gpu or :tab* services) must NOT run
-            // app-level singletons, sounds, repository loops, or GeckoRuntime.
+            // Non-main helper processes must NOT initialize app-level singletons,
+            // sounds, or repository loops.
             return
         }
         prefs = SwonalPreferences(this)
