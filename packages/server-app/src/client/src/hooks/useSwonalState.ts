@@ -1184,6 +1184,9 @@ export function useSwonalState() {
       // Moved on before anything is awaited, as main did: a pick made while the start is out (the exercise library,
       // a voice change) is newer, and the start then leaves it alone; a set log already waiting doesn't advance.
       const seq = ++workoutStartSeqRef.current;
+      // The queued workout shown when the start was tapped: cleared once the start is accepted, by its queuedAt, so a
+      // workout queued while the start was out (by another client or the coach) stays queued.
+      const queuedWhenTapped = sessionState.queuedWorkout;
       // The server starts the workout or refuses it (a kiosk refuses while the weight may be on): nothing changes
       // here until it has said yes, and a refusal is shown as the server worded it.
       setBusy('start');
@@ -1218,7 +1221,13 @@ export function useSwonalState() {
       // this client keeps the newer pick and asks for no load.
       if (seq !== workoutStartSeqRef.current) return 'started';
 
-      sendWs({ type: 'clear_queued_workout' });
+      if (queuedWhenTapped) {
+        sendWs(
+          queuedWhenTapped.queuedAt
+            ? { type: 'clear_queued_workout', queuedAt: queuedWhenTapped.queuedAt }
+            : { type: 'clear_queued_workout' }
+        );
+      }
       const steps = flattenTemplateBlocks(template.blocks);
       setActiveTemplateName(template.name);
       setRoutineSteps(steps);
@@ -1241,7 +1250,7 @@ export function useSwonalState() {
       }
       return 'started';
     },
-    [activeUser?.id, exercises, sendWs, sendStepIntent, showMotorNotice, resetSetReps]
+    [activeUser?.id, exercises, sessionState.queuedWorkout, sendWs, sendStepIntent, showMotorNotice, resetSetReps]
   );
 
   /**

@@ -198,7 +198,7 @@ describe('a workout start or finish changes this client only once the server sai
     expect(notOk).toBeGreaterThan(post);
     expect(body.slice(notOk, body.indexOf('}', notOk))).toContain("startFailedNotice(resp.status, body)");
     for (const change of [
-      "sendWs({ type: 'clear_queued_workout' });",
+      "type: 'clear_queued_workout'",
       'setActiveTemplateName(template.name);',
       'setRoutineSteps(steps);',
       'setCurrentStepIdx(0);',
@@ -208,6 +208,18 @@ describe('a workout start or finish changes this client only once the server sai
       expect(body.indexOf(change), change).toBeGreaterThan(notOk);
     }
     expect(body).toContain('showMotorNotice(START_UNREACHABLE);');
+  });
+
+  it('start: clears only the queued workout shown when it was tapped, by its queuedAt', () => {
+    const body = callback('startWorkoutTemplate');
+    const read = body.indexOf('const queuedWhenTapped = sessionState.queuedWorkout;');
+    expect(read, 'the queued workout is read before the start awaits anything').toBeGreaterThanOrEqual(0);
+    expect(read).toBeLessThan(body.indexOf('await '));
+    const clear = body.indexOf("{ type: 'clear_queued_workout', queuedAt: queuedWhenTapped.queuedAt }");
+    expect(clear).toBeGreaterThan(body.indexOf('if (queuedWhenTapped) {'));
+    expect(body.indexOf('if (queuedWhenTapped) {')).toBeGreaterThan(body.indexOf('if (!resp.ok) {'));
+    // No clear that would dismiss whatever is queued by the time it arrives.
+    expect(body).not.toContain("sendWs({ type: 'clear_queued_workout' });");
   });
 
   it('start: a pick made while the start is out is newer, and the start leaves it alone', () => {
