@@ -25,13 +25,38 @@ package com.swonal.kiosk.model
  *   counted" confirmation) carries the generation it was queued in and is dropped if the set has
  *   ended by the time it runs.
  *
+ * Manual adjustment (the +1 / −1 buttons on COMPLETED REPS, [adjust]): the board can miss reps on
+ * short moves (a calf raise travels about 2.7 in), so the lifter can add a rep it missed, or take
+ * back one it counted by mistake, without stopping. [setReps] is the board's held count
+ * ([countedReps]) plus that [adjustment], never below 0. The adjustment belongs to the count it
+ * corrects: it is cleared whenever the set ends ([reset], a [setKey] change) and when a later
+ * engagement's reps replace the held count (latest engagement wins, as above). The board zeroing
+ * its counter at weight off does not clear it: the held count, and its correction, stay until the
+ * set is logged or replaced. Nothing here sends anything to the motor.
+ *
  * Pure Kotlin (no Android types) so it runs in JVM unit tests. Not thread-safe: the caller
  * serialises access (SwonalRepository uses its telemetry lock).
  */
 class SetRepTracker {
-    /** Reps of the current set: what COMPLETED REPS shows and what a log without an explicit count stores. */
-    var setReps: Int = 0
+    /**
+     * The board's count for the current set, held across the board's reset at weight off, without
+     * the lifter's [adjustment]. Volatile: the repository's motor paths read it outside its lock.
+     */
+    @Volatile
+    var countedReps: Int = 0
         private set
+
+    /** Reps the lifter added (+) or took back (−) by hand for this set; 0 when the set ends. */
+    var adjustment: Int = 0
+        private set
+
+    /**
+     * Reps of the current set: what COMPLETED REPS shows, what the weight-off auto-log compares with
+     * the target, and what a log without an explicit count stores. The board's held count plus the
+     * lifter's [adjustment], never below 0.
+     */
+    val setReps: Int
+        get() = (countedReps + adjustment).coerceAtLeast(0)
 
     /**
      * Changes whenever the current set ends ([reset], or a [setKey] change). A queued log whose
@@ -43,6 +68,8 @@ class SetRepTracker {
 
     private var baseline = 0
     private var lastBoardReps = 0
+    /** The board's count for this set on the previous frame: 0 between engagements. */
+    private var lastCounted = 0
     private var setKey: String? = null
 
     /**
@@ -57,8 +84,26 @@ class SetRepTracker {
         if (reps < baseline) baseline = 0 // the board restarted its count
         lastBoardReps = reps
         val counted = reps - baseline
-        if (counted > 0) setReps = counted
+        if (counted > 0) {
+            // The first rep of a later engagement replaces the held count, and the correction made to it.
+            if (lastCounted <= 0 && countedReps > 0) adjustment = 0
+            countedReps = counted
+        }
+        lastCounted = counted.coerceAtLeast(0)
         return setReps
+    }
+
+    /**
+     * Add [delta] reps to the current set by hand (+1: a rep the board missed, −1: one it counted by
+     * mistake). Refused, returning false, if the count would go below 0 or above [maxReps]. Does not
+     * start a new set or change [generation]: a log already queued for this set still runs.
+     */
+    fun adjust(delta: Int, maxReps: Int = SetRepsPolicy.MAX_REPS): Boolean {
+        if (delta == 0) return false
+        val next = setReps + delta
+        if (next < 0 || next > maxReps) return false
+        adjustment += delta
+        return true
     }
 
     /**
@@ -74,10 +119,12 @@ class SetRepTracker {
         return setReps
     }
 
-    /** Start a new set at 0 (set logged, reps reset, workout ended). */
+    /** Start a new set at 0 (set logged, reps reset, workout ended), with no adjustment. */
     fun reset() {
         baseline = lastBoardReps
-        setReps = 0
+        lastCounted = 0
+        countedReps = 0
+        adjustment = 0
         generation++
     }
 
@@ -119,7 +166,9 @@ class SetRepTracker {
 
         /**
          * Reps to auto-log when the weight turns off during a routine step, or null to not auto-log.
-         * Uses the held set count, not the disengage frame's raw count (0 on a V1).
+         * Uses the held set count, not the disengage frame's raw count (0 on a V1), with the lifter's
+         * adjustment ([setReps]): a +1 that reaches the target lets the weight-off auto-log run as if
+         * the board had counted it. Only called at the weight-off edge, so a tap never logs by itself.
          */
         fun autoLogReps(setReps: Int, targetReps: Int): Int? =
             if (setReps > 0 && setReps >= targetReps) setReps else null
