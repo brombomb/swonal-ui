@@ -7669,16 +7669,10 @@ class SwonalRepository(
                 // unfinished, or after the commit but before [onSaved], where putting the session back
                 // would be wrong.
                 withContext(NonCancellable) {
-                    localEngine.completeSession(sessionId, onCommitted = {
-                        // Complete: no longer in progress for a pull. Released under the database lock
-                        // as the completion commits, so no later pull keeps this kiosk's copy over a
-                        // newer edit from another device and pushes it back. History's hold stays
-                        // until the finish ends.
-                        if (sessionHeld) {
-                            localEngine.releaseSession(sessionId)
-                            sessionHeld = false
-                        }
-                    }, onSaved = {
+                    // Once it commits, no hold makes it in progress for a pull any more, this one's
+                    // or another finish's of it (LocalWorkoutEngine.completeSession). History's hold
+                    // stays until the finish ends.
+                    localEngine.completeSession(sessionId, onSaved = {
                         saved = true
                         // Saved: no finish of this session puts it back now, even one that carries on
                         // this one's take and read the row as still open before this write.

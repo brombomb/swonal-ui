@@ -2,6 +2,9 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.db.SyncPullResponse
+import com.swonal.kiosk.db.applyPulledSync
+import com.swonal.kiosk.db.collectSyncPushRequest
 import com.swonal.kiosk.db.history.deleteHistoryWorkout
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
@@ -9,10 +12,12 @@ import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.util.PlaintextTestCipher
 import fi.iki.elonen.NanoHTTPD
 import fi.iki.elonen.NanoWSD
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
@@ -30,6 +35,7 @@ import java.util.Collections
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Logging a routine set records it once and advances from the step that was logged; a tap made once
@@ -414,6 +420,54 @@ class RoutineLogAdvanceTest {
         repo.afterRemoteFinishHoldForTest = null
         reader.join()
         assertEquals(emptySet<String>(), midRetry, "a pull treats the completed workout as in progress")
+        assertTrue(engine.inProgressSessionIds().isEmpty())
+    }
+
+    @Test
+    fun `a pull once one of two overlapping remote finishes saved the workout takes a newer deletion`() = withRepo { repo ->
+        val (alexId, sessionId) = startRoutine(repo, sets = 3)
+        val engine = repo.localEngine
+        // Two finishes of the workout overlap (a phone retrying): the second finds it taken by the first
+        // and carries on that take, so it holds the workout too. Each waits here, after its take and
+        // before its completion write, until let go.
+        val calls = AtomicInteger()
+        val firstWaiting = CompletableDeferred<Unit>()
+        val firstGo = CompletableDeferred<Unit>()
+        val secondWaiting = CompletableDeferred<Unit>()
+        val secondGo = CompletableDeferred<Unit>()
+        repo.afterRemoteFinishCommitForTest = {
+            if (calls.incrementAndGet() == 1) {
+                firstWaiting.complete(Unit); firstGo.await()
+            } else {
+                secondWaiting.complete(Unit); secondGo.await()
+            }
+        }
+        coroutineScope {
+            val first = async { repo.completeSessionUnlessLoaded(sessionId) }
+            withTimeout(5_000) { firstWaiting.await() }
+            val second = async { repo.completeSessionUnlessLoaded(sessionId) }
+            withTimeout(5_000) { secondWaiting.await() }
+            // The first one saves the workout; the second has not written yet.
+            firstGo.complete(Unit)
+            assertTrue(withTimeout(5_000) { first.await() } is SwonalRepository.RemoteFinish.Completed)
+            assertTrue(engine.listSessions(alexId).first { it.id == sessionId }.completedAt != null)
+            // Another device deletes the completed workout, and this kiosk pulls that before the second
+            // finish ends. Complete here, the workout is in progress for no finish: the newer deletion
+            // applies, rather than this kiosk's older copy being kept, re-stamped and pushed back.
+            val record = repo.localDb.collectSyncPushRequest().sessions.first { it.id == sessionId }
+            val del = maxOf(System.currentTimeMillis(), record.updatedAtMs) + 10_000
+            repo.localDb.applyPulledSync(
+                SyncPullResponse(serverTimeMs = 1, sessions = listOf(record.copy(deletedAtMs = del, revisionMs = del)))
+            ) { engine.inProgressSessionIds() }
+            assertFalse(
+                engine.listSessions(alexId).any { it.id == sessionId },
+                "a pull treats the completed workout as in progress while the second finish holds it"
+            )
+            secondGo.complete(Unit)
+            withTimeout(5_000) { second.await() }
+        }
+        repo.afterRemoteFinishCommitForTest = null
+        assertEquals(null, engine.getSessionState().activeSessionId)
         assertTrue(engine.inProgressSessionIds().isEmpty())
     }
 
