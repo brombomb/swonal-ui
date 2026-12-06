@@ -59,8 +59,8 @@ class ExercisesTab : HistoryPage {
         val scroll = ScrollView(ctx).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
             addView(list)
-            // View.setOnScrollChangeListener is API 23.
-            setOnScrollChangeListener { _, _, y, _, _ -> scrollY = y }
+            // View.setOnScrollChangeListener is API 23. Qualified: a bare scrollY here is the ScrollView's own.
+            setOnScrollChangeListener { _, _, y, _, _ -> this@ExercisesTab.scrollY = y }
         }
         root.addView(scroll)
 
