@@ -52,6 +52,7 @@ import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.VbtMetrics
 import com.swonal.kiosk.model.PrHit
+import com.swonal.kiosk.model.SidesLabel
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WorkoutSession
 import kotlinx.serialization.encodeToString
@@ -607,6 +608,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvExerciseTitle.typeface = interBlack
         binding.tvRoutinePill.typeface = interExtraBold
         binding.tvMuscleGroup.typeface = interBold
+        binding.tvSidesTag.typeface = interExtraBold
         binding.tvExerciseSubtitle.typeface = interBold
         binding.tvLastTime.typeface = interBold
         binding.btnCompleteSet.typeface = interBlack
@@ -1491,11 +1493,15 @@ class MainActivity : AppCompatActivity() {
         }
         val exerciseMissing = ex == null && ui.missingExerciseId != null
         binding.tvMuscleGroup.text = ex?.muscleGroup ?: ""
+        val sides = SidesLabel.sidesOf(ex)
+        val sidesTag = SidesLabel.tag(sides)
+        binding.tvSidesTag.text = sidesTag ?: ""
+        binding.tvSidesTag.visibility = if (sidesTag != null) View.VISIBLE else View.GONE
         binding.tvExerciseTitle.text = ex?.name ?: if (exerciseMissing) MISSING_EXERCISE_TITLE else "Select Movement"
         binding.tvExerciseSubtitle.text = if (exerciseMissing) {
             MISSING_EXERCISE_HINT
         } else if (step != null) {
-            "Set ${step.setNumber} of ${step.totalSetsInItem} • Target ${step.targetReps} reps"
+            SidesLabel.setLine(step, sides)
         } else {
             ex?.notes ?: "Tap weight gauge or use handle click to engage"
         }
@@ -2006,6 +2012,8 @@ class MainActivity : AppCompatActivity() {
         binding.tvRoutinePill.background = p.accentPillDrawable(d, 99f, interactive = false)
         binding.tvRoutinePill.setTextColor(p.accentTextColor)
         binding.tvMuscleGroup.setTextColor(p.textMuted)
+        binding.tvSidesTag.background = p.accentMutedDrawable(d, 99f, strokeWidthDp = 1f, interactive = false)
+        binding.tvSidesTag.setTextColor(p.accentInk)
         binding.tvExerciseTitle.setTextColor(p.textPrimary)
         binding.tvExerciseSubtitle.setTextColor(p.textMuted)
         binding.tvLastTime.setTextColor(p.textMuted)
