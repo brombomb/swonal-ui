@@ -13,6 +13,7 @@ import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.NetworkInfo
 import com.swonal.kiosk.model.PersonalRecord
 import com.swonal.kiosk.model.RoutineSort
+import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutSession
@@ -352,6 +353,9 @@ class EmbeddedApiRouter(
                 preferredMusicProvider = b["preferredMusicProvider"]?.jsonPrimitive?.contentOrNull,
                 weekStart = weekStart
             ) ?: return server.jsonError(Status.NOT_FOUND, "User not found")
+            // Published as a save, like the kiosk's own profile edits, so a refresh that read the
+            // older row before this write can't put it back on screen after this one.
+            repo.updateUserInState(updated)
             repo.refreshAppState()
             repo.notifyDirtySync()
             server.broadcastWsEvent("users_updated")
@@ -668,7 +672,14 @@ class EmbeddedApiRouter(
                 rpe = rpe,
                 restSeconds = restSeconds,
                 remote = true,
-                rememberedPartnerWeightLb = repo.remoteFreeLiftPartnerWeightLb(sessionId, exerciseId)
+                rememberedPartnerWeightLb = repo.remoteFreeLiftPartnerWeightLb(sessionId, exerciseId),
+                // The routine's plan (server-app's SetPlanSchema); absent, null or not a number = no plan.
+                plan = SetPlan(
+                    targetReps = (b["targetReps"] as? JsonPrimitive)?.intOrNull,
+                    targetWeightLb = (b["targetWeightLb"] as? JsonPrimitive)?.doubleOrNull,
+                    blockIndex = (b["blockIndex"] as? JsonPrimitive)?.intOrNull,
+                    stepIndex = (b["stepIndex"] as? JsonPrimitive)?.intOrNull
+                )
             )
         }.getOrElse { err -> return server.jsonError(Status.CONFLICT, err.message ?: "Set not logged") }
         // logRemoteSet refreshed the kiosk's state already (before any Work-In switch it started).
@@ -740,7 +751,7 @@ class EmbeddedApiRouter(
                     personalRecords = bundle.personalRecords,
                     friends = bundle.friends
                 )
-                repo.localDb.applyPulledSync(pull)
+                repo.localDb.applyPulledSync(pull) { engine.inProgressSessionIds() }
                 repo.refreshAppState()
                 repo.notifyDirtySync()
                 server.broadcastWsEvent("users_updated")

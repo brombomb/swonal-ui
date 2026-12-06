@@ -34,7 +34,8 @@ describe('Partner Work-In rotation whose lookup returns after newer rotations', 
     });
     const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
     let sessionId = '';
-    const realFindUnique = prisma.personalRecord.findUnique.bind(prisma.personalRecord);
+    // The partner's best comes from their live sets (workingMaxWeightLb), so the lookup is the set aggregate for them.
+    const realAggregate = prisma.setLog.aggregate.bind(prisma.setLog);
     // The first lookup of lifter two's best (the first log's rotation lookup: that log's own PR check is lifter
     // one's) waits until released, and then reports a best no other lookup gives: 200 lb, a 170 lb target.
     let delayArmed = false;
@@ -43,19 +44,19 @@ describe('Partner Work-In rotation whose lookup returns after newer rotations', 
     const delayed = new Promise<void>((resolve) => {
       releaseDelayed = resolve;
     });
-    const spy = vi.spyOn(prisma.personalRecord, 'findUnique').mockImplementation(((
-      args: Parameters<typeof prisma.personalRecord.findUnique>[0]
+    const spy = vi.spyOn(prisma.setLog, 'aggregate').mockImplementation(((
+      args: Parameters<typeof prisma.setLog.aggregate>[0]
     ) => {
-      if (delayArmed && args.where.userId_exerciseId?.userId === DEFAULT_USERS.USER_TWO_ID) {
+      if (delayArmed && JSON.stringify(args.where ?? {}).includes(DEFAULT_USERS.USER_TWO_ID)) {
         delayArmed = false;
         delayedStarted = true;
         return delayed.then(async () => {
-          const real = await realFindUnique(args);
-          return { ...(real ?? {}), userId: DEFAULT_USERS.USER_TWO_ID, maxWeightLb: 200, oneRepMaxEst: 260 };
+          const real = await realAggregate(args);
+          return { ...real, _max: { ...real._max, weightLb: 200 } };
         });
       }
-      return realFindUnique(args);
-    }) as unknown as typeof prisma.personalRecord.findUnique);
+      return realAggregate(args);
+    }) as unknown as typeof prisma.setLog.aggregate);
     const logSet = (userId: string, setNumber: number) =>
       fetch(`${baseUrl}/api/sessions/${sessionId}/sets`, {
         method: 'POST',
