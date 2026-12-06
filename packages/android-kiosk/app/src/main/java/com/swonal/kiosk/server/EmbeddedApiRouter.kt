@@ -353,6 +353,9 @@ class EmbeddedApiRouter(
                 preferredMusicProvider = b["preferredMusicProvider"]?.jsonPrimitive?.contentOrNull,
                 weekStart = weekStart
             ) ?: return server.jsonError(Status.NOT_FOUND, "User not found")
+            // Published as a save, like the kiosk's own profile edits, so a refresh that read the
+            // older row before this write can't put it back on screen after this one.
+            repo.updateUserInState(updated)
             repo.refreshAppState()
             repo.notifyDirtySync()
             server.broadcastWsEvent("users_updated")
@@ -656,28 +659,32 @@ class EmbeddedApiRouter(
         // is the set shown does it end that set (held reps and the board's rep counter reset,
         // Auto-Complete cancelled). A due Work-In rotation then switches the lifter like a profile
         // tap, and the partner's weight is sent, or owed until the weight is off (see logRemoteSet).
-        val res = repo.logRemoteSet(sessionId, exerciseId, b["userId"]?.jsonPrimitive?.contentOrNull, setNumber) { lifterId ->
-            engine.logSet(
-                sessionId = sessionId,
-                userId = lifterId,
-                exerciseId = exerciseId,
-                setNumber = setNumber,
-                mode = mode,
-                modifierPct = modifierPct,
-                weightLb = weightLb,
-                repsCompleted = repsCompleted,
-                rpe = rpe,
-                restSeconds = restSeconds,
-                remote = true,
-                rememberedPartnerWeightLb = repo.remoteFreeLiftPartnerWeightLb(sessionId, exerciseId),
-                // The routine's plan (server-app's SetPlanSchema); absent, null or not a number = no plan.
-                plan = SetPlan(
-                    targetReps = (b["targetReps"] as? JsonPrimitive)?.intOrNull,
-                    targetWeightLb = (b["targetWeightLb"] as? JsonPrimitive)?.doubleOrNull,
-                    blockIndex = (b["blockIndex"] as? JsonPrimitive)?.intOrNull,
-                    stepIndex = (b["stepIndex"] as? JsonPrimitive)?.intOrNull
-                )
-            )
+        // A PR or first set it logs celebrates on the kiosk too (logSetFromCompanion), unless the kiosk
+        // was locked before the save or right after it.
+        val res = repo.logSetFromCompanion { afterSave ->
+            repo.logRemoteSet(sessionId, exerciseId, b["userId"]?.jsonPrimitive?.contentOrNull, setNumber) { lifterId ->
+                engine.logSet(
+                    sessionId = sessionId,
+                    userId = lifterId,
+                    exerciseId = exerciseId,
+                    setNumber = setNumber,
+                    mode = mode,
+                    modifierPct = modifierPct,
+                    weightLb = weightLb,
+                    repsCompleted = repsCompleted,
+                    rpe = rpe,
+                    restSeconds = restSeconds,
+                    remote = true,
+                    rememberedPartnerWeightLb = repo.remoteFreeLiftPartnerWeightLb(sessionId, exerciseId),
+                    // The routine's plan (server-app's SetPlanSchema); absent, null or not a number = no plan.
+                    plan = SetPlan(
+                        targetReps = (b["targetReps"] as? JsonPrimitive)?.intOrNull,
+                        targetWeightLb = (b["targetWeightLb"] as? JsonPrimitive)?.doubleOrNull,
+                        blockIndex = (b["blockIndex"] as? JsonPrimitive)?.intOrNull,
+                        stepIndex = (b["stepIndex"] as? JsonPrimitive)?.intOrNull
+                    )
+                ).also { afterSave(it) }
+            }
         }.getOrElse { err -> return server.jsonError(Status.CONFLICT, err.message ?: "Set not logged") }
         // logRemoteSet refreshed the kiosk's state already (before any Work-In switch it started).
         repo.notifyDirtySync()
