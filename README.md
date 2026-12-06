@@ -243,6 +243,7 @@ Once installed, Swonal Kiosk automatically boots on the Tonal wall display:
   ./scripts/scrcpy.sh
   ```
 - **Application Settings**: Tap the gear icon to manage lifters and their saved workout programs, customize AI voice coach settings (BYOK & MCP server), check for in-app OTA updates (which update both the Kiosk APK and the local `tonal-daemon` motor service together), and configure network preferences.
+- **Workout Screen (per lifter)**: **Application Settings → Profiles → Workout Screen** shows, shrinks or hides the optional cards for the active lifter: form demo video, the "Last time" line, the PR line, form symmetry, velocity (VBT), Up Next (Shown / Compact / Hidden), the AI coach bar, and the audio bar (Shown / Speaker button / Hidden; "Speaker button" puts the DEVICE volume and Voice in a small popup under the top bar). Defaults are the standard screen. WEIGHT OFF, the cable bars, the ±weight buttons, the rest timer, safety banners, Complete & Log Set and the mode buttons have no setting, the screen never scrolls, and a change made while the weight is on waits until it is off. Saved on the kiosk only (not synced yet).
 
 ---
 
