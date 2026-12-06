@@ -131,6 +131,9 @@ dependencies {
     // Pure-Java X.509 certificate generator for optional on-device HTTPS (:53443)
     implementation("org.bouncycastle:bcpkix-jdk18on:1.78.1")
 
+    // BZip2 decompression for BSDIFF40 incremental APK delta updates (API 23 compatible)
+    implementation("org.apache.commons:commons-compress:1.26.2")
+
     // Unit Tests (JUnit 5 + MockWebServer + Host JVM Bundled SQLite)
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.3")
     testRuntimeOnly("org.junit.platform:junit-platform-launcher")
