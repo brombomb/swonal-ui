@@ -313,6 +313,18 @@ describe('a workout start or finish changes this client only once the server sai
     expect(stepGate).toBeLessThan(step.indexOf('sendStepIntent('));
   });
 
+  it('a start moves the routine seq on as it installs the new routine, so an old-routine set log does not advance it', () => {
+    const start = callback('startWorkoutTemplate');
+    const check = start.indexOf("if (seq !== workoutStartSeqRef.current) return 'started';");
+    expect(check).toBeGreaterThanOrEqual(0);
+    const bump = start.indexOf('workoutStartSeqRef.current += 1;', check);
+    expect(bump).toBeGreaterThan(check);
+    expect(bump).toBeLessThan(start.indexOf('setRoutineSteps(steps);'));
+    expect(bump).toBeLessThan(start.indexOf('sendStepIntent('));
+    // Nothing after the install compares against the start's own seq.
+    expect(start.slice(bump)).not.toMatch(/\bseq\b/);
+  });
+
   it('a start or finish keeps its buttons and guards up until its reply body is read', () => {
     for (const name of ['startWorkoutTemplate', 'completeWorkout']) {
       const body = callback(name);

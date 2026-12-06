@@ -1220,6 +1220,10 @@ export function useSwonalState() {
       // The lifter moved on while it was out: the server started it (its session_state brings the session in), but
       // this client keeps the newer pick and asks for no load.
       if (seq !== workoutStartSeqRef.current) return 'started';
+      // Moved on again as the new routine goes in: a set logged on the old routine while the start was out, whose
+      // reply comes after this, then doesn't advance the new routine with the old one's step or ask for its load.
+      // Sets logged on the new routine read the seq when they start, so they still advance.
+      workoutStartSeqRef.current += 1;
 
       if (queuedWhenTapped) {
         sendWs(
