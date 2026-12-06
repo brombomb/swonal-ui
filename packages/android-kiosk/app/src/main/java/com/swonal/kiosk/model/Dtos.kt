@@ -116,7 +116,9 @@ data class User(
     val accentColor: String = "#00F0FF",
     val weightUnit: String = "LB",
     val createdAt: String = "",
-    val updatedAt: String = ""
+    val updatedAt: String = "",
+    /** First day of the week as a java.util.Calendar day constant; null = device region default. */
+    val weekStart: Int? = null
 )
 
 @Serializable
@@ -242,9 +244,15 @@ data class WorkoutBlockItem(
     val targetReps: Int = 10,
     val mode: String = "standard",
     val modifierPct: Int = 0,
+    /**
+     * The step's fixed weight, always loaded as typed. Ignored only on AUTO steps for lifters with
+     * Auto-Adjust ON, which use their remembered weight.
+     */
     val targetWeightLb: Double = 25.0,
     /** HANDLES / BAR / ROPE for this item; null = the lifter's default, else the exercise's accessory. */
-    val accessory: String? = null
+    val accessory: String? = null,
+    /** "Auto": Swonal picks the first-time starting weight for lifters with Auto-Adjust Weights ON. */
+    val autoWeight: Boolean = false
 )
 
 @Serializable
@@ -264,7 +272,11 @@ data class WorkoutTemplate(
     val blocks: List<WorkoutBlock> = emptyList(),
     val scheduleDays: List<Int> = emptyList(),
     val createdAt: String = "",
-    val updatedAt: String = ""
+    val updatedAt: String = "",
+    /** When it was archived (ISO): hidden from the main routine list, still startable, restorable. null = not archived. */
+    val archivedAt: String? = null,
+    /** When a session using it was last completed (ISO), for the "Recently done" sort. null = never. */
+    val lastCompletedAt: String? = null
 )
 
 data class RoutineStep(
@@ -280,7 +292,8 @@ data class RoutineStep(
     val modifierPct: Int,
     val restSeconds: Int,
     /** The routine item's accessory pick (see [WorkoutBlockItem.accessory]); null = not picked. */
-    val accessory: String? = null
+    val accessory: String? = null,
+    val autoWeight: Boolean = false
 )
 
 @Serializable
@@ -334,6 +347,11 @@ data class SetLog(
     val repsCompleted: Int = 0,
     val volumeLb: Double? = null,
     val rpe: Double? = null,
+    /** The routine's plan for this set ([SetPlan]); null for a free lift or an older set. */
+    val targetReps: Int? = null,
+    val targetWeightLb: Double? = null,
+    val blockIndex: Int? = null,
+    val stepIndex: Int? = null,
     val timestamp: String = "",
     val createdAt: String = "",
     val exercise: SetLogExerciseSummary? = null
@@ -375,6 +393,44 @@ data class SetLogResponse(
      */
     val partnerTurnHeld: Boolean = false
 )
+
+/**
+ * Last-used settings for one lifter on one exercise (weight, mode, accessory, and rep outcome), kept
+ * separately per [scope]: Free Lift, and each routine rep goal. That way a heavy Free Lift single, or the
+ * top set of a 5-rep step, never becomes the weight of a 12-rep step on the same move.
+ */
+@Serializable
+data class ExercisePref(
+    val userId: String,
+    val exerciseId: String,
+    val weightLb: Double,
+    val mode: String = "standard",
+    val modifierPct: Int = 0,
+    val accessory: String = "HANDLES",
+    val lastReps: Int? = null,
+    /** Rep goal of the last set when it was done inside a routine; null for Free Lift sets. */
+    val lastTargetReps: Int? = null,
+    val updatedAt: String = "",
+    /** [SCOPE_FREE_LIFT], or [routineScope] of the step's rep goal. */
+    val scope: String = SCOPE_FREE_LIFT
+) {
+    companion object {
+        const val SCOPE_FREE_LIFT = "free"
+
+        /**
+         * The attachment the lifter last used on the exercise, in Free Lift or a routine (only its accessory
+         * means anything): what [KioskUiState.accessoryFor] uses before their default. Kept apart from the
+         * routine rep-goal rows, so a fixed routine step never feeds an AUTO step's remembered weight.
+         */
+        const val SCOPE_ATTACHMENT = "attachment"
+
+        fun routineScope(targetReps: Int): String = "routine:$targetReps"
+
+        /** Scope a set belongs to: its routine rep goal, else Free Lift. */
+        fun scopeFor(routineTargetReps: Int?): String =
+            if (routineTargetReps != null) routineScope(routineTargetReps) else SCOPE_FREE_LIFT
+    }
+}
 
 @Serializable
 data class PersonalRecord(
@@ -591,8 +647,13 @@ data class PrHit(
     val exerciseName: String,
     val oneRepMaxEst: Double,
     val weightLb: Double,
-    val reps: Int
+    val reps: Int,
+    /** Who set it (partner mode collects several lifters' PRs in one session); "" = unknown. */
+    val userId: String = ""
 )
+
+/** The PRs [userId] set themself; a hit with no recorded lifter counts as theirs. */
+fun List<PrHit>.ownedBy(userId: String): List<PrHit> = filter { it.userId.isEmpty() || it.userId == userId }
 
 /**
  * Field on set_weight / set_accessory: the daemon refuses the load if the weight is engaged, or its

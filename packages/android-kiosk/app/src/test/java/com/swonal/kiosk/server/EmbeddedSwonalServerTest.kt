@@ -19,7 +19,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -208,6 +210,53 @@ class EmbeddedSwonalServerTest {
                 assertEquals("Jordan Updated", u["name"]!!.jsonPrimitive.content)
                 assertEquals("#FF5500", u["accentColor"]!!.jsonPrimitive.content)
             }
+            // Week start: set by PATCH, kept when left out, 400 outside 1..7.
+            fun patchUser(body: String) = http.newCall(
+                Request.Builder().url("$baseUrl/api/users/$createdUserId").patch(body.toRequestBody(jsonType)).build()
+            ).execute().use { r -> r.code to r.body?.string().orEmpty() }
+            patchUser("""{"weekStart":2}""").let { (code, body) ->
+                assertEquals(200, code)
+                assertEquals(2, SwonalJson.parseToJsonElement(body).jsonObject["weekStart"]!!.jsonPrimitive.content.toInt())
+            }
+            patchUser("""{"name":"Jordan Updated"}""").let { (code, body) ->
+                assertEquals(200, code)
+                assertEquals(2, SwonalJson.parseToJsonElement(body).jsonObject["weekStart"]!!.jsonPrimitive.content.toInt())
+            }
+            for (bad in listOf("9", "0", "2.5", "7.5", "2147483648", "\"2\"", "true", "{}", "[2]")) {
+                assertEquals(400, patchUser("""{"weekStart":$bad}""").first, bad)
+            }
+            // Integral numbers in any JSON spelling count, as on the server (zod).
+            for ((spelled, day) in listOf("3.0" to 3, "4e0" to 4, "50e-1" to 5)) {
+                patchUser("""{"weekStart":$spelled}""").let { (code, body) ->
+                    assertEquals(200, code, spelled)
+                    assertEquals(day, SwonalJson.parseToJsonElement(body).jsonObject["weekStart"]!!.jsonPrimitive.content.toInt())
+                }
+            }
+            assertEquals(200, patchUser("""{"weekStart":2}""").first)
+            patchUser("""{"weekStart":null}""").let { (code, body) ->
+                assertEquals(200, code)
+                assertEquals(2, SwonalJson.parseToJsonElement(body).jsonObject["weekStart"]!!.jsonPrimitive.content.toInt())
+            }
+
+            // POST /api/users takes a week start too, with the same checks.
+            fun postUser(body: String) = http.newCall(
+                Request.Builder().url("$baseUrl/api/users").post(body.toRequestBody(jsonType)).build()
+            ).execute().use { r -> r.code to r.body?.string().orEmpty() }
+            postUser("""{"name":"Sam","weekStart":7}""").let { (code, body) ->
+                assertEquals(201, code)
+                assertEquals(7, SwonalJson.parseToJsonElement(body).jsonObject["weekStart"]!!.jsonPrimitive.content.toInt())
+            }
+            // Left out or null: none stored (each device shows its region's first day), as on the server.
+            for (noDay in listOf("""{"name":"Kim","weekStart":null}""", """{"name":"Lee"}""")) {
+                postUser(noDay).let { (code, body) ->
+                    assertEquals(201, code, noDay)
+                    assertEquals(JsonNull, SwonalJson.parseToJsonElement(body).jsonObject["weekStart"], noDay)
+                }
+            }
+            for (bad in listOf("8", "2.5", "\"2\"")) {
+                assertEquals(400, postUser("""{"name":"Bad","weekStart":$bad}""").first, bad)
+            }
+            assertTrue(runBlocking { repo.localEngine.listUsers() }.none { it.name == "Bad" })
 
             // 3b. Exercise ?q= filter and Transfer-Encoding: chunked PATCH body support
             http.newCall(Request.Builder().url("$baseUrl/api/exercises?q=bench").get().build()).execute().use { r ->
@@ -344,6 +393,46 @@ class EmbeddedSwonalServerTest {
             assertEquals("\"alternating\"", storedField(notesId, "sides"))
             assertEquals("\"time\"", storedField(notesId, "tracking"))
 
+            // 3f. Archive / unarchive and the list options (?archived=, ?sort=), as on the server app.
+            val archTplId = runBlocking { repo.localDb.createTemplate("u-alex", "Archive Me", null, emptyList()).id }
+            fun listIds(query: String): List<String> =
+                http.newCall(Request.Builder().url("$baseUrl/api/templates?userId=u-alex$query").get().build()).execute().use { r ->
+                    assertEquals(200, r.code)
+                    SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonArray.map { it.jsonObject["id"]!!.jsonPrimitive.content }
+                }
+            http.newCall(
+                Request.Builder().url("$baseUrl/api/templates/$archTplId/archive").post("".toRequestBody(jsonType)).build()
+            ).execute().use { r ->
+                assertEquals(200, r.code)
+                val tpl = SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
+                assertNotNull(tpl["archivedAt"]?.jsonPrimitive?.contentOrNull)
+            }
+            assertTrue(archTplId in listIds(""))
+            assertFalse(archTplId in listIds("&archived=exclude"))
+            assertEquals(listOf(archTplId), listIds("&archived=only"))
+            assertEquals(listIds("&sort=name"), listIds("&sort=name&archived=include"))
+            http.newCall(Request.Builder().url("$baseUrl/api/templates?sort=sideways").get().build()).execute().use { r ->
+                assertEquals(400, r.code)
+            }
+            // /api/state (what the bundled web UI loads) flags it too.
+            http.newCall(Request.Builder().url("$baseUrl/api/state").get().build()).execute().use { r ->
+                val tpl = SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject["templates"]!!.jsonArray
+                    .single { it.jsonObject["id"]?.jsonPrimitive?.content == archTplId }.jsonObject
+                assertNotNull(tpl["archivedAt"]?.jsonPrimitive?.contentOrNull)
+            }
+            http.newCall(
+                Request.Builder().url("$baseUrl/api/templates/$archTplId/unarchive").post("".toRequestBody(jsonType)).build()
+            ).execute().use { r ->
+                assertEquals(200, r.code)
+                assertEquals(null, SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject["archivedAt"]?.jsonPrimitive?.contentOrNull)
+            }
+            assertTrue(archTplId in listIds("&archived=exclude"))
+            http.newCall(
+                Request.Builder().url("$baseUrl/api/templates/no-such-routine/archive").post("".toRequestBody(jsonType)).build()
+            ).execute().use { r ->
+                assertEquals(404, r.code)
+            }
+
             // 4. Create session, log set, export CSV
             val sessId: String
             http.newCall(
@@ -360,6 +449,23 @@ class EmbeddedSwonalServerTest {
                     .build()
             ).execute().use { r ->
                 assertEquals(201, r.code)
+                // No plan fields (a free lift, or an older client): stored as null.
+                val setLog = SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject["setLog"]!!.jsonObject
+                assertEquals(JsonNull, setLog["targetReps"])
+            }
+            // A routine set carries its plan (web kiosk / companion through the embedded server).
+            http.newCall(
+                Request.Builder().url("$baseUrl/api/sessions/$sessId/sets")
+                    .post(
+                        """{"exerciseId":"ex-bench","setNumber":2,"weightLb":135,"repsCompleted":7,"targetReps":10,"targetWeightLb":135,"blockIndex":0,"stepIndex":1}"""
+                            .toRequestBody(jsonType)
+                    )
+                    .build()
+            ).execute().use { r ->
+                assertEquals(201, r.code)
+                val setLog = SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject["setLog"]!!.jsonObject
+                assertEquals(10, setLog["targetReps"]!!.jsonPrimitive.int)
+                assertEquals(1, setLog["stepIndex"]!!.jsonPrimitive.int)
             }
             http.newCall(Request.Builder().url("$baseUrl/api/export/sessions.csv?userId=u-alex").get().build()).execute().use { r ->
                 assertEquals(200, r.code)
@@ -376,6 +482,10 @@ class EmbeddedSwonalServerTest {
                 bundleRaw = r.body?.string().orEmpty()
                 val bundle = SwonalJson.decodeFromString(RestoreBundleDto.serializer(), bundleRaw)
                 assertTrue(bundle.sessions.any { it.id == sessId })
+                val planned = bundle.setLogs.single { it.sessionId == sessId && it.setNumber == 2 }
+                assertEquals(listOf(10, 0, 1), listOf(planned.targetReps, planned.blockIndex, planned.stepIndex))
+                assertEquals(135.0, planned.targetWeightLb)
+                assertEquals(null, bundle.setLogs.single { it.sessionId == sessId && it.setNumber == 1 }.targetReps)
             }
             http.newCall(
                 Request.Builder().url("$baseUrl/api/admin/restore/json")

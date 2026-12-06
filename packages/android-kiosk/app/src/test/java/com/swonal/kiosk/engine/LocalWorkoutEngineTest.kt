@@ -1,8 +1,10 @@
 package com.swonal.kiosk.engine
 
+import androidx.sqlite.execSQL
 import com.swonal.kiosk.db.ExerciseCatalog
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
+import com.swonal.kiosk.model.ExercisePref as P
 import com.swonal.kiosk.model.UnknownExerciseException
 import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.model.WorkoutBlock
@@ -69,7 +71,7 @@ class LocalWorkoutEngineTest {
         engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
         val state = engine.getAppState(daemonConnected = true)
         assertEquals(loadCatalog().entries.size, state.exercises.size)
-        assertEquals(145, state.exercises.size)
+        assertEquals(146, state.exercises.size)
         assertEquals(2, state.users.size)
         assertEquals(4, state.templates.size)
         assertEquals("Alex", state.users[0].name)
@@ -124,7 +126,8 @@ class LocalWorkoutEngineTest {
         val bench = state.exercises.first { it.name == "Bench Press" }
 
         val session = engine.createSession(alex.id, templateId = null)
-        // Set 1: higher than Alex's seeded 65 lb PR -> new PR
+        // Set 1: Alex's first logged Bench Press set. The seeded 65 lb record isn't a set, so the
+        // PR log counts this as a "first", not a PR.
         val res1 = engine.logSet(
             sessionId = session.id,
             userId = alex.id,
@@ -135,7 +138,7 @@ class LocalWorkoutEngineTest {
             repsCompleted = 10,
             restSeconds = 45
         )
-        assertTrue(res1.newPr)
+        assertFalse(res1.newPr)
         assertEquals(900.0, res1.totalVolume, 0.01)
         assertNotNull(engine.getSessionState().restTimerEndsAt)
         assertEquals(1, repsResetCount)
@@ -356,12 +359,12 @@ class LocalWorkoutEngineTest {
         assertEquals(benchPrBefore.maxWeightLb, benchPrAfter.maxWeightLb, 0.001)
         assertEquals(benchPrBefore.oneRepMaxEst, benchPrAfter.oneRepMaxEst, 0.001)
 
-        // A real set on the fresh exercise still sets its first PR
+        // A real set on the fresh exercise creates its record; it's a "first", not a PR
         val real = engine.logSet(
             sessionId = session.id, userId = alex.id, exerciseId = fresh.id,
             setNumber = 2, weightLb = 40.0, repsCompleted = 8, restSeconds = 0
         )
-        assertTrue(real.newPr)
+        assertFalse(real.newPr)
         assertEquals(40.0, engine.getPrs(alex.id).first { it.exerciseId == fresh.id }.maxWeightLb, 0.001)
     }
 
@@ -561,8 +564,333 @@ class LocalWorkoutEngineTest {
     }
 
     @Test
+    fun `a set without a lifter goes to the active lifter only in the active session`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val (alex, taylor) = engine.listUsers().let { it[0] to it[1] }
+        val bench = engine.getAppState(daemonConnected = true).exercises.first { it.name == "Bench Press" }
+        val alexSession = engine.createSession(alex.id, templateId = null)
+        engine.setActiveUser(taylor.id)
+        val taylorSession = engine.createSession(taylor.id, templateId = null)
+        assertEquals(taylorSession.id, engine.getSessionState().activeSessionId)
+
+        // Posted to Alex's older session: Taylor being active doesn't make it Taylor's set.
+        val toAlex = engine.logSet(alexSession.id, null, bench.id, 1, "standard", 0, 50.0, 5, null, 0)
+        assertEquals(alex.id, toAlex.setLog.userId)
+        // The active session takes the active lifter; an explicit partner lifter is kept.
+        val toTaylor = engine.logSet(taylorSession.id, null, bench.id, 1, "standard", 0, 40.0, 5, null, 0)
+        assertEquals(taylor.id, toTaylor.setLog.userId)
+        val partner = engine.logSet(alexSession.id, taylor.id, bench.id, 2, "standard", 0, 40.0, 5, null, 0)
+        assertEquals(taylor.id, partner.setLog.userId)
+
+        val stored = db.getSessionWithLogs(alexSession.id)!!.setLogs.associate { it.id to it.userId }
+        assertEquals(mapOf(toAlex.setLog.id to alex.id, partner.setLog.id to taylor.id), stored)
+
+        // An explicit lifter must be a live profile, as on the server: unknown or deleted is refused
+        // before anything is written.
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { engine.logSet(alexSession.id, "no-such-user", bench.id, 3, "standard", 0, 40.0, 5, null, 0) }
+        }
+        assertTrue(engine.deleteUser(taylor.id))
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { engine.logSet(alexSession.id, taylor.id, bench.id, 3, "standard", 0, 40.0, 5, null, 0) }
+        }
+        assertEquals(2, db.getSessionWithLogs(alexSession.id)!!.setLogs.size)
+    }
+
+    @Test
+    fun `a set without a lifter never goes to a deleted partner Work In rotated to`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val (alex, taylor) = engine.listUsers().let { it[0] to it[1] }
+        val bench = engine.getAppState(daemonConnected = true).exercises.first { it.name == "Bench Press" }
+        engine.setActiveUser(alex.id)
+        val session = engine.createSession(alex.id, templateId = null)
+        engine.setPartnerMode(true, listOf(alex.id, taylor.id))
+        // Taylor is deleted while not active; the Work In list still names them.
+        assertTrue(engine.deleteUser(taylor.id))
+        assertEquals(alex.id, engine.getSessionState().activeUserId)
+
+        // Alex's set (no lifter given) is Alex's, and rotation then makes the deleted Taylor active.
+        val first = engine.logSet(session.id, null, bench.id, 1, "standard", 0, 50.0, 5, null, 0)
+        assertEquals(alex.id, first.setLog.userId)
+        assertEquals(taylor.id, engine.getSessionState().activeUserId)
+
+        // The next set without a lifter is not recorded as the deleted profile: it is the owner's.
+        val second = engine.logSet(session.id, null, bench.id, 2, "standard", 0, 50.0, 5, null, 0)
+        assertEquals(alex.id, second.setLog.userId)
+        val stored = db.getSessionWithLogs(session.id)!!.setLogs.map { it.userId }
+        assertEquals(listOf(alex.id, alex.id), stored)
+    }
+
+    @Test
+    fun `exercise prefs are stored per lifter and per exercise and upsert in place`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val state = engine.getAppState(daemonConnected = true)
+        val alex = state.users[0]
+        val taylor = state.users[1]
+        val bench = state.exercises[0]
+        val row = state.exercises[1]
+
+        assertNull(engine.getExercisePref(alex.id, bench.id))
+
+        engine.saveExercisePref(
+            com.swonal.kiosk.model.ExercisePref(
+                userId = alex.id, exerciseId = bench.id, weightLb = 60.0, mode = "CHAINS",
+                modifierPct = 30, accessory = "bar", lastReps = 9, lastTargetReps = 10
+            )
+        )
+        engine.saveExercisePref(
+            com.swonal.kiosk.model.ExercisePref(
+                userId = taylor.id, exerciseId = bench.id, weightLb = 35.0, lastReps = 12, lastTargetReps = null
+            )
+        )
+
+        val alexBench = engine.getExercisePref(alex.id, bench.id)
+        assertNotNull(alexBench)
+        assertEquals(60.0, alexBench!!.weightLb)
+        assertEquals("chains", alexBench.mode)
+        assertEquals(30, alexBench.modifierPct)
+        assertEquals("BAR", alexBench.accessory)
+        assertEquals(9, alexBench.lastReps)
+        assertEquals(10, alexBench.lastTargetReps)
+
+        val taylorBench = engine.getExercisePref(taylor.id, bench.id)
+        assertEquals(35.0, taylorBench!!.weightLb)
+        assertNull(taylorBench.lastTargetReps)
+        assertNull(engine.getExercisePref(alex.id, row.id))
+
+        // Upsert replaces the row for the same lifter+exercise
+        engine.saveExercisePref(alexBench.copy(weightLb = 57.0, mode = "standard", modifierPct = 0, lastTargetReps = null))
+        val updated = engine.getExercisePref(alex.id, bench.id)!!
+        assertEquals(57.0, updated.weightLb)
+        assertEquals("standard", updated.mode)
+        assertNull(updated.lastTargetReps)
+    }
+
+    @Test
+    fun `exercise prefs are kept apart for Free Lift and each routine rep goal`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val state = engine.getAppState(daemonConnected = true)
+        val alex = state.users[0]
+        val bench = state.exercises[0]
+
+        engine.saveExercisePref(P(alex.id, bench.id, weightLb = 150.0, lastReps = 1)) // heavy Free Lift single
+        Thread.sleep(5)
+        engine.saveExercisePref(P(alex.id, bench.id, weightLb = 95.0, lastReps = 12, lastTargetReps = 12, scope = P.routineScope(12)))
+        Thread.sleep(5)
+        engine.saveExercisePref(P(alex.id, bench.id, weightLb = 120.0, accessory = "ROPE", lastReps = 5, lastTargetReps = 5, scope = P.routineScope(5)))
+
+        assertEquals(150.0, engine.getExercisePref(alex.id, bench.id)?.weightLb)
+        assertEquals(95.0, engine.getExercisePref(alex.id, bench.id, P.routineScope(12))?.weightLb)
+        assertEquals(120.0, engine.getExercisePref(alex.id, bench.id, P.routineScope(5))?.weightLb)
+        assertNull(engine.getExercisePref(alex.id, bench.id, P.routineScope(8)))
+        // Most recent in any scope (used for the last attachment)
+        val recent = engine.getMostRecentExercisePref(alex.id, bench.id)
+        assertEquals(P.routineScope(5), recent?.scope)
+        assertEquals("ROPE", recent?.accessory)
+        // A newer Free Lift set: the routine-only lookup (routine attachments) still ignores it
+        Thread.sleep(5)
+        engine.saveExercisePref(P(alex.id, bench.id, weightLb = 140.0, accessory = "HANDLES", lastReps = 2))
+        assertEquals(P.SCOPE_FREE_LIFT, engine.getMostRecentExercisePref(alex.id, bench.id)?.scope)
+        val routineRecent = engine.getMostRecentExercisePref(alex.id, bench.id, routineOnly = true)
+        assertEquals(P.routineScope(5), routineRecent?.scope)
+        assertEquals("ROPE", routineRecent?.accessory)
+    }
+
+    @Test
+    fun `pre-release exercise_prefs rows carry over to scoped settings`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val state = engine.getAppState(daemonConnected = true)
+        val alex = state.users[0]
+        val bench = state.exercises[0]
+        val row = state.exercises[1]
+        val path = tempDir.resolve("swonal_test.db").toFile().absolutePath
+        db.close()
+        // The table as earlier builds of this feature created it: one row per lifter and exercise
+        androidx.sqlite.driver.bundled.BundledSQLiteDriver().open(path).let { c ->
+            try {
+                c.execSQL(
+                    """
+                    CREATE TABLE exercise_prefs (
+                        user_id TEXT NOT NULL, exercise_id TEXT NOT NULL, weight_lb REAL NOT NULL,
+                        mode TEXT NOT NULL DEFAULT 'standard', modifier_pct INTEGER NOT NULL DEFAULT 0,
+                        accessory TEXT NOT NULL DEFAULT 'HANDLES', last_reps INTEGER, last_target_reps INTEGER,
+                        updated_at TEXT NOT NULL, updated_at_ms INTEGER NOT NULL, PRIMARY KEY(user_id, exercise_id)
+                    );
+                    """.trimIndent()
+                )
+                c.execSQL("INSERT INTO exercise_prefs VALUES ('${alex.id}', '${bench.id}', 60.0, 'standard', 0, 'BAR', 9, 10, 'x', 1);")
+                c.execSQL("INSERT INTO exercise_prefs VALUES ('${alex.id}', '${row.id}', 35.0, 'chains', 25, 'ROPE', 8, NULL, 'x', 2);")
+                // A row whose lifter no longer exists is dropped instead of failing the upgrade
+                c.execSQL("INSERT INTO exercise_prefs VALUES ('gone-user', '${row.id}', 35.0, 'standard', 0, 'ROPE', 8, NULL, 'x', 3);")
+            } finally {
+                c.close()
+            }
+        }
+        db = SwonalDatabase(path)
+        engine = LocalWorkoutEngine(db = db)
+        assertEquals(60.0, engine.getExercisePref(alex.id, bench.id, P.routineScope(10))?.weightLb)
+        assertNull(engine.getExercisePref(alex.id, bench.id))
+        val freeRow = engine.getExercisePref(alex.id, row.id)
+        assertEquals(35.0, freeRow?.weightLb)
+        assertEquals("chains", freeRow?.mode)
+        assertNull(engine.getMostRecentExercisePref("gone-user", row.id))
+    }
+
+    @Test
+    fun `a pre-release routine row's attachment carries over as the lifter's remembered attachment`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val state = engine.getAppState(daemonConnected = true)
+        val alex = state.users[0]
+        val row = state.exercises[1]
+        val path = tempDir.resolve("swonal_test.db").toFile().absolutePath
+        db.close()
+        androidx.sqlite.driver.bundled.BundledSQLiteDriver().open(path).let { c ->
+            try {
+                c.execSQL(
+                    """
+                    CREATE TABLE exercise_prefs (
+                        user_id TEXT NOT NULL, exercise_id TEXT NOT NULL, weight_lb REAL NOT NULL,
+                        mode TEXT NOT NULL DEFAULT 'standard', modifier_pct INTEGER NOT NULL DEFAULT 0,
+                        accessory TEXT NOT NULL DEFAULT 'HANDLES', last_reps INTEGER, last_target_reps INTEGER,
+                        updated_at TEXT NOT NULL, updated_at_ms INTEGER NOT NULL, PRIMARY KEY(user_id, exercise_id)
+                    );
+                    """.trimIndent()
+                )
+                c.execSQL("INSERT INTO exercise_prefs VALUES ('${alex.id}', '${row.id}', 45.0, 'standard', 0, 'ROPE', 9, 10, 'x', 1);")
+            } finally {
+                c.close()
+            }
+        }
+        db = SwonalDatabase(path)
+        engine = LocalWorkoutEngine(db = db)
+        // The weight stays the routine's own; the attachment is also the lifter's remembered one
+        assertEquals(45.0, engine.getExercisePref(alex.id, row.id, P.routineScope(10))?.weightLb)
+        assertEquals("ROPE", engine.getExercisePref(alex.id, row.id, P.SCOPE_ATTACHMENT)?.accessory)
+        assertNull(engine.getExercisePref(alex.id, row.id))
+        assertEquals(
+            "ROPE",
+            com.swonal.kiosk.model.ExerciseSettingsPolicy.rememberedAccessories(engine.listExercisePrefs())[
+                com.swonal.kiosk.model.ExerciseSettingsPolicy.rememberedAccessoryKey(alex.id, row.id)
+            ]
+        )
+    }
+
+    @Test
+    fun `latest exercise pref returns the lifter's most recently used exercise`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val state = engine.getAppState(daemonConnected = true)
+        val alex = state.users[0]
+        val taylor = state.users[1]
+        assertNull(engine.getLatestExercisePref(alex.id))
+
+        engine.saveExercisePref(com.swonal.kiosk.model.ExercisePref(alex.id, state.exercises[0].id, weightLb = 40.0))
+        Thread.sleep(5)
+        engine.saveExercisePref(com.swonal.kiosk.model.ExercisePref(alex.id, state.exercises[1].id, weightLb = 30.0))
+        Thread.sleep(5)
+        engine.saveExercisePref(com.swonal.kiosk.model.ExercisePref(taylor.id, state.exercises[2].id, weightLb = 25.0))
+
+        assertEquals(state.exercises[1].id, engine.getLatestExercisePref(alex.id)?.exerciseId)
+        assertEquals(state.exercises[2].id, engine.getLatestExercisePref(taylor.id)?.exerciseId)
+
+        // Re-using an older exercise makes it the latest again
+        Thread.sleep(5)
+        engine.saveExercisePref(com.swonal.kiosk.model.ExercisePref(alex.id, state.exercises[0].id, weightLb = 42.0))
+        val latest = engine.getLatestExercisePref(alex.id)
+        assertEquals(state.exercises[0].id, latest?.exerciseId)
+        assertEquals(42.0, latest?.weightLb)
+
+        // Routine memory never counts (launch reopens Free Lift), even when it is newer
+        Thread.sleep(5)
+        engine.saveExercisePref(
+            com.swonal.kiosk.model.ExercisePref(
+                alex.id, state.exercises[3].id, weightLb = 55.0,
+                scope = com.swonal.kiosk.model.ExercisePref.routineScope(8)
+            )
+        )
+        assertEquals(state.exercises[0].id, engine.getLatestExercisePref(alex.id)?.exerciseId)
+        // A newer routine row never displaces a lifter's Free Lift exercise
+        Thread.sleep(5)
+        engine.saveExercisePref(
+            com.swonal.kiosk.model.ExercisePref(
+                taylor.id, state.exercises[3].id, weightLb = 20.0,
+                scope = com.swonal.kiosk.model.ExercisePref.routineScope(12)
+            )
+        )
+        assertEquals(state.exercises[2].id, engine.getLatestExercisePref(taylor.id)?.exerciseId)
+        // A lifter with only routine memory has no latest Free Lift exercise
+        val sam = engine.createUser(name = "Sam")
+        engine.saveExercisePref(
+            com.swonal.kiosk.model.ExercisePref(
+                sam.id, state.exercises[1].id, weightLb = 35.0,
+                scope = com.swonal.kiosk.model.ExercisePref.routineScope(10)
+            )
+        )
+        assertNull(engine.getLatestExercisePref(sam.id))
+    }
+
+    @Test
+    fun `the attachment-only memory row never comes back as remembered weight settings`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val state = engine.getAppState(daemonConnected = true)
+        val alex = state.users[0]
+        val bench = state.exercises[0]
+        engine.saveExercisePref(com.swonal.kiosk.model.ExercisePref(alex.id, bench.id, weightLb = 40.0, accessory = "HANDLES"))
+        Thread.sleep(5)
+        engine.saveExercisePref(
+            com.swonal.kiosk.model.ExercisePref(alex.id, bench.id, weightLb = 55.0, accessory = "ROPE", scope = P.routineScope(8))
+        )
+        Thread.sleep(5)
+        engine.saveExercisePref(
+            com.swonal.kiosk.model.ExercisePref(alex.id, bench.id, weightLb = 99.0, accessory = "BAR", scope = P.SCOPE_ATTACHMENT)
+        )
+        // Any weight-bearing row: the newest one that isn't the attachment memory
+        assertEquals(P.routineScope(8), engine.getMostRecentExercisePref(alex.id, bench.id)?.scope)
+        // Routine rep-goal rows only
+        assertEquals(P.routineScope(8), engine.getMostRecentExercisePref(alex.id, bench.id, routineOnly = true)?.scope)
+        // Launch restore's latest exercise is still the Free Lift row
+        assertEquals(40.0, engine.getLatestExercisePref(alex.id)?.weightLb)
+        // The attachment memory is read on its own
+        assertEquals("BAR", engine.getExercisePref(alex.id, bench.id, P.SCOPE_ATTACHMENT)?.accessory)
+    }
+
+    @Test
+    fun `latest exercise pref skips newer routine rows carried over from earlier builds`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val state = engine.getAppState(daemonConnected = true)
+        val alex = state.users[0]
+        val bench = state.exercises[0]
+        val row = state.exercises[1]
+        val path = tempDir.resolve("swonal_test.db").toFile().absolutePath
+        db.close()
+        // The routine row (Bench, rep goal 10) is newer than the Free Lift row (Row)
+        androidx.sqlite.driver.bundled.BundledSQLiteDriver().open(path).let { c ->
+            try {
+                c.execSQL(
+                    """
+                    CREATE TABLE exercise_prefs (
+                        user_id TEXT NOT NULL, exercise_id TEXT NOT NULL, weight_lb REAL NOT NULL,
+                        mode TEXT NOT NULL DEFAULT 'standard', modifier_pct INTEGER NOT NULL DEFAULT 0,
+                        accessory TEXT NOT NULL DEFAULT 'HANDLES', last_reps INTEGER, last_target_reps INTEGER,
+                        updated_at TEXT NOT NULL, updated_at_ms INTEGER NOT NULL, PRIMARY KEY(user_id, exercise_id)
+                    );
+                    """.trimIndent()
+                )
+                c.execSQL("INSERT INTO exercise_prefs VALUES ('${alex.id}', '${row.id}', 35.0, 'standard', 0, 'ROPE', 8, NULL, 'x', 1);")
+                c.execSQL("INSERT INTO exercise_prefs VALUES ('${alex.id}', '${bench.id}', 60.0, 'standard', 0, 'BAR', 9, 10, 'x', 2);")
+            } finally {
+                c.close()
+            }
+        }
+        db = SwonalDatabase(path)
+        engine = LocalWorkoutEngine(db = db)
+        val latest = engine.getLatestExercisePref(alex.id)
+        assertEquals(row.id, latest?.exerciseId)
+        assertEquals(35.0, latest?.weightLb)
+    }
+
+    @Test
     fun `completing an old session never clears a newer active session`() = runBlocking {
-        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
         val alex = engine.listUsers()[0]
         val old = engine.createSession(alex.id, templateId = null)
         // A routine start creates its session while the old one is still being completed.
@@ -577,6 +905,53 @@ class LocalWorkoutEngineTest {
         assertNull(engine.getSessionState().activeSessionId)
         // Completing it afterwards still records it.
         assertNotNull(engine.completeSession(newer.id)?.completedAt)
+    }
+
+    @Test
+    fun `completing a deleted workout runs no completion event or hook and drops it as active`() = runBlocking {
+        val events = mutableListOf<String>()
+        val hooks = mutableListOf<String>()
+        val dropped = mutableListOf<String>()
+        val hooked = LocalWorkoutEngine(
+            db = db,
+            onSessionEvent = { type, _ -> events += type },
+            onSessionCompletedHook = { session, _ -> hooks += session.id },
+            onActiveSessionDropped = { dropped += it }
+        )
+        hooked.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        val alex = hooked.listUsers()[0]
+        fun delete(id: String) = runBlocking {
+            db.withDb { c -> c.prepare("UPDATE workout_sessions SET deleted_at_ms = 1 WHERE id = ?").useStmt { s -> s.bindText(1, id); s.step() } }
+        }
+
+        // Unfinished, then deleted while still the active workout.
+        val open = hooked.createSession(alex.id, templateId = null)
+        delete(open.id)
+        assertNull(hooked.completeSession(open.id))
+        assertNull(hooked.getSessionState().activeSessionId)
+
+        // Already finished, then deleted: completing it again isn't a success either.
+        val done = hooked.createSession(alex.id, templateId = null)
+        assertNotNull(hooked.completeSession(done.id)?.completedAt)
+        events.clear()
+        hooks.clear()
+        hooked.setActiveSession(done.id)
+        delete(done.id)
+        assertNull(hooked.completeSession(done.id))
+        assertNull(hooked.getSessionState().activeSessionId)
+
+        // Deleted but not the active one: the active workout and its set are left alone.
+        val other = hooked.createSession(alex.id, templateId = null)
+        val current = hooked.createSession(alex.id, templateId = null)
+        hooked.setActiveSession(current.id)
+        delete(other.id)
+        assertNull(hooked.completeSession(other.id))
+        assertEquals(current.id, hooked.getSessionState().activeSessionId)
+
+        assertEquals(emptyList<String>(), events)
+        assertEquals(emptyList<String>(), hooks)
+        // Only the two that were active end their set (held reps, rep prompt).
+        assertEquals(listOf(open.id, done.id), dropped)
     }
 
     @Test
@@ -630,6 +1005,23 @@ class LocalWorkoutEngineTest {
     }
 
     @Test
+    fun `auto-adjust weights preference is per lifter and defaults off`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val state = engine.getAppState(daemonConnected = true)
+        val alex = state.users[0]
+        val taylor = state.users[1]
+        assertFalse(engine.getAutoAdjustWeights(alex.id))
+        assertFalse(engine.getAutoAdjustWeights(taylor.id))
+
+        engine.setAutoAdjustWeights(alex.id, true)
+        assertTrue(engine.getAutoAdjustWeights(alex.id))
+        assertFalse(engine.getAutoAdjustWeights(taylor.id))
+
+        engine.setAutoAdjustWeights(alex.id, false)
+        assertFalse(engine.getAutoAdjustWeights(alex.id))
+    }
+
+    @Test
     fun `a remote log saves the set and returns the rotation due without rotating, weighting or resetting`() = runBlocking {
         engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
         val state = engine.getAppState(daemonConnected = true)
@@ -639,10 +1031,11 @@ class LocalWorkoutEngineTest {
         engine.setPartnerMode(true, listOf(alex.id, taylor.id))
         val session = engine.createSession(alex.id, templateId = null)
 
-        // Taylor's own set, logged while Alex is up: no rotation is due.
+        // Taylor's own set (at Taylor's 135 lb Bench PR, which her live sets now give), logged while
+        // Alex is up: no rotation is due.
         val other = engine.logSet(
             sessionId = session.id, userId = taylor.id, exerciseId = bench.id, setNumber = 1,
-            weightLb = 100.0, repsCompleted = 5, remote = true
+            weightLb = 135.0, repsCompleted = 5, remote = true
         )
         assertNull(other.partnerRotation)
 
@@ -747,5 +1140,43 @@ class LocalWorkoutEngineTest {
 
         assertEquals(taylor.id, engine.getSessionState().activeUserId)
         assertEquals(taylor.id, db.getSetting(LocalWorkoutEngine.SETTING_ACTIVE_USER_ID))
+    }
+
+    @Test
+    fun `a Free Lift Work-In partner's remembered weight comes before their PR, and only when asked for`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val state = engine.getAppState(daemonConnected = true)
+        val alex = state.users[0]
+        val taylor = state.users[1]
+        val bench = state.exercises.first { it.name == "Bench Press" }
+        engine.setPartnerMode(true, listOf(alex.id, taylor.id))
+        val session = engine.createSession(alex.id, templateId = null)
+        val asked = mutableListOf<Pair<String, String>>()
+
+        // The kiosk's Free Lift log hands in Taylor's remembered weight: it wins over 85% of the 135 lb PR
+        val freeLift = engine.logSet(
+            sessionId = session.id, userId = alex.id, exerciseId = bench.id, setNumber = 1,
+            weightLb = 85.0, repsCompleted = 8,
+            rememberedPartnerWeightLb = { uid, exId -> asked += uid to exId; 95.0 }
+        )
+        assertEquals(listOf(taylor.id to bench.id), asked)
+        assertEquals(95.0, freeLift.partnerRotation!!.targetWeightLb, 0.01)
+        assertEquals(95.0, daemonWeights.last().first, 0.01)
+
+        // Nothing remembered: the PR-based target, as before. Taylor's set is at her 135 lb PR, so her
+        // live sets (which the PR comes from once she has any) still give it.
+        val noMemory = engine.logSet(
+            sessionId = session.id, userId = taylor.id, exerciseId = bench.id, setNumber = 2,
+            weightLb = 135.0, repsCompleted = 8,
+            rememberedPartnerWeightLb = { _, _ -> null }
+        )
+        assertEquals(alex.id, noMemory.partnerRotation!!.rotatedToUserId)
+
+        // Not asked for (a routine step, the remote path): the provider is never consulted
+        val routine = engine.logSet(
+            sessionId = session.id, userId = alex.id, exerciseId = bench.id, setNumber = 3,
+            weightLb = 85.0, repsCompleted = 8
+        )
+        assertEquals(115.0, routine.partnerRotation!!.targetWeightLb, 0.01)
     }
 }

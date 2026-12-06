@@ -4,16 +4,27 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import androidx.sqlite.execSQL
+import com.swonal.kiosk.db.history.HistoryEditSync
+import com.swonal.kiosk.db.history.keepWorkoutLiveUnlocked
+import com.swonal.kiosk.db.history.LIVE_SESSION_VOLUME_SQL
+import com.swonal.kiosk.db.history.PrLog
+import com.swonal.kiosk.db.history.derivedPrsUnlocked
+import com.swonal.kiosk.db.history.PrRule
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.ExerciseFields
 import com.swonal.kiosk.model.ExerciseName
 import com.swonal.kiosk.model.MissingExercise
+import com.swonal.kiosk.model.ExercisePref
 import com.swonal.kiosk.model.PersonalRecord
 import com.swonal.kiosk.model.QueuedWorkoutPayload
+import com.swonal.kiosk.model.ArchivedFilter
+import com.swonal.kiosk.model.RoutineListOrder
+import com.swonal.kiosk.model.RoutineSort
 import com.swonal.kiosk.model.SessionTemplateSummary
 import com.swonal.kiosk.model.SetLog
 import com.swonal.kiosk.model.SetLogExerciseSummary
+import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SharedExerciseRef
 import com.swonal.kiosk.model.SharedRoutineExercises
 import com.swonal.kiosk.model.SwonalJson
@@ -137,7 +148,8 @@ class SwonalDatabase(
                 updated_at TEXT NOT NULL,
                 updated_at_ms INTEGER NOT NULL,
                 deleted_at_ms INTEGER,
-                dirty_sync INTEGER NOT NULL DEFAULT 0
+                dirty_sync INTEGER NOT NULL DEFAULT 0,
+                week_start INTEGER
             );
             """.trimIndent()
         )
@@ -184,6 +196,8 @@ class SwonalDatabase(
         ensureColumnUnlocked(c, "exercises", "place", "TEXT")
         ensureColumnUnlocked(c, "exercises", "sides", "TEXT")
         ensureColumnUnlocked(c, "exercises", "tracking", "TEXT")
+        // Existing installs: per-profile week start (Calendar day constant, NULL = region default).
+        ensureColumnUnlocked(c, "users", "week_start", "INTEGER")
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS workout_templates (
@@ -197,10 +211,13 @@ class SwonalDatabase(
                 updated_at TEXT NOT NULL,
                 updated_at_ms INTEGER NOT NULL,
                 deleted_at_ms INTEGER,
-                dirty_sync INTEGER NOT NULL DEFAULT 0
+                dirty_sync INTEGER NOT NULL DEFAULT 0,
+                archived_at_ms INTEGER
             );
             """.trimIndent()
         )
+        // Existing installs: archived routines (NULL = not archived; hidden from the main list, not deleted).
+        ensureColumnUnlocked(c, "workout_templates", "archived_at_ms", "INTEGER")
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS workout_sessions (
@@ -232,10 +249,19 @@ class SwonalDatabase(
                 rpe REAL,
                 timestamp TEXT NOT NULL,
                 updated_at_ms INTEGER NOT NULL,
-                dirty_sync INTEGER NOT NULL DEFAULT 0
+                dirty_sync INTEGER NOT NULL DEFAULT 0,
+                target_reps INTEGER,
+                target_weight_lb REAL,
+                block_index INTEGER,
+                step_index INTEGER
             );
             """.trimIndent()
         )
+        // Existing installs: the routine's plan for each set (SetPlan); older rows stay NULL = unknown.
+        ensureColumnUnlocked(c, "set_logs", "target_reps", "INTEGER")
+        ensureColumnUnlocked(c, "set_logs", "target_weight_lb", "REAL")
+        ensureColumnUnlocked(c, "set_logs", "block_index", "INTEGER")
+        ensureColumnUnlocked(c, "set_logs", "step_index", "INTEGER")
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS personal_records (
@@ -334,12 +360,87 @@ class SwonalDatabase(
             );
             """.trimIndent()
         )
+        c.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS exercise_settings (
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                exercise_id TEXT NOT NULL REFERENCES exercises(id) ON DELETE CASCADE,
+                scope TEXT NOT NULL DEFAULT 'free',
+                weight_lb REAL NOT NULL,
+                mode TEXT NOT NULL DEFAULT 'standard',
+                modifier_pct INTEGER NOT NULL DEFAULT 0,
+                accessory TEXT NOT NULL DEFAULT 'HANDLES',
+                last_reps INTEGER,
+                last_target_reps INTEGER,
+                updated_at TEXT NOT NULL,
+                updated_at_ms INTEGER NOT NULL,
+                PRIMARY KEY(user_id, exercise_id, scope)
+            );
+            """.trimIndent()
+        )
+        // Pre-release builds of remembered settings used one row per (lifter, exercise) in exercise_prefs.
+        // Carry those rows over (Free Lift rows, and routine rows under their rep goal), then drop it.
+        if (tableExistsUnlocked(c, "exercise_prefs")) {
+            c.execSQL(
+                """
+                INSERT OR IGNORE INTO exercise_settings(
+                    user_id, exercise_id, scope, weight_lb, mode, modifier_pct, accessory,
+                    last_reps, last_target_reps, updated_at, updated_at_ms
+                )
+                SELECT user_id, exercise_id,
+                       CASE WHEN last_target_reps IS NULL THEN 'free' ELSE 'routine:' || last_target_reps END,
+                       weight_lb, mode, modifier_pct, accessory, last_reps, last_target_reps, updated_at, updated_at_ms
+                FROM exercise_prefs
+                WHERE user_id IN (SELECT id FROM users) AND exercise_id IN (SELECT id FROM exercises);
+                """.trimIndent()
+            )
+            // A routine row's attachment is the lifter's last one on the exercise too: the routine scope above
+            // doesn't feed the remembered attachment, so it also goes into the attachment scope (the newest such
+            // row per lifter and exercise; an attachment row already there wins).
+            c.execSQL(
+                """
+                INSERT OR IGNORE INTO exercise_settings(
+                    user_id, exercise_id, scope, weight_lb, mode, modifier_pct, accessory,
+                    last_reps, last_target_reps, updated_at, updated_at_ms
+                )
+                SELECT p.user_id, p.exercise_id, 'attachment', p.weight_lb, 'standard', 0, p.accessory,
+                       NULL, NULL, p.updated_at, p.updated_at_ms
+                FROM exercise_prefs p
+                WHERE p.last_target_reps IS NOT NULL AND TRIM(p.accessory) != ''
+                  AND p.user_id IN (SELECT id FROM users) AND p.exercise_id IN (SELECT id FROM exercises)
+                  AND p.updated_at_ms = (
+                      SELECT MAX(q.updated_at_ms) FROM exercise_prefs q
+                      WHERE q.user_id = p.user_id AND q.exercise_id = p.exercise_id
+                        AND q.last_target_reps IS NOT NULL AND TRIM(q.accessory) != ''
+                  );
+                """.trimIndent()
+            )
+            c.execSQL("DROP TABLE exercise_prefs;")
+        }
+        c.execSQL("CREATE INDEX IF NOT EXISTS idx_exercise_settings_recent ON exercise_settings(user_id, updated_at_ms DESC);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_templates_user ON workout_templates(user_id);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_sessions_user_started ON workout_sessions(user_id, started_at DESC);")
+        // The routine list's "last completed" per routine (Recently done sort).
+        c.execSQL("CREATE INDEX IF NOT EXISTS idx_sessions_template ON workout_sessions(template_id, completed_at);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_session ON set_logs(session_id, timestamp ASC);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_exercise ON set_logs(exercise_id, timestamp DESC);")
+        // Each set records its own lifter (partner mode logs several lifters into one session).
+        // Existing rows get their session's owner, flagged as inferred (user_id_inferred = 1) so a
+        // later pull that carries the real lifter can replace it; the back-fill doesn't mark rows dirty.
+        ensureColumnUnlocked(c, "set_logs", "user_id", "TEXT")
+        ensureColumnUnlocked(c, "set_logs", "user_id_inferred", "INTEGER NOT NULL DEFAULT 0")
+        c.execSQL(
+            "UPDATE set_logs SET user_id = (SELECT ws.user_id FROM workout_sessions ws WHERE ws.id = set_logs.session_id), user_id_inferred = 1 WHERE user_id IS NULL;"
+        )
+        c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_user_time ON set_logs(user_id, timestamp);")
+        c.execSQL("CREATE INDEX IF NOT EXISTS idx_setlogs_user_ex_time ON set_logs(user_id, exercise_id, timestamp);")
+        // History deletion marks (local only for now; sync carries them later). History queries skip marked rows.
+        ensureColumnUnlocked(c, "set_logs", "deleted_at_ms", "INTEGER")
+        ensureColumnUnlocked(c, "workout_sessions", "deleted_at_ms", "INTEGER")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_friends_user ON friends(user_id);")
         c.execSQL("CREATE INDEX IF NOT EXISTS idx_friend_act_created ON friend_activities(created_at DESC);")
+        PrLog.createSchemaUnlocked(c)
+        PrLog.upgradeIfNeededUnlocked(c)
     }
 
     /**
@@ -362,6 +463,12 @@ class SwonalDatabase(
             c.execSQL("UPDATE workout_sessions SET prepared = 0, dirty_sync = 1 WHERE prepared = 1")
         }
     }
+
+    private fun tableExistsUnlocked(c: SQLiteConnection, table: String): Boolean =
+        c.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").useStmt { s ->
+            s.bindText(1, table)
+            s.step()
+        }
 
     private fun ensureColumnUnlocked(c: SQLiteConnection, table: String, column: String, decl: String) {
         val exists = c.prepare("PRAGMA table_info($table)").useStmt { s ->
@@ -625,7 +732,7 @@ class SwonalDatabase(
         val out = mutableListOf<User>()
         c.prepare(
             """
-            SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, created_at, updated_at
+            SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, created_at, updated_at, week_start, updated_at_ms
             FROM users WHERE deleted_at_ms IS NULL ORDER BY created_at ASC
             """.trimIndent()
         ).useStmt { s ->
@@ -636,10 +743,18 @@ class SwonalDatabase(
         return out
     }
 
+    /** The owner of [sessionId] (its `user_id`), or null if there is no such session. */
+    suspend fun getSessionOwnerId(sessionId: String): String? = withDb { c ->
+        c.prepare("SELECT user_id FROM workout_sessions WHERE id = ?").useStmt { s ->
+            s.bindText(1, sessionId)
+            if (s.step()) s.getText(0) else null
+        }
+    }
+
     suspend fun getUserById(userId: String): User? = withDb { c ->
         c.prepare(
             """
-            SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, created_at, updated_at
+            SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, created_at, updated_at, week_start, updated_at_ms
             FROM users WHERE id = ? AND deleted_at_ms IS NULL
             """.trimIndent()
         ).useStmt { s ->
@@ -654,7 +769,9 @@ class SwonalDatabase(
         accentColor: String = "#00F0FF",
         themeMode: String = "dark",
         weightUnit: String = "LB",
-        preferredMusicProvider: String = "spotify"
+        preferredMusicProvider: String = "spotify",
+        /** A java.util.Calendar day; null (the default) = none stored, so each device shows its region's. */
+        weekStart: Int? = null
     ): User = withTx { c ->
         val id = UUID.randomUUID().toString()
         val nowMs = System.currentTimeMillis()
@@ -663,8 +780,8 @@ class SwonalDatabase(
             """
             INSERT INTO users(
                 id, name, avatar_color, preferred_music_provider, theme_mode, accent_color,
-                weight_unit, share_workouts, demo_pip_enabled, created_at, updated_at, updated_at_ms, dirty_sync
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, 1)
+                weight_unit, share_workouts, demo_pip_enabled, created_at, updated_at, updated_at_ms, dirty_sync, week_start
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, 1, ?)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, id)
@@ -677,9 +794,10 @@ class SwonalDatabase(
             s.bindText(8, nowIso)
             s.bindText(9, nowIso)
             s.bindLong(10, nowMs)
+            bindNullableLong(s, 11, weekStart?.toLong())
             s.step()
         }
-        User(id, name, avatarColor, preferredMusicProvider, themeMode, accentColor, weightUnit, nowIso, nowIso)
+        User(id, name, avatarColor, preferredMusicProvider, themeMode, accentColor, weightUnit, nowIso, nowIso, weekStart)
     }
 
     suspend fun updateUser(
@@ -689,16 +807,17 @@ class SwonalDatabase(
         accentColor: String? = null,
         themeMode: String? = null,
         weightUnit: String? = null,
-        preferredMusicProvider: String? = null
+        preferredMusicProvider: String? = null,
+        weekStart: Int? = null
     ): User? = withTx { c ->
         val existing = c.prepare(
-            "SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, created_at, updated_at FROM users WHERE id = ? AND deleted_at_ms IS NULL"
+            "SELECT id, name, avatar_color, preferred_music_provider, theme_mode, accent_color, weight_unit, created_at, updated_at, week_start, updated_at_ms FROM users WHERE id = ? AND deleted_at_ms IS NULL"
         ).useStmt { s ->
             s.bindText(1, userId)
             if (s.step()) readUserFromRow(s) else null
         } ?: return@withTx null
 
-        val nowMs = System.currentTimeMillis()
+        val nowMs = nextUserRevisionUnlocked(c, userId)
         val nowIso = IsoTime.formatUtc(nowMs)
         val updated = existing.copy(
             name = name ?: existing.name,
@@ -707,13 +826,14 @@ class SwonalDatabase(
             themeMode = themeMode ?: existing.themeMode,
             accentColor = accentColor ?: existing.accentColor,
             weightUnit = weightUnit ?: existing.weightUnit,
+            weekStart = weekStart ?: existing.weekStart,
             updatedAt = nowIso
         )
         c.prepare(
             """
             UPDATE users SET
                 name = ?, avatar_color = ?, preferred_music_provider = ?, theme_mode = ?,
-                accent_color = ?, weight_unit = ?, updated_at = ?, updated_at_ms = ?, dirty_sync = 1
+                accent_color = ?, weight_unit = ?, updated_at = ?, updated_at_ms = ?, dirty_sync = 1, week_start = ?
             WHERE id = ?
             """.trimIndent()
         ).useStmt { s ->
@@ -725,16 +845,30 @@ class SwonalDatabase(
             s.bindText(6, updated.weightUnit)
             s.bindText(7, nowIso)
             s.bindLong(8, nowMs)
-            s.bindText(9, userId)
+            bindNullableLong(s, 9, updated.weekStart?.toLong())
+            s.bindText(10, userId)
             s.step()
         }
         updated
     }
 
+    /**
+     * The revision for the next write to a profile: strictly after the stored one (both
+     * `updated_at_ms` and `updated_at`), so two writes in the same millisecond, or after the device
+     * clock steps back, still order. A refresh and sync both compare revisions to pick the newer copy.
+     */
+    internal fun nextUserRevisionUnlocked(c: SQLiteConnection, userId: String): Long {
+        val stored = c.prepare("SELECT updated_at_ms, updated_at FROM users WHERE id = ?").useStmt { s ->
+            s.bindText(1, userId)
+            if (s.step()) maxOf(s.getLong(0), IsoTime.parseUtcMs(s.getText(1), 0L)) else 0L
+        }
+        return maxOf(System.currentTimeMillis(), stored + 1)
+    }
+
     suspend fun deleteUser(userId: String): Boolean = withTx { c ->
         val count = queryLongUnlocked(c, "SELECT COUNT(*) FROM users WHERE deleted_at_ms IS NULL")
         if (count <= 1L) return@withTx false
-        val nowMs = System.currentTimeMillis()
+        val nowMs = nextUserRevisionUnlocked(c, userId)
         c.prepare("UPDATE users SET deleted_at_ms = ?, updated_at_ms = ?, dirty_sync = 1 WHERE id = ? AND deleted_at_ms IS NULL")
             .useStmt { s ->
                 s.bindLong(1, nowMs)
@@ -753,11 +887,12 @@ class SwonalDatabase(
     }
 
     suspend fun setDemoPip(userId: String, enabled: Boolean): Boolean = withTx { c ->
-        val nowMs = System.currentTimeMillis()
-        c.prepare("UPDATE users SET demo_pip_enabled = ?, updated_at_ms = ?, dirty_sync = 1 WHERE id = ?").useStmt { s ->
+        val nowMs = nextUserRevisionUnlocked(c, userId)
+        c.prepare("UPDATE users SET demo_pip_enabled = ?, updated_at = ?, updated_at_ms = ?, dirty_sync = 1 WHERE id = ?").useStmt { s ->
             s.bindInt(1, if (enabled) 1 else 0)
-            s.bindLong(2, nowMs)
-            s.bindText(3, userId)
+            s.bindText(2, IsoTime.formatUtc(nowMs))
+            s.bindLong(3, nowMs)
+            s.bindText(4, userId)
             s.step()
         }
         enabled
@@ -1034,33 +1169,51 @@ class SwonalDatabase(
 
     // --- Workout Templates ---
 
-    suspend fun listTemplates(userId: String? = null): List<WorkoutTemplate> = withDb { c ->
-        listTemplatesUnlocked(c, userId)
+    /**
+     * Live (not deleted) routines with archivedAt and lastCompletedAt. [archived] defaults to all,
+     * as before archiving existed (the UI filters); [sort] defaults to newest created first.
+     */
+    suspend fun listTemplates(
+        userId: String? = null,
+        archived: ArchivedFilter = ArchivedFilter.INCLUDE,
+        sort: RoutineSort = RoutineSort.NEWEST
+    ): List<WorkoutTemplate> = withDb { c ->
+        RoutineListOrder.sort(RoutineListOrder.filter(listTemplatesUnlocked(c, userId), archived), sort)
     }
 
     internal fun listTemplatesUnlocked(c: SQLiteConnection, userId: String? = null): List<WorkoutTemplate> {
         val sql = buildString {
-            append("SELECT id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at FROM workout_templates WHERE deleted_at_ms IS NULL")
-            if (!userId.isNullOrBlank()) append(" AND user_id = ?")
-            append(" ORDER BY created_at DESC")
+            append("SELECT $TEMPLATE_COLUMNS, $LAST_COMPLETED_COLUMN ")
+            append("FROM workout_templates wt WHERE wt.deleted_at_ms IS NULL")
+            if (!userId.isNullOrBlank()) append(" AND wt.user_id = ?")
+            append(" ORDER BY wt.created_at DESC")
         }
         val out = mutableListOf<WorkoutTemplate>()
         c.prepare(sql).useStmt { s ->
             if (!userId.isNullOrBlank()) s.bindText(1, userId)
             while (s.step()) {
-                out += readTemplateFromRow(s)
+                out += readTemplateFromRow(s).copy(lastCompletedAt = getNullableText(s, TEMPLATE_COLUMN_COUNT))
             }
         }
         return out
     }
 
-    suspend fun getTemplateById(templateId: String): WorkoutTemplate? = withDb { c ->
+    /**
+     * A live routine with its lastCompletedAt, as [listTemplatesUnlocked] reads it. The edit and
+     * archive results come from here too, so a caller that puts one back in the list (a schedule
+     * change, the embedded API's reply) keeps its "Recently done" time.
+     */
+    private fun liveTemplateUnlocked(c: SQLiteConnection, templateId: String): WorkoutTemplate? =
         c.prepare(
-            "SELECT id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at FROM workout_templates WHERE id = ? AND deleted_at_ms IS NULL"
+            "SELECT $TEMPLATE_COLUMNS, $LAST_COMPLETED_COLUMN FROM workout_templates wt WHERE wt.id = ? AND wt.deleted_at_ms IS NULL"
         ).useStmt { s ->
             s.bindText(1, templateId)
-            if (s.step()) readTemplateFromRow(s) else null
+            if (s.step()) readTemplateFromRow(s).copy(lastCompletedAt = getNullableText(s, TEMPLATE_COLUMN_COUNT)) else null
         }
+
+    /** A live routine, archived or not (an archived routine can still be started and queued). */
+    suspend fun getTemplateById(templateId: String): WorkoutTemplate? = withDb { c ->
+        liveTemplateUnlocked(c, templateId)
     }
 
     suspend fun createTemplate(
@@ -1112,12 +1265,7 @@ class SwonalDatabase(
         requireKnownExercises: Boolean = false
     ): WorkoutTemplate? = withTx { c ->
         if (requireKnownExercises && blocks != null) requireKnownExercisesUnlocked(c, blocks)
-        val existing = c.prepare(
-            "SELECT id, user_id, name, description, blocks_json, schedule_days_json, created_at, updated_at FROM workout_templates WHERE id = ? AND deleted_at_ms IS NULL"
-        ).useStmt { s ->
-            s.bindText(1, templateId)
-            if (s.step()) readTemplateFromRow(s) else null
-        } ?: return@withTx null
+        val existing = liveTemplateUnlocked(c, templateId) ?: return@withTx null
 
         val nextBlocks = blocks ?: existing.blocks
         val nextBlocksJson = if (blocks != null) SwonalJson.encodeToString(blocks) else existing.blocksJson
@@ -1230,6 +1378,29 @@ class SwonalDatabase(
         ids.mapNotNull { byId[it] }
     }
 
+    /**
+     * Archives ([archived] true) or restores a live routine: archived ones leave the main list but
+     * keep their history, schedule and blocks. Already in that state = returned unchanged (an
+     * archive keeps its first time). A real change is marked for sync like any edit. Null when the
+     * routine doesn't exist or was deleted.
+     */
+    suspend fun setTemplateArchived(templateId: String, archived: Boolean): WorkoutTemplate? = withTx { c ->
+        val existing = liveTemplateUnlocked(c, templateId) ?: return@withTx null
+        if ((existing.archivedAt != null) == archived) return@withTx existing
+        val nowMs = System.currentTimeMillis()
+        val nowIso = IsoTime.formatUtc(nowMs)
+        c.prepare(
+            "UPDATE workout_templates SET archived_at_ms = ?, updated_at = ?, updated_at_ms = ?, dirty_sync = 1 WHERE id = ?"
+        ).useStmt { s ->
+            if (archived) s.bindLong(1, nowMs) else s.bindNull(1)
+            s.bindText(2, nowIso)
+            s.bindLong(3, nowMs)
+            s.bindText(4, templateId)
+            s.step()
+        }
+        existing.copy(archivedAt = if (archived) nowIso else null, updatedAt = nowIso)
+    }
+
     suspend fun deleteTemplate(templateId: String): Boolean = withTx { c ->
         val nowMs = System.currentTimeMillis()
         c.prepare("UPDATE workout_templates SET deleted_at_ms = ?, updated_at_ms = ?, dirty_sync = 1 WHERE id = ? AND deleted_at_ms IS NULL")
@@ -1305,12 +1476,12 @@ class SwonalDatabase(
         val sql = buildString {
             append(
                 """
-                SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, ws.total_volume, wt.name
+                SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, $LIVE_SESSION_VOLUME_SQL, wt.name
                 FROM workout_sessions ws
                 LEFT JOIN workout_templates wt ON wt.id = ws.template_id
                 """.trimIndent()
             )
-            val where = mutableListOf("ws.prepared = 0")
+            val where = mutableListOf("ws.deleted_at_ms IS NULL", "ws.prepared = 0")
             if (!userId.isNullOrBlank()) where += "ws.user_id = ?"
             append(" WHERE ").append(where.joinToString(" AND "))
             append(" ORDER BY ws.started_at DESC LIMIT ?")
@@ -1343,13 +1514,24 @@ class SwonalDatabase(
         rows.map { sess -> sess.copy(setLogs = listSetLogsForSessionUnlocked(c, sess.id)) }
     }
 
+    /**
+     * Whether [sessionId] is still an open workout: neither completed nor deleted. A session with no
+     * row reads as open, so a caller that would put it back as active still does.
+     */
+    suspend fun isSessionOpen(sessionId: String): Boolean = withDb { c ->
+        c.prepare("SELECT completed_at IS NULL AND deleted_at_ms IS NULL FROM workout_sessions WHERE id = ?").useStmt { s ->
+            s.bindText(1, sessionId)
+            if (s.step()) s.getLong(0) != 0L else true
+        }
+    }
+
     suspend fun getSessionWithLogs(sessionId: String): WorkoutSession? = withDb { c ->
         val sess = c.prepare(
             """
-            SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, ws.total_volume, wt.name
+            SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, $LIVE_SESSION_VOLUME_SQL, wt.name
             FROM workout_sessions ws
             LEFT JOIN workout_templates wt ON wt.id = ws.template_id
-            WHERE ws.id = ?
+            WHERE ws.id = ? AND ws.deleted_at_ms IS NULL
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, sessionId)
@@ -1376,13 +1558,14 @@ class SwonalDatabase(
         val out = mutableListOf<SetLog>()
         c.prepare(
             """
-            SELECT sl.id, sl.session_id, ws.user_id, sl.exercise_id, sl.set_number, sl.mode, sl.modifier_pct,
+            SELECT sl.id, sl.session_id, COALESCE(sl.user_id, ws.user_id), sl.exercise_id, sl.set_number, sl.mode, sl.modifier_pct,
                    sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.rpe, sl.timestamp,
-                   ex.name, ex.muscle_group, ex.accessory
+                   ex.name, ex.muscle_group, ex.accessory,
+                   sl.target_reps, sl.target_weight_lb, sl.block_index, sl.step_index
             FROM set_logs sl
             JOIN workout_sessions ws ON ws.id = sl.session_id
             LEFT JOIN exercises ex ON ex.id = sl.exercise_id
-            WHERE sl.session_id = ?
+            WHERE sl.session_id = ? AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
             ORDER BY sl.timestamp ASC
             """.trimIndent()
         ).useStmt { s ->
@@ -1392,6 +1575,7 @@ class SwonalDatabase(
                 val exMuscle = getNullableText(s, 13)
                 val exAcc = getNullableText(s, 14)
                 val ts = s.getText(11)
+                val plan = readSetPlan(s, 15)
                 out += SetLog(
                     id = s.getText(0),
                     sessionId = s.getText(1),
@@ -1404,6 +1588,10 @@ class SwonalDatabase(
                     repsCompleted = s.getInt(8),
                     volumeLb = s.getDouble(9),
                     rpe = if (s.isNull(10)) null else s.getDouble(10),
+                    targetReps = plan.targetReps,
+                    targetWeightLb = plan.targetWeightLb,
+                    blockIndex = plan.blockIndex,
+                    stepIndex = plan.stepIndex,
                     timestamp = ts,
                     createdAt = ts,
                     exercise = exName?.let {
@@ -1415,15 +1603,26 @@ class SwonalDatabase(
         return out
     }
 
+    /**
+     * [newPr]: the set wrote a `pr` event to the PR log. [firstTime]: the lifter's first counted set
+     * of this exercise (a `first` event, not a PR). [previousBest]: the best the set beat, if any.
+     */
     data class DbLoggedSetOutcome(
         val setLog: SetLog,
         val newPr: Boolean,
-        val totalVolume: Double
+        val totalVolume: Double,
+        val firstTime: Boolean = false,
+        val previousBest: PrRule.Best? = null
     )
+
+    /** The clock that stamps a logged set; tests set it so sets log in a known order. */
+    @Volatile
+    internal var setLogClockMs: () -> Long = { System.currentTimeMillis() }
 
     suspend fun insertSetAndEvaluatePr(
         sessionId: String,
-        effectiveUserId: String,
+        /** The set's lifter; null means the session owner. */
+        lifterUserId: String?,
         exerciseId: String,
         setNumber: Int,
         mode: String,
@@ -1432,14 +1631,17 @@ class SwonalDatabase(
         repsCompleted: Int,
         volumeLb: Double,
         rpe: Double?,
-        oneRepMaxEst: Double
+        oneRepMaxEst: Double,
+        plan: SetPlan = SetPlan.NONE
     ): DbLoggedSetOutcome? = withTx { c ->
-        val sessionExists = c.prepare("SELECT user_id, total_volume FROM workout_sessions WHERE id = ?").useStmt { s ->
+        // A deleted workout takes no new sets (a stale session id), so it can't log a PR either.
+        val sessionOwner = c.prepare("SELECT user_id FROM workout_sessions WHERE id = ? AND deleted_at_ms IS NULL").useStmt { s ->
             s.bindText(1, sessionId)
             if (s.step()) s.getText(0) else null
         } ?: return@withTx null
+        val effectiveUserId = lifterUserId ?: sessionOwner
 
-        val nowMs = System.currentTimeMillis()
+        val nowMs = setLogClockMs()
         val nowIso = IsoTime.formatUtc(nowMs)
         val setId = UUID.randomUUID().toString()
 
@@ -1447,8 +1649,9 @@ class SwonalDatabase(
             """
             INSERT INTO set_logs(
                 id, session_id, exercise_id, set_number, mode, modifier_pct, weight_lb,
-                reps_completed, volume_lb, rpe, timestamp, updated_at_ms, dirty_sync
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                reps_completed, volume_lb, rpe, timestamp, updated_at_ms, dirty_sync, user_id,
+                target_reps, target_weight_lb, block_index, step_index
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?)
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, setId)
@@ -1463,31 +1666,40 @@ class SwonalDatabase(
             if (rpe != null) s.bindDouble(10, rpe) else s.bindNull(10)
             s.bindText(11, nowIso)
             s.bindLong(12, nowMs)
+            s.bindText(13, effectiveUserId)
+            bindSetPlan(s, 14, plan)
             s.step()
         }
 
-        // Recompute authoritative session total_volume from set_logs to stay drift-free
-        val newTotalVolume = c.prepare("SELECT COALESCE(SUM(volume_lb), 0.0) FROM set_logs WHERE session_id = ?").useStmt { s ->
+        // Recompute authoritative session total_volume from the live sets to stay drift-free
+        val newTotalVolume = c.prepare("SELECT COALESCE(SUM(volume_lb), 0.0) FROM set_logs WHERE session_id = ? AND deleted_at_ms IS NULL").useStmt { s ->
             s.bindText(1, sessionId)
             if (s.step()) kotlin.math.round(s.getDouble(0) * 10.0) / 10.0 else volumeLb
         }
 
-        c.prepare("UPDATE workout_sessions SET total_volume = ?, updated_at_ms = ?, dirty_sync = 1, prepared = 0 WHERE id = ?").useStmt { s ->
+        // The revision never moves back, even with the clock behind a stamp a pull left (history sync).
+        c.prepare("UPDATE workout_sessions SET total_volume = ?, updated_at_ms = MAX(?, updated_at_ms + 1), dirty_sync = 1, prepared = 0 WHERE id = ?").useStmt { s ->
             s.bindDouble(1, newTotalVolume)
             s.bindLong(2, nowMs)
             s.bindText(3, sessionId)
             s.step()
         }
 
-        // Evaluate Personal Record (a set with no completed reps can't set a record)
+        val prOutcome = PrLog.recordUnlocked(
+            c,
+            PrLog.LoggedSet(setId, sessionId, effectiveUserId, exerciseId, mode, modifierPct, weightLb, repsCompleted, nowIso)
+        )
+
+        // The synced single-best record (overload hint, partner start weight, server) keeps its own
+        // rule. A set with no completed reps can't set a record.
         val existingPr = getPrForExerciseUnlocked(c, effectiveUserId, exerciseId)
-        val isNewPr = repsCompleted >= 1 && (
+        val raisesRecord = repsCompleted >= 1 && (
             existingPr == null ||
                 weightLb > existingPr.maxWeightLb ||
                 oneRepMaxEst > existingPr.oneRepMaxEst
             )
 
-        if (isNewPr) {
+        if (raisesRecord) {
             val nextMaxW = maxOf(weightLb, existingPr?.maxWeightLb ?: 0.0)
             val next1Rm = maxOf(oneRepMaxEst, existingPr?.oneRepMaxEst ?: 0.0)
             val prId = existingPr?.id ?: UUID.randomUUID().toString()
@@ -1517,7 +1729,7 @@ class SwonalDatabase(
         val setLog = SetLog(
             id = setId,
             sessionId = sessionId,
-            userId = sessionExists,
+            userId = effectiveUserId,
             exerciseId = exerciseId,
             setNumber = setNumber,
             mode = mode,
@@ -1526,10 +1738,20 @@ class SwonalDatabase(
             repsCompleted = repsCompleted,
             volumeLb = volumeLb,
             rpe = rpe,
+            targetReps = plan.targetReps,
+            targetWeightLb = plan.targetWeightLb,
+            blockIndex = plan.blockIndex,
+            stepIndex = plan.stepIndex,
             timestamp = nowIso,
             createdAt = nowIso
         )
-        DbLoggedSetOutcome(setLog, isNewPr, newTotalVolume)
+        DbLoggedSetOutcome(
+            setLog = setLog,
+            newPr = prOutcome.kind == PrLog.KIND_PR,
+            totalVolume = newTotalVolume,
+            firstTime = prOutcome.kind == PrLog.KIND_FIRST,
+            previousBest = prOutcome.previous?.takeIf { prOutcome.kind == PrLog.KIND_PR }
+        )
     }
 
     /**
@@ -1597,11 +1819,22 @@ class SwonalDatabase(
         Unit
     }
 
-    suspend fun markSessionCompleted(sessionId: String): WorkoutSession? = withTx { c ->
+    /**
+     * Completes a live workout. [keepLive]: it is the workout in progress being finished, which the
+     * engine has already stopped calling active, so a pull may have deleted it in between; it is
+     * brought back in this same transaction (the workout in progress is never deleted). Without it,
+     * a deleted workout is refused (null).
+     */
+    suspend fun markSessionCompleted(sessionId: String, keepLive: Boolean = false): WorkoutSession? = withTx { c ->
+        if (keepLive) HistoryEditSync.keepWorkoutLiveUnlocked(c, sessionId)
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
+        // A deleted workout isn't finished: it isn't stamped, and it's returned as missing (null), so
+        // no completion event or hook runs for it. The engine still clears it if it was active.
         c.prepare(
-            "UPDATE workout_sessions SET completed_at = COALESCE(completed_at, ?), updated_at_ms = ?, dirty_sync = 1, prepared = 0 WHERE id = ?"
+            // The revision never moves back (see insertSetAndEvaluatePr).
+            "UPDATE workout_sessions SET completed_at = COALESCE(completed_at, ?), updated_at_ms = MAX(?, updated_at_ms + 1), dirty_sync = 1, prepared = 0 " +
+                "WHERE id = ? AND deleted_at_ms IS NULL"
         ).useStmt { s ->
             s.bindText(1, nowIso)
             s.bindLong(2, nowMs)
@@ -1610,10 +1843,10 @@ class SwonalDatabase(
         }
         val row = c.prepare(
             """
-            SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, ws.total_volume, wt.name
+            SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, $LIVE_SESSION_VOLUME_SQL, wt.name
             FROM workout_sessions ws
             LEFT JOIN workout_templates wt ON wt.id = ws.template_id
-            WHERE ws.id = ?
+            WHERE ws.id = ? AND ws.deleted_at_ms IS NULL
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, sessionId)
@@ -1636,37 +1869,15 @@ class SwonalDatabase(
         row.copy(setLogs = listSetLogsForSessionUnlocked(c, sessionId))
     }
 
-    suspend fun listPrs(userId: String): List<PersonalRecord> = withDb { c ->
-        val out = mutableListOf<PersonalRecord>()
-        c.prepare(
-            """
-            SELECT pr.id, pr.user_id, pr.exercise_id, pr.one_rep_max_est, pr.max_weight_lb, pr.updated_at,
-                   $EXERCISE_COLUMNS_EX
-            FROM personal_records pr
-            LEFT JOIN exercises ex ON ex.id = pr.exercise_id
-            WHERE pr.user_id = ?
-            ORDER BY pr.updated_at DESC
-            """.trimIndent()
-        ).useStmt { s ->
-            s.bindText(1, userId)
-            while (s.step()) {
-                val exercise = if (!s.isNull(6)) readExerciseFromRow(s, offset = 6) else null
-                out += PersonalRecord(
-                    id = s.getText(0),
-                    userId = s.getText(1),
-                    exerciseId = s.getText(2),
-                    oneRepMaxEst = s.getDouble(3),
-                    maxWeightLb = s.getDouble(4),
-                    updatedAt = s.getText(5),
-                    exercise = exercise
-                )
-            }
-        }
-        out
-    }
+    /**
+     * The lifter's records, derived from their live sets (an edited or deleted set stops counting);
+     * see [derivedPrsUnlocked]. The stored personal_records rows are for sync.
+     */
+    suspend fun listPrs(userId: String): List<PersonalRecord> = withDb { c -> derivedPrsUnlocked(c, userId) }
 
+    /** One exercise's derived record, as in [listPrs] (overload hint, partner start weight). */
     suspend fun getPrForExercise(userId: String, exerciseId: String): PersonalRecord? = withDb { c ->
-        getPrForExerciseUnlocked(c, userId, exerciseId)
+        derivedPrsUnlocked(c, userId, exerciseId).firstOrNull()
     }
 
     internal fun getPrForExerciseUnlocked(c: SQLiteConnection, userId: String, exerciseId: String): PersonalRecord? {
@@ -1690,15 +1901,134 @@ class SwonalDatabase(
         }
     }
 
+    private fun readExercisePref(s: SQLiteStatement): ExercisePref = ExercisePref(
+        userId = s.getText(0),
+        exerciseId = s.getText(1),
+        weightLb = s.getDouble(2),
+        mode = s.getText(3),
+        modifierPct = s.getLong(4).toInt(),
+        accessory = s.getText(5),
+        lastReps = if (s.isNull(6)) null else s.getLong(6).toInt(),
+        lastTargetReps = if (s.isNull(7)) null else s.getLong(7).toInt(),
+        updatedAt = s.getText(8),
+        scope = s.getText(9)
+    )
+
+    private val exercisePrefColumns =
+        "user_id, exercise_id, weight_lb, mode, modifier_pct, accessory, last_reps, last_target_reps, updated_at, scope"
+
+    /** The lifter's remembered settings for an exercise in one [scope] (Free Lift, or a routine rep goal). */
+    suspend fun getExercisePref(userId: String, exerciseId: String, scope: String): ExercisePref? = withDb { c ->
+        c.prepare(
+            "SELECT $exercisePrefColumns FROM exercise_settings WHERE user_id = ? AND exercise_id = ? AND scope = ?"
+        ).useStmt { s ->
+            s.bindText(1, userId)
+            s.bindText(2, exerciseId)
+            s.bindText(3, scope)
+            if (s.step()) readExercisePref(s) else null
+        }
+    }
+
+    /** Every remembered row, oldest save first (for the attachment memory every lifter's attachment resolves with). */
+    suspend fun listExercisePrefs(): List<ExercisePref> = withDb { c ->
+        c.prepare("SELECT $exercisePrefColumns FROM exercise_settings ORDER BY updated_at_ms ASC").useStmt { s ->
+            val out = ArrayList<ExercisePref>()
+            while (s.step()) out.add(readExercisePref(s))
+            out
+        }
+    }
+
+    /**
+     * The lifter's most recent remembered settings for an exercise (e.g. its last attachment): in any scope,
+     * or with [routineOnly] in a routine scope only (Free Lift memory never carries into a routine).
+     */
+    suspend fun getMostRecentExercisePref(
+        userId: String,
+        exerciseId: String,
+        routineOnly: Boolean = false
+    ): ExercisePref? = withDb { c ->
+        // Routine rep-goal rows only, or any weight-bearing row (never the attachment-only memory)
+        val scopeFilter = if (routineOnly) " AND scope LIKE 'routine:%'" else " AND scope <> ?"
+        c.prepare(
+            """
+            SELECT $exercisePrefColumns FROM exercise_settings
+            WHERE user_id = ? AND exercise_id = ?$scopeFilter ORDER BY updated_at_ms DESC LIMIT 1
+            """.trimIndent()
+        ).useStmt { s ->
+            s.bindText(1, userId)
+            s.bindText(2, exerciseId)
+            if (!routineOnly) s.bindText(3, ExercisePref.SCOPE_ATTACHMENT)
+            if (s.step()) readExercisePref(s) else null
+        }
+    }
+
+    /**
+     * The exercise this lifter most recently finished a Free Lift set on (still in the catalog), with those
+     * settings. Routine memory never counts: launch reopens Free Lift, and routine memory never feeds it.
+     */
+    suspend fun getLatestExercisePref(userId: String): ExercisePref? = withDb { c ->
+        c.prepare(
+            """
+            SELECT p.user_id, p.exercise_id, p.weight_lb, p.mode, p.modifier_pct, p.accessory, p.last_reps,
+                   p.last_target_reps, p.updated_at, p.scope
+            FROM exercise_settings p
+            JOIN exercises e ON e.id = p.exercise_id AND e.deleted_at_ms IS NULL
+            WHERE p.user_id = ? AND p.scope = ? ORDER BY p.updated_at_ms DESC LIMIT 1
+            """.trimIndent()
+        ).useStmt { s ->
+            s.bindText(1, userId)
+            s.bindText(2, ExercisePref.SCOPE_FREE_LIFT)
+            if (s.step()) readExercisePref(s) else null
+        }
+    }
+
+    suspend fun upsertExercisePref(pref: ExercisePref): ExercisePref = withTx { c ->
+        val nowMs = System.currentTimeMillis()
+        val nowIso = IsoTime.formatUtc(nowMs)
+        c.prepare(
+            """
+            INSERT INTO exercise_settings(
+                user_id, exercise_id, scope, weight_lb, mode, modifier_pct, accessory,
+                last_reps, last_target_reps, updated_at, updated_at_ms
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(user_id, exercise_id, scope) DO UPDATE SET
+                weight_lb = excluded.weight_lb,
+                mode = excluded.mode,
+                modifier_pct = excluded.modifier_pct,
+                accessory = excluded.accessory,
+                last_reps = excluded.last_reps,
+                last_target_reps = excluded.last_target_reps,
+                updated_at = excluded.updated_at,
+                updated_at_ms = excluded.updated_at_ms
+            """.trimIndent()
+        ).useStmt { s ->
+            s.bindText(1, pref.userId)
+            s.bindText(2, pref.exerciseId)
+            s.bindText(3, pref.scope)
+            s.bindDouble(4, pref.weightLb)
+            s.bindText(5, pref.mode)
+            s.bindLong(6, pref.modifierPct.toLong())
+            s.bindText(7, pref.accessory)
+            if (pref.lastReps != null) s.bindLong(8, pref.lastReps.toLong()) else s.bindNull(8)
+            if (pref.lastTargetReps != null) s.bindLong(9, pref.lastTargetReps.toLong()) else s.bindNull(9)
+            s.bindText(10, nowIso)
+            s.bindLong(11, nowMs)
+            s.step()
+        }
+        pref.copy(updatedAt = nowIso)
+    }
+
     suspend fun getRecentSetLogsForExercise(userId: String, exerciseId: String, limit: Int = 4): List<SetLog> = withDb { c ->
         val out = mutableListOf<SetLog>()
         c.prepare(
             """
-            SELECT sl.id, sl.session_id, ws.user_id, sl.exercise_id, sl.set_number, sl.mode, sl.modifier_pct,
-                   sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.rpe, sl.timestamp
+            SELECT sl.id, sl.session_id, COALESCE(sl.user_id, ws.user_id), sl.exercise_id, sl.set_number, sl.mode, sl.modifier_pct,
+                   sl.weight_lb, sl.reps_completed, sl.volume_lb, sl.rpe, sl.timestamp,
+                   sl.target_reps, sl.target_weight_lb, sl.block_index, sl.step_index
             FROM set_logs sl
             JOIN workout_sessions ws ON ws.id = sl.session_id
-            WHERE ws.user_id = ? AND sl.exercise_id = ?
+            WHERE COALESCE(sl.user_id, ws.user_id) = ? AND sl.exercise_id = ?
+              AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
             ORDER BY sl.timestamp DESC
             LIMIT ?
             """.trimIndent()
@@ -1708,6 +2038,7 @@ class SwonalDatabase(
             s.bindInt(3, limit)
             while (s.step()) {
                 val ts = s.getText(11)
+                val plan = readSetPlan(s, 12)
                 out += SetLog(
                     id = s.getText(0),
                     sessionId = s.getText(1),
@@ -1720,6 +2051,10 @@ class SwonalDatabase(
                     repsCompleted = s.getInt(8),
                     volumeLb = s.getDouble(9),
                     rpe = if (s.isNull(10)) null else s.getDouble(10),
+                    targetReps = plan.targetReps,
+                    targetWeightLb = plan.targetWeightLb,
+                    blockIndex = plan.blockIndex,
+                    stepIndex = plan.stepIndex,
                     timestamp = ts,
                     createdAt = ts
                 )
@@ -1786,6 +2121,25 @@ class SwonalDatabase(
     internal fun getNullableLong(s: SQLiteStatement, idx: Int): Long? =
         if (s.isNull(idx)) null else s.getLong(idx)
 
+    internal fun getNullableInt(s: SQLiteStatement, idx: Int): Int? =
+        if (s.isNull(idx)) null else s.getInt(idx)
+
+    /** Binds a [SetPlan] to 4 consecutive parameters: target_reps, target_weight_lb, block_index, step_index. */
+    internal fun bindSetPlan(s: SQLiteStatement, firstIdx: Int, plan: SetPlan) {
+        if (plan.targetReps != null) s.bindInt(firstIdx, plan.targetReps) else s.bindNull(firstIdx)
+        if (plan.targetWeightLb != null) s.bindDouble(firstIdx + 1, plan.targetWeightLb) else s.bindNull(firstIdx + 1)
+        if (plan.blockIndex != null) s.bindInt(firstIdx + 2, plan.blockIndex) else s.bindNull(firstIdx + 2)
+        if (plan.stepIndex != null) s.bindInt(firstIdx + 3, plan.stepIndex) else s.bindNull(firstIdx + 3)
+    }
+
+    /** Reads a [SetPlan] from 4 consecutive columns in [bindSetPlan]'s order. */
+    internal fun readSetPlan(s: SQLiteStatement, firstIdx: Int): SetPlan = SetPlan(
+        targetReps = getNullableInt(s, firstIdx),
+        targetWeightLb = getNullableDouble(s, firstIdx + 1),
+        blockIndex = getNullableInt(s, firstIdx + 2),
+        stepIndex = getNullableInt(s, firstIdx + 3)
+    )
+
     /** Reads a stored comma list ("4,5"); '' / NULL = empty (recommended value only). */
     internal fun getAllowedList(s: SQLiteStatement, idx: Int, range: IntRange): List<Int> =
         if (s.isNull(idx)) emptyList() else ArmPositionSets.parseCsv(s.getText(idx), range)
@@ -1813,8 +2167,19 @@ class SwonalDatabase(
         accentColor = s.getText(5),
         weightUnit = s.getText(6),
         createdAt = s.getText(7),
-        updatedAt = s.getText(8)
+        updatedAt = userRevisionIso(s.getText(8), getNullableLong(s, 10)),
+        weekStart = getNullableLong(s, 9)?.toInt()
     )
+
+    /**
+     * A profile's updatedAt as its revision: `updated_at_ms`, which sync, restore and the next save
+     * compare, so a refresh picks the same copy the database would. Older writes could move only
+     * `updated_at_ms` (e.g. the demo video setting), leaving `updated_at` behind; a missing or zero
+     * `updated_at_ms` keeps the stored text.
+     */
+    private fun userRevisionIso(updatedAt: String, updatedAtMs: Long?): String =
+        if (updatedAtMs == null || updatedAtMs <= 0L || IsoTime.parseUtcMs(updatedAt, -1L) == updatedAtMs) updatedAt
+        else IsoTime.formatUtc(updatedAtMs)
 
     /** Reads the [EXERCISE_COLUMNS] projection starting at [offset]. */
     internal fun readExerciseFromRow(s: SQLiteStatement, offset: Int = 0): Exercise {
@@ -1863,7 +2228,16 @@ class SwonalDatabase(
                 "catalog_key, catalog_rev, muscle_groups, place, sides, tracking"
         /** Number of columns in [EXERCISE_COLUMNS]. */
         const val EXERCISE_COLUMN_COUNT = 19
-        val EXERCISE_COLUMNS_EX: String = EXERCISE_COLUMNS.split(", ").joinToString(", ") { "ex.$it" }
+        /** The workout_templates columns [readTemplateFromRow] reads, table aliased `wt`. */
+        const val TEMPLATE_COLUMNS =
+            "wt.id, wt.user_id, wt.name, wt.description, wt.blocks_json, wt.schedule_days_json, " +
+                "wt.created_at, wt.updated_at, wt.archived_at_ms"
+        /** The latest completed_at of a finished session that used the routine `wt` (null: never done). */
+        private const val LAST_COMPLETED_COLUMN =
+            "(SELECT MAX(ws.completed_at) FROM workout_sessions ws WHERE ws.template_id = wt.id AND ws.completed_at IS NOT NULL)"
+
+        /** Number of columns in [TEMPLATE_COLUMNS]. */
+        const val TEMPLATE_COLUMN_COUNT = 9
     }
 
     /**
@@ -1895,6 +2269,7 @@ class SwonalDatabase(
         return false
     }
 
+    /** Reads [TEMPLATE_COLUMNS] (in that order) from the start of a row. */
     private fun readTemplateFromRow(s: SQLiteStatement): WorkoutTemplate {
         val blocksJson = s.getText(4)
         val scheduleJson = getNullableText(s, 5)
@@ -1912,7 +2287,8 @@ class SwonalDatabase(
             blocks = blocks,
             scheduleDays = days,
             createdAt = s.getText(6),
-            updatedAt = s.getText(7)
+            updatedAt = s.getText(7),
+            archivedAt = getNullableLong(s, 8)?.let { IsoTime.formatUtc(it) }
         )
     }
 }

@@ -27,6 +27,51 @@ export function stepDisplayWeight(
   return Math.min(200, Math.max(5, nextLb));
 }
 
+/** Modes whose modifier % adds load on top of the base weight (the daemon counts it toward the max). */
+const LOAD_ADDING_MODES = ['eccentric', 'chains', 'smart_flex'];
+
+/** Starting modifier % when switching into a mode (matches the kiosk's Units.dynamicModeDefaultPct). */
+export function dynamicModeDefaultPct(mode: string): number {
+  return LOAD_ADDING_MODES.includes(mode) ? 25 : 0;
+}
+
+/**
+ * The modifier % a mode actually uses: 0-60 for Eccentric and Smart Flex, 0-100 for Chains, 0 for
+ * the rest. The motor board applies no more than that, and the kiosk sends no more
+ * (Units.effectiveModifierPct), so the companion sends this value and sizes the base with it.
+ */
+export function effectiveModifierPct(mode: string, modifierPct: number): number {
+  const pct = Number.isFinite(modifierPct) ? Math.round(modifierPct) : 0;
+  if (mode === 'eccentric' || mode === 'smart_flex') return Math.min(60, Math.max(0, pct));
+  if (mode === 'chains') return Math.min(100, Math.max(0, pct));
+  return 0;
+}
+
+/**
+ * Base weight to send for `profile`: within 5-200 lb, and lowered when the mode's added
+ * percentage (the effective one, see effectiveModifierPct) would take the total
+ * (base x (1 + pct)) over 200 lb, which the daemon refuses.
+ * Matches the kiosk's Units.clampWeightForDynamicMode.
+ */
+export function safeBaseWeightLb(weightLb: number, profile: string, modifierPct: number): number {
+  const clamped = Math.min(200, Math.max(5, Math.round(weightLb * 2) / 2));
+  const multiplier = 1 + effectiveModifierPct(profile, modifierPct) / 100;
+  return clamped * multiplier > 200 ? Math.max(5, Math.floor((200 / multiplier) * 2) / 2) : clamped;
+}
+
+/**
+ * The `set_weight` fields for a load: the effective modifier % and the base sized with it, so the
+ * daemon checks the same total the lifter gets. Same as the kiosk's weightCommandFor.
+ */
+export function setWeightCommand(
+  weightLb: number,
+  profile: string,
+  modifierPct: number
+): { weight_lb: number; modifier_pct: number } {
+  const pct = effectiveModifierPct(profile, modifierPct);
+  return { weight_lb: safeBaseWeightLb(weightLb, profile, pct), modifier_pct: pct };
+}
+
 export function hexToRgba(hex: string, alpha: number): string {
   const clean = hex.replace('#', '');
   const full =

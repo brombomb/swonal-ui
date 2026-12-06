@@ -6,6 +6,7 @@ import com.swonal.kiosk.db.collectSyncPushRequest
 import com.swonal.kiosk.db.markPushedClean
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.model.CoachSuggestedAction
+import com.swonal.kiosk.model.ExercisePref
 import com.swonal.kiosk.model.LOAD_REFUSED_ENGAGED
 import com.swonal.kiosk.model.LOAD_REFUSED_LINK_LOST
 import com.swonal.kiosk.model.QueuedWorkoutPayload
@@ -355,6 +356,15 @@ class StepChangeWeightOffTest {
 
     /** Runs [action] and returns the kiosk messages it shows (they arrive on another thread). */
     private suspend fun Harness.messagesFrom(expected: Int, action: () -> Unit): List<String> {
+        messages.clear()
+        action()
+        withTimeout(5_000) { while (messages.size < expected) delay(10) }
+        delay(150) // room for a further (unexpected) message or motor command to show up
+        return messages.toList()
+    }
+
+    /** [messagesFrom] for a suspending [action] (a phone's set log). */
+    private suspend fun Harness.messagesFromSuspend(expected: Int, action: suspend () -> Unit): List<String> {
         messages.clear()
         action()
         withTimeout(5_000) { while (messages.size < expected) delay(10) }
@@ -2650,8 +2660,8 @@ class StepChangeWeightOffTest {
             assertEquals("Mixed", repo.uiStateFlow.value.activeTemplateName)
             assertEquals(1, setsLogged())
 
-            // Neither the kiosk's button nor a phone logs the held step again.
-            assertEquals(listOf(SET_LOGGED_REMOTE), messagesFrom(1) { repo.logCompletedSet(10) })
+            // Neither the kiosk's button nor a phone logs the held step again (the last step: Finish, not Next).
+            assertEquals(listOf(SET_LOGGED_REMOTE_LAST_STEP), messagesFrom(1) { repo.logCompletedSet(10) })
             val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId())
             assertEquals(409, code, "$body")
             assertEquals(1, setsLogged())
@@ -5051,6 +5061,170 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a phone's set of the step shown mid-set tells the lifter at once, and again on Log Set`() = withRepo {
+        startRepo()
+        startRoutine(exercises = listOf("Bench Press", "Front Squat"))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val bench = shownExerciseId()
+        // Mid-set, weight on (as seen on a real Tonal): the phone ends the live set.
+        (0..5).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+        withTimeout(5_000) { while (repo.setRepCountFlow.value != 5) delay(20) }
+        clearCommands()
+        val told = messagesFromSuspend(1) {
+            val result = repo.logRemoteSet(sessionId, bench, userId("Alex"), setNumber = 1) { lifterId ->
+                repo.localEngine.logSet(sessionId, lifterId, bench, setNumber = 1, weightLb = 30.0, repsCompleted = 5, remote = true)
+            }
+            assertTrue(result.isSuccess, "$result")
+        }
+        assertEquals(listOf(SET_LOGGED_REMOTE), told, "told once, as the reps go to 0")
+        assertEquals(0, repo.setRepCountFlow.value)
+        assertOnStep(0, "Bench Press")
+        // A Log Set tap on the held step is still told why nothing is logged.
+        assertEquals(listOf(SET_LOGGED_REMOTE), messagesFrom(1) { repo.logCompletedSet(10) })
+        assertEquals(1, setsLogged())
+        assertEquals(emptyList<JsonObject>(), motorChanges(), "a message only: nothing sent to the motor")
+        assertTrue("disable_weight" !in commandTypes() && "enable_weight" !in commandTypes(), "${commandTypes()}")
+    }
+
+    @Test
+    fun `a phone's Free Lift set of the exercise shown tells the lifter without asking for Next`() = withRepo {
+        startRepo()
+        val sessionId = repo.localEngine.createSession(userId("Alex"), null).id
+        repo.refreshAppState()
+        showFreeLift("Front Squat")
+        (0..3).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+        withTimeout(5_000) { while (repo.setRepCountFlow.value != 3) delay(20) }
+        val squat = shownExerciseId()
+        val told = messagesFromSuspend(1) {
+            val result = repo.logRemoteSet(sessionId, squat, userId("Alex"), setNumber = 1) { lifterId ->
+                repo.localEngine.logSet(sessionId, lifterId, squat, setNumber = 1, weightLb = 30.0, repsCompleted = 3, remote = true)
+            }
+            assertTrue(result.isSuccess, "$result")
+        }
+        assertEquals(listOf(SET_LOGGED_REMOTE_NOT_HELD), told)
+        assertEquals(0, repo.setRepCountFlow.value)
+    }
+
+    @Test
+    fun `a phone's set numbered other than the step shown tells the lifter nothing`() = withRepo {
+        startRepo()
+        startRoutine(exercises = listOf("Bench Press", "Front Squat"))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val bench = shownExerciseId()
+        (0..3).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+        withTimeout(5_000) { while (repo.setRepCountFlow.value != 3) delay(20) }
+        messages.clear()
+        val result = repo.logRemoteSet(sessionId, bench, userId("Alex"), setNumber = 2) { lifterId ->
+            repo.localEngine.logSet(sessionId, lifterId, bench, setNumber = 2, weightLb = 30.0, repsCompleted = 8, remote = true)
+        }
+        assertTrue(result.isSuccess, "$result")
+        delay(300) // room for a message to show up
+        assertEquals(1, setsLogged(), "the phone's set is still saved")
+        assertEquals(emptyList<String>(), messages.toList())
+        assertEquals(3, repo.setRepCountFlow.value, "the live set's reps are kept")
+    }
+
+    @Test
+    fun `a phone's set that rotates Work-In to the partner doesn't tell them to tap Next`() = withRepo {
+        startRepo()
+        repo.localEngine.setPartnerMode(true, listOf(userId("Alex"), userId("Bea")))
+        repo.refreshAppState()
+        startRoutine(exercises = listOf("Bench Press", "Front Squat"))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val bench = shownExerciseId()
+        assertEquals(userId("Alex"), repo.uiStateFlow.value.activeUser?.id)
+        daemonReports(weightOn = false)
+        var rotatedTo: String? = null
+        val told = messagesFromSuspend(1) {
+            val result = repo.logRemoteSet(sessionId, bench, userId("Alex"), setNumber = 1) { lifterId ->
+                repo.localEngine.logSet(sessionId, lifterId, bench, setNumber = 1, weightLb = 30.0, repsCompleted = 8, remote = true)
+            }
+            assertTrue(result.isSuccess, "$result")
+            rotatedTo = result.getOrThrow().partnerRotation?.rotatedToUserId
+        }
+        assertEquals(userId("Bea"), rotatedTo)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+        assertEquals(listOf(SET_LOGGED_REMOTE_NOT_HELD), told)
+        // Bea's phone logs her set there too: the rotation goes back to Alex, already logged on this
+        // step, who taps Next.
+        val toldAgain = messagesFromSuspend(1) {
+            val result = repo.logRemoteSet(sessionId, bench, userId("Bea"), setNumber = 1) { lifterId ->
+                repo.localEngine.logSet(sessionId, lifterId, bench, setNumber = 1, weightLb = 30.0, repsCompleted = 8, remote = true)
+            }
+            assertTrue(result.isSuccess, "$result")
+            rotatedTo = result.getOrThrow().partnerRotation?.rotatedToUserId
+        }
+        assertEquals(userId("Alex"), rotatedTo)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Alex")) delay(20) }
+        assertEquals(listOf(SET_LOGGED_REMOTE), toldAgain)
+        assertOnStep(0, "Bench Press")
+    }
+
+    @Test
+    fun `a phone's set of a routine's last step tells the lifter to tap Finish`() = withRepo {
+        startRepo()
+        startRoutine(exercises = listOf("Bench Press"))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val bench = shownExerciseId()
+        (0..3).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+        withTimeout(5_000) { while (repo.setRepCountFlow.value != 3) delay(20) }
+        val told = messagesFromSuspend(1) {
+            val result = repo.logRemoteSet(sessionId, bench, userId("Alex"), setNumber = 1) { lifterId ->
+                repo.localEngine.logSet(sessionId, lifterId, bench, setNumber = 1, weightLb = 30.0, repsCompleted = 3, remote = true)
+            }
+            assertTrue(result.isSuccess, "$result")
+        }
+        assertEquals(listOf(SET_LOGGED_REMOTE_LAST_STEP), told)
+        assertEquals(listOf(SET_LOGGED_REMOTE_LAST_STEP), messagesFrom(1) { repo.logCompletedSet(10) })
+        assertEquals(1, setsLogged())
+    }
+
+    @Test
+    fun `a phone's set of the step shown tells nothing while the kiosk is locked`() = withRepo {
+        startRepo()
+        startRoutine(exercises = listOf("Bench Press", "Front Squat"))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val bench = shownExerciseId()
+        (0..3).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+        withTimeout(5_000) { while (repo.setRepCountFlow.value != 3) delay(20) }
+        // Passcode on, localhost not trusted: the kiosk locks.
+        repo.localEngine.configureAuth(enabled = true, passcode = "2468", trustLocalhost = false)
+        repo.bootstrapAndConnect()
+        assertTrue(repo.uiStateFlow.value.authRequired)
+        messages.clear()
+        val result = repo.logRemoteSet(sessionId, bench, userId("Alex"), setNumber = 1) { lifterId ->
+            repo.localEngine.logSet(sessionId, lifterId, bench, setNumber = 1, weightLb = 30.0, repsCompleted = 3, remote = true)
+        }
+        assertTrue(result.isSuccess, "$result")
+        delay(300) // room for a message to show up
+        assertEquals(emptyList<String>(), messages.toList())
+        assertEquals(0, repo.setRepCountFlow.value, "the held set still ends while locked")
+    }
+
+    @Test
+    fun `a phone's set whose step changes before it is told doesn't ask for Next`() = withRepo {
+        startRepo()
+        startRoutine(exercises = listOf("Bench Press", "Front Squat"))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val bench = shownExerciseId()
+        daemonReports(weightOn = false)
+        // Once the log has ended its set, before the lifter is told: Next (the weight is off).
+        repo.afterRemoteLogResetForTest = {
+            repo.afterRemoteLogResetForTest = null
+            repo.stepRoutine(1)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+        }
+        val told = messagesFromSuspend(1) {
+            val result = repo.logRemoteSet(sessionId, bench, userId("Alex"), setNumber = 1) { lifterId ->
+                repo.localEngine.logSet(sessionId, lifterId, bench, setNumber = 1, weightLb = 30.0, repsCompleted = 8, remote = true)
+            }
+            assertTrue(result.isSuccess, "$result")
+        }
+        assertOnStep(1, "Front Squat")
+        assertEquals(listOf(SET_LOGGED_REMOTE_NOT_HELD), told)
+    }
+
+    @Test
     fun `a phone's set of an exercise another client picked under load that shows while it saves leaves that set alone`() = withRepo {
         startRepo()
         val sessionId = workInFreeLift()
@@ -5492,5 +5666,181 @@ class StepChangeWeightOffTest {
         switchTo("Cal")
         delay(200)
         assertEquals(55.0, repo.owedWeightForTest(), "the kiosk's own weight was dropped as Bea's")
+    }
+
+    @Test
+    fun `a remembered weight loaded for a lifter while the board link is down doesn't go out for the next lifter`() = withRepo {
+        startRepo()
+        // Bea has 85 lb remembered in Free Lift on the exercise shown, so picking her loads it; Cal has nothing.
+        val exerciseId = shownExerciseId()
+        val bea = userId("Bea")
+        repo.localEngine.saveExercisePref(ExercisePref(bea, exerciseId, 85.0))
+        repo.localEngine.createUser("Cal")
+        repo.refreshAppState()
+        switchTo("Alex")
+        daemonReports(weightOn = false, linkLost = true)
+        switchTo("Bea")
+        awaitOwedWeight(85.0)
+        switchTo("Cal")
+        clearCommands()
+        // The link is back with the weight off: Bea's remembered weight doesn't go out for Cal.
+        streamFrames(weightOn = false, forMs = 1_500)
+        assertTrue(motorLog().none { it.startsWith("set_weight:85.0") }, "Bea's weight went out for Cal: ${motorLog()}")
+        assertNull(repo.owedWeightForTest())
+    }
+
+    @Test
+    fun `a server rotation's remembered partner weight owed after a refusal never goes out for another lifter`() = withRepo {
+        startRepo()
+        // A third lifter with no history, so picking him suggests no weight of his own.
+        repo.localEngine.createUser("Cal")
+        workInFreeLift()
+        daemonReports(weightOn = false)
+        val bea = userId("Bea")
+        val exerciseId = shownExerciseId()
+        repo.localEngine.saveExercisePref(ExercisePref(bea, exerciseId, 85.0))
+        repo.refreshAppState()
+        switchTo("Bea")
+        delay(300)
+        // The server rotated Work-In to Bea: her remembered Free Lift weight goes out, flagged, and
+        // the daemon refuses it (the weight came on), so it is owed: as Bea's.
+        refuseLoads.set("ENGAGED")
+        try {
+            repo.handleServerMessageForTest(WsInboundMessage.PartnerRotated(bea, 45.0, exerciseId))
+            awaitOwedWeight(85.0)
+        } finally {
+            refuseLoads.set(null)
+        }
+
+        // Cal is picked while the weight is on (a switch goes ahead under load), then it goes off.
+        daemonReports(weightOn = true)
+        switchTo("Cal")
+        clearCommands()
+        streamFrames(weightOn = false, forMs = 600)
+        assertTrue(motorLog().none { it.startsWith("set_weight:85.0") }, "Bea's weight went out for Cal: ${motorLog()}")
+        assertNull(repo.owedWeightForTest())
+    }
+
+    @Test
+    fun `switching to a lifter loads their remembered weight through the daemon`() = withRepo {
+        startRepo()
+        val bea = userId("Bea")
+        repo.localEngine.saveExercisePref(ExercisePref(bea, shownExerciseId(), 85.0))
+        repo.refreshAppState()
+        switchTo("Alex")
+        daemonReports(weightOn = false)
+        clearCommands()
+        switchTo("Bea")
+        withTimeoutOrNull(5_000) { while (motorLog().none { it.startsWith("set_weight:85.0") }) delay(20) }
+        assertTrue(motorLog().any { it.startsWith("set_weight:85.0") }, "Bea's remembered weight didn't go out: ${motorLog()}")
+    }
+
+    @Test
+    fun `a weight the incoming lifter sets while their switch refreshes isn't replaced by their remembered weight`() = withRepo {
+        startRepo()
+        // Bea has 85 lb remembered in Free Lift on the exercise shown.
+        val bea = userId("Bea")
+        repo.localEngine.saveExercisePref(ExercisePref(bea, shownExerciseId(), 85.0))
+        repo.refreshAppState()
+        switchTo("Alex")
+        daemonReports(weightOn = false)
+        clearCommands()
+        // Bea taps 55 lb as soon as she is shown, while the switch's refresh still runs.
+        repo.afterSwitchPublishedForTest = { repo.setWeight(55.0) }
+        try {
+            switchTo("Bea")
+            withTimeout(5_000) { while (motorLog().none { it.startsWith("set_weight:55.0") }) delay(20) }
+            delay(600) // the switch's refresh and its remembered load are done
+        } finally {
+            repo.afterSwitchPublishedForTest = null
+        }
+        assertTrue(motorLog().none { it.startsWith("set_weight:85.0") }, "Bea's 55 lb was replaced: ${motorLog()}")
+        assertEquals(55.0, repo.latestTelemetryFrame().targetWeightLb)
+    }
+
+    @Test
+    fun `a load the kiosk sends by itself while the switch refreshes doesn't stop the remembered weight`() = withRepo {
+        startRepo()
+        val bea = userId("Bea")
+        repo.localEngine.saveExercisePref(ExercisePref(bea, shownExerciseId(), 85.0))
+        repo.refreshAppState()
+        switchTo("Alex")
+        daemonReports(weightOn = false)
+        clearCommands()
+        // An automatic send (as an owed weight's delivery) while the refresh runs: not the lifter's.
+        repo.afterSwitchPublishedForTest = { repo.setWeight(60.0, allowWhileEngaged = false) }
+        try {
+            switchTo("Bea")
+            withTimeoutOrNull(5_000) { while (motorLog().none { it.startsWith("set_weight:85.0") }) delay(20) }
+        } finally {
+            repo.afterSwitchPublishedForTest = null
+        }
+        assertTrue(motorLog().any { it.startsWith("set_weight:85.0") }, "Bea's remembered weight didn't go out: ${motorLog()}")
+    }
+
+    @Test
+    fun `a weight the incoming lifter sets while their switch refreshes isn't replaced by their PR-based suggestion`() = withRepo {
+        startRepo()
+        // Bea has nothing remembered but a 100 lb PR on the exercise shown: picking her suggests 85 lb.
+        val bea = userId("Bea")
+        val exerciseId = shownExerciseId()
+        repo.localEngine.db.withDb { c ->
+            c.prepare(
+                "INSERT INTO personal_records(id, user_id, exercise_id, one_rep_max_est, max_weight_lb, updated_at, updated_at_ms) " +
+                    "VALUES ('pr-bea', ?, ?, 120.0, 100.0, 'x', 1)"
+            ).useStmt { st ->
+                st.bindText(1, bea)
+                st.bindText(2, exerciseId)
+                st.step()
+            }
+        }
+        repo.refreshAppState()
+        switchTo("Alex")
+        daemonReports(weightOn = false)
+        clearCommands()
+        repo.afterSwitchPublishedForTest = { repo.setWeight(55.0) }
+        try {
+            switchTo("Bea")
+            withTimeout(5_000) { while (motorLog().none { it.startsWith("set_weight:55.0") }) delay(20) }
+            delay(600) // the switch's refresh and its suggestion are done
+        } finally {
+            repo.afterSwitchPublishedForTest = null
+        }
+        assertTrue(motorLog().none { it.startsWith("set_weight:85.0") }, "Bea's 55 lb was replaced: ${motorLog()}")
+        assertEquals(55.0, repo.latestTelemetryFrame().targetWeightLb)
+    }
+
+    @Test
+    fun `launch restore whose weight-off frame went stale during its read waits for a fresh one`() = withRepo {
+        startRepo()
+        // Alex is the lifter shown (no switch: that would take the restore over).
+        assertEquals(userId("Alex"), repo.uiStateFlow.value.activeUser?.id)
+        // Alex last did Front Squat in Free Lift, at 70 lb.
+        val squat = repo.uiStateFlow.value.exercises.first { it.name == "Front Squat" }.id
+        repo.localEngine.saveExercisePref(ExercisePref(userId("Alex"), squat, 70.0))
+        repo.refreshAppState()
+        repo.launchRestoreRetryMs = 200L
+        val shownBefore = shownExerciseId()
+        clearCommands()
+        // The kiosk is ready (start), so the first live weight-off frame starts the restore. No frame
+        // comes while its read runs: by its end, that weight-off frame is stale.
+        val readDone = AtomicBoolean(false)
+        repo.beforeLatestExercisePrefReadForTest = {
+            Thread.sleep(MotorAccessoryGate.TELEMETRY_FRESH_MS + 300L)
+            readDone.set(true)
+        }
+        try {
+            freshOffFrame()
+            withTimeout(5_000) { while (!readDone.get()) delay(10) }
+            delay(300)
+        } finally {
+            repo.beforeLatestExercisePrefReadForTest = null
+        }
+        assertEquals(shownBefore, shownExerciseId(), "restored on a stale weight-off frame")
+        assertTrue(motorLog().none { it.startsWith("set_weight:70.0") }, "sent on a stale weight-off frame: ${motorLog()}")
+        // Fresh weight-off frames: it goes out then.
+        liveFrameShows("Front Squat")
+        withTimeoutOrNull(5_000) { while (motorLog().none { it.startsWith("set_weight:70.0") }) delay(20) }
+        assertTrue(motorLog().any { it.startsWith("set_weight:70.0!") }, "${motorLog()}")
     }
 }

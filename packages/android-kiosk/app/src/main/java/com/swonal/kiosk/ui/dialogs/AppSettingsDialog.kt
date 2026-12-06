@@ -18,6 +18,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.swonal.kiosk.BuildConfig
+import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.AutoCompleteSetTimer
@@ -35,6 +36,9 @@ import com.swonal.kiosk.ui.PressFeedback
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.ScreenSleepPolicy
 import kotlinx.coroutines.launch
+import java.text.DateFormatSymbols
+import java.util.Calendar
+import java.util.Locale
 
 /**
  * Full-page native Kiosk Application Settings & Hardware Admin screen
@@ -67,6 +71,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     private var latestVersionTv: TextView? = null
     // Live value of the active profile's Auto-Complete Set timer row (Tab 0)
     private var liveAutoCompleteTimerTv: TextView? = null
+    private var liveAutoAdjustTv: TextView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -158,6 +163,26 @@ open class AppSettingsDialog : BaseSwonalDialog() {
 
     private var accessoryRow: AccessoryRow? = null
 
+    /** The Week Starts On row on screen: its label, shown day and saves in flight. */
+    private class WeekStartRow(val label: TextView, var value: Int) {
+        var saving = 0
+    }
+
+    private var weekStartRow: WeekStartRow? = null
+
+    private fun weekStartLabel(day: Int): String = DateFormatSymbols(Locale.US).weekdays[day]
+
+    /** Shows the active profile's saved week start (e.g. changed by a sync) unless a save is running. */
+    private fun syncWeekStartRow(st: com.swonal.kiosk.net.KioskUiState) {
+        val row = weekStartRow ?: return
+        if (row.saving > 0) return
+        val saved = HistoryCalendar.resolveWeekStart(st.activeUser?.weekStart)
+        if (saved != row.value) {
+            row.value = saved
+            row.label.text = weekStartLabel(saved)
+        }
+    }
+
     /** The Add Household Lifter inputs on screen, so a redraw can keep what was typed. */
     private var addNameInput: android.widget.EditText? = null
     private var addColorInput: android.widget.EditText? = null
@@ -183,6 +208,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         }
     }
 
+    private fun autoAdjustLabel(on: Boolean) = if (on) "On" else "Off"
+
     private fun observeLiveAdminTelemetry() {
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -194,7 +221,13 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                             val label = AutoCompleteSetTimer.label(st.autoCompleteTimerSec)
                             if (tv.text.toString() != label) tv.text = label
                         }
+                        // Follows the stored value too, e.g. back to it after a save that failed
+                        liveAutoAdjustTv?.let { tv ->
+                            val label = autoAdjustLabel(st.autoAdjustWeights)
+                            if (tv.text.toString() != label) tv.text = label
+                        }
                         syncAccessoryRow(st)
+                        syncWeekStartRow(st)
                     }
                 }
             }
@@ -264,12 +297,14 @@ open class AppSettingsDialog : BaseSwonalDialog() {
 
     private fun renderBody() {
         accessoryRow = null
+        weekStartRow = null
         addNameInput = null
         addColorInput = null
         liveDiagStatusTv = null
         liveSyncStatusTv = null
         latestVersionTv = null
         liveAutoCompleteTimerTv = null
+        liveAutoAdjustTv = null
         bodyContainer.removeAllViews()
         when (activeTab) {
             0 -> renderProfilesTab()
@@ -294,7 +329,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         val prefsCard = createSurfaceCard()
         prefsCard.addView(makeCardHeading(
             "Personal Preferences — ${activeUser?.name ?: "Active Lifter"}",
-            "Units, theme, form demo video, default accessory, VBT/symmetry telemetry, auto-complete set timer, and accent color"
+            "Units, theme, form demo video, default accessory, VBT/symmetry telemetry, auto-complete set timer, auto-adjust weights, and accent color"
         ))
 
         // Toggle rows: Theme, Units, Form Demo Video, VBT & Symmetry
@@ -322,6 +357,26 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             bodyContainer.postDelayed({ if (isAdded) renderBody() }, 120L)
         }
         prefsCard.addView(unitRow)
+
+        // History calendars and weekly totals start on this day (Sunday / Monday).
+        // A region default other than Sunday/Monday (e.g. Saturday) shows by name until changed.
+        val shownWeekStart = HistoryCalendar.resolveWeekStart(ui.activeUser?.weekStart)
+        val (weekRow, weekValTv) = makeLargeToggleRow("Week Starts On", weekStartLabel(shownWeekStart))
+        val weekRowState = WeekStartRow(weekValTv, shownWeekStart)
+        weekStartRow = weekRowState
+        weekRow.setOnClickListener {
+            weekRowState.value = if (weekRowState.value == Calendar.SUNDAY) Calendar.MONDAY else Calendar.SUNDAY
+            weekValTv.text = weekStartLabel(weekRowState.value)
+            // Keeps the optimistic label while saves run, then shows what is actually saved.
+            weekRowState.saving++
+            repo.setWeekStart(cardUserId, weekRowState.value) {
+                weekValTv.post {
+                    weekRowState.saving--
+                    if (weekStartRow === weekRowState) syncWeekStartRow(repo.uiStateFlow.value)
+                }
+            }
+        }
+        prefsCard.addView(weekRow)
 
         val (demoRow, demoValTv) = makeLargeToggleRow("Form Demo Video (PiP)", if (localDemoPip) "Shown" else "Hidden")
         demoRow.setOnClickListener {
@@ -393,6 +448,19 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 marginEnd = dp(4)
             }
         })
+        val (autoAdjRow, autoAdjValTv) = makeLargeToggleRow(
+            "Auto-Adjust Weights",
+            autoAdjustLabel(ui.autoAdjustWeights)
+        )
+        liveAutoAdjustTv = autoAdjValTv
+        autoAdjRow.setOnClickListener {
+            // The shown lifter's current value: the repository publishes a tap at once and the stored value
+            // again if the save fails, so the next tap always flips what is on screen
+            val enabled = !repo.uiStateFlow.value.autoAdjustWeights
+            repo.setAutoAdjustWeights(enabled)
+            autoAdjValTv.text = autoAdjustLabel(repo.uiStateFlow.value.autoAdjustWeights)
+        }
+        prefsCard.addView(autoAdjRow)
 
         // Accent Color Swatches
         prefsCard.addView(makeSectionLabel("Accent Color"))
@@ -977,6 +1045,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         renderVersionUpdateCard()
         renderScreenSleepCard()
         renderBootHandoffCard()
+        renderPreviewFeaturesCard()
         renderEmbeddedHardwareDiagnosticsCard()
         renderEmbeddedCloudSyncCard()
         renderEmbeddedExerciseCatalogCard()
@@ -1147,6 +1216,19 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             typeface = SwonalFonts.monoBold(requireContext())
             setTextColor(p.textPrimary)
         })
+        bodyContainer.addView(card)
+    }
+
+    private fun renderPreviewFeaturesCard() {
+        val card = createSurfaceCard()
+        card.addView(makeCardHeading("Preview Features", "Unfinished screens, on this kiosk only."))
+        fun onOff(value: Boolean) = if (value) "On" else "Off"
+        val (row, valueTv) = makeLargeToggleRow("Try new History", onOff(app.prefs.tryNewHistory))
+        row.setOnClickListener {
+            app.prefs.tryNewHistory = !app.prefs.tryNewHistory
+            valueTv.text = onOff(app.prefs.tryNewHistory)
+        }
+        card.addView(row)
         bodyContainer.addView(card)
     }
 

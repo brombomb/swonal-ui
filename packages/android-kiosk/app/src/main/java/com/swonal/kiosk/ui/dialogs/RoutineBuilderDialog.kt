@@ -17,6 +17,7 @@ import android.widget.Toast
 import androidx.lifecycle.lifecycleScope
 import com.swonal.kiosk.R
 import com.swonal.kiosk.model.Accessories
+import com.swonal.kiosk.model.AutoAdjust
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WorkoutBlock
@@ -45,7 +46,8 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
         var mode: String = "standard",
         var modifierPct: Int = 0,
         /** HANDLES / BAR / ROPE, or null to follow the lifter's default (then the exercise's own). */
-        var accessory: String? = null
+        var accessory: String? = null,
+        var autoWeight: Boolean = false
     )
 
     private data class DraftBlock(
@@ -92,7 +94,8 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                             targetWeightDisplay = Units.formatDisplayWeight(item.targetWeightLb, unit),
                             mode = item.mode,
                             modifierPct = item.modifierPct,
-                            accessory = Accessories.normalize(item.accessory)
+                            accessory = Accessories.normalize(item.accessory),
+                            autoWeight = item.autoWeight
                         )
                     }.toMutableList()
                 )
@@ -107,7 +110,10 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     mutableListOf(
                         DraftItem(
                             exerciseId = firstEx,
-                            targetWeightDisplay = Units.formatDisplayWeight(repo.uiStateFlow.value.weightLimits.clamp(45.0), unit)
+                            targetWeightDisplay = Units.formatDisplayWeight(
+                                repo.uiStateFlow.value.weightLimits.clamp(AutoAdjust.FIXED_DEFAULT_WEIGHT_LB), unit
+                            ),
+                            autoWeight = repo.uiStateFlow.value.autoAdjustWeights
                         )
                     )
                 } else {
@@ -171,7 +177,10 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     mutableListOf(
                         DraftItem(
                             exerciseId = defaultEx,
-                            targetWeightDisplay = Units.formatDisplayWeight(repo.uiStateFlow.value.weightLimits.clamp(45.0), unit)
+                            targetWeightDisplay = Units.formatDisplayWeight(
+                                repo.uiStateFlow.value.weightLimits.clamp(AutoAdjust.FIXED_DEFAULT_WEIGHT_LB), unit
+                            ),
+                            autoWeight = repo.uiStateFlow.value.autoAdjustWeights
                         )
                     )
                 } else {
@@ -201,7 +210,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
             footer.addView(makePillButton("Delete") {
                 AlertDialog.Builder(requireContext())
                     .setTitle("Delete '${existing.name}'?")
-                    .setMessage("This removes the saved routine from your library.")
+                    .setMessage("This removes the saved routine from your library. To only hide it from the list, use Archive in the Workout Library instead.")
                     .setPositiveButton("Delete") { _, _ ->
                         viewLifecycleOwner.lifecycleScope.launch {
                             repo.localEngine.deleteTemplate(existing.id)
@@ -377,6 +386,8 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                 }
                 itemRow.addView(nameRow)
 
+                // Sets, reps, weight, mode and % steppers: 48dp tall, the kiosk's touch-target minimum.
+                val paramHeight = dp(48)
                 val paramsRow = LinearLayout(requireContext()).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
@@ -385,36 +396,53 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     item.sets = if (item.sets >= 6) 1 else item.sets + 1
                     renderBlocks()
                 }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, dp(32), 1f).apply { marginEnd = dp(4) }
+                    layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1f).apply { marginEnd = dp(4) }
                 })
                 paramsRow.addView(makeStepperButton("${item.targetReps} reps") {
                     val steps = listOf(5, 6, 8, 10, 12, 15, 20)
                     item.targetReps = steps.firstOrNull { it > item.targetReps } ?: steps.first()
                     renderBlocks()
                 }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, dp(32), 1f).apply { marginEnd = dp(4) }
+                    layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1f).apply { marginEnd = dp(4) }
                 })
-                paramsRow.addView(makeStepperButton("${formatWeight(item.targetWeightDisplay)} $unit") {
-                    item.targetWeightDisplay = ui.weightLimits.nextRoutineWeightDisplay(item.targetWeightDisplay, unit)
+                val weightLabel = if (item.autoWeight) "AUTO" else "${formatWeight(item.targetWeightDisplay)} $unit"
+                paramsRow.addView(makeStepperButton(weightLabel) {
+                    val limits = ui.weightLimits
+                    val step = if (Units.isKg(unit)) 2.5 else 5.0
+                    // Auto-Adjust ON: AUTO -> lowest -> +step ... -> highest -> AUTO (the daemon's weight range, on
+                    // the unit's grid). OFF: numbers only (wraps back to the lowest).
+                    val offerAuto = repo.uiStateFlow.value.autoAdjustWeights
+                    when {
+                        item.autoWeight -> {
+                            item.autoWeight = false
+                            item.targetWeightDisplay = if (offerAuto) {
+                                limits.minDisplay(unit)
+                            } else {
+                                Units.formatDisplayWeight(limits.clamp(AutoAdjust.FIXED_DEFAULT_WEIGHT_LB), unit)
+                            }
+                        }
+                        offerAuto && item.targetWeightDisplay + step > limits.maxDisplay(unit) + 1e-9 -> item.autoWeight = true
+                        else -> item.targetWeightDisplay = limits.nextRoutineWeightDisplay(item.targetWeightDisplay, unit)
+                    }
                     renderBlocks()
                 }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, dp(32), 1.2f).apply { marginEnd = dp(4) }
+                    layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1.2f).apply { marginEnd = dp(4) }
                 })
                 val modes = listOf("standard", "chains", "eccentric", "spotter", "burnout", "smart_flex")
                 val modeLower = item.mode.lowercase(Locale.US)
-                val supportsModifierPct = modeLower == "chains" || modeLower == "eccentric"
+                val supportsModifierPct = Units.supportsModifierPct(modeLower)
                 paramsRow.addView(makeStepperButton(item.mode.uppercase(Locale.US)) {
                     val nextIdx = (modes.indexOf(modeLower) + 1) % modes.size
                     val nextMode = modes[nextIdx]
                     item.mode = nextMode
-                    if (nextMode == "chains" || nextMode == "eccentric") {
+                    if (Units.supportsModifierPct(nextMode)) {
                         if (item.modifierPct <= 0) item.modifierPct = 20
                     } else {
                         item.modifierPct = 0
                     }
                     renderBlocks()
                 }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, dp(32), 1.2f).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1.2f).apply {
                         if (supportsModifierPct) marginEnd = dp(4)
                     }
                 })
@@ -424,7 +452,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                         item.modifierPct = pctSteps.firstOrNull { it > item.modifierPct } ?: pctSteps.first()
                         renderBlocks()
                     }.apply {
-                        layoutParams = LinearLayout.LayoutParams(0, dp(32), 0.9f)
+                        layoutParams = LinearLayout.LayoutParams(0, paramHeight, 0.9f)
                     })
                 }
                 itemRow.addView(paramsRow)
@@ -437,7 +465,10 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     pickExercise { chosenId ->
                         blk.items += DraftItem(
                             exerciseId = chosenId,
-                            targetWeightDisplay = Units.formatDisplayWeight(repo.uiStateFlow.value.weightLimits.clamp(45.0), unit)
+                            targetWeightDisplay = Units.formatDisplayWeight(
+                                repo.uiStateFlow.value.weightLimits.clamp(AutoAdjust.FIXED_DEFAULT_WEIGHT_LB), unit
+                            ),
+                            autoWeight = repo.uiStateFlow.value.autoAdjustWeights
                         )
                         renderBlocks()
                     }
@@ -558,20 +589,21 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
         val uid = repo.uiStateFlow.value.activeUser?.id ?: return
         val blocks = draftBlocks.mapNotNull { blk ->
             val validItems = blk.items.filter { it.exerciseId.isNotBlank() }.map { item ->
-                val cleanMode = item.mode.lowercase(Locale.US)
-                val preservedModifier = if (cleanMode == "chains" || cleanMode == "eccentric") {
-                    item.modifierPct.coerceIn(0, 100)
-                } else {
-                    0
-                }
                 WorkoutBlockItem(
                     exerciseId = item.exerciseId,
                     sets = item.sets.coerceIn(1, 20),
                     targetReps = item.targetReps.coerceIn(1, 200),
                     mode = item.mode,
-                    modifierPct = preservedModifier,
-                    targetWeightLb = item.targetWeightDisplay,
-                    accessory = Accessories.normalize(item.accessory)
+                    modifierPct = Units.routineItemModifierPct(item.mode, item.modifierPct),
+                    // AUTO items store 45 lb as the first-time weight for lifters with Auto-Adjust OFF
+                    // (and for clients that don't know the flag); converted to canonical lb on save.
+                    targetWeightLb = if (item.autoWeight) {
+                        Units.formatDisplayWeight(AutoAdjust.FIXED_DEFAULT_WEIGHT_LB, unit, exact = true)
+                    } else {
+                        item.targetWeightDisplay
+                    },
+                    accessory = Accessories.normalize(item.accessory),
+                    autoWeight = item.autoWeight
                 )
             }
             if (validItems.isEmpty()) null else WorkoutBlock(blk.blockType, blk.restSeconds, validItems)

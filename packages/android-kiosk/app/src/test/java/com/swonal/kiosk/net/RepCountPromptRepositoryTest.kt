@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.sqlite.execSQL
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.model.QueuedWorkoutPayload
+import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.WorkoutBlock
@@ -28,8 +29,10 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -74,6 +77,7 @@ class RepCountPromptRepositoryTest {
     private val loggedReps = CopyOnWriteArrayList<Int>()
     /** Set once a test's failing-write trigger is installed ([assertInjectedWriteFailure]). */
     private val completionTriggerInstalled = AtomicBoolean(false)
+    private val loggedSetLogs = CopyOnWriteArrayList<kotlinx.serialization.json.JsonObject>()
     private lateinit var mockDaemon: NanoWSD
     private lateinit var localDaemon: LocalDaemonFailSafeClient
     private lateinit var repo: SwonalRepository
@@ -182,6 +186,7 @@ class RepCountPromptRepositoryTest {
             r.wsBroadcastFlow.collect { text ->
                 val obj = SwonalJson.parseToJsonElement(text).jsonObject
                 if (obj["type"]?.jsonPrimitive?.content == "set_logged") {
+                    loggedSetLogs += obj["setLog"]!!.jsonObject
                     loggedReps += obj["setLog"]!!.jsonObject["repsCompleted"]!!.jsonPrimitive.int
                 }
             }
@@ -606,6 +611,126 @@ class RepCountPromptRepositoryTest {
         assertTrue(loggedReps.isEmpty(), "the set was logged twice: $loggedReps")
     }
 
+    /**
+     * One motor frame, live: the mock daemon's socket (up, so the prompt has live telemetry) now
+     * answers its keepalive pings with it, and the repository handles it at once.
+     */
+    private fun motorFrame(on: Boolean, reps: Int = 0, lb: Double, mode: String = "standard", pct: Int = 0) {
+        wsFrames = listOf(
+            """{"type":"telemetry","weight_enabled":$on,"rep_count":$reps,"target_weight_lb":$lb,""" +
+                """"profile_mode":"$mode","modifier_pct":$pct}"""
+        )
+        if (!localDaemon.connected.value) {
+            localDaemon.start()
+            awaitTrue("daemon telemetry") { localDaemon.connected.value && localDaemon.lastLocalTelemetry.value != null }
+        }
+        repo.handleLocalTelemetryFrame(
+            TelemetryFrame(weightEnabled = on, repCount = reps, targetWeightLb = lb, profileMode = mode, modifierPct = pct)
+        )
+    }
+
+    private fun savedPref(exerciseId: String): com.swonal.kiosk.model.ExercisePref? =
+        runBlocking { repo.localEngine.getExercisePref("u-alex", exerciseId) }
+
+    @Test
+    fun `nothing counted mid-lift - the entered count is remembered with the weight that was in hand`() {
+        val exerciseId = repo.uiStateFlow.value.activeExercise!!.id
+        motorFrame(on = false, reps = 0, lb = 50.0)
+        motorFrame(on = true, reps = 0, lb = 60.0)
+        // The release for the prompt (0 counted, so the release itself remembers nothing)
+        scope.launch {
+            awaitTrue("disable sent") { disableCalls.get() >= 1 }
+            motorFrame(on = false, reps = 0, lb = 60.0)
+        }
+        repo.logCompletedSet()
+        awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
+        repo.confirmRepCount(7)
+        awaitTrue("set logged") { loggedReps.isNotEmpty() }
+        assertEquals(listOf(7), loggedReps)
+        // Free Lift memory has the lift that was in hand, with the entered count
+        awaitTrue("lift in hand remembered") { savedPref(exerciseId)?.lastReps == 7 }
+        assertEquals(60.0, savedPref(exerciseId)?.weightLb)
+    }
+
+    @Test
+    fun `the prompt records the lift when it opens - a weight loaded before the confirm is neither logged nor remembered`() {
+        val exerciseId = repo.uiStateFlow.value.activeExercise!!.id
+        motorFrame(on = false, reps = 0, lb = 50.0)
+        motorFrame(on = true, reps = 0, lb = 60.0, mode = "chains", pct = 20)
+        scope.launch {
+            awaitTrue("disable sent") { disableCalls.get() >= 1 }
+            motorFrame(on = false, reps = 0, lb = 60.0, mode = "chains", pct = 20)
+        }
+        repo.logCompletedSet()
+        awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
+        // While the prompt is open, another load reaches the motor (e.g. a weight owed after the release)
+        motorFrame(on = false, reps = 0, lb = 90.0)
+        repo.confirmRepCount(7)
+        awaitTrue("set logged") { loggedReps.isNotEmpty() }
+        awaitTrue("lift in hand remembered") { savedPref(exerciseId)?.lastReps == 7 }
+        val pref = savedPref(exerciseId)
+        assertEquals(60.0, pref?.weightLb)
+        assertEquals("chains", pref?.mode)
+        assertEquals(20, pref?.modifierPct)
+        // The set is logged at the same lift: history and memory agree
+        val setLog = loggedSetLogs.single()
+        assertEquals(60.0, setLog["weightLb"]!!.jsonPrimitive.double)
+        assertEquals("chains", setLog["mode"]!!.jsonPrimitive.content)
+        assertEquals(20, setLog["modifierPct"]!!.jsonPrimitive.int)
+    }
+
+    @Test
+    fun `prompt cancelled, Complete Set again - the lift that was in hand is still remembered`() {
+        val exerciseId = repo.uiStateFlow.value.activeExercise!!.id
+        motorFrame(on = false, reps = 0, lb = 50.0)
+        motorFrame(on = true, reps = 0, lb = 60.0)
+        scope.launch {
+            awaitTrue("disable sent") { disableCalls.get() >= 1 }
+            motorFrame(on = false, reps = 0, lb = 60.0)
+        }
+        repo.logCompletedSet()
+        awaitTrue("first ConfirmReps") { effects.count { it is KioskEffect.ConfirmReps } == 1 }
+        // Cancel (the dialog just closes), then tap Complete Set again with the weight off
+        repo.logCompletedSet()
+        awaitTrue("second ConfirmReps") { effects.count { it is KioskEffect.ConfirmReps } == 2 }
+        repo.confirmRepCount(9)
+        awaitTrue("set logged") { loggedReps.isNotEmpty() }
+        awaitTrue("lift in hand remembered") { savedPref(exerciseId)?.lastReps == 9 }
+        assertEquals(60.0, savedPref(exerciseId)?.weightLb)
+    }
+
+    @Test
+    fun `nothing counted with the weight off - the entered count is logged but nothing is remembered`() {
+        val exerciseId = repo.uiStateFlow.value.activeExercise!!.id
+        motorFrame(on = false, reps = 0, lb = 60.0)
+        repo.logCompletedSet()
+        awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
+        repo.confirmRepCount(7)
+        awaitTrue("set logged") { loggedReps.isNotEmpty() }
+        // The log queues any save before it broadcasts set_logged: drained, nothing can still land
+        runBlocking { withTimeout(5_000) { repo.awaitRememberedSavesForTest() } }
+        // No lift was seen, so there is nothing to remember
+        assertNull(savedPref(exerciseId))
+    }
+
+    @Test
+    fun `a lift released with nothing counted, then a count entered with the weight off - nothing is remembered`() {
+        val exerciseId = repo.uiStateFlow.value.activeExercise!!.id
+        motorFrame(on = false, reps = 0, lb = 50.0)
+        motorFrame(on = true, reps = 0, lb = 60.0)
+        // Let go with no rep counted: the release remembers nothing
+        motorFrame(on = false, reps = 0, lb = 60.0)
+        // Later, Complete Set with the weight already off, and a count entered: logged, but the tap released
+        // nothing in hand, so it is not remembered
+        repo.logCompletedSet()
+        awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
+        repo.confirmRepCount(7)
+        awaitTrue("set logged") { loggedReps.isNotEmpty() }
+        assertEquals(listOf(7), loggedReps)
+        runBlocking { withTimeout(5_000) { repo.awaitRememberedSavesForTest() } }
+        assertNull(savedPref(exerciseId))
+    }
+
     @Test
     fun `auto-logged reps are not logged for a step that changed before the log ran`() {
         // A single-threaded repository scope that the test can hold, so the step changes after the
@@ -677,6 +802,43 @@ class RepCountPromptRepositoryTest {
         awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
         Thread.sleep(200)
         assertEquals(listOf(5), loggedReps, "the finished workout's reps were logged into a new one")
+    }
+
+    /** Deletes the active workout, then a completion request for it arrives (e.g. the companion's complete route). */
+    private fun deleteThenComplete(sessionId: String) = runBlocking {
+        repo.localEngine.db.withDb { c ->
+            c.prepare("UPDATE workout_sessions SET deleted_at_ms = 1 WHERE id = ?").useStmt { s -> s.bindText(1, sessionId); s.step() }
+        }
+        assertEquals(null, repo.localEngine.completeSession(sessionId))
+    }
+
+    @Test
+    fun `completing a deleted active workout drops the held count`() {
+        repo.logCompletedSet(5) // first set: creates the session
+        awaitTrue("first set logged") { loggedReps == listOf(5) }
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        listOf(0 to true, 2 to true, 4 to true, 0 to false).forEach { (reps, on) ->
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = on, repCount = reps))
+        }
+        assertEquals(4, repo.setRepCountFlow.value)
+
+        // Not a completion, but the deleted workout's set ends with it.
+        deleteThenComplete(sessionId)
+        assertEquals(0, repo.setRepCountFlow.value, "the deleted workout's unlogged reps are still held")
+    }
+
+    @Test
+    fun `completing a deleted active workout closes the rep prompt`() {
+        connectWeightOff()
+        repo.logCompletedSet(5) // first set: creates the session
+        awaitTrue("first set logged") { loggedReps == listOf(5) }
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        repo.logCompletedSet()
+        awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
+
+        deleteThenComplete(sessionId)
+        // The modal prompt is told to close (it covers WEIGHT OFF).
+        awaitTrue("prompt dismissed") { effects.any { it is KioskEffect.DismissRepPrompt } }
     }
 
     @Test
@@ -2252,6 +2414,34 @@ class RepCountPromptRepositoryTest {
         } finally {
             r.insidePutBackLockedForTest = null
             r.sessionMirrorForTest = null
+            daemon.stop()
+        }
+    }
+
+    @Test
+    fun `a client's complete route for a deleted workout does not bring it back as active`() {
+        val daemon = newLocalDaemon(scope)
+        val r = newRepo(scope, daemon)
+        try {
+            val sessionId = activeWorkout(r, daemon)
+            // Deleted (a sync pull, an edit on another device) while still the shown workout.
+            runBlocking {
+                r.localDb.withDb { c ->
+                    c.prepare("UPDATE workout_sessions SET deleted_at_ms = 1 WHERE id = ?").useStmt { s ->
+                        s.bindText(1, sessionId)
+                        s.step()
+                    }
+                }
+            }
+            var result: SwonalRepository.RemoteFinish? = null
+            awaitTrue("the complete route went ahead") {
+                result = runBlocking { r.completeSessionUnlessLoaded(sessionId) }
+                result !is SwonalRepository.RemoteFinish.Refused
+            }
+            assertEquals(SwonalRepository.RemoteFinish.NotFound, result)
+            assertNull(r.localEngine.getSessionState().activeSessionId, "the deleted workout came back in the engine")
+            assertNull(r.uiStateFlow.value.sessionState.activeSessionId, "the deleted workout came back on the kiosk")
+        } finally {
             daemon.stop()
         }
     }
