@@ -67,7 +67,6 @@ import com.swonal.kiosk.ui.dialogs.CompanionQrDialog
 import com.swonal.kiosk.ui.dialogs.DiagnosticsDialog
 import com.swonal.kiosk.ui.dialogs.MusicPickerDialog
 import com.swonal.kiosk.ui.dialogs.PostWorkoutSummaryDialog
-import com.swonal.kiosk.ui.dialogs.ProfileStyleDialog
 import com.swonal.kiosk.ui.dialogs.RepCountDialog
 import com.swonal.kiosk.ui.dialogs.showRepPromptClosedNotice
 import com.swonal.kiosk.ui.dialogs.SafetyDisclaimerDialog
@@ -147,6 +146,7 @@ class MainActivity : AppCompatActivity() {
     /** Startup release of a stale daemon maintenance lock; a power action waits for it before locking. */
     private var startupLockReleaseJob: kotlinx.coroutines.Job? = null
     private var pendingAutoUpdateInfo: com.swonal.kiosk.net.AppUpdateInfo? = null
+    private var stockHandoffInProgress: Boolean = false
     private var lastObservedWeightEngaged: Boolean = false
     private var lastObservedAuthRequired: Boolean = false
 
@@ -616,44 +616,16 @@ class MainActivity : AppCompatActivity() {
                 context = this,
                 anchor = anchor,
                 palette = currentPalette,
-                onOpenProfiles = { showDialogOnce("profiles") { ProfileStyleDialog() } },
-                onOpenMenu = { showDialogOnce("app_drawer") { AppDrawerDialog() } },
-                onOpenWebPath = { path, title ->
-                    when (path) {
-                        "/settings" -> showDialogOnce("app_settings") { com.swonal.kiosk.ui.dialogs.AppSettingsDialog() }
-                        "/history" -> com.swonal.kiosk.ui.history.HistoryEntry.show(supportFragmentManager, app)
-                        "/admin" -> showDialogOnce("admin") { com.swonal.kiosk.ui.dialogs.AdminDialog() }
-                        else -> openServerWebPath(path, title)
-                    }
+                developerMode = repo.uiStateFlow.value.developerMode,
+                onOpenApplicationSettings = {
+                    showDialogOnce("app_settings") { com.swonal.kiosk.ui.dialogs.AppSettingsDialog() }
                 },
-                onCheckUpdates = {
-                    Toast.makeText(this, "Checking for updates...", Toast.LENGTH_SHORT).show()
-                    lifecycleScope.launch {
-                        when (val res = com.swonal.kiosk.net.AppUpdateManager.checkForUpdate()) {
-                            is com.swonal.kiosk.net.UpdateCheckResult.UpdateAvailable -> {
-                                showDialogOnce("app_update") {
-                                    com.swonal.kiosk.ui.dialogs.UpdateDialog.newInstance(res.info)
-                                }
-                            }
-                            is com.swonal.kiosk.net.UpdateCheckResult.UpToDate -> {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "Swonal v${res.currentVersion} is up to date ✓",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                            is com.swonal.kiosk.net.UpdateCheckResult.Error -> {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "Update check failed: ${res.message}",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        }
-                    }
-                },
+                onLaunchStockTonal = { launchStockTonalUi() },
                 onOpenBugReport = {
                     showDialogOnce("bug_report") { com.swonal.kiosk.ui.dialogs.BugReportDialog() }
+                },
+                onOpenDeveloperTools = {
+                    showDialogOnce("app_drawer") { AppDrawerDialog() }
                 },
                 onSleep = {
                     lifecycleScope.launch {
@@ -2136,6 +2108,68 @@ class MainActivity : AppCompatActivity() {
     private fun openServerWebPath(path: String, title: String = "Swonal") {
         val url = "${app.repository.uiStateFlow.value.serverUrl.trimEnd('/')}$path"
         InAppWebLauncher.open(this, url, title, currentPalette)
+    }
+
+    /**
+     * Hardware-safe handoff to Stock Tonal UI from Quick Preferences:
+     * refuses while locked, while weight is engaged, or during boot motor takeover, confirms
+     * resistance is disengaged, hands off tonal-daemon, starts the Return-to-Swonal overlay,
+     * and launches the stock Tonal package.
+     */
+    private fun launchStockTonalUi() {
+        val repo = app.repository
+        if (repo.uiStateFlow.value.authRequired) {
+            Toast.makeText(this, "Unlock Swonal before switching to Stock Tonal UI", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (repo.isWeightCurrentlyEngaged()) {
+            Toast.makeText(this, "Disengage weight before switching to Stock Tonal UI", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (stockHandoffInProgress) return
+        stockHandoffInProgress = true
+        lifecycleScope.launch {
+            try {
+                if (repo.stockHandoffBlockedByBoot()) return@launch
+                if (repo.isWeightCurrentlyEngaged()) {
+                    Toast.makeText(
+                        applicationContext,
+                        "Disengage weight before switching to Stock Tonal UI",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@launch
+                }
+                val disengaged = repo.disableWeightAndAwait()
+                if (!disengaged || repo.isWeightCurrentlyEngaged()) {
+                    Toast.makeText(
+                        applicationContext,
+                        "Could not confirm weight disengage — aborting Stock Tonal launch",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@launch
+                }
+                val switched = repo.switchToStockMode()
+                if (!switched) {
+                    Toast.makeText(
+                        applicationContext,
+                        "Stock mode handoff failed — check tonal-daemon before launching Tonal",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@launch
+                }
+                // Launch escape hatch overlay so user is never trapped in stock mode
+                com.swonal.kiosk.service.StockOverlayService.start(applicationContext)
+                if (isFinishing || isDestroyed) return@launch
+                val intent = packageManager.getLaunchIntentForPackage("com.tonal.apps.machineclient2.beta")
+                if (intent != null) {
+                    startActivity(intent)
+                } else {
+                    Toast.makeText(applicationContext, "Stock Tonal UI is not installed", Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                stockHandoffInProgress = false
+            }
+        }
     }
 
     /**
