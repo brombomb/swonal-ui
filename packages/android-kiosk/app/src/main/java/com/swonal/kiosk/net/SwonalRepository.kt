@@ -22,10 +22,12 @@ import com.swonal.kiosk.util.SecretCipher
 import com.swonal.kiosk.util.WeightOffConfirmation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -495,9 +497,11 @@ class SwonalRepository(
     }
 
     private fun handleLocalSessionCompleted(completed: WorkoutSession) {
+        // The PRs of the sets its completion saved, read once: the kiosk's summary of it lists the same ones.
+        val prRead = scope.async { workoutPrHits(completed) }
+        completedPrRead = completed.id to prRead
         scope.launch {
-            // The PRs of the sets its completion saved, as the summary lists them.
-            val sessionPrHits = workoutPrHits(completed)
+            val sessionPrHits = prRead.await()
             completedPrHitsForTest?.invoke(completed.id, sessionPrHits)
             // Partner mode: publish only the completing lifter's own PRs, as with their sets.
             val prLabels = sessionPrHits.ownedBy(completed.userId).map {
@@ -527,12 +531,33 @@ class SwonalRepository(
             val names = _uiStateFlow.value.exercises.associate { it.id to it.name }
             localDb.prEventsForSession(sessionId).filter { !it.isFirst && it.setLogId in setIds }.mapNotNull { ev ->
                 val name = names[ev.exerciseId] ?: localDb.getExerciseById(ev.exerciseId)?.name ?: return@mapNotNull null
-                PrHit(name, Units.estimateEpley1Rm(ev.weightLb, ev.reps), ev.weightLb, ev.reps, userId = ev.userId, sessionId = sessionId)
+                PrHit(name, Units.estimateEpley1Rm(ev.weightLb, ev.reps), ev.weightLb, ev.reps, userId = ev.userId)
             }
         }.getOrElse { t ->
             runCatching { android.util.Log.w("SwonalRepo", "Reading workout $sessionId's PRs failed: ${t.message}", t) }
             emptyList()
         }
+    }
+
+    /** The PR read of the workout that completed last ([handleLocalSessionCompleted]), for its summary. */
+    @Volatile
+    private var completedPrRead: Pair<String, Deferred<List<PrHit>>>? = null
+
+    /**
+     * [completed]'s PRs for the kiosk's summary: the read its publish uses, so a History edit between
+     * two reads can't make them disagree. A read of its own if another workout completed since.
+     */
+    private suspend fun completedWorkoutPrHits(completed: WorkoutSession): List<PrHit> {
+        val read = completedPrRead?.takeIf { it.first == completed.id } ?: return workoutPrHits(completed)
+        val hits = try {
+            read.second.await()
+        } catch (e: CancellationException) {
+            // The shared read was cancelled (the repository's scope ended), not this caller: read here.
+            if (!currentCoroutineContext().isActive) throw e
+            return workoutPrHits(completed)
+        }
+        if (completedPrRead === read) completedPrRead = null
+        return hits
     }
 
     /** Unit tests only: runs just before a finished workout's PRs are read ([workoutPrHits]). */
@@ -8541,7 +8566,7 @@ class SwonalRepository(
                 }
             }
             // Its PRs: those of the sets its completion saved.
-            _effectsFlow.tryEmit(KioskEffect.ShowWorkoutSummary.forOwner(completed, workoutPrHits(completed)))
+            _effectsFlow.tryEmit(KioskEffect.ShowWorkoutSummary.forOwner(completed, completedWorkoutPrHits(completed)))
         }
         afterFinishWorkoutForTest?.invoke()
     }

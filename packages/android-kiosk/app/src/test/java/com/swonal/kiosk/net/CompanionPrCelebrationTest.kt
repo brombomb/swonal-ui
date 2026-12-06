@@ -3,9 +3,11 @@ package com.swonal.kiosk.net
 import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.db.ExerciseCatalog
+import com.swonal.kiosk.db.history.editHistorySet
 import com.swonal.kiosk.db.history.prEventsForSession
 import com.swonal.kiosk.model.PrHit
 import com.swonal.kiosk.model.SetLogResponse
+import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WsInboundMessage
 import com.swonal.kiosk.ui.history.PrCelebration
 import androidx.sqlite.execSQL
@@ -21,12 +23,14 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.encodeToString
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.File
 import java.nio.file.Files
 import java.util.Collections
+import java.util.concurrent.atomic.AtomicInteger
 
 /** PR 13: a set the companion logs (embedded API) celebrates like one logged on the kiosk. */
 class CompanionPrCelebrationTest {
@@ -569,5 +573,40 @@ class CompanionPrCelebrationTest {
             // The summary and the publish list the same PRs: the completed workout's, not the late one.
             assertEquals(listOf(110.0), summary.prHits.map { it.weightLb })
             assertEquals(listOf(110.0), hits.map { it.weightLb })
+        }
+
+    @Test
+    fun `the kiosk's summary and the publish list the same PRs when History edits a set between them`() =
+        withWorkout("one-read") {
+            val published = CompletableDeferred<List<PrHit>>()
+            repo.completedPrHitsForTest = { id, hits -> if (id == sessionId) published.complete(hits) }
+            val pr = companionSet(110.0)
+            assertTrue(pr.newPr)
+            // History takes the PR set down to 90 lb (no longer a PR) once one of the workout's PR
+            // reads ran, before any other: one read of them serves both the summary and the publish.
+            val reads = AtomicInteger()
+            repo.beforeWorkoutPrReadForTest = { id ->
+                if (id == sessionId && reads.incrementAndGet() == 2) {
+                    repo.localDb.editHistorySet(pr.setLog.id, 90.0, null, activeSessionId = null)
+                }
+            }
+            val summary = kioskFinish()
+            val hits = withTimeout(10_000) { published.await() }
+            repo.beforeWorkoutPrReadForTest = null
+            assertEquals(summary.prHits, hits)
+            assertEquals(listOf(110.0), summary.prHits.map { it.weightLb })
+            assertEquals(1, reads.get(), "the workout's PRs were read more than once")
+        }
+
+    @Test
+    fun `a summary's saved PRs don't repeat its workout's id and older saved ones still load`() =
+        withWorkout("saved-summary") {
+            assertTrue(companionSet(110.0).newPr)
+            val summary = kioskFinish()
+            val saved = SwonalJson.encodeToString(summary.prHits)
+            assertTrue(!saved.contains(sessionId), "the saved PRs repeat the workout's id: $saved")
+            // A summary saved by a build that wrote it into every PR still loads.
+            val older = """[{"exerciseName":"Bench Press","oneRepMaxEst":139.3,"weightLb":110.0,"reps":8,"userId":"$alex","sessionId":"$sessionId"}]"""
+            assertEquals(listOf("Bench Press"), SwonalJson.decodeFromString<List<PrHit>>(older).map { it.exerciseName })
         }
 }
