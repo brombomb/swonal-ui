@@ -5151,6 +5151,40 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a step load for the load frames still show while another send is landing goes out again`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            // The daemon's frames keep reading 30 lb: built before it applies the 60 lb sent below.
+            coroutineScope {
+                val stream = launch {
+                    while (true) {
+                        daemonSends("""{"type":"telemetry","weight_enabled":false,"accessory":"HANDLES","target_weight_lb":30.0}""")
+                        delay(30)
+                    }
+                }
+                try {
+                    withTimeout(5_000) { while (!repo.localDaemon.hasReconciledCurrentConnection()) delay(20) }
+                    delay(200)
+                    clearCommands()
+                    ws.send(stepLoad("s1", "HANDLES", 60.0))
+                    received.awaitStepLoad("s1", "sent")
+                    withTimeout(5_000) { while (repo.telemetryFlow.value.targetWeightLb != 30.0) delay(20) }
+                    delay(100)
+                    // The Companion's newest step asks for 30 lb: the 60 lb may still land after it, so it goes out.
+                    ws.send(stepLoad("s2", "HANDLES", 30.0))
+                    received.awaitStepLoad("s2", "sent")
+                } finally {
+                    stream.cancel()
+                }
+            }
+            assertEquals(listOf("set_weight:60.0!", "set_weight:30.0!"), motorLog().filter { it.startsWith("set_weight") })
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
     fun `a newer step load or the lifter's own weight supersedes an owed step load`() = withRepo {
         startRepo()
         startRoutine()

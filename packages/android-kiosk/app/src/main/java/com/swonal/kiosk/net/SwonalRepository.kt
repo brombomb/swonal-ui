@@ -3496,9 +3496,12 @@ class SwonalRepository(
      * Whether the motor has [c] and nothing asked of it since is another load: the daemon's own last frame (the
      * local link's while it is up, else the last live one the server relayed) shows it, and so does the copy shown, which
      * [setWeight] sets as it sends. The copy alone can show a load the daemon then refused (nothing puts it back);
-     * the frame alone can predate a newer send.
+     * the frame alone can predate a newer send. A frame replaces the copy as a whole, so both can show [c] while a
+     * send of another load ([lastWeightSend], not yet retired by a frame showing it) is still landing: then the
+     * motor may end on that one, and [c] is not taken as its load. Under [weightSendLock].
      */
     private fun motorHasLoad(c: WeightCommand): Boolean {
+        if (lastWeightSend?.command?.isSameLoadAs(c) == false) return false
         val reported = (if (localDaemon.currentSocket() != null) localDaemon.lastLocalTelemetry.value else lastServerLiveFrame)
             ?: return false
         return c.isShownBy(reported) && c.isShownBy(_telemetryFlow.value)
