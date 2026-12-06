@@ -622,6 +622,26 @@ class LocalWorkoutEngine(
     suspend fun discardUnusedSession(sessionId: String) = db.discardUnusedSession(sessionId)
 
     /**
+     * The lifter of a set logged to [sessionId] without one: the active lifter, only for the active
+     * session and only while a live profile (Work In can rotate to a partner deleted since). Null
+     * otherwise: the set then belongs to the session's owner (see [logSet]).
+     */
+    suspend fun omittedSetLifter(sessionId: String, state: SharedSessionState = getSessionState()): String? =
+        state.activeUserId
+            .takeIf { state.activeSessionId == sessionId && it.isNotBlank() }
+            ?.takeIf { db.getUserById(it) != null }
+
+    /**
+     * [omittedSetLifter], or else the session's owner while a live profile: the lifter a set logged to
+     * [sessionId] without one is saved for, resolved once so a caller can check and save that same
+     * lifter. Null only if the session is missing or its owner's profile is deleted (the save then
+     * applies its own rule).
+     */
+    suspend fun setLifterForOmitted(sessionId: String): String? =
+        omittedSetLifter(sessionId)
+            ?: db.getSessionOwnerId(sessionId)?.takeIf { db.getUserById(it) != null }
+
+    /**
      * Saves a set. In partner "Work In" mode the lifter rotates to the next partner, with their
      * weight sent and the reps reset, all in here: the kiosk's own log follows that up. It rotates
      * only if the lifter who logged is still the active one, on the logged session (checked with
@@ -666,11 +686,19 @@ class LocalWorkoutEngine(
         val volumeLb = round(safeWeight * safeReps * 10.0) / 10.0
         val oneRepMaxEst = Units.estimateEpley1Rm(safeWeight, safeReps)
         val state = getSessionState()
-        val effectiveUserId = userId?.takeIf { it.isNotBlank() } ?: state.activeUserId
+        // An explicit lifter must be a live profile (the session owner included), as on the server.
+        // Without one, the active lifter applies only to the active session, and only while it is
+        // a live profile (Work In can rotate to a partner deleted since); otherwise the set belongs
+        // to the session's owner.
+        val explicitUserId = userId?.takeIf { it.isNotBlank() }
+        if (explicitUserId != null && db.getUserById(explicitUserId) == null) {
+            throw IllegalArgumentException("Unknown userId for this set")
+        }
+        val lifterUserId = explicitUserId ?: omittedSetLifter(sessionId, state)
 
         val outcome = db.insertSetAndEvaluatePr(
             sessionId = sessionId,
-            effectiveUserId = effectiveUserId,
+            lifterUserId = lifterUserId,
             exerciseId = exerciseId,
             setNumber = setNumber.coerceAtLeast(1),
             mode = mode.lowercase(Locale.US),
@@ -682,6 +710,7 @@ class LocalWorkoutEngine(
             oneRepMaxEst = oneRepMaxEst,
             plan = plan.sanitized()
         ) ?: throw IllegalArgumentException("Workout session not found: $sessionId")
+        val effectiveUserId = outcome.setLog.userId
 
         if (restSeconds > 0) {
             startRestTimerSeconds(restSeconds)

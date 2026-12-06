@@ -64,16 +64,24 @@ export interface DaemonCommandSender {
   isDaemonConnected: () => boolean;
 }
 
-const CreateUserSchema = z.object({
+const UserBaseSchema = z.object({
   name: z.string().min(1).max(40),
-  avatarColor: z.string().regex(/^#[0-9A-Fa-f]{6}$/).default('#3B82F6'),
-  accentColor: z.string().regex(/^#[0-9A-Fa-f]{6}$/).default('#00F0FF'),
-  themeMode: z.enum(['dark', 'light', 'system']).default('dark'),
-  weightUnit: z.enum(['LB', 'KG']).default('LB'),
-  preferredMusicProvider: z.string().default('spotify'),
+  avatarColor: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
+  accentColor: z.string().regex(/^#[0-9A-Fa-f]{6}$/),
+  themeMode: z.enum(['dark', 'light', 'system']),
+  weightUnit: z.enum(['LB', 'KG']),
+  preferredMusicProvider: z.string(),
 });
 
-const UpdateUserSchema = CreateUserSchema.partial();
+const CreateUserSchema = UserBaseSchema.extend({
+  avatarColor: UserBaseSchema.shape.avatarColor.default('#3B82F6'),
+  accentColor: UserBaseSchema.shape.accentColor.default('#00F0FF'),
+  themeMode: UserBaseSchema.shape.themeMode.default('dark'),
+  weightUnit: UserBaseSchema.shape.weightUnit.default('LB'),
+  preferredMusicProvider: UserBaseSchema.shape.preferredMusicProvider.default('spotify'),
+});
+
+const UpdateUserSchema = UserBaseSchema.partial();
 
 const ScheduleDaysSchema = z.array(z.number().int().min(0).max(6)).max(7);
 
@@ -397,7 +405,7 @@ const PUBLIC_USER_SELECT = {
     }
   });
 
-  const ExerciseSchema = z.object({
+  const ExerciseBaseSchema = z.object({
     name: z.string().min(1).max(80),
     // Short coaching cue shown during the set. Trimmed; null or "" clears it, leaving it out keeps it.
     notes: z
@@ -409,15 +417,15 @@ const PUBLIC_USER_SELECT = {
       .transform((v) => (v === '' ? null : v)),
     // Required on create unless muscleGroups gives it (its first entry).
     muscleGroup: z.string().min(1).max(40).optional(),
-    accessory: AccessorySchema.default('HANDLES'),
+    accessory: AccessorySchema,
     unilateral: z.boolean().optional(),
     isUnilateral: z.boolean().optional(),
-    recommendedHeight: positionValueSchema('height').default(4),
-    recommendedRotation: positionValueSchema('rotation').default(2),
-    recommendedAngle: positionValueSchema('angle').default(1),
-    allowedHeights: positionSetSchema('height').default([]),
-    allowedRotations: positionSetSchema('rotation').default([]),
-    allowedAngles: positionSetSchema('angle').default([]),
+    recommendedHeight: positionValueSchema('height'),
+    recommendedRotation: positionValueSchema('rotation'),
+    recommendedAngle: positionValueSchema('angle'),
+    allowedHeights: positionSetSchema('height'),
+    allowedRotations: positionSetSchema('rotation'),
+    allowedAngles: positionSetSchema('angle'),
     mediaUrl: SafeMediaUrlSchema.nullable().optional(),
     // Optional; left out on update = keep. muscleGroups (main one first) also sets muscleGroup, and
     // sides also sets unilateral.
@@ -426,6 +434,18 @@ const PUBLIC_USER_SELECT = {
     sides: z.enum(SIDES).optional(),
     tracking: z.enum(TRACKING).optional(),
   });
+
+  const ExerciseSchema = ExerciseBaseSchema.extend({
+    accessory: ExerciseBaseSchema.shape.accessory.default('HANDLES'),
+    recommendedHeight: ExerciseBaseSchema.shape.recommendedHeight.default(4),
+    recommendedRotation: ExerciseBaseSchema.shape.recommendedRotation.default(2),
+    recommendedAngle: ExerciseBaseSchema.shape.recommendedAngle.default(1),
+    allowedHeights: ExerciseBaseSchema.shape.allowedHeights.default([]),
+    allowedRotations: ExerciseBaseSchema.shape.allowedRotations.default([]),
+    allowedAngles: ExerciseBaseSchema.shape.allowedAngles.default([]),
+  });
+
+  const UpdateExerciseSchema = ExerciseBaseSchema.partial();
 
   router.post('/exercises', async (req, res, next) => {
     try {
@@ -510,7 +530,7 @@ const PUBLIC_USER_SELECT = {
 
   router.patch('/exercises/:id', async (req, res, next) => {
     try {
-      const parsed = ExerciseSchema.partial().parse(req.body);
+      const parsed = UpdateExerciseSchema.parse(req.body);
       const {
         isUnilateral,
         unilateral,
@@ -858,9 +878,36 @@ const PUBLIC_USER_SELECT = {
         res.status(404).json({ error: 'Workout session not found' });
         return;
       }
+      // SetLog.userId has no foreign key, so every explicitly supplied lifter (the session owner
+      // included) must be a live profile before anything is written. An omitted one falls back below.
+      const isLiveUser = async (id: string) =>
+        (await prisma.user.findFirst({ where: { id, deletedAt: null }, select: { id: true } })) !== null;
+      if (parsed.userId && !(await isLiveUser(parsed.userId))) {
+        res.status(400).json({ error: 'Unknown userId for this set' });
+        return;
+      }
 
       const activeState = sessionCoordinator.getState();
-      const effectiveUserId = parsed.userId ?? activeState.activeUserId ?? session.userId;
+      // The coordinator's active user only lifts in the coordinator's active session; a set posted
+      // to any other session without a userId belongs to that session's owner. So does one whose
+      // active user (set over the WebSocket, unchecked) is empty or isn't a live profile, and one
+      // whose active user only became active by queueing their next workout (queueWorkout switches
+      // the active user; the kiosk's queue doesn't), unless they're a work-in partner. A lifter
+      // chosen deliberately (set active, partner mode) does lift in the active session.
+      let coordinatorUserId =
+        activeState.activeSessionId === session.id && activeState.activeUserId ? activeState.activeUserId : null;
+      if (
+        coordinatorUserId &&
+        coordinatorUserId !== session.userId &&
+        sessionCoordinator.isActiveUserFromQueue() &&
+        !(activeState.partnerModeEnabled && activeState.partnerUserIds.includes(coordinatorUserId))
+      ) {
+        coordinatorUserId = null;
+      }
+      if (coordinatorUserId && coordinatorUserId !== session.userId && !(await isLiveUser(coordinatorUserId))) {
+        coordinatorUserId = null;
+      }
+      const effectiveUserId = parsed.userId || coordinatorUserId || session.userId;
       const volumeLb = Math.round(parsed.weightLb * parsed.repsCompleted * 10) / 10;
 
       const setLog = await prisma.setLog.create({
@@ -875,6 +922,7 @@ const PUBLIC_USER_SELECT = {
           volumeLb,
           rpe: parsed.rpe ?? null,
           ...setPlanColumns(parsed),
+          userId: effectiveUserId,
         },
       });
 
@@ -1099,14 +1147,20 @@ const PUBLIC_USER_SELECT = {
         totalVolumeLb: completed.totalVolume,
         setsCount: completed.setLogs.length,
       });
+      // The starter's shared workout counts only their own sets, not a work-in partner's
+      // (a set with no recorded lifter is the starter's), matching the kiosk's Nostr share.
+      const starterSets = completed.setLogs.filter((s) => s.userId == null || s.userId === completed.userId);
       void publishWorkout(completed.userId, {
         sessionId: completed.id,
         routineName: completed.template?.name ?? 'Free Lift',
-        totalVolumeLb: completed.totalVolume,
+        totalVolumeLb:
+          starterSets.length === completed.setLogs.length
+            ? completed.totalVolume
+            : starterSets.reduce((sum, s) => sum + s.volumeLb, 0),
         durationSec: completed.startedAt
           ? Math.round((Date.now() - completed.startedAt.getTime()) / 1000)
           : 0,
-        setLogs: completed.setLogs,
+        setLogs: starterSets,
       }).catch((err) => {
         console.warn('[Nostr] Auto-publish failed:', err);
       });
@@ -1188,9 +1242,10 @@ const PUBLIC_USER_SELECT = {
     try {
       const { userId, exerciseId } = req.params;
       const recentSets = await prisma.setLog.findMany({
+        // The set's own lifter (partner mode); an older set without one belongs to its session's owner.
         where: {
           exerciseId,
-          session: { userId },
+          OR: [{ userId }, { userId: null, session: { userId } }],
         },
         orderBy: { timestamp: 'desc' },
         take: OVERLOAD_RECENT_SET_COUNT,

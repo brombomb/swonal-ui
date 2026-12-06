@@ -221,7 +221,8 @@ export async function getUserStrengthHistory(params: {
   const setLogs = await prisma.setLog.findMany({
     where: {
       exerciseId: params.exerciseId,
-      session: { userId: params.userId },
+      // The set's own lifter; a set with none belongs to its session's owner.
+      OR: [{ userId: params.userId }, { userId: null, session: { userId: params.userId } }],
     },
     orderBy: { timestamp: 'desc' },
     take: params.limit ?? 10,

@@ -220,6 +220,47 @@ describe('SetLog plan fields through the API and sync', () => {
     const bundle = (await (await fetch(`${baseUrl}/api/sync/restore-bundle`, { method: 'POST' })).json()) as Wire;
     expect(bundle.setLogs.find((l) => l.id === withPlan)).toMatchObject({ targetReps: 12, stepIndex: 3 });
   });
+
+  // SetLog.userId (the set's own lifter) and the plan arrived in separate changes; a set carries both.
+  const partnerId = DEFAULT_USERS.USER_TWO_ID;
+  const bothPlan = { targetReps: 10, targetWeightLb: 55, blockIndex: 1, stepIndex: 4 };
+
+  it("a work-in partner's routine set stores both its lifter and its plan", async () => {
+    const sid = await newSession();
+    const { setLog } = await logSet(sid, { userId: partnerId, ...bothPlan });
+    expect(setLog).toMatchObject({ userId: partnerId, ...bothPlan });
+    expect(await prisma.setLog.findUniqueOrThrow({ where: { id: setLog.id as string } })).toMatchObject({
+      userId: partnerId,
+      ...bothPlan,
+    });
+  });
+
+  it('a pushed set with both a lifter and a plan round-trips through pull and restore-bundle', async () => {
+    const sid = `lifter-plan-sess-${Date.now()}`;
+    sessionIds.push(sid);
+    const setId = `lifter-plan-set-${Date.now()}`;
+    expect((await push([syncSet(setId, sid, { userId: partnerId, ...bothPlan })], sid)).acceptedCounts.setLogs).toBe(1);
+    expect(await prisma.setLog.findUniqueOrThrow({ where: { id: setId } })).toMatchObject({ userId: partnerId, ...bothPlan });
+
+    type Wire = { setLogs: Array<Record<string, unknown>> };
+    const pull = (await (await fetch(`${baseUrl}/api/sync/pull`)).json()) as Wire;
+    expect(pull.setLogs.find((l) => l.id === setId)).toMatchObject({ userId: partnerId, ...bothPlan });
+    const bundle = (await (await fetch(`${baseUrl}/api/sync/restore-bundle`, { method: 'POST' })).json()) as Wire;
+    expect(bundle.setLogs.find((l) => l.id === setId)).toMatchObject({ userId: partnerId, ...bothPlan });
+  });
+
+  it('a set first pushed with a plan but no lifter takes the lifter from a later push and keeps its plan', async () => {
+    const sid = `plan-then-lifter-sess-${Date.now()}`;
+    sessionIds.push(sid);
+    const setId = `plan-then-lifter-set-${Date.now()}`;
+    // A kiosk with the plan change but not the lifter change pushes no userId.
+    await push([syncSet(setId, sid, bothPlan)], sid);
+    expect(await prisma.setLog.findUniqueOrThrow({ where: { id: setId } })).toMatchObject({ userId: null, ...bothPlan });
+    // After it updates, a push of the same set names the lifter (a kiosk with only the lifter change
+    // would send no plan keys): the stored lifter is filled in and the plan stays.
+    await push([syncSet(setId, sid, { userId: partnerId })], sid);
+    expect(await prisma.setLog.findUniqueOrThrow({ where: { id: setId } })).toMatchObject({ userId: partnerId, ...bothPlan });
+  });
 });
 
 describe('setPlanForStep (web kiosk)', () => {

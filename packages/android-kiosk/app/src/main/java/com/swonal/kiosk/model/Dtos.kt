@@ -645,8 +645,13 @@ data class PrHit(
     val exerciseName: String,
     val oneRepMaxEst: Double,
     val weightLb: Double,
-    val reps: Int
+    val reps: Int,
+    /** Who set it (partner mode collects several lifters' PRs in one session); "" = unknown. */
+    val userId: String = ""
 )
+
+/** The PRs [userId] set themself; a hit with no recorded lifter counts as theirs. */
+fun List<PrHit>.ownedBy(userId: String): List<PrHit> = filter { it.userId.isEmpty() || it.userId == userId }
 
 /**
  * Field on set_weight / set_accessory: the daemon refuses the load if the weight is engaged, or its

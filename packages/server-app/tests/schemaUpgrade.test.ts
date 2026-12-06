@@ -5,7 +5,7 @@ import path from 'path';
 import { PrismaClient } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CATALOG_EXERCISES, reconcileExerciseCatalog } from '../src/server/services/exerciseCatalog';
-import { ensureExerciseColumns } from '../src/server/services/schemaUpgrade';
+import { ensureExerciseColumns, ensureSetLogColumns, runStartupSchemaUpgrades } from '../src/server/services/schemaUpgrade';
 
 const SERVER_DIR = path.resolve(__dirname, '..');
 const ADDED = ['catalogKey', 'catalogRev', 'catalogHash', 'catalogAppliedAt', 'muscleGroups', 'place', 'sides', 'tracking'];
@@ -26,6 +26,7 @@ describe('Exercise columns added at startup (no prisma db push)', () => {
     // Back to the Exercise table an older release created.
     await db.$executeRawUnsafe('DROP INDEX "Exercise_catalogKey_idx"');
     for (const c of ADDED) await db.$executeRawUnsafe(`ALTER TABLE "Exercise" DROP COLUMN "${c}"`);
+    await db.$executeRawUnsafe('ALTER TABLE "SetLog" DROP COLUMN "userId"');
     await db.$executeRawUnsafe(
       `INSERT INTO "Exercise" ("id", "name", "muscleGroup", "unilateral", "updatedAt") VALUES ('old-row', 'Old Row', 'Back', 1, 1000)`
     );
@@ -50,6 +51,11 @@ describe('Exercise columns added at startup (no prisma db push)', () => {
       catalogKey: null,
     });
     expect(await ensureExerciseColumns(db)).toEqual([]);
+  });
+
+  it('adds SetLog.userId once', async () => {
+    expect(await ensureSetLogColumns(db)).toBe(true);
+    expect(await ensureSetLogColumns(db)).toBe(false);
   });
 
   it('leaves nothing for `prisma db push` to change', () => {
@@ -84,4 +90,138 @@ describe('Exercise columns added at startup (no prisma db push)', () => {
     const result = await reconcileExerciseCatalog(db, { log: { log: () => {}, warn: () => {} } });
     expect(result).toMatchObject({ inserted: CATALOG_EXERCISES.length, errors: [] });
   });
+});
+
+// HTTP and MCP stdio can start together on an old database: both see SetLog.userId missing.
+describe('ensureSetLogColumns when another process adds the column first', () => {
+  const racingClient = (columnAfterFailure: boolean) => {
+    let altered = false;
+    return {
+      $queryRawUnsafe: async () => [{ name: 'id' }, ...(altered && columnAfterFailure ? [{ name: 'userId' }] : [])],
+      $executeRawUnsafe: async () => {
+        altered = true;
+        throw new Error('duplicate column name: userId');
+      },
+    } as unknown as PrismaClient;
+  };
+
+  it('counts the column as added by the other process', async () => {
+    expect(await ensureSetLogColumns(racingClient(true), () => {})).toBe(false);
+  });
+
+  it('rethrows when the column is still missing', async () => {
+    await expect(ensureSetLogColumns(racingClient(false), () => {})).rejects.toThrow('duplicate column name');
+  });
+});
+
+// Both entry points (HTTP and MCP stdio) run these; a SetLog failure must stop startup in both.
+describe('runStartupSchemaUpgrades', () => {
+  const failingClient = (failOn: 'Exercise' | 'WorkoutTemplate' | 'SetLog') =>
+    ({
+      $queryRawUnsafe: async (sql: string) => {
+        if (sql.includes(`"${failOn}"`)) throw new Error(`locked: ${failOn}`);
+        return [{ name: 'id' }];
+      },
+      $executeRawUnsafe: async () => 0,
+    }) as unknown as PrismaClient;
+  const quiet = () => {};
+
+  it('rethrows a failed SetLog upgrade', async () => {
+    await expect(runStartupSchemaUpgrades(failingClient('SetLog'), quiet, quiet)).rejects.toThrow('locked: SetLog');
+  });
+
+  it('rethrows a failed SetLog plan-column upgrade too (set reads and writes need those columns as well)', async () => {
+    const client = {
+      $queryRawUnsafe: async (sql: string) => (sql.includes('"SetLog"') ? [{ name: 'id' }, { name: 'userId' }] : [{ name: 'id' }]),
+      $executeRawUnsafe: async (sql: string) => {
+        if (sql.includes('"SetLog"')) throw new Error('database is locked');
+        return 0;
+      },
+    } as unknown as PrismaClient;
+    const errors: string[] = [];
+    await expect(runStartupSchemaUpgrades(client, quiet, (m) => errors.push(m))).rejects.toThrow('database is locked');
+    expect(errors).toEqual(['[schema] adding SetLog columns failed; not starting:']);
+  });
+
+  it('logs a failed Exercise upgrade and carries on to SetLog', async () => {
+    const errors: string[] = [];
+    const client = failingClient('Exercise');
+    await expect(runStartupSchemaUpgrades(client, quiet, (m) => errors.push(m))).resolves.toBeUndefined();
+    expect(errors).toEqual(['[schema] adding Exercise columns failed:']);
+  });
+
+  it('logs a failed WorkoutTemplate upgrade and carries on to SetLog', async () => {
+    const errors: string[] = [];
+    const client = failingClient('WorkoutTemplate');
+    await expect(runStartupSchemaUpgrades(client, quiet, (m) => errors.push(m))).resolves.toBeUndefined();
+    expect(errors).toEqual(['[schema] adding WorkoutTemplate columns failed:']);
+  });
+});
+
+// SetLog.userId and the plan columns came in separate changes, so an install can update from a
+// database with either, both or neither. Each must end with every SetLog column, its rows intact,
+// and nothing left for `prisma db push` to change.
+describe('SetLog columns from a database with the lifter column, the plan columns, both or neither', () => {
+  const PLAN = ['targetReps', 'targetWeightLb', 'blockIndex', 'stepIndex'];
+  let tmpDir: string;
+  let template: string;
+
+  beforeAll(async () => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'swonal-setlog-cols-'));
+    template = path.join(tmpDir, 'template.db');
+    const url = `file:${template}`;
+    execSync('npx prisma db push --skip-generate', { cwd: SERVER_DIR, env: { ...process.env, DATABASE_URL: url }, stdio: 'ignore' });
+    const db = new PrismaClient({ datasources: { db: { url } } });
+    await db.$executeRawUnsafe(`INSERT INTO "User" ("id", "name", "updatedAt") VALUES ('owner', 'Owner', 1000), ('partner', 'Partner', 1000)`);
+    await db.$executeRawUnsafe(
+      `INSERT INTO "Exercise" ("id", "name", "muscleGroup", "updatedAt") VALUES ('ex', 'Press', 'Chest', 1000)`
+    );
+    await db.$executeRawUnsafe(`INSERT INTO "WorkoutSession" ("id", "userId", "updatedAt") VALUES ('sess', 'owner', 1000)`);
+    await db.$executeRawUnsafe(
+      `INSERT INTO "SetLog" ("id", "sessionId", "exerciseId", "setNumber", "weightLb", "repsCompleted", "volumeLb", "updatedAt", "userId", "targetReps", "targetWeightLb", "blockIndex", "stepIndex")
+       VALUES ('set', 'sess', 'ex', 1, 50, 9, 450, 1000, 'partner', 10, 55, 1, 4)`
+    );
+    await db.$disconnect();
+  }, 60_000);
+
+  afterAll(() => {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  });
+
+  const cases: Array<[label: string, drop: string[], expected: Record<string, unknown>]> = [
+    ['the plan columns only (no lifter)', ['userId'], { userId: null, targetReps: 10, stepIndex: 4 }],
+    ['the lifter column only (no plan)', PLAN, { userId: 'partner', targetReps: null, stepIndex: null }],
+    ['neither', ['userId', ...PLAN], { userId: null, targetReps: null, stepIndex: null }],
+    ['both', [], { userId: 'partner', targetReps: 10, stepIndex: 4 }],
+  ];
+
+  it.each(cases)('from %s', async (label, drop, expected) => {
+    const file = path.join(tmpDir, `${label.replace(/\W+/g, '-')}.db`);
+    fs.copyFileSync(template, file);
+    const url = `file:${file}`;
+    const db = new PrismaClient({ datasources: { db: { url } } });
+    try {
+      for (const c of drop) await db.$executeRawUnsafe(`ALTER TABLE "SetLog" DROP COLUMN "${c}"`);
+      const logged: string[] = [];
+      await runStartupSchemaUpgrades(db, (m) => logged.push(m), () => {});
+      const cols = (await db.$queryRawUnsafe<Array<{ name: string }>>('PRAGMA table_info("SetLog")')).map((c) => c.name);
+      expect(cols).toEqual(expect.arrayContaining(['userId', ...PLAN]));
+      if (drop.length === 0) expect(logged.filter((m) => m.includes('SetLog'))).toEqual([]);
+      // A different query text from any before the upgrade, so no statement prepared for the old columns is reused.
+      const row = await db.setLog.findUniqueOrThrow({ where: { id: 'set' } });
+      expect(row).toMatchObject({ weightLb: 50, repsCompleted: 9, ...expected });
+      // Running it again changes nothing.
+      const again: string[] = [];
+      await runStartupSchemaUpgrades(db, (m) => again.push(m), () => {});
+      expect(again.filter((m) => m.includes('SetLog'))).toEqual([]);
+    } finally {
+      await db.$disconnect();
+    }
+    expect(() =>
+      execSync(`npx prisma migrate diff --from-url "${url}" --to-schema-datamodel prisma/schema.prisma --exit-code`, {
+        cwd: SERVER_DIR,
+        stdio: 'pipe',
+      })
+    ).not.toThrow();
+  }, 60_000);
 });

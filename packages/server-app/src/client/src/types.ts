@@ -95,6 +95,8 @@ export interface SetLogEntry {
   repsCompleted: number;
   volumeLb: number;
   rpe?: number | null;
+  /** The set's own lifter (partner mode); null for an older set = the session's owner. */
+  userId?: string | null;
   /** The routine's plan for this set; null for a free lift or a set logged before these existed. */
   targetReps?: number | null;
   targetWeightLb?: number | null;

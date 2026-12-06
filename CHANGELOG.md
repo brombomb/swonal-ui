@@ -2,6 +2,43 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.16.1](https://github.com/brombomb/swonal-ui/compare/v2.16.0...v2.16.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **kiosk,server-app:** record the lifter on each set ([#132](https://github.com/brombomb/swonal-ui/issues/132)) ([ac70a2a](https://github.com/brombomb/swonal-ui/commit/ac70a2a42ec18023bd093861f548cd65b41bac47))
+* **kiosk:** keep and edit the Smart Flex percentage in the routine builder ([#153](https://github.com/brombomb/swonal-ui/issues/153)) ([216e4e6](https://github.com/brombomb/swonal-ui/commit/216e4e6040ca7610b15ce5891e26cbe4f5ad54e9))
+
+## [2.16.0](https://github.com/brombomb/swonal-ui/compare/v2.15.0...v2.16.0) (2026-12-06)
+
+
+### New Features
+
+* **daemon:** restart tonal-daemon if it exits ([#93](https://github.com/brombomb/swonal-ui/issues/93)) ([6c692cf](https://github.com/brombomb/swonal-ui/commit/6c692cf001b9e3d8ce47112f3d2e93ebe459e5df))
+
+
+### Bug Fixes
+
+* **kiosk:** tell the lifter when a phone's set log ends their live set ([#162](https://github.com/brombomb/swonal-ui/issues/162)) ([d436626](https://github.com/brombomb/swonal-ui/commit/d436626ec5d9c200237f46665056244a46a03a08))
+
+## [2.15.0](https://github.com/brombomb/swonal-ui/compare/v2.14.0...v2.15.0) (2026-12-05)
+
+
+### New Features
+
+* archive routines and sort the routine list (newest, recently done, A-Z) ([#156](https://github.com/brombomb/swonal-ui/issues/156)) ([e965111](https://github.com/brombomb/swonal-ui/commit/e96511144d95c4ef0ef1f78782a753091e2521e0))
+* **kiosk,server-app:** Auto-Adjust Weights and AUTO routine weight ([#75](https://github.com/brombomb/swonal-ui/issues/75)) ([86d641c](https://github.com/brombomb/swonal-ui/commit/86d641c94ba2a7e86b448a7595ef2c8b0f506ad1))
+* **kiosk:** new History screen shell behind a "Try new History" switch ([#134](https://github.com/brombomb/swonal-ui/issues/134)) ([453f682](https://github.com/brombomb/swonal-ui/commit/453f68218173de8264d8201b4bda04cc7189a53f))
+* **server-app:** MCP get_workout_history with new records, next-weight hint and effort ([#151](https://github.com/brombomb/swonal-ui/issues/151)) ([f3e9b0f](https://github.com/brombomb/swonal-ui/commit/f3e9b0f71d6de5556af349a6cff334265ae7924c))
+
+
+### Bug Fixes
+
+* **catalog:** seven moves use the attachment a Tonal uses; add Barbell Bench Press ([#152](https://github.com/brombomb/swonal-ui/issues/152)) ([b05722a](https://github.com/brombomb/swonal-ui/commit/b05722a09b63dedc393a8b7ee0b1500900e3b7b7))
+* **ci:** trigger PR auto-labeler via workflow_run instead of pull_request_target ([b04af6c](https://github.com/brombomb/swonal-ui/commit/b04af6cb6c0cdaefb9613c9c7b795070f76b52ec))
+* **server-app:** lower the companion's base weight for Smart Flex too ([#154](https://github.com/brombomb/swonal-ui/issues/154)) ([d0f3d91](https://github.com/brombomb/swonal-ui/commit/d0f3d91d4a811d0c5083aa6abd71f803d81dff8f))
+
 ## [2.14.0](https://github.com/brombomb/swonal-ui/compare/v2.13.0...v2.14.0) (2026-12-05)
 
 

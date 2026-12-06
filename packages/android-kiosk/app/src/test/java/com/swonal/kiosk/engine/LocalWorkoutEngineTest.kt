@@ -563,6 +563,64 @@ class LocalWorkoutEngineTest {
     }
 
     @Test
+    fun `a set without a lifter goes to the active lifter only in the active session`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val (alex, taylor) = engine.listUsers().let { it[0] to it[1] }
+        val bench = engine.getAppState(daemonConnected = true).exercises.first { it.name == "Bench Press" }
+        val alexSession = engine.createSession(alex.id, templateId = null)
+        engine.setActiveUser(taylor.id)
+        val taylorSession = engine.createSession(taylor.id, templateId = null)
+        assertEquals(taylorSession.id, engine.getSessionState().activeSessionId)
+
+        // Posted to Alex's older session: Taylor being active doesn't make it Taylor's set.
+        val toAlex = engine.logSet(alexSession.id, null, bench.id, 1, "standard", 0, 50.0, 5, null, 0)
+        assertEquals(alex.id, toAlex.setLog.userId)
+        // The active session takes the active lifter; an explicit partner lifter is kept.
+        val toTaylor = engine.logSet(taylorSession.id, null, bench.id, 1, "standard", 0, 40.0, 5, null, 0)
+        assertEquals(taylor.id, toTaylor.setLog.userId)
+        val partner = engine.logSet(alexSession.id, taylor.id, bench.id, 2, "standard", 0, 40.0, 5, null, 0)
+        assertEquals(taylor.id, partner.setLog.userId)
+
+        val stored = db.getSessionWithLogs(alexSession.id)!!.setLogs.associate { it.id to it.userId }
+        assertEquals(mapOf(toAlex.setLog.id to alex.id, partner.setLog.id to taylor.id), stored)
+
+        // An explicit lifter must be a live profile, as on the server: unknown or deleted is refused
+        // before anything is written.
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { engine.logSet(alexSession.id, "no-such-user", bench.id, 3, "standard", 0, 40.0, 5, null, 0) }
+        }
+        assertTrue(engine.deleteUser(taylor.id))
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { engine.logSet(alexSession.id, taylor.id, bench.id, 3, "standard", 0, 40.0, 5, null, 0) }
+        }
+        assertEquals(2, db.getSessionWithLogs(alexSession.id)!!.setLogs.size)
+    }
+
+    @Test
+    fun `a set without a lifter never goes to a deleted partner Work In rotated to`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val (alex, taylor) = engine.listUsers().let { it[0] to it[1] }
+        val bench = engine.getAppState(daemonConnected = true).exercises.first { it.name == "Bench Press" }
+        engine.setActiveUser(alex.id)
+        val session = engine.createSession(alex.id, templateId = null)
+        engine.setPartnerMode(true, listOf(alex.id, taylor.id))
+        // Taylor is deleted while not active; the Work In list still names them.
+        assertTrue(engine.deleteUser(taylor.id))
+        assertEquals(alex.id, engine.getSessionState().activeUserId)
+
+        // Alex's set (no lifter given) is Alex's, and rotation then makes the deleted Taylor active.
+        val first = engine.logSet(session.id, null, bench.id, 1, "standard", 0, 50.0, 5, null, 0)
+        assertEquals(alex.id, first.setLog.userId)
+        assertEquals(taylor.id, engine.getSessionState().activeUserId)
+
+        // The next set without a lifter is not recorded as the deleted profile: it is the owner's.
+        val second = engine.logSet(session.id, null, bench.id, 2, "standard", 0, 50.0, 5, null, 0)
+        assertEquals(alex.id, second.setLog.userId)
+        val stored = db.getSessionWithLogs(session.id)!!.setLogs.map { it.userId }
+        assertEquals(listOf(alex.id, alex.id), stored)
+    }
+
+    @Test
     fun `exercise prefs are stored per lifter and per exercise and upsert in place`() = runBlocking {
         engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
         val state = engine.getAppState(daemonConnected = true)

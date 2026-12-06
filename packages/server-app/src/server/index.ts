@@ -30,8 +30,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { prisma } from './db';
 import { seedDatabase } from '../../prisma/seed';
 import { reconcileExerciseCatalog } from './services/exerciseCatalog';
-import { ensureExerciseColumns, ensureTemplateColumns } from './services/schemaUpgrade';
-import { ensureSetLogPlanColumns } from './setPlan';
+import { runStartupSchemaUpgrades } from './services/schemaUpgrade';
 import { createSwonalMcpServer, clearPendingQueuedWorkout, getPendingQueuedWorkout } from './mcp/mcpServer';
 import { UnknownExerciseError, unknownExerciseErrorBody } from './services/exerciseValidation';
 import { musicRegistry } from './music/Registry';
@@ -91,27 +90,9 @@ export async function createSwonalServer(
 ): Promise<SwonalServerHandle> {
   const serverConfig = getServerConfig();
 
-  // Existing installs that skipped `prisma db push`: add the newer Exercise columns first.
-  try {
-    await ensureExerciseColumns(prisma);
-  } catch (err) {
-    console.error('[schema] adding Exercise columns failed:', err);
-  }
-  try {
-    await ensureTemplateColumns(prisma);
-  } catch (err) {
-    console.error('[schema] adding WorkoutTemplate columns failed:', err);
-  }
-  // Same for the SetLog plan columns. A failure (e.g. a locked database) is logged, not fatal: until
-  // the columns exist, reads of full set logs fail, and the next start adds them.
-  try {
-    const addedPlanColumns = await ensureSetLogPlanColumns(prisma);
-    if (addedPlanColumns.length > 0) {
-      console.log(`[db] added SetLog columns: ${addedPlanColumns.join(', ')}`);
-    }
-  } catch (err) {
-    console.error('[db] adding SetLog plan columns failed:', err);
-  }
+  // Existing installs that skipped `prisma db push`: add the newer columns first. A failed SetLog
+  // upgrade throws, so the server doesn't start serving set writes that would fail.
+  await runStartupSchemaUpgrades(prisma);
 
   // Bring built-in exercises up to date with packages/catalog on every start (idempotent).
   // A failure is logged, not fatal: the server still runs on the exercises it already has.
