@@ -204,6 +204,7 @@ jobs:
     concurrency:
       group: docker-publish-ghcr
       cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
       packages: write
@@ -252,7 +253,7 @@ jobs:
               esac
               ;;
             *)
-              if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_PUBLISH_LATEST" = "true" ]; then
+              if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$REF" = "refs/heads/main" ] && [ "$INPUT_PUBLISH_LATEST" = "true" ]; then
                 IS_LATEST=true
               fi
               ;;
