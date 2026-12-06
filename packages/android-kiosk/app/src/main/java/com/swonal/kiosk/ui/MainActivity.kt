@@ -8,6 +8,7 @@ import android.graphics.Outline
 import android.graphics.drawable.ClipDrawable
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.graphics.drawable.LayerDrawable
 import android.media.AudioManager
 import android.os.Bundle
@@ -511,7 +512,11 @@ class MainActivity : AppCompatActivity() {
         binding.tvVoiceControl.text = if (inlineVoiceLoading) "..." else "Voice"
         // The top-bar speaker button (audio layout "Speaker button") shows when Voice is listening.
         val listening = inlineVoiceActive && !inlineVoiceLoading
-        binding.btnAudioControls.background = if (listening) p.successPillDrawable(d, 12f) else p.elevatedPillDrawable(d, 12f)
+        // Inset 4dp: a 48dp touch target that looks like the 40dp top-bar buttons beside it.
+        binding.btnAudioControls.background = InsetDrawable(
+            if (listening) p.successPillDrawable(d, 12f) else p.elevatedPillDrawable(d, 12f),
+            (4 * d).toInt()
+        )
         binding.ivAudioControls.setColorFilter(if (listening) p.successText else p.accentInk)
     }
 
@@ -789,9 +794,15 @@ class MainActivity : AppCompatActivity() {
             showDialogOnce("diagnostics") { DiagnosticsDialog() }
         }
         binding.btnAudioControls.setOnClickListener { anchor ->
-            // Only with the weight off: it closes as the weight comes on, so it is never up mid-set.
-            if (audioPopup?.isShowing != true && repo.isWeightCurrentlyEngaged()) {
-                Toast.makeText(this, "Turn the weight off to change the volume", Toast.LENGTH_SHORT).show()
+            // Only while live telemetry confirms the weight off: it closes as the weight comes on,
+            // so it is never up mid-set.
+            if (audioPopup?.isShowing != true && !repo.workoutScreenMayChange()) {
+                val msg = if (repo.isWeightCurrentlyEngaged()) {
+                    "Turn the weight off to change the volume"
+                } else {
+                    "Waiting for the Tonal to report the weight off"
+                }
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                 return@setOnClickListener
             }
             syncDeviceVolumeSlider()
@@ -1440,8 +1451,8 @@ class MainActivity : AppCompatActivity() {
         val p = currentPalette
         val d = resources.displayMetrics.density
 
-        // 2b. The lifter's workout-screen layout (applied only while the weight is off)
-        syncWorkoutLayout(ui, telemetry.weightEnabled || app.repository.isWeightCurrentlyEngaged())
+        // 2b. The lifter's workout-screen layout (applied only while live telemetry confirms the weight off)
+        syncWorkoutLayout(ui, !telemetry.weightEnabled && app.repository.workoutScreenMayChange())
 
         // 3. Household Profile Pills
         val usersKey = ui.users.joinToString("|") { "${it.id}:${it.name}:${it.accentColor}" } +
@@ -1695,20 +1706,24 @@ class MainActivity : AppCompatActivity() {
      * Offers the lifter's layout to [layoutGate] and, if it changed, lays the optional cards out
      * again. Only hides or shrinks optional cards ([WorkoutCard]); returns true when it changed.
      */
-    private fun syncWorkoutLayout(ui: KioskUiState, weightEngaged: Boolean): Boolean {
-        if (!layoutGate.offer(ui.workoutLayout, weightEngaged)) return false
+    private fun syncWorkoutLayout(ui: KioskUiState, mayChange: Boolean): Boolean {
+        if (!layoutGate.offer(ui.workoutLayout, weightEngaged = !mayChange)) return false
         applyWorkoutLayout(layoutGate.applied)
         return true
     }
 
-    /** Per telemetry frame: closes the audio popup while the weight is on, applies a held layout once it is off. */
+    /**
+     * Per telemetry frame: closes the audio popup while the weight is on, applies a held layout once
+     * live telemetry confirms the weight off ([com.swonal.kiosk.net.SwonalRepository.workoutScreenMayChange]).
+     */
     private fun onWeightObserved(engagedNow: Boolean) {
         if (engagedNow) {
             if (audioPopup?.isShowing == true) audioPopup?.dismiss()
         } else if (layoutGate.pending != null) {
             val repo = app.repository
+            if (!repo.workoutScreenMayChange()) return
             val ui = repo.uiStateFlow.value
-            if (syncWorkoutLayout(ui, weightEngaged = false)) renderDiscreteUiState(ui, repo.telemetryFlow.value)
+            if (syncWorkoutLayout(ui, mayChange = true)) renderDiscreteUiState(ui, repo.telemetryFlow.value)
         }
     }
 

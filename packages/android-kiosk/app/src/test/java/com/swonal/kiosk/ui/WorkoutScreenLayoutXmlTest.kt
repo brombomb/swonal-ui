@@ -67,6 +67,17 @@ class WorkoutScreenLayoutXmlTest {
     }
 
     @Test
+    fun `the speaker button is a 48dp touch target that keeps the top bar's height`() {
+        val btn = byId("btnAudioControls") ?: error("no btnAudioControls")
+        fun dp(attr: String): Int = btn.getAttribute(attr).ifEmpty { "0dp" }.removeSuffix("dp").toInt()
+        assertTrue(dp("android:layout_width") >= 48, "speaker button narrower than 48dp")
+        assertTrue(dp("android:layout_height") >= 48, "speaker button shorter than 48dp")
+        // The other top-bar buttons are 40dp tall: the extra height must not grow the bar.
+        val footprint = dp("android:layout_height") + dp("android:layout_marginTop") + dp("android:layout_marginBottom")
+        assertTrue(footprint <= 40, "speaker button makes the top bar taller ($footprint dp)")
+    }
+
+    @Test
     fun `optional cards sit outside the safety spine`() {
         // A card's views must not contain a spine view, or hiding the card would hide it too.
         WorkoutCard.values().forEach { card ->

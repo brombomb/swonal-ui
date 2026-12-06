@@ -2892,6 +2892,16 @@ class SwonalRepository(
     }
 
     /**
+     * Whether the workout screen may change under the lifter now: re-lay out its optional cards
+     * (a lifter's Workout Screen layout) or open the audio popup. Only while live telemetry confirms
+     * the weight off ([isWeightConfirmedOff]: before the first frame, or with no live source, the
+     * default frame's "off" says nothing about the motor), that "off" can speak for the motor
+     * ([weightOffUnvouched]), and no engage request is still unresolved ([loadBlockedNow]).
+     */
+    fun workoutScreenMayChange(nowMs: Long = monotonicNowMs()): Boolean =
+        isWeightConfirmedOff() && !weightOffUnvouched() && !loadBlockedNow(nowMs)
+
+    /**
      * Explicit idempotent engage/disengage:
      * - If either server or local telemetry reports engaged -> ALWAYS disengage immediately (zero debounce)
      * - If idle -> requires unlocked auth, acknowledged safetyEvent, and 350ms enable debounce, then sends `enable_weight`
@@ -8286,12 +8296,28 @@ class SwonalRepository(
         _uiStateFlow.update { it.copy(coachAction = null) }
     }
 
+    /**
+     * Stores the AI coach settings and publishes them to [KioskUiState.coachConfig] at once, so the
+     * coach bar and the Workout Screen card's coach row follow a save without waiting for a refresh.
+     * Every place that saves them (Settings, the embedded API, [saveCoachConfig]) goes through here.
+     */
+    suspend fun updateCoachConfig(
+        provider: String? = null,
+        model: String? = null,
+        apiKey: String? = null,
+        baseUrl: String? = null,
+        clearApiKey: Boolean = false
+    ): CoachConfig {
+        val cfg = localAiCoach.setConfig(provider = provider, model = model, apiKey = apiKey, baseUrl = baseUrl, clearApiKey = clearApiKey)
+        _uiStateFlow.update { it.copy(coachConfig = cfg) }
+        return cfg
+    }
+
     fun saveCoachConfig(provider: String, model: String, apiKey: String?, baseUrl: String?) {
         if (_uiStateFlow.value.authRequired) return
         scope.launch {
-            runCatching { localAiCoach.setConfig(provider = provider, model = model, apiKey = apiKey, baseUrl = baseUrl) }
-                .onSuccess { cfg ->
-                    _uiStateFlow.update { it.copy(coachConfig = cfg) }
+            runCatching { updateCoachConfig(provider = provider, model = model, apiKey = apiKey, baseUrl = baseUrl) }
+                .onSuccess {
                     notifyDirtySync()
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage("AI Coach settings saved"))
                 }

@@ -829,7 +829,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             val baseUrl = baseUrlInput.text.toString().trim()
             viewLifecycleOwner.lifecycleScope.launch {
                 runCatching {
-                    repo.localAiCoach.setConfig(
+                    repo.updateCoachConfig(
                         provider = prov,
                         apiKey = key,
                         model = model,
