@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Path
+import android.text.TextUtils
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -336,16 +337,19 @@ class ExerciseChartView(context: Context, private val palette: SwonalPalette) : 
                 downY = event.y
                 scrubbing = false
                 moved = false
+                // Hold the gesture until it's classified: otherwise a first MOVE past the slop on both
+                // axes reaches the ScrollView's intercept check first, and a horizontal drag scrolls the page.
+                parent?.requestDisallowInterceptTouchEvent(true)
             }
             MotionEvent.ACTION_MOVE -> {
                 val dx = abs(event.x - downX)
                 val dy = abs(event.y - downY)
                 if (!scrubbing && (dx > touchSlop || dy > touchSlop)) {
                     moved = true
-                    if (dx > dy) {
-                        scrubbing = true
-                        parent?.requestDisallowInterceptTouchEvent(true)
-                    }
+                    // Horizontal: keep the gesture. Vertical: hand it back, and a ScrollView that can
+                    // scroll takes it on the next MOVE.
+                    scrubbing = dx > dy
+                    parent?.requestDisallowInterceptTouchEvent(scrubbing)
                 }
                 if (scrubbing) select(event.x)
             }
@@ -355,9 +359,13 @@ class ExerciseChartView(context: Context, private val palette: SwonalPalette) : 
                     performClick()
                 }
                 scrubbing = false
+                parent?.requestDisallowInterceptTouchEvent(false)
             }
             // A vertical drag: the ScrollView took the gesture, so nothing is selected.
-            MotionEvent.ACTION_CANCEL -> scrubbing = false
+            MotionEvent.ACTION_CANCEL -> {
+                scrubbing = false
+                parent?.requestDisallowInterceptTouchEvent(false)
+            }
         }
         return true
     }
@@ -432,6 +440,9 @@ internal object ExerciseChartSection {
             typeface = SwonalFonts.interBold(ctx)
             setTextColor(p.textPrimary)
             setPadding(0, host.dp(12), 0, host.dp(4))
+            // One line, as reservedHeightDp counts it (the full text is also in the chart's description).
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
         }
         val empty = ExerciseUi.message(host, "")
         val chart = ExerciseChartView(ctx, p).apply {
@@ -517,13 +528,15 @@ internal object ExerciseChartSection {
                 textSize = 12f
                 setTextColor(p.textMuted)
                 setPadding(0, host.dp(6), 0, 0)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
             })
         }
     }
 
     /**
      * The section's height, reserved while it loads: metric pills (not for bodyweight) and range pills
-     * (48dp + gaps each), caption, chart (240dp) and footnote.
+     * (48dp + gaps each), caption, chart (240dp) and footnote; the caption and footnote are one line each.
      */
     fun reservedHeightDp(bodyweight: Boolean): Int = (if (bodyweight) 0 else 48) + 56 + 44 + 240 + 24
 
