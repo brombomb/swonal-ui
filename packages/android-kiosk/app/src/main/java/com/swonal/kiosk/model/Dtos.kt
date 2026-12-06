@@ -242,9 +242,15 @@ data class WorkoutBlockItem(
     val targetReps: Int = 10,
     val mode: String = "standard",
     val modifierPct: Int = 0,
+    /**
+     * The step's fixed weight, always loaded as typed. Ignored only on AUTO steps for lifters with
+     * Auto-Adjust ON, which use their remembered weight.
+     */
     val targetWeightLb: Double = 25.0,
     /** HANDLES / BAR / ROPE for this item; null = the lifter's default, else the exercise's accessory. */
-    val accessory: String? = null
+    val accessory: String? = null,
+    /** "Auto": Swonal picks the first-time starting weight for lifters with Auto-Adjust Weights ON. */
+    val autoWeight: Boolean = false
 )
 
 @Serializable
@@ -264,7 +270,11 @@ data class WorkoutTemplate(
     val blocks: List<WorkoutBlock> = emptyList(),
     val scheduleDays: List<Int> = emptyList(),
     val createdAt: String = "",
-    val updatedAt: String = ""
+    val updatedAt: String = "",
+    /** When it was archived (ISO): hidden from the main routine list, still startable, restorable. null = not archived. */
+    val archivedAt: String? = null,
+    /** When a session using it was last completed (ISO), for the "Recently done" sort. null = never. */
+    val lastCompletedAt: String? = null
 )
 
 data class RoutineStep(
@@ -280,7 +290,8 @@ data class RoutineStep(
     val modifierPct: Int,
     val restSeconds: Int,
     /** The routine item's accessory pick (see [WorkoutBlockItem.accessory]); null = not picked. */
-    val accessory: String? = null
+    val accessory: String? = null,
+    val autoWeight: Boolean = false
 )
 
 @Serializable
@@ -367,8 +378,52 @@ data class SetLogResponse(
     val setLog: SetLog,
     val newPr: Boolean = false,
     val totalVolume: Double = 0.0,
-    val partnerRotation: PartnerRotation? = null
+    val partnerRotation: PartnerRotation? = null,
+    /**
+     * Work-In is on but this set made no rotation (another client's log of the same set rotated
+     * first, another lifter's set, or a rotation the kiosk didn't apply): the partner's turn may
+     * already be loaded, so the logging web client loads no next step. As `server-app` answers.
+     */
+    val partnerTurnHeld: Boolean = false
 )
+
+/**
+ * Last-used settings for one lifter on one exercise (weight, mode, accessory, and rep outcome), kept
+ * separately per [scope]: Free Lift, and each routine rep goal. That way a heavy Free Lift single, or the
+ * top set of a 5-rep step, never becomes the weight of a 12-rep step on the same move.
+ */
+@Serializable
+data class ExercisePref(
+    val userId: String,
+    val exerciseId: String,
+    val weightLb: Double,
+    val mode: String = "standard",
+    val modifierPct: Int = 0,
+    val accessory: String = "HANDLES",
+    val lastReps: Int? = null,
+    /** Rep goal of the last set when it was done inside a routine; null for Free Lift sets. */
+    val lastTargetReps: Int? = null,
+    val updatedAt: String = "",
+    /** [SCOPE_FREE_LIFT], or [routineScope] of the step's rep goal. */
+    val scope: String = SCOPE_FREE_LIFT
+) {
+    companion object {
+        const val SCOPE_FREE_LIFT = "free"
+
+        /**
+         * The attachment the lifter last used on the exercise, in Free Lift or a routine (only its accessory
+         * means anything): what [KioskUiState.accessoryFor] uses before their default. Kept apart from the
+         * routine rep-goal rows, so a fixed routine step never feeds an AUTO step's remembered weight.
+         */
+        const val SCOPE_ATTACHMENT = "attachment"
+
+        fun routineScope(targetReps: Int): String = "routine:$targetReps"
+
+        /** Scope a set belongs to: its routine rep goal, else Free Lift. */
+        fun scopeFor(routineTargetReps: Int?): String =
+            if (routineTargetReps != null) routineScope(routineTargetReps) else SCOPE_FREE_LIFT
+    }
+}
 
 @Serializable
 data class PersonalRecord(
@@ -609,9 +664,17 @@ sealed interface WsInboundMessage {
     data class Handle(val event: HandleEvent) : WsInboundMessage
     /**
      * [command]: the command it answers, when the sender names it (the daemon does for
-     * expect_accessory and for a refused load). [code]: why, when the sender gives one.
+     * expect_accessory and for a refused load). [code]: why, when the sender gives one. [origin]:
+     * `"server"` on a refusal `server-app` relays as the answer to its own Work-In rotation weight,
+     * not to any client's send; `"other-client"` on one it relays to every client but the one whose
+     * set_weight it answers; null when unmarked (this client's own, or unattributed).
      */
-    data class ServerError(val message: String, val command: String? = null, val code: String? = null) : WsInboundMessage {
+    data class ServerError(
+        val message: String,
+        val command: String? = null,
+        val code: String? = null,
+        val origin: String? = null
+    ) : WsInboundMessage {
         /**
          * The daemon refused a set_weight or set_accessory sent with `require_disengaged`: the
          * weight was engaged (ENGAGED) or its motor board link was down (LINK_LOST) when it ran,
@@ -675,7 +738,8 @@ object WsMessageParser {
                 "error" -> WsInboundMessage.ServerError(
                     message = obj["message"]?.jsonPrimitive?.content ?: "Unknown daemon error",
                     command = obj["command"]?.jsonPrimitive?.contentOrNull,
-                    code = obj["code"]?.jsonPrimitive?.contentOrNull
+                    code = obj["code"]?.jsonPrimitive?.contentOrNull,
+                    origin = obj["origin"]?.jsonPrimitive?.contentOrNull
                 )
                 "set_logged" -> {
                     val setLogEl = obj["setLog"] ?: return null

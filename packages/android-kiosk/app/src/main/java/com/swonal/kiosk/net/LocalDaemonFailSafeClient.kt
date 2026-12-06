@@ -115,6 +115,15 @@ class LocalDaemonFailSafeClient(
     @Volatile
     private var lastTelemetryMonotonicMs: Long = Long.MIN_VALUE
 
+    /** Unit tests only: runs on the reader thread with each frame, after it is published and before it is stamped. */
+    @Volatile
+    internal var betweenTelemetryWritesForTest: ((TelemetryFrame) -> Unit)? = null
+
+    /**
+     * Whether a telemetry frame arrived within [windowMs]. Each frame is published
+     * ([lastLocalTelemetry]) before it is stamped, so a fresh stamp always comes with that frame (or
+     * a newer one) already visible.
+     */
     fun isLastTelemetryFresh(windowMs: Long): Boolean {
         val last = lastTelemetryMonotonicMs
         if (last == Long.MIN_VALUE) return false
@@ -270,8 +279,11 @@ class LocalDaemonFailSafeClient(
             lastFrameAtMs = System.currentTimeMillis()
             when (val msg = WsMessageParser.parse(text)) {
                 is WsInboundMessage.Telemetry -> {
-                    lastTelemetryMonotonicMs = System.nanoTime() / 1_000_000L
+                    // The frame first, then its stamp: a fresh stamp must never vouch for the frame
+                    // before it (isLastTelemetryFresh).
                     _lastLocalTelemetry.value = msg.frame
+                    betweenTelemetryWritesForTest?.invoke(msg.frame)
+                    lastTelemetryMonotonicMs = System.nanoTime() / 1_000_000L
                     noteAccessory(ws, msg.frame)
                     frameCounter.record(msg.frame.weightEnabled)
                     _localTelemetry.tryEmit(msg.frame)
