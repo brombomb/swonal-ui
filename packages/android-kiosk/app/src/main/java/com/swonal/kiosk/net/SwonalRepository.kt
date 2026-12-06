@@ -7552,8 +7552,8 @@ class SwonalRepository(
     suspend fun completeSessionUnlessLoaded(sessionId: String): RemoteFinish {
         var mySeq = 0L
         // The workout this finish completes, held from before it stops being active (under
-        // telemetryLock) until the finish ends, as the kiosk's Finish does: History can't delete or
-        // edit it, and a pull treats it as in progress, while it is active nowhere.
+        // telemetryLock), as the kiosk's Finish does: History can't delete or edit it until the finish
+        // ends, and a pull treats it as in progress until its completion commits.
         var finishHold: ActiveWorkoutGuard.Hold? = null
         var sessionHeld = false
         val refusal = synchronized(telemetryLock) {
@@ -7669,7 +7669,16 @@ class SwonalRepository(
                 // unfinished, or after the commit but before [onSaved], where putting the session back
                 // would be wrong.
                 withContext(NonCancellable) {
-                    localEngine.completeSession(sessionId, onSaved = {
+                    localEngine.completeSession(sessionId, onCommitted = {
+                        // Complete: no longer in progress for a pull. Released under the database lock
+                        // as the completion commits, so no later pull keeps this kiosk's copy over a
+                        // newer edit from another device and pushes it back. History's hold stays
+                        // until the finish ends.
+                        if (sessionHeld) {
+                            localEngine.releaseSession(sessionId)
+                            sessionHeld = false
+                        }
+                    }, onSaved = {
                         saved = true
                         // Saved: no finish of this session puts it back now, even one that carries on
                         // this one's take and read the row as still open before this write.

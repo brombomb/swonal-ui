@@ -104,10 +104,14 @@ class SwonalDatabase(
         }
     }
 
-    internal suspend fun <T> withTx(block: (SQLiteConnection) -> T): T = withContext(Dispatchers.IO) {
+    /**
+     * Runs [block] in a transaction. [afterCommit] gets its result once it commits, still under the
+     * database lock, so no later transaction runs before it; it must not suspend or block.
+     */
+    internal suspend fun <T> withTx(afterCommit: (T) -> Unit = {}, block: (SQLiteConnection) -> T): T = withContext(Dispatchers.IO) {
         dbMutex.withLock {
             val c = ensureOpenUnlocked()
-            inTxUnlocked(c) { block(c) }
+            inTxUnlocked(c) { block(c) }.also(afterCommit)
         }
     }
 
@@ -1808,9 +1812,15 @@ class SwonalDatabase(
      * Completes a live workout. [keepLive]: it is the workout in progress being finished, which the
      * engine has already stopped calling active, so a pull may have deleted it in between; it is
      * brought back in this same transaction (the workout in progress is never deleted). Without it,
-     * a deleted workout is refused (null).
+     * a deleted workout is refused (null). [onCommitted] runs once it is completed, under the database
+     * lock right after the commit (a sync pull's transaction runs wholly before or after it); it must
+     * not suspend or block (the engine's state lock is fine: it comes after this one).
      */
-    suspend fun markSessionCompleted(sessionId: String, keepLive: Boolean = false): WorkoutSession? = withTx { c ->
+    suspend fun markSessionCompleted(
+        sessionId: String,
+        keepLive: Boolean = false,
+        onCommitted: () -> Unit = {}
+    ): WorkoutSession? = withTx(afterCommit = { if (it != null) onCommitted() }) { c ->
         if (keepLive) HistoryEditSync.keepWorkoutLiveUnlocked(c, sessionId)
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)

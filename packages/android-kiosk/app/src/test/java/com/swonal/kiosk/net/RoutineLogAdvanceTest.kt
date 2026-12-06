@@ -360,6 +360,21 @@ class RoutineLogAdvanceTest {
     }
 
     @Test
+    fun `a remote finish stops holding its workout from pulls once its completion is saved`() = withRepo { repo ->
+        val (_, sessionId) = startRoutine(repo, sets = 3)
+        val engine = repo.localEngine
+        // Read in the completion's hooks: saved, before the finish ends. Complete now, the workout is no
+        // longer in progress, or a pull here would keep this kiosk's copy over a newer deletion from
+        // another device and push that copy back with a higher revision.
+        var inProgressOnceSaved: Set<String>? = null
+        repo.sessionCompletedListener = { if (it.id == sessionId) inProgressOnceSaved = engine.inProgressSessionIds() }
+        assertTrue(repo.completeSessionUnlessLoaded(sessionId) is SwonalRepository.RemoteFinish.Completed)
+        repo.sessionCompletedListener = null
+        assertEquals(emptySet<String>(), inProgressOnceSaved, "a pull treats the completed workout as in progress")
+        assertTrue(engine.inProgressSessionIds().isEmpty())
+    }
+
+    @Test
     fun `a remote finish retried once the workout is complete holds nothing`() = withRepo { repo ->
         val (_, sessionId) = startRoutine(repo, sets = 3)
         val engine = repo.localEngine
