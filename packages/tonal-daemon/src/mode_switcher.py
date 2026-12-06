@@ -20,6 +20,7 @@ from src.motor_bridge import (
 logger = logging.getLogger("tonal-daemon.switcher")
 
 STOCK_APP_PACKAGE = "com.tonal.apps.machineclient2.beta"
+LEGACY_STOCK_APP_PACKAGE = "com.tonal.app"
 LAUNCHER_PACKAGE = "com.tonal.tonallauncher"
 SWONAL_KIOSK_COMPONENT = "com.swonal.kiosk/.ui.MainActivity"
 
@@ -357,6 +358,7 @@ class ModeSwitcher:
                 f"pm enable {STOCK_APP_PACKAGE} && "
                 "pm enable com.riptlabs.mcb.service && "
                 "chmod 0666 /dev/ttyACM0 2>/dev/null || true; "
+                f"pm enable {LEGACY_STOCK_APP_PACKAGE} 2>/dev/null || true; "
                 "appops set com.swonal.kiosk SYSTEM_ALERT_WINDOW allow 2>/dev/null || true; "
                 "am startservice com.swonal.kiosk/.service.StockOverlayService && "
                 f"monkey -p {STOCK_APP_PACKAGE} -c android.intent.category.LAUNCHER 1"
@@ -409,6 +411,9 @@ class ModeSwitcher:
                 f"am force-stop {LAUNCHER_PACKAGE} && "
                 "am force-stop com.riptlabs.mcb.service && "
                 "pm disable com.riptlabs.mcb.service 2>/dev/null || true; "
+                f"pm disable {STOCK_APP_PACKAGE} 2>/dev/null || true; "
+                f"am force-stop {LEGACY_STOCK_APP_PACKAGE} 2>/dev/null || true; "
+                f"pm disable {LEGACY_STOCK_APP_PACKAGE} 2>/dev/null || true; "
                 "chown 0:0 /dev/ttyACM0 2>/dev/null || true; "
                 "chmod 0600 /dev/ttyACM0 2>/dev/null || true; "
                 "am stopservice com.swonal.kiosk/.service.StockOverlayService"

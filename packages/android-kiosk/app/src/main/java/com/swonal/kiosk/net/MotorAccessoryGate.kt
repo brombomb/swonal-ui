@@ -38,7 +38,9 @@ package com.swonal.kiosk.net
  * lands on the lift in hand; [noteRefused] settles one it refused. A lifter's pick ([sendNow]) and
  * the change an engage carries ([engageAfterFlush]) go out with [send], which the daemon applies
  * (turning the weight off first if it is on). A Companion's pick flagged require_disengaged
- * ([sendNowIfAllowed]) goes out with [sendAutomatic] too, and only at once: it is never held.
+ * ([sendNowIfAllowed]) goes out with [sendAutomatic] too, and only at once. If the daemon refuses
+ * it, the caller may owe it again ([apply] with `companion`): then it is held, but marked
+ * ([heldForCompanion]) so no engage carries it unflagged; only [flush] sends it, flagged.
  */
 class MotorAccessoryGate(
     private val canSendNow: () -> Boolean,
@@ -62,6 +64,21 @@ class MotorAccessoryGate(
 
     /** Whether [pending] is an automatic change ([sendAutomatic]) rather than a lifter's pick. */
     private var pendingAutomatic = false
+
+    /**
+     * Whether [pending] is a Companion's attachment the daemon refused and the Kiosk owes again
+     * ([apply] with `companion`): it goes out only flagged, so an engage must not carry it ([heldForCompanion]).
+     * An automatic re-hold of the same attachment (an [apply] without `companion`) keeps it.
+     */
+    private var pendingCompanion = false
+
+    /**
+     * [pending] if it is a Companion's attachment owed again ([pendingCompanion]), else null. An engage
+     * ([engageAfterFlush]) would send it without `require_disengaged`: the caller refuses the engage instead,
+     * and [flush] sends it flagged on a weight-off frame. Read it inside [engageAfterFlush]'s handoff.
+     */
+    val heldForCompanion: String?
+        get() = synchronized(lock) { pending?.takeIf { pendingCompanion } }
 
     /**
      * The attachment the motor should end up on: this Kiosk's last change (sent or held back), or,
@@ -96,6 +113,9 @@ class MotorAccessoryGate(
      */
     private var lastSentAutomatic = false
     private var lastSentVia: Any? = null
+
+    /** Whether [lastSent] was a Companion's ([sendNowIfAllowed], or a held one of [pendingCompanion]): see [Refusal.companion]. */
+    private var lastSentCompanion = false
 
     /** What the daemon last reported, on either link. */
     private var lastReported: String? = null
@@ -202,7 +222,7 @@ class MotorAccessoryGate(
             generation++
             // A new pick settles a stranded change, as in sendNow.
             clearStranded()
-            noteSent(accessory, used, automatic = true)
+            noteSent(accessory, used, automatic = true, companion = true)
             return true
         }
     }
@@ -250,11 +270,14 @@ class MotorAccessoryGate(
         }
     }
 
-    /** Send [accessory] (an automatic change) now if allowed, otherwise hold it until [flush] can. */
-    fun apply(accessory: String) {
+    /**
+     * Send [accessory] (an automatic change) now if allowed, otherwise hold it until [flush] can.
+     * [companion]: a Companion's attachment the daemon refused, owed again ([heldForCompanion]).
+     */
+    fun apply(accessory: String, companion: Boolean = false) {
         synchronized(lock) {
             setTarget(accessory)
-            deliverOrHold(accessory, automatic = true)
+            deliverOrHold(accessory, automatic = true, companion = companion)
         }
     }
 
@@ -262,31 +285,38 @@ class MotorAccessoryGate(
      * Sends [accessory] now if allowed and a link takes it (true), otherwise holds it (false).
      * [automatic]: a change this Kiosk makes by itself ([sendAutomatic]), not a lifter's pick.
      */
-    private fun deliverOrHold(accessory: String, automatic: Boolean): Boolean {
+    private fun deliverOrHold(accessory: String, automatic: Boolean, companion: Boolean = false): Boolean {
         if (!mayDeliver(automatic)) {
-            hold(accessory, automatic)
+            hold(accessory, automatic, companion)
             return false
         }
         val used = sender(automatic)(accessory, currentRoute())
         if (used == null) {
-            hold(accessory, automatic)
+            hold(accessory, automatic, companion)
             return false
         }
-        noteSent(accessory, used, automatic)
+        noteSent(accessory, used, automatic, companion)
         return true
     }
 
-    private fun hold(accessory: String, automatic: Boolean) {
+    private fun hold(accessory: String, automatic: Boolean, companion: Boolean = false) {
+        // An automatic re-hold of the Companion's held attachment (a reconnect's resend, a declaration) is still
+        // the Companion's; a lifter's pick or another attachment clears the marker.
+        val keepCompanion = automatic && pendingCompanion && accessory.equals(pending, ignoreCase = true)
         pending = accessory
         pendingAutomatic = automatic
+        pendingCompanion = (companion && automatic) || keepCompanion
     }
 
     private fun mayDeliver(automatic: Boolean): Boolean = if (automatic) canSendAutomaticNow() else canSendNow()
 
     private fun sender(automatic: Boolean): (String, Any?) -> Any? = if (automatic) sendAutomatic else send
 
-    private fun noteSent(accessory: String, via: Any, automatic: Boolean) {
+    private fun noteSent(accessory: String, via: Any, automatic: Boolean, companion: Boolean = false) {
+        // A send of the Companion's held attachment (another path's, flagged) is still the Companion's.
+        lastSentCompanion = automatic && (companion || (pendingCompanion && accessory.equals(pending, ignoreCase = true)))
         pending = null
+        pendingCompanion = false
         lastSent = accessory
         lastSentAtMs = clockMs()
         lastSentAutomatic = automatic
@@ -350,6 +380,7 @@ class MotorAccessoryGate(
                     (now - lastSentAtMs) in 0L..SEND_RESOLVE_MS
                 if (changedHere && !ownSend && !reported.equals(held, ignoreCase = true)) {
                     pending = null
+                    pendingCompanion = false
                     target = reported
                 }
                 return
@@ -428,7 +459,7 @@ class MotorAccessoryGate(
             val automatic = pendingAutomatic
             if (!mayDeliver(automatic)) return
             val used = sender(automatic)(accessory, currentRoute())
-            if (used != null) noteSent(accessory, used, automatic)
+            if (used != null) noteSent(accessory, used, automatic, pendingCompanion)
         }
     }
 
@@ -439,7 +470,7 @@ class MotorAccessoryGate(
      * before it refused this one, so its last report may predate it: the motor may no longer have
      * the attachment that report shows.
      */
-    data class Refusal(val accessory: String, val afterOther: Boolean)
+    data class Refusal(val accessory: String, val afterOther: Boolean, val companion: Boolean = false)
 
     /**
      * The daemon refused a set_accessory this Kiosk sent with `require_disengaged` on [via]: the
@@ -465,6 +496,7 @@ class MotorAccessoryGate(
             if (!lastSentAutomatic || lastSentVia !== via) return null
             if (lastSentAtMs <= 0L || (clockMs() - lastSentAtMs) !in 0L..REFUSAL_MATCH_MS) return null
             lastSentAutomatic = false
+            val companion = lastSentCompanion
             // This Kiosk's changes ahead of it on that connection that telemetry hasn't shown yet.
             val ahead = if (openRoute === via) routeValues.dropLast(1) else emptyList()
             val afterOther = ahead.any { !it.equals(refused, ignoreCase = true) }
@@ -478,7 +510,7 @@ class MotorAccessoryGate(
             }
             if (openRoute === via) freeRoute()
             if (strandedRoute === via) clearStranded()
-            return Refusal(refused, afterOther)
+            return Refusal(refused, afterOther, companion)
         }
     }
 

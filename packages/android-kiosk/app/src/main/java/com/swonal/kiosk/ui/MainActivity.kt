@@ -57,6 +57,7 @@ import com.swonal.kiosk.model.WorkoutCard
 import com.swonal.kiosk.model.WorkoutLayout
 import com.swonal.kiosk.model.WorkoutLayoutGate
 import com.swonal.kiosk.model.PrHit
+import com.swonal.kiosk.model.SidesLabel
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WorkoutSession
 import kotlinx.serialization.encodeToString
@@ -644,6 +645,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvExerciseTitle.typeface = interBlack
         binding.tvRoutinePill.typeface = interExtraBold
         binding.tvMuscleGroup.typeface = interBold
+        binding.tvSidesTag.typeface = interExtraBold
         binding.tvExerciseSubtitle.typeface = interBold
         binding.tvLastTime.typeface = interBold
         binding.btnCompleteSet.typeface = interBlack
@@ -1557,11 +1559,15 @@ class MainActivity : AppCompatActivity() {
         }
         val exerciseMissing = ex == null && ui.missingExerciseId != null
         binding.tvMuscleGroup.text = ex?.muscleGroup ?: ""
+        val sides = SidesLabel.sidesOf(ex)
+        val sidesTag = SidesLabel.tag(sides)
+        binding.tvSidesTag.text = sidesTag ?: ""
+        binding.tvSidesTag.visibility = if (sidesTag != null) View.VISIBLE else View.GONE
         binding.tvExerciseTitle.text = ex?.name ?: if (exerciseMissing) MISSING_EXERCISE_TITLE else "Select Movement"
         binding.tvExerciseSubtitle.text = if (exerciseMissing) {
             MISSING_EXERCISE_HINT
         } else if (step != null) {
-            "Set ${step.setNumber} of ${step.totalSetsInItem} • Target ${step.targetReps} reps"
+            SidesLabel.setLine(step, sides)
         } else {
             ex?.notes ?: "Tap weight gauge or use handle click to engage"
         }
@@ -1664,12 +1670,17 @@ class MainActivity : AppCompatActivity() {
         val upNextMode = shownLayout.modeOf(WorkoutCard.UP_NEXT)
         binding.upNextCard.visibility = if (upNextMode == CardMode.HIDDEN) View.GONE else View.VISIBLE
         if (nextStep != null && nextEx != null) {
-            binding.tvUpNextTitle.text = if (upNextMode == CardMode.COMPACT) "Next: ${nextEx.name}" else nextEx.name
-            // Compact: the title line only
+            val nextSides = SidesLabel.sidesOf(nextEx)
+            // The sides word goes in the heading: the one-line meta is cut off at the end. Compact shows
+            // the title line only (no heading), so the word goes at the start of that line instead.
+            binding.tvUpNextLabel.text = SidesLabel.upNextLabel(nextSides)
+            binding.tvUpNextTitle.text =
+                if (upNextMode == CardMode.COMPACT) SidesLabel.compactUpNextTitle(nextEx.name, nextSides) else nextEx.name
             binding.tvUpNextMeta.visibility = if (upNextMode == CardMode.SHOWN) View.VISIBLE else View.GONE
             binding.tvUpNextMeta.text =
                 "${nextEx.accessory} • ${ArmPositionSets.targetCoords(nextEx)} • ${nextStep.targetReps} reps"
         } else {
+            binding.tvUpNextLabel.text = SidesLabel.upNextLabel(null)
             binding.tvUpNextMeta.visibility = View.GONE
             binding.tvUpNextTitle.text = if (inRoutine) {
                 "Final Step in Routine"
@@ -2137,6 +2148,8 @@ class MainActivity : AppCompatActivity() {
         binding.tvRoutinePill.background = p.accentPillDrawable(d, 99f, interactive = false)
         binding.tvRoutinePill.setTextColor(p.accentTextColor)
         binding.tvMuscleGroup.setTextColor(p.textMuted)
+        binding.tvSidesTag.background = p.accentMutedDrawable(d, 99f, strokeWidthDp = 1f, interactive = false)
+        binding.tvSidesTag.setTextColor(p.accentInk)
         binding.tvExerciseTitle.setTextColor(p.textPrimary)
         binding.tvExerciseSubtitle.setTextColor(p.textMuted)
         binding.tvLastTime.setTextColor(p.textMuted)

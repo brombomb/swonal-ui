@@ -308,7 +308,13 @@ export async function createSwonalServer(
   let lastSetWeightSender: { client: WebSocket; atMs: number } | null = null;
   // When the server last forwarded each /ws client's set_weight to the daemon (see relayUnattributedRefusal).
   const lastSetWeightForwardAt = new Map<WebSocket, number>();
-  // The clock both of these are read on: monotonic, so an NTP sync or a manual clock set between a forward and
+  // The /ws client whose set_accessory the server last forwarded, and when. A browser flags every one, so the
+  // daemon refuses one under load; its refusal names no request and goes to this client as its own if it comes within
+  // ROTATION_REFUSAL_MATCH_MS (see the error handler).
+  let lastSetAccessorySender: { client: WebSocket; atMs: number } | null = null;
+  // When the server last forwarded each /ws client's set_accessory to the daemon (see relayUnattributedRefusal).
+  const lastSetAccessoryForwardAt = new Map<WebSocket, number>();
+  // The clock these are read on: monotonic, so an NTP sync or a manual clock set between a forward and
   // its refusal can't move the refusal out of its window and send it to its own sender marked as another client's.
   const monoNowMs = () => performance.now();
 
@@ -334,19 +340,19 @@ export async function createSwonalServer(
   };
 
   /**
-   * Relays a set_weight refusal attributed to no client (a second one after a forward, or one that came over
-   * ROTATION_REFUSAL_MATCH_MS after it): as it came to each /ws client whose own set_weight was forwarded within
-   * CLIENT_REFUSAL_MATCH_MS (it may be theirs, the late sender's included), and marked `"origin": "other-client"` to
-   * the rest. A client with no recent forward (an idle kiosk whose last load went in long ago) then never takes it
-   * for its own.
+   * Relays a set_weight (or set_accessory) refusal attributed to no client (a second one after a forward, or one
+   * that came over ROTATION_REFUSAL_MATCH_MS after it): as it came to each /ws client whose own command of that type
+   * was forwarded within CLIENT_REFUSAL_MATCH_MS ([forwardAt]; it may be theirs, the late sender's included), and
+   * marked `"origin": "other-client"` to the rest. A client with no recent forward (an idle kiosk whose last load
+   * went in long ago) then never takes it for its own.
    */
-  const relayUnattributedRefusal = (msg: Record<string, unknown>) => {
+  const relayUnattributedRefusal = (msg: Record<string, unknown>, forwardAt = lastSetWeightForwardAt) => {
     const own = JSON.stringify(msg);
     const others = JSON.stringify({ ...msg, origin: 'other-client' });
     const now = monoNowMs();
     for (const client of browserClients) {
       if (client.readyState !== WebSocket.OPEN) continue;
-      const at = lastSetWeightForwardAt.get(client);
+      const at = forwardAt.get(client);
       const recent = at !== undefined && now - at >= 0 && now - at <= CLIENT_REFUSAL_MATCH_MS;
       client.send(recent ? own : others);
     }
@@ -464,7 +470,10 @@ export async function createSwonalServer(
             // `"origin": "other-client"` (relayClientRefusal). It clears lastSetWeightSender either way, so a second
             // refusal before another client's set_weight is forwarded is attributed to no one: it goes as it came
             // only to clients whose set_weight was forwarded within CLIENT_REFUSAL_MATCH_MS, and marked to the
-            // rest (relayUnattributedRefusal). Every other error is relayed to every client as it came.
+            // rest (relayUnattributedRefusal). A set_accessory refusal goes the same way, matched against
+            // set_accessory forwards, so no browser shows another's refused pick as its own and a kiosk whose
+            // attachment went out first still gets one unmarked. Every other error is relayed to every client as
+            // it came.
             if (rotationWeightHold.onDaemonError(msg, Date.now())) {
               msg.origin = 'server';
             } else if (msg.command === 'set_weight') {
@@ -478,6 +487,16 @@ export async function createSwonalServer(
                 }
               }
               relayUnattributedRefusal(msg);
+              return;
+            } else if (msg.command === 'set_accessory') {
+              const last = lastSetAccessorySender;
+              lastSetAccessorySender = null;
+              const age = last ? monoNowMs() - last.atMs : -1;
+              if (last && age >= 0 && age <= ROTATION_REFUSAL_MATCH_MS) {
+                relayClientRefusal(msg, last.client);
+              } else {
+                relayUnattributedRefusal(msg, lastSetAccessoryForwardAt);
+              }
               return;
             }
           } else if (msg.type === 'safety_event') {
@@ -572,12 +591,16 @@ export async function createSwonalServer(
         }
 
         if (DAEMON_FORWARD_TYPES.has(type)) {
-          // A load the client flagged itself (an app-made load, which a kiosk owes when it is refused).
+          // A load the client flagged itself: an app-made load (which a kiosk owes when it is refused), or any
+          // browser attachment pick (the web client flags every one, so a remote pick never turns the weight
+          // off to switch it).
           const clientFlagged =
             (type === 'set_weight' || type === 'set_accessory') && msg.require_disengaged === true;
           // A flagged set_accessory gets the same two cached checks as any set_weight (below), so a daemon
           // older than the flag (v2.10.0) never switches the attachment under load or with its board link
-          // down. An unflagged one is the lifter's explicit pick: the daemon turns the weight off first.
+          // down. An unflagged one is the kiosk touchscreen's own pick or engage handoff, sent here while the
+          // kiosk's local daemon link is down: the daemon turns the weight off first and runs the enable behind
+          // it on the attachment shown, as it does over the kiosk's local link.
           if (type === 'set_accessory' && clientFlagged && daemonConnected) {
             const code = latestTelemetry.weight_enabled ? 'ENGAGED' : daemonBoardLinkLost ? 'LINK_LOST' : null;
             if (code) {
@@ -681,6 +704,12 @@ export async function createSwonalServer(
             return;
           }
           // A client's weight wins over a held Work-In rotation weight.
+          // Only a flagged pick can be refused with a code (an unflagged one turns the weight off first), so an
+          // unflagged one never takes a flagged sender's refusal.
+          if (sent && type === 'set_accessory' && clientFlagged) {
+            lastSetAccessorySender = { client, atMs: monoNowMs() };
+            lastSetAccessoryForwardAt.set(client, lastSetAccessorySender.atMs);
+          }
           if (sent && type === 'set_weight') {
             rotationWeightHold.otherSetWeightSent();
             lastSetWeightSender = { client, atMs: monoNowMs() };
@@ -745,6 +774,7 @@ export async function createSwonalServer(
     client.on('close', () => {
       browserClients.delete(client);
       lastSetWeightForwardAt.delete(client);
+      lastSetAccessoryForwardAt.delete(client);
       // lastSetWeightSender may still name this client: a refusal of its set_weight then goes to every client
       // still here marked as another client's.
       if (
