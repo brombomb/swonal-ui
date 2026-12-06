@@ -68,6 +68,10 @@ class SwonalDatabase(
      */
     private var preparedSweepDone = false
 
+    /** Test hook: runs in workoutDetail after the lifter's sets are read, before the PR log and comparisons. */
+    @Volatile
+    internal var afterWorkoutDetailSetsForTest: (() -> Unit)? = null
+
     /** Test hook: runs inside [discardPreparedSession]'s transaction, before its DELETE. */
     @Volatile
     internal var beforePreparedDiscardForTest: (() -> Unit)? = null
@@ -75,10 +79,6 @@ class SwonalDatabase(
     /** Test hook: runs inside [markSessionDirty]'s transaction, before its UPDATE. */
     @Volatile
     internal var beforeMarkSessionDirtyForTest: (() -> Unit)? = null
-
-    /** Test hook: runs in workoutDetail after the lifter's sets are read, before the PR log and comparisons. */
-    @Volatile
-    internal var afterWorkoutDetailSetsForTest: (() -> Unit)? = null
 
     /** Test hook: runs in [close] on the closing thread, right before it waits for [dbMutex]. */
     @Volatile
