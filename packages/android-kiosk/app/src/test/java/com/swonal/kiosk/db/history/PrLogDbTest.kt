@@ -446,6 +446,23 @@ class PrLogDbTest {
     }
 
     @Test
+    fun `a log built before time-ordered replay is replayed again`() {
+        val path = tempDir.resolve("swonal.db").toString()
+        val f = fixture(SwonalDatabase(path).tickingClock())
+        f.log(f.alex, 100.0, 5)
+        f.log(f.alex, 105.0, 5)
+        val live = f.db.events()
+        // A log built by version 3 ordered sets by timestamp text; this build orders them by time.
+        f.db.exec("DELETE FROM pr_events")
+        f.db.exec("UPDATE app_settings SET value_json = '3' WHERE key = '${PrLog.VERSION_SETTING_KEY}'")
+        f.db.close()
+
+        val upgraded = SwonalDatabase(path)
+        assertEquals(live, upgraded.events())
+        upgraded.close()
+    }
+
+    @Test
     fun `upgrade replays existing sets once`() {
         val path = tempDir.resolve("swonal.db").toString()
         val f = fixture(SwonalDatabase(path).tickingClock())

@@ -16,7 +16,7 @@ object PrLog {
     const val KIND_FIRST = "first"
 
     /** Bump to replay every set again on the next open (e.g. after a rule change). */
-    internal const val VERSION = 3
+    internal const val VERSION = 4
     internal const val VERSION_SETTING_KEY = "pr_log_version"
 
     internal fun createSchemaUnlocked(c: SQLiteConnection) {
