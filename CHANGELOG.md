@@ -2,6 +2,41 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.18.0](https://github.com/brombomb/swonal-ui/compare/v2.17.0...v2.18.0) (2026-12-06)
+
+
+### New Features
+
+* **docker,docs:** add standalone server-only docker compose and setup guide ([#166](https://github.com/brombomb/swonal-ui/issues/166)) ([3739ed0](https://github.com/brombomb/swonal-ui/commit/3739ed0813b8322a6787e2fe9c2e37345bd2246c))
+* **kiosk,server-app:** History rework (week start, PR log, tabs, charts, edits & sync) ([#148](https://github.com/brombomb/swonal-ui/issues/148)) ([349baab](https://github.com/brombomb/swonal-ui/commit/349baabc30d3eab817d626da59496c6f5beead0f))
+
+## [2.17.0](https://github.com/brombomb/swonal-ui/compare/v2.16.1...v2.17.0) (2026-12-06)
+
+
+### New Features
+
+* record the routine's plan on each set (target reps, target weight, block and step) ([#103](https://github.com/brombomb/swonal-ui/issues/103)) ([0d4597e](https://github.com/brombomb/swonal-ui/commit/0d4597e200d31bba5e6bd9dbfdf1422d992a29cd))
+
+## [2.16.1](https://github.com/brombomb/swonal-ui/compare/v2.16.0...v2.16.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **kiosk,server-app:** record the lifter on each set ([#132](https://github.com/brombomb/swonal-ui/issues/132)) ([ac70a2a](https://github.com/brombomb/swonal-ui/commit/ac70a2a42ec18023bd093861f548cd65b41bac47))
+* **kiosk:** keep and edit the Smart Flex percentage in the routine builder ([#153](https://github.com/brombomb/swonal-ui/issues/153)) ([216e4e6](https://github.com/brombomb/swonal-ui/commit/216e4e6040ca7610b15ce5891e26cbe4f5ad54e9))
+
+## [2.16.0](https://github.com/brombomb/swonal-ui/compare/v2.15.0...v2.16.0) (2026-12-06)
+
+
+### New Features
+
+* **daemon:** restart tonal-daemon if it exits ([#93](https://github.com/brombomb/swonal-ui/issues/93)) ([6c692cf](https://github.com/brombomb/swonal-ui/commit/6c692cf001b9e3d8ce47112f3d2e93ebe459e5df))
+
+
+### Bug Fixes
+
+* **kiosk:** tell the lifter when a phone's set log ends their live set ([#162](https://github.com/brombomb/swonal-ui/issues/162)) ([d436626](https://github.com/brombomb/swonal-ui/commit/d436626ec5d9c200237f46665056244a46a03a08))
+
 ## [2.15.0](https://github.com/brombomb/swonal-ui/compare/v2.14.0...v2.15.0) (2026-12-05)
 
 

@@ -1,6 +1,7 @@
 import { prisma } from '../db';
 import { formatWeight, toCanonicalLb, WeightUnit } from '../utils/units';
 import { getRuntimeSettings, updateRuntimeSettings } from './runtimeSettings';
+import { LIVE_SESSION } from './historyEdits';
 
 export type AiProviderId = 'local' | 'openai' | 'anthropic' | 'gemini' | 'ollama';
 
@@ -588,7 +589,7 @@ class AiCoachService {
       take: 6,
     });
     const recentSessions = await prisma.workoutSession.findMany({
-      where: { userId: req.userId },
+      where: { userId: req.userId, ...LIVE_SESSION },
       orderBy: { startedAt: 'desc' },
       take: 3,
       include: { template: { select: { name: true } } },
