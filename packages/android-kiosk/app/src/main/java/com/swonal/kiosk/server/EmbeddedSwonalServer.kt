@@ -503,9 +503,10 @@ class EmbeddedSwonalServer(
     private inner class SwonalWsClient(handshake: IHTTPSession) : WebSocket(handshake) {
         /**
          * This client's own replies that the repository makes under its locks (step_load_status), sent
-         * in order from one coroutine: queueing never blocks, and a slow phone never holds a lock.
+         * in order from one coroutine: queueing never blocks, and a slow phone never holds a lock. Bounded: a
+         * client this far behind isn't reading, and is closed ([reply]) rather than let the queue grow.
          */
-        private val replies = Channel<String>(Channel.UNLIMITED)
+        private val replies = Channel<String>(REPLY_BACKLOG_MAX)
 
         init {
             scope.launch { for (text in replies) runCatching { send(text) } }
@@ -711,15 +712,22 @@ class EmbeddedSwonalServer(
 
         /** Queues [status] for this client alone (see [replies]); safe under the repository's locks. */
         private fun reply(status: StepLoadStatus) {
-            replies.trySend(
-                SwonalJson.encodeToString(buildJsonObject {
-                    put("type", "step_load_status")
-                    put("id", status.id)
-                    put("state", status.state)
-                    status.reason?.let { put("reason", it) }
-                    put("message", status.message)
-                })
-            )
+            val text = SwonalJson.encodeToString(buildJsonObject {
+                put("type", "step_load_status")
+                put("id", status.id)
+                put("state", status.state)
+                status.reason?.let { put("reason", it) }
+                put("message", status.message)
+            })
+            // Full: the client has stopped reading. Its connection ends (off the repository's locks) rather than
+            // drop a status silently; it reconnects, and reads the motor's state from telemetry.
+            if (replies.trySend(text).isFailure && !replies.isClosedForSend) {
+                replies.close()
+                sockets.remove(this)
+                scope.launch {
+                    runCatching { close(WebSocketFrame.CloseCode.PolicyViolation, "Too many unread replies", false) }
+                }
+            }
         }
 
         /**
@@ -747,6 +755,8 @@ class EmbeddedSwonalServer(
     }
 
     companion object {
+        /** Unread step_load_status replies one client may have queued before it is closed. */
+        const val REPLY_BACKLOG_MAX = 64
         const val DEFAULT_JSON_MAX_BYTES = 2L * 1024 * 1024
         const val RESTORE_JSON_MAX_BYTES = 10L * 1024 * 1024
         const val SESSION_TTL_MS = 30L * 24 * 60 * 60 * 1000L
