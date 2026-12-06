@@ -1029,6 +1029,29 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a local frame from before the link came back never shows a Companion's step attachment already fitted`() = withRepo {
+        startRepo()
+        startRoutine()
+        // The daemon's last frame on this socket shows the handles.
+        daemonSends("""{"type":"telemetry","weight_enabled":false,"accessory":"HANDLES"}""")
+        withTimeout(5_000) {
+            while (!repo.localDaemon.hasReconciledCurrentConnection() || repo.localDaemon.lastLocalTelemetry.value?.accessory != "HANDLES") delay(20)
+        }
+        // The link drops and comes back; no frame has come on the new socket yet (the motor may be on another
+        // attachment by now).
+        dropLink()
+        restoreLink()
+        clearCommands()
+        val answers = java.util.concurrent.CopyOnWriteArrayList<StepLoadStatus>()
+        repo.applyRemoteStepLoad("s1", "HANDLES", null, null, null, null) { answers += it }
+        assertEquals(StepLoadStatus.OWED, answers.last().state, "the closed socket's frame counted as the motor's attachment")
+        // The new socket's frames find the bar on, weight off: the handles go out.
+        whileDaemonStreams(weightOn = false, accessory = "BAR") {
+            withTimeout(5_000) { while ("HANDLES" !in accessoriesSent()) delay(20) }
+        }
+    }
+
+    @Test
     fun `a link that comes back with the weight on gets no attachment`() = withRepo {
         startRepo()
         startRoutine()

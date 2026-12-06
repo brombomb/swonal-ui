@@ -978,4 +978,60 @@ class ServerPathLoadHoldTest {
         }
         assertTrue(fake.loads("set_accessory").all { it.flagged() }, "${fake.received}")
     }
+
+    @Test
+    fun `a live server frame from before a reconnect never shows a Companion's step attachment already fitted`() {
+        val fake = FakeServer()
+        val repo = serverOnlyRepo(fake)
+        // The motor's last live frame on this socket: handles.
+        repo.handleServerMessageForTest(
+            WsInboundMessage.Telemetry(TelemetryFrame(weightEnabled = false, targetWeightLb = fake.weightLb.get(), accessory = "HANDLES"))
+        )
+        // The kiosk opens a new socket (new settings); meanwhile another client put the bar on. The server is slow
+        // with its daemon_status, and no live frame has come on the new socket.
+        val opensBefore = fake.opens.get()
+        fake.holdDaemonStatus.set(true)
+        fake.accessory.set("BAR")
+        repo.updateSyncConfiguration(SyncMode.SERVER_SYNC, fake.baseUrl, repo.uiStateFlow.value.localDaemonUrl)
+        waitUntil("the new socket open") { fake.opens.get() > opensBefore && repo.uiStateFlow.value.wsConnected }
+        assertTrue(repo.uiStateFlow.value.daemonConnected)
+        fake.received.clear()
+
+        val statuses = CopyOnWriteArrayList<StepLoadStatus>()
+        repo.applyRemoteStepLoad("s1", "HANDLES", null, null, null, null) { statuses += it }
+        assertEquals(StepLoadStatus.OWED, statuses.last().state, "the old socket's frame counted as the motor's attachment")
+
+        // A live frame on the new socket, reading off, sends it, flagged.
+        waitUntil({ "the handles sent (${fake.received}, ${statuses.map { it.state }})" }) {
+            repo.handleServerMessageForTest(
+                WsInboundMessage.Telemetry(
+                    TelemetryFrame(weightEnabled = false, targetWeightLb = fake.weightLb.get(), accessory = fake.accessory.get())
+                )
+            )
+            Thread.sleep(40)
+            fake.accessory.get() == "HANDLES"
+        }
+        assertTrue(fake.loads("set_accessory").all { it.flagged() }, "${fake.received}")
+    }
+
+    @Test
+    fun `a live server frame from before the daemon's daemon_status never shows a Companion's step attachment already fitted`() {
+        val fake = FakeServer()
+        val repo = serverOnlyRepo(fake)
+        repo.handleServerMessageForTest(
+            WsInboundMessage.Telemetry(TelemetryFrame(weightEnabled = false, targetWeightLb = fake.weightLb.get(), accessory = "HANDLES"))
+        )
+        // The server's daemon comes back (it may have restarted, or another client changed the attachment) and its
+        // cached frame is replayed; no live frame from it yet.
+        fake.accessory.set("BAR")
+        repo.handleServerMessageForTest(WsInboundMessage.DaemonStatus(connected = true))
+        repo.handleServerMessageForTest(
+            WsInboundMessage.Telemetry(
+                TelemetryFrame(weightEnabled = false, targetWeightLb = fake.weightLb.get(), accessory = "BAR", snapshot = true)
+            )
+        )
+        val statuses = CopyOnWriteArrayList<StepLoadStatus>()
+        repo.applyRemoteStepLoad("s1", "HANDLES", null, null, null, null) { statuses += it }
+        assertEquals(StepLoadStatus.OWED, statuses.last().state, "a frame from before the daemon_status counted as the motor's attachment")
+    }
 }

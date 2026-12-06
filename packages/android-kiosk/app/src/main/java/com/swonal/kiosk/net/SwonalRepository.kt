@@ -1947,10 +1947,13 @@ class SwonalRepository(
     /**
      * The server socket closed (or the kiosk dropped it: a watchdog, new settings, [stop]): its last
      * frame no longer counts as fresh, even once a new socket opens (wsConnected is set there before
-     * the server's daemon_status resets the stamp).
+     * the server's daemon_status resets the stamp). Nor does it say what the motor has on the next socket.
      */
     private fun forgetServerTelemetry() {
-        synchronized(frameAdmissionLock) { lastServerTelemetryAtMs = 0L }
+        synchronized(frameAdmissionLock) {
+            lastServerTelemetryAtMs = 0L
+            lastServerLiveFrame = null
+        }
     }
 
     private fun startServerPingLoop() {
@@ -1993,6 +1996,8 @@ class SwonalRepository(
                 // nothing is admitted on server telemetry until a frame from after it is reconciled.
                 synchronized(frameAdmissionLock) {
                     lastServerTelemetryAtMs = 0L
+                    // Nor does a frame from before it say what the motor has now.
+                    lastServerLiveFrame = null
                     _uiStateFlow.update { it.copy(daemonConnected = msg.connected) }
                     if (msg.connected) {
                         // Sent when our socket connects and when the server's daemon comes back. Either
@@ -3553,18 +3558,28 @@ class SwonalRepository(
      */
     private fun motorHasLoad(c: WeightCommand): Boolean {
         if (lastWeightSend?.command?.isSameLoadAs(c) == false) return false
-        val reported = (if (localDaemon.currentSocket() != null) localDaemon.lastLocalTelemetry.value else lastServerLiveFrame)
-            ?: return false
+        val reported = currentConnectionMotorFrame() ?: return false
         return c.isShownBy(reported) && c.isShownBy(_telemetryFlow.value)
     }
 
     /**
-     * The attachment the daemon's own last frame reports, as [motorHasLoad] reads it: the local link's while it is
-     * up, else the last live one the server relayed. Never a frame the server replayed from its cache (it can
-     * predate a daemon restart) or one kept from a local socket that closed. Null if none.
+     * The attachment the daemon's own last frame reports, as [motorHasLoad] reads it ([currentConnectionMotorFrame]).
+     * Null if none.
      */
-    private fun motorReportedAccessory(): String? =
-        (if (localDaemon.currentSocket() != null) localDaemon.lastLocalTelemetry.value else lastServerLiveFrame)?.accessory
+    private fun motorReportedAccessory(): String? = currentConnectionMotorFrame()?.accessory
+
+    /**
+     * The daemon's own last frame on the current connection: the local link's while it is up, else the last live one
+     * the server relayed on this socket since the daemon's last daemon_status. Never a frame the server replayed from
+     * its cache (it can predate a daemon restart), nor one from a socket that has since closed (the motor may have
+     * changed meanwhile): null until the current connection's first frame.
+     */
+    private fun currentConnectionMotorFrame(): TelemetryFrame? =
+        if (localDaemon.currentSocket() != null) {
+            localDaemon.lastLocalTelemetry.value?.takeIf { localDaemon.hasReconciledCurrentConnection() }
+        } else {
+            lastServerLiveFrame
+        }
 
     /**
      * Why a step load waits now, for its `owed` answer: the board link is down, the weight may be on, or
