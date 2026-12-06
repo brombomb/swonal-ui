@@ -43,6 +43,7 @@ import { MusicPickerDialog } from './MusicPickerDialog';
 import { ProgressionAnalytics } from './ProgressionAnalytics';
 import { RepCountDialog } from './RepCountDialog';
 import { RoutineListControls, useRoutineSort } from './RoutineListControls';
+import { shouldShowBootstrapScreen } from '../utils/bootstrapState';
 import { isArchived, setRoutineArchived, visibleRoutines } from '../utils/routineList';
 import { BlockType, CoachSuggestedAction, DynamicMode, WorkoutBlock, WorkoutTemplate } from '../types';
 import { normalizeAccessory, SELECTABLE_ACCESSORIES } from '../utils/accessories';
@@ -71,6 +72,7 @@ const DYNAMIC_MODES: Array<{ id: DynamicMode; label: string; defaultPct: number 
 
 export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) => {
   const {
+    bootstrapState,
     users,
     activeUser,
     activeUnit,
@@ -156,8 +158,16 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     [lifterTemplates, showArchivedRoutines, routineSort]
   );
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const musicDialogRef = useRef<HTMLDialogElement>(null);
   const workoutPickerDialogRef = useRef<HTMLDialogElement>(null);
+
+  const selectTab = useCallback((nextTab: CompanionTab) => {
+    setTab(nextTab);
+    scrollContainerRef.current?.scrollTo({ top: 0 });
+  }, []);
+
+  const showInitialBootstrapState = shouldShowBootstrapScreen(bootstrapState);
 
   const accentTextColor = getContrastTextColor(activeUser?.accentColor ?? '#00F0FF');
 
@@ -927,52 +937,71 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
 
   return (
     <div
-      className="relative swonal-canvas min-h-screen pb-24 overflow-x-hidden transition-colors duration-300"
+      className="companion-shell relative swonal-canvas flex flex-col transition-colors duration-300"
       style={{ color: 'var(--text-primary)' }}
     >
       {/* Subtle Architectural Crosshair / Blueprint Grid & Anodized Grain */}
       <div
         aria-hidden="true"
-        className="swonal-dot-grid fixed inset-0 pointer-events-none z-0"
+        className="swonal-dot-grid absolute inset-0 pointer-events-none z-0"
       />
       <div
         aria-hidden="true"
-        className="swonal-noise-grain fixed inset-0 pointer-events-none z-0"
+        className="swonal-noise-grain absolute inset-0 pointer-events-none z-0"
       />
       {/* Dynamic Ambient Profile Bloom */}
       <div
         aria-hidden="true"
-        className="fixed -top-24 -right-24 w-[420px] h-[420px] rounded-full blur-[140px] opacity-80 pointer-events-none z-0 transition-colors duration-500"
+        className="absolute -top-24 -right-24 w-[420px] h-[420px] rounded-full blur-[140px] opacity-80 pointer-events-none z-0 transition-colors duration-500"
         style={{ backgroundColor: 'var(--accent-muted)' }}
       />
 
       {/* Mobile-First Header */}
-      <header className="sticky top-0 z-20 backdrop-blur-xl border-b px-4 py-3" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}>
+      <header
+        className="relative z-20 shrink-0 border-b px-4 py-3"
+        style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
+      >
         <div className="max-w-lg mx-auto w-full flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 overflow-x-auto">
-            {users.map((u) => {
-              const active = u.id === activeUser?.id;
-              return (
-                <button
-                  key={u.id}
-                  type="button"
-                  onClick={() => void switchUser(u.id)}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold shrink-0 transition ${
-                    active ? '' : 'elevated-pill opacity-75'
-                  }`}
-                  style={
-                    active
-                      ? {
-                          backgroundColor: u.accentColor,
-                          color: getContrastTextColor(u.accentColor),
-                        }
-                      : undefined
-                  }
-                >
-                  <span>{u.name}</span>
-                </button>
-              );
-            })}
+            {showInitialBootstrapState && users.length === 0 ? (
+              <span className="elevated-pill inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold opacity-80 shrink-0">
+                {bootstrapState.status === 'error' ? (
+                  <>
+                    <AlertTriangle size={12} className="text-amber-400" />
+                    <span>Offline</span>
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw size={12} className="animate-spin" style={{ color: 'var(--accent-ink)' }} />
+                    <span>Loading...</span>
+                  </>
+                )}
+              </span>
+            ) : (
+              users.map((u) => {
+                const active = u.id === activeUser?.id;
+                return (
+                  <button
+                    key={u.id}
+                    type="button"
+                    onClick={() => void switchUser(u.id)}
+                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold shrink-0 transition ${
+                      active ? '' : 'elevated-pill opacity-75'
+                    }`}
+                    style={
+                      active
+                        ? {
+                            backgroundColor: u.accentColor,
+                            color: getContrastTextColor(u.accentColor),
+                          }
+                        : undefined
+                    }
+                  >
+                    <span>{u.name}</span>
+                  </button>
+                );
+              })
+            )}
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
@@ -1038,37 +1067,129 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         </div>
       </header>
 
-      {/* Toast Feedback: a motor change owed or refused (or a start or finish that failed), and the generic toast,
-          each on its own line with its own timer (neither hides the other). The live region stays mounted, so its
-          first message is announced too. */}
-      <div role="status" aria-live="polite" className="max-w-lg mx-auto w-full px-4">
-        {swonal.motorNotice && (
-          <div className="pt-3">
-            <div
-              className="surface-card rounded-2xl px-4 py-2.5 text-sm font-bold flex items-center gap-2 border"
-              style={{ borderColor: 'var(--accent-primary)', color: 'var(--accent-ink)' }}
-            >
-              <AlertTriangle size={16} />
-              <span>{swonal.motorNotice}</span>
+      {/* Scrollable Main Region (keeps header & bottom nav pinned with zero scroll jank) */}
+      <div ref={scrollContainerRef} className="companion-scroll-area relative z-10">
+        {/* Toast Feedback: a motor change owed or refused (or a start or finish that failed), and the generic toast,
+            each on its own line with its own timer (neither hides the other). The live region stays mounted, so its
+            first message is announced too. */}
+        <div role="status" aria-live="polite" className="max-w-lg mx-auto w-full px-4">
+          {swonal.motorNotice && (
+            <div className="pt-3">
+              <div
+                className="surface-card rounded-2xl px-4 py-2.5 text-sm font-bold flex items-center gap-2 border"
+                style={{ borderColor: 'var(--accent-primary)', color: 'var(--accent-ink)' }}
+              >
+                <AlertTriangle size={16} />
+                <span>{swonal.motorNotice}</span>
+              </div>
             </div>
-          </div>
-        )}
-        {toast && (
-          <div className="pt-3">
-            <div
-              className="surface-card rounded-2xl px-4 py-2.5 text-sm font-bold flex items-center gap-2 border"
-              style={{ borderColor: 'var(--accent-primary)', color: 'var(--accent-ink)' }}
-            >
-              <Sparkles size={16} />
-              <span>{toast}</span>
+          )}
+          {toast && (
+            <div className="pt-3">
+              <div
+                className="surface-card rounded-2xl px-4 py-2.5 text-sm font-bold flex items-center gap-2 border"
+                style={{ borderColor: 'var(--accent-primary)', color: 'var(--accent-ink)' }}
+              >
+                <Sparkles size={16} />
+                <span>{toast}</span>
+              </div>
             </div>
-          </div>
-        )}
-      </div>
+          )}
+        </div>
 
-      {/* Main Content */}
-      <main className="max-w-lg mx-auto w-full px-4 py-4 pb-24 space-y-4">
-        {tab === 'remote' && (
+        {/* Non-blocking sync error banner after initial load */}
+        {!showInitialBootstrapState && bootstrapState.error && (
+          <div className="max-w-lg mx-auto w-full px-4 pt-3">
+            <div className="surface-card rounded-2xl px-4 py-2.5 text-xs font-bold flex items-center justify-between gap-3 border border-amber-500/40 text-amber-300">
+              <span className="flex items-center gap-2 min-w-0">
+                <AlertTriangle size={15} className="shrink-0" />
+                <span className="truncate">{bootstrapState.error}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => void refreshBootstrap()}
+                disabled={bootstrapState.isRefreshing}
+                className="elevated-pill px-2.5 py-1 rounded-lg text-xs font-bold shrink-0 inline-flex items-center gap-1"
+              >
+                <RefreshCw size={12} className={bootstrapState.isRefreshing ? 'animate-spin' : ''} />
+                <span>Retry</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Main Content */}
+        <main className="max-w-lg mx-auto w-full px-4 py-4 pb-6 space-y-4">
+          {showInitialBootstrapState ? (
+            <section
+              role="status"
+              aria-live="polite"
+              className="surface-card rounded-3xl p-6 text-center space-y-4 mt-4"
+            >
+              {telemetry.weight_enabled ? (
+                <button
+                  type="button"
+                  onClick={() => setWeightEnabled(false)}
+                  className="w-full py-3.5 rounded-2xl font-black text-sm tracking-wider uppercase bg-rose-500 text-white shadow-lg"
+                >
+                  WEIGHT OFF
+                </button>
+              ) : null}
+              {bootstrapState.status === 'error' ? (
+                <>
+                  <div className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center bg-amber-500/15 border border-amber-500/35 text-amber-400">
+                    <AlertTriangle size={24} />
+                  </div>
+                  <div className="space-y-1">
+                    <h2 className="text-lg font-black tracking-tight">Couldn&apos;t Load Gym State</h2>
+                    <p className="text-xs opacity-75">
+                      {bootstrapState.error ?? 'Unable to connect to the Swonal server.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void refreshBootstrap()}
+                    disabled={bootstrapState.isRefreshing}
+                    className="w-full py-3 rounded-xl font-black text-sm inline-flex items-center justify-center gap-2 disabled:opacity-50"
+                    style={{
+                      backgroundColor: 'var(--accent-primary)',
+                      color: accentTextColor,
+                    }}
+                  >
+                    <RefreshCw size={15} className={bootstrapState.isRefreshing ? 'animate-spin' : ''} />
+                    <span>{bootstrapState.isRefreshing ? 'Retrying...' : 'Retry Connection'}</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div
+                    className="w-9 h-9 rounded-full mx-auto border-2 border-cyan-500/20 border-t-cyan-400 animate-spin"
+                    style={{ borderTopColor: 'var(--accent-primary)' }}
+                  />
+                  <div className="space-y-1">
+                    <h2 className="text-base font-black tracking-tight">Loading Swonal Companion...</h2>
+                    <p className="text-xs opacity-70">
+                      {bootstrapState.isSlow
+                        ? 'Still connecting to the Swonal server. This is taking longer than usual.'
+                        : 'Fetching profiles, exercises, routines, and live gym status.'}
+                    </p>
+                  </div>
+                  {bootstrapState.isSlow ? (
+                    <button
+                      type="button"
+                      onClick={() => void refreshBootstrap()}
+                      className="elevated-pill px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5"
+                    >
+                      <RefreshCw size={13} />
+                      <span>Retry Now</span>
+                    </button>
+                  ) : null}
+                </>
+              )}
+            </section>
+          ) : null}
+
+          {!showInitialBootstrapState && tab === 'remote' && (
           <>
             {/* Live Telemetry & Big Weight Toggle Card */}
             <section className="surface-card rounded-3xl p-5 space-y-5">
@@ -1723,7 +1844,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           </>
         )}
 
-        {tab === 'builder' && (
+        {!showInitialBootstrapState && tab === 'builder' && (
           <div className="space-y-4">
             {/* Existing Routines + One-Tap Send to Tonal */}
             <section className="surface-card rounded-3xl p-5 space-y-3">
@@ -2226,7 +2347,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           </div>
         )}
 
-        {tab === 'history' && (
+        {!showInitialBootstrapState && tab === 'history' && (
           <div className="space-y-4">
             <ProgressionAnalytics
               sessions={sessions}
@@ -2320,7 +2441,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           </div>
         )}
 
-        {tab === 'friends' && (
+        {!showInitialBootstrapState && tab === 'friends' && (
           <div className="space-y-4">
             {/* My Swocial Code & QR Card */}
             <div className="surface-card rounded-3xl p-5 space-y-3.5 border border-white/10">
@@ -2639,17 +2760,20 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
             )}
           </div>
         )}
-      </main>
+        </main>
+      </div>
 
-      {/* Bottom Mobile Navigation Bar */}
+      {/* Bottom Mobile Navigation Bar (flex-pinned inside 100dvh shell — zero scroll jank) */}
       <nav
-        className="fixed bottom-0 inset-x-0 z-20 border-t border-white/10 backdrop-blur-xl pb-[env(safe-area-inset-bottom)]"
-        style={{ background: 'var(--bg-secondary-bar)' }}
+        aria-label="Companion navigation"
+        className="companion-bottom-nav relative z-20 shrink-0 border-t"
+        style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-solid)' }}
       >
         <div className="max-w-lg mx-auto grid grid-cols-4 h-[4.25rem]">
           <button
             type="button"
-            onClick={() => setTab('remote')}
+            onClick={() => selectTab('remote')}
+            aria-current={tab === 'remote' ? 'page' : undefined}
             className="flex flex-col items-center justify-center gap-1 text-xs font-bold"
             style={{ color: tab === 'remote' ? 'var(--accent-primary)' : 'var(--text-muted)' }}
           >
@@ -2658,7 +2782,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           </button>
           <button
             type="button"
-            onClick={() => setTab('history')}
+            onClick={() => selectTab('history')}
+            aria-current={tab === 'history' ? 'page' : undefined}
             className="flex flex-col items-center justify-center gap-1 text-xs font-bold"
             style={{ color: tab === 'history' ? 'var(--accent-primary)' : 'var(--text-muted)' }}
           >
@@ -2667,7 +2792,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           </button>
           <button
             type="button"
-            onClick={() => setTab('friends')}
+            onClick={() => selectTab('friends')}
+            aria-current={tab === 'friends' ? 'page' : undefined}
             className="flex flex-col items-center justify-center gap-1 text-xs font-bold"
             style={{ color: tab === 'friends' ? 'var(--accent-primary)' : 'var(--text-muted)' }}
           >
@@ -2676,7 +2802,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           </button>
           <button
             type="button"
-            onClick={() => setTab('builder')}
+            onClick={() => selectTab('builder')}
+            aria-current={tab === 'builder' ? 'page' : undefined}
             className="flex flex-col items-center justify-center gap-1 text-xs font-bold"
             style={{ color: tab === 'builder' ? 'var(--accent-primary)' : 'var(--text-muted)' }}
           >

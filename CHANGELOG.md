@@ -2,6 +2,22 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.20.0](https://github.com/brombomb/swonal-ui/compare/v2.19.0...v2.20.0) (2026-12-06)
+
+
+### New Features
+
+* **kiosk,server-app:** show alternating and one-side moves on the workout screen ([#189](https://github.com/brombomb/swonal-ui/issues/189)) ([0fe359c](https://github.com/brombomb/swonal-ui/commit/0fe359c2bf9b0e7a0ec2cca96dfa6f1deb9227cb))
+* **kiosk,web:** never turn the weight off for an app change; the kiosk owes a Companion's step load ([#130](https://github.com/brombomb/swonal-ui/issues/130)) ([dc34638](https://github.com/brombomb/swonal-ui/commit/dc34638f4aa38d8646332831343349b5d794a4a3))
+* **kiosk:** retract a deleted workout's Swocial post (NIP-09) ([#157](https://github.com/brombomb/swonal-ui/issues/157)) ([045b488](https://github.com/brombomb/swonal-ui/commit/045b488a0d726e92ad6de8ca51a880a29d05bd4a))
+* **server-app:** tell MCP agents what each resistance mode does ([#149](https://github.com/brombomb/swonal-ui/issues/149)) ([5ddcf53](https://github.com/brombomb/swonal-ui/commit/5ddcf530b4e4b9fbdb18945e3778b14aa3f326bb))
+
+
+### Bug Fixes
+
+* **kiosk,installer:** disable stock Tonal app during motor takeover to stop background crashes ([#168](https://github.com/brombomb/swonal-ui/issues/168)) ([11e31c0](https://github.com/brombomb/swonal-ui/commit/11e31c0208bf30ffe48c02f64d2e7dc63a85b6f2))
+* **kiosk:** prevent Swocial code generation from hanging on API 23 ([#169](https://github.com/brombomb/swonal-ui/issues/169)) ([97dcb66](https://github.com/brombomb/swonal-ui/commit/97dcb66c0bbf0cd56f64432fe101350ef77b7a9c))
+
 ## [2.19.0](https://github.com/brombomb/swonal-ui/compare/v2.18.0...v2.19.0) (2026-12-06)
 
 

@@ -27,8 +27,21 @@ import {
 import { resolveAccessory } from '../utils/accessories';
 import { soundEngine } from '../utils/soundEngine';
 import { dynamicModeDefaultPct, hexToRgba, WeightUnit } from '../utils/units';
+import {
+  BOOTSTRAP_SLOW_THRESHOLD_MS,
+  BOOTSTRAP_TIMEOUT_MS,
+  BootstrapState,
+  completeBootstrapLoad,
+  failBootstrapLoad,
+  formatBootstrapError,
+  INITIAL_BOOTSTRAP_STATE,
+  markBootstrapSlow,
+  pickInitialExerciseId,
+  startBootstrapLoad,
+} from '../utils/bootstrapState';
 import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
 import { findMissingExerciseId } from '../utils/missingExercise';
+import { endOfSetCueDelayMs, type LoggedSetMark, repCueFor, repCueTarget } from '../utils/repCues';
 import { applyCompletedSession } from '../utils/routineList';
 import { setPlanForStep } from '../utils/setPlan';
 import {
@@ -232,6 +245,13 @@ export function useSwonalState() {
   const [exercises, setExercises] = useState<Exercise[]>([]);
   // False until the first /api/state load, so an empty list can mean "still loading" or "no exercises".
   const [exercisesLoaded, setExercisesLoaded] = useState(false);
+  const [bootstrapState, setBootstrapState] = useState<BootstrapState>(INITIAL_BOOTSTRAP_STATE);
+  const bootstrapStateRef = useRef<BootstrapState>(INITIAL_BOOTSTRAP_STATE);
+  bootstrapStateRef.current = bootstrapState;
+  const bootstrapSeqRef = useRef(0);
+  const bootstrapAbortRef = useRef<AbortController | null>(null);
+  const bootstrapSlowTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bootstrapTimeoutTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [templates, setTemplates] = useState<WorkoutTemplate[]>([]);
   const [personalRecords, setPersonalRecords] = useState<PersonalRecord[]>([]);
   const [sessions, setSessions] = useState<WorkoutSession[]>([]);
@@ -424,6 +444,16 @@ export function useSwonalState() {
   });
   const setKeyRef = useRef(setKey);
   setKeyRef.current = setKey;
+  // The target the rep cues count toward (repCues.ts): the routine step's, as for the weight-off
+  // auto-log; none in Free Lift.
+  const repCueTargetRef = useRef<number | null>(null);
+  repCueTargetRef.current = activeTemplateName && currentStep ? currentStep.targetReps : null;
+  // The set a log just used up (this client's, or a matching `set_logged`): until the step advances,
+  // reps counted on it get no countdown cues (repCueTarget).
+  const loggedSetMarkRef = useRef<LoggedSetMark | null>(null);
+  // When (performance.now()) the weight-off cue last played: a set-complete or PR chime right after
+  // it waits for it to end (endOfSetCueDelayMs).
+  const weightOffCueAtRef = useRef<number | null>(null);
   // For matching `set_logged` broadcasts against the current set (the WS handler is created once).
   const loggedSetMatchRef = useRef({ sessionId: sessionState.activeSessionId, exerciseId: activeExercise?.id });
   loggedSetMatchRef.current = { sessionId: sessionState.activeSessionId, exerciseId: activeExercise?.id };
@@ -646,28 +676,79 @@ export function useSwonalState() {
   );
 
   const refreshBootstrap = useCallback(async () => {
-    const resp = await fetch('/api/state');
-    if (!resp.ok) return;
-    const data = (await resp.json()) as {
-      users: UserProfile[];
-      exercises: Exercise[];
-      templates: WorkoutTemplate[];
-      sessionState: SharedSessionState;
-      daemonConnected: boolean;
-    };
-    setUsers(data.users);
-    setExercises(data.exercises);
-    setExercisesLoaded(true);
-    setTemplates(data.templates);
-    applySharedSessionId(data.sessionState?.activeSessionId);
-    setSessionState(data.sessionState);
-    setDaemonConnected(data.daemonConnected);
-
-    if (!selectedExerciseId && data.exercises.length > 0) {
-      const bench = data.exercises.find((e) => e.name === 'Bench Press') ?? data.exercises[0];
-      setSelectedExerciseId(bench.id);
+    const seq = ++bootstrapSeqRef.current;
+    bootstrapAbortRef.current?.abort();
+    if (bootstrapSlowTimerRef.current) {
+      clearTimeout(bootstrapSlowTimerRef.current);
+      bootstrapSlowTimerRef.current = null;
     }
-  }, [selectedExerciseId, applySharedSessionId]);
+    if (bootstrapTimeoutTimerRef.current) {
+      clearTimeout(bootstrapTimeoutTimerRef.current);
+      bootstrapTimeoutTimerRef.current = null;
+    }
+
+    const controller = new AbortController();
+    bootstrapAbortRef.current = controller;
+    setBootstrapState((prev) => startBootstrapLoad(prev));
+
+    bootstrapSlowTimerRef.current = setTimeout(() => {
+      if (bootstrapSeqRef.current === seq) {
+        setBootstrapState((prev) => markBootstrapSlow(prev));
+      }
+    }, BOOTSTRAP_SLOW_THRESHOLD_MS);
+
+    bootstrapTimeoutTimerRef.current = setTimeout(() => {
+      if (bootstrapSeqRef.current === seq) {
+        controller.abort();
+      }
+    }, BOOTSTRAP_TIMEOUT_MS);
+
+    try {
+      const resp = await fetch('/api/state', { signal: controller.signal });
+      if (bootstrapSeqRef.current !== seq) return;
+      if (!resp.ok) {
+        setBootstrapState((prev) => failBootstrapLoad(prev, formatBootstrapError(null, resp.status)));
+        return;
+      }
+      const data = (await resp.json()) as {
+        users: UserProfile[];
+        exercises: Exercise[];
+        templates: WorkoutTemplate[];
+        sessionState: SharedSessionState;
+        daemonConnected: boolean;
+      };
+      if (bootstrapSeqRef.current !== seq) return;
+      setUsers(data.users);
+      setExercises(data.exercises);
+      setExercisesLoaded(true);
+      setTemplates(data.templates);
+      applySharedSessionId(data.sessionState?.activeSessionId);
+      setSessionState(data.sessionState);
+      setDaemonConnected(data.daemonConnected);
+
+      if (data.exercises.length > 0) {
+        setSelectedExerciseId((prev) => pickInitialExerciseId(prev, data.exercises));
+      }
+      setBootstrapState((prev) => completeBootstrapLoad(prev));
+    } catch (err) {
+      if (bootstrapSeqRef.current !== seq) return;
+      setBootstrapState((prev) => failBootstrapLoad(prev, formatBootstrapError(err)));
+    } finally {
+      if (bootstrapSeqRef.current === seq) {
+        if (bootstrapSlowTimerRef.current) {
+          clearTimeout(bootstrapSlowTimerRef.current);
+          bootstrapSlowTimerRef.current = null;
+        }
+        if (bootstrapTimeoutTimerRef.current) {
+          clearTimeout(bootstrapTimeoutTimerRef.current);
+          bootstrapTimeoutTimerRef.current = null;
+        }
+        if (bootstrapAbortRef.current === controller) {
+          bootstrapAbortRef.current = null;
+        }
+      }
+    }
+  }, [applySharedSessionId]);
 
   const refreshUserHistory = useCallback(async (userId: string) => {
     if (!userId) return;
@@ -722,6 +803,19 @@ export function useSwonalState() {
 
   useEffect(() => {
     void refreshBootstrap();
+    return () => {
+      bootstrapSeqRef.current += 1;
+      bootstrapAbortRef.current?.abort();
+      bootstrapAbortRef.current = null;
+      if (bootstrapSlowTimerRef.current) {
+        clearTimeout(bootstrapSlowTimerRef.current);
+        bootstrapSlowTimerRef.current = null;
+      }
+      if (bootstrapTimeoutTimerRef.current) {
+        clearTimeout(bootstrapTimeoutTimerRef.current);
+        bootstrapTimeoutTimerRef.current = null;
+      }
+    };
   }, [refreshBootstrap]);
 
   useEffect(() => {
@@ -813,6 +907,9 @@ export function useSwonalState() {
       ws.onopen = () => {
         setWsConnected(true);
         ws.send(JSON.stringify({ type: 'ping' }));
+        if (bootstrapStateRef.current.status === 'error') {
+          void refreshBootstrapRef.current();
+        }
         pingTimer = setInterval(() => {
           if (ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'ping' }));
@@ -828,6 +925,8 @@ export function useSwonalState() {
             // A frame the server replays from its cache (snapshot) is shown, but never counts reps,
             // plays cues or triggers the weight-off auto-log: it can be the startup default or out
             // of date (the kiosk treats it the same way).
+            const repsBefore = setRepTrackerRef.current.setReps;
+            const generationBefore = setRepTrackerRef.current.generation;
             const setReps = trackSetReps(setRepTrackerRef.current, frame, setKeyRef.current);
             publishSetReps(setReps);
             if (!frame.snapshot) {
@@ -835,13 +934,30 @@ export function useSwonalState() {
                 soundEngine.playWeightEngage();
               } else if (!frame.weight_enabled && prevWeightEnabledRef.current) {
                 soundEngine.playWeightDisengage();
+                weightOffCueAtRef.current = performance.now();
                 // The V1 board already reads 0 in this disengage frame: use the held set count.
                 if (setReps > 0) {
                   autoLogCallbackRef.current(setReps);
                 }
               }
               if (frame.rep_count > prevRepCountRef.current) {
-                soundEngine.playRepComplete();
+                // This frame may have started a new set: then it counts from 0.
+                const previousReps =
+                  setRepTrackerRef.current.generation === generationBefore ? repsBefore : 0;
+                const target = repCueTarget(
+                  repCueTargetRef.current,
+                  loggedSetMarkRef.current,
+                  setKeyRef.current,
+                  setRepTrackerRef.current.generation
+                );
+                const cue = repCueFor(previousReps, setReps, target);
+                if (cue === 'target_reached') {
+                  soundEngine.playRepTargetReached();
+                } else if (cue === 'closing_in') {
+                  soundEngine.playRepClosingIn();
+                } else {
+                  soundEngine.playRepComplete();
+                }
                 const repPeak = Math.max(
                   currentRepPeakVelRef.current,
                   (Math.abs(frame.left_cable.velocity ?? 0) +
@@ -962,6 +1078,10 @@ export function useSwonalState() {
               // Another client (or this one) logged the current set: its held reps are used up,
               // and an open "No reps counted" prompt for it would log it a second time.
               resetSetReps();
+              loggedSetMarkRef.current = {
+                setKey: setKeyRef.current,
+                generation: setRepTrackerRef.current.generation,
+              };
               setRepConfirm(null);
             }
             if (activeUserIdRef.current) {
@@ -1425,13 +1545,22 @@ export function useSwonalState() {
       if (!resp.ok) return 'not_logged';
       // Logged (counted, entered or auto-logged): the next set starts at 0, unless it already did (the server's
       // set_logged broadcast came first, or the step, exercise or lifter changed): the count is then the next set's.
+      // Also record the logged set key so the logged step's target no longer applies to reps counted before advance.
       resetRepsIfSameSet(isSameCount, resetSetReps);
+      loggedSetMarkRef.current = { setKey, generation: setRepTrackerRef.current.generation };
       // The set is stored: a body that can't be read must not report it as not logged (that invites
       // a duplicate retry). It is then treated as no PR and a possible partner rotation.
       const result = loggedSetOutcome(await resp.json().catch(() => null));
 
+      // The end-of-set sound. A log right after the weight turned off (the release auto-log, mostly)
+      // would otherwise play it on top of the weight-off cue, where the two blur into one.
+      const playEndOfSetCue = (play: () => void) => {
+        const wait = endOfSetCueDelayMs(performance.now(), weightOffCueAtRef.current);
+        if (wait > 0) setTimeout(play, wait);
+        else play();
+      };
       if (result.newPr) {
-        soundEngine.playPersonalRecord(activeProviderId, activeUser.id);
+        playEndOfSetCue(() => soundEngine.playPersonalRecord(activeProviderId, activeUser.id));
         setLastPrBanner(`NEW PR! ${activeExercise.name}`);
         setTimeout(() => setLastPrBanner(null), 5000);
         const est1Rm =
@@ -1447,7 +1576,7 @@ export function useSwonalState() {
         // Kept per session: a workout whose finish failed keeps its PRs out of the next one's summary.
         sessionPrsRef.current = recordSessionPr(sessionPrsRef.current, sessionId, prHit);
       } else {
-        soundEngine.playSetComplete(activeProviderId, activeUser.id);
+        playEndOfSetCue(() => soundEngine.playSetComplete(activeProviderId, activeUser.id));
       }
 
       // Advance routine step if running a structured workout, unless another workout took over
@@ -1940,6 +2069,11 @@ export function useSwonalState() {
   }, [webPlayerEnabled, activeProviderId, musicState.isConnected, activeUser?.id, refreshMusic]);
 
   return {
+    bootstrapState,
+    bootstrapLoading: bootstrapState.status === 'loading',
+    bootstrapReady: bootstrapState.hasLoadedOnce,
+    bootstrapSlow: bootstrapState.isSlow,
+    bootstrapError: bootstrapState.error,
     users,
     activeUser,
     activeUnit,
