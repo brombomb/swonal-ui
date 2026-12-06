@@ -667,11 +667,13 @@ class EmbeddedSwonalServer(
             fun invalid(message: String) = repo.refuseRemoteStepLoad(
                 StepLoadStatus(id, StepLoadStatus.REFUSED, StepLoadStatus.REASON_INVALID, message), ::reply
             )
-            if (id == null) return invalid("Invalid step load id: ${obj["id"]}")
+            // Fixed text, never the client's value: a refusal is queued for a client that may not read it
+            // (REPLY_BACKLOG_MAX bounds the count of replies, so each must be small).
+            if (id == null) return invalid("Invalid step load id")
             val rawAccessory = obj["accessory"]?.takeIf { it !is JsonNull }
             val accessory = rawAccessory?.let { raw ->
                 AccessoryCatalog.normalizeOrNull((raw as? JsonPrimitive)?.contentOrNull)
-                    ?: return invalid("Invalid accessory: $raw")
+                    ?: return invalid("Invalid accessory")
             }
             val hasWeight = listOf("weight_lb", "profile", "modifier_pct").any { obj[it] != null && obj[it] !is JsonNull }
             var weightLb: Double? = null

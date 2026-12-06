@@ -5494,6 +5494,22 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a step load refused as invalid never echoes its oversized id or attachment`() = withRepo {
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            val big = "X".repeat(10_000)
+            ws.send("""{"type":"step_load","id":"$big","accessory":"ROPE"}""")
+            ws.send("""{"type":"step_load","id":"a","accessory":"$big"}""")
+            ws.send("""{"type":"step_load","id":"b","accessory":["$big"]}""")
+            withTimeout(5_000) { while (received.ofType("step_load_status").size < 3) delay(20) }
+            val statuses = received.ofType("step_load_status")
+            assertEquals(listOf("INVALID"), statuses.map { it.str("reason") }.distinct())
+            assertTrue(statuses.all { it.str("message")!!.length < 256 }, "${statuses.map { it.str("message")?.length }}")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
     fun `a step load with a malformed lifter, profile or modifier is refused as invalid, not taken as the current one`() = withRepo {
         startRepo()
         startRoutine()
