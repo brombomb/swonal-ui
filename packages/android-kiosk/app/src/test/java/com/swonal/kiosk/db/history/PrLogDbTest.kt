@@ -100,6 +100,48 @@ class PrLogDbTest {
     }
 
     @Test
+    fun `replay orders restored sets by time, not by the text of their timestamps`() = runBlocking {
+        val f = fixture()
+        fun set(id: String, weightLb: Double, ts: String) = StoredSetLogSyncRecord(
+            id = id, sessionId = f.session, exerciseId = f.ex, weightLb = weightLb, repsCompleted = 5,
+            volumeLb = weightLb * 5, timestamp = ts, updatedAtMs = 1, userId = f.alex
+        )
+        // A JSON restore stores timestamps as given. As text, each later set sorts first:
+        // "...00.500Z" < "...00Z", and "10:40:00-05:00" (15:40Z) < "15:05:00.000Z".
+        f.db.applyPulledSync(
+            SyncPullResponse(
+                setLogs = listOf(
+                    set("set-a", 100.0, "2026-01-01T00:00:00Z"),
+                    set("set-b", 110.0, "2026-01-01T00:00:00.500Z"),
+                    set("set-c", 120.0, "2026-12-04T15:05:00.000Z"),
+                    set("set-d", 130.0, "2026-12-04T10:40:00-05:00")
+                )
+            ),
+            rebuildWholePrLog = true
+        )
+        val expected = listOf(
+            "set-a" to PrLog.KIND_FIRST, "set-b" to PrLog.KIND_PR, "set-c" to PrLog.KIND_PR, "set-d" to PrLog.KIND_PR
+        )
+        assertEquals(expected, f.db.events().map { it[0] to it[3] })
+        assertEquals(PrRule.Best(130.0, 5), f.db.currentPrBest(f.alex, f.ex))
+        // A live set dated between them (as text, after all of them) still replays the pair.
+        val ts = "2026-12-04T15:20:00.000Z"
+        val outcome = f.db.withTx { c ->
+            c.execSQL(
+                "INSERT INTO set_logs(id, session_id, exercise_id, set_number, weight_lb, reps_completed, volume_lb, timestamp, updated_at_ms, user_id) " +
+                    "VALUES ('set-e', '${f.session}', '${f.ex}', 5, 125.0, 5, 625.0, '$ts', 1, '${f.alex}')"
+            )
+            PrLog.recordUnlocked(c, PrLog.LoggedSet("set-e", f.session, f.alex, f.ex, "standard", 0, 125.0, 5, ts))
+        }
+        assertEquals(PrLog.KIND_PR, outcome.kind)
+        assertEquals(PrRule.Best(120.0, 5), outcome.previous)
+        val live = f.db.events()
+        f.db.rebuild()
+        assertEquals(live, f.db.events())
+        f.db.close()
+    }
+
+    @Test
     fun `a live set in the same millisecond with a lower id gives the rebuild's result`() = runBlocking {
         val f = fixture()
         val ts = com.swonal.kiosk.util.IsoTime.formatUtc(1_000L)
@@ -401,6 +443,23 @@ class PrLogDbTest {
         f.db.applyPulledSync(SyncPullResponse(), rebuildWholePrLog = true)
         assertEquals(live, f.db.events())
         f.db.close()
+    }
+
+    @Test
+    fun `a log built before time-ordered replay is replayed again`() {
+        val path = tempDir.resolve("swonal.db").toString()
+        val f = fixture(SwonalDatabase(path).tickingClock())
+        f.log(f.alex, 100.0, 5)
+        f.log(f.alex, 105.0, 5)
+        val live = f.db.events()
+        // A log built by version 3 ordered sets by timestamp text; this build orders them by time.
+        f.db.exec("DELETE FROM pr_events")
+        f.db.exec("UPDATE app_settings SET value_json = '3' WHERE key = '${PrLog.VERSION_SETTING_KEY}'")
+        f.db.close()
+
+        val upgraded = SwonalDatabase(path)
+        assertEquals(live, upgraded.events())
+        upgraded.close()
     }
 
     @Test
