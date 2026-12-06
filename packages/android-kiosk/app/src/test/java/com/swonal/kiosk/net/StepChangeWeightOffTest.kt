@@ -5583,6 +5583,9 @@ class StepChangeWeightOffTest {
                 // Once the backoff is over, a weight-off frame sends it, flagged, while the motor still reports
                 // the old attachment.
                 withTimeout(5_000) { while ("set_accessory:BAR!" !in motorLog()) delay(20) }
+                // The bar went out on the same daemon socket after any engage the Weight On queued, so the
+                // daemon has recorded such an engage by now.
+                assertTrue("enable_weight" !in motorLog(), "${motorLog()}")
             }
             whileDaemonStreams(weightOn = false, accessory = "BAR") {
                 received.awaitStepLoad("s1", "sent")
@@ -5758,6 +5761,9 @@ class StepChangeWeightOffTest {
                 assertTrue("enable_weight" !in motorLog(), "the set started on the old attachment: ${motorLog()}")
                 assertTrue(motorLog().none { it == "set_accessory:BAR" }, "${motorLog()}")
                 withTimeout(5_000) { while ("set_accessory:BAR!" !in motorLog()) delay(20) }
+                // The bar went out on the same daemon socket after any engage the Weight On queued, so the
+                // daemon has recorded such an engage by now.
+                assertTrue("enable_weight" !in motorLog(), "${motorLog()}")
             }
             ws.close(1000, null)
         }
