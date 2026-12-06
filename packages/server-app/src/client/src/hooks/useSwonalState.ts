@@ -200,6 +200,7 @@ function buildWorkoutSummary(
 export function useSwonalState() {
   const [users, setUsers] = useState<UserProfile[]>([]);
   const [serverMode, setServerMode] = useState<'sync-hub' | 'kiosk'>('kiosk');
+  const [bootstrapError, setBootstrapError] = useState<string | null>(null);
   const [exercises, setExercises] = useState<Exercise[]>([]);
   // False until the first /api/state load, so an empty list can mean "still loading" or "no exercises".
   const [exercisesLoaded, setExercisesLoaded] = useState(false);
@@ -504,28 +505,36 @@ export function useSwonalState() {
   }, []);
 
   const refreshBootstrap = useCallback(async () => {
-    const resp = await fetch('/api/state');
-    if (!resp.ok) return;
-    const data = (await resp.json()) as {
-      serverMode?: 'sync-hub' | 'kiosk';
-      users: UserProfile[];
-      exercises: Exercise[];
-      templates: WorkoutTemplate[];
-      sessionState: SharedSessionState;
-      daemonConnected: boolean;
-    };
-    setServerMode(data.serverMode === 'sync-hub' ? 'sync-hub' : 'kiosk');
-    setUsers(data.users);
-    setExercises(data.exercises);
-    setExercisesLoaded(true);
-    setTemplates(data.templates);
-    applySharedSessionId(data.sessionState?.activeSessionId);
-    setSessionState(data.sessionState);
-    setDaemonConnected(data.daemonConnected);
+    try {
+      const resp = await fetch('/api/state');
+      if (!resp.ok) {
+        setBootstrapError(`Failed to load server state (HTTP ${resp.status})`);
+        return;
+      }
+      const data = (await resp.json()) as {
+        serverMode?: 'sync-hub' | 'kiosk';
+        users: UserProfile[];
+        exercises: Exercise[];
+        templates: WorkoutTemplate[];
+        sessionState: SharedSessionState;
+        daemonConnected: boolean;
+      };
+      setBootstrapError(null);
+      setServerMode(data.serverMode === 'sync-hub' ? 'sync-hub' : 'kiosk');
+      setUsers(data.users);
+      setExercises(data.exercises);
+      setExercisesLoaded(true);
+      setTemplates(data.templates);
+      applySharedSessionId(data.sessionState?.activeSessionId);
+      setSessionState(data.sessionState);
+      setDaemonConnected(data.daemonConnected);
 
-    if (!selectedExerciseId && data.exercises.length > 0) {
-      const bench = data.exercises.find((e) => e.name === 'Bench Press') ?? data.exercises[0];
-      setSelectedExerciseId(bench.id);
+      if (!selectedExerciseId && data.exercises.length > 0) {
+        const bench = data.exercises.find((e) => e.name === 'Bench Press') ?? data.exercises[0];
+        setSelectedExerciseId(bench.id);
+      }
+    } catch {
+      setBootstrapError('Unable to reach the Swonal server.');
     }
   }, [selectedExerciseId, applySharedSessionId]);
 
@@ -583,6 +592,12 @@ export function useSwonalState() {
   useEffect(() => {
     void refreshBootstrap();
   }, [refreshBootstrap]);
+
+  useEffect(() => {
+    if (wsConnected && !exercisesLoaded) {
+      void refreshBootstrap();
+    }
+  }, [wsConnected, exercisesLoaded, refreshBootstrap]);
 
   useEffect(() => {
     if (activeUser?.id) {
@@ -1739,6 +1754,7 @@ export function useSwonalState() {
     refreshUserHistory,
     subscribeLiveTelemetry,
     exercisesLoaded,
+    bootstrapError,
     serverMode,
     isSyncHub: serverMode === 'sync-hub',
   };

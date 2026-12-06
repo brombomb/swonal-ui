@@ -42,17 +42,32 @@ function AuthenticatedApp({ onAuthLock }: { onAuthLock: () => void }) {
   }, [isCompanion, isSettings, isAdmin, isHistory]);
 
   let content: React.ReactNode;
-  if (isHistory) {
+  if (!swonal.exercisesLoaded) {
+    content = swonal.bootstrapError ? (
+      <div className="swonal-canvas min-h-screen flex flex-col items-center justify-center p-6 text-center gap-4">
+        <div className="surface-card rounded-3xl p-6 max-w-sm w-full space-y-4">
+          <p className="text-base font-black">Connection Issue</p>
+          <p className="text-xs opacity-75">{swonal.bootstrapError}</p>
+          <button
+            type="button"
+            onClick={() => void swonal.refreshBootstrap()}
+            className="w-full py-2.5 rounded-xl font-black text-xs text-slate-950"
+            style={{ backgroundColor: 'var(--accent-primary)' }}
+          >
+            Retry
+          </button>
+        </div>
+      </div>
+    ) : (
+      <RouteLoadingFallback />
+    );
+  } else if (isHistory) {
     content = <HistoryView swonal={swonal} />;
   } else if (isAdmin) {
     content = <AdminView swonal={swonal} />;
   } else if (isSettings) {
     content = <SettingsView swonal={swonal} onAuthLock={onAuthLock} />;
-  } else if (isCompanion) {
-    content = <CompanionView swonal={swonal} />;
-  } else if (!swonal.exercisesLoaded) {
-    content = <RouteLoadingFallback />;
-  } else if (swonal.isSyncHub) {
+  } else if (isCompanion || swonal.isSyncHub) {
     content = <CompanionView swonal={swonal} />;
   } else {
     content = (
