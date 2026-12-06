@@ -5389,6 +5389,72 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a Weight On after the daemon refused a Companion's step attachment never sends it unflagged`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, _) = companion(port)
+            val messages = java.util.concurrent.CopyOnWriteArrayList<String>()
+            val collector = CoroutineScope(Dispatchers.Unconfined).launch(start = CoroutineStart.UNDISPATCHED) {
+                repo.effectsFlow.collect { if (it is KioskEffect.ShowMessage) messages += it.message }
+            }
+            try {
+                whileDaemonStreams(weightOn = false) {
+                    // The step's rope went out flagged, but the weight came on before the daemon ran it: refused,
+                    // and owed again. Telemetry still reads the weight off, on the old attachment.
+                    refuseLoads.set(LOAD_REFUSED_ENGAGED)
+                    clearCommands()
+                    ws.send("""{"type":"step_load","id":"s1","accessory":"ROPE"}""")
+                    withTimeout(5_000) { while (repo.pendingAttachmentResendForTest() != "ROPE") delay(20) }
+                    refuseLoads.set(null)
+                    // Weight On during the refusal's backoff: refused, the rope not handed to the engage.
+                    repo.toggleWeight()
+                    delay(150)
+                    assertTrue("enable_weight" !in motorLog(), "${motorLog()}")
+                    assertTrue(motorLog().none { it == "set_accessory:ROPE" }, "${motorLog()}")
+                    assertTrue(messages.any { "rope for this step first" in it }, "$messages")
+                    // After the backoff a weight-off frame sends it again, flagged.
+                    withTimeout(5_000) { while (motorLog().count { it == "set_accessory:ROPE!" } < 2) delay(20) }
+                }
+            } finally {
+                collector.cancel()
+            }
+            assertTrue(motorLog().none { it == "set_accessory:ROPE" }, "${motorLog()}")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a step attachment owed between the Weight On check and its admission holds the engage`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            whileDaemonStreams(weightOn = false) {
+                // A refused weight starts the backoff; nothing the kiosk holds would stop an engage.
+                refuseLoads.set(LOAD_REFUSED_ENGAGED)
+                ws.send(stepLoad("s0", "HANDLES", 30.0))
+                received.awaitStepLoad("s0", "owed")
+                refuseLoads.set(null)
+                clearCommands()
+                // Right after the tap's check, a Companion's bar step comes in: owed during the backoff.
+                val answers = java.util.concurrent.CopyOnWriteArrayList<StepLoadStatus>()
+                repo.afterEngageAdmissionCheckForTest = {
+                    repo.afterEngageAdmissionCheckForTest = null
+                    repo.applyRemoteStepLoad("s1", "BAR", null, null, null, null) { answers += it }
+                }
+                repo.toggleWeight()
+                assertEquals(StepLoadStatus.OWED, answers.first().state, "$answers")
+                delay(150)
+                assertTrue("enable_weight" !in motorLog(), "the set started on the old attachment: ${motorLog()}")
+                assertTrue(motorLog().none { it == "set_accessory:BAR" }, "${motorLog()}")
+                withTimeout(5_000) { while ("set_accessory:BAR!" !in motorLog()) delay(20) }
+            }
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
     fun `a lifter switch drops an owed step attachment even with no frame before switching back`() = withRepo {
         startRepo()
         startRoutine()
