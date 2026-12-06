@@ -499,7 +499,7 @@ class SwonalRepository(
     private fun handleLocalSessionCompleted(completed: WorkoutSession) {
         // The PRs of the sets its completion saved, read once: the kiosk's summary of it lists the same ones.
         val prRead = scope.async { workoutPrHits(completed) }
-        completedPrRead = completed.id to prRead
+        completedPrRead = completed to prRead
         scope.launch {
             val sessionPrHits = prRead.await()
             completedPrHitsForTest?.invoke(completed.id, sessionPrHits)
@@ -539,16 +539,18 @@ class SwonalRepository(
         }
     }
 
-    /** The PR read of the workout that completed last ([handleLocalSessionCompleted]), for its summary. */
+    /** The PR read of the completion that ran last ([handleLocalSessionCompleted]), for its summary. */
     @Volatile
-    private var completedPrRead: Pair<String, Deferred<List<PrHit>>>? = null
+    private var completedPrRead: Pair<WorkoutSession, Deferred<List<PrHit>>>? = null
 
     /**
      * [completed]'s PRs for the kiosk's summary: the read its publish uses, so a History edit between
-     * two reads can't make them disagree. A read of its own if another workout completed since.
+     * two reads can't make them disagree. The read is that completion's own (the same snapshot, not
+     * just the same workout): if another completion ran since, even a retry of this workout that saw
+     * a later set, it reads its own, against [completed]'s sets.
      */
     private suspend fun completedWorkoutPrHits(completed: WorkoutSession): List<PrHit> {
-        val read = completedPrRead?.takeIf { it.first == completed.id } ?: return workoutPrHits(completed)
+        val read = completedPrRead?.takeIf { it.first === completed } ?: return workoutPrHits(completed)
         val hits = try {
             read.second.await()
         } catch (e: CancellationException) {
@@ -8566,6 +8568,7 @@ class SwonalRepository(
                 }
             }
             // Its PRs: those of the sets its completion saved.
+            beforeSummaryPrReadForTest?.invoke(completed)
             _effectsFlow.tryEmit(KioskEffect.ShowWorkoutSummary.forOwner(completed, completedWorkoutPrHits(completed)))
         }
         afterFinishWorkoutForTest?.invoke()
@@ -8574,6 +8577,10 @@ class SwonalRepository(
     /** Unit tests only: runs in [finishWorkoutInternal] after it took the workout, before it completes it. */
     @Volatile
     internal var beforeFinishCompletionForTest: (suspend () -> Unit)? = null
+
+    /** Unit tests only: runs just before a finish takes its summary's PRs ([completedWorkoutPrHits]). */
+    @Volatile
+    internal var beforeSummaryPrReadForTest: (suspend (completed: WorkoutSession) -> Unit)? = null
 
     /** Unit tests only: runs at the end of a finish that went ahead ([finishWorkoutInternal]). */
     @Volatile

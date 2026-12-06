@@ -408,6 +408,7 @@ class CompanionPrCelebrationTest {
             repo.afterFinishWorkoutForTest = null
             repo.completedPrHitsForTest = null
             repo.beforeWorkoutPrReadForTest = null
+            repo.beforeSummaryPrReadForTest = null
             collector.cancel()
             scope.cancel()
             tempDir.deleteRecursively()
@@ -596,6 +597,31 @@ class CompanionPrCelebrationTest {
             assertEquals(summary.prHits, hits)
             assertEquals(listOf(110.0), summary.prHits.map { it.weightLb })
             assertEquals(1, reads.get(), "the workout's PRs were read more than once")
+        }
+
+    @Test
+    fun `a second completion of the workout with a late PR leaves it out of the kiosk's summary`() =
+        withWorkout("second-completion") {
+            val before = companionSet(110.0)
+            assertTrue(before.newPr)
+            pinToSecond(repo, before.setLog.id, 2) // so the later set replays after it
+            // Once the kiosk's Finish completed the workout, the companion saves a heavier set to it
+            // and a client's retry completes it again: that completion includes the late set.
+            var late: SetLogResponse? = null
+            repo.beforeSummaryPrReadForTest = { completed ->
+                if (completed.id == sessionId && late == null) {
+                    late = repo.localEngine.logSet(sessionId = sessionId, userId = alex, exerciseId = bench,
+                        setNumber = 1, mode = "standard", weightLb = 120.0, repsCompleted = 8, restSeconds = 0)
+                    val again = repo.localEngine.completeSession(sessionId)
+                    assertTrue(again!!.setLogs.any { it.id == late!!.setLog.id }, "the second completion left out the late set")
+                }
+            }
+            val summary = kioskFinish()
+            repo.beforeSummaryPrReadForTest = null
+            assertTrue(late!!.newPr, "the late set was not a PR")
+            // The summary lists the PRs of the sets its own completion saved, as its totals count them.
+            assertTrue(summary.session.setLogs.none { it.id == late!!.setLog.id }, "the summary's workout has the late set")
+            assertEquals(listOf(110.0), summary.prHits.map { it.weightLb })
         }
 
     @Test
