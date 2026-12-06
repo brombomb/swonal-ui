@@ -156,6 +156,20 @@ class WorkoutDetailQueriesDbTest {
     }
 
     @Test
+    fun `a weighted exercise logged at 0 lb stays weighted, as the PR log and exercise history see it`() {
+        // Bodyweight is the catalog accessory only: an all-0 lb workout of a cable move is a lighter set, not reps-only.
+        val squat = runBlocking { db.createExercise("Detail Cable Squat", "Legs", accessory = "HANDLES").id }
+        session("old", t0)
+        set("o1", "old", t0, 60.0, 8, exercise = squat)
+        session("now", t0 + day)
+        set("n1", "now", t0 + day, 0.0, 10, exercise = squat)
+
+        val ex = detail("now")!!.exercises.single()
+        assertFalse(ex.bodyweight)
+        assertEquals(listOf("o1", Trend.DOWN), listOf(ex.comparison!!.last.setId, ex.comparison!!.trend))
+    }
+
+    @Test
     fun `a routine compares with the last time that routine was done`() {
         routine("push", "Push Day")
         routine("pull", "Pull Day")
