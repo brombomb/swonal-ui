@@ -3,6 +3,7 @@ package com.swonal.kiosk.net
 import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.db.ExerciseCatalog
+import com.swonal.kiosk.model.WsInboundMessage
 import com.swonal.kiosk.ui.history.PrCelebration
 import androidx.sqlite.execSQL
 import com.swonal.kiosk.util.IsoTime
@@ -319,4 +320,173 @@ class CompanionPrCelebrationTest {
             tempDir.deleteRecursively()
         }
     }
+
+    /**
+     * One lifter's open workout, its first set saved (no PR yet). [run] gets the repo, the effects
+     * emitted, the workout's id and [Ctx] helpers. Test hooks are cleared afterwards.
+     */
+    private class Ctx(
+        val repo: SwonalRepository,
+        val effects: MutableList<KioskEffect>,
+        val sessionId: String,
+        val alex: String,
+        val bench: String
+    ) {
+        /** The companion saves a [w] lb × 8 set to [session] (a PR above 100 lb), as the router does. */
+        suspend fun companionSet(w: Double, session: String = sessionId) =
+            repo.logSetFromCompanion({ false }) { afterSave ->
+                val res = repo.localEngine.logSet(sessionId = session, userId = alex, exerciseId = bench,
+                    setNumber = 1, mode = "standard", weightLb = w, repsCompleted = 8, restSeconds = 0)
+                afterSave(res)
+                repo.refreshAppState()
+                Result.success(res)
+            }.getOrThrow()
+
+        /** The workout's completion writes fail until [allowWrites]. */
+        suspend fun failWrites() = repo.localDb.withDb {
+            it.execSQL("CREATE TRIGGER fail_complete BEFORE UPDATE ON workout_sessions BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END")
+        }
+
+        suspend fun allowWrites() = repo.localDb.withDb { it.execSQL("DROP TRIGGER IF EXISTS fail_complete") }
+
+        /** The kiosk's Finish of the workout it shows; returns its summary. */
+        suspend fun kioskFinish(): KioskEffect.ShowWorkoutSummary {
+            val finished = CompletableDeferred<Unit>()
+            repo.afterFinishWorkoutForTest = { finished.complete(Unit) }
+            repo.finishWorkout()
+            withTimeout(10_000) { finished.await() }
+            return effects.filterIsInstance<KioskEffect.ShowWorkoutSummary>().last()
+        }
+
+        /** What a server session_state (or the session mirror) shows: [sessionId] active, or none. */
+        fun showSession(id: String?) = repo.handleServerMessageForTest(
+            WsInboundMessage.SessionStateUpdate(repo.uiStateFlow.value.sessionState.copy(activeSessionId = id))
+        )
+    }
+
+    private fun withWorkout(name: String, run: suspend Ctx.() -> Unit) {
+        val tempDir = Files.createTempDirectory("swonal-companion-pr-$name-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val repo = SwonalRepository(
+            prefs = SwonalPreferences(testContext(tempDir)),
+            scope = scope,
+            localDaemonOverride = LocalDaemonFailSafeClient(
+                daemonBaseUrlProvider = { "http://127.0.0.1:9" },
+                scope = scope,
+                uiAliveCheck = { true }
+            ),
+            localDbPath = ":memory:",
+            seedCatalogJson = seedJson,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        val effects = Collections.synchronizedList(mutableListOf<KioskEffect>())
+        val collector = scope.launch(Dispatchers.Unconfined) { repo.effectsFlow.collect { effects += it } }
+        try {
+            runBlocking {
+                val engine = repo.localEngine
+                engine.initialize(seedJson, includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+                val alex = engine.listUsers().first { it.name == "Alex" }.id
+                val bench = engine.getAppState(daemonConnected = false).exercises.first { it.name == "Bench Press" }.id
+                val session = engine.createSession(alex, null)
+                repo.refreshAppState()
+                val first = engine.logSet(sessionId = session.id, userId = alex, exerciseId = bench,
+                    setNumber = 1, mode = "standard", weightLb = 100.0, repsCompleted = 8, restSeconds = 0)
+                pinToSecond(repo, first.setLog.id, 1) // so a heavier set replays after it
+                repo.noteSetLoggedElsewhere(first, kioskLocked = false)
+                Ctx(repo, effects, session.id, alex, bench).run()
+            }
+        } finally {
+            repo.afterRemoteFinishCommitForTest = null
+            repo.beforePutBackUiForTest = null
+            repo.afterFinishWorkoutForTest = null
+            collector.cancel()
+            scope.cancel()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a companion PR stays in the summary when a second client's Finish of the shown workout also fails`() =
+        withWorkout("second-finish") {
+            // A client's Finish has taken the workout: the companion saves a PR, a server
+            // session_state shows the workout again, and a second Finish of it takes it from there.
+            // Both completion writes fail.
+            repo.afterRemoteFinishCommitForTest = {
+                repo.afterRemoteFinishCommitForTest = null
+                assertTrue(companionSet(110.0).newPr)
+                showSession(sessionId)
+                failWrites()
+                assertTrue(runCatching { repo.completeSessionUnlessLoaded(sessionId) }.isFailure, "the second write did not fail")
+            }
+            assertTrue(runCatching { repo.completeSessionUnlessLoaded(sessionId) }.isFailure, "the first write did not fail")
+            allowWrites()
+            assertEquals(sessionId, repo.uiStateFlow.value.sessionState.activeSessionId, "the workout was not put back")
+
+            val summary = kioskFinish()
+            assertEquals(sessionId, summary.session.id)
+            assertEquals(listOf("Bench Press"), summary.prHits.map { it.exerciseName })
+        }
+
+    @Test
+    fun `a companion PR stays in the summary when the mirror shows the workout before a failed Finish puts it back`() =
+        withWorkout("mirror-first") {
+            repo.afterRemoteFinishCommitForTest = {
+                assertTrue(companionSet(110.0).newPr)
+                failWrites()
+            }
+            // The engine has the workout back; the session mirror shows it before the put-back does.
+            repo.beforePutBackUiForTest = {
+                repo.handleServerMessageForTest(WsInboundMessage.SessionStateUpdate(repo.localEngine.getSessionState()))
+            }
+            assertTrue(runCatching { repo.completeSessionUnlessLoaded(sessionId) }.isFailure, "the write did not fail")
+            repo.afterRemoteFinishCommitForTest = null
+            repo.beforePutBackUiForTest = null
+            allowWrites()
+            assertEquals(sessionId, repo.uiStateFlow.value.sessionState.activeSessionId, "the workout was not put back")
+
+            val summary = kioskFinish()
+            assertEquals(sessionId, summary.session.id)
+            assertEquals(listOf("Bench Press"), summary.prHits.map { it.exerciseName })
+        }
+
+    @Test
+    fun `a companion PR of a workout a client finished is not in the next workout's summary`() =
+        withWorkout("next-workout") {
+            assertTrue(companionSet(110.0).newPr)
+            val done = repo.completeSessionUnlessLoaded(sessionId)
+            assertTrue(done is SwonalRepository.RemoteFinish.Completed, "the client's Finish: $done")
+
+            // A client starts the next Free Lift session; the lifter logs a set in it and taps Finish.
+            val next = repo.createSessionUnlessLoaded(alex, null)
+            assertTrue(next is SwonalRepository.RemoteStart.Created, "the client's start: $next")
+            val nextId = (next as SwonalRepository.RemoteStart.Created).session.id
+            repo.refreshAppState()
+            assertEquals(nextId, repo.uiStateFlow.value.sessionState.activeSessionId)
+            assertTrue(!companionSet(50.0, session = nextId).newPr)
+
+            val summary = kioskFinish()
+            assertEquals(nextId, summary.session.id)
+            assertEquals(emptyList<String>(), summary.prHits.map { it.exerciseName })
+        }
+
+    @Test
+    fun `a companion PR stays with a workout the kiosk didn't show yet when a client's Finish of it fails`() =
+        withWorkout("engine-only") {
+            // The engine has the workout active; the kiosk's copy doesn't show it yet.
+            showSession(null)
+            repo.afterRemoteFinishCommitForTest = {
+                assertTrue(companionSet(110.0).newPr)
+                failWrites()
+            }
+            assertTrue(runCatching { repo.completeSessionUnlessLoaded(sessionId) }.isFailure, "the write did not fail")
+            repo.afterRemoteFinishCommitForTest = null
+            allowWrites()
+            assertEquals(sessionId, repo.localEngine.getSessionState().activeSessionId, "the engine did not get the workout back")
+            repo.refreshAppState() // the session mirror brings it to the kiosk's copy
+            assertEquals(sessionId, repo.uiStateFlow.value.sessionState.activeSessionId)
+
+            val summary = kioskFinish()
+            assertEquals(sessionId, summary.session.id)
+            assertEquals(listOf("Bench Press"), summary.prHits.map { it.exerciseName })
+        }
 }
