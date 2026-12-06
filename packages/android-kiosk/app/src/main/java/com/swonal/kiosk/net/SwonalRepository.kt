@@ -3335,6 +3335,12 @@ class SwonalRepository(
          */
         @Volatile var hasWeight = false
         /**
+         * The attachment it sent ([sendCompanionPickLocked]), until a frame shows the motor on it: a daemon refusal
+         * of it leaves the kiosk owing it again ([pendingAttachmentResend]), and then so does this step load
+         * ([stepAttachmentReowed]).
+         */
+        var sentAccessory: String? = null
+        /**
          * What was declared (expect_accessory) before its owed [accessory] was: put back if that attachment is
          * dropped without going out, so the daemon doesn't hold button engages for an attachment nothing will send.
          * Null once the kiosk declares that same attachment for itself ([declareAccessory]): the declaration is then
@@ -3414,7 +3420,9 @@ class SwonalRepository(
             var owing = _uiStateFlow.value.authRequired || loadBlockedNow() || motorBoardLinkLost() ||
                 _setRepCountFlow.value > 0 || monotonicNowMs() < loadRefusalRetryAtMs
             if (accessory != null && !attachmentSettledOn(accessory, motorReportedAccessory())) {
-                if (owing || !sendCompanionPickLocked(accessory)) {
+                if (!owing && sendCompanionPickLocked(accessory)) {
+                    step.sentAccessory = accessory
+                } else {
                     step.accessory = accessory
                     owing = true
                     // Newer than an attachment the kiosk still owes for what it shows, which would otherwise go
@@ -3612,7 +3620,21 @@ class SwonalRepository(
         val ui = _uiStateFlow.value
         if (ui.authRequired || !ui.hardwareConnected || monotonicNowMs() < loadRefusalRetryAtMs) return
         if (isWeightCurrentlyEngaged() || motorBoardLinkLost() || loadBlockedNow()) return
-        if (sendCompanionPickLocked(accessory)) step.accessory = null
+        if (sendCompanionPickLocked(accessory)) {
+            step.sentAccessory = accessory
+            step.accessory = null
+        }
+    }
+
+    /**
+     * Under [telemetryLock]: whether the attachment [step] sent is owed again: a daemon refusal of it left the kiosk
+     * owing it ([pendingAttachmentResend]). Forgotten once [frame] shows the motor on it with nothing owed.
+     */
+    private fun stepAttachmentReowed(step: RemoteStepLoad, frame: TelemetryFrame): Boolean {
+        val sent = step.sentAccessory ?: return false
+        val reowed = pendingAttachmentResend?.accessory?.equals(sent, ignoreCase = true) == true
+        if (!reowed && sent.equals(frame.accessory, ignoreCase = true)) step.sentAccessory = null
+        return reowed
     }
 
     /**
@@ -3635,7 +3657,7 @@ class SwonalRepository(
         val step = remoteStepLoad ?: return
         val current = followRemoteStepLoad(step)
         val weightOwed = current && step.hasWeight && synchronized(weightSendLock) { owedWeight?.seq == step.seq }
-        val owingNow = step.accessory != null || weightOwed
+        val owingNow = step.accessory != null || weightOwed || (current && stepAttachmentReowed(step, frame))
         when {
             step.userId != null && step.userId != localEngine.getSessionState().activeUserId -> {
                 remoteStepLoad = null

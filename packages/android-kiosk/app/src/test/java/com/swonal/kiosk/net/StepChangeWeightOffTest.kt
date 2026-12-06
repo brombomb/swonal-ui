@@ -5278,6 +5278,34 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a step attachment the daemon refuses after it went out is answered owed until it is resent`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            whileDaemonStreams(weightOn = false) {
+                // The weight came on before the daemon ran the flagged set_accessory: it refuses it.
+                refuseLoads.set(LOAD_REFUSED_ENGAGED)
+                clearCommands()
+                ws.send("""{"type":"step_load","id":"s1","accessory":"ROPE"}""")
+                received.awaitStepLoad("s1", "owed")
+                refuseLoads.set(null)
+            }
+            whileDaemonStreams(weightOn = false, accessory = "ROPE") {
+                withTimeout(10_000) {
+                    while (received.ofType("step_load_status").last { it.str("id") == "s1" }.str("state") != "sent") delay(20)
+                }
+            }
+            assertEquals(
+                listOf("sent", "owed", "sent"),
+                received.ofType("step_load_status").filter { it.str("id") == "s1" }.map { it.str("state") }
+            )
+            assertEquals(listOf("set_accessory:ROPE!", "set_accessory:ROPE!"), motorLog().filter { "ROPE" in it }.take(2))
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
     fun `a lifter switch drops an owed step attachment even with no frame before switching back`() = withRepo {
         startRepo()
         startRoutine()
