@@ -1031,10 +1031,11 @@ class LocalWorkoutEngineTest {
         engine.setPartnerMode(true, listOf(alex.id, taylor.id))
         val session = engine.createSession(alex.id, templateId = null)
 
-        // Taylor's own set, logged while Alex is up: no rotation is due.
+        // Taylor's own set (at Taylor's 135 lb Bench PR, which her live sets now give), logged while
+        // Alex is up: no rotation is due.
         val other = engine.logSet(
             sessionId = session.id, userId = taylor.id, exerciseId = bench.id, setNumber = 1,
-            weightLb = 100.0, repsCompleted = 5, remote = true
+            weightLb = 135.0, repsCompleted = 5, remote = true
         )
         assertNull(other.partnerRotation)
 
@@ -1162,10 +1163,11 @@ class LocalWorkoutEngineTest {
         assertEquals(95.0, freeLift.partnerRotation!!.targetWeightLb, 0.01)
         assertEquals(95.0, daemonWeights.last().first, 0.01)
 
-        // Nothing remembered: the PR-based target, as before
+        // Nothing remembered: the PR-based target, as before. Taylor's set is at her 135 lb PR, so her
+        // live sets (which the PR comes from once she has any) still give it.
         val noMemory = engine.logSet(
             sessionId = session.id, userId = taylor.id, exerciseId = bench.id, setNumber = 2,
-            weightLb = 85.0, repsCompleted = 8,
+            weightLb = 135.0, repsCompleted = 8,
             rememberedPartnerWeightLb = { _, _ -> null }
         )
         assertEquals(alex.id, noMemory.partnerRotation!!.rotatedToUserId)

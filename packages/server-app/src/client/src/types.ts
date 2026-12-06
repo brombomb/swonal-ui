@@ -95,6 +95,14 @@ export interface SetLogEntry {
   repsCompleted: number;
   volumeLb: number;
   rpe?: number | null;
+  /** The set's own lifter (partner mode); null for an older set = the session's owner. */
+  userId?: string | null;
+  /** The routine's plan for this set; null for a free lift or a set logged before these existed. */
+  targetReps?: number | null;
+  targetWeightLb?: number | null;
+  /** 0-based block in the routine and position in its flattened steps. */
+  blockIndex?: number | null;
+  stepIndex?: number | null;
   timestamp: string;
   exercise?: {
     name: string;
@@ -232,6 +240,8 @@ export interface RoutineStep {
   exerciseId: string;
   /** The routine item's accessory pick, if any. */
   accessory?: AccessoryType | null;
+  /** An AUTO item: the weight depends on the lifter (Auto-Adjust), so targetWeightLb is not a fixed plan. */
+  autoWeight?: boolean;
 }
 
 export interface HomeAssistantEventRecord {

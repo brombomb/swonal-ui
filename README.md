@@ -73,7 +73,16 @@ adb install -r swonal-kiosk.apk
 Everything works locally on the Tonal tablet with zero external server required — on-device SQLite DB (145 exercises + SVG diagrams), native Routine Builder, Spotify Keymaster PKCE speaker pairing, offline/BYOK AI Voice Coach, Home Assistant webhooks, Nostr Swocial, and the embedded `:53013` Companion Web UI (`http://<TONAL_IP>:53013/companion`).
 
 ### 2. Optional Pre-Built Sync Server Container (Power Users)
-Run `server-app` optionally on your home server, NAS, or VPS if you want **24/7 always-on MCP workout queuing** (delivering routines even when the Tonal was asleep), centralized Home Assistant MQTT discovery, multi-device web access, and daily rotating SQLite backups:
+Run `server-app` optionally on your home server, NAS, or VPS if you want **24/7 always-on MCP workout queuing** (delivering routines even when the Tonal was asleep), centralized Home Assistant MQTT discovery, multi-device web access, and daily rotating SQLite backups.
+
+> 📖 **Full Server-Only Docker Guide:** See [`docs/SERVER_DOCKER_SETUP.md`](docs/SERVER_DOCKER_SETUP.md) for [`docker-compose.server.yml`](docker-compose.server.yml), Tonal Kiosk pairing, and MCP client setup (Claude Desktop / Cursor).
+
+```bash
+# Recommended: server-only Docker Compose (zero daemon/hardware dependencies)
+docker compose -f docker-compose.server.yml up -d
+```
+
+Or run directly with `docker run`:
 
 ```bash
 docker run -d \
@@ -84,7 +93,7 @@ docker run -d \
   ghcr.io/brombomb/swonal-ui:latest
 ```
 
-Once running, enter `http://<SERVER_IP>:3000` under **Menu → Standalone & Home Server Sync** on your Tonal (paired tablets sync idempotently via `/api/sync/*` and `/ws/sync`). Automated builds and releases are produced continuously by [.github/workflows/release.yml](.github/workflows/release.yml) whenever a release tag is pushed.
+Once running, enter `http://<SERVER_IP>:3000` under **Application Settings → Cloud & Home Server Sync** (or **Menu → Standalone & Home Server Sync**) on your Tonal (paired tablets sync idempotently via `/api/sync/*` and `/ws/sync`). Automated builds and releases are produced continuously by [.github/workflows/release.yml](.github/workflows/release.yml) whenever a release tag is pushed.
 
 ### Standalone (Serverless) vs. Optional Sync Server
 
@@ -178,23 +187,22 @@ Swonal Kiosk runs **100% standalone** directly on the Tonal tablet with zero sep
 
 ### Step 2 (Optional Power Users): Deploy `server-app` Home / Cloud Sync Server
 
-Only needed if you want **24/7 always-on MCP agent access**, centralized Home Assistant MQTT autodiscovery, automated daily rotating SQLite backups, or multi-device sync:
+Only needed if you want **24/7 always-on MCP agent access**, centralized Home Assistant MQTT autodiscovery, automated daily rotating SQLite backups, or multi-device sync. See [`docs/SERVER_DOCKER_SETUP.md`](docs/SERVER_DOCKER_SETUP.md) for the complete walkthrough.
 
-#### Option A: Docker Compose (Recommended)
+#### Option A: Server-Only Docker Compose (Recommended)
 
 ```bash
 git clone https://github.com/brombomb/swonal-ui.git
 cd swonal-ui
 
-# Create configuration
+# Optional: customize passcode, API token, or Home Assistant MQTT settings
 cp .env.example .env
 
-# Launch container with persistent SQLite database + rotating backups
-docker compose up -d --build server-app
+# Pull pre-built image and launch server-app only (no mock daemon) with persistent /data volume
+docker compose -f docker-compose.server.yml up -d
 ```
 
-The build needs Docker Compose v2.17+ (it passes `packages/catalog` as a second build context). With plain
-Docker (BuildKit), from the repo root: `docker build --build-context catalog=packages/catalog packages/server-app`.
+To build locally from source instead of pulling `ghcr.io/brombomb/swonal-ui:latest`, uncomment the `build:` block in `docker-compose.server.yml` (or use `docker compose up -d --build server-app` with `docker-compose.yml`). Building from source needs Docker Compose v2.17+ (it passes `packages/catalog` as a second build context); with plain Docker (BuildKit), from the repo root: `docker build --build-context catalog=packages/catalog packages/server-app`.
 
 #### Option B: Bare-Metal Node.js
 
