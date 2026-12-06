@@ -1,5 +1,6 @@
 package com.swonal.kiosk.db.history
 
+import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteStatement
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
@@ -64,9 +65,13 @@ suspend fun SwonalDatabase.prEventsForLifter(
 }
 
 /** Every event (firsts included) from the sets of workout [sessionId], in the order achieved. */
-suspend fun SwonalDatabase.prEventsForSession(sessionId: String): List<PrEvent> = withDb { c ->
+suspend fun SwonalDatabase.prEventsForSession(sessionId: String): List<PrEvent> =
+    withDb { c -> prEventsForSessionUnlocked(c, sessionId) }
+
+/** [prEventsForSession] on a connection the caller already holds (under dbMutex). */
+internal fun prEventsForSessionUnlocked(c: SQLiteConnection, sessionId: String): List<PrEvent> {
     PrLog.replayMarkedUnlocked(c)
-    c.prepare("SELECT $EVENT_COLUMNS FROM pr_events WHERE session_id = ? ORDER BY achieved_at_ms, set_log_id").useStmt { s ->
+    return c.prepare("SELECT $EVENT_COLUMNS FROM pr_events WHERE session_id = ? ORDER BY achieved_at_ms, set_log_id").useStmt { s ->
         s.bindText(1, sessionId)
         s.readEvents()
     }
