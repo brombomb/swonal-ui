@@ -7584,10 +7584,12 @@ class SwonalRepository(
         // telemetryLock) until the finish ends, as the kiosk's Finish does: History can't delete or
         // edit it, and a pull treats it as in progress, while it is active nowhere.
         var finishHold: ActiveWorkoutGuard.Hold? = null
+        var sessionHeld = false
         val refusal = synchronized(telemetryLock) {
             if (isShownSession(sessionId)) remoteChangeRefusal()?.let { return@synchronized it }
             finishHold = localEngine.holdWorkout(sessionId)
             localEngine.holdSession(sessionId)
+            sessionHeld = true
             // Every finish of this session that goes ahead counts, even once it is no longer shown:
             // a second finish of it (a phone retrying) finds it already taken and must still stop
             // the first one's put-back. A finish of another session never does.
@@ -7603,10 +7605,20 @@ class SwonalRepository(
             // Found nothing to take because an earlier finish of it, still in progress, took it: carry
             // on what that one took (and its epoch), or both writes failing would leave the open
             // workout active nowhere. The earlier one no longer puts back.
-            remoteFinishSeqs[sessionId] = if (engineTook == null && !uiHad && earlier != null) {
+            val owner = if (engineTook == null && !uiHad && earlier != null) {
                 RemoteFinishOwner(mySeq, earlier.engineTook, earlier.uiHad, earlier.epoch)
             } else {
                 RemoteFinishOwner(mySeq, engineTook, uiHad, finishEpoch)
+            }
+            remoteFinishSeqs[sessionId] = owner
+            // Nothing active here was taken (a phone retrying a finish already done, or a workout
+            // active nowhere): nothing to keep safe, so nothing is held. Held, a pull would keep this
+            // kiosk's copy of it over a newer edit from another device and push that copy back.
+            if (owner.engineTook == null && !owner.uiHad) {
+                finishHold?.release()
+                finishHold = null
+                localEngine.releaseSession(sessionId)
+                sessionHeld = false
             }
             // The shown workout stops being the active one here, before the engine completes it, so
             // its completion hook will see it as not active and leave the set alone. Finishing it ends
@@ -7698,7 +7710,7 @@ class SwonalRepository(
         } finally {
             // Done with this session: its entry goes, unless a later finish of it holds it now.
             synchronized(telemetryLock) { if (remoteFinishSeqs[sessionId]?.seq == mySeq) remoteFinishSeqs.remove(sessionId) }
-            localEngine.releaseSession(sessionId)
+            if (sessionHeld) localEngine.releaseSession(sessionId)
             finishHold?.release()
         }
     }

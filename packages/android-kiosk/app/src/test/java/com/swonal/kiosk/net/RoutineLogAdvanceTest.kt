@@ -359,6 +359,27 @@ class RoutineLogAdvanceTest {
         assertTrue(engine.listSessions(alexId).first { it.id == sessionId }.completedAt != null)
     }
 
+    @Test
+    fun `a remote finish retried once the workout is complete holds nothing`() = withRepo { repo ->
+        val (_, sessionId) = startRoutine(repo, sets = 3)
+        val engine = repo.localEngine
+        assertTrue(repo.completeSessionUnlessLoaded(sessionId) is SwonalRepository.RemoteFinish.Completed)
+        // A phone retries the finish: the workout is complete and active nowhere. Held, a pull would
+        // keep this kiosk's older copy over a newer History edit from another device, and push it back.
+        var heldMidRetry: Set<String>? = null
+        var inProgressMidRetry: Set<String>? = null
+        repo.afterRemoteFinishCommitForTest = {
+            heldMidRetry = engine.activeWorkoutGuard.heldIds()
+            inProgressMidRetry = engine.inProgressSessionIds()
+        }
+        assertTrue(repo.completeSessionUnlessLoaded(sessionId) is SwonalRepository.RemoteFinish.Completed)
+        repo.afterRemoteFinishCommitForTest = null
+        assertEquals(emptySet<String>(), heldMidRetry, "History treats the completed workout as in progress")
+        assertEquals(emptySet<String>(), inProgressMidRetry, "a pull treats the completed workout as in progress")
+        assertTrue(engine.activeWorkoutGuard.heldIds().isEmpty())
+        assertTrue(engine.inProgressSessionIds().isEmpty())
+    }
+
     private companion object {
         const val WEIGHT_OFF_FRAME = """{"type":"telemetry","weight_enabled":false,"rep_count":0}"""
     }
