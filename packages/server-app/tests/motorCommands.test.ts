@@ -124,6 +124,11 @@ describe('refusalNotice', () => {
     // No retry exists for a step's load, so neither notice offers one, and both stay until the step changes.
     expect(STEP_LOAD_REFUSED_LINK_LOST).not.toMatch(/try again/i);
     expect(STEP_LOAD_REFUSED_LINK_LOST).toMatch(/set them yourself/);
+    // The attachment and weight go out as two commands, so one may have loaded: neither notice says both didn't.
+    for (const notice of [STEP_LOAD_REFUSED_WEIGHT_ON, STEP_LOAD_REFUSED_LINK_LOST]) {
+      expect(notice).not.toMatch(/attachment and weight were not loaded/);
+      expect(notice).toMatch(/attachment, weight or both were not loaded/);
+    }
     expect(isStepLoadRefusal(STEP_LOAD_REFUSED_WEIGHT_ON)).toBe(true);
     expect(isStepLoadRefusal(STEP_LOAD_REFUSED_LINK_LOST)).toBe(true);
     expect(isStepLoadRefusal(LOAD_REFUSED_LINK_LOST)).toBe(false);

@@ -91,13 +91,15 @@ export const WEIGHT_REFUSED_WEIGHT_ON = 'Turn the weight off first to change the
 export const LOAD_REFUSED_LINK_LOST = "The motor is reconnecting, so that change didn't load. Try again once it is back.";
 /**
  * An app-made load (a step's attachment or weight) refused because the weight is on: it was not loaded, and nothing
- * loads it later or offers to ask again, so the lifter sets them. Shown until the step changes.
+ * loads it later or offers to ask again, so the lifter sets them. The attachment and weight go out as two commands,
+ * each checked on its own, so the other one may have loaded: the notice doesn't say neither did. Shown until the
+ * step changes.
  */
 export const STEP_LOAD_REFUSED_WEIGHT_ON =
-  "The weight was on, so this step's attachment and weight were not loaded. Turn the weight off and set them yourself before lifting.";
+  "The weight was on, so this step's attachment, weight or both were not loaded. Turn the weight off and set them yourself before lifting.";
 /** As STEP_LOAD_REFUSED_WEIGHT_ON, for an app-made load refused because the motor was reconnecting. */
 export const STEP_LOAD_REFUSED_LINK_LOST =
-  "The motor was reconnecting, so this step's attachment and weight were not loaded. Once it is back, set them yourself before lifting.";
+  "The motor was reconnecting, so this step's attachment, weight or both were not loaded. Once it is back, set them yourself before lifting.";
 /**
  * Whether a step change clears a step-load refusal's notice kept until the step changes. [noticeLoadSeq]: how many
  * app loads this client had sent when the notice came; [loadSeqAtLastStepChange]: how many it had sent when the step
