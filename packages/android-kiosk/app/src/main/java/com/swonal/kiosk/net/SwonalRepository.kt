@@ -3518,6 +3518,11 @@ class SwonalRepository(
                     declareAccessory(accessory)
                     step.declarationBefore = before
                 }
+            } else if (accessory != null) {
+                // Already on the motor, nothing to send: still declared, as a Companion pick of the attachment the
+                // motor has is, so a declaration left from before (another client moved the motor) no longer holds
+                // a Smart Handle/Bar engage.
+                declareAccessory(accessory)
             }
             synchronized(weightSendLock) {
                 if (weightLb != null) {

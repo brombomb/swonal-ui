@@ -5218,6 +5218,30 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a Companion's step attachment the motor already has is declared, though not sent`() = withRepo {
+        startRepo()
+        startRoutine()
+        assertEquals(true to "HANDLES", repo.localDaemon.accessoryDeclaration())
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            // Another client moved the motor to the bar; the kiosk's declaration still names the handles.
+            delay(1_600)
+            whileDaemonStreams(weightOn = false, accessory = "BAR") {
+                delay(300)
+                assertEquals(true to "HANDLES", repo.localDaemon.accessoryDeclaration())
+                clearCommands()
+                ws.send("""{"type":"step_load","id":"s1","accessory":"BAR"}""")
+                received.awaitStepLoad("s1", "sent")
+                delay(200)
+            }
+            assertEquals(emptyList<String>(), accessoriesSent(), "${motorLog()}")
+            assertEquals(true to "BAR", repo.localDaemon.accessoryDeclaration())
+            assertEquals(listOf<String?>("BAR"), declarations())
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
     fun `attachment-only step loads never take over or drop a weight the kiosk owes`() = withRepo {
         startRepo()
         startRoutine()
