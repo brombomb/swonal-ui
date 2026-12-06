@@ -200,6 +200,10 @@ jobs:
     needs: [release-please]
     if: ${{ !cancelled() && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.release-please.result == 'skipped') || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
+    # Serialize GHCR publishes so mutable tags (:latest, :X, :X.Y) cannot race or regress across runs.
+    concurrency:
+      group: docker-publish-ghcr
+      cancel-in-progress: false
     permissions:
       contents: read
       packages: write
@@ -209,7 +213,7 @@ jobs:
         with:
           ref: ${{ github.sha }}
 
-      - name: Determine latest Tag Eligibility
+      - name: Determine Mutable Tag Eligibility
         id: latest_check
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -217,37 +221,47 @@ jobs:
           REF_NAME: ${{ github.ref_name }}
           INPUT_PUBLISH_LATEST: ${{ inputs.publish_latest }}
         run: |
-          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
-            if [ "$INPUT_PUBLISH_LATEST" = "true" ]; then
-              echo "is_latest=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "is_latest=false" >> "$GITHUB_OUTPUT"
-            fi
-            exit 0
-          fi
+          IS_LATEST=false
+          IS_LATEST_MAJOR=false
+          IS_LATEST_MINOR=false
 
           case "$REF" in
             refs/tags/v*)
               case "$REF_NAME" in
                 *-*)
-                  echo "is_latest=false" >> "$GITHUB_OUTPUT"
+                  # Never promote prerelease tags to mutable tags (:latest, :X, :X.Y).
                   ;;
                 *)
                   git fetch --tags --force --quiet
-                  NEWEST_STABLE=$(git tag --list 'v*' --sort=-v:refname | grep -v '-' | head -n 1 || true)
-                  if [ "$REF_NAME" = "$NEWEST_STABLE" ]; then
-                    echo "is_latest=true" >> "$GITHUB_OUTPUT"
-                  else
-                    echo "Tag $REF_NAME is older than newest stable $NEWEST_STABLE; skipping :latest."
-                    echo "is_latest=false" >> "$GITHUB_OUTPUT"
+                  STABLE_TAGS=$(git tag --list 'v*' --sort=-v:refname | grep -v '-' || true)
+                  NEWEST_STABLE=$(printf '%s\n' "$STABLE_TAGS" | head -n 1 || true)
+                  VER="${REF_NAME#v}"
+                  IFS='.' read -r MAJ MIN _ <<< "$VER"
+                  NEWEST_MAJOR=$(printf '%s\n' "$STABLE_TAGS" | grep -E "^v${MAJ}\." | head -n 1 || true)
+                  NEWEST_MINOR=$(printf '%s\n' "$STABLE_TAGS" | grep -E "^v${MAJ}\.${MIN}\." | head -n 1 || true)
+                  [ "$REF_NAME" = "$NEWEST_MAJOR" ] && IS_LATEST_MAJOR=true
+                  [ "$REF_NAME" = "$NEWEST_MINOR" ] && IS_LATEST_MINOR=true
+                  if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+                    if [ "$INPUT_PUBLISH_LATEST" = "true" ] && [ "$REF_NAME" = "$NEWEST_STABLE" ]; then
+                      IS_LATEST=true
+                    fi
+                  elif [ "$REF_NAME" = "$NEWEST_STABLE" ]; then
+                    IS_LATEST=true
                   fi
                   ;;
               esac
               ;;
             *)
-              echo "is_latest=false" >> "$GITHUB_OUTPUT"
+              if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_PUBLISH_LATEST" = "true" ]; then
+                IS_LATEST=true
+              fi
               ;;
           esac
+
+          echo "is_latest=$IS_LATEST" >> "$GITHUB_OUTPUT"
+          echo "is_latest_major=$IS_LATEST_MAJOR" >> "$GITHUB_OUTPUT"
+          echo "is_latest_minor=$IS_LATEST_MINOR" >> "$GITHUB_OUTPUT"
+          echo "Mutable tag eligibility: latest=$IS_LATEST major=$IS_LATEST_MAJOR minor=$IS_LATEST_MINOR"
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
@@ -271,8 +285,8 @@ jobs:
             latest=false
           tags: |
             type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-            type=semver,pattern={{major}}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ steps.latest_check.outputs.is_latest_minor == 'true' }}
+            type=semver,pattern={{major}},enable=${{ steps.latest_check.outputs.is_latest_major == 'true' }}
             type=raw,value=latest,enable=${{ steps.latest_check.outputs.is_latest == 'true' }}
             type=sha,prefix=sha-
 
