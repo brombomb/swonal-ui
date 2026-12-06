@@ -471,6 +471,38 @@ class RoutineLogAdvanceTest {
         assertTrue(engine.inProgressSessionIds().isEmpty())
     }
 
+    @Test
+    fun `a kiosk finish never brings back a workout a remote finish completed and a pull then deleted`() = withRepo { repo ->
+        val (alexId, sessionId) = startRoutine(repo, sets = 3)
+        val engine = repo.localEngine
+        val finished = CompletableDeferred<Unit>()
+        var remote: SwonalRepository.RemoteFinish? = null
+        var deletionTaken: Boolean? = null
+        repo.afterFinishWorkoutForTest = { finished.complete(Unit) }
+        // The kiosk's Finish has taken the workout and not yet completed it: a phone finishes the same
+        // workout, then another device's newer deletion of it is pulled. Complete now, it is in progress
+        // for no finish, so the deletion is taken.
+        repo.beforeFinishCompletionForTest = {
+            repo.beforeFinishCompletionForTest = null
+            remote = repo.completeSessionUnlessLoaded(sessionId)
+            val record = repo.localDb.collectSyncPushRequest().sessions.first { it.id == sessionId }
+            val del = maxOf(System.currentTimeMillis(), record.updatedAtMs) + 10_000
+            repo.localDb.applyPulledSync(
+                SyncPullResponse(serverTimeMs = 1, sessions = listOf(record.copy(deletedAtMs = del, revisionMs = del)))
+            ) { engine.inProgressSessionIds() }
+            deletionTaken = engine.listSessions(alexId).none { it.id == sessionId }
+        }
+        repo.finishWorkout()
+        withTimeout(5_000) { finished.await() }
+        repo.afterFinishWorkoutForTest = null
+        assertTrue(remote is SwonalRepository.RemoteFinish.Completed)
+        assertEquals(true, deletionTaken)
+        // The kiosk's Finish completing it after must leave it deleted, not bring it back newer and
+        // dirty to push over that deletion.
+        assertFalse(engine.listSessions(alexId).any { it.id == sessionId }, "the kiosk's finish brought back the deleted workout")
+        assertTrue(repo.localDb.collectSyncPushRequest().sessions.none { it.id == sessionId && it.deletedAtMs == null })
+    }
+
     private companion object {
         const val WEIGHT_OFF_FRAME = """{"type":"telemetry","weight_enabled":false,"rep_count":0}"""
     }

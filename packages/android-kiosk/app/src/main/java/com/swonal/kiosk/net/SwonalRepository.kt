@@ -7842,8 +7842,12 @@ class SwonalRepository(
             disableWeight()
             skipRestTimer()
             // keepLive: the engine already stopped calling it active (above), so a pull may have
-            // deleted it since; finishing brings it back in the same transaction.
-            sessionId?.let { id -> runCatching { localEngine.completeSession(id, keepLive = true) }.getOrNull() }
+            // deleted it since; finishing brings it back in the same transaction, unless another
+            // finish (a phone's) completed it first (see SwonalDatabase.markSessionCompleted).
+            sessionId?.let { id ->
+                beforeFinishCompletionForTest?.invoke()
+                runCatching { localEngine.completeSession(id, keepLive = true) }.getOrNull()
+            }
         } finally {
             finishHold?.release()
             // The routine is cleared now, so a later weight-off frame has no step to auto-log.
@@ -7872,6 +7876,10 @@ class SwonalRepository(
         }
         afterFinishWorkoutForTest?.invoke()
     }
+
+    /** Unit tests only: runs in [finishWorkoutInternal] after it took the workout, before it completes it. */
+    @Volatile
+    internal var beforeFinishCompletionForTest: (suspend () -> Unit)? = null
 
     /** Unit tests only: runs at the end of a finish that went ahead ([finishWorkoutInternal]). */
     @Volatile

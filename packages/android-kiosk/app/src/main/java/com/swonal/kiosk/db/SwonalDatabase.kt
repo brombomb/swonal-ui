@@ -1804,11 +1804,18 @@ class SwonalDatabase(
         Unit
     }
 
+    /** Whether [sessionId] exists and has no completion time (deleted or not). */
+    private fun isUnfinishedUnlocked(c: SQLiteConnection, sessionId: String): Boolean =
+        c.prepare("SELECT completed_at IS NULL FROM workout_sessions WHERE id = ?").useStmt { s ->
+            s.bindText(1, sessionId)
+            s.step() && s.getLong(0) == 1L
+        }
+
     /**
      * Completes a live workout. [keepLive]: it is the workout in progress being finished, which the
      * engine has already stopped calling active, so a pull may have deleted it in between; it is
-     * brought back in this same transaction (the workout in progress is never deleted). Without it,
-     * a deleted workout is refused (null). [onCommitted] runs once it is completed, under the database
+     * brought back in this same transaction (the workout in progress is never deleted), unless another
+     * finish completed it first. Without it, or so completed, a deleted workout is refused (null). [onCommitted] runs once it is completed, under the database
      * lock right after the commit (a sync pull's transaction runs wholly before or after it); it must
      * not suspend or block (the engine's state lock is fine: it comes after this one).
      */
@@ -1817,7 +1824,10 @@ class SwonalDatabase(
         keepLive: Boolean = false,
         onCommitted: () -> Unit = {}
     ): WorkoutSession? = withTx(afterCommit = { if (it != null) onCommitted() }) { c ->
-        if (keepLive) HistoryEditSync.keepWorkoutLiveUnlocked(c, sessionId)
+        // Only while it is unfinished: once another finish (a phone's) completed it, it is no longer
+        // in progress for a pull (LocalWorkoutEngine.completeSession), so a newer deletion a pull took
+        // since stands. Brought back here, it would sync back over that deletion.
+        if (keepLive && isUnfinishedUnlocked(c, sessionId)) HistoryEditSync.keepWorkoutLiveUnlocked(c, sessionId)
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
         // A deleted workout isn't finished: it isn't stamped, and it's returned as missing (null), so
