@@ -420,6 +420,46 @@ describe('History edits and deletion marks over sync', () => {
     }
   });
 
+  it("/api/prs gives the browser's weight preset the live record, not a deleted set's weight", async () => {
+    const prExerciseId = randomUUID();
+    await prisma.exercise.create({ data: { id: prExerciseId, name: `Edit Sync Dip ${stamp}`, muscleGroup: 'Chest' } });
+    const prsFor = async () =>
+      ((await (await fetch(`${baseUrl}/api/prs/${userId}`)).json()) as { exerciseId: string; maxWeightLb: number }[]).filter(
+        (pr) => pr.exerciseId === prExerciseId,
+      );
+    try {
+      const sid = newSession('prs');
+      const heavy = `edit-sync-prs-heavy-${stamp}`;
+      const light = `edit-sync-prs-light-${stamp}`;
+      await push({
+        sessions: [session(sid, { revisionMs: t0 })],
+        setLogs: [
+          set(heavy, sid, { exerciseId: prExerciseId, weightLb: 150, volumeLb: 750, revisionMs: t0 + 60_000 }),
+          set(light, sid, { exerciseId: prExerciseId, weightLb: 100, volumeLb: 500, revisionMs: t0 + 60_000 }),
+        ],
+        personalRecords: [{ id: randomUUID(), userId, exerciseId: prExerciseId, oneRepMaxEst: 175, maxWeightLb: 150 }],
+      });
+      expect((await prsFor()).map((pr) => pr.maxWeightLb)).toEqual([150]);
+
+      // The heaviest set deleted on a kiosk: the stored record stays 150, /api/prs follows the live sets.
+      await push({
+        setLogs: [set(heavy, sid, { exerciseId: prExerciseId, weightLb: 150, volumeLb: 750, revisionMs: t0 + 300_000, deletedAtMs: t0 + 300_000 })],
+      });
+      expect((await prisma.personalRecord.findFirstOrThrow({ where: { userId, exerciseId: prExerciseId } })).maxWeightLb).toBe(150);
+      expect((await prsFor()).map((pr) => pr.maxWeightLb)).toEqual([100]);
+
+      // Every set deleted: no record to preset from.
+      await push({
+        setLogs: [set(light, sid, { exerciseId: prExerciseId, weightLb: 100, volumeLb: 500, revisionMs: t0 + 300_000, deletedAtMs: t0 + 300_000 })],
+      });
+      expect(await prsFor()).toEqual([]);
+    } finally {
+      await prisma.workoutSession.deleteMany({ where: { id: { in: sessionIds.filter((id) => id.includes('-prs-')) } } }).catch(() => {});
+      await prisma.personalRecord.deleteMany({ where: { exerciseId: prExerciseId } }).catch(() => {});
+      await prisma.exercise.deleteMany({ where: { id: prExerciseId } }).catch(() => {});
+    }
+  });
+
   it('a REST-logged set re-totals the workout from its live sets in the same transaction', async () => {
     const sid = newSession('rest-total');
     const del = t0 + 400_000;

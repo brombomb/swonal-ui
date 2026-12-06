@@ -1208,7 +1208,15 @@ const PUBLIC_USER_SELECT = {
         include: { exercise: true },
         orderBy: { updatedAt: 'desc' },
       });
-      res.json(prs.map((pr) => ({ ...pr, exercise: toApiExerciseRow(pr.exercise) })));
+      // The stored record only goes up, so a deleted or lowered set would still drive the browser's
+      // weight preset: report the working max from live sets (stored record only without counted sets).
+      const live = await Promise.all(
+        prs.map(async (pr) => {
+          const maxWeightLb = await workingMaxWeightLb(prisma, pr.userId, pr.exerciseId);
+          return maxWeightLb == null ? null : { ...pr, maxWeightLb, exercise: toApiExerciseRow(pr.exercise) };
+        }),
+      );
+      res.json(live.filter((pr) => pr != null));
     } catch (err) {
       next(err);
     }
