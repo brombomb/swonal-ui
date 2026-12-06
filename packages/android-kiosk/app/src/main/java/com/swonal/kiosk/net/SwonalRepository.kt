@@ -680,6 +680,14 @@ class SwonalRepository(
     )
     val uiStateFlow: StateFlow<KioskUiState> = _uiStateFlow.asStateFlow()
 
+    /**
+     * Bumped whenever sets may have changed: a set logged here or by another client, and every
+     * [refreshAppState] (which follows sync pulls, restores and imports). Views that show past sets
+     * (the "Last time" line) look again on each bump.
+     */
+    private val _setsLoggedFlow = MutableStateFlow(0L)
+    val setsLoggedFlow: StateFlow<Long> = _setsLoggedFlow.asStateFlow()
+
     private val _effectsFlow = MutableSharedFlow<KioskEffect>(extraBufferCapacity = 32)
     val effectsFlow: SharedFlow<KioskEffect> = _effectsFlow.asSharedFlow()
 
@@ -1637,6 +1645,8 @@ class SwonalRepository(
                     authRequired = false
                 )
             }
+            // A refresh follows sync pulls, restores and imports, which can bring in sets.
+            _setsLoggedFlow.update { it + 1 }
             noteActiveLifterShown(_uiStateFlow.value.activeUser?.id)
             refreshAutoCompleteSettings(state.users)
             // Every lifter's default, so starting another lifter's routine or a partner rotation
@@ -2084,6 +2094,7 @@ class SwonalRepository(
                 }
             }
             is WsInboundMessage.SetLogged -> {
+                _setsLoggedFlow.update { it + 1 }
                 val current = _uiStateFlow.value
                 if (SetRepTracker.isLoggedForCurrentSet(
                         msg.setLog.sessionId, msg.setLog.exerciseId,
@@ -5505,11 +5516,19 @@ class SwonalRepository(
      */
     internal fun updateUserInState(updated: User) {
         // Noted before the copy reaches the screen, so a refresh whose read began earlier sees it.
-        val seq = userSaveSeq.incrementAndGet()
-        synchronized(userSavedAtSeq) { userSavedAtSeq[updated.id] = seq }
+        noteUserSaved(updated.id, userSaveSeq.incrementAndGet())
         _uiStateFlow.update { st ->
             st.copy(users = st.users.map { if (it.id == updated.id && !isNewerRevision(it, updated)) updated else it })
         }
+    }
+
+    /**
+     * Notes [seq] as [userId]'s latest published save. Two saves of one profile can reach here in
+     * either order (they run on the IO scope), so the higher sequence is kept: a late callback
+     * lowering it would hide the newer save from a refresh whose mark falls between the two.
+     */
+    internal fun noteUserSaved(userId: String, seq: Long) {
+        synchronized(userSavedAtSeq) { userSavedAtSeq[userId] = maxOf(userSavedAtSeq[userId] ?: 0L, seq) }
     }
 
     internal fun userSaveMark(): Long = userSaveSeq.get()
@@ -6741,10 +6760,14 @@ class SwonalRepository(
                     plan = SetPlan.forStep(step, ui.currentStepIdx, exercise.id)
                 )
             }.getOrElse { err ->
+                // The set may be saved even so: the engine's work after the save (rest timer, Work-In
+                // weight, the set_logged event) can still fail. A refresh too many costs one lookup.
+                _setsLoggedFlow.update { it + 1 }
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(err.message ?: "Failed to log set"))
                 return
             }
             committed = true
+            _setsLoggedFlow.update { it + 1 }
             loggedSetKey = setKeyOf(ui)
             var notedLift: RememberedLift? = null
             synchronized(telemetryLock) {
@@ -7182,7 +7205,12 @@ class SwonalRepository(
             if (alreadyLogged) return Result.failure(IllegalStateException(REMOTE_SET_ALREADY_LOGGED))
             // The lifter the held-step check above tested, not one resolved again at the write: a
             // turn change in between must not log the set for a lifter that check didn't cover.
-            val saved = save(lifterId)
+            // Also when the save fails: the set may be saved even so (see logCompletedSetInternal's failure).
+            val saved = try {
+                save(lifterId)
+            } finally {
+                _setsLoggedFlow.update { it + 1 }
+            }
             lifterId = saved.setLog.userId
             synchronized(telemetryLock) {
                 val ui = _uiStateFlow.value
