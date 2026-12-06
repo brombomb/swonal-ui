@@ -550,20 +550,37 @@ class SwonalRepository(
      */
     private val completedPrReads = ArrayList<Pair<WorkoutSession, Deferred<List<PrHit>>>>()
 
-    /** Workouts the kiosk's Finish is completing, whose summary will take its completion's PR read. */
-    private val summaryPendingIds = HashSet<String>()
+    /**
+     * Workouts the kiosk's Finish is completing, each with how many of its Finishes still wait to take
+     * their completion's PR read (a stale session_state can let a second one start before the first
+     * one's summary).
+     */
+    private val summaryPendingIds = HashMap<String, Int>()
 
-    /** The kiosk's Finish of [sessionId] is about to complete it: keep its completion's PR read. */
+    /** A kiosk Finish of [sessionId] is about to complete it: keep its completion's PR read. */
     private fun awaitSummaryPrRead(sessionId: String) {
-        synchronized(completedPrReads) { summaryPendingIds.add(sessionId) }
+        synchronized(completedPrReads) { summaryPendingIds[sessionId] = (summaryPendingIds[sessionId] ?: 0) + 1 }
     }
 
-    /** No summary waits on [sessionId] any more: forget it and its kept reads (a retry's too). */
-    private fun dropSummaryPrReads(sessionId: String) {
+    /**
+     * A kiosk Finish of [sessionId] no longer waits on a PR read; [taken], the completion it took one
+     * for, if any, drops out. Another Finish of it still waiting keeps its own read; once none waits,
+     * the workout and its other kept reads (a retry's) are forgotten.
+     */
+    private fun dropSummaryPrReads(sessionId: String, taken: WorkoutSession? = null) {
         synchronized(completedPrReads) {
+            if (taken != null) {
+                val kept = completedPrReads.iterator()
+                while (kept.hasNext()) if (kept.next().first === taken) { kept.remove(); break }
+            }
+            val waiting = (summaryPendingIds[sessionId] ?: 0) - 1
+            if (waiting > 0) {
+                summaryPendingIds[sessionId] = waiting
+                return
+            }
             summaryPendingIds.remove(sessionId)
-            val kept = completedPrReads.iterator()
-            while (kept.hasNext()) if (kept.next().first.id == sessionId) kept.remove()
+            val rest = completedPrReads.iterator()
+            while (rest.hasNext()) if (rest.next().first.id == sessionId) rest.remove()
         }
     }
 
@@ -576,7 +593,7 @@ class SwonalRepository(
     private suspend fun completedWorkoutPrHits(completed: WorkoutSession): List<PrHit> {
         val read = synchronized(completedPrReads) {
             val own = completedPrReads.firstOrNull { it.first === completed }?.second
-            dropSummaryPrReads(completed.id)
+            dropSummaryPrReads(completed.id, taken = completed)
             own
         } ?: return workoutPrHits(completed)
         return try {

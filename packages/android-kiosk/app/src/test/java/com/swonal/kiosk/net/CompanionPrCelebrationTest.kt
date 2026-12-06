@@ -679,6 +679,46 @@ class CompanionPrCelebrationTest {
         }
 
     @Test
+    fun `a second kiosk Finish of the workout before the first one's summary leaves that summary listing what its publish did`() =
+        withWorkout("repeated-finish") {
+            val published = CompletableDeferred<List<PrHit>>()
+            repo.completedPrHitsForTest = { id, hits -> if (id == sessionId) published.complete(hits) }
+            val pr = companionSet(110.0)
+            assertTrue(pr.newPr)
+            val finishes = AtomicInteger()
+            val secondDone = CompletableDeferred<Unit>()
+            val bothDone = CompletableDeferred<Unit>()
+            repo.afterFinishWorkoutForTest = {
+                when (finishes.incrementAndGet()) {
+                    1 -> secondDone.complete(Unit)
+                    2 -> bothDone.complete(Unit)
+                }
+            }
+            // Once the first Finish completed the workout and its publish read its PRs, a stale
+            // session_state shows the workout again and a second Finish completes it and shows its
+            // summary. Then History takes the PR set down to 90 lb, before the first summary reads.
+            var first = true
+            repo.beforeSummaryPrReadForTest = { completed ->
+                if (completed.id == sessionId && first) {
+                    first = false
+                    withTimeout(10_000) { published.await() }
+                    showSession(sessionId)
+                    repo.finishWorkout()
+                    withTimeout(10_000) { secondDone.await() }
+                    repo.localDb.editHistorySet(pr.setLog.id, 90.0, null, activeSessionId = null)
+                }
+            }
+            repo.finishWorkout()
+            withTimeout(10_000) { bothDone.await() }
+            repo.beforeSummaryPrReadForTest = null
+            val summaries = effects.filterIsInstance<KioskEffect.ShowWorkoutSummary>()
+            assertEquals(2, summaries.size, "both Finishes did not show a summary")
+            // The first Finish's summary is the second shown: it lists what its own completion's publish did.
+            assertEquals(withTimeout(10_000) { published.await() }, summaries[1].prHits)
+            assertEquals(listOf(110.0), summaries[1].prHits.map { it.weightLb })
+        }
+
+    @Test
     fun `a summary's saved PRs don't repeat its workout's id and older saved ones still load`() =
         withWorkout("saved-summary") {
             assertTrue(companionSet(110.0).newPr)
