@@ -3911,6 +3911,15 @@ class SwonalRepository(
     internal fun loadRefusalBackoffForTest(): Boolean = monotonicNowMs() < loadRefusalRetryAtMs
 
     /**
+     * Unit tests only: keeps a running refusal backoff ([loadRefusalRetryAtMs]) going for the
+     * longest backoff from now, so a slow test step can't outlast it on the real clock.
+     */
+    internal fun holdLoadRefusalBackoffForTest() = synchronized(telemetryLock) {
+        val now = monotonicNowMs()
+        if (now < loadRefusalRetryAtMs) loadRefusalRetryAtMs = now + LOAD_REFUSAL_BACKOFF_MAX_MS
+    }
+
+    /**
      * Whether the kiosk itself confirms the weight off now ([weightOffConfirmed]): the local link's
      * frames are stamped here by a collector of their own, after the daemon client has them.
      */
