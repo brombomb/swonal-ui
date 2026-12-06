@@ -1470,7 +1470,7 @@ export function useSwonalState() {
             // For the lifter who logged the set: if another lifter became active while it was logged (a switch
             // keeps the session), a kiosk drops it instead of loading this lifter's next step for them. On
             // server-app (or a kiosk without step loads) the two flagged loads name no lifter and go to whoever is
-            // active, only with the weight off (known limit 19).
+            // active, only with the weight off on a daemon at v2.10.0 or later (known limit 19).
             const asked = sendStepIntent(
               ex ? resolveAccessory(ex.accessory, nextStep.accessory) : null,
               { weightLb: nextStep.targetWeightLb, mode: nextStep.mode, modifierPct: nextStep.modifierPct },
