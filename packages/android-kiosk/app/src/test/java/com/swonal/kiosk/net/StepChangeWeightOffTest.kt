@@ -5559,16 +5559,16 @@ class StepChangeWeightOffTest {
                     }
                     failure
                 }
-                runCatching { flooder.close() }
                 assertTrue(cutOff != null, "the server never ended a client that stopped reading its replies")
-                // Its blocked sends no longer hold up the server: another client connects, is answered, and
-                // gets the daemon's live telemetry again.
+                // Its blocked sends no longer hold up the server: with the flooder still open on this side (never
+                // read, never closed), another client connects, is answered, and gets the daemon's live telemetry.
                 val (other, received) = companion(port)
                 other.send("""{"type":"ping"}""")
                 withTimeout(5_000) { while (received.ofType("pong").isEmpty()) delay(20) }
                 val live = received.ofType("telemetry").size
                 withTimeout(5_000) { while (received.ofType("telemetry").size < live + 3) delay(20) }
                 other.close(1000, null)
+                runCatching { flooder.close() }
             }
         }
     }
