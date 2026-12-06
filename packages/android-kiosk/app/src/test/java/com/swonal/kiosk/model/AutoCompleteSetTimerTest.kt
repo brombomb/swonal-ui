@@ -189,6 +189,57 @@ class AutoCompleteSetTimerTest {
     }
 
     @Test
+    fun `reps on the counter at the first frame plus a +1 don't make a set counted only by hand`() {
+        for (earlyCancel in listOf(false, true)) {
+            val sim = Sim(durationSec = 5)
+            if (earlyCancel) sim.timer.cancel()
+            sim.reps = 4 // counted before this timer saw a frame (an app restart mid-set): its baseline
+            sim.hold(500)
+            sim.handReps = 1
+            sim.hold(300)
+            sim.weightOn = false
+            sim.hold(6_000)
+            assertNull(sim.timer.countdown, "earlyCancel=$earlyCancel")
+            assertEquals(0, sim.fired, "earlyCancel=$earlyCancel")
+        }
+    }
+
+    @Test
+    fun `a counted set taken back to 0 runs no countdown, a +1 back restarts it, and a cancel still holds it off`() {
+        val sim = Sim(durationSec = 5)
+        sim.rep()
+        sim.rep()
+        sim.weightOn = false
+        sim.frame()
+        assertNotNull(sim.timer.countdown)
+        // −2: nothing to log, so no countdown (and no fire that logs nothing and then holds it off).
+        sim.handReps = -2
+        sim.frame()
+        assertNull(sim.timer.countdown)
+        sim.hold(6_000)
+        assertEquals(0, sim.fired)
+        // +1 back on the same set: it runs again and fires.
+        sim.handReps = -1
+        sim.frame()
+        assertNotNull(sim.timer.countdown)
+        sim.hold(5_200)
+        assertEquals(1, sim.fired)
+
+        // A ✕ on a set taken to 0 and back still holds it off.
+        val other = Sim(durationSec = 5)
+        other.rep()
+        other.weightOn = false
+        other.frame()
+        other.timer.cancel()
+        other.handReps = -1
+        other.frame()
+        other.handReps = 0
+        other.hold(6_000)
+        assertNull(other.timer.countdown)
+        assertEquals(0, other.fired)
+    }
+
+    @Test
     fun `a tap with the weight off and no weight-off edge for it starts nothing`() {
         val sim = Sim(durationSec = 5)
         sim.weightOn = false

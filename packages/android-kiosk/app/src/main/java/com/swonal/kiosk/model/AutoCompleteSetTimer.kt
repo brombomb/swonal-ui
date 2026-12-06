@@ -31,11 +31,15 @@ data class AutoCompleteCountdown(
  * returns `true` exactly once and the caller logs the set through the exact same path as
  * the "Complete & Log Set" button.
  *
- * When the countdown starts (only once at least 1 rep has been counted for this set):
+ * When the countdown starts (only once at least 1 rep has been counted for this set, and only
+ * while the count a log would store, `heldReps`, is above 0: a set the lifter took back to 0 with
+ * −1 has nothing to log, so it waits until a +1 brings a rep back):
  * - **Weight turned off:** immediately. Also for a set whose reps were all added by hand (the
- *   lifter's +1 on a move the board didn't count, `heldReps`): turning the weight off with such a
- *   count arms it as a counted rep would, so with the timer on that set still logs by itself.
- *   Only that weight-off edge arms it: a tap with the weight off and no such edge does not.
+ *   lifter's +1 on a move the board didn't count at all for this set, `heldReps`): turning the
+ *   weight off with such a count arms it as a counted rep would, so with the timer on that set
+ *   still logs by itself. Only that weight-off edge arms it: a tap with the weight off and no such
+ *   edge does not, and reps the board counted before this timer saw them (its baseline) never
+ *   make a set "counted only by hand".
  * - **Weight on:** once every cable used in this set has been nearly still
  *   (< [STILL_VELOCITY] cm/s) *and* back in its rest zone (within [REST_ZONE_CM] of the set's
  *   bottom, and at least [BELOW_TOP_CM] below the set's highest point) for [SETTLE_MS].
@@ -279,10 +283,12 @@ class AutoCompleteSetTimer {
      *   reset and never start the weight-off countdown, and a tap is not a rep (it closes no cable
      *   cycle), so a +1 never re-arms the countdown and a −1 never reads as a reset.
      * @param heldReps the count a log of the set would store ([SetRepTracker.setReps], the board's
-     *   count plus the lifter's correction). Used only with the weight off, and only for a set the
-     *   board counted nothing for: such a set turned off with reps added by hand
-     *   (`heldReps > repCount`) starts the weight-off countdown as a counted one would; taking
-     *   them back to 0 stops it, adding one again restarts it.
+     *   count plus the lifter's correction). At 0 (a set taken back to 0 with −1) no countdown runs:
+     *   it would log nothing; a +1 restarts it, and a ✕ still holds it off. Otherwise used only with
+     *   the weight off, and only for a set the board counted nothing for (`repCount` 0, so reps
+     *   counted before this timer saw them, its baseline, don't qualify): such a set turned off
+     *   with reps added by hand starts the weight-off countdown as a counted one would; taking them
+     *   back to 0 stops it, adding one again restarts it.
      * @param setGeneration the caller's set ([SetRepTracker.generation]): a change (a log, a reset,
      *   a lifter, step or exercise change) is a fresh set, as a drop of [repCount] is, so a set
      *   counted only by hand ends too (a ✕ or a fire no longer holds the next one off).
@@ -376,18 +382,21 @@ class AutoCompleteSetTimer {
 
         // 5. Turning the weight on or off restarts the countdown, and invalidates a fire that
         // hasn't been logged yet (it was decided under the other weight state). Turning it off with
-        // reps held only by hand (none counted by the board) arms the weight-off countdown below
-        // as a counted rep would; turning it on ends that.
+        // reps held only by hand (none held by the board for this set, not even a baseline it
+        // counted before this timer saw it) arms the weight-off countdown below as a counted rep
+        // would; turning it on ends that.
         if (weightOn != prevWeightEnabled) {
             stopCountdown()
             generation++
-            handCountedOff = !weightOn && !repsCounted && heldReps > reps
+            handCountedOff = !weightOn && reps == 0 && heldReps > 0
         }
         prevWeightEnabled = weightOn
 
         // Weight off only: with the weight on, the rest-zone check needs counted rep cycles anyway.
-        val handCounted = !weightOn && handCountedOff && heldReps > reps
-        if (duration == 0 || !(repsCounted || handCounted) || suppressed) {
+        val handCounted = !weightOn && handCountedOff && reps == 0 && heldReps > 0
+        // Nothing to log (taken back to 0 by hand): no countdown, and no fire that would log
+        // nothing and then hold the set off once a +1 brings a rep back.
+        if (duration == 0 || !(repsCounted || handCounted) || heldReps <= 0 || suppressed) {
             stopCountdown()
             return false
         }

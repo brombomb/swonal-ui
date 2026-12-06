@@ -2321,6 +2321,10 @@ class SwonalRepository(
     @Volatile
     internal var beforeAutoCompleteLogForTest: (() -> Unit)? = null
 
+    /** Unit tests only: runs once that log's guard accepted the fire, under [telemetryLock], before the count is read. */
+    @Volatile
+    internal var afterAutoCompleteGuardForTest: (() -> Unit)? = null
+
     /**
      * [live] false: a server frame replayed from the server's cache. It is shown, but plays no cues,
      * isn't reconciled and doesn't stamp lastServerTelemetryAtMs, so nothing is admitted on it.
@@ -2469,14 +2473,22 @@ class SwonalRepository(
             // current once this log owns the set-log lock (checked atomically with claiming it), and
             // skipped (re-armed) if another log holds it.
             // The guard also drops it (and re-arms) if the kiosk got locked in the meantime.
-            // It never asks "No reps counted": with nothing held (e.g. the set was logged elsewhere
-            // just before it ran out) it logs nothing.
+            // It never asks "No reps counted": with nothing held (e.g. a −1 to 0 just after it ran
+            // out) it logs nothing and re-arms the timer, so a +1 back gets a fresh countdown.
+            // The claim is the set the countdown ran out for, checked again where the count is read
+            // (and before the write): a set that ended after the guard (Reset Reps from the phone,
+            // say) logs nothing, quietly as the guard would, and never the next set's +1.
             scope.launch {
                 beforeAutoCompleteLogForTest?.invoke()
                 logCompletedSetInternal(
-                    guard = { ui, frame -> consumeAutoCompleteFire(fired, ui, frame) },
+                    guard = { ui, frame ->
+                        consumeAutoCompleteFire(fired, ui, frame).also { if (it) afterAutoCompleteGuardForTest?.invoke() }
+                    },
                     onBusy = { rearmAutoCompleteIfPending(fired) },
-                    askIfNoneCounted = false
+                    askIfNoneCounted = false,
+                    onNoneCounted = { synchronized(telemetryLock) { autoCompleteTimer.rearm() } },
+                    claim = SetClaim(fired.setGeneration, fired.sessionId),
+                    setChangedMessage = null
                 )
             }
         }
@@ -2565,13 +2577,14 @@ class SwonalRepository(
 
     /**
      * What an Auto-Complete countdown belonged to when it ran out, including the set
-     * ([SetRepTracker.generation]) whose count it logs.
+     * ([SetRepTracker.generation]) and workout session whose count it logs (its log's [SetClaim]).
      */
     private data class AutoCompleteFire(
         val generation: Long,
         val keys: Pair<String, String>,
         val weightOn: Boolean,
-        val setGeneration: Long
+        val setGeneration: Long,
+        val sessionId: String?
     )
 
     /**
@@ -2603,6 +2616,7 @@ class SwonalRepository(
      * exception, so that with the timer on a set the board counted nothing for still logs by itself:
      * turning the weight off with a count held only by hand ([SetRepTracker.setReps] > 0) starts the
      * weight-off countdown as a counted set's would ([AutoCompleteSetTimer.onFrame]'s `heldReps`).
+     * And a set taken back to 0 by hand runs no countdown until a +1 brings a rep back.
      * The log the countdown makes stores the corrected count.
      */
     private fun updateAutoCompleteTimer(frame: TelemetryFrame): AutoCompleteFire? {
@@ -2644,8 +2658,10 @@ class SwonalRepository(
             _uiStateFlow.update { it.copy(autoCompleteCountdown = countdown) }
         }
         if (!fire) return null
-        return AutoCompleteFire(autoCompleteTimer.generation, keys, frame.weightEnabled, setRepTracker.generation)
-            .also { autoCompleteFired = it }
+        return AutoCompleteFire(
+            autoCompleteTimer.generation, keys, frame.weightEnabled, setRepTracker.generation,
+            ui.sessionState.activeSessionId
+        ).also { autoCompleteFired = it }
     }
 
     /**
@@ -4388,9 +4404,10 @@ class SwonalRepository(
             // The board's count, by design: a +1 / −1 correction never changes what the motor is
             // sent. So a set counted only by hand (the board counted nothing) doesn't hold an owed
             // weight back: it goes out at the next weight-off frame, and that set, if logged after,
-            // is logged at the new weight the frame then shows, not the one it was lifted at. Rare:
-            // it needs a weight change the daemon refused still owed when such a set's weight goes
-            // off. Reading the corrected count here would let a tap hold back or release a motor send.
+            // is logged at the new weight the frame then shows, not the one it was lifted at, as a
+            // set the board counted nothing for already is when logged through "No reps counted".
+            // Rare: it needs a weight change the daemon refused still owed when such a set's weight
+            // goes off. Reading the corrected count here would let a tap hold back or release a motor send.
             if (sourceSwitched || frame.weightEnabled || frame.linkLost || setRepTracker.countedReps > 0) return
             val ui = _uiStateFlow.value
             if (ui.authRequired || !ui.hardwareConnected || monotonicNowMs() < loadRefusalRetryAtMs) return
@@ -6588,12 +6605,13 @@ class SwonalRepository(
      *   already logged and waiting to advance ([loggedAwaitingAdvance]): the button does,
      *   automatic logs skip it quietly.
      * @param askIfNoneCounted with no [repsOverride] and nothing counted, whether to ask "No reps
-     *   counted" (the button does); otherwise nothing is logged.
+     *   counted" (the button does); otherwise nothing is logged, and [onNoneCounted] runs.
      * @param claim for a log queued for a particular set (the release auto-log, the rep prompt):
      *   checked here, after the queueing, so a set that ended meanwhile (logged elsewhere, reset,
      *   workout ended or replaced, user/step/exercise changed) logs nothing and shows
-     *   [setChangedMessage], unless [quietIfLoggedSince] is given and that set was logged since
-     *   ([setLoggedSince]: another log of it ended the claim, so nothing is said).
+     *   [setChangedMessage] (null: nothing, for the Auto-Complete timer), unless [quietIfLoggedSince]
+     *   is given and that set was logged since ([setLoggedSince]: another log of it ended the claim,
+     *   so nothing is said).
      * @param stillValidAtSave checked again under [telemetryLock] just before the save (after a
      *   Free Lift session this call makes): `false` saves nothing, drops that session and says
      *   [PROMPT_SET_CHANGED].
@@ -6608,15 +6626,17 @@ class SwonalRepository(
         onBusy: (() -> Unit)? = null,
         tellIfAwaitingAdvance: Boolean = false,
         askIfNoneCounted: Boolean = true,
+        onNoneCounted: (() -> Unit)? = null,
         claim: SetClaim? = null,
-        setChangedMessage: String = PROMPT_SET_CHANGED,
+        setChangedMessage: String? = PROMPT_SET_CHANGED,
         quietIfLoggedSince: SetTap? = null,
         prompted: RememberedLift? = null
     ) {
         // A claim that no longer matches: says so, unless the set was logged since (see the KDoc).
         fun tellSetChanged() {
+            val message = setChangedMessage ?: return
             if (quietIfLoggedSince != null && synchronized(telemetryLock) { setLoggedSince(quietIfLoggedSince) }) return
-            _effectsFlow.tryEmit(KioskEffect.ShowMessage(setChangedMessage))
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(message))
         }
         if (waitIfBusy) {
             // A flag, not the result: the timeout can still fire once the block has returned.
@@ -6713,7 +6733,10 @@ class SwonalRepository(
                 is SetRepsPolicy.Decision.Log -> decision.reps
                 is SetRepsPolicy.Decision.Confirm -> {
                     // An automatic log (the Auto-Complete timer) with nothing held logs nothing, quietly.
-                    if (!askIfNoneCounted) return
+                    if (!askIfNoneCounted) {
+                        onNoneCounted?.invoke()
+                        return
+                    }
                     // Nothing counted and no explicit count: never log a guessed rep count; ask instead.
                     // The prompt is modal and covers WEIGHT OFF, and the weight can still be on here
                     // (no rep counted yet, or a set already logged with the weight on), so release it

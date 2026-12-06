@@ -244,6 +244,22 @@ class SetRepTrackerAdjustTest {
     }
 
     @Test
+    fun `a tap on a held count after a re-grip edits that count and goes with it at the first new rep`() {
+        val tracker = SetRepTracker()
+        tracker.onFrame(0, KEY, weightOn = true)
+        (1..8).forEach { tracker.onFrame(it, KEY, weightOn = true) }
+        assertTrue(tracker.adjust(+1))
+        assertEquals(9, tracker.onFrame(0, KEY, weightOn = false))
+        // Re-grip: the screen still shows the held 9, and a +1 now makes it 10.
+        assertEquals(9, tracker.onFrame(0, KEY, weightOn = true))
+        assertTrue(tracker.adjust(+1))
+        assertEquals(10, tracker.setReps)
+        // The new engagement's first rep replaces the held count and every tap made on it.
+        assertEquals(1, tracker.onFrame(1, KEY, weightOn = true))
+        assertEquals(0, tracker.adjustment)
+    }
+
+    @Test
     fun `a +1 before the board's first rep of the same engagement is kept, with the weight state given`() {
         val tracker = SetRepTracker()
         tracker.onFrame(0, KEY, weightOn = false) // between sets

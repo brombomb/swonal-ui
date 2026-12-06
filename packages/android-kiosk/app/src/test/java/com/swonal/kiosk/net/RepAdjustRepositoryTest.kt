@@ -554,4 +554,73 @@ class RepAdjustRepositoryTest {
         assertEquals(1, repo.setRepCountFlow.value, "the +1 stays on the set shown")
         assertEquals(1, repo.setRepAdjustmentFlow.value)
     }
+
+    @Test
+    fun `Reset Reps after a countdown's log took its fire, before it read the count, logs nothing, not the +1 on the next set`() = withRepo {
+        repo.setAutoCompleteTimerSec(3)
+        weightOff()
+        startRoutine(targetReps = 12)
+        lift(listOf(1, 2, 3))
+        weightOff()
+        assertNotNull(repo.uiStateFlow.value.autoCompleteCountdown)
+
+        // The log owns the set-log lock and its guard took the fire; before it reads the count, the
+        // phone's Reset Reps and a +1 on the kiosk land (neither takes the set-log lock).
+        val hookRan = AtomicBoolean(false)
+        repo.afterAutoCompleteGuardForTest = {
+            repo.afterAutoCompleteGuardForTest = null
+            repo.resetReps()
+            repo.adjustSetReps(+1)
+            hookRan.set(true)
+        }
+        withTimeout(8_000) {
+            while (!hookRan.get()) {
+                weightOff()
+                delay(50)
+            }
+        }
+        delay(500)
+        assertEquals(emptyList<Int>(), loggedReps())
+        assertEquals(1, repo.setRepCountFlow.value, "the +1 stays on the set shown")
+        assertEquals(1, repo.setRepAdjustmentFlow.value)
+    }
+
+    @Test
+    fun `a set taken to 0 just as its countdown ran out logs nothing, and a +1 back gets a countdown that logs it`() = withRepo {
+        repo.setAutoCompleteTimerSec(3)
+        weightOff()
+        startRoutine(targetReps = 12)
+        lift(listOf(1, 2, 3))
+        weightOff()
+        assertNotNull(repo.uiStateFlow.value.autoCompleteCountdown)
+
+        // −3 lands after the log took the fire, before it read the count: nothing to log.
+        val hookRan = AtomicBoolean(false)
+        repo.afterAutoCompleteGuardForTest = {
+            repo.afterAutoCompleteGuardForTest = null
+            repeat(3) { repo.adjustSetReps(-1) }
+            hookRan.set(true)
+        }
+        withTimeout(8_000) {
+            while (!hookRan.get()) {
+                weightOff()
+                delay(50)
+            }
+        }
+        repeat(5) { weightOff(); delay(50) }
+        assertEquals(emptyList<Int>(), loggedReps())
+        assertNull(repo.uiStateFlow.value.autoCompleteCountdown, "nothing to log: no countdown at 0")
+
+        // +1 back: the set has a rep again and gets a fresh countdown, which logs it.
+        repo.adjustSetReps(+1)
+        weightOff()
+        assertNotNull(repo.uiStateFlow.value.autoCompleteCountdown)
+        withTimeout(8_000) {
+            while (loggedReps().isEmpty()) {
+                weightOff()
+                delay(50)
+            }
+        }
+        assertEquals(listOf(1), loggedReps())
+    }
 }

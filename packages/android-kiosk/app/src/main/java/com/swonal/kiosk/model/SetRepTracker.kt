@@ -33,10 +33,12 @@ package com.swonal.kiosk.model
  * whenever the set ends ([reset], a [setKey] change) and when a later engagement's reps replace
  * the held count (latest engagement wins, as above), also when that held count was only a
  * correction (reps added by hand, none counted by the board, before the weight went off). A
- * correction made in an engagement before the board's first rep of it is kept: the board's reps
- * add to it. The board zeroing its counter at weight off does not clear it: the held count, and
- * its correction, stay until the set is logged or replaced. Nothing here sends anything to the
- * motor.
+ * correction made in an engagement before the board's first rep of it is kept (the board's reps
+ * add to it) when nothing was held from an earlier engagement. While a held count is shown (the
+ * weight went off with it), a tap edits that count, the one on screen, so it goes with it when the
+ * new engagement's first rep replaces it, also a tap made after the re-grip. The board zeroing
+ * its counter at weight off does not clear it: the held count, and its correction, stay until the
+ * set is logged or replaced. Nothing here sends anything to the motor.
  *
  * Pure Kotlin (no Android types) so it runs in JVM unit tests. Not thread-safe: the caller
  * serialises access (SwonalRepository uses its telemetry lock).
@@ -110,7 +112,8 @@ class SetRepTracker {
             if (lastCounted <= 0) {
                 // The first rep of a later engagement replaces the held count, and the correction
                 // made to it (also one made by hand alone, with no board count, before the weight
-                // went off). One made in this engagement before its first rep is kept.
+                // went off, and a tap made on that held count after the re-grip). One made in this
+                // engagement before its first rep, with nothing held before it, is kept.
                 if (countedReps > 0 || heldAcrossRelease) {
                     adjustment = 0
                     tapped = false
