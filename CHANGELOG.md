@@ -2,6 +2,14 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.16.1](https://github.com/brombomb/swonal-ui/compare/v2.16.0...v2.16.1) (2026-12-06)
+
+
+### Bug Fixes
+
+* **kiosk,server-app:** record the lifter on each set ([#132](https://github.com/brombomb/swonal-ui/issues/132)) ([ac70a2a](https://github.com/brombomb/swonal-ui/commit/ac70a2a42ec18023bd093861f548cd65b41bac47))
+* **kiosk:** keep and edit the Smart Flex percentage in the routine builder ([#153](https://github.com/brombomb/swonal-ui/issues/153)) ([216e4e6](https://github.com/brombomb/swonal-ui/commit/216e4e6040ca7610b15ce5891e26cbe4f5ad54e9))
+
 ## [2.16.0](https://github.com/brombomb/swonal-ui/compare/v2.15.0...v2.16.0) (2026-12-06)
 
 
