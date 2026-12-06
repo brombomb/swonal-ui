@@ -9,6 +9,14 @@
 
 > **Hardware safety note:** `docker-compose.server.yml` runs **only `server-app`** with zero `tonal-daemon` or motor hardware dependencies. Motor control and `<5ms` emergency `WEIGHT OFF` always remain local on the Tonal V1 tablet, and the Kiosk continues working offline if this server restarts or goes unreachable.
 
+## Web UI Preview
+
+The container serves the full web interface on port `3000` alongside the `/mcp` and `/api/sync/*` endpoints:
+
+| Mobile Companion (`/companion`) | History & PRs (`/history`) | Application Settings (`/settings`) |
+| :---: | :---: | :---: |
+| <img src="screenshots/server_docker_companion.png" alt="Swonal Server Companion Web UI" width="220" /> | <img src="screenshots/server_docker_history.png" alt="Swonal Server History & PRs Web UI" width="360" /> | <img src="screenshots/server_docker_settings.png" alt="Swonal Server Application Settings Web UI" width="360" /> |
+
 ---
 
 ## 1. Start the Server with Docker Compose
