@@ -238,14 +238,17 @@ private suspend fun SwonalDatabase.workoutSessionRow(sessionId: String): Session
     }
 }
 
-/** Names of the other lifters with live sets in the workout, in the order they first lifted. */
+/**
+ * Names of the other lifters with live sets in the workout, in the order they first lifted.
+ * A deleted profile isn't named, as the profile list hides it; its sets stay.
+ */
 suspend fun SwonalDatabase.workoutPartnerNames(sessionId: String, userId: String): List<String> = withDb { c ->
     c.prepare(
         """
         SELECT u.name
         FROM set_logs sl
         JOIN workout_sessions ws ON ws.id = sl.session_id
-        JOIN users u ON u.id = COALESCE(sl.user_id, ws.user_id)
+        JOIN users u ON u.id = COALESCE(sl.user_id, ws.user_id) AND u.deleted_at_ms IS NULL
         WHERE sl.session_id = ? AND COALESCE(sl.user_id, ws.user_id) <> ?
           AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
         GROUP BY u.id
