@@ -3495,9 +3495,12 @@ class SwonalRepository(
             // Checked once for both parts: under load, or with the board link down, both are owed. So are they
             // while reps are counted on what is shown (that set was lifted at the motor's load and is logged at
             // the target shown, which a send would change first) and during a refusal's backoff: the same
-            // gates an owed load goes out under.
+            // gates an owed load goes out under. And unless a fresh frame confirms the weight off: a stalled
+            // stream's last "off" says nothing about the motor now, so the weight is owed, as its attachment is
+            // ([sendCompanionPickLocked]), until a live frame reading it off delivers both.
             var owing = _uiStateFlow.value.authRequired || loadBlockedNow() || motorBoardLinkLost() ||
-                _setRepCountFlow.value > 0 || monotonicNowMs() < loadRefusalRetryAtMs
+                _setRepCountFlow.value > 0 || monotonicNowMs() < loadRefusalRetryAtMs ||
+                !weightOffConfirmed(monotonicNowMs())
             if (accessory != null && !attachmentSettledOn(accessory, motorReportedAccessory())) {
                 if (!owing && sendCompanionPickLocked(accessory)) {
                     step.sentAccessory = accessory

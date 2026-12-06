@@ -5310,6 +5310,33 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a weight-only step load after the daemon's frames stall is owed until a live frame reads the weight off`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            // The socket stays open, but no frame has come for longer than telemetry counts as fresh: its "off" is stale.
+            whileDaemonStreams(weightOn = false) { delay(100) }
+            delay(1_300)
+            clearCommands()
+            ws.send("""{"type":"step_load","id":"s1","weight_lb":60}""")
+            received.awaitStepLoad("s1", "owed")
+            delay(200)
+            assertEquals(emptyList<JsonObject>(), motorChanges(), "sent on a stale frame: ${motorLog()}")
+            assertEquals(60.0, repo.owedWeightForTest())
+
+            // A live frame reads the weight off: it goes out, flagged, once.
+            whileDaemonStreams(weightOn = false) {
+                withTimeout(5_000) { while (commands("set_weight").isEmpty()) delay(20) }
+                received.awaitStepLoad("s1", "sent")
+                delay(200)
+            }
+            assertEquals(listOf("set_weight:60.0!"), motorLog())
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
     fun `a newer step load or the lifter's own weight supersedes an owed step load`() = withRepo {
         startRepo()
         startRoutine()
