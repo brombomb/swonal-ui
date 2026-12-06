@@ -623,4 +623,80 @@ class RepAdjustRepositoryTest {
         }
         assertEquals(listOf(1), loggedReps())
     }
+
+    @Test
+    fun `a cancel after a countdown's log took its fire wins over that log's re-arm when it finds nothing to log`() = withRepo {
+        repo.setAutoCompleteTimerSec(3)
+        weightOff()
+        startRoutine(targetReps = 12)
+        lift(listOf(1, 2, 3))
+        weightOff()
+        assertNotNull(repo.uiStateFlow.value.autoCompleteCountdown)
+
+        // After the log cancelled the countdown, before it read the count: −3 to 0, then a ✕ (a tap
+        // in flight as the countdown ran out).
+        val hookRan = AtomicBoolean(false)
+        repo.afterLogSnapshotForTest = {
+            repo.afterLogSnapshotForTest = null
+            repeat(3) { repo.adjustSetReps(-1) }
+            repo.cancelAutoComplete()
+            hookRan.set(true)
+        }
+        withTimeout(8_000) {
+            while (!hookRan.get()) {
+                weightOff()
+                delay(50)
+            }
+        }
+        delay(300)
+
+        // The ✕ holds: a +1 back gets no countdown, and nothing is logged.
+        repo.adjustSetReps(+1)
+        repeat(20) { weightOff(); delay(200) }
+        assertNull(repo.uiStateFlow.value.autoCompleteCountdown)
+        assertEquals(emptyList<Int>(), loggedReps())
+        assertEquals(1, repo.setRepCountFlow.value)
+    }
+
+    @Test
+    fun `a countdown's log that lost its set doesn't hold off the next set counted only by hand`() = withRepo {
+        repo.setAutoCompleteTimerSec(3)
+        weightOff()
+        startRoutine(targetReps = 12)
+        lift(listOf(1, 2, 3))
+        weightOff()
+        assertNotNull(repo.uiStateFlow.value.autoCompleteCountdown)
+
+        // After the log took its fire, before it reads the count: Reset Reps, and a frame that tells
+        // the timer the set ended (which lets the next set's countdown run).
+        val hookRan = AtomicBoolean(false)
+        repo.afterLogSnapshotForTest = {
+            repo.afterLogSnapshotForTest = null
+            repo.resetReps()
+            weightOff()
+            hookRan.set(true)
+        }
+        withTimeout(8_000) {
+            while (!hookRan.get()) {
+                weightOff()
+                delay(50)
+            }
+        }
+        delay(300)
+        assertEquals(emptyList<Int>(), loggedReps())
+
+        // The next set, counted only by hand: turning the weight off starts its countdown, which logs it.
+        lift(emptyList())
+        repo.adjustSetReps(+1)
+        repo.adjustSetReps(+1)
+        weightOff()
+        assertNotNull(repo.uiStateFlow.value.autoCompleteCountdown)
+        withTimeout(8_000) {
+            while (loggedReps().isEmpty()) {
+                weightOff()
+                delay(50)
+            }
+        }
+        assertEquals(listOf(2), loggedReps())
+    }
 }

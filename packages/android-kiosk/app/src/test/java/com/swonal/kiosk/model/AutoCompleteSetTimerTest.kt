@@ -240,6 +240,28 @@ class AutoCompleteSetTimerTest {
     }
 
     @Test
+    fun `rearmUnlessCancelledSince re-arms after the caller's own cancel, but not after a later one`() {
+        val sim = Sim(durationSec = 5)
+        sim.rep()
+        sim.weightOn = false
+        sim.timer.cancel()
+        sim.timer.rearmUnlessCancelledSince(sim.timer.cancels)
+        sim.frame()
+        assertNotNull(sim.timer.countdown, "no cancel since its own: re-armed")
+
+        val other = Sim(durationSec = 5)
+        other.rep()
+        other.weightOn = false
+        other.timer.cancel()
+        val own = other.timer.cancels
+        other.timer.cancel() // a ✕ after it
+        other.timer.rearmUnlessCancelledSince(own)
+        other.hold(6_000)
+        assertNull(other.timer.countdown)
+        assertEquals(0, other.fired)
+    }
+
+    @Test
     fun `a tap with the weight off and no weight-off edge for it starts nothing`() {
         val sim = Sim(durationSec = 5)
         sim.weightOn = false

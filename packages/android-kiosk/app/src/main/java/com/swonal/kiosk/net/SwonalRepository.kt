@@ -2325,6 +2325,10 @@ class SwonalRepository(
     @Volatile
     internal var afterAutoCompleteGuardForTest: (() -> Unit)? = null
 
+    /** Unit tests only: runs once a log took its snapshot (its guard, if any, accepted it), outside [telemetryLock], before the count is read. */
+    @Volatile
+    internal var afterLogSnapshotForTest: (() -> Unit)? = null
+
     /**
      * [live] false: a server frame replayed from the server's cache. It is shown, but plays no cues,
      * isn't reconciled and doesn't stamp lastServerTelemetryAtMs, so nothing is admitted on it.
@@ -2474,7 +2478,8 @@ class SwonalRepository(
             // skipped (re-armed) if another log holds it.
             // The guard also drops it (and re-arms) if the kiosk got locked in the meantime.
             // It never asks "No reps counted": with nothing held (e.g. a −1 to 0 just after it ran
-            // out) it logs nothing and re-arms the timer, so a +1 back gets a fresh countdown.
+            // out) it logs nothing and re-arms the timer, so a +1 back gets a fresh countdown, unless
+            // a ✕ came after this log took the fire (the ✕ wins).
             // The claim is the set the countdown ran out for, checked again where the count is read
             // (and before the write): a set that ended after the guard (Reset Reps from the phone,
             // say) logs nothing, quietly as the guard would, and never the next set's +1.
@@ -2486,7 +2491,7 @@ class SwonalRepository(
                     },
                     onBusy = { rearmAutoCompleteIfPending(fired) },
                     askIfNoneCounted = false,
-                    onNoneCounted = { synchronized(telemetryLock) { autoCompleteTimer.rearm() } },
+                    rearmIfNoneCounted = true,
                     claim = SetClaim(fired.setGeneration, fired.sessionId),
                     setChangedMessage = null
                 )
@@ -2710,12 +2715,17 @@ class SwonalRepository(
         synchronized(telemetryLock) { cancelAutoCompleteLocked() }
     }
 
-    /** [cancelAutoComplete] for a caller that already holds [telemetryLock]. Takes no other lock and never suspends. */
-    private fun cancelAutoCompleteLocked() {
+    /**
+     * [cancelAutoComplete] for a caller that already holds [telemetryLock]. Takes no other lock and
+     * never suspends. Returns [AutoCompleteSetTimer.cancels] after this cancel, for
+     * [AutoCompleteSetTimer.rearmUnlessCancelledSince].
+     */
+    private fun cancelAutoCompleteLocked(): Long {
         autoCompleteTimer.cancel()
         autoCompleteTickSec = 0
         autoCompleteFired = null
         _uiStateFlow.update { it.copy(autoCompleteCountdown = null) }
+        return autoCompleteTimer.cancels
     }
 
     fun setAutoCompleteTimerSec(seconds: Int) {
@@ -6605,7 +6615,10 @@ class SwonalRepository(
      *   already logged and waiting to advance ([loggedAwaitingAdvance]): the button does,
      *   automatic logs skip it quietly.
      * @param askIfNoneCounted with no [repsOverride] and nothing counted, whether to ask "No reps
-     *   counted" (the button does); otherwise nothing is logged, and [onNoneCounted] runs.
+     *   counted" (the button does); otherwise nothing is logged.
+     * @param rearmIfNoneCounted the Auto-Complete timer's log: when nothing is logged for want of
+     *   reps, re-arm the timer (its fire and this log's cancel held it off), unless a ✕ came after
+     *   this log's cancel.
      * @param claim for a log queued for a particular set (the release auto-log, the rep prompt):
      *   checked here, after the queueing, so a set that ended meanwhile (logged elsewhere, reset,
      *   workout ended or replaced, user/step/exercise changed) logs nothing and shows
@@ -6626,7 +6639,7 @@ class SwonalRepository(
         onBusy: (() -> Unit)? = null,
         tellIfAwaitingAdvance: Boolean = false,
         askIfNoneCounted: Boolean = true,
-        onNoneCounted: (() -> Unit)? = null,
+        rearmIfNoneCounted: Boolean = false,
         claim: SetClaim? = null,
         setChangedMessage: String? = PROMPT_SET_CHANGED,
         quietIfLoggedSince: SetTap? = null,
@@ -6684,6 +6697,7 @@ class SwonalRepository(
             var appliedAtLog = 0L
             var awaitingAdvanceMessage: String? = null
             var liftAtLog = LiftAtLog.NONE
+            var cancelsAtLog = 0L
             val snapshot = synchronized(telemetryLock) {
                 val ui = _uiStateFlow.value
                 val telemetry = _telemetryFlow.value
@@ -6692,14 +6706,17 @@ class SwonalRepository(
                 liftAtLog = liftAtLogLocked(telemetry, ui, ui.activeExercise?.let { attachmentOwedFor(it, ui) })
                 if (guard == null || guard(ui, telemetry)) {
                     awaitingAdvanceMessage = loggedAwaitingAdvance?.takeIf { it.isShownIn(ui) }?.message
+                    // However this set is being logged (button, timer, release, voice), its countdown
+                    // is done. In this block, for the set the snapshot shows: a set that ends after it
+                    // (and the frame that re-arms the timer for the next one) isn't held off by it.
+                    cancelsAtLog = cancelAutoCompleteLocked()
                     ui to telemetry
                 } else {
                     null
                 }
             }
             val (ui, telemetry) = snapshot ?: return
-            // However this set is being logged (button, timer, release, voice), its countdown is done.
-            cancelAutoComplete()
+            afterLogSnapshotForTest?.invoke()
             // This step's set is already logged; it is waiting for the weight to go off (or the
             // motor to be reachable) and Next. Held for the motor but a link is up again: only Next
             // (with the weight off) is left to do.
@@ -6734,7 +6751,9 @@ class SwonalRepository(
                 is SetRepsPolicy.Decision.Confirm -> {
                     // An automatic log (the Auto-Complete timer) with nothing held logs nothing, quietly.
                     if (!askIfNoneCounted) {
-                        onNoneCounted?.invoke()
+                        if (rearmIfNoneCounted) {
+                            synchronized(telemetryLock) { autoCompleteTimer.rearmUnlessCancelledSince(cancelsAtLog) }
+                        }
                         return
                     }
                     // Nothing counted and no explicit count: never log a guessed rep count; ask instead.

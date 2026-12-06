@@ -233,10 +233,18 @@ class AutoCompleteSetTimer {
     var countdown: AutoCompleteCountdown? = null
         private set
 
+    /**
+     * Counts [cancel]s. A caller that cancelled and may take it back later ([rearmUnlessCancelledSince])
+     * reads it right after its own [cancel].
+     */
+    var cancels: Long = 0L
+        private set
+
     /** The ✕ button: stop this countdown. It re-arms when the rep counter next changes. */
     fun cancel() {
         stopCountdown()
         suppressed = true
+        cancels++
         generation++
     }
 
@@ -269,6 +277,15 @@ class AutoCompleteSetTimer {
         stopCountdown()
         suppressed = false
         generation++
+    }
+
+    /**
+     * [rearm], unless a [cancel] came after the caller's own one (it read [cancels] right after it):
+     * a log that found nothing to log gives back the hold-off it and its fire left, but never a
+     * later ✕'s.
+     */
+    fun rearmUnlessCancelledSince(cancelsAtOwnCancel: Long) {
+        if (cancels == cancelsAtOwnCancel) rearm()
     }
 
     /**
