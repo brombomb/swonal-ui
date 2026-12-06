@@ -72,6 +72,10 @@ class SwonalDatabase(
     @Volatile
     internal var beforePreparedDiscardForTest: (() -> Unit)? = null
 
+    /** Test hook: runs in historyLifetime and historyYearInReview after the workouts are read, before the rest. */
+    @Volatile
+    internal var afterLifetimeWorkoutsForTest: (() -> Unit)? = null
+
     /** Test hook: runs inside [markSessionDirty]'s transaction, before its UPDATE. */
     @Volatile
     internal var beforeMarkSessionDirtyForTest: (() -> Unit)? = null
@@ -79,10 +83,6 @@ class SwonalDatabase(
     /** Test hook: runs in [close] on the closing thread, right before it waits for [dbMutex]. */
     @Volatile
     internal var beforeCloseLockForTest: (() -> Unit)? = null
-
-    /** Test hook: runs in historyLifetime and historyYearInReview after the workouts are read, before the rest. */
-    @Volatile
-    internal var afterLifetimeWorkoutsForTest: (() -> Unit)? = null
 
     @Volatile
     private var conn: SQLiteConnection? = null
