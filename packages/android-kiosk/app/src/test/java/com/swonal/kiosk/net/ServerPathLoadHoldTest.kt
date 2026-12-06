@@ -953,6 +953,48 @@ class ServerPathLoadHoldTest {
     }
 
     @Test
+    fun `a server frame that goes stale waiting for the telemetry lock sends no owed step attachment`() {
+        val fake = FakeServer()
+        val repo = serverOnlyRepo(fake)
+        fun serverFrame(weightOn: Boolean) = repo.handleServerMessageForTest(
+            WsInboundMessage.Telemetry(
+                TelemetryFrame(weightEnabled = weightOn, targetWeightLb = fake.weightLb.get(), accessory = fake.accessory.get())
+            )
+        )
+        serverFrame(weightOn = true)
+        val statuses = CopyOnWriteArrayList<StepLoadStatus>()
+        repo.applyRemoteStepLoad("s1", "BAR", null, null, null, null) { statuses += it }
+        assertEquals(StepLoadStatus.OWED, statuses.last().state)
+
+        // A frame reading the weight off is held up before it is reconciled (still fresh at the check), then waits for
+        // the telemetry lock until it is past freshness. Its reconciliation stamp is still fresh then, but the frame
+        // no longer says the weight is off now, so the bar stays owed.
+        val heldMs = MotorAccessoryGate.TELEMETRY_FRESH_MS * 6 / 10
+        val lockWaitMs = MotorAccessoryGate.TELEMETRY_FRESH_MS * 7 / 10
+        fake.received.clear()
+        repo.afterFrameArrivedForTest = { Thread.sleep(heldMs) }
+        repo.beforeOwedStepRetryLockForTest = { Thread.sleep(lockWaitMs) }
+        try {
+            serverFrame(weightOn = false)
+        } finally {
+            repo.afterFrameArrivedForTest = null
+            repo.beforeOwedStepRetryLockForTest = null
+        }
+        Thread.sleep(200)
+        assertTrue(fake.loads("set_accessory").none { it["accessory"]?.jsonPrimitive?.content == "BAR" }, "${fake.received}")
+        assertEquals("HANDLES", fake.accessory.get())
+        assertEquals(StepLoadStatus.OWED, statuses.last().state)
+
+        // Prompt frames then send it, flagged.
+        waitUntil({ "the bar sent (${fake.received}, ${statuses.map { it.state }})" }) {
+            serverFrame(weightOn = false)
+            Thread.sleep(40)
+            fake.accessory.get() == "BAR"
+        }
+        assertTrue(fake.loads("set_accessory").all { it.flagged() }, "${fake.received}")
+    }
+
+    @Test
     fun `a frame the server replays from its cache never shows a Companion's step attachment already fitted`() {
         val fake = FakeServer()
         // Only replayed frames so far: no live frame has said what the motor has.

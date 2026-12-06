@@ -2247,6 +2247,13 @@ class SwonalRepository(
     internal var afterFrameArrivedForTest: ((TelemetryFrame) -> Unit)? = null
 
     /**
+     * Unit tests only: runs as a reconciled server frame is about to retry a Companion's owed step, after its freshness
+     * check and before it takes [telemetryLock] (only [frameAdmissionLock] held).
+     */
+    @Volatile
+    internal var beforeOwedStepRetryLockForTest: (() -> Unit)? = null
+
+    /**
      * [live] false: a server frame replayed from the server's cache. It is shown, but plays no cues,
      * isn't reconciled and doesn't stamp lastServerTelemetryAtMs, so nothing is admitted on it.
      */
@@ -2359,15 +2366,20 @@ class SwonalRepository(
         // step attachment (and its weight, which waits for it) found no send on it then: tried again now, under the
         // same gates, still before any newer frame (frameAdmissionLock). Only for a frame that came in fresh and after
         // the last engage request: the stamp is the time it was reconciled, and one held up behind the locks would
-        // pass as fresh on it. A late one leaves the step owed for the next frame.
-        if (source == TelemetrySource.SERVER && !frame.weightEnabled && remoteStepLoad?.accessory != null &&
-            (monotonicNowMs() - arrivedAtMs) in 0L..MotorAccessoryGate.TELEMETRY_FRESH_MS &&
+        // pass as fresh on it. A late one leaves the step owed for the next frame. Checked again once telemetryLock is
+        // held: the wait for it can make the frame late too.
+        fun owedStepRetryFresh() = (monotonicNowMs() - arrivedAtMs) in 0L..MotorAccessoryGate.TELEMETRY_FRESH_MS &&
             arrivedAtMs > lastEngageRequestAtMs()
+        if (source == TelemetrySource.SERVER && !frame.weightEnabled && remoteStepLoad?.accessory != null &&
+            owedStepRetryFresh()
         ) {
+            beforeOwedStepRetryLockForTest?.invoke()
             synchronized(telemetryLock) {
-                deliverOwedRemoteAttachment(frame, frameSourceSwitched)
-                deliverOwedWeight(frame, frameSourceSwitched)
-                settleRemoteStepLoad(frame)
+                if (owedStepRetryFresh()) {
+                    deliverOwedRemoteAttachment(frame, frameSourceSwitched)
+                    deliverOwedWeight(frame, frameSourceSwitched)
+                    settleRemoteStepLoad(frame)
+                }
             }
         }
         if (!frame.weightEnabled) flushPendingMotorAccessory()
