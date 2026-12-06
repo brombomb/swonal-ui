@@ -4,7 +4,7 @@ import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
 import { getExercisesCatalog } from '../src/server/mcp/mcpServer';
-import { getWorkoutHistory } from '../src/server/services/workoutHistory';
+import { getWorkoutHistory, likelyBothSides } from '../src/server/services/workoutHistory';
 import { SIDES } from '../src/server/utils/exerciseFields';
 
 type JsonSchema = {
@@ -148,6 +148,98 @@ describe('MCP guidance for exercise sides (together, alternating, one-side)', ()
     expect(byName.get('Pallof Press')).toMatchObject({ sides: 'one-side', setsDone: 2 });
     expect(byName.get('Bench Press')).not.toHaveProperty('sides');
     expect(history.notes.sides).toMatch(/Alternating reps are the total for both sides/);
-    expect(history.notes.sides).toMatch(/about twice its target likely covers both sides in one step/);
+    expect(history.notes.sides).toMatch(/about twice its\s+target \(1\.8x or more\) likely covers both sides in one step/);
+    expect(history.notes.sides).toMatch(/likelyBothSides: true.*left out of the too-easy signals/);
+  });
+
+  it('likelyBothSides flags only one-side sets at 1.8x their target or more', () => {
+    expect(likelyBothSides('one-side', 20, 10)).toBe(true);
+    expect(likelyBothSides('one-side', 18, 10)).toBe(true);
+    expect(likelyBothSides('one-side', 17, 10)).toBe(false);
+    expect(likelyBothSides('one-side', 9, 5)).toBe(true);
+    expect(likelyBothSides('one-side', 20, null)).toBe(false);
+    expect(likelyBothSides('alternating', 24, 12)).toBe(false);
+    expect(likelyBothSides('together', 20, 10)).toBe(false);
+    expect(likelyBothSides(undefined, 20, 10)).toBe(false);
+  });
+
+  it('get_workout_history does not read a one-side set at about twice its target as too easy', async () => {
+    const ex = async (name: string) => (await prisma.exercise.findFirstOrThrow({ where: { name, deletedAt: null } })).id;
+    const pallof = await ex('Pallof Press');
+    const bench = await ex('Bench Press');
+    const logSession = async (t0: number, rows: Array<[string, number, number, number]>) =>
+      (
+        await prisma.workoutSession.create({
+          data: {
+            userId,
+            startedAt: new Date(t0),
+            completedAt: new Date(t0 + 20 * 60_000),
+            totalVolume: 0,
+            setLogs: {
+              create: rows.map(([exerciseId, setNumber, reps, targetReps], i) => ({
+                exerciseId,
+                setNumber,
+                weightLb: 20,
+                repsCompleted: reps,
+                targetReps,
+                volumeLb: 20 * reps,
+                mode: 'standard',
+                timestamp: new Date(t0 + (3 + i * 2) * 60_000),
+              })),
+            },
+          },
+        })
+      ).id;
+    // Older: the doubled one-side set is the last Pallof set.
+    const lastDoubled = await logSession(Date.UTC(2026, 10, 1, 17), [
+      [pallof, 1, 10, 10],
+      [pallof, 2, 20, 10],
+    ]);
+    // Newer: a doubled set first, then a one-side set with 5 extra reps (below 1.8x), and a together control.
+    const mixed = await logSession(Date.UTC(2026, 10, 2, 17), [
+      [bench, 1, 12, 10],
+      [pallof, 1, 20, 10],
+      [pallof, 2, 15, 10],
+    ]);
+
+    type Ex = {
+      name: string;
+      sets: Array<{ reps: number; likelyBothSides?: true }>;
+      extraReps?: { sets: number; total: number };
+      lastSetSignal: { reading: string; extraReps: number; likelyBothSides?: true } | null;
+    };
+    type Session = {
+      id: string;
+      exercises: Ex[];
+      effortSummary: string;
+      effort: { repsVsTarget: Record<string, number> };
+    };
+    const history = await getWorkoutHistory({ userId, limit: 20 });
+    const byId = new Map((history.sessions as unknown as Session[]).map((s) => [s.id, s]));
+    const pallofIn = (s: Session) => s.exercises.find((e) => e.name === 'Pallof Press')!;
+
+    const a = byId.get(lastDoubled)!;
+    expect(pallofIn(a).sets).toEqual([
+      expect.not.objectContaining({ likelyBothSides: true }),
+      expect.objectContaining({ reps: 20, likelyBothSides: true }),
+    ]);
+    expect(pallofIn(a).lastSetSignal).toMatchObject({ extraReps: 10, likelyBothSides: true });
+    expect(pallofIn(a).lastSetSignal!.reading).toMatch(/both sides in one step.*not too easy/);
+    expect(pallofIn(a)).not.toHaveProperty('extraReps');
+    expect(a.effort.repsVsTarget).toMatchObject({ compared: 2, hit: 2, over: 0, likelyBothSides: 1 });
+    expect(a.effortSummary).not.toMatch(/too easy;|extra rep|went past target/);
+    expect(a.effortSummary).toContain(
+      '1 one-side set logged at about twice target, likely both sides in one step, not too easy (Pallof Press set 2: 20/10)'
+    );
+
+    const b = byId.get(mixed)!;
+    expect(pallofIn(b).sets.map((s) => s.likelyBothSides ?? false)).toEqual([true, false]);
+    expect(pallofIn(b).lastSetSignal).toMatchObject({ extraReps: 5, reading: 'likely too easy' });
+    expect(pallofIn(b).lastSetSignal).not.toHaveProperty('likelyBothSides');
+    expect(pallofIn(b).extraReps).toEqual({ sets: 1, total: 5 });
+    expect(b.effort.repsVsTarget).toMatchObject({ compared: 3, over: 2, likelyBothSides: 1 });
+    expect(b.effortSummary).toContain('2 sets went past target (+7 reps)');
+    expect(b.effortSummary).toContain('(Pallof Press set 1: 20/10)');
+    expect(b.effortSummary).toContain('Pallof Press last set 15/10: 5 extra reps, likely too easy');
   });
 });
