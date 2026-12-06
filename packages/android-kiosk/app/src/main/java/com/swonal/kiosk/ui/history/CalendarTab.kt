@@ -246,19 +246,21 @@ class CalendarTab : HistoryPage {
             panel.addView(button("Close") { closeOverlay() }, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, host.dp(52)).apply {
                 topMargin = host.dp(16)
             })
-            val scrim = FrameLayout(ctx).apply {
+            // Back closes just this list. The History dialog's key listener only handles Back with a
+            // sub-screen open; otherwise the event goes down to the focused view before the dialog would
+            // close. Caught here in dispatch, so it works whether the scrim, a row or Close has D-pad focus.
+            val scrim = object : FrameLayout(ctx) {
+                override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+                    if (event.keyCode != KeyEvent.KEYCODE_BACK) return super.dispatchKeyEvent(event)
+                    if (event.action == KeyEvent.ACTION_UP) closeOverlay()
+                    return true
+                }
+            }.apply {
                 setBackgroundColor(Color.argb(140, 0, 0, 0))
                 isClickable = true
                 setOnClickListener { closeOverlay() }
-                // Back closes just this list. The History dialog's key listener only handles Back with a
-                // sub-screen open; otherwise the event reaches the focused view before the dialog would close.
                 isFocusable = true
                 isFocusableInTouchMode = true
-                setOnKeyListener { _, keyCode, event ->
-                    if (keyCode != KeyEvent.KEYCODE_BACK) return@setOnKeyListener false
-                    if (event.action == KeyEvent.ACTION_UP) closeOverlay()
-                    true
-                }
                 addView(panel, FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER).apply {
                     setMargins(host.dp(48), host.dp(24), host.dp(48), host.dp(24))
                 })
