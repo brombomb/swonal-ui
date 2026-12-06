@@ -21,6 +21,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.int
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -448,6 +449,23 @@ class EmbeddedSwonalServerTest {
                     .build()
             ).execute().use { r ->
                 assertEquals(201, r.code)
+                // No plan fields (a free lift, or an older client): stored as null.
+                val setLog = SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject["setLog"]!!.jsonObject
+                assertEquals(JsonNull, setLog["targetReps"])
+            }
+            // A routine set carries its plan (web kiosk / companion through the embedded server).
+            http.newCall(
+                Request.Builder().url("$baseUrl/api/sessions/$sessId/sets")
+                    .post(
+                        """{"exerciseId":"ex-bench","setNumber":2,"weightLb":135,"repsCompleted":7,"targetReps":10,"targetWeightLb":135,"blockIndex":0,"stepIndex":1}"""
+                            .toRequestBody(jsonType)
+                    )
+                    .build()
+            ).execute().use { r ->
+                assertEquals(201, r.code)
+                val setLog = SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject["setLog"]!!.jsonObject
+                assertEquals(10, setLog["targetReps"]!!.jsonPrimitive.int)
+                assertEquals(1, setLog["stepIndex"]!!.jsonPrimitive.int)
             }
             http.newCall(Request.Builder().url("$baseUrl/api/export/sessions.csv?userId=u-alex").get().build()).execute().use { r ->
                 assertEquals(200, r.code)
@@ -464,6 +482,10 @@ class EmbeddedSwonalServerTest {
                 bundleRaw = r.body?.string().orEmpty()
                 val bundle = SwonalJson.decodeFromString(RestoreBundleDto.serializer(), bundleRaw)
                 assertTrue(bundle.sessions.any { it.id == sessId })
+                val planned = bundle.setLogs.single { it.sessionId == sessId && it.setNumber == 2 }
+                assertEquals(listOf(10, 0, 1), listOf(planned.targetReps, planned.blockIndex, planned.stepIndex))
+                assertEquals(135.0, planned.targetWeightLb)
+                assertEquals(null, bundle.setLogs.single { it.sessionId == sessId && it.setNumber == 1 }.targetReps)
             }
             http.newCall(
                 Request.Builder().url("$baseUrl/api/admin/restore/json")

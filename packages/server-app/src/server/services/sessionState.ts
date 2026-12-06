@@ -51,6 +51,9 @@ class SessionCoordinator extends EventEmitter {
    */
   private activeUserFromQueue = false;
 
+  /** Workouts recently ended by [clearActiveSessionIf] (deleted elsewhere); newest last, bounded. */
+  private readonly endedSessionIds = new Set<string>();
+
   getState(): SharedSessionState {
     return { ...this.state };
   }
@@ -103,6 +106,33 @@ class SessionCoordinator extends EventEmitter {
     return this.getState();
   }
 
+  /**
+   * Clears the active workout (and its exercise and rest timer) only if it is [sessionId]: e.g. a
+   * sync deleted that workout. Sends no completion event; another active workout is left alone.
+   */
+  clearActiveSessionIf(sessionId: string): boolean {
+    if (this.state.activeSessionId !== sessionId) return false;
+    this.endedSessionIds.add(sessionId);
+    if (this.endedSessionIds.size > 100) {
+      this.endedSessionIds.delete(this.endedSessionIds.values().next().value as string);
+    }
+    this.state.activeSessionId = null;
+    this.state.activeExerciseId = null;
+    this.state.restTimerEndsAt = null;
+    this.emit('state_changed', this.getState());
+    return true;
+  }
+
+  /**
+   * Starts the rest timer for a set just logged in [sessionId], unless that workout was ended here
+   * meanwhile because a sync deleted it: a request that logged the set before the deletion must not
+   * publish a timer for a workout that no longer owns the session state.
+   */
+  setRestTimerFor(sessionId: string, endsAt: number): SharedSessionState {
+    if (this.endedSessionIds.has(sessionId)) return this.getState();
+    return this.setRestTimer(endsAt);
+  }
+
   setRestTimer(endsAt: number | null): SharedSessionState {
     this.state.restTimerEndsAt = endsAt;
     this.emit('state_changed', this.getState());
@@ -130,3 +160,17 @@ class SessionCoordinator extends EventEmitter {
 }
 
 export const sessionCoordinator = new SessionCoordinator();
+
+/**
+ * Ends the active workout when [sessionId] (a workout deleted by a sync or found deleted on
+ * completion) is still the one advertised as active: WEIGHT OFF first, since a web client may still
+ * have resistance engaged for it, then its state is cleared. No completion event. Any other active
+ * workout is left alone (and so is its weight).
+ */
+export function endDeletedActiveSession(sessionId: string, disableResistance: () => Promise<boolean>): boolean {
+  if (sessionCoordinator.getState().activeSessionId !== sessionId) return false;
+  // Not awaited: the state is cleared either way (the workout is deleted, and a repeated push or
+  // completion would not reach here again to retry). A failed attempt is logged by disableResistance.
+  void disableResistance();
+  return sessionCoordinator.clearActiveSessionIf(sessionId);
+}
