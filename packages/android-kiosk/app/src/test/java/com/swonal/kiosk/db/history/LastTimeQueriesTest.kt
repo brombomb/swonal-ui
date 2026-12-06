@@ -191,6 +191,50 @@ class LastTimeQueriesTest {
     }
 
     @Test
+    fun `the last workout is the one that started last, not the one with the newest set`() = runBlocking {
+        val earlier = workout(alex, 20)
+        val late = set(earlier, alex, 60.0, 10)
+        val later = workout(alex, 21)
+        set(later, alex, 65.0, 8)
+        // A set of the earlier workout timed after the later one began (overlapping workouts on
+        // two kiosks, say): the later workout is still last time, as its date says.
+        exec("UPDATE set_logs SET timestamp = '2026-11-22T09:00:00.000Z' WHERE id = '$late'")
+
+        val lt = lastTime(alex, null)!!
+        assertEquals(later, lt.sessionId)
+        assertEquals(listOf(65.0 to 8), lt.pairs())
+    }
+
+    @Test
+    fun `compares workout starts as times, whatever their stored format`() = runBlocking {
+        val first = workout(alex, 20)
+        val a = set(first, alex, 60.0, 10)
+        val second = workout(alex, 20)
+        val b = set(second, alex, 65.0, 8)
+        // As a sync pull or restore can store them: 15:05 UTC, then 15:40 UTC written with an offset
+        exec("UPDATE workout_sessions SET started_at = '2026-12-04T15:05:00.000Z' WHERE id = '$first'")
+        exec("UPDATE set_logs SET timestamp = '2026-12-04T15:10:00.000Z' WHERE id = '$a'")
+        exec("UPDATE workout_sessions SET started_at = '2026-12-04T10:40:00-05:00' WHERE id = '$second'")
+        exec("UPDATE set_logs SET timestamp = '2026-12-04T10:45:00-05:00' WHERE id = '$b'")
+
+        val lt = lastTime(alex, null)!!
+        assertEquals(second, lt.sessionId)
+        assertEquals("2026-12-04T15:40:00.000Z", lt.startedAt)
+    }
+
+    @Test
+    fun `lists the sets in time order, whatever their stored format`() = runBlocking {
+        val w = workout(alex, 20)
+        val a = set(w, alex, 60.0, 10)
+        val b = set(w, alex, 65.0, 8)
+        // 15:20 UTC, then 15:30 UTC written with an offset
+        exec("UPDATE set_logs SET timestamp = '2026-11-20T15:20:00.000Z' WHERE id = '$a'")
+        exec("UPDATE set_logs SET timestamp = '2026-11-20T10:30:00-05:00' WHERE id = '$b'")
+
+        assertEquals(listOf(60.0 to 10, 65.0 to 8), lastTime(alex, null).pairs())
+    }
+
+    @Test
     fun `finds the last workout through the lifter and exercise index, in both lifter branches`() = runBlocking {
         val sql = LastTimeQueries.lastWorkoutSql()
         val plan = db.withDb { c ->

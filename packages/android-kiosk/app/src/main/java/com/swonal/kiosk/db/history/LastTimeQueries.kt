@@ -28,8 +28,9 @@ data class LastTime(
 
 /**
  * Reads for the in-workout "Last time" line. Each call is a few indexed lookups:
- * `idx_setlogs_user_ex_time` (lifter, exercise, time) finds the last workout, `idx_setlogs_session`
- * lists its sets, and the record is a MAX over the same (lifter, exercise) range.
+ * `idx_setlogs_user_ex_time` (lifter, exercise, time) narrows the last-workout search to the
+ * lifter's sets of the exercise, `idx_setlogs_session` lists that workout's sets, and the record is
+ * a MAX over the same (lifter, exercise) range.
  *
  * A set's lifter is `COALESCE(sl.user_id, ws.user_id)`: in partner mode each set carries its own
  * lifter, and a row with no lifter belongs to its workout's owner. Each lookup is split into the
@@ -69,7 +70,7 @@ object LastTimeQueries {
             FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
             WHERE sl.session_id = ? AND sl.exercise_id = ? AND COALESCE(sl.user_id, ws.user_id) = ?
               AND sl.reps_completed >= 1$LIVE
-            ORDER BY sl.timestamp, sl.set_number, sl.rowid
+            ORDER BY ${utcSql("sl.timestamp")}, sl.set_number, sl.rowid
             """.trimIndent()
         ).useStmt { s ->
             s.bindText(1, last.first)
@@ -93,27 +94,31 @@ object LastTimeQueries {
     }
 
     /**
-     * The newest live set of the exercise by the lifter (?1 lifter, ?2 exercise, ?3 session to
-     * skip): one branch per index-friendly lifter test, newest of the two.
+     * The latest-started workout with a live set of the exercise by the lifter (?1 lifter,
+     * ?2 exercise, ?3 session to skip), and its start in UTC: one branch per index-friendly lifter
+     * test, latest of the two. The workout's start decides, not its newest set's time, so a set
+     * logged into an older workout later never makes it "last time" (the line shows the start's
+     * date). Starts compare as times ([utcSql]); the sort is over the lifter's sets of this one
+     * exercise, which the index finds.
      */
     internal fun lastWorkoutSql(): String =
         """
-            SELECT session_id, started_at, ts FROM (
-                SELECT sl.session_id AS session_id, ws.started_at AS started_at, sl.timestamp AS ts
+            SELECT session_id, started_at FROM (
+                SELECT sl.session_id AS session_id, ${utcSql("ws.started_at")} AS started_at
                 FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
                 WHERE sl.user_id = ?1 AND sl.exercise_id = ?2 AND sl.session_id <> ?3
                   AND ws.prepared = 0 AND sl.reps_completed >= 1$LIVE
-                ORDER BY sl.timestamp DESC LIMIT 1
+                ORDER BY started_at DESC LIMIT 1
             )
             UNION ALL
-            SELECT session_id, started_at, ts FROM (
-                SELECT sl.session_id AS session_id, ws.started_at AS started_at, sl.timestamp AS ts
+            SELECT session_id, started_at FROM (
+                SELECT sl.session_id AS session_id, ${utcSql("ws.started_at")} AS started_at
                 FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
                 WHERE sl.user_id IS NULL AND ws.user_id = ?1 AND sl.exercise_id = ?2 AND sl.session_id <> ?3
                   AND ws.prepared = 0 AND sl.reps_completed >= 1$LIVE
-                ORDER BY sl.timestamp DESC LIMIT 1
+                ORDER BY started_at DESC LIMIT 1
             )
-            ORDER BY ts DESC LIMIT 1
+            ORDER BY started_at DESC LIMIT 1
         """.trimIndent()
 
     /**
@@ -143,6 +148,13 @@ object LastTimeQueries {
             if (s.step() && !s.isNull(0)) s.getDouble(0) else null
         }
     }
+
+    /**
+     * SQL for [column] (a stored ISO timestamp) in canonical UTC (`yyyy-MM-ddTHH:mm:ss.SSSZ`), so
+     * text order is time order even for one a sync pull or restore stored without milliseconds or
+     * with an offset; the raw text if SQLite can't parse it (as `PrLog` does).
+     */
+    private fun utcSql(column: String) = "COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', $column), $column)"
 
     /** Excludes deleted sets and workouts (their `deleted_at_ms` marks). */
     private const val LIVE = " AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL"
