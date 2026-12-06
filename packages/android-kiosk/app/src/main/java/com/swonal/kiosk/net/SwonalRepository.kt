@@ -1830,16 +1830,24 @@ class SwonalRepository(
         }
     }
 
+    /** Tests only: runs in [refreshOverload] once the hint for exerciseId is read, before it is shown. */
+    @Volatile
+    internal var afterOverloadReadForTest: (suspend (exerciseId: String) -> Unit)? = null
+
     private suspend fun refreshOverload(userId: String, exerciseId: String) {
-        runCatching { localEngine.getOverloadSuggestion(userId, exerciseId, _uiStateFlow.value.weightLimits) }
+        val read = runCatching { localEngine.getOverloadSuggestion(userId, exerciseId, _uiStateFlow.value.weightLimits) }
+        afterOverloadReadForTest?.invoke(exerciseId)
+        // Shown only while its lifter and exercise still are (checked against the state each update
+        // replaces): a late read for the exercise left meanwhile never replaces the new one's hint.
+        read
             .onSuccess { sug ->
-                if (_uiStateFlow.value.activeUser?.id == userId) {
-                    _uiStateFlow.update { it.copy(overloadSuggestion = sug) }
+                _uiStateFlow.update {
+                    if (it.activeUser?.id == userId && it.activeExercise?.id == exerciseId) it.copy(overloadSuggestion = sug) else it
                 }
             }
             .onFailure {
-                if (_uiStateFlow.value.activeUser?.id == userId) {
-                    _uiStateFlow.update { it.copy(overloadSuggestion = null) }
+                _uiStateFlow.update {
+                    if (it.activeUser?.id == userId && it.activeExercise?.id == exerciseId) it.copy(overloadSuggestion = null) else it
                 }
             }
     }
