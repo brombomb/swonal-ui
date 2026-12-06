@@ -5,6 +5,7 @@ import android.content.SharedPreferences
 import androidx.sqlite.execSQL
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.model.QueuedWorkoutPayload
+import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.WorkoutBlock
@@ -801,6 +802,43 @@ class RepCountPromptRepositoryTest {
         awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
         Thread.sleep(200)
         assertEquals(listOf(5), loggedReps, "the finished workout's reps were logged into a new one")
+    }
+
+    /** Deletes the active workout, then a completion request for it arrives (e.g. the companion's complete route). */
+    private fun deleteThenComplete(sessionId: String) = runBlocking {
+        repo.localEngine.db.withDb { c ->
+            c.prepare("UPDATE workout_sessions SET deleted_at_ms = 1 WHERE id = ?").useStmt { s -> s.bindText(1, sessionId); s.step() }
+        }
+        assertEquals(null, repo.localEngine.completeSession(sessionId))
+    }
+
+    @Test
+    fun `completing a deleted active workout drops the held count`() {
+        repo.logCompletedSet(5) // first set: creates the session
+        awaitTrue("first set logged") { loggedReps == listOf(5) }
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        listOf(0 to true, 2 to true, 4 to true, 0 to false).forEach { (reps, on) ->
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = on, repCount = reps))
+        }
+        assertEquals(4, repo.setRepCountFlow.value)
+
+        // Not a completion, but the deleted workout's set ends with it.
+        deleteThenComplete(sessionId)
+        assertEquals(0, repo.setRepCountFlow.value, "the deleted workout's unlogged reps are still held")
+    }
+
+    @Test
+    fun `completing a deleted active workout closes the rep prompt`() {
+        connectWeightOff()
+        repo.logCompletedSet(5) // first set: creates the session
+        awaitTrue("first set logged") { loggedReps == listOf(5) }
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        repo.logCompletedSet()
+        awaitTrue("ConfirmReps effect") { effects.any { it is KioskEffect.ConfirmReps } }
+
+        deleteThenComplete(sessionId)
+        // The modal prompt is told to close (it covers WEIGHT OFF).
+        awaitTrue("prompt dismissed") { effects.any { it is KioskEffect.DismissRepPrompt } }
     }
 
     @Test
@@ -2376,6 +2414,34 @@ class RepCountPromptRepositoryTest {
         } finally {
             r.insidePutBackLockedForTest = null
             r.sessionMirrorForTest = null
+            daemon.stop()
+        }
+    }
+
+    @Test
+    fun `a client's complete route for a deleted workout does not bring it back as active`() {
+        val daemon = newLocalDaemon(scope)
+        val r = newRepo(scope, daemon)
+        try {
+            val sessionId = activeWorkout(r, daemon)
+            // Deleted (a sync pull, an edit on another device) while still the shown workout.
+            runBlocking {
+                r.localDb.withDb { c ->
+                    c.prepare("UPDATE workout_sessions SET deleted_at_ms = 1 WHERE id = ?").useStmt { s ->
+                        s.bindText(1, sessionId)
+                        s.step()
+                    }
+                }
+            }
+            var result: SwonalRepository.RemoteFinish? = null
+            awaitTrue("the complete route went ahead") {
+                result = runBlocking { r.completeSessionUnlessLoaded(sessionId) }
+                result !is SwonalRepository.RemoteFinish.Refused
+            }
+            assertEquals(SwonalRepository.RemoteFinish.NotFound, result)
+            assertNull(r.localEngine.getSessionState().activeSessionId, "the deleted workout came back in the engine")
+            assertNull(r.uiStateFlow.value.sessionState.activeSessionId, "the deleted workout came back on the kiosk")
+        } finally {
             daemon.stop()
         }
     }

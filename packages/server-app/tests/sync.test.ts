@@ -6,8 +6,9 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DEFAULT_USERS } from '../prisma/seed';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
-import { clearPendingQueuedWorkout, queueWorkoutForSession } from '../src/server/mcp/mcpServer';
+import { clearPendingQueuedWorkout, getUserStrengthHistory, queueWorkoutForSession } from '../src/server/mcp/mcpServer';
 import { createRotatingSqliteBackup } from '../src/server/services/backupService';
+import { invalidateRuntimeSettingsCache } from '../src/server/services/runtimeSettings';
 import { sessionCoordinator } from '../src/server/services/sessionState';
 
 describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
@@ -18,7 +19,15 @@ describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
   const createdTemplateIds: string[] = [];
   let tempBackupDir: string;
 
+  // A pushed profile writes its demo-PiP flag to the runtime settings file: keep it off the real one.
+  let settingsFile: string;
+  let previousSettingsFile: string | undefined;
+
   beforeAll(async () => {
+    previousSettingsFile = process.env.SWONAL_SETTINGS_FILE;
+    settingsFile = path.join(os.tmpdir(), `swonal-sync-test-settings-${Date.now()}.json`);
+    process.env.SWONAL_SETTINGS_FILE = settingsFile;
+    invalidateRuntimeSettingsCache();
     srv = await createSwonalServer({ port: 0, connectDaemonWs: false });
     baseUrl = `http://127.0.0.1:${srv.port}`;
     wsUrl = `ws://127.0.0.1:${srv.port}`;
@@ -35,6 +44,10 @@ describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
     await prisma.appSetting.deleteMany({ where: { key: 'pending_queued_workout' } }).catch(() => {});
     await srv.close();
     await prisma.$disconnect();
+    if (previousSettingsFile === undefined) delete process.env.SWONAL_SETTINGS_FILE;
+    else process.env.SWONAL_SETTINGS_FILE = previousSettingsFile;
+    invalidateRuntimeSettingsCache();
+    fs.rmSync(settingsFile, { force: true });
     fs.rmSync(tempBackupDir, { recursive: true, force: true });
   });
 
@@ -156,6 +169,313 @@ describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
     });
     expect(pr?.maxWeightLb).toBeGreaterThanOrEqual(200);
     expect(pr?.oneRepMaxEst).toBeGreaterThanOrEqual(266.7);
+  });
+
+  it("stores a pushed set's own lifter, keeps it null when an older kiosk omits it, and returns it on pull", async () => {
+    const bench = await prisma.exercise.findUniqueOrThrow({ where: { name: 'Bench Press' } });
+    const stamp = Date.now();
+    const sessId = `sync-lifter-sess-${stamp}`;
+    createdSessionIds.push(sessId);
+    const set = (id: string, extra: Record<string, unknown>) => ({
+      id,
+      sessionId: sessId,
+      exerciseId: bench.id,
+      setNumber: 1,
+      weightLb: 50,
+      repsCompleted: 5,
+      volumeLb: 250,
+      timestamp: new Date(stamp).toISOString(),
+      updatedAtMs: stamp,
+      ...extra,
+    });
+    const res = await fetch(`${baseUrl}/api/sync/push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'tonal-test-lifter',
+        sessions: [
+          { id: sessId, userId: DEFAULT_USERS.USER_ONE_ID, startedAt: new Date(stamp).toISOString(), updatedAtMs: stamp },
+        ],
+        setLogs: [
+          set(`sync-lifter-partner-${stamp}`, { userId: DEFAULT_USERS.USER_TWO_ID }),
+          set(`sync-lifter-old-${stamp}`, {}),
+          set(`sync-lifter-null-${stamp}`, { userId: null }),
+        ],
+      }),
+    });
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as { acceptedCounts: Record<string, number> }).acceptedCounts.setLogs).toBe(3);
+
+    const pull = await fetch(`${baseUrl}/api/sync/pull?since=0`);
+    expect(pull.status).toBe(200);
+    const pulled = (await pull.json()) as { setLogs: Array<{ id: string; userId?: string | null }> };
+    const byId = new Map(pulled.setLogs.map((l) => [l.id, l]));
+    expect(byId.get(`sync-lifter-partner-${stamp}`)?.userId).toBe(DEFAULT_USERS.USER_TWO_ID);
+    expect(byId.get(`sync-lifter-old-${stamp}`)?.userId).toBeNull();
+    expect(byId.get(`sync-lifter-null-${stamp}`)?.userId).toBeNull();
+
+    // A push naming another session doesn't fill the lifter of an existing set.
+    const otherSession = `sync-lifter-other-${stamp}`;
+    await fetch(`${baseUrl}/api/sync/push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'tonal-test-lifter',
+        setLogs: [{ ...set(`sync-lifter-old-${stamp}`, { userId: DEFAULT_USERS.USER_ONE_ID }), sessionId: otherSession }],
+      }),
+    });
+    expect((await prisma.setLog.findUniqueOrThrow({ where: { id: `sync-lifter-old-${stamp}` } })).userId).toBeNull();
+
+    // A re-push fills in a lifter the server never stored, but never replaces a stored one.
+    const again = await fetch(`${baseUrl}/api/sync/push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'tonal-test-lifter',
+        setLogs: [
+          set(`sync-lifter-old-${stamp}`, { userId: DEFAULT_USERS.USER_TWO_ID }),
+          set(`sync-lifter-partner-${stamp}`, { userId: DEFAULT_USERS.USER_ONE_ID }),
+        ],
+      }),
+    });
+    expect(again.status).toBe(200);
+    const stored = await prisma.setLog.findMany({
+      where: { id: { in: [`sync-lifter-old-${stamp}`, `sync-lifter-partner-${stamp}`] } },
+      select: { id: true, userId: true },
+    });
+    const storedById = new Map(stored.map((l) => [l.id, l.userId]));
+    expect(storedById.get(`sync-lifter-old-${stamp}`)).toBe(DEFAULT_USERS.USER_TWO_ID);
+    expect(storedById.get(`sync-lifter-partner-${stamp}`)).toBe(DEFAULT_USERS.USER_TWO_ID);
+  });
+
+  it('stores an unknown pushed lifter as none, so a later push naming a known profile fills it', async () => {
+    const bench = await prisma.exercise.findUniqueOrThrow({ where: { name: 'Bench Press' } });
+    const stamp = Date.now();
+    const sessId = `sync-ghost-sess-${stamp}`;
+    createdSessionIds.push(sessId);
+    const setId = `sync-ghost-set-${stamp}`;
+    const set = (userId: string) => ({
+      id: setId,
+      sessionId: sessId,
+      exerciseId: bench.id,
+      setNumber: 1,
+      weightLb: 50,
+      repsCompleted: 5,
+      volumeLb: 250,
+      timestamp: new Date(stamp).toISOString(),
+      updatedAtMs: stamp,
+      userId,
+    });
+    const push = (body: Record<string, unknown>) =>
+      fetch(`${baseUrl}/api/sync/push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ deviceId: 'tonal-test-ghost', ...body }),
+      });
+    const stored = async () => (await prisma.setLog.findUniqueOrThrow({ where: { id: setId } })).userId;
+
+    const first = await push({
+      sessions: [
+        { id: sessId, userId: DEFAULT_USERS.USER_ONE_ID, startedAt: new Date(stamp).toISOString(), updatedAtMs: stamp },
+      ],
+      setLogs: [set('missing-lifter')],
+    });
+    expect(first.status).toBe(200);
+    expect(await stored()).toBeNull();
+
+    // An unknown lifter doesn't fill it either; a known one does.
+    expect((await push({ setLogs: [set('still-missing')] })).status).toBe(200);
+    expect(await stored()).toBeNull();
+    expect((await push({ setLogs: [set(DEFAULT_USERS.USER_TWO_ID)] })).status).toBe(200);
+    expect(await stored()).toBe(DEFAULT_USERS.USER_TWO_ID);
+  });
+
+  it('stores a lifter whose profile arrives in the same push (users are merged before sets)', async () => {
+    const bench = await prisma.exercise.findUniqueOrThrow({ where: { name: 'Bench Press' } });
+    const stamp = Date.now();
+    const sessId = `sync-newlifter-sess-${stamp}`;
+    createdSessionIds.push(sessId);
+    const lifterId = `sync-newlifter-user-${stamp}`;
+    const setId = `sync-newlifter-set-${stamp}`;
+    try {
+      const res = await fetch(`${baseUrl}/api/sync/push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'tonal-test-newlifter',
+          users: [{ id: lifterId, name: 'Partner', updatedAtMs: stamp }],
+          sessions: [
+            { id: sessId, userId: DEFAULT_USERS.USER_ONE_ID, startedAt: new Date(stamp).toISOString(), updatedAtMs: stamp },
+          ],
+          setLogs: [
+            {
+              id: setId,
+              sessionId: sessId,
+              exerciseId: bench.id,
+              setNumber: 1,
+              weightLb: 40,
+              repsCompleted: 5,
+              volumeLb: 200,
+              timestamp: new Date(stamp).toISOString(),
+              updatedAtMs: stamp,
+              userId: lifterId,
+            },
+          ],
+        }),
+      });
+      expect(res.status).toBe(200);
+      expect((await prisma.setLog.findUniqueOrThrow({ where: { id: setId } })).userId).toBe(lifterId);
+    } finally {
+      await prisma.setLog.deleteMany({ where: { id: setId } });
+      await prisma.user.delete({ where: { id: lifterId } }).catch(() => {});
+    }
+  });
+
+  it('creates a missing lifter profile from lifterProfiles, and never merges one over an existing profile', async () => {
+    const bench = await prisma.exercise.findUniqueOrThrow({ where: { name: 'Bench Press' } });
+    const stamp = Date.now();
+    const sessId = `sync-lprof-sess-${stamp}`;
+    createdSessionIds.push(sessId);
+    const newLifter = `sync-lprof-user-${stamp}`;
+    const before = await prisma.user.findUniqueOrThrow({ where: { id: DEFAULT_USERS.USER_TWO_ID } });
+    const set = (id: string, userId: string) => ({
+      id,
+      sessionId: sessId,
+      exerciseId: bench.id,
+      setNumber: 1,
+      weightLb: 40,
+      repsCompleted: 5,
+      volumeLb: 200,
+      timestamp: new Date(stamp).toISOString(),
+      updatedAtMs: stamp,
+      userId,
+    });
+    try {
+      const res = await fetch(`${baseUrl}/api/sync/push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'tonal-test-lprof',
+          lifterProfiles: [
+            { id: newLifter, name: `Partner ${stamp}`, updatedAtMs: stamp },
+            // A stale snapshot of an existing profile, stamped newer: it must not overwrite or undelete.
+            {
+              id: DEFAULT_USERS.USER_TWO_ID,
+              name: `Stale ${stamp}`,
+              shareWorkouts: !before.shareWorkouts,
+              updatedAtMs: stamp + 86_400_000,
+            },
+          ],
+          sessions: [
+            { id: sessId, userId: DEFAULT_USERS.USER_ONE_ID, startedAt: new Date(stamp).toISOString(), updatedAtMs: stamp },
+          ],
+          setLogs: [set(`sync-lprof-new-${stamp}`, newLifter), set(`sync-lprof-two-${stamp}`, DEFAULT_USERS.USER_TWO_ID)],
+        }),
+      });
+      expect(res.status).toBe(200);
+      const lifters = await prisma.setLog.findMany({ where: { sessionId: sessId }, select: { id: true, userId: true } });
+      expect(new Map(lifters.map((l) => [l.id, l.userId]))).toEqual(
+        new Map([
+          [`sync-lprof-new-${stamp}`, newLifter],
+          [`sync-lprof-two-${stamp}`, DEFAULT_USERS.USER_TWO_ID],
+        ])
+      );
+      // The created profile keeps the snapshot's version (not the insert time), so it never wins
+      // last-write-wins over a newer edit on the kiosk. A pull past that version still carries it,
+      // because a pulled set names it.
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: newLifter } })).updatedAt.getTime()).toBe(stamp);
+      const pull = await fetch(`${baseUrl}/api/sync/pull?since=${stamp + 1}`);
+      const pulled = (await pull.json()) as { users: Array<{ id: string; updatedAtMs: number }> };
+      expect(pulled.users.find((u) => u.id === newLifter)?.updatedAtMs).toBe(stamp);
+      const after = await prisma.user.findUniqueOrThrow({ where: { id: DEFAULT_USERS.USER_TWO_ID } });
+      expect({ name: after.name, shareWorkouts: after.shareWorkouts, deletedAt: after.deletedAt }).toEqual({
+        name: before.name,
+        shareWorkouts: before.shareWorkouts,
+        deletedAt: before.deletedAt,
+      });
+    } finally {
+      await prisma.setLog.deleteMany({ where: { sessionId: sessId } });
+      await prisma.user.delete({ where: { id: newLifter } }).catch(() => {});
+    }
+  });
+
+  it('caps a future-dated lifter profile snapshot at the server time', async () => {
+    const stamp = Date.now();
+    const lifterId = `sync-future-lifter-${stamp}`;
+    try {
+      const res = await fetch(`${baseUrl}/api/sync/push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'tonal-test-future',
+          // A kiosk whose clock runs a year ahead.
+          lifterProfiles: [{ id: lifterId, name: `Future ${stamp}`, updatedAtMs: stamp + 365 * 86_400_000 }],
+        }),
+      });
+      expect(res.status).toBe(200);
+      const created = await prisma.user.findUniqueOrThrow({ where: { id: lifterId } });
+      expect(created.updatedAt.getTime()).toBeLessThanOrEqual(Date.now());
+      expect(created.updatedAt.getTime()).toBeGreaterThanOrEqual(stamp);
+
+      // A real edit stamped now still wins last-write-wins over it.
+      const edit = await fetch(`${baseUrl}/api/sync/push`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          deviceId: 'tonal-test-future',
+          users: [{ id: lifterId, name: `Renamed ${stamp}`, updatedAtMs: Date.now() + 1000 }],
+        }),
+      });
+      expect(edit.status).toBe(200);
+      expect((await prisma.user.findUniqueOrThrow({ where: { id: lifterId } })).name).toBe(`Renamed ${stamp}`);
+    } finally {
+      await prisma.user.delete({ where: { id: lifterId } }).catch(() => {});
+    }
+  });
+
+  it("MCP strength history lists a set under its own lifter, not the session's owner", async () => {
+    const bench = await prisma.exercise.findUniqueOrThrow({ where: { name: 'Bench Press' } });
+    const stamp = Date.now();
+    const sessId = `mcp-lifter-sess-${stamp}`;
+    createdSessionIds.push(sessId);
+    const set = (id: string, userId: string | null) => ({
+      id,
+      sessionId: sessId,
+      exerciseId: bench.id,
+      setNumber: 1,
+      weightLb: 50,
+      repsCompleted: 5,
+      volumeLb: 250,
+      timestamp: new Date(stamp).toISOString(),
+      updatedAtMs: stamp,
+      userId,
+    });
+    const res = await fetch(`${baseUrl}/api/sync/push`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        deviceId: 'tonal-test-mcp-lifter',
+        sessions: [
+          { id: sessId, userId: DEFAULT_USERS.USER_ONE_ID, startedAt: new Date(stamp).toISOString(), updatedAtMs: stamp },
+        ],
+        setLogs: [
+          set(`mcp-partner-${stamp}`, DEFAULT_USERS.USER_TWO_ID),
+          set(`mcp-owner-${stamp}`, DEFAULT_USERS.USER_ONE_ID),
+          set(`mcp-old-${stamp}`, null),
+        ],
+      }),
+    });
+    expect(res.status).toBe(200);
+
+    const historyIds = async (userId: string) =>
+      (await getUserStrengthHistory({ userId, exerciseId: bench.id, limit: 50 })).recentLogs.map((l) => l.id);
+    const partner = await historyIds(DEFAULT_USERS.USER_TWO_ID);
+    const owner = await historyIds(DEFAULT_USERS.USER_ONE_ID);
+    expect(partner).toContain(`mcp-partner-${stamp}`);
+    expect(partner).not.toContain(`mcp-old-${stamp}`);
+    expect(owner).not.toContain(`mcp-partner-${stamp}`);
+    // A set with no recorded lifter belongs to the session's owner.
+    expect(owner).toEqual(expect.arrayContaining([`mcp-owner-${stamp}`, `mcp-old-${stamp}`]));
   });
 
   it('persists MCP queued workouts while Tonal is offline and delivers via pull & /ws/sync', async () => {

@@ -30,6 +30,7 @@ import { dynamicModeDefaultPct, hexToRgba, WeightUnit } from '../utils/units';
 import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
 import { findMissingExerciseId } from '../utils/missingExercise';
 import { applyCompletedSession } from '../utils/routineList';
+import { setPlanForStep } from '../utils/setPlan';
 import {
   finishFailedNotice,
   FINISH_UNREACHABLE,
@@ -136,6 +137,7 @@ export function flattenTemplateBlocks(blocks: WorkoutBlock[]): RoutineStep[] {
               modifierPct: item.modifierPct,
               exerciseId: item.exerciseId,
               accessory: item.accessory ?? null,
+              autoWeight: item.autoWeight === true,
             });
           }
         });
@@ -156,6 +158,7 @@ export function flattenTemplateBlocks(blocks: WorkoutBlock[]): RoutineStep[] {
             modifierPct: item.modifierPct,
             exerciseId: item.exerciseId,
             accessory: item.accessory ?? null,
+            autoWeight: item.autoWeight === true,
           });
         }
       });
@@ -1388,6 +1391,8 @@ export function useSwonalState() {
           repsCompleted,
           rpe: rpe ?? null,
           restSeconds: currentStep?.restSeconds ?? 60,
+          // The routine's plan for this set (all null in a free lift).
+          ...setPlanForStep(currentStep, activeExercise.id),
         }),
       });
 

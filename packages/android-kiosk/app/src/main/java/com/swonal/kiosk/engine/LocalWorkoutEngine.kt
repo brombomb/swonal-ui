@@ -16,6 +16,7 @@ import com.swonal.kiosk.model.PartnerRotation
 import com.swonal.kiosk.model.PersonalRecord
 import com.swonal.kiosk.model.QueuedWorkoutPayload
 import com.swonal.kiosk.model.SetLogResponse
+import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SharedSessionState
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.UnknownExerciseException
@@ -59,6 +60,11 @@ class LocalWorkoutEngine(
     private val onSessionEvent: (eventType: String, payload: JsonObject) -> Unit = { _, _ -> },
     /** Called after a session is completed; [wasActive] says whether it was the active workout. */
     private val onSessionCompletedHook: (session: WorkoutSession, wasActive: Boolean) -> Unit = { _, _ -> },
+    /**
+     * Called when completing a missing or deleted session drops it as the active workout. That is no
+     * completion (no event or hook), but the workout's current set ends with it.
+     */
+    private val onActiveSessionDropped: (sessionId: String) -> Unit = {},
     /**
      * A Work-In partner's weight inside a log, for the lifter it rotated to ([userId]), passed in
      * rather than read back: another switch can land while their weight is looked up. When set,
@@ -287,11 +293,13 @@ class LocalWorkoutEngine(
         accentColor: String = "#00F0FF",
         themeMode: String = "dark",
         weightUnit: String = "LB",
-        preferredMusicProvider: String = "spotify"
+        preferredMusicProvider: String = "spotify",
+        /** A java.util.Calendar day; null = none stored (each device shows its region's), as on the server. */
+        weekStart: Int? = null
     ): User {
         val trimmed = name.trim()
         require(trimmed.isNotEmpty() && trimmed.length <= 40) { "Name must be 1..40 characters" }
-        val user = db.createUser(trimmed, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider)
+        val user = db.createUser(trimmed, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider, weekStart)
         val users = db.listUsers()
         if (users.size >= 2) {
             updateSessionState {
@@ -308,8 +316,12 @@ class LocalWorkoutEngine(
         accentColor: String? = null,
         themeMode: String? = null,
         weightUnit: String? = null,
-        preferredMusicProvider: String? = null
-    ): User? = db.updateUser(userId, name?.trim()?.takeIf { it.isNotEmpty() }, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider)
+        preferredMusicProvider: String? = null,
+        weekStart: Int? = null
+    ): User? {
+        require(weekStart == null || weekStart in java.util.Calendar.SUNDAY..java.util.Calendar.SATURDAY) { "Invalid week start" }
+        return db.updateUser(userId, name?.trim()?.takeIf { it.isNotEmpty() }, avatarColor, accentColor, themeMode, weightUnit, preferredMusicProvider, weekStart)
+    }
 
     suspend fun deleteUser(userId: String): Boolean {
         val deleted = db.deleteUser(userId)
@@ -621,6 +633,26 @@ class LocalWorkoutEngine(
     suspend fun discardUnusedSession(sessionId: String) = db.discardUnusedSession(sessionId)
 
     /**
+     * The lifter of a set logged to [sessionId] without one: the active lifter, only for the active
+     * session and only while a live profile (Work In can rotate to a partner deleted since). Null
+     * otherwise: the set then belongs to the session's owner (see [logSet]).
+     */
+    suspend fun omittedSetLifter(sessionId: String, state: SharedSessionState = getSessionState()): String? =
+        state.activeUserId
+            .takeIf { state.activeSessionId == sessionId && it.isNotBlank() }
+            ?.takeIf { db.getUserById(it) != null }
+
+    /**
+     * [omittedSetLifter], or else the session's owner while a live profile: the lifter a set logged to
+     * [sessionId] without one is saved for, resolved once so a caller can check and save that same
+     * lifter. Null only if the session is missing or its owner's profile is deleted (the save then
+     * applies its own rule).
+     */
+    suspend fun setLifterForOmitted(sessionId: String): String? =
+        omittedSetLifter(sessionId)
+            ?: db.getSessionOwnerId(sessionId)?.takeIf { db.getUserById(it) != null }
+
+    /**
      * Saves a set. In partner "Work In" mode the lifter rotates to the next partner, with their
      * weight sent and the reps reset, all in here: the kiosk's own log follows that up. It rotates
      * only if the lifter who logged is still the active one, on the logged session (checked with
@@ -656,18 +688,28 @@ class LocalWorkoutEngine(
         remote: Boolean = false,
         resetReps: () -> Unit = daemonResetReps,
         partnerWeightStillValid: () -> Boolean = { true },
-        rememberedPartnerWeightLb: (suspend (userId: String, exerciseId: String) -> Double?)? = null
+        rememberedPartnerWeightLb: (suspend (userId: String, exerciseId: String) -> Double?)? = null,
+        /** The routine's plan for this set; [SetPlan.NONE] for a free lift. Bad values are stored as null. */
+        plan: SetPlan = SetPlan.NONE
     ): SetLogResponse {
         val safeWeight = Units.clampWeightForDynamicMode(weightLb, mode, modifierPct)
         val safeReps = repsCompleted.coerceIn(0, 500)
         val volumeLb = round(safeWeight * safeReps * 10.0) / 10.0
         val oneRepMaxEst = Units.estimateEpley1Rm(safeWeight, safeReps)
         val state = getSessionState()
-        val effectiveUserId = userId?.takeIf { it.isNotBlank() } ?: state.activeUserId
+        // An explicit lifter must be a live profile (the session owner included), as on the server.
+        // Without one, the active lifter applies only to the active session, and only while it is
+        // a live profile (Work In can rotate to a partner deleted since); otherwise the set belongs
+        // to the session's owner.
+        val explicitUserId = userId?.takeIf { it.isNotBlank() }
+        if (explicitUserId != null && db.getUserById(explicitUserId) == null) {
+            throw IllegalArgumentException("Unknown userId for this set")
+        }
+        val lifterUserId = explicitUserId ?: omittedSetLifter(sessionId, state)
 
         val outcome = db.insertSetAndEvaluatePr(
             sessionId = sessionId,
-            effectiveUserId = effectiveUserId,
+            lifterUserId = lifterUserId,
             exerciseId = exerciseId,
             setNumber = setNumber.coerceAtLeast(1),
             mode = mode.lowercase(Locale.US),
@@ -676,8 +718,10 @@ class LocalWorkoutEngine(
             repsCompleted = safeReps,
             volumeLb = volumeLb,
             rpe = rpe?.coerceIn(1.0, 10.0),
-            oneRepMaxEst = oneRepMaxEst
+            oneRepMaxEst = oneRepMaxEst,
+            plan = plan.sanitized()
         ) ?: throw IllegalArgumentException("Workout session not found: $sessionId")
+        val effectiveUserId = outcome.setLog.userId
 
         if (restSeconds > 0) {
             startRestTimerSeconds(restSeconds)
@@ -745,6 +789,28 @@ class LocalWorkoutEngine(
             totalVolume = outcome.totalVolume,
             partnerRotation = rotation
         )
+    }
+
+    /** Workouts being finished: no longer active, not yet completed (see [holdSession]). Guarded by [stateLock]. */
+    private val heldSessionIds = HashMap<String, Int>()
+
+    /**
+     * Marks [sessionId] as being finished, before it stops being active, until [releaseSession]:
+     * a pull treats it as in progress meanwhile, so it never edits or deletes its sets (history sync).
+     * Holds count, so overlapping finishes of one workout each release their own.
+     */
+    fun holdSession(sessionId: String) = synchronized(stateLock) {
+        heldSessionIds[sessionId] = (heldSessionIds[sessionId] ?: 0) + 1
+    }
+
+    fun releaseSession(sessionId: String) = synchronized(stateLock) {
+        val n = heldSessionIds[sessionId] ?: return@synchronized
+        if (n <= 1) heldSessionIds.remove(sessionId) else heldSessionIds[sessionId] = n - 1
+    }
+
+    /** The active workout and every workout being finished: a pull never edits or deletes them. */
+    fun inProgressSessionIds(): Set<String> = synchronized(stateLock) {
+        heldSessionIds.keys.toMutableSet().apply { sessionState.activeSessionId?.let { add(it) } }
     }
 
     /**
@@ -819,12 +885,24 @@ class LocalWorkoutEngine(
     class TakenSession internal constructor(val state: SharedSessionState, internal val timerEdits: Long)
 
     /**
-     * Marks [sessionId] completed. [onSaved] runs once the completion is saved, before the events and
-     * hooks that follow it: a caller that left the session first can tell a failed write (put the
-     * session back) from a later step failing (the workout is finished, leave it so).
+     * Marks [sessionId] completed. [keepLive]: see [SwonalDatabase.markSessionCompleted] (finishing the
+     * workout in progress). [onSaved] runs once the completion is saved, before the events and hooks
+     * that follow it: a caller that left the session first can tell a failed write (put the session
+     * back) from a later step failing (the workout is finished, leave it so).
      */
-    suspend fun completeSession(sessionId: String, onSaved: () -> Unit = {}): WorkoutSession? {
-        val completed = db.markSessionCompleted(sessionId) ?: return null
+    suspend fun completeSession(sessionId: String, keepLive: Boolean = false, onSaved: () -> Unit = {}): WorkoutSession? {
+        val completed = db.markSessionCompleted(sessionId, keepLive) ?: run {
+            // Missing or deleted: nothing to finish and no completion event or hook, but a stale
+            // reference to it as the active workout is still dropped, and its current set with it.
+            // Whether it was active is read in the same locked step as the clear, as below.
+            val wasActive = synchronized(stateLock) {
+                val active = sessionState.activeSessionId == sessionId
+                clearActiveSessionIf(sessionId)
+                active
+            }
+            if (wasActive) onActiveSessionDropped(sessionId)
+            return null
+        }
         onSaved()
         // Only if it is still the active one: completing an old session never clears a newer one.
         // [wasActive] is read in the same locked step as the clear: the hook can't tell afterwards, and

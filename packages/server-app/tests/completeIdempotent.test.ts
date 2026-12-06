@@ -89,7 +89,7 @@ describe('Finishing a workout', () => {
               if (key !== 'workoutSession') return value;
               return new Proxy(value as object, {
                 get(delegate, method) {
-                  if (method === 'findUniqueOrThrow') return () => Promise.reject(new Error('database busy'));
+                  if (method === 'findFirst') return () => Promise.reject(new Error('database busy'));
                   return Reflect.get(delegate, method);
                 },
               });
