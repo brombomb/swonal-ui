@@ -201,6 +201,37 @@ class HistoryEditGuardTest {
     }
 
     @Test
+    fun `a lifter switch saved during a start's activation can't leave the other lifter saved`() = runBlocking {
+        val f = fixture()
+        f.startWorkout()
+        val sam = f.db.createUser("Sam")
+        val blair = f.db.createUser("Blair").id
+        val saving = CountDownLatch(1)
+        var switcher: Thread? = null
+        // A switch to Sam lands while Blair's start is writing its activation: Sam is published,
+        // and Sam's save for the next launch starts (as SwonalRepository.switchUser does).
+        f.engine.activeWorkoutGuard.beforeActivationCommitForTest = {
+            f.engine.activeWorkoutGuard.beforeActivationCommitForTest = null
+            f.engine.activateUser(sam)
+            f.engine.beforePersistActiveUserForTest = { saving.countDown() }
+            switcher = Thread { runBlocking { f.engine.persistCurrentActiveUser() } }.apply { start() }
+            // Let the save read the lifter and queue for the database, if nothing orders it after
+            // this activation.
+            if (saving.await(1, TimeUnit.SECONDS)) Thread.sleep(300)
+        }
+        f.engine.createSession(blair)
+        switcher!!.join(5_000)
+        assertFalse(switcher!!.isAlive)
+        f.engine.beforePersistActiveUserForTest = null
+        // Whichever lifter the engine ends with is the one restored at the next launch.
+        assertEquals(blair, f.engine.getSessionState().activeUserId)
+        assertEquals(
+            f.engine.getSessionState().activeUserId,
+            f.db.getSetting(LocalWorkoutEngine.SETTING_ACTIVE_USER_ID),
+        )
+    }
+
+    @Test
     fun `a hold never waits for a History change in progress`() = runBlocking {
         val f = fixture()
         val old = f.startWorkout()

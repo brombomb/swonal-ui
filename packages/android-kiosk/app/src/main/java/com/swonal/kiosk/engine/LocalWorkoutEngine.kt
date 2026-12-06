@@ -83,8 +83,15 @@ class LocalWorkoutEngine(
      */
     private var restTimerEdits = 0L
 
-    /** Orders the saves of the active lifter: see [persistCurrentActiveUser]. */
+    /**
+     * Orders the saves of the active lifter: see [persistCurrentActiveUser]. A workout start that
+     * switches the lifter saves it under this too (activateSessionIfLive). Taken before the DB lock.
+     */
     private val activeUserPersistMutex = Mutex()
+
+    /** Runs [block] ordered with every save of the active lifter ([persistCurrentActiveUser]). */
+    internal suspend fun <T> withActiveUserSaveOrder(block: suspend () -> T): T =
+        activeUserPersistMutex.withLock { block() }
 
     /** Serializes active-workout changes with History edits (engine/HistoryEditing.kt). */
     internal val activeWorkoutGuard = ActiveWorkoutGuard()

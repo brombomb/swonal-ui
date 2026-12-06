@@ -10,6 +10,7 @@ import com.swonal.kiosk.db.history.editHistorySet
 import com.swonal.kiosk.db.history.isLiveWorkoutUnlocked
 import com.swonal.kiosk.db.history.undoHistoryEdit
 import com.swonal.kiosk.model.SharedSessionState
+import com.swonal.kiosk.model.User
 
 // History edits through the engine, which knows the workouts in progress: they can't be edited or
 // deleted from History (docs/history-design.md §13). The workouts in progress (the active one, any
@@ -65,8 +66,19 @@ suspend fun LocalWorkoutEngine.activateSessionIfLive(
     exerciseId: String? = null,
     userId: String? = null,
 ): Boolean {
-    val user = userId?.let { db.getUserById(it) }
-    return db.withDb { c ->
+    val user = userId?.let { db.getUserById(it) } ?: return activateSessionIfLiveUnordered(sessionId, exerciseId, null)
+    // The lifter's save is ordered with the other saves of the active lifter, as setActiveUser's
+    // was: a switch whose save read its lifter before this publish can't write it after this
+    // save, leaving the engine on this lifter and the next launch on that one.
+    return withActiveUserSaveOrder { activateSessionIfLiveUnordered(sessionId, exerciseId, user) }
+}
+
+private suspend fun LocalWorkoutEngine.activateSessionIfLiveUnordered(
+    sessionId: String,
+    exerciseId: String?,
+    user: User?,
+): Boolean =
+    db.withDb { c ->
         activeWorkoutGuard.activating {
             val live = db.inTxUnlocked(c) {
                 if (!isLiveWorkoutUnlocked(c, sessionId)) return@inTxUnlocked false
@@ -79,4 +91,3 @@ suspend fun LocalWorkoutEngine.activateSessionIfLive(
             live
         }
     }
-}
