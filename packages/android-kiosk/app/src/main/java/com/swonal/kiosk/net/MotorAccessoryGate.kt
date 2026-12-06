@@ -68,6 +68,7 @@ class MotorAccessoryGate(
     /**
      * Whether [pending] is a Companion's attachment the daemon refused and the Kiosk owes again
      * ([apply] with `companion`): it goes out only flagged, so an engage must not carry it ([heldForCompanion]).
+     * An automatic re-hold of the same attachment (an [apply] without `companion`) keeps it.
      */
     private var pendingCompanion = false
 
@@ -299,9 +300,12 @@ class MotorAccessoryGate(
     }
 
     private fun hold(accessory: String, automatic: Boolean, companion: Boolean = false) {
+        // An automatic re-hold of the Companion's held attachment (a reconnect's resend, a declaration) is still
+        // the Companion's; a lifter's pick or another attachment clears the marker.
+        val keepCompanion = automatic && pendingCompanion && accessory.equals(pending, ignoreCase = true)
         pending = accessory
         pendingAutomatic = automatic
-        pendingCompanion = companion && automatic
+        pendingCompanion = (companion && automatic) || keepCompanion
     }
 
     private fun mayDeliver(automatic: Boolean): Boolean = if (automatic) canSendAutomaticNow() else canSendNow()

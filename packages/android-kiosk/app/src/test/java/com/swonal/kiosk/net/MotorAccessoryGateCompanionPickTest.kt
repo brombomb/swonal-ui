@@ -80,6 +80,23 @@ class MotorAccessoryGateCompanionPickTest {
     }
 
     @Test
+    fun `a refused Companion attachment held again automatically stays the Companion's until a pick or another attachment`() {
+        automaticAllowed = false
+        gate.apply("ROPE", companion = true)
+        assertEquals("ROPE", gate.heldForCompanion)
+        // A reconnect's resend or a declaration of the same attachment keeps it from an engage.
+        gate.apply("ROPE")
+        assertEquals("ROPE", gate.heldForCompanion)
+        // Another attachment, or the lifter's own pick, is no longer the Companion's.
+        gate.apply("BAR")
+        assertNull(gate.heldForCompanion)
+        gate.apply("ROPE", companion = true)
+        engaged = true
+        gate.sendNow("ROPE")
+        assertNull(gate.heldForCompanion)
+    }
+
+    @Test
     fun `it changes nothing when no link takes it, a held change included`() {
         automaticAllowed = false
         gate.apply("BAR")

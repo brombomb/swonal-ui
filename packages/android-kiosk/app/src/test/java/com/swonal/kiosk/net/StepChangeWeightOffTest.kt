@@ -4737,6 +4737,36 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a refused Companion attachment pick stays held from Weight On across a motor reconnect during the backoff`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, _) = companion(port)
+            // The daemon refuses the pick and each flagged retry, so the backoff grows past a reconnect's length.
+            refuseLoads.set(LOAD_REFUSED_ENGAGED)
+            whileDaemonStreams(weightOn = false) {
+                ws.send("""{"type":"set_accessory","accessory":"ROPE","require_disengaged":true}""")
+                withTimeout(10_000) { while (motorLog().count { it == "set_accessory:ROPE!" } < 3) delay(20) }
+            }
+            refuseLoads.set(null)
+            // The motor drops and comes back while the backoff runs: the reconnect owes the same rope again.
+            dropLink()
+            restoreLink()
+            clearCommands()
+            messages.clear()
+            whileDaemonStreams(weightOn = false) {
+                assertTrue(repo.loadRefusalBackoffForTest(), "the backoff ended before the Weight On")
+                repo.toggleWeight()
+                delay(150)
+                assertTrue("enable_weight" !in commandTypes(), "${commandTypes()}")
+                assertTrue(motorLog().none { it == "set_accessory:ROPE" }, "sent unflagged: ${motorLog()}")
+                assertTrue(messages.any { "rope for this step first" in it }, "$messages")
+            }
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
     fun `a Companion weight while the board link is down gets no error and is owed until the link is back`() = withRepo {
         startRepo()
         startRoutine()
