@@ -678,7 +678,10 @@ class SwonalDatabase(
         }
     }
 
-    suspend fun setSetting(key: String, value: String) = withTx { c ->
+    suspend fun setSetting(key: String, value: String) = withTx { c -> setSettingUnlocked(c, key, value) }
+
+    /** [setSetting] inside a transaction the caller already holds. */
+    internal fun setSettingUnlocked(c: SQLiteConnection, key: String, value: String) {
         val nowMs = System.currentTimeMillis()
         c.prepare(
             """

@@ -333,7 +333,8 @@ describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
 
   it('creates a missing lifter profile from lifterProfiles, and never merges one over an existing profile', async () => {
     const bench = await prisma.exercise.findUniqueOrThrow({ where: { name: 'Bench Press' } });
-    const stamp = Date.now();
+    // The snapshot's version, a second back: the sets the push stores (at the server's clock) are newer.
+    const stamp = Date.now() - 1000;
     const sessId = `sync-lprof-sess-${stamp}`;
     createdSessionIds.push(sessId);
     const newLifter = `sync-lprof-user-${stamp}`;
@@ -384,7 +385,12 @@ describe('Optional Server Sync, Tombstones, 24/7 MCP Queue & Backups', () => {
       // last-write-wins over a newer edit on the kiosk. A pull past that version still carries it,
       // because a pulled set names it.
       expect((await prisma.user.findUniqueOrThrow({ where: { id: newLifter } })).updatedAt.getTime()).toBe(stamp);
-      const pull = await fetch(`${baseUrl}/api/sync/pull?since=${stamp + 1}`);
+      // A pull from the set's own version: past the profile's, so only the set brings it.
+      const setVersion = (
+        await prisma.setLog.findUniqueOrThrow({ where: { id: `sync-lprof-new-${stamp}` } })
+      ).updatedAt.getTime();
+      expect(setVersion).toBeGreaterThan(stamp);
+      const pull = await fetch(`${baseUrl}/api/sync/pull?since=${setVersion}`);
       const pulled = (await pull.json()) as { users: Array<{ id: string; updatedAtMs: number }> };
       expect(pulled.users.find((u) => u.id === newLifter)?.updatedAtMs).toBe(stamp);
       const after = await prisma.user.findUniqueOrThrow({ where: { id: DEFAULT_USERS.USER_TWO_ID } });

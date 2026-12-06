@@ -77,6 +77,11 @@ class HistoryEditsDbTest {
         }
     }
 
+    /** In-progress workouts read when the change runs. */
+    private fun readsActive(active: () -> String?) = object : InProgressWorkouts {
+        override fun <T> whileHeld(block: (inProgress: Set<String>) -> T): T = block(setOfNotNull(active()))
+    }
+
     private fun SwonalDatabase.clean() {
         exec("UPDATE set_logs SET dirty_sync = 0")
         exec("UPDATE workout_sessions SET dirty_sync = 0")
@@ -407,7 +412,7 @@ class HistoryEditsDbTest {
         // UNDISPATCHED: the change runs here until it suspends waiting for the lock, so an
         // implementation reading the active workout before taking the lock would see null.
         val change = async(kotlinx.coroutines.Dispatchers.Default, start = CoroutineStart.UNDISPATCHED) {
-            f.db.deleteHistoryWorkout(f.old) { setOfNotNull(active.get()) }
+            f.db.deleteHistoryWorkout(f.old, readsActive { active.get() })
         }
         active.set(f.old)
         release.complete(Unit)
@@ -500,6 +505,18 @@ class HistoryEditsDbTest {
         val record = f.db.getPrForExercise(f.alex, f.ex)!!
         assertEquals(134.7, record.oneRepMaxEst)
         assertEquals(f.db.text("SELECT timestamp FROM set_logs WHERE id = ?", first), record.updatedAt)
+        f.db.close()
+    }
+
+    @Test
+    fun `a derived record is dated by time, not by the text of an offset timestamp`() = runBlocking {
+        val f = fixture()
+        val first = f.log(f.alex, 100.0, 5)
+        val later = f.log(f.alex, 100.0, 5) // ties the record, so it raises nothing
+        // A JSON restore stores timestamps as given: the later set sorts first as text.
+        f.db.exec("UPDATE set_logs SET timestamp = '2026-12-04T15:05:00.000Z' WHERE id = '$first'")
+        f.db.exec("UPDATE set_logs SET timestamp = '2026-12-04T10:40:00-05:00' WHERE id = '$later'")
+        assertEquals("2026-12-04T15:05:00.000Z", f.db.getPrForExercise(f.alex, f.ex)!!.updatedAt)
         f.db.close()
     }
 

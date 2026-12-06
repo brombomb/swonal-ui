@@ -5722,6 +5722,34 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a History refresh during a lifter switch never shows one lifter's records as another's`() = withRepo {
+        startRepo()
+        val alex = userId("Alex")
+        val bea = userId("Bea")
+        // Bea has a record on the exercise shown; Alex has none.
+        val beaSession = repo.localEngine.db.createSession(bea, null)
+        repo.localEngine.logSet(beaSession.id, bea, shownExerciseId(), 1, weightLb = 150.0, repsCompleted = 5, restSeconds = 0)
+        switchTo("Alex")
+        withTimeout(5_000) { while (repo.uiStateFlow.value.prsUserId != alex) delay(20) }
+
+        // A History edit's refresh lands once Bea is shown, before her own records are loaded.
+        val seen = AtomicReference<KioskUiState?>(null)
+        repo.afterSwitchPublishedForTest = {
+            repo.afterSwitchPublishedForTest = null
+            runBlocking { repo.refreshAfterHistoryEdit() }
+            seen.set(repo.uiStateFlow.value)
+        }
+        switchTo("Bea")
+        val ui = withTimeout(5_000) { while (seen.get() == null) delay(20); seen.get()!! }
+        // The records shown are always those of the lifter prsUserId names (routineStepWeightLocked
+        // relies on it to pick an AUTO weight).
+        assertTrue(
+            ui.prs.all { it.userId == ui.prsUserId },
+            "records of ${ui.prs.map { it.userId }.distinct()} shown as ${ui.prsUserId}'s",
+        )
+    }
+
+    @Test
     fun `switching to a lifter loads their remembered weight through the daemon`() = withRepo {
         startRepo()
         val bea = userId("Bea")

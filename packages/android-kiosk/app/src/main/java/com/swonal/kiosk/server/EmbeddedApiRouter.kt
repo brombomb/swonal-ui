@@ -353,6 +353,9 @@ class EmbeddedApiRouter(
                 preferredMusicProvider = b["preferredMusicProvider"]?.jsonPrimitive?.contentOrNull,
                 weekStart = weekStart
             ) ?: return server.jsonError(Status.NOT_FOUND, "User not found")
+            // Published as a save, like the kiosk's own profile edits, so a refresh that read the
+            // older row before this write can't put it back on screen after this one.
+            repo.updateUserInState(updated)
             repo.refreshAppState()
             repo.notifyDirtySync()
             server.broadcastWsEvent("users_updated")
@@ -641,6 +644,8 @@ class EmbeddedApiRouter(
     private suspend fun logSetFromBody(sessionId: String, b: JsonObject): Response {
         val exerciseId = b["exerciseId"]?.jsonPrimitive?.contentOrNull
             ?: throw IllegalArgumentException("Missing exerciseId")
+        // Read the kiosk's lock before and right after the write (logRemoteSet's refreshAppState() clears it).
+        var kioskLocked = repo.uiStateFlow.value.authRequired
         // At least 1, as the engine saves it: a set 0 would slip past the held-step check as another set.
         val setNumber = (b["setNumber"]?.jsonPrimitive?.intOrNull ?: 1).coerceAtLeast(1)
         val mode = b["mode"]?.jsonPrimitive?.contentOrNull ?: "standard"
@@ -657,7 +662,7 @@ class EmbeddedApiRouter(
         // Auto-Complete cancelled). A due Work-In rotation then switches the lifter like a profile
         // tap, and the partner's weight is sent, or owed until the weight is off (see logRemoteSet).
         val res = repo.logRemoteSet(sessionId, exerciseId, b["userId"]?.jsonPrimitive?.contentOrNull, setNumber) { lifterId ->
-            engine.logSet(
+            val logged = engine.logSet(
                 sessionId = sessionId,
                 userId = lifterId,
                 exerciseId = exerciseId,
@@ -678,8 +683,11 @@ class EmbeddedApiRouter(
                     stepIndex = (b["stepIndex"] as? JsonPrimitive)?.intOrNull
                 )
             )
+            kioskLocked = kioskLocked || repo.uiStateFlow.value.authRequired
+            logged
         }.getOrElse { err -> return server.jsonError(Status.CONFLICT, err.message ?: "Set not logged") }
         // logRemoteSet refreshed the kiosk's state already (before any Work-In switch it started).
+        repo.noteSetLoggedElsewhere(res, kioskLocked)
         repo.notifyDirtySync()
         return jsonOk(SwonalJson.encodeToString(res), Status.CREATED)
     }
