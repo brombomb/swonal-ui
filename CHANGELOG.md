@@ -2,6 +2,28 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.21.0](https://github.com/brombomb/swonal-ui/compare/v2.20.0...v2.21.0) (2026-12-06)
+
+
+### New Features
+
+* **kiosk:** rep countdown cues for routine sets ([#150](https://github.com/brombomb/swonal-ui/issues/150)) ([c461776](https://github.com/brombomb/swonal-ui/commit/c46177626458665151dd00618df9fccbeb5a6157))
+* **server-app:** explain exercise sides to MCP agents and add a sides filter ([#188](https://github.com/brombomb/swonal-ui/issues/188)) ([9306673](https://github.com/brombomb/swonal-ui/commit/930667310aff464134ed3a7d49022d121347861f))
+
+
+### Bug Fixes
+
+* **kiosk:** exercise chart review fixes that [#184](https://github.com/brombomb/swonal-ui/issues/184) left out ([#180](https://github.com/brombomb/swonal-ui/issues/180)) ([baa0c71](https://github.com/brombomb/swonal-ui/commit/baa0c71c992ec782b3e6aee157fb181028ce18ab))
+* **kiosk:** Exercises tab and history page review fixes that [#184](https://github.com/brombomb/swonal-ui/issues/184) left out ([#179](https://github.com/brombomb/swonal-ui/issues/179)) ([cab7b6f](https://github.com/brombomb/swonal-ui/commit/cab7b6f5ac61cedd38b093b8492c6dae516a2924))
+* **kiosk:** History data-layer review fixes that [#184](https://github.com/brombomb/swonal-ui/issues/184) left out ([#173](https://github.com/brombomb/swonal-ui/issues/173)) ([f599198](https://github.com/brombomb/swonal-ui/commit/f5991987e79526ad4898a0cbf45866faf3eca494))
+* **kiosk:** History edit/delete review fixes that [#184](https://github.com/brombomb/swonal-ui/issues/184) left out ([#183](https://github.com/brombomb/swonal-ui/issues/183)) ([2be38ca](https://github.com/brombomb/swonal-ui/commit/2be38ca691ef2039a7cccc2b449d2c010c078363))
+* **kiosk:** History Summary review fixes that [#184](https://github.com/brombomb/swonal-ui/issues/184) left out ([#175](https://github.com/brombomb/swonal-ui/issues/175)) ([2d8039e](https://github.com/brombomb/swonal-ui/commit/2d8039e0462cfb58148d0f096d886a34a7c88dcb))
+* **kiosk:** Last time review fixes that [#184](https://github.com/brombomb/swonal-ui/issues/184) left out ([#181](https://github.com/brombomb/swonal-ui/issues/181)) ([defa117](https://github.com/brombomb/swonal-ui/commit/defa117a2187c7b7ce3a0c19e903740e37998300))
+* **kiosk:** PRs tab review fixes that [#184](https://github.com/brombomb/swonal-ui/issues/184) left out ([#176](https://github.com/brombomb/swonal-ui/issues/176)) ([950c6d0](https://github.com/brombomb/swonal-ui/commit/950c6d0c60fed483d0dfab5d7f11177ada68b61f))
+* **kiosk:** redraw the calendar when the local date changes ([#174](https://github.com/brombomb/swonal-ui/issues/174)) ([c4c77e4](https://github.com/brombomb/swonal-ui/commit/c4c77e4c90765b56b450a5ace576c61ff2c1a193))
+* **kiosk:** workout detail review fixes that [#184](https://github.com/brombomb/swonal-ui/issues/184) left out ([#182](https://github.com/brombomb/swonal-ui/issues/182)) ([78a16ba](https://github.com/brombomb/swonal-ui/commit/78a16baabf7671694c1a9d7c94b0eeaaa6d9d0c1))
+* **server-app:** eliminate companion footer scroll jank and add bootstrap loading feedback ([#167](https://github.com/brombomb/swonal-ui/issues/167)) ([2565db1](https://github.com/brombomb/swonal-ui/commit/2565db1c53b4daede9e9e97284e810577454883f))
+
 ## [2.20.0](https://github.com/brombomb/swonal-ui/compare/v2.19.0...v2.20.0) (2026-12-06)
 
 
