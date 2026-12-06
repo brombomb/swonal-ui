@@ -5552,6 +5552,8 @@ class StepChangeWeightOffTest {
                 listOf("sent", "owed", "sent"),
                 received.ofType("step_load_status").filter { it.str("id") == "s1" }.map { it.str("state") }
             )
+            // "sent" is told once the retry is queued: the daemon's socket records it on its own thread.
+            withTimeout(5_000) { while (motorLog().count { "ROPE" in it } < 2) delay(20) }
             assertEquals(listOf("set_accessory:ROPE!", "set_accessory:ROPE!"), motorLog().filter { "ROPE" in it }.take(2))
             ws.close(1000, null)
         }
