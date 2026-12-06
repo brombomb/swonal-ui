@@ -2268,9 +2268,11 @@ class SwonalRepository(
         var shouldAutoLogClaim: SetClaim? = null
         var shouldAutoLogTap: SetTap? = null
         var autoCompleteFire: AutoCompleteFire? = null
+        var frameSourceSwitched = false
 
         synchronized(telemetryLock) {
             val sourceSwitched = (activeTelemetrySource != TelemetrySource.NONE && activeTelemetrySource != source)
+            frameSourceSwitched = sourceSwitched
             activeTelemetrySource = source
 
             val wasEnabled = prevWeightEnabled
@@ -2346,6 +2348,16 @@ class SwonalRepository(
             if (source == TelemetrySource.SERVER) {
                 lastServerTelemetryAtMs = monotonicNowMs()
                 reconcilingServerFrame = false
+            }
+        }
+        // A server frame's "off" confirms nothing until its timestamp is stamped (above), so a Companion's owed
+        // step attachment (and its weight, which waits for it) found no send on it then: tried again now, under the
+        // same gates, still before any newer frame (frameAdmissionLock).
+        if (source == TelemetrySource.SERVER && !frame.weightEnabled && remoteStepLoad?.accessory != null) {
+            synchronized(telemetryLock) {
+                deliverOwedRemoteAttachment(frame, frameSourceSwitched)
+                deliverOwedWeight(frame, frameSourceSwitched)
+                settleRemoteStepLoad(frame)
             }
         }
         if (!frame.weightEnabled) flushPendingMotorAccessory()

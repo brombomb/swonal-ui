@@ -818,4 +818,88 @@ class ServerPathLoadHoldTest {
         assertNull(held())
         assertEquals(squat, shown())
     }
+
+    @Test
+    fun `a Companion's owed step attachment goes out from a server frame reading the weight off`() {
+        val fake = FakeServer()
+        // No local daemon link: frames and loads go through the server only.
+        val noDaemon = MockWebServer().apply {
+            dispatcher = object : Dispatcher() {
+                override fun dispatch(request: RecordedRequest) = MockResponse().setResponseCode(404)
+            }
+            start()
+        }
+        cleanup += { runCatching { fake.socket?.close(1000, "done") }; runCatching { fake.server.shutdown() } }
+        cleanup += { runCatching { noDaemon.shutdown() } }
+        // Streams until the link is up; then each frame comes from the test, on its own thread.
+        val linking = AtomicBoolean(true)
+        val ticker = Thread {
+            while (linking.get()) {
+                fake.socket?.let { runCatching { it.send("""{"type":"daemon_status","connected":true}""") } }
+                fake.socket?.let { runCatching { it.send(fake.frame()) } }
+                Thread.sleep(40)
+            }
+        }.apply { isDaemon = true; start() }
+        cleanup += { linking.set(false); ticker.join(2_000) }
+
+        val tempDir = Files.createTempDirectory("swonal-step-load-server-test-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val prefsStore = MemoryPrefs()
+        val context = object : android.content.ContextWrapper(null) {
+            override fun getFilesDir(): File = tempDir
+            override fun getSharedPreferences(name: String?, mode: Int): SharedPreferences = prefsStore
+            override fun getApplicationContext(): Context = this
+        }
+        val prefs = SwonalPreferences(context).also {
+            it.syncMode = SyncMode.SERVER_SYNC
+            it.syncServerUrl = fake.baseUrl
+        }
+        val repo = SwonalRepository(
+            prefs = prefs,
+            scope = scope,
+            apiClientOverride = SwonalApiClient(baseUrlProvider = { fake.baseUrl }),
+            localDaemonOverride = LocalDaemonFailSafeClient(
+                daemonBaseUrlProvider = { "http://127.0.0.1:${noDaemon.port}" },
+                scope = scope,
+                uiAliveCheck = { true }
+            ),
+            localDbPath = ":memory:",
+            seedCatalogJson = SEED,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        cleanup += { tempDir.deleteRecursively() }
+        cleanup += { scope.cancel() }
+        cleanup += { runCatching { repo.stop() } }
+        repo.start()
+        waitUntil("the server link up", timeoutMs = LINK_UP_TIMEOUT_MS) {
+            val ui = repo.uiStateFlow.value
+            ui.wsConnected && ui.daemonConnected && ui.exercisesLoaded && !ui.authRequired && ui.activeAccessory != null
+        }
+        linking.set(false)
+        ticker.join(2_000)
+        Thread.sleep(500) // startup's own attachment sends are done
+
+        fun serverFrame(weightOn: Boolean) = repo.handleServerMessageForTest(
+            WsInboundMessage.Telemetry(
+                TelemetryFrame(weightEnabled = weightOn, targetWeightLb = fake.weightLb.get(), accessory = fake.accessory.get())
+            )
+        )
+        // Under load: the Companion's bar step is owed.
+        serverFrame(weightOn = true)
+        val statuses = CopyOnWriteArrayList<StepLoadStatus>()
+        repo.applyRemoteStepLoad("s1", "BAR", null, null, null, null) { statuses += it }
+        assertEquals(StepLoadStatus.OWED, statuses.last().state)
+        assertEquals("HANDLES", fake.accessory.get())
+
+        // Weight off: server frames are all there is, and one of them sends it.
+        fake.received.clear()
+        waitUntil({ "the bar sent (${fake.received}, ${statuses.map { it.state }})" }) {
+            serverFrame(weightOn = false)
+            Thread.sleep(40)
+            fake.accessory.get() == "BAR"
+        }
+        serverFrame(weightOn = false)
+        assertTrue(fake.loads("set_accessory").all { it.flagged() }, "${fake.received}")
+        assertEquals(StepLoadStatus.SENT, statuses.last().state)
+    }
 }
