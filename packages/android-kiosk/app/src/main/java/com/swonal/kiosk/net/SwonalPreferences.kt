@@ -105,7 +105,7 @@ class SwonalPreferences(context: Context) {
             }
         }
 
-    /** Local web host URL for in-app GeckoView and Companion links. */
+    /** Local web host URL for embedded Companion links. */
     val localWebBaseUrl: String
         get() = "http://127.0.0.1:$embeddedPort"
 

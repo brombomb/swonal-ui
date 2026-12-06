@@ -486,7 +486,8 @@ object KioskPopups {
         palette: SwonalPalette,
         onSelectDevice: (String) -> Unit,
         onRefresh: () -> Unit,
-        onOpenMusicLibrary: () -> Unit
+        onOpenMusicLibrary: () -> Unit,
+        onPairTonalSpeakers: () -> Unit = {}
     ) {
         val d = context.resources.displayMetrics.density
         fun dp(v: Int) = (v * d).toInt()
@@ -571,11 +572,7 @@ object KioskPopups {
                     setOnClickListener {
                         popup.dismiss()
                         if (needsPairing) {
-                            val uid = ui.activeUser?.id.orEmpty()
-                            val app = context.applicationContext as? com.swonal.kiosk.SwonalApp
-                            val url = app?.repository?.buildSpeakerPairingUrl(uid)
-                                ?: "${ui.serverUrl.trimEnd('/')}/api/spotify/speaker-auth/start?userId=$uid"
-                            InAppWebLauncher.open(context, url, "Pair Tonal Speakers", palette)
+                            onPairTonalSpeakers()
                         } else {
                             onSelectDevice(dev.id)
                         }
