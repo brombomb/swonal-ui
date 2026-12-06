@@ -283,6 +283,23 @@ class ExerciseHistoryQueriesDbTest {
     }
 
     @Test
+    fun `a tied best set keeps the earlier set's mode, whatever order the rows were stored in`() = runBlocking {
+        // w1: the later Eccentric 100 × 5 is stored first.
+        session("w1", alex, t0)
+        set("b-late", "w1", alex, t0 + 2 * min, weight = 100.0, reps = 5, mode = "eccentric")
+        set("a-early", "w1", alex, t0 + min, weight = 100.0, reps = 5)
+        // w2: the earlier set (15:01Z) was restored with an offset, so its text sorts after the later one's.
+        session("w2", alex, t0 + day)
+        set("c-late", "w2", alex, t0 + day + 2 * min, weight = 100.0, reps = 5, mode = "eccentric")
+        exec(
+            "INSERT INTO set_logs(id, session_id, exercise_id, set_number, mode, weight_lb, reps_completed, volume_lb, timestamp, updated_at_ms, user_id) " +
+                "VALUES ('d-early', 'w2', '$press', 1, 'standard', 100, 5, 500, '2026-12-05T16:01:00+01:00', 0, '$alex')"
+        )
+
+        assertEquals(listOf("standard", "standard"), db.exerciseHistoryWorkouts(alex, press).entries.map { it.bestMode })
+    }
+
+    @Test
     fun `best set and mode labels`() {
         val rows = listOf(
             ExerciseHistoryRules.SetRow(100.0, 5, "standard"),
