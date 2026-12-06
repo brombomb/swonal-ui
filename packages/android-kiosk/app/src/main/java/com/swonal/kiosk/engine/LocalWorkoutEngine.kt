@@ -16,6 +16,7 @@ import com.swonal.kiosk.model.PartnerRotation
 import com.swonal.kiosk.model.PersonalRecord
 import com.swonal.kiosk.model.QueuedWorkoutPayload
 import com.swonal.kiosk.model.SetLogResponse
+import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SharedSessionState
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.UnknownExerciseException
@@ -632,6 +633,26 @@ class LocalWorkoutEngine(
     suspend fun discardUnusedSession(sessionId: String) = db.discardUnusedSession(sessionId)
 
     /**
+     * The lifter of a set logged to [sessionId] without one: the active lifter, only for the active
+     * session and only while a live profile (Work In can rotate to a partner deleted since). Null
+     * otherwise: the set then belongs to the session's owner (see [logSet]).
+     */
+    suspend fun omittedSetLifter(sessionId: String, state: SharedSessionState = getSessionState()): String? =
+        state.activeUserId
+            .takeIf { state.activeSessionId == sessionId && it.isNotBlank() }
+            ?.takeIf { db.getUserById(it) != null }
+
+    /**
+     * [omittedSetLifter], or else the session's owner while a live profile: the lifter a set logged to
+     * [sessionId] without one is saved for, resolved once so a caller can check and save that same
+     * lifter. Null only if the session is missing or its owner's profile is deleted (the save then
+     * applies its own rule).
+     */
+    suspend fun setLifterForOmitted(sessionId: String): String? =
+        omittedSetLifter(sessionId)
+            ?: db.getSessionOwnerId(sessionId)?.takeIf { db.getUserById(it) != null }
+
+    /**
      * Saves a set. In partner "Work In" mode the lifter rotates to the next partner, with their
      * weight sent and the reps reset, all in here: the kiosk's own log follows that up. It rotates
      * only if the lifter who logged is still the active one, on the logged session (checked with
@@ -667,7 +688,9 @@ class LocalWorkoutEngine(
         remote: Boolean = false,
         resetReps: () -> Unit = daemonResetReps,
         partnerWeightStillValid: () -> Boolean = { true },
-        rememberedPartnerWeightLb: (suspend (userId: String, exerciseId: String) -> Double?)? = null
+        rememberedPartnerWeightLb: (suspend (userId: String, exerciseId: String) -> Double?)? = null,
+        /** The routine's plan for this set; [SetPlan.NONE] for a free lift. Bad values are stored as null. */
+        plan: SetPlan = SetPlan.NONE
     ): SetLogResponse {
         val safeWeight = Units.clampWeightForDynamicMode(weightLb, mode, modifierPct)
         val safeReps = repsCompleted.coerceIn(0, 500)
@@ -682,10 +705,7 @@ class LocalWorkoutEngine(
         if (explicitUserId != null && db.getUserById(explicitUserId) == null) {
             throw IllegalArgumentException("Unknown userId for this set")
         }
-        val lifterUserId = explicitUserId
-            ?: state.activeUserId
-                .takeIf { state.activeSessionId == sessionId && it.isNotBlank() }
-                ?.takeIf { db.getUserById(it) != null }
+        val lifterUserId = explicitUserId ?: omittedSetLifter(sessionId, state)
 
         val outcome = db.insertSetAndEvaluatePr(
             sessionId = sessionId,
@@ -698,7 +718,8 @@ class LocalWorkoutEngine(
             repsCompleted = safeReps,
             volumeLb = volumeLb,
             rpe = rpe?.coerceIn(1.0, 10.0),
-            oneRepMaxEst = oneRepMaxEst
+            oneRepMaxEst = oneRepMaxEst,
+            plan = plan.sanitized()
         ) ?: throw IllegalArgumentException("Workout session not found: $sessionId")
         val effectiveUserId = outcome.setLog.userId
 

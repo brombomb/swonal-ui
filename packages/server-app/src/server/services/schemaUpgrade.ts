@@ -1,4 +1,5 @@
 import { PrismaClient } from '@prisma/client';
+import { ensureSetLogPlanColumns } from '../setPlan';
 
 /**
  * Exercise columns added after the first release, as `prisma db push` creates them from
@@ -126,9 +127,9 @@ export async function ensureUserColumns(
  * The startup column upgrades, shared by the HTTP server and the MCP stdio entry so they fail the
  * same way. A failed Exercise or WorkoutTemplate upgrade is logged and startup continues (the
  * server still runs on the columns it has). A failed SetLog, WorkoutSession or User upgrade is
- * fatal: without the SetLog and WorkoutSession columns every set and workout read and write would
- * fail, and without User.weekStart every user read would, until the next restart, so it rethrows
- * and the caller doesn't start.
+ * fatal: without the SetLog (lifter, plan, edit) and WorkoutSession columns every set and workout
+ * read and write would fail, and without User.weekStart every user read would, until the next
+ * restart, so it rethrows and the caller doesn't start.
  */
 export async function runStartupSchemaUpgrades(
   client: PrismaClient,
@@ -147,6 +148,8 @@ export async function runStartupSchemaUpgrades(
   }
   try {
     await ensureSetLogColumns(client, log);
+    const addedPlanColumns = await ensureSetLogPlanColumns(client);
+    if (addedPlanColumns.length > 0) log(`[schema] added SetLog columns: ${addedPlanColumns.join(', ')}`);
   } catch (err) {
     logError('[schema] adding SetLog columns failed; not starting:', err);
     throw err;

@@ -5,6 +5,7 @@ import path from 'path';
 import { z } from 'zod';
 import { Exercise, Prisma } from '@prisma/client';
 import { AccessorySchema } from '../accessories';
+import { SetPlanSchema, setPlanColumns } from '../setPlan';
 import { prisma } from '../db';
 import {
   createCustomWorkoutTemplate,
@@ -135,7 +136,7 @@ const LogSetSchema = z.object({
   repsCompleted: z.number().int().min(0).max(500),
   rpe: z.number().min(1).max(10).optional().nullable(),
   restSeconds: z.number().int().min(0).max(600).default(60),
-});
+}).merge(SetPlanSchema);
 
 /** Whether any string (key or value) anywhere in a parsed JSON value contains `needle`. */
 function jsonMentions(value: unknown, needle: string): boolean {
@@ -936,6 +937,7 @@ const PUBLIC_USER_SELECT = {
             repsCompleted: parsed.repsCompleted,
             volumeLb,
             rpe: parsed.rpe ?? null,
+            ...setPlanColumns(parsed),
             userId: effectiveUserId,
           },
         });
