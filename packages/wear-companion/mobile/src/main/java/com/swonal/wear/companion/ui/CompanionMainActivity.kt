@@ -1,11 +1,22 @@
 package com.swonal.wear.companion.ui
 
+import android.annotation.SuppressLint
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +27,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -53,9 +65,11 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import androidx.health.connect.client.PermissionController
 import com.swonal.wear.companion.health.HealthConnectAvailability
 import com.swonal.wear.companion.health.HealthConnectManager
@@ -65,14 +79,22 @@ import com.swonal.wear.companion.sync.SyncedWorkoutLogEntry
 import com.swonal.wear.shared.DEFAULT_MAX_HR_BPM
 import com.swonal.wear.shared.SwonalNetworkClient
 import com.swonal.wear.shared.WearConnectionConfig
+import com.swonal.wear.shared.isSafeForBearerToken
+import com.swonal.wear.shared.normalizeSwonalBaseUrl
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+
+private enum class CompanionTab {
+    COMPANION,
+    WATCH_AND_HEALTH
+}
 
 private object SwonalMobileColors {
     val Canvas = Color(0xFF070A10)
     val CardTop = Color(0xFF141C2B)
     val CardBottom = Color(0xFF0B101A)
+    val NavBar = Color(0xFF0A0F18)
     val FieldBg = Color(0xFF0D1420)
     val Border = Color(0xFF253247)
     val Cyan = Color(0xFF00F0FF)
@@ -120,7 +142,7 @@ class CompanionMainActivity : ComponentActivity() {
 
         setContent {
             MaterialTheme(colorScheme = SwonalDarkScheme) {
-                CompanionHomeScreen()
+                CompanionRootScreen()
             }
         }
     }
@@ -131,8 +153,9 @@ class CompanionMainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun CompanionHomeScreen() {
+    private fun CompanionRootScreen() {
         val scope = rememberCoroutineScope()
+        var activeTab by remember { mutableStateOf(CompanionTab.WATCH_AND_HEALTH) }
         var baseUrl by remember { mutableStateOf("") }
         var apiToken by remember { mutableStateOf("") }
         var maxHrText by remember { mutableStateOf(DEFAULT_MAX_HR_BPM.toString()) }
@@ -140,6 +163,8 @@ class CompanionMainActivity : ComponentActivity() {
         var statusMessage by remember { mutableStateOf<String?>(null) }
         var statusIsError by remember { mutableStateOf(false) }
         var syncHistory by remember { mutableStateOf<List<SyncedWorkoutLogEntry>>(emptyList()) }
+        var savedBaseUrl by remember { mutableStateOf("") }
+        var savedApiToken by remember { mutableStateOf("") }
 
         val hcAvailability = remember { healthConnect.availability() }
         val hcGranted by hcGrantedState
@@ -150,12 +175,240 @@ class CompanionMainActivity : ComponentActivity() {
             }
             baseUrl = loadedConfig.baseUrl
             apiToken = loadedConfig.apiToken
+            savedBaseUrl = loadedConfig.normalizedBaseUrl()
+            savedApiToken = loadedConfig.apiToken
             maxHrText = loadedConfig.maxHrBpm.toString()
             autoStart = loadedConfig.autoStartWithKiosk
             syncHistory = loadedHistory
             hcGrantedState.value = healthConnect.hasAllPermissions()
+            // Open directly into the live Swonal Companion tab once a Kiosk/Server URL is configured.
+            if (loadedConfig.isConfigured()) {
+                activeTab = CompanionTab.COMPANION
+            }
         }
 
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(SwonalMobileColors.Canvas)
+        ) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                when (activeTab) {
+                    CompanionTab.COMPANION -> CompanionWebTab(
+                        baseUrl = savedBaseUrl,
+                        apiToken = savedApiToken,
+                        onOpenSetup = { activeTab = CompanionTab.WATCH_AND_HEALTH }
+                    )
+                    CompanionTab.WATCH_AND_HEALTH -> WatchAndHealthTab(
+                        baseUrl = baseUrl,
+                        onBaseUrlChange = { baseUrl = it },
+                        apiToken = apiToken,
+                        onApiTokenChange = { apiToken = it },
+                        maxHrText = maxHrText,
+                        onMaxHrChange = { maxHrText = it },
+                        autoStart = autoStart,
+                        onAutoStartChange = { autoStart = it },
+                        statusMessage = statusMessage,
+                        statusIsError = statusIsError,
+                        syncHistory = syncHistory,
+                        hcAvailability = hcAvailability,
+                        hcGranted = hcGranted,
+                        onRequestHealthPermissions = {
+                            requestHealthPermissions.launch(HealthConnectManager.REQUIRED_PERMISSIONS)
+                        },
+                        onTestKiosk = {
+                            val cfg = buildConfig(baseUrl, apiToken, maxHrText, autoStart)
+                            scope.launch {
+                                withContext(Dispatchers.IO) { store.saveConfig(cfg) }
+                                savedBaseUrl = cfg.normalizedBaseUrl()
+                                savedApiToken = cfg.apiToken
+                                statusIsError = false
+                                statusMessage = "Testing Kiosk connection…"
+                                networkClient.checkHealth(cfg.baseUrl, cfg.apiToken)
+                                    .onSuccess { h ->
+                                        statusIsError = false
+                                        statusMessage = "Connected (status=${h.status}, daemon=${h.daemonConnected})"
+                                    }
+                                    .onFailure { err ->
+                                        statusIsError = true
+                                        statusMessage = "Connection failed: ${err.message}"
+                                    }
+                            }
+                        },
+                        onPushToWatch = {
+                            val cfg = buildConfig(baseUrl, apiToken, maxHrText, autoStart)
+                            scope.launch {
+                                withContext(Dispatchers.IO) { store.saveConfig(cfg) }
+                                savedBaseUrl = cfg.normalizedBaseUrl()
+                                savedApiToken = cfg.apiToken
+                                statusIsError = false
+                                statusMessage = "Pushing config to Pixel Watch…"
+                                configSync.pushConfigToWatch(cfg)
+                                    .onSuccess { count ->
+                                        statusIsError = false
+                                        statusMessage = "Synced Kiosk config to $count Pixel Watch device(s)"
+                                    }
+                                    .onFailure { err ->
+                                        statusIsError = true
+                                        statusMessage = "Watch push failed: ${err.message}"
+                                    }
+                            }
+                        }
+                    )
+                }
+            }
+
+            // Sleek Swonal Bottom Navigation Bar
+            SwonalBottomNavBar(
+                activeTab = activeTab,
+                onSelectTab = { activeTab = it }
+            )
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    @Composable
+    private fun CompanionWebTab(
+        baseUrl: String,
+        apiToken: String,
+        onOpenSetup: () -> Unit
+    ) {
+        val normalized = remember(baseUrl) { normalizeSwonalBaseUrl(baseUrl) }
+        if (normalized.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(SwonalMobileColors.Canvas)
+                    .statusBarsPadding()
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                SwonalGlassCard {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        SwonalMobilePulseGlyph()
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "SWONAL COMPANION",
+                            color = SwonalMobileColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            letterSpacing = 1.8.sp
+                        )
+                    }
+                    Text(
+                        text = "Enter your Swonal Kiosk (:53013) or Home Server (:3000) URL in Watch & Health to load the live Companion remote, workout builder, and history right inside this app.",
+                        color = SwonalMobileColors.TextMuted,
+                        fontSize = 13.5.sp,
+                        lineHeight = 20.sp
+                    )
+                    Button(
+                        onClick = onOpenSetup,
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = SwonalMobileColors.Magenta,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Configure Kiosk Connection", fontWeight = FontWeight.ExtraBold)
+                    }
+                }
+            }
+            return
+        }
+
+        val companionUrl = "$normalized/companion"
+        val allowedHost = remember(normalized) { runCatching { Uri.parse(normalized).host }.getOrNull() }
+        var webViewRef by remember { mutableStateOf<WebView?>(null) }
+
+        BackHandler(enabled = webViewRef?.canGoBack() == true) {
+            webViewRef?.goBack()
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(SwonalMobileColors.Canvas)
+                .statusBarsPadding()
+        ) {
+            AndroidView(
+                modifier = Modifier.fillMaxSize(),
+                factory = { ctx ->
+                    WebView(ctx).apply {
+                        setBackgroundColor(android.graphics.Color.parseColor("#070A10"))
+                        CookieManager.getInstance().setAcceptCookie(true)
+                        CookieManager.getInstance().setAcceptThirdPartyCookies(this, false)
+                        settings.apply {
+                            javaScriptEnabled = true
+                            domStorageEnabled = true
+                            databaseEnabled = true
+                            mediaPlaybackRequiresUserGesture = false
+                            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+                            loadWithOverviewMode = true
+                            useWideViewPort = true
+                        }
+                        webChromeClient = WebChromeClient()
+                        webViewClient = object : WebViewClient() {
+                            override fun shouldOverrideUrlLoading(
+                                view: WebView?,
+                                request: WebResourceRequest?
+                            ): Boolean {
+                                val target = request?.url ?: return false
+                                val sameHost = allowedHost != null && target.host.equals(allowedHost, ignoreCase = true)
+                                if (sameHost) return false
+                                // Open external links (e.g., docs/Spotify OAuth) in the system browser
+                                runCatching {
+                                    ctx.startActivity(Intent(Intent.ACTION_VIEW, target))
+                                }
+                                return true
+                            }
+                        }
+                        val headers = buildMap {
+                            val token = apiToken.trim()
+                            if (token.isNotEmpty() && isSafeForBearerToken(companionUrl)) {
+                                put("Authorization", "Bearer $token")
+                            }
+                        }
+                        loadUrl(companionUrl, headers)
+                        webViewRef = this
+                    }
+                },
+                update = { wv ->
+                    webViewRef = wv
+                    val current = wv.url.orEmpty()
+                    if (current.isEmpty() || (allowedHost != null && !current.contains(allowedHost, ignoreCase = true))) {
+                        val headers = buildMap {
+                            val token = apiToken.trim()
+                            if (token.isNotEmpty() && isSafeForBearerToken(companionUrl)) {
+                                put("Authorization", "Bearer $token")
+                            }
+                        }
+                        wv.loadUrl(companionUrl, headers)
+                    }
+                }
+            )
+        }
+    }
+
+    @Composable
+    private fun WatchAndHealthTab(
+        baseUrl: String,
+        onBaseUrlChange: (String) -> Unit,
+        apiToken: String,
+        onApiTokenChange: (String) -> Unit,
+        maxHrText: String,
+        onMaxHrChange: (String) -> Unit,
+        autoStart: Boolean,
+        onAutoStartChange: (Boolean) -> Unit,
+        statusMessage: String?,
+        statusIsError: Boolean,
+        syncHistory: List<SyncedWorkoutLogEntry>,
+        hcAvailability: HealthConnectAvailability,
+        hcGranted: Boolean,
+        onRequestHealthPermissions: () -> Unit,
+        onTestKiosk: () -> Unit,
+        onPushToWatch: () -> Unit
+    ) {
         val fieldColors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = SwonalMobileColors.Cyan,
             unfocusedBorderColor = SwonalMobileColors.Border,
@@ -173,7 +426,6 @@ class CompanionMainActivity : ComponentActivity() {
                 .fillMaxSize()
                 .background(SwonalMobileColors.Canvas)
         ) {
-            // Signature Swonal Kiosk atmospheric magenta/cyan backdrop glow
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawCircle(
                     brush = Brush.radialGradient(
@@ -205,7 +457,6 @@ class CompanionMainActivity : ComponentActivity() {
                     .padding(horizontal = 18.dp, vertical = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
-                // Header: Swonal Brand + Companion Subtitle
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -284,9 +535,7 @@ class CompanionMainActivity : ComponentActivity() {
                     )
                     if (hcAvailability == HealthConnectAvailability.AVAILABLE && !hcGranted) {
                         Button(
-                            onClick = {
-                                requestHealthPermissions.launch(HealthConnectManager.REQUIRED_PERMISSIONS)
-                            },
+                            onClick = onRequestHealthPermissions,
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = SwonalMobileColors.Cyan,
@@ -310,7 +559,7 @@ class CompanionMainActivity : ComponentActivity() {
                     )
                     OutlinedTextField(
                         value = baseUrl,
-                        onValueChange = { baseUrl = it },
+                        onValueChange = onBaseUrlChange,
                         label = { Text("Kiosk (:53013) or Server (:3000) URL") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
@@ -319,7 +568,7 @@ class CompanionMainActivity : ComponentActivity() {
                     )
                     OutlinedTextField(
                         value = apiToken,
-                        onValueChange = { apiToken = it },
+                        onValueChange = onApiTokenChange,
                         label = { Text("API Token (optional, if passcode lock is on)") },
                         singleLine = true,
                         visualTransformation = PasswordVisualTransformation(),
@@ -329,7 +578,7 @@ class CompanionMainActivity : ComponentActivity() {
                     )
                     OutlinedTextField(
                         value = maxHrText,
-                        onValueChange = { maxHrText = it.filter { ch -> ch.isDigit() }.take(3) },
+                        onValueChange = { onMaxHrChange(it.filter { ch -> ch.isDigit() }.take(3)) },
                         label = { Text("Max Heart Rate (BPM)") },
                         singleLine = true,
                         shape = RoundedCornerShape(12.dp),
@@ -361,7 +610,7 @@ class CompanionMainActivity : ComponentActivity() {
                         }
                         Switch(
                             checked = autoStart,
-                            onCheckedChange = { autoStart = it },
+                            onCheckedChange = onAutoStartChange,
                             colors = SwitchDefaults.colors(
                                 checkedThumbColor = Color(0xFF020617),
                                 checkedTrackColor = SwonalMobileColors.Cyan,
@@ -376,23 +625,7 @@ class CompanionMainActivity : ComponentActivity() {
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         OutlinedButton(
-                            onClick = {
-                                val cfg = buildConfig(baseUrl, apiToken, maxHrText, autoStart)
-                                scope.launch {
-                                    withContext(Dispatchers.IO) { store.saveConfig(cfg) }
-                                    statusIsError = false
-                                    statusMessage = "Testing Kiosk connection…"
-                                    networkClient.checkHealth(cfg.baseUrl, cfg.apiToken)
-                                        .onSuccess { h ->
-                                            statusIsError = false
-                                            statusMessage = "Connected (status=${h.status}, daemon=${h.daemonConnected})"
-                                        }
-                                        .onFailure { err ->
-                                            statusIsError = true
-                                            statusMessage = "Connection failed: ${err.message}"
-                                        }
-                                }
-                            },
+                            onClick = onTestKiosk,
                             shape = RoundedCornerShape(12.dp),
                             border = androidx.compose.foundation.BorderStroke(1.dp, SwonalMobileColors.Cyan.copy(alpha = 0.6f)),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = SwonalMobileColors.Cyan),
@@ -402,23 +635,7 @@ class CompanionMainActivity : ComponentActivity() {
                             Text("Test Kiosk", fontWeight = FontWeight.Bold)
                         }
                         Button(
-                            onClick = {
-                                val cfg = buildConfig(baseUrl, apiToken, maxHrText, autoStart)
-                                scope.launch {
-                                    withContext(Dispatchers.IO) { store.saveConfig(cfg) }
-                                    statusIsError = false
-                                    statusMessage = "Pushing config to Pixel Watch…"
-                                    configSync.pushConfigToWatch(cfg)
-                                        .onSuccess { count ->
-                                            statusIsError = false
-                                            statusMessage = "Synced Kiosk config to $count Pixel Watch device(s)"
-                                        }
-                                        .onFailure { err ->
-                                            statusIsError = true
-                                            statusMessage = "Watch push failed: ${err.message}"
-                                        }
-                                }
-                            },
+                            onClick = onPushToWatch,
                             shape = RoundedCornerShape(12.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = SwonalMobileColors.Magenta,
@@ -505,6 +722,75 @@ class CompanionMainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    @Composable
+    private fun SwonalBottomNavBar(
+        activeTab: CompanionTab,
+        onSelectTab: (CompanionTab) -> Unit
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(SwonalMobileColors.NavBar)
+                .navigationBarsPadding()
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(1.dp)
+                    .background(SwonalMobileColors.Border)
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                BottomNavButton(
+                    label = "Companion",
+                    selected = activeTab == CompanionTab.COMPANION,
+                    onClick = { onSelectTab(CompanionTab.COMPANION) },
+                    modifier = Modifier.weight(1f)
+                )
+                BottomNavButton(
+                    label = "Watch & Health",
+                    selected = activeTab == CompanionTab.WATCH_AND_HEALTH,
+                    onClick = { onSelectTab(CompanionTab.WATCH_AND_HEALTH) },
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+
+    @Composable
+    private fun BottomNavButton(
+        label: String,
+        selected: Boolean,
+        onClick: () -> Unit,
+        modifier: Modifier = Modifier
+    ) {
+        val shape = RoundedCornerShape(12.dp)
+        val bg = if (selected) SwonalMobileColors.Cyan.copy(alpha = 0.14f) else Color.Transparent
+        val border = if (selected) SwonalMobileColors.Cyan.copy(alpha = 0.50f) else Color.Transparent
+        val fg = if (selected) SwonalMobileColors.Cyan else SwonalMobileColors.TextMuted
+        Box(
+            modifier = modifier
+                .clip(shape)
+                .background(bg)
+                .border(1.dp, border, shape)
+                .clickable(onClick = onClick)
+                .padding(vertical = 10.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                color = fg,
+                fontSize = 12.5.sp,
+                fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.SemiBold,
+                textAlign = TextAlign.Center
+            )
         }
     }
 
