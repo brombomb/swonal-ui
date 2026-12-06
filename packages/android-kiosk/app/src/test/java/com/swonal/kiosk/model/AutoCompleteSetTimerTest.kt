@@ -162,6 +162,33 @@ class AutoCompleteSetTimerTest {
     }
 
     @Test
+    fun `a workout start before the first frame doesn't hold off a set counted only by hand`() {
+        val sim = Sim(durationSec = 5)
+        // The routine start cancels the countdown before any telemetry reached the timer.
+        sim.timer.cancel()
+        sim.hold(500) // weight on, the board counts nothing
+        sim.handReps = 2
+        sim.hold(500)
+        sim.weightOn = false
+        sim.frame()
+        assertNotNull(sim.timer.countdown)
+        sim.hold(5_200)
+        assertEquals(1, sim.fired)
+    }
+
+    @Test
+    fun `reps already on the counter at the first frame still don't arm it after an early cancel`() {
+        val sim = Sim(durationSec = 5)
+        sim.timer.cancel()
+        sim.reps = 4 // counted before this timer saw a frame (an app restart mid-set)
+        sim.hold(500)
+        sim.weightOn = false
+        sim.hold(6_000)
+        assertNull(sim.timer.countdown)
+        assertEquals(0, sim.fired)
+    }
+
+    @Test
     fun `a tap with the weight off and no weight-off edge for it starts nothing`() {
         val sim = Sim(durationSec = 5)
         sim.weightOn = false

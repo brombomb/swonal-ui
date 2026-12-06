@@ -28,11 +28,15 @@ package com.swonal.kiosk.model
  * Manual adjustment (the +1 / −1 buttons on COMPLETED REPS, [adjust]): the board can miss reps on
  * short moves (a calf raise travels about 2.7 in), so the lifter can add a rep it missed, or take
  * back one it counted by mistake, without stopping. [setReps] is the board's held count
- * ([countedReps]) plus that [adjustment], never below 0. The adjustment belongs to the count it
- * corrects: it is cleared whenever the set ends ([reset], a [setKey] change) and when a later
- * engagement's reps replace the held count (latest engagement wins, as above). The board zeroing
- * its counter at weight off does not clear it: the held count, and its correction, stay until the
- * set is logged or replaced. Nothing here sends anything to the motor.
+ * ([countedReps]) plus that [adjustment], never below 0, and a correction never takes it above
+ * [SetRepsPolicy.MAX_REPS]. The adjustment belongs to the count it corrects: it is cleared
+ * whenever the set ends ([reset], a [setKey] change) and when a later engagement's reps replace
+ * the held count (latest engagement wins, as above), also when that held count was only a
+ * correction (reps added by hand, none counted by the board, before the weight went off). A
+ * correction made in an engagement before the board's first rep of it is kept: the board's reps
+ * add to it. The board zeroing its counter at weight off does not clear it: the held count, and
+ * its correction, stay until the set is logged or replaced. Nothing here sends anything to the
+ * motor.
  *
  * Pure Kotlin (no Android types) so it runs in JVM unit tests. Not thread-safe: the caller
  * serialises access (SwonalRepository uses its telemetry lock).
@@ -53,8 +57,8 @@ class SetRepTracker {
     /**
      * Reps of the current set: what COMPLETED REPS shows, what the weight-off auto-log compares with
      * the target, and what a log without an explicit count stores. The board's held count plus the
-     * lifter's [adjustment], never below 0 (the tracker keeps that sum at 0 or more, so the clamp
-     * is only a guard).
+     * lifter's [adjustment], never below 0 (the tracker keeps that sum at 0 or more, and a correction
+     * never takes it above [SetRepsPolicy.MAX_REPS], so the clamp is only a guard).
      */
     val setReps: Int
         get() = (countedReps + adjustment).coerceAtLeast(0)
@@ -67,6 +71,21 @@ class SetRepTracker {
     var generation: Long = 0L
         private set
 
+    /**
+     * Whether the set is held for the −1 / +1 buttons with the weight off: reps counted, a
+     * correction, or a tap accepted for it (so a set counted only by hand and taken back to 0 can
+     * still get its +1 back). False once the set ends.
+     */
+    val isHeld: Boolean
+        get() = countedReps > 0 || adjustment != 0 || tapped
+
+    /** A tap was accepted for the current set (cleared with the correction). */
+    private var tapped = false
+    /**
+     * The weight went off with something held ([isHeld]): the next engagement's first counted rep
+     * replaces it, a correction made only by hand included.
+     */
+    private var heldAcrossRelease = false
     private var baseline = 0
     private var lastBoardReps = 0
     /** The board's count for this set on the previous frame: 0 between engagements. */
@@ -77,23 +96,38 @@ class SetRepTracker {
      * Feed one telemetry frame.
      * @param boardReps the board's raw rep counter from the frame.
      * @param setKey identifies the current set ([setKeyOf]); a change starts a new set.
+     * @param weightOn the frame's weight state: a frame with the weight off ends the engagement, so
+     *   the next one's first counted rep replaces what the set held. Defaults to on (no release).
      * @return the current set's reps after this frame.
      */
-    fun onFrame(boardReps: Int, setKey: String): Int {
+    fun onFrame(boardReps: Int, setKey: String, weightOn: Boolean = true): Int {
         val reps = boardReps.coerceAtLeast(0)
         onSetKey(setKey)
         if (reps < baseline) baseline = 0 // the board restarted its count
         lastBoardReps = reps
         val counted = reps - baseline
         if (counted > 0) {
-            // The first rep of a later engagement replaces the held count, and the correction made to it.
-            if (lastCounted <= 0 && countedReps > 0) adjustment = 0
+            if (lastCounted <= 0) {
+                // The first rep of a later engagement replaces the held count, and the correction
+                // made to it (also one made by hand alone, with no board count, before the weight
+                // went off). One made in this engagement before its first rep is kept.
+                if (countedReps > 0 || heldAcrossRelease) {
+                    adjustment = 0
+                    tapped = false
+                }
+                heldAcrossRelease = false
+            }
             countedReps = counted
             // The board restarted its count below a −1 correction: keep the sum at 0, not below it,
             // so the stored correction is what the label shows and the next tap moves the count shown.
             if (countedReps + adjustment < 0) adjustment = -countedReps
+            // The board counted on past a +1 accepted at the most a set can log: keep the sum there.
+            if (adjustment > 0 && countedReps + adjustment > SetRepsPolicy.MAX_REPS) {
+                adjustment = (SetRepsPolicy.MAX_REPS - countedReps).coerceAtLeast(0)
+            }
         }
         lastCounted = counted.coerceAtLeast(0)
+        if (!weightOn && isHeld) heldAcrossRelease = true
         return setReps
     }
 
@@ -111,6 +145,7 @@ class SetRepTracker {
         val next = setReps + delta
         if (next < 0 || next > maxReps) return false
         adjustment = next - countedReps
+        tapped = true
         return true
     }
 
@@ -133,6 +168,8 @@ class SetRepTracker {
         lastCounted = 0
         countedReps = 0
         adjustment = 0
+        tapped = false
+        heldAcrossRelease = false
         generation++
     }
 

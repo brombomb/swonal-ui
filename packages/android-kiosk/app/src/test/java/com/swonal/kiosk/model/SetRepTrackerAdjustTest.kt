@@ -226,6 +226,77 @@ class SetRepTrackerAdjustTest {
         assertEquals(tracker.setReps, tracker.countedReps + tracker.adjustment)
     }
 
+    @Test
+    fun `a correction made by hand alone is replaced by a later engagement's first rep`() {
+        val tracker = SetRepTracker()
+        // Weight on, the board counts nothing, the lifter adds 3 by hand, weight off: 3 held.
+        tracker.onFrame(0, KEY, weightOn = true)
+        repeat(3) { assertTrue(tracker.adjust(+1)) }
+        assertEquals(3, tracker.onFrame(0, KEY, weightOn = false))
+        // Re-grip without logging: the latest engagement wins, as for a count the board made.
+        assertEquals(3, tracker.onFrame(0, KEY, weightOn = true), "nothing counted in the new engagement yet")
+        assertEquals(1, tracker.onFrame(1, KEY, weightOn = true))
+        assertEquals(0, tracker.adjustment)
+        // A correction in the new engagement is its own and survives its later reps.
+        assertTrue(tracker.adjust(+1))
+        assertEquals(3, tracker.onFrame(2, KEY, weightOn = true))
+        assertEquals(3, tracker.onFrame(0, KEY, weightOn = false))
+    }
+
+    @Test
+    fun `a +1 before the board's first rep of the same engagement is kept, with the weight state given`() {
+        val tracker = SetRepTracker()
+        tracker.onFrame(0, KEY, weightOn = false) // between sets
+        tracker.onFrame(0, KEY, weightOn = true)
+        assertTrue(tracker.adjust(+1))
+        assertEquals(2, tracker.onFrame(1, KEY, weightOn = true))
+        assertEquals(1, tracker.adjustment)
+    }
+
+    @Test
+    fun `the board counting on past a +1 at the most a set can log keeps the count there`() {
+        val tracker = SetRepTracker()
+        tracker.onFrame(0, KEY)
+        tracker.onFrame(SetRepsPolicy.MAX_REPS - 1, KEY)
+        assertTrue(tracker.adjust(+1))
+        assertEquals(SetRepsPolicy.MAX_REPS, tracker.setReps)
+        assertEquals(SetRepsPolicy.MAX_REPS, tracker.onFrame(SetRepsPolicy.MAX_REPS, KEY))
+        assertEquals(0, tracker.adjustment)
+        assertFalse(tracker.adjust(+1))
+        // A −1 still works from there.
+        assertTrue(tracker.adjust(-1))
+        assertEquals(SetRepsPolicy.MAX_REPS - 1, tracker.setReps)
+    }
+
+    @Test
+    fun `a set counted only by hand and taken back to 0 stays held until it ends`() {
+        val tracker = SetRepTracker()
+        assertFalse(tracker.isHeld, "between sets")
+        tracker.onFrame(0, KEY, weightOn = true)
+        tracker.adjust(+1)
+        tracker.adjust(+1)
+        tracker.onFrame(0, KEY, weightOn = false)
+        tracker.adjust(-1)
+        tracker.adjust(-1)
+        assertEquals(0, tracker.setReps)
+        assertEquals(0, tracker.adjustment)
+        assertTrue(tracker.isHeld, "+1 can bring a rep back")
+        tracker.reset()
+        assertFalse(tracker.isHeld)
+        // A later engagement's first rep replaces it, as it does a correction.
+        tracker.onFrame(0, KEY, weightOn = true)
+        tracker.adjust(+1)
+        tracker.adjust(-1)
+        tracker.onFrame(0, KEY, weightOn = false)
+        tracker.onFrame(0, KEY, weightOn = true)
+        tracker.onFrame(1, KEY, weightOn = true)
+        tracker.onFrame(0, KEY, weightOn = false)
+        assertTrue(tracker.isHeld) // the new rep
+        tracker.adjust(-1)
+        assertEquals(0, tracker.setReps)
+        assertTrue(tracker.isHeld)
+    }
+
     private companion object {
         const val KEY = "session-1:0:ex-bench"
     }

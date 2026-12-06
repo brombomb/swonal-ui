@@ -33,6 +33,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.File
 import java.nio.file.Files
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -504,5 +505,53 @@ class RepAdjustRepositoryTest {
         repeat(20) { weightOff(); delay(200) }
         assertNull(repo.uiStateFlow.value.autoCompleteCountdown)
         assertEquals(listOf(4), loggedReps())
+    }
+
+    @Test
+    fun `with Auto-Complete on, a routine started before any frame still starts the countdown for a hand count`() = withRepo {
+        repo.setAutoCompleteTimerSec(3)
+        // No frame yet: the start's cancel of the countdown lands before the timer has seen a set.
+        startRoutine(targetReps = 12)
+
+        lift(emptyList())
+        repeat(3) { repo.adjustSetReps(+1) }
+        weightOff()
+        assertNotNull(repo.uiStateFlow.value.autoCompleteCountdown)
+        withTimeout(8_000) {
+            while (loggedReps().isEmpty()) {
+                weightOff()
+                delay(50)
+            }
+        }
+        assertEquals(listOf(3), loggedReps())
+    }
+
+    @Test
+    fun `Reset Reps after a countdown ran out drops its log, so a +1 on the next set isn't logged by it`() = withRepo {
+        repo.setAutoCompleteTimerSec(3)
+        weightOff()
+        startRoutine(targetReps = 12)
+        lift(listOf(1, 2, 3))
+        weightOff()
+        assertNotNull(repo.uiStateFlow.value.autoCompleteCountdown)
+
+        // Between the fire and its log, before any frame tells the timer: Reset Reps, then a +1.
+        val hookRan = AtomicBoolean(false)
+        repo.beforeAutoCompleteLogForTest = {
+            repo.beforeAutoCompleteLogForTest = null
+            repo.resetReps()
+            repo.adjustSetReps(+1)
+            hookRan.set(true)
+        }
+        withTimeout(8_000) {
+            while (!hookRan.get()) {
+                weightOff()
+                delay(50)
+            }
+        }
+        delay(500)
+        assertEquals(emptyList<Int>(), loggedReps())
+        assertEquals(1, repo.setRepCountFlow.value, "the +1 stays on the set shown")
+        assertEquals(1, repo.setRepAdjustmentFlow.value)
     }
 }

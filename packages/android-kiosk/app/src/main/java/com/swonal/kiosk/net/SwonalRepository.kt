@@ -685,6 +685,13 @@ class SwonalRepository(
     private val _setRepAdjustmentFlow = MutableStateFlow(0)
     val setRepAdjustmentFlow: StateFlow<Int> = _setRepAdjustmentFlow.asStateFlow()
 
+    /**
+     * Whether the current set is held for the +1 / −1 buttons with the weight off
+     * ([SetRepTracker.isHeld]): reps counted, a correction, or a tap made for it, not yet logged.
+     */
+    private val _setRepHeldFlow = MutableStateFlow(false)
+    val setRepHeldFlow: StateFlow<Boolean> = _setRepHeldFlow.asStateFlow()
+
     private val initialCachedUsers: List<User> = runCatching {
         prefs.cachedUsersJson?.let { SwonalJson.decodeFromString<List<User>>(it) }
     }.getOrNull().orEmpty()
@@ -2310,6 +2317,10 @@ class SwonalRepository(
     @Volatile
     internal var afterFrameArrivedForTest: ((TelemetryFrame) -> Unit)? = null
 
+    /** Unit tests only: runs once an Auto-Complete countdown ran out, before its log checks it is still current; no locks held. */
+    @Volatile
+    internal var beforeAutoCompleteLogForTest: (() -> Unit)? = null
+
     /**
      * [live] false: a server frame replayed from the server's cache. It is shown, but plays no cues,
      * isn't reconciled and doesn't stamp lastServerTelemetryAtMs, so nothing is admitted on it.
@@ -2352,7 +2363,7 @@ class SwonalRepository(
             // the server replays from its cache (not [live]) can be the startup default or out of
             // date, so it never counts reps for the current set.
             val ui = _uiStateFlow.value
-            val setReps = if (live) setRepTracker.onFrame(frame.repCount, setKeyOf(ui)) else setRepTracker.setReps
+            val setReps = if (live) setRepTracker.onFrame(frame.repCount, setKeyOf(ui), frame.weightEnabled) else setRepTracker.setReps
             // The count and the lifter's correction in it together (a later engagement's first rep
             // clears the correction, SetRepTracker.onFrame): never a new count with an old "· 3 ADDED".
             publishSetRepsLocked()
@@ -2461,6 +2472,7 @@ class SwonalRepository(
             // It never asks "No reps counted": with nothing held (e.g. the set was logged elsewhere
             // just before it ran out) it logs nothing.
             scope.launch {
+                beforeAutoCompleteLogForTest?.invoke()
                 logCompletedSetInternal(
                     guard = { ui, frame -> consumeAutoCompleteFire(fired, ui, frame) },
                     onBusy = { rearmAutoCompleteIfPending(fired) },
@@ -2496,9 +2508,12 @@ class SwonalRepository(
             return@synchronized false
         }
         // Also check the weight state: the frame that turned it back on may have been a source
-        // switch, which the timer skips, so the generation alone wouldn't catch it.
+        // switch, which the timer skips, so the generation alone wouldn't catch it. And the set:
+        // one that ended since (Reset Reps, say) before a frame told the timer is not this fire's,
+        // and a +1 tapped on the next set must not be logged by it.
         val current = autoCompleteTimer.generation == fired.generation &&
             frame.weightEnabled == fired.weightOn &&
+            setRepTracker.generation == fired.setGeneration &&
             autoCompleteKeys(ui, frame) == fired.keys
         if (!current) autoCompleteTimer.rearm()
         current
@@ -2548,8 +2563,16 @@ class SwonalRepository(
                 lifterId in userIds
     }
 
-    /** What an Auto-Complete countdown belonged to when it ran out. */
-    private data class AutoCompleteFire(val generation: Long, val keys: Pair<String, String>, val weightOn: Boolean)
+    /**
+     * What an Auto-Complete countdown belonged to when it ran out, including the set
+     * ([SetRepTracker.generation]) whose count it logs.
+     */
+    private data class AutoCompleteFire(
+        val generation: Long,
+        val keys: Pair<String, String>,
+        val weightOn: Boolean,
+        val setGeneration: Long
+    )
 
     /**
      * (setKey, contextKey) for [AutoCompleteSetTimer.onFrame]: who is lifting what, and with
@@ -2621,7 +2644,8 @@ class SwonalRepository(
             _uiStateFlow.update { it.copy(autoCompleteCountdown = countdown) }
         }
         if (!fire) return null
-        return AutoCompleteFire(autoCompleteTimer.generation, keys, frame.weightEnabled).also { autoCompleteFired = it }
+        return AutoCompleteFire(autoCompleteTimer.generation, keys, frame.weightEnabled, setRepTracker.generation)
+            .also { autoCompleteFired = it }
     }
 
     /**
@@ -2816,6 +2840,7 @@ class SwonalRepository(
     private fun publishSetRepsLocked() {
         _setRepCountFlow.value = setRepTracker.setReps
         _setRepAdjustmentFlow.value = setRepTracker.adjustment
+        _setRepHeldFlow.value = setRepTracker.isHeld
     }
 
     /** Whether [claim] still names the current set: same generation, and the same workout. */

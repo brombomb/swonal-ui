@@ -1090,6 +1090,9 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
+                // 1b''. Whether the set is held (a tap made for it keeps +1 usable at 0 with the weight off).
+                launch { repo.setRepHeldFlow.collect { renderRepAdjust() } }
+
                 // 1c. "Last time" line under the exercise: looked up off the main thread when the
                 // lifter, exercise, workout or logged-set count changes; a newer lookup drops an older one.
                 launch {
@@ -1234,7 +1237,7 @@ class MainActivity : AppCompatActivity() {
             locked = ui.authRequired || ui.authChecking,
             weightOn = weightOn,
             setReps = repo.setRepCountFlow.value,
-            adjustment = repo.setRepAdjustmentFlow.value
+            held = repo.setRepHeldFlow.value
         )
         if (buttons == lastRepAdjustButtons) return
         lastRepAdjustButtons = buttons

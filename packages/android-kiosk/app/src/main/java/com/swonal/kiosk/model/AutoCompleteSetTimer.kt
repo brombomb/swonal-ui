@@ -311,6 +311,11 @@ class AutoCompleteSetTimer {
         // 1. The rep counter was reset, or the caller's set ended (a set was logged, or a new
         // exercise): a fresh set.
         val setEnded = lastSetGeneration.let { it != null && it != setGeneration }
+        // The first frame: a ✕ or a workout start or finish before it (a routine started before
+        // any telemetry arrived) was for a set this timer never saw, and must not hold off this one,
+        // which may be counted only by hand (no board rep to clear it). Reps already on the counter
+        // still don't arm it (step 2 makes them the baseline).
+        if (lastSetGeneration == null) suppressed = false
         lastSetGeneration = setGeneration
         if (reps < lastRepCount || setEnded) {
             left.reset()
