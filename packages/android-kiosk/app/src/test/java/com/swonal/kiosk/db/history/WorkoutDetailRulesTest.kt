@@ -33,11 +33,12 @@ class WorkoutDetailRulesTest {
         // Same reps: weight doesn't count for bodyweight, so the earlier set stays best (as the PR log sees it).
         assertEquals("c", WorkoutDetailRules.bestSet(listOf(set("c", 5.0, 15), set("d", 10.0, 15)), bodyweight = true)?.setId)
         assertEquals(Trend.SAME, WorkoutDetailRules.trend(BestSet("t", 10.0, 15), BestSet("l", 5.0, 15), true))
-        assertTrue(WorkoutDetailRules.isBodyweight("bodyweight", sets))
+        assertTrue(WorkoutDetailRules.isBodyweight("bodyweight"))
         // Matched like the PR log: case and surrounding whitespace don't matter.
-        assertTrue(WorkoutDetailRules.isBodyweight(" Bodyweight\t\n", sets))
-        assertTrue(WorkoutDetailRules.isBodyweight("HANDLES", listOf(set("x", 0.0, 5))))
-        assertFalse(WorkoutDetailRules.isBodyweight("HANDLES", sets))
+        assertTrue(WorkoutDetailRules.isBodyweight(" Bodyweight\t\n"))
+        // The accessory alone decides, as the PR log does: 0 lb sets don't make an exercise bodyweight.
+        assertFalse(WorkoutDetailRules.isBodyweight("HANDLES"))
+        assertFalse(WorkoutDetailRules.isBodyweight(null))
     }
 
     @Test

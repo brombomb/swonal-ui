@@ -13,7 +13,12 @@ import com.swonal.kiosk.engine.deleteHistorySet
 import com.swonal.kiosk.engine.deleteHistoryWorkout
 import com.swonal.kiosk.engine.editHistorySet
 import com.swonal.kiosk.engine.undoHistoryEdit
+import com.swonal.kiosk.model.SwonalJson
 import kotlinx.coroutines.runBlocking
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
@@ -377,6 +382,54 @@ class HistoryEditSyncDbTest {
         // Back on an older server, then an edit-aware one again: re-sent again.
         assertEquals(0, f.db.noteServerHistoryEditSync(supported = false))
         assertEquals(4, f.db.noteServerHistoryEditSync(supported = true))
+        f.db.close()
+    }
+
+    /** [rec] as JSON with a new revision and no deletedAtMs field, decoded the way a restore or pull is. */
+    private fun <T> withoutMark(serializer: KSerializer<T>, rec: T, revisionMs: Long): T {
+        val obj = SwonalJson.encodeToJsonElement(serializer, rec).jsonObject
+        assertTrue("deletedAtMs" in obj) // the kiosk's own push/export always writes the field
+        val stripped = JsonObject(obj - "deletedAtMs" + ("revisionMs" to JsonPrimitive(revisionMs)))
+        return SwonalJson.decodeFromString(serializer, stripped.toString())
+    }
+
+    @Test
+    fun `a newer row that omits deletedAtMs keeps the local mark, and an explicit null clears it`() = runBlocking {
+        val f = fixture()
+        val kept = f.log(100.0, 5)
+        val gone = f.log(120.0, 5)
+        f.db.deleteHistorySet(gone, activeSessionId = null)
+        f.db.deleteHistoryWorkout(f.workout, activeSessionId = null)
+        val (sessions, sets) = f.records()
+        val sessionMark = f.db.long("SELECT deleted_at_ms FROM workout_sessions WHERE id = ?", f.workout)
+        val setMark = f.db.long("SELECT deleted_at_ms FROM set_logs WHERE id = ?", gone)
+        assertNotNull(sessionMark)
+        assertNotNull(setMark)
+        val rev = System.currentTimeMillis() + 10_000
+
+        val session = withoutMark(StoredSessionSyncRecord.serializer(), sessions.getValue(f.workout), rev)
+        val set = withoutMark(StoredSetLogSyncRecord.serializer(), sets.getValue(gone).copy(weightLb = 125.0, volumeLb = 625.0), rev)
+        f.pull(sessions = listOf(session), sets = listOf(set))
+        assertEquals(sessionMark, f.db.long("SELECT deleted_at_ms FROM workout_sessions WHERE id = ?", f.workout))
+        assertEquals(setMark, f.db.long("SELECT deleted_at_ms FROM set_logs WHERE id = ?", gone))
+        // The rest of the newer row still applies.
+        assertEquals(125.0, f.weight(gone))
+        assertEquals(rev, f.db.long("SELECT updated_at_ms FROM set_logs WHERE id = ?", gone))
+        assertTrue(f.db.listSessions(f.alex).isEmpty())
+
+        // A never-seen row without the field is stored live.
+        val fresh = withoutMark(StoredSetLogSyncRecord.serializer(), sets.getValue(kept).copy(id = "pulled-set"), rev)
+        f.pull(sets = listOf(fresh))
+        assertNull(f.db.long("SELECT deleted_at_ms FROM set_logs WHERE id = 'pulled-set'"))
+
+        // An explicit null is still an Undo.
+        f.pull(
+            sessions = listOf(SwonalJson.decodeFromString(StoredSessionSyncRecord.serializer(),
+                """{"id":"${f.workout}","userId":"${f.alex}","deletedAtMs":null,"revisionMs":${rev + 1}}""")),
+            sets = listOf(sets.getValue(gone).copy(weightLb = 125.0, volumeLb = 625.0, deletedAtMs = null, revisionMs = rev + 1))
+        )
+        assertNull(f.db.long("SELECT deleted_at_ms FROM workout_sessions WHERE id = ?", f.workout))
+        assertNull(f.db.long("SELECT deleted_at_ms FROM set_logs WHERE id = ?", gone))
         f.db.close()
     }
 

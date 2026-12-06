@@ -296,8 +296,16 @@ const val REMOTE_START_WEIGHT_UNKNOWN =
     "Can't confirm the weight is off yet: waiting for fresh motor telemetry to show it off. Wait a moment and start the workout again; if this keeps happening, check the motor connection on the kiosk."
 /** Another client logged the routine step shown; the kiosk holds it until the lifter taps Next. */
 const val SET_LOGGED_REMOTE = "Set logged from another device. Tap Next when ready."
+/** [SET_LOGGED_REMOTE] on a routine's last step: Next does nothing there, the lifter taps Finish. */
+const val SET_LOGGED_REMOTE_LAST_STEP = "Set logged from another device. Tap Finish when ready."
+/**
+ * Another client logged the set shown and nothing waits for Next: Free Lift (the next reps are a new
+ * set), or a Work-In rotation moves on to the partner, who has their own set to do on that step.
+ */
+const val SET_LOGGED_REMOTE_NOT_HELD = "Set logged from another device."
 /** A client tried to log the routine step shown again: it is already logged and waiting for Next. */
 const val REMOTE_SET_ALREADY_LOGGED = "This set is already logged. Tap Next on the kiosk first."
+const val REMOTE_SET_NO_LIFTER = "Choose who lifted this set."
 /** A step, exercise or workout change couldn't reach the motor, so nothing changed. */
 const val MOTOR_UNREACHABLE_NOT_CHANGED = "Can't reach the motor. Try again."
 /**
@@ -5518,11 +5526,19 @@ class SwonalRepository(
      */
     internal fun updateUserInState(updated: User) {
         // Noted before the copy reaches the screen, so a refresh whose read began earlier sees it.
-        val seq = userSaveSeq.incrementAndGet()
-        synchronized(userSavedAtSeq) { userSavedAtSeq[updated.id] = seq }
+        noteUserSaved(updated.id, userSaveSeq.incrementAndGet())
         _uiStateFlow.update { st ->
             st.copy(users = st.users.map { if (it.id == updated.id && !isNewerRevision(it, updated)) updated else it })
         }
+    }
+
+    /**
+     * Notes [seq] as [userId]'s latest published save. Two saves of one profile can reach here in
+     * either order (they run on the IO scope), so the higher sequence is kept: a late callback
+     * lowering it would hide the newer save from a refresh whose mark falls between the two.
+     */
+    internal fun noteUserSaved(userId: String, seq: Long) {
+        synchronized(userSavedAtSeq) { userSavedAtSeq[userId] = maxOf(userSavedAtSeq[userId] ?: 0L, seq) }
     }
 
     internal fun userSaveMark(): Long = userSaveSeq.get()
@@ -6749,7 +6765,9 @@ class SwonalRepository(
                         { partnerId, exerciseId -> rememberedFreeLiftWeightLb(partnerId, exerciseId) }
                     } else {
                         null
-                    }
+                    },
+                    // What the routine planned for this set (none in a free lift).
+                    plan = SetPlan.forStep(step, ui.currentStepIdx, exercise.id)
                 )
             }.getOrElse { err ->
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(err.message ?: "Failed to log set"))
@@ -7090,8 +7108,10 @@ class SwonalRepository(
      * exercise change and no reset since the log began, so not a new set the lifter started after
      * switching away and back, and the same workout session as the one shown then), is that set used up: its held reps reset, the Auto-Complete countdown cancelled, a waiting tap told it was
      * logged ([countCommittedSet]), and a routine step held as logged ([SET_LOGGED_REMOTE]) until
-     * the lifter taps Next. A Work-In rotation that is due then goes through [switchUser], like a
-     * profile tap (a newer one wins), with the partner's weight owed until the weight is off
+     * the lifter taps Next ([SET_LOGGED_REMOTE_LAST_STEP] on the last step: Finish). The lifter is
+     * told at once (that message if the lifter shown next is one the step is held for, else
+     * [SET_LOGGED_REMOTE_NOT_HELD]), as their live reps go to 0 under them, unless the kiosk is locked. A Work-In rotation
+     * that is due then goes through [switchUser], like a profile tap (a newer one wins), with the partner's weight owed until the weight is off
      * ([applyWorkInWeight]).
      *
      * @return failure ([IllegalStateException], its message for the client) when nothing was
@@ -7111,7 +7131,7 @@ class SwonalRepository(
         exerciseId: String,
         userId: String?,
         setNumber: Int,
-        save: suspend (lifterId: String) -> SetLogResponse
+        save: suspend (lifterId: String?) -> SetLogResponse
     ): Result<SetLogResponse> {
         // A flag, not the result: the timeout can still fire once the block has returned.
         var owned = false
@@ -7120,7 +7140,14 @@ class SwonalRepository(
             owned = true
         }
         if (!owned) return Result.failure(IllegalStateException(LOG_SET_BUSY))
-        val lifterId = userId?.takeIf { it.isNotBlank() } ?: localEngine.getSessionState().activeUserId
+        // An omitted lifter follows the engine's rule, not simply the active one: the active lifter
+        // only for the active session (a set posted to another session is its owner's).
+        val explicitLifterId = userId?.takeIf { it.isNotBlank() }
+        // The set's lifter: resolved once, at the log (below, inside the try that releases the mutex),
+        // and the one both the held-step check and the save use: the active lifter for the active
+        // session, else the session's owner. Saved as named, as the kiosk's own logs are. The saved
+        // set's own lifter once saved.
+        var lifterId: String? = explicitLifterId
         var shown = false
         // The set shown is still the same occurrence of the set shown when the log began (no lifter,
         // step or exercise change and no reset since): not a routine step the lifter came back to
@@ -7154,7 +7181,13 @@ class SwonalRepository(
         var remoteNoted: RememberedLift? = null
         var remoteNextStep: RoutineStep? = null
         var remoteExerciseName = ""
+        // What the lifter is told about the set [consumed] ended, once the locks are released.
+        var endedMessage: String? = null
         val resp = try {
+            lifterId = explicitLifterId ?: localEngine.setLifterForOmitted(sessionId)
+                // No live lifter to check and save it for (the owner's profile is deleted and no live
+                // one is active on it): refused, so the held-step check can't be skipped.
+                ?: return Result.failure(IllegalStateException(REMOTE_SET_NO_LIFTER))
             var liftAtLog = LiftAtLog.NONE
             // The lift as it was in hand at the log, read with liftAtLog: by the time the set is
             // saved the lifter may have let go and dialled the next set's load.
@@ -7176,7 +7209,10 @@ class SwonalRepository(
                     loggedAwaitingAdvance?.isShownFor(ui, lifterId) == true
             }
             if (alreadyLogged) return Result.failure(IllegalStateException(REMOTE_SET_ALREADY_LOGGED))
+            // The lifter the held-step check above tested, not one resolved again at the write: a
+            // turn change in between must not log the set for a lifter that check didn't cover.
             val saved = save(lifterId)
+            lifterId = saved.setLog.userId
             synchronized(telemetryLock) {
                 val ui = _uiStateFlow.value
                 shown = ui.showsSet(sessionId, exerciseId, lifterId, setNumber)
@@ -7193,7 +7229,11 @@ class SwonalRepository(
                 if (shown) {
                     // Not a step the lifter came back to while it saved: theirs to log again.
                     if (ui.routineSteps.isNotEmpty() && consumed) {
-                        holdStepAsLogged(ui.routineSteps, ui.currentStepIdx, ui.activeExerciseId, lifterId, changeSeqAtLog, SET_LOGGED_REMOTE)
+                        val lastStep = ui.currentStepIdx == ui.routineSteps.lastIndex
+                        holdStepAsLogged(
+                            ui.routineSteps, ui.currentStepIdx, ui.activeExerciseId, lifterId, changeSeqAtLog,
+                            if (lastStep) SET_LOGGED_REMOTE_LAST_STEP else SET_LOGGED_REMOTE
+                        )
                     }
                     if (consumed) countCommittedSet(setKeyOf(ui))
                     frameAtLog = _telemetryFlow.value
@@ -7214,6 +7254,12 @@ class SwonalRepository(
                     cancelAutoCompleteLocked()
                     resetSetRepsLocked()
                     resetGen = setRepTracker.generation
+                    // The held step's wording only for a lifter it is held for: the one who logged, or
+                    // a Work-In rotation's partner who logged it already (back to the first lifter once
+                    // everyone has). A partner still to lift there has their own set to do.
+                    val held = loggedAwaitingAdvance?.takeIf { it.isShownFor(ui, lifterId) }
+                    val shownNext = saved.partnerRotation?.rotatedToUserId ?: lifterId
+                    endedMessage = held?.takeIf { shownNext in it.userIds }?.message ?: SET_LOGGED_REMOTE_NOT_HELD
                 }
             }
             afterRemoteLogResetForTest?.invoke()
@@ -7230,6 +7276,17 @@ class SwonalRepository(
             saved
         } finally {
             logSetMutex.unlock()
+        }
+        // Told at once, not only when the lifter next taps Log Set: the reps they were lifting just
+        // went to 0. Not while the kiosk is locked (a Log Set tap after unlocking still says the step
+        // is held), and the held step's wording only while that step is still shown.
+        endedMessage?.let { msg ->
+            val ui = _uiStateFlow.value
+            if (!ui.authRequired) {
+                val stillOnStep = ui.routineSteps === stepsAtLog && ui.currentStepIdx == idxAtLog && ui.activeExerciseId == exerciseId
+                val told = if (msg == SET_LOGGED_REMOTE_NOT_HELD || stillOnStep) msg else SET_LOGGED_REMOTE_NOT_HELD
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage(told))
+            }
         }
         // The saved set (rest timer, history) reaches the kiosk's state before a rotation's switch
         // publishes the next lifter: a refresh read before that switch and applied after it would
@@ -7287,8 +7344,8 @@ class SwonalRepository(
      * The set of [sessionId]'s [exerciseId] for [lifterId] is the one on screen: in a routine, also
      * numbered as the step shown ([setNumber]), since consecutive steps can share the exercise.
      */
-    private fun KioskUiState.showsSet(sessionId: String, exerciseId: String, lifterId: String, setNumber: Int): Boolean =
-        sessionState.activeSessionId == sessionId && activeExerciseId == exerciseId && activeUser?.id == lifterId &&
+    private fun KioskUiState.showsSet(sessionId: String, exerciseId: String, lifterId: String?, setNumber: Int): Boolean =
+        sessionState.activeSessionId == sessionId && activeExerciseId == exerciseId && lifterId != null && activeUser?.id == lifterId &&
             (routineSteps.isEmpty() || currentStep?.setNumber == setNumber)
 
     /**

@@ -259,8 +259,8 @@ would never reach the server or other devices.
   - Sets and workouts sync two new optional fields, `deletedAtMs` and `revisionMs` (the row's
     `updated_at_ms` on the kiosk; stored as `SetLog`/`WorkoutSession.revisionMs` on the server).
     A row with `revisionMs` comes from an edit-aware peer: its `deletedAtMs` is authoritative
-    (null = live) and it replaces a set's weight, reps, volume and mark, or a workout's mark, only
-    when its revision is newer. A row without it (an older kiosk or server) stays append-only, so a
+    (null = live; omitted = keep the stored mark) and it replaces a set's weight, reps, volume and
+    mark, or a workout's mark, only when its revision is newer. A row without it (an older kiosk or server) stays append-only, so a
     missing field never reverts an edit or clears a mark. A server row synced before 14b has no
     revision; its set or start time stands in, so any later edit wins.
   - The workout in progress is never changed by a pull: the kiosk keeps its row, re-stamps it newer

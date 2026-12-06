@@ -54,10 +54,14 @@ data class WorkoutDetail(
 object WorkoutDetailRules {
     private const val WEIGHT_EPSILON = 1e-6
 
-    /** Bodyweight exercises compare and display reps only. */
-    fun isBodyweight(accessory: String?, sets: List<HistorySet>): Boolean =
+    /**
+     * Bodyweight exercises compare and display reps only. Bodyweight is the exercise's accessory,
+     * as the PR log decides it, whatever weight the sets carry: a weighted move logged at 0 lb is
+     * still weighted, so its comparison shows the load going down.
+     */
+    fun isBodyweight(accessory: String?): Boolean =
         accessory?.trim { it == ' ' || it == '\t' || it == '\n' || it == '\r' }
-            .equals(Accessories.BODYWEIGHT, ignoreCase = true) || (sets.isNotEmpty() && sets.all { it.weightLb <= 0.0 })
+            .equals(Accessories.BODYWEIGHT, ignoreCase = true)
 
     /**
      * Compares two sets by the best-set rule (design §3): heaviest weight, more reps breaks a tie;
@@ -175,7 +179,7 @@ suspend fun SwonalDatabase.workoutDetail(sessionId: String, userId: String): Wor
     val firstExerciseIds = events.filter { it.isFirst }.mapTo(HashSet()) { it.exerciseId }
 
     val groups = WorkoutDetailRules.groupByExercise(sets)
-    val bodyweightById = groups.associate { g -> g[0].exerciseId to WorkoutDetailRules.isBodyweight(g[0].accessory, g) }
+    val bodyweightById = groups.associate { g -> g[0].exerciseId to WorkoutDetailRules.isBodyweight(g[0].accessory) }
     val lastBest: Map<String, Triple<BestSet, String, Long>> = if (session.templateId != null) {
         lastRoutineBests(session.templateId, sessionId, session.startedAt, userId, bodyweightById)
     } else {

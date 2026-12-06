@@ -509,6 +509,18 @@ class HistoryEditsDbTest {
     }
 
     @Test
+    fun `a derived record is dated by time, not by the text of an offset timestamp`() = runBlocking {
+        val f = fixture()
+        val first = f.log(f.alex, 100.0, 5)
+        val later = f.log(f.alex, 100.0, 5) // ties the record, so it raises nothing
+        // A JSON restore stores timestamps as given: the later set sorts first as text.
+        f.db.exec("UPDATE set_logs SET timestamp = '2026-12-04T15:05:00.000Z' WHERE id = '$first'")
+        f.db.exec("UPDATE set_logs SET timestamp = '2026-12-04T10:40:00-05:00' WHERE id = '$later'")
+        assertEquals("2026-12-04T15:05:00.000Z", f.db.getPrForExercise(f.alex, f.ex)!!.updatedAt)
+        f.db.close()
+    }
+
+    @Test
     fun `a derived 1RM rounds a tie like logging does`() = runBlocking {
         val f = fixture()
         f.log(f.alex, 100.25, 1) // 1002.5 tenths: ties to even
