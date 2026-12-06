@@ -2,6 +2,14 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.18.0](https://github.com/brombomb/swonal-ui/compare/v2.17.0...v2.18.0) (2026-12-06)
+
+
+### New Features
+
+* **docker,docs:** add standalone server-only docker compose and setup guide ([#166](https://github.com/brombomb/swonal-ui/issues/166)) ([3739ed0](https://github.com/brombomb/swonal-ui/commit/3739ed0813b8322a6787e2fe9c2e37345bd2246c))
+* **kiosk,server-app:** History rework (week start, PR log, tabs, charts, edits & sync) ([#148](https://github.com/brombomb/swonal-ui/issues/148)) ([349baab](https://github.com/brombomb/swonal-ui/commit/349baabc30d3eab817d626da59496c6f5beead0f))
+
 ## [2.17.0](https://github.com/brombomb/swonal-ui/compare/v2.16.1...v2.17.0) (2026-12-06)
 
 
