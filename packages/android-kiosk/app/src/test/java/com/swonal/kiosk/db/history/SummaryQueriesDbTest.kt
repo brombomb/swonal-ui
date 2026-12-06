@@ -189,8 +189,12 @@ class SummaryQueriesDbTest {
         // A sync pull's write reaches the database right after the totals are read.
         var writer: Thread? = null
         var writerError: Throwable? = null
+        var lockHeld = false
         db.afterSummaryTotalsForTest = {
             db.afterSummaryTotalsForTest = null
+            // The rest of the summary is read under the lock the totals were read under, so no write
+            // can land in between; checked directly, whatever the writer's timing.
+            lockHeld = db.dbMutex.isLocked
             val running = CountDownLatch(1)
             writer = Thread {
                 running.countDown()
@@ -210,6 +214,7 @@ class SummaryQueriesDbTest {
         } finally {
             db.afterSummaryTotalsForTest = null
         }
+        assertTrue(lockHeld, "the summary let go of the lock between the totals and the rest")
         val w = writer!!
         w.join(5_000)
         assertFalse(w.isAlive, "the writer is stuck")
