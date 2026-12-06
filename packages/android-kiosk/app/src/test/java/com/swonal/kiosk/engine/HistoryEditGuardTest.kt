@@ -1,5 +1,6 @@
 package com.swonal.kiosk.engine
 
+import androidx.sqlite.execSQL
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.history.HistoryEditStatus
 import com.swonal.kiosk.db.history.InProgressWorkouts
@@ -198,6 +199,28 @@ class HistoryEditGuardTest {
         // One state change: never Blair with the old workout.
         assertEquals(listOf(blair to created), seen)
         assertEquals(blair, f.db.getSetting(LocalWorkoutEngine.SETTING_ACTIVE_USER_ID))
+    }
+
+    @Test
+    fun `a start whose lifter save fails still makes its workout and lifter active`() = runBlocking {
+        val f = fixture()
+        val blair = f.db.createUser("Blair").id
+        // Every save of the active lifter fails (a SQLite error), as setActiveUser's best-effort save may.
+        f.db.withTx<Unit> {
+            it.execSQL(
+                "CREATE TRIGGER fail_setting_insert BEFORE INSERT ON app_settings " +
+                    "BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END"
+            )
+            it.execSQL(
+                "CREATE TRIGGER fail_setting_update BEFORE UPDATE ON app_settings " +
+                    "BEGIN SELECT RAISE(ABORT, 'disk I/O error'); END"
+            )
+        }
+        // Free Lift's first set starts its workout this way: a throw here drops the set.
+        val created = f.engine.createSession(blair).id
+        assertEquals(created, f.engine.getSessionState().activeSessionId)
+        assertEquals(blair, f.engine.getSessionState().activeUserId)
+        assertNull(f.db.getSetting(LocalWorkoutEngine.SETTING_ACTIVE_USER_ID))
     }
 
     @Test

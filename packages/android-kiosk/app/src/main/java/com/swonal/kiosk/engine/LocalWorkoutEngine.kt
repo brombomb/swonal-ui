@@ -233,8 +233,16 @@ class LocalWorkoutEngine(
      * weight and rep reset) must still run. The next lifter change saves again.
      */
     suspend fun persistCurrentActiveUser() = activeUserPersistMutex.withLock {
+        saveCurrentActiveUserUnordered(beforePersistActiveUserForTest)
+    }
+
+    /**
+     * [persistCurrentActiveUser]'s save, for a caller already in [withActiveUserSaveOrder]. Never
+     * throws for a failed write (only cancellation).
+     */
+    internal suspend fun saveCurrentActiveUserUnordered(beforeSave: (suspend () -> Unit)? = null) {
         try {
-            beforePersistActiveUserForTest?.invoke()
+            beforeSave?.invoke()
             val id = getSessionState().activeUserId
             if (id.isNotBlank()) db.setSetting(SETTING_ACTIVE_USER_ID, id)
         } catch (e: CancellationException) {
@@ -251,8 +259,8 @@ class LocalWorkoutEngine(
 
     /**
      * Makes [sessionId] the active workout and, if given, [userId] the active lifter, in one state
-     * change under the guard: no one sees the lifter switched without the workout. The caller has
-     * already saved [userId] as the active lifter (see activateSessionIfLive).
+     * change under the guard: no one sees the lifter switched without the workout. The caller
+     * saves [userId] as the active lifter after it (see activateSessionIfLive).
      */
     internal fun activateWorkout(sessionId: String?, exerciseId: String?, userId: String?): SharedSessionState =
         activeWorkoutGuard.activating {

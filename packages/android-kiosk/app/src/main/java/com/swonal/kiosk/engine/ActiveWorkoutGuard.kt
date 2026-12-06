@@ -31,7 +31,7 @@ class ActiveWorkoutGuard {
     @Volatile
     internal var beforeActivatingForTest: (() -> Unit)? = null
 
-    /** Tests only: runs inside an activation's database transaction, after its writes, before it commits. */
+    /** Tests only: runs inside an activation's database transaction, after its check, before it commits. */
     @Volatile
     internal var beforeActivationCommitForTest: (() -> Unit)? = null
 

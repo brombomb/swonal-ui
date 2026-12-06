@@ -69,8 +69,12 @@ suspend fun LocalWorkoutEngine.activateSessionIfLive(
     val user = userId?.let { db.getUserById(it) } ?: return activateSessionIfLiveUnordered(sessionId, exerciseId, null)
     // The lifter's save is ordered with the other saves of the active lifter, as setActiveUser's
     // was: a switch whose save read its lifter before this publish can't write it after this
-    // save, leaving the engine on this lifter and the next launch on that one.
-    return withActiveUserSaveOrder { activateSessionIfLiveUnordered(sessionId, exerciseId, user) }
+    // save, leaving the engine on this lifter and the next launch on that one. Saved once active,
+    // and best effort, as every save of the active lifter: a failed save loses only the lifter
+    // restored at the next launch, never the start (Free Lift's first set starts its workout here).
+    return withActiveUserSaveOrder {
+        activateSessionIfLiveUnordered(sessionId, exerciseId, user).also { live -> if (live) saveCurrentActiveUserUnordered() }
+    }
 }
 
 private suspend fun LocalWorkoutEngine.activateSessionIfLiveUnordered(
@@ -82,11 +86,10 @@ private suspend fun LocalWorkoutEngine.activateSessionIfLiveUnordered(
         activeWorkoutGuard.activating {
             val live = db.inTxUnlocked(c) {
                 if (!isLiveWorkoutUnlocked(c, sessionId)) return@inTxUnlocked false
-                user?.let { db.setSettingUnlocked(c, LocalWorkoutEngine.SETTING_ACTIVE_USER_ID, it.id) }
                 activeWorkoutGuard.beforeActivationCommitForTest?.invoke()
                 true
             }
-            // Published only once the writes are committed, still under the guard.
+            // Published only once the check is committed, still under the guard.
             if (live) activateWorkout(sessionId, exerciseId, user?.id)
             live
         }
