@@ -38,7 +38,7 @@ Multi-architecture images (`linux/amd64` and `linux/arm64` for x86 servers, Rasp
 
 | Tag | Description |
 | --- | --- |
-| `ghcr.io/brombomb/swonal-ui:latest` | Latest stable release |
+| `ghcr.io/brombomb/swonal-ui:latest` | Newest stable release (or updated explicitly via manual `workflow_dispatch` with `publish_latest=true`) |
 | `ghcr.io/brombomb/swonal-ui:X.Y.Z` | Pinned semantic version (e.g. `2.20.0`) |
 | `ghcr.io/brombomb/swonal-ui:X.Y` / `:X` | Rolling minor / major version tags |
 | `ghcr.io/brombomb/swonal-ui:sha-<commit>` | Immutable commit-SHA tag |
