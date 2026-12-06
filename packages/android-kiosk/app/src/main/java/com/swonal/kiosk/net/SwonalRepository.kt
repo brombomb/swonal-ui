@@ -8042,29 +8042,38 @@ class SwonalRepository(
      * summary list. MainActivity checks the lock again where the effect is shown.
      */
     suspend fun logSetFromCompanion(
-        log: suspend (afterSave: () -> Unit) -> Result<SetLogResponse>
+        log: suspend (afterSave: (SetLogResponse) -> Unit) -> Result<SetLogResponse>
     ): Result<SetLogResponse> = logSetFromCompanion({ _uiStateFlow.value.authRequired }, log)
 
     /**
      * A set logged by the companion (embedded API): runs [log] (which saves through [logRemoteSet],
-     * calling `afterSave` right after the save, and refreshes app state), then
+     * calling `afterSave` with the saved set right after the save, and refreshes app state), then
      * [noteSetLoggedElsewhere] for a set it saved. The kiosk counts as locked if [kioskLocked] is
      * true before the set is logged or right after the save (a lock that engaged during the write).
-     * Both reads come before the refresh, which clears the flag.
+     * Both reads come before the refresh, which clears the flag. A PR joins the workout's summary
+     * list at `afterSave` too: a Finish tapped during the refresh takes the list with it.
      */
     internal suspend fun logSetFromCompanion(
         kioskLocked: () -> Boolean,
-        log: suspend (afterSave: () -> Unit) -> Result<SetLogResponse>
+        log: suspend (afterSave: (SetLogResponse) -> Unit) -> Result<SetLogResponse>
     ): Result<SetLogResponse> {
         val lockedBefore = kioskLocked()
         var lockedAfterSave = false
-        val result = log { lockedAfterSave = kioskLocked() }
-        result.onSuccess { noteSetLoggedElsewhere(it, lockedBefore || lockedAfterSave) }
+        var prRecorded = false
+        val result = log { saved ->
+            lockedAfterSave = kioskLocked()
+            addSessionPrHit(saved)
+            prRecorded = true
+        }
+        result.onSuccess { noteSetLoggedElsewhere(it, lockedBefore || lockedAfterSave, prRecorded) }
         return result
     }
 
-    fun noteSetLoggedElsewhere(resp: SetLogResponse, kioskLocked: Boolean) {
+    /** [prRecorded]: the PR has joined the summary list already ([addSessionPrHit]). */
+    fun noteSetLoggedElsewhere(resp: SetLogResponse, kioskLocked: Boolean, prRecorded: Boolean = false) {
         if (!resp.newPr && !resp.firstTime) return
+        if (!prRecorded) addSessionPrHit(resp)
+        if (kioskLocked) return
         val ui = _uiStateFlow.value
         val set = resp.setLog
         // A set added to an older workout isn't "just lifted": no overlay mid-way through today's.
@@ -8073,19 +8082,29 @@ class SwonalRepository(
         val exercise = ui.exercises.firstOrNull { it.id == set.exerciseId }
         val exerciseName = exercise?.name ?: set.exercise?.name ?: return
         val accessory = exercise?.accessory ?: set.exercise?.accessory
-        if (resp.newPr) {
-            val hit = PrHit(
-                exerciseName, Units.estimateEpley1Rm(set.weightLb, set.repsCompleted), set.weightLb,
-                set.repsCompleted, userId = lifter.id
-            )
-            // Re-checked inside the update: the workout may have finished (and another started) since.
+        celebrationFor(ui, lifter, exerciseName, accessory, set.weightLb, set.repsCompleted, resp)?.let {
+            _effectsFlow.tryEmit(KioskEffect.CelebratePr(it))
+        }
+    }
+
+    /** A companion-logged PR joins the summary list of its workout, if that is still the active one. */
+    private fun addSessionPrHit(resp: SetLogResponse) {
+        if (!resp.newPr) return
+        val ui = _uiStateFlow.value
+        val set = resp.setLog
+        if (ui.users.none { it.id == set.userId }) return
+        val exerciseName = ui.exercises.firstOrNull { it.id == set.exerciseId }?.name ?: set.exercise?.name ?: return
+        val hit = PrHit(
+            exerciseName, Units.estimateEpley1Rm(set.weightLb, set.repsCompleted), set.weightLb,
+            set.repsCompleted, userId = set.userId
+        )
+        // Under telemetryLock, where Finish takes the workout's list and clears it: the PR is in the
+        // list it takes, or (that workout finished, maybe another started) left out. Never added to
+        // the next workout's.
+        synchronized(telemetryLock) {
             _uiStateFlow.update {
                 if (it.sessionState.activeSessionId == set.sessionId) it.copy(sessionPrHits = it.sessionPrHits + hit) else it
             }
-        }
-        if (kioskLocked) return
-        celebrationFor(ui, lifter, exerciseName, accessory, set.weightLb, set.repsCompleted, resp)?.let {
-            _effectsFlow.tryEmit(KioskEffect.CelebratePr(it))
         }
     }
 

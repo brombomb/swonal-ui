@@ -7,12 +7,14 @@ import com.swonal.kiosk.ui.history.PrCelebration
 import androidx.sqlite.execSQL
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.PlaintextTestCipher
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -149,7 +151,7 @@ class CompanionPrCelebrationTest {
                             c.execSQL("UPDATE pr_events SET achieved_at = '$iso', achieved_at_ms = ${IsoTime.parseUtcMs(iso)} WHERE set_log_id = '${res.setLog.id}'")
                         }
                         if (lockDuringWrite) lockedNow = true
-                        afterSave()
+                        afterSave(res)
                         // As logRemoteSet does after the save: the refresh clears the lock flag.
                         repo.refreshAppState()
                         Result.success(res)
@@ -179,6 +181,63 @@ class CompanionPrCelebrationTest {
                 assertEquals(4, repo.uiStateFlow.value.sessionPrHits.size)
             }
         } finally {
+            collector.cancel()
+            scope.cancel()
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `a companion PR saved just before Finish is in that workout's summary`() {
+        val tempDir = Files.createTempDirectory("swonal-companion-pr-finish-test-").toFile()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        val repo = SwonalRepository(
+            prefs = SwonalPreferences(testContext(tempDir)),
+            scope = scope,
+            localDaemonOverride = LocalDaemonFailSafeClient(
+                daemonBaseUrlProvider = { "http://127.0.0.1:9" },
+                scope = scope,
+                uiAliveCheck = { true }
+            ),
+            localDbPath = ":memory:",
+            seedCatalogJson = seedJson,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        val effects = Collections.synchronizedList(mutableListOf<KioskEffect>())
+        val collector = scope.launch(Dispatchers.Unconfined) { repo.effectsFlow.collect { effects += it } }
+        try {
+            runBlocking {
+                val engine = repo.localEngine
+                engine.initialize(seedJson, includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+                val alex = engine.listUsers().first { it.name == "Alex" }.id
+                val bench = engine.getAppState(daemonConnected = false).exercises.first { it.name == "Bench Press" }.id
+                val session = engine.createSession(alex, null)
+                repo.refreshAppState()
+                fun save(w: Double) = runBlocking {
+                    engine.logSet(sessionId = session.id, userId = alex, exerciseId = bench,
+                        setNumber = 1, mode = "standard", weightLb = w, repsCompleted = 8, restSeconds = 0)
+                }
+                repo.noteSetLoggedElsewhere(save(100.0), kioskLocked = false) // the lifter's first set
+                val finished = CompletableDeferred<Unit>()
+                repo.afterFinishWorkoutForTest = { finished.complete(Unit) }
+                repo.logSetFromCompanion({ false }) { afterSave ->
+                    val res = save(110.0)
+                    assertTrue(res.newPr)
+                    afterSave(res)
+                    // The lifter taps Finish while logRemoteSet refreshes app state after the save.
+                    repo.finishWorkout()
+                    withTimeout(10_000) { finished.await() }
+                    Result.success(res)
+                }.getOrThrow()
+                val summary = effects.filterIsInstance<KioskEffect.ShowWorkoutSummary>().single()
+                assertEquals(session.id, summary.session.id)
+                assertEquals(listOf("Bench Press"), summary.prHits.map { it.exerciseName })
+                // Not carried into whatever comes next, and no overlay for a workout already finished.
+                assertTrue(repo.uiStateFlow.value.sessionPrHits.isEmpty())
+                assertTrue(effects.none { it is KioskEffect.CelebratePr && it.event is PrCelebration.Celebrate })
+            }
+        } finally {
+            repo.afterFinishWorkoutForTest = null
             collector.cancel()
             scope.cancel()
             tempDir.deleteRecursively()

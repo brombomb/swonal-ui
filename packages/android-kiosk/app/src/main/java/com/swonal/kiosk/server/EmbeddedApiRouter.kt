@@ -683,7 +683,7 @@ class EmbeddedApiRouter(
                         blockIndex = (b["blockIndex"] as? JsonPrimitive)?.intOrNull,
                         stepIndex = (b["stepIndex"] as? JsonPrimitive)?.intOrNull
                     )
-                ).also { afterSave() }
+                ).also { afterSave(it) }
             }
         }.getOrElse { err -> return server.jsonError(Status.CONFLICT, err.message ?: "Set not logged") }
         // logRemoteSet refreshed the kiosk's state already (before any Work-In switch it started).
