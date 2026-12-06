@@ -127,7 +127,9 @@ data class KioskUiState(
     /** Per-profile "Auto-Complete Set" timer seconds (0 / missing = Off), keyed by user id. */
     val autoCompleteTimerSecByUser: Map<String, Int> = emptyMap(),
     /** The running auto-complete countdown, or null when none is showing. */
-    val autoCompleteCountdown: AutoCompleteCountdown? = null
+    val autoCompleteCountdown: AutoCompleteCountdown? = null,
+    /** Each lifter's workout-screen layout (kiosk-local), keyed by user id; absent = today's layout. */
+    val workoutLayoutByUser: Map<String, com.swonal.kiosk.model.WorkoutLayout> = emptyMap()
 ) {
     val activeUser: User?
         get() = users.firstOrNull { it.id == sessionState.activeUserId } ?: users.firstOrNull()
@@ -141,6 +143,10 @@ data class KioskUiState(
 
     val activeUnit: String
         get() = activeUser?.weightUnit ?: "LB"
+
+    /** The active lifter's workout-screen layout (today's layout unless they changed it). */
+    val workoutLayout: com.swonal.kiosk.model.WorkoutLayout
+        get() = activeUser?.id?.let { workoutLayoutByUser[it] } ?: com.swonal.kiosk.model.WorkoutLayout.DEFAULT
 
     /** The active lifter's Auto-Complete Set timer in seconds (0 = Off). */
     val autoCompleteTimerSec: Int
@@ -696,6 +702,7 @@ class SwonalRepository(
             telemetryDisplayMode = prefs.telemetryDisplayMode,
             soundMuted = prefs.soundMuted,
             developerMode = prefs.developerMode,
+            workoutLayoutByUser = loadWorkoutLayouts(prefs),
             users = initialCachedUsers,
             exercises = initialCachedExercises,
             // Not a selection: [KioskUiState.activeExercise] already shows the first exercise while
@@ -5479,6 +5486,27 @@ class SwonalRepository(
         }
     }
 
+    /**
+     * Saves [userId]'s workout-screen layout on this kiosk. The screen only re-lays itself out with
+     * the weight off ([com.swonal.kiosk.model.WorkoutLayoutGate]); a change made mid-set waits.
+     */
+    fun setWorkoutLayout(userId: String?, layout: com.swonal.kiosk.model.WorkoutLayout) {
+        if (_uiStateFlow.value.authRequired || userId.isNullOrBlank()) return
+        prefs.setWorkoutLayoutJson(
+            userId,
+            if (layout.isDefault) null else com.swonal.kiosk.model.WorkoutLayoutCodec.encode(layout)
+        )
+        _uiStateFlow.update { st ->
+            st.copy(
+                workoutLayoutByUser = if (layout.isDefault) {
+                    st.workoutLayoutByUser - userId
+                } else {
+                    st.workoutLayoutByUser + (userId to layout)
+                }
+            )
+        }
+    }
+
     fun cycleTelemetryDisplayMode() {
         val next = _uiStateFlow.value.telemetryDisplayMode.next()
         prefs.telemetryDisplayMode = next
@@ -8376,6 +8404,12 @@ class SwonalRepository(
 
     companion object {
         const val MAX_COACH_DELTA_LB = 20.0
+
+        /** Stored layouts by user id; one that can't be read is today's layout (and so left out). */
+        private fun loadWorkoutLayouts(prefs: SwonalPreferences): Map<String, com.swonal.kiosk.model.WorkoutLayout> =
+            runCatching { prefs.workoutLayoutJsonByUser() }.getOrDefault(emptyMap())
+                .mapValues { (_, json) -> com.swonal.kiosk.model.WorkoutLayoutCodec.decode(json) }
+                .filterValues { !it.isDefault }
         /**
          * Home Assistant's workout_completed event describes the whole session (every lifter's sets and
          * volume), so its PR count is whole-session too; only the Nostr share is the owner's own.
