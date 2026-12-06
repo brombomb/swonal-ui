@@ -78,6 +78,12 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         activeTab = arguments?.getInt(ARG_INITIAL_TAB, defaultInitialTab) ?: defaultInitialTab
     }
 
+    override fun onDestroyView() {
+        // A save finishing later must not sync the row of a view that is gone.
+        weekStartRow = null
+        super.onDestroyView()
+    }
+
     override fun onCreateView(
         inflater: LayoutInflater,
         container: ViewGroup?,
@@ -372,6 +378,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             repo.setWeekStart(cardUserId, weekRowState.value) {
                 weekValTv.post {
                     weekRowState.saving--
+                    // The save can finish after Settings closed; `repo` would then throw (no activity).
+                    if (!isAdded || view == null) return@post
                     if (weekStartRow === weekRowState) syncWeekStartRow(repo.uiStateFlow.value)
                 }
             }
@@ -1184,8 +1192,10 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         card.addView(motorRow)
         addDescription(
             "On: if the Swonal daemon is installed, disable the stock motor service (com.riptlabs.mcb.service) " +
-                "and make /dev/ttyACM0 root-only so the daemon drives the motor. Without the daemon, stock Tonal is left alone. " +
-                "Off: re-enable the stock motor service and leave /dev/ttyACM0 as it is, giving the motor back to stock Tonal. " +
+                "and stock Tonal app, and make /dev/ttyACM0 root-only so the daemon drives the motor without background " +
+                "stock-app crash popups. Without the daemon, stock Tonal is left alone. " +
+                "Off: re-enable the stock motor service and stock Tonal app, and leave /dev/ttyACM0 as it is, giving " +
+                "the motor back to stock Tonal. " +
                 "The daemon's own boot scripts also claim the motor while the daemon is installed."
         )
 

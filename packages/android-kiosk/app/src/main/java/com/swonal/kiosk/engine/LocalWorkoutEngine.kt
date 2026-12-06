@@ -84,8 +84,18 @@ class LocalWorkoutEngine(
      */
     private var restTimerEdits = 0L
 
-    /** Orders the saves of the active lifter: see [persistCurrentActiveUser]. */
+    /**
+     * Orders the saves of the active lifter: see [persistCurrentActiveUser]. A workout start that
+     * switches the lifter saves it under this too (activateSessionIfLive). Taken before the DB lock.
+     */
     private val activeUserPersistMutex = Mutex()
+
+    /** Runs [block] ordered with every save of the active lifter ([persistCurrentActiveUser]). */
+    internal suspend fun <T> withActiveUserSaveOrder(block: suspend () -> T): T =
+        activeUserPersistMutex.withLock { block() }
+
+    /** Serializes active-workout changes with History edits (engine/HistoryEditing.kt). */
+    internal val activeWorkoutGuard = ActiveWorkoutGuard()
 
     @Volatile
     private var sessionState = SharedSessionState()
@@ -124,6 +134,10 @@ class LocalWorkoutEngine(
     }
 
     fun getSessionState(): SharedSessionState = synchronized(stateLock) { sessionState }
+
+    /** Tests only: runs after [createSession] inserts its workout, before it activates it. */
+    @Volatile
+    internal var afterSessionCreatedForTest: (suspend (sessionId: String) -> Unit)? = null
 
     /**
      * Runs [block] with the session state while holding the lock every change to it takes (session
@@ -230,6 +244,24 @@ class LocalWorkoutEngine(
         }
     }
 
+    private fun SharedSessionState.withActiveUser(userId: String): SharedSessionState {
+        val idx = partnerUserIds.indexOf(userId).let { if (it >= 0) it else 0 }
+        return copy(activeUserId = userId, activePartnerIndex = idx)
+    }
+
+    /**
+     * Makes [sessionId] the active workout and, if given, [userId] the active lifter, in one state
+     * change under the guard: no one sees the lifter switched without the workout. The caller has
+     * already saved [userId] as the active lifter (see activateSessionIfLive).
+     */
+    internal fun activateWorkout(sessionId: String?, exerciseId: String?, userId: String?): SharedSessionState =
+        activeWorkoutGuard.activating {
+            updateSessionState {
+                val s = if (userId != null) withActiveUser(userId) else this
+                s.copy(activeSessionId = sessionId, activeExerciseId = exerciseId ?: s.activeExerciseId)
+            }
+        }
+
     fun setPartnerMode(enabled: Boolean, partnerUserIds: List<String>? = null): SharedSessionState {
         return updateSessionState {
             val ids = if (!partnerUserIds.isNullOrEmpty()) partnerUserIds else this.partnerUserIds
@@ -253,11 +285,14 @@ class LocalWorkoutEngine(
     }
 
     fun setActiveSession(sessionId: String?, exerciseId: String? = null): SharedSessionState {
-        return updateSessionState {
-            copy(
-                activeSessionId = sessionId,
-                activeExerciseId = exerciseId ?: this.activeExerciseId
-            )
+        // Never between a History edit's in-progress check and its write.
+        return activeWorkoutGuard.activating {
+            updateSessionState {
+                copy(
+                    activeSessionId = sessionId,
+                    activeExerciseId = exerciseId ?: this.activeExerciseId
+                )
+            }
         }
     }
 
@@ -566,8 +601,10 @@ class LocalWorkoutEngine(
 
     suspend fun createSession(userId: String, templateId: String? = null): WorkoutSession {
         val sess = db.createSession(userId, templateId)
-        setActiveUser(userId)
-        setActiveSession(sess.id, null)
+        afterSessionCreatedForTest?.invoke(sess.id)
+        // Only if History hasn't deleted it meanwhile: a deleted workout is never made active. The
+        // lifter switches in the same step, so a refused start leaves the lifter as it was too.
+        if (!activateSessionIfLive(sess.id, userId = userId)) throw WorkoutDeletedException(sess.id)
         return sess
     }
 
@@ -595,13 +632,15 @@ class LocalWorkoutEngine(
      * Makes [prepared]'s session and lifter active in one publish, as [createSession] does with
      * [setActiveUser] and [setActiveSession]. Doesn't save the lifter for the next launch: call
      * [persistActiveUser] after it, outside the caller's lock. Doesn't suspend, so it can run under
-     * a caller's lock.
+     * a caller's lock. Never between a History edit's in-progress check and its write.
      */
     fun activatePreparedSession(prepared: PreparedSession): SharedSessionState =
-        updateSessionState {
-            val user = prepared.user ?: return@updateSessionState copy(activeSessionId = prepared.session.id)
-            val idx = partnerUserIds.indexOf(user.id).let { if (it >= 0) it else 0 }
-            copy(activeUserId = user.id, activePartnerIndex = idx, activeSessionId = prepared.session.id)
+        activeWorkoutGuard.activating {
+            updateSessionState {
+                val user = prepared.user ?: return@updateSessionState copy(activeSessionId = prepared.session.id)
+                val idx = partnerUserIds.indexOf(user.id).let { if (it >= 0) it else 0 }
+                copy(activeUserId = user.id, activePartnerIndex = idx, activeSessionId = prepared.session.id)
+            }
         }
 
     /**
@@ -787,7 +826,10 @@ class LocalWorkoutEngine(
             setLog = outcome.setLog,
             newPr = outcome.newPr,
             totalVolume = outcome.totalVolume,
-            partnerRotation = rotation
+            partnerRotation = rotation,
+            firstTime = outcome.firstTime,
+            previousBestWeightLb = outcome.previousBest?.weightLb,
+            previousBestReps = outcome.previousBest?.reps
         )
     }
 

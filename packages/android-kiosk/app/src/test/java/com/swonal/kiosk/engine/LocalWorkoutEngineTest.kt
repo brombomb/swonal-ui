@@ -10,6 +10,7 @@ import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.util.Base64Compat
+import androidx.sqlite.execSQL
 import com.swonal.kiosk.util.IsoTime
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
@@ -173,6 +174,50 @@ class LocalWorkoutEngineTest {
         assertNotNull(completed?.completedAt)
         assertNull(engine.getSessionState().activeSessionId)
         assertEquals(1580.0, completed!!.totalVolume, 0.01)
+    }
+
+    @Test
+    fun `logSet reports first time and the best a PR beat, for the celebration`() = runBlocking<Unit> {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val state = engine.getAppState(daemonConnected = true)
+        val alex = state.users[0]
+        val bench = state.exercises.first { it.name == "Bench Press" }
+        val session = engine.createSession(alex.id, templateId = null)
+        var second = 0
+        fun log(n: Int, w: Double, reps: Int, mode: String = "standard") = runBlocking {
+            val res = engine.logSet(sessionId = session.id, userId = alex.id, exerciseId = bench.id, setNumber = n,
+                mode = mode, weightLb = w, repsCompleted = reps, restSeconds = 0)
+            // Sets in one millisecond replay in set-id order (random): give each its own past second,
+            // in log order, so the next set (logged "now") always replays last. No sleeps.
+            second++
+            val iso = String.format(java.util.Locale.US, "2026-01-01T00:00:%02d.000Z", second)
+            db.withDb { c ->
+                c.execSQL("UPDATE set_logs SET timestamp = '$iso' WHERE id = '${res.setLog.id}'")
+                c.execSQL("UPDATE pr_events SET achieved_at = '$iso', achieved_at_ms = ${IsoTime.parseUtcMs(iso)} WHERE set_log_id = '${res.setLog.id}'")
+            }
+            res
+        }
+
+        val first = log(1, 100.0, 8)
+        assertTrue(first.firstTime)
+        assertFalse(first.newPr)
+        assertNull(first.previousBestWeightLb)
+
+        val heavier = log(2, 110.0, 8, mode = "spotter")
+        assertTrue(heavier.newPr, "a PR counts from any mode")
+        assertFalse(heavier.firstTime)
+        assertEquals(100.0, heavier.previousBestWeightLb!!, 0.001)
+        assertEquals(8, heavier.previousBestReps)
+
+        val moreReps = log(3, 110.0, 10)
+        assertTrue(moreReps.newPr)
+        assertEquals(110.0, moreReps.previousBestWeightLb!!, 0.001)
+        assertEquals(8, moreReps.previousBestReps)
+
+        val ordinary = log(4, 105.0, 12)
+        assertFalse(ordinary.newPr)
+        assertFalse(ordinary.firstTime)
+        assertNull(ordinary.previousBestWeightLb)
     }
 
     @Test

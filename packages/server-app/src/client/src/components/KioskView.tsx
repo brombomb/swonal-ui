@@ -96,6 +96,7 @@ import {
   HomeAssistantBusStatus,
 } from '../types';
 import { soundEngine } from '../utils/soundEngine';
+import { sidesOf, sidesRepsSuffix, sidesTag, upNextLabel } from '../utils/sidesLabel';
 import { armsMatchExercise, formatArmTarget } from '../utils/armPositions';
 import { resolveAccessory } from '../utils/accessories';
 import { ATTACHMENT_BUTTONS, accessoryLabel } from '../utils/accessoryLabels';
@@ -1564,7 +1565,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                     userId: sessionState.queuedWorkout!.userId,
                   })
                 }
-                className="px-6 py-2.5 rounded-xl font-extrabold text-slate-950"
+                disabled={swonal.busy !== null}
+                className="px-6 py-2.5 rounded-xl font-extrabold text-slate-950 disabled:opacity-40"
                 style={{ backgroundColor: 'var(--accent-primary)' }}
               >
                 Start Workout
@@ -1620,6 +1622,14 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                   {activeExercise.muscleGroup}
                 </span>
               )}
+              {sidesTag(sidesOf(activeExercise)) && (
+                <span
+                  className="px-3 py-1 rounded-full border text-xs font-extrabold uppercase tracking-wider whitespace-nowrap shrink-0"
+                  style={{ borderColor: 'var(--accent-primary)', color: 'var(--accent-ink)' }}
+                >
+                  {sidesTag(sidesOf(activeExercise))}
+                </span>
+              )}
             </div>
             <h1 className="text-4xl font-black tracking-tight leading-tight">
               {activeExercise?.name ?? (missingExerciseId ? 'Exercise not found' : 'Select Movement')}
@@ -1633,7 +1643,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
               ) : currentStep ? (
                 <span>
                   Set {currentStep.setNumber} of {currentStep.totalSetsInItem} • Target{' '}
-                  {currentStep.targetReps} reps
+                  {currentStep.targetReps} reps{sidesRepsSuffix(currentStep.targetReps, sidesOf(activeExercise))}
                 </span>
               ) : (
                 <span>{activeExercise?.notes || 'Tap weight gauge or use handle click to engage'}</span>
@@ -1762,7 +1772,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           <button
             type="button"
             onClick={() => stepRoutine(-1)}
-            className="elevated-pill px-5 py-2.5 rounded-2xl font-bold text-sm flex items-center gap-1.5 hover:opacity-90 shrink-0"
+            disabled={swonal.busy !== null}
+            className="elevated-pill px-5 py-2.5 rounded-2xl font-bold text-sm flex items-center gap-1.5 hover:opacity-90 shrink-0 disabled:opacity-40"
           >
             <ChevronLeft size={18} style={{ color: 'var(--accent-ink)' }} />
             <span>{activeTemplateName ? 'Prev Step' : 'Prev Exercise'}</span>
@@ -1812,7 +1823,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
           <button
             type="button"
             onClick={() => stepRoutine(1)}
-            className="elevated-pill px-5 py-2.5 rounded-2xl font-bold text-sm flex items-center gap-1.5 hover:opacity-90 shrink-0"
+            disabled={swonal.busy !== null}
+            className="elevated-pill px-5 py-2.5 rounded-2xl font-bold text-sm flex items-center gap-1.5 hover:opacity-90 shrink-0 disabled:opacity-40"
           >
             <span>{activeTemplateName ? 'Next Step' : 'Next Exercise'}</span>
             <ChevronRight size={18} style={{ color: 'var(--accent-ink)' }} />
@@ -2073,6 +2085,25 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                 <span>{lastPrBanner}</span>
               </span>
             )}
+            {/* A motor change owed or refused, or a start or finish that failed. Kept mounted (empty and visually
+                hidden with no notice), so the first notice is announced too. */}
+            <span
+              role="status"
+              aria-live="polite"
+              className={
+                swonal.motorNotice
+                  ? 'inline-flex items-center gap-2 px-4 py-2 rounded-xl font-black text-sm border'
+                  : 'sr-only'
+              }
+              style={swonal.motorNotice ? { borderColor: 'var(--accent-primary)' } : undefined}
+            >
+              {swonal.motorNotice && (
+                <>
+                  <AlertTriangle size={15} />
+                  <span>{swonal.motorNotice}</span>
+                </>
+              )}
+            </span>
             {overloadSuggestion?.ready && (
               <button
                 type="button"
@@ -2273,7 +2304,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
               <button
                 type="button"
                 onClick={() => void completeSet()}
-                disabled={!activeExercise}
+                disabled={!activeExercise || swonal.busy !== null}
                 title={activeExercise ? undefined : 'No exercise to log this set against'}
                 className="min-h-[64px] px-8 py-4 rounded-2xl font-black text-lg transition hover:scale-[1.02] disabled:opacity-40 disabled:hover:scale-100"
                 style={{
@@ -2288,7 +2319,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                 <button
                   type="button"
                   onClick={() => void finishActiveWorkout()}
-                  className="min-h-[64px] px-5 py-4 rounded-2xl elevated-pill font-bold text-base hover:opacity-90 transition"
+                  disabled={swonal.busy !== null}
+                  className="min-h-[64px] px-5 py-4 rounded-2xl elevated-pill font-bold text-base hover:opacity-90 transition disabled:opacity-40"
                 >
                   Finish Workout
                 </button>
@@ -2297,8 +2329,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
 
             {/* Up Next Scheduled Movement Preview */}
             <div className="elevated-pill rounded-2xl px-5 py-3.5 text-left max-w-sm">
-              <p className="text-[11px] uppercase tracking-widest font-extrabold opacity-65">
-                Up Next
+              <p className="text-[11px] uppercase tracking-widest font-extrabold opacity-65 truncate">
+                {upNextLabel(nextExercise && nextStep ? sidesOf(nextExercise) : null)}
               </p>
               {nextExercise && nextStep ? (
                 <>
@@ -2661,7 +2693,8 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
                         void startWorkoutTemplate(tpl);
                         libraryDialogRef.current?.close();
                       }}
-                      className="flex-1 py-3 rounded-xl font-extrabold text-slate-950"
+                      disabled={swonal.busy !== null}
+                      className="flex-1 py-3 rounded-xl font-extrabold text-slate-950 disabled:opacity-40"
                       style={{ backgroundColor: 'var(--accent-primary)' }}
                     >
                       Start Routine
@@ -3290,6 +3323,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
         accentTextColor={accentTextColor}
         onConfirm={(reps) => void confirmRepCount(reps)}
         onCancel={cancelRepConfirm}
+        onWeightOff={() => setWeightEnabled(false)}
       />
 
       {/* POST-WORKOUT SUMMARY MODAL */}

@@ -1,5 +1,6 @@
 package com.swonal.kiosk.ui.history
 
+import com.swonal.kiosk.history.HistoryCalendar.PeriodKind
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotSame

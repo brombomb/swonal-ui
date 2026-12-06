@@ -4,6 +4,8 @@ import android.content.Context
 import android.content.SharedPreferences
 import androidx.sqlite.execSQL
 import com.swonal.kiosk.db.useStmt
+import com.swonal.kiosk.server.EmbeddedSwonalServer
+import com.swonal.kiosk.util.IdleActivityTracker
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.PlaintextTestCipher
 import kotlinx.coroutines.CoroutineScope
@@ -20,6 +22,11 @@ import java.nio.file.Files
 import java.util.Calendar
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 
 /** Week Starts On saves: the last tap wins, and only the profile the row was drawn for is changed. */
 class WeekStartSaveTest {
@@ -195,6 +202,73 @@ class WeekStartSaveTest {
         assertTrue(done.await(5, TimeUnit.SECONDS))
         repo.refreshAppState()
         assertEquals(Calendar.MONDAY, repo.uiStateFlow.value.activeUser?.weekStart)
+    }
+
+    @Test
+    fun `a refresh that read before a PATCH doesn't put the older row back`() = withRepo { repo ->
+        val uid = repo.uiStateFlow.value.activeUser!!.id
+        repo.localEngine.updateUser(uid, weekStart = Calendar.SUNDAY)
+        repo.refreshAppState()
+        // Refresh A reads Sunday and pauses before it publishes; later refreshes run straight through.
+        val first = AtomicBoolean(true)
+        val aRead = CountDownLatch(1)
+        val releaseA = CountDownLatch(1)
+        repo.afterRefreshSnapshotForTest = {
+            if (first.getAndSet(false)) {
+                aRead.countDown()
+                releaseA.await(10, TimeUnit.SECONDS)
+            }
+        }
+        // The server notes each request as activity; SystemClock isn't available in unit tests.
+        val clockBefore = IdleActivityTracker.clock
+        IdleActivityTracker.clock = { System.nanoTime() / 1_000_000L }
+        val mediaDir = Files.createTempDirectory("swonal-week-start-media-").toFile()
+        val server = EmbeddedSwonalServer(
+            repo = repo,
+            port = 0,
+            mediaDir = mediaDir,
+            webAssetOpener = { null },
+            mediaAssetOpener = { null }
+        )
+        server.startServer()
+        try {
+            val refreshA = Thread { runBlocking { repo.refreshAppState() } }.apply { start() }
+            assertTrue(aRead.await(5, TimeUnit.SECONDS))
+            // PATCH /api/users/:id saves Saturday and runs its own refresh, which publishes Saturday.
+            val http = OkHttpClient.Builder().readTimeout(10, TimeUnit.SECONDS).build()
+            http.newCall(
+                Request.Builder().url("http://127.0.0.1:${server.listeningPort}/api/users/$uid")
+                    .patch("""{"weekStart":7}""".toRequestBody("application/json".toMediaType()))
+                    .build()
+            ).execute().use { assertEquals(200, it.code, it.body?.string()) }
+            assertEquals(Calendar.SATURDAY, repo.uiStateFlow.value.activeUser?.weekStart)
+            // A then publishes its Sunday snapshot: it must not replace the saved Saturday.
+            releaseA.countDown()
+            refreshA.join(10_000)
+            assertEquals(Calendar.SATURDAY, repo.localEngine.listUsers().first { it.id == uid }.weekStart)
+            assertEquals(Calendar.SATURDAY, repo.uiStateFlow.value.activeUser?.weekStart)
+        } finally {
+            releaseA.countDown()
+            repo.afterRefreshSnapshotForTest = null
+            server.stopServer()
+            mediaDir.deleteRecursively()
+            IdleActivityTracker.clock = clockBefore
+        }
+    }
+
+    @Test
+    fun `a late save callback doesn't hide a newer save from a refresh`() = withRepo { repo ->
+        val uid = repo.uiStateFlow.value.activeUser!!.id
+        // Save A takes sequence n+1 and pauses; a refresh then marks n+1 and reads A's row. Save B
+        // takes n+2 and is noted first; A's callback is noted last with its lower sequence.
+        val mark = repo.userSaveMark()
+        val a = mark + 1
+        val b = mark + 2
+        repo.noteUserSaved(uid, b)
+        repo.noteUserSaved(uid, a)
+        // The refresh that marked A's sequence must still see B as saved during its read, or it
+        // would put A's older row back over B.
+        assertTrue(uid in repo.usersSavedSince(a))
     }
 
     @Test
