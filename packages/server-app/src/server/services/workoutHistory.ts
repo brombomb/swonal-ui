@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { prisma } from '../db';
+import { effectiveSides } from '../utils/exerciseFields';
 import { estimateOneRepMaxLb, formatWeight, WeightUnit } from '../utils/units';
 import {
   computeOverloadSuggestion,
@@ -110,6 +111,10 @@ const NOTES = {
     'and any setup, not just rest. plannedRestSeconds is the routine\'s rest.',
   repsInReserve:
     'rir (reps in reserve) is reserved for a future per-set estimate (e.g. from rep speed); absent until one exists.',
+  sides:
+    'sides appears on alternating and one-side exercises (absent = together). Alternating reps are the total for ' +
+    'both sides. A one-side set is one side; swonal does not record which, so a move programmed as two items ' +
+    '(one per side) shows as one exercise with each set number twice.',
 };
 
 type PlanSource = 'set' | 'routine' | 'routine-edited-later' | 'routine-deleted' | 'routine-unreadable' | 'none';
@@ -354,7 +359,7 @@ export async function getWorkoutHistory(params: {
     take: limit,
     include: {
       template: true,
-      setLogs: { include: { exercise: { select: { name: true } } } },
+      setLogs: { include: { exercise: { select: { name: true, sides: true, unilateral: true } } } },
     },
   });
 
@@ -388,6 +393,7 @@ export async function getWorkoutHistory(params: {
     const sets = session.setLogs.filter((l) => isLifters(l, user.id)).sort(byTime);
     const setIds = new Set(sets.map((s) => s.id));
     const nameOf = new Map(session.setLogs.map((l) => [l.exerciseId, l.exercise.name]));
+    const sidesOf = new Map(session.setLogs.map((l) => [l.exerciseId, effectiveSides(l.exercise)]));
 
     // ---- Plan ----
     let routinePlanSource: PlanSource = 'none';
@@ -532,9 +538,11 @@ export async function getWorkoutHistory(params: {
       }
 
       const plannedForExercise = steps.filter((s) => s.exerciseId === exerciseId).length;
+      const sides = sidesOf.get(exerciseId);
       return {
         name,
         exerciseId,
+        ...(sides && sides !== 'together' ? { sides } : {}),
         setsDone: rows.length,
         ...(plannedForExercise ? { setsPlanned: plannedForExercise } : {}),
         sets: mine.map((p) => p.out),

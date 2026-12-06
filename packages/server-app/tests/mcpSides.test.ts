@@ -4,6 +4,7 @@ import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js';
 import { prisma } from '../src/server/db';
 import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
 import { getExercisesCatalog } from '../src/server/mcp/mcpServer';
+import { getWorkoutHistory } from '../src/server/services/workoutHistory';
 import { SIDES } from '../src/server/utils/exerciseFields';
 
 type JsonSchema = {
@@ -29,6 +30,8 @@ describe('MCP guidance for exercise sides (together, alternating, one-side)', ()
   });
 
   afterAll(async () => {
+    await prisma.setLog.deleteMany({ where: { session: { userId } } });
+    await prisma.workoutSession.deleteMany({ where: { userId } });
     await prisma.user.delete({ where: { id: userId } });
     await prisma.exercise.deleteMany({ where: { name: { startsWith: PREFIX } } });
     await client.close();
@@ -107,4 +110,43 @@ describe('MCP guidance for exercise sides (together, alternating, one-side)', ()
     expect(catalog?.description).toMatch(/sides: together, alternating/);
   });
 
+  it('get_workout_history marks alternating and one-side exercises and explains their reps', async () => {
+    const ex = async (name: string) => (await prisma.exercise.findFirstOrThrow({ where: { name, deletedAt: null } })).id;
+    const deadBug = await ex('Resisted Dead Bug');
+    const pallof = await ex('Pallof Press');
+    const bench = await ex('Bench Press');
+    const t0 = Date.UTC(2026, 11, 6, 17, 0, 0);
+    await prisma.workoutSession.create({
+      data: {
+        userId,
+        startedAt: new Date(t0),
+        completedAt: new Date(t0 + 20 * 60_000),
+        totalVolume: 0,
+        setLogs: {
+          create: [
+            [bench, 1, 10],
+            [deadBug, 1, 12],
+            [pallof, 1, 10],
+            [pallof, 1, 10],
+          ].map(([exerciseId, setNumber, reps], i) => ({
+            exerciseId: exerciseId as string,
+            setNumber: setNumber as number,
+            weightLb: 20,
+            repsCompleted: reps as number,
+            volumeLb: 20 * (reps as number),
+            mode: 'standard',
+            timestamp: new Date(t0 + (3 + i * 2) * 60_000),
+          })),
+        },
+      },
+    });
+
+    const history = await getWorkoutHistory({ userId });
+    const exercises = history.sessions[0].exercises as Array<{ name: string; sides?: string; setsDone: number }>;
+    const byName = new Map(exercises.map((e) => [e.name, e]));
+    expect(byName.get('Resisted Dead Bug')?.sides).toBe('alternating');
+    expect(byName.get('Pallof Press')).toMatchObject({ sides: 'one-side', setsDone: 2 });
+    expect(byName.get('Bench Press')).not.toHaveProperty('sides');
+    expect(history.notes.sides).toMatch(/Alternating reps are the total for both sides/);
+  });
 });
