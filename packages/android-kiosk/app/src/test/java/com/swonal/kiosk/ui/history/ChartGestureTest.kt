@@ -39,6 +39,18 @@ class ChartGestureTest {
     }
 
     @Test
+    fun `a vertical drag stays vertical, even if it later turns sideways`() {
+        val g = ChartGesture(slop)
+        g.down(100f, 100f)
+        assertEquals(false, g.move(100f, 140f))
+        // Back near the start row, then sideways: a page that can't scroll never took the gesture,
+        // and this must not turn into a scrub that changes the selected workout.
+        assertNull(g.move(140f, 102f))
+        assertFalse(g.scrubbing)
+        assertFalse(g.end())
+    }
+
+    @Test
     fun `small moves within the slop stay a tap`() {
         val g = ChartGesture(slop)
         g.down(100f, 100f)

@@ -172,11 +172,12 @@ internal class ChartGesture(private val touchSlop: Float) {
 
     /**
      * A move. Past the slop, a horizontal drag keeps the gesture (a scrub) and a vertical one hands it
-     * back, so a ScrollView that can scroll takes it on the next MOVE. Returns whether ancestors must
-     * stay out, or null when that doesn't change.
+     * back, so a ScrollView that can scroll takes it on the next MOVE. The first classification holds for
+     * the rest of the touch: a vertical drag that later turns sideways (on a page that can't scroll) never
+     * becomes a scrub. Returns whether ancestors must stay out, or null when that doesn't change.
      */
     fun move(x: Float, y: Float): Boolean? {
-        if (scrubbing) return null
+        if (moved) return null
         val dx = abs(x - downX)
         val dy = abs(y - downY)
         if (dx <= touchSlop && dy <= touchSlop) return null
