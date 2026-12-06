@@ -5218,6 +5218,39 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a kiosk change to a Companion's owed step attachment that isn't shown keeps what that step puts back`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            // Under load: the Companion's bar step is owed and declared over the handles.
+            daemonReports(weightOn = true)
+            ws.send(stepLoad("s1", "BAR", 45.0, userId = userId("Alex")))
+            received.awaitStepLoad("s1", "owed")
+            assertEquals(true to "BAR", repo.localDaemon.accessoryDeclaration())
+            // Weight off, but no frame's delivery finds a link for the bar: it stays owed.
+            repo.companionPickFindsNoLinkForTest = { it == "BAR" }
+            try {
+                daemonReports(weightOn = false)
+                // The kiosk's Next to the bar step declares the bar again, then finds the weight on: not shown.
+                weightOnAtNextAttachmentSend()
+                assertEquals(listOf(WEIGHT_ON_NOT_CHANGED), messagesFrom(1) { repo.stepRoutine(1) })
+                assertOnStep(0, "Bench Press")
+                assertEquals(true to "BAR", repo.localDaemon.accessoryDeclaration())
+            } finally {
+                repo.companionPickFindsNoLinkForTest = null
+                repo.beforeSetAccessoryForTest = null
+            }
+
+            // A newer step load with no attachment: the bar never went out, so the handles are declared again.
+            ws.send("""{"type":"step_load","id":"s2","weight_lb":50}""")
+            received.awaitStepLoad("s1", "superseded")
+            assertEquals(true to "HANDLES", repo.localDaemon.accessoryDeclaration())
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
     fun `a Companion's step attachment the motor already has is declared, though not sent`() = withRepo {
         startRepo()
         startRoutine()

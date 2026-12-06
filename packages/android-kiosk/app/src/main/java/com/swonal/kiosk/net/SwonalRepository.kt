@@ -4311,11 +4311,15 @@ class SwonalRepository(
     ): MotorSend {
         changeAttachmentSend = null
         declarationBeforeChange = null
+        stepDeclarationBeforeChange = null
         changeWeightSeqAtStart = weightIntentSeq.get()
         if (accessory != null) {
             // Only when the attachment is going out (setAccessory below refuses it otherwise).
             if (!_uiStateFlow.value.authRequired && !isWeightCurrentlyEngaged() && !motorBoardLinkLost()) {
                 declarationBeforeChange = PriorDeclaration(localDaemon.accessoryDeclaration().second)
+                // Declaring the attachment a Companion's step load owes forgets what that step puts back if dropped:
+                // kept until the change is shown ([noteChangeAttachment]), restored if it isn't.
+                stepDeclarationBeforeChange = remoteStepLoad?.let { step -> step.declarationBefore?.let { step to it } }
                 declareAccessory(accessory)
             }
             val sent = setAccessory(accessory, allowWhileEngaged = false)
@@ -4398,6 +4402,13 @@ class SwonalRepository(
     private var declarationBeforeChange: PriorDeclaration? = null
 
     /**
+     * Set by [sendAttachmentAndWeight] alongside [declarationBeforeChange]: the Companion step load whose owed
+     * attachment the change declared too, and what that step had saved to put back if dropped
+     * ([RemoteStepLoad.declarationBefore], which the declaration cleared). Settled with it, in the same block.
+     */
+    private var stepDeclarationBeforeChange: Pair<RemoteStepLoad, PriorDeclaration>? = null
+
+    /**
      * Under [telemetryLock]: declares [accessory] (null clears it) to the daemon as the attachment
      * of the step shown, over the direct link ([LocalDaemonFailSafeClient.expectAccessoryDirect],
      * which also sends it first on every reconnect). While it differs from the daemon's active
@@ -4428,6 +4439,12 @@ class SwonalRepository(
         val prior = declarationBeforeChange
         declarationBeforeChange = null
         if (prior != null) declareAccessory(prior.accessory)
+        // The change isn't shown: a Companion step load still owing the attachment it declared again puts back what
+        // was declared before that step, if it is dropped.
+        stepDeclarationBeforeChange?.let { (step, before) ->
+            if (step === remoteStepLoad && step.accessory != null) step.declarationBefore = before
+        }
+        stepDeclarationBeforeChange = null
         if (changeAttachmentSend == MotorSend.SENT) markAttachmentResendPending()
         changeAttachmentSend = null
         settleChangeWeight(shown = false)
@@ -4460,6 +4477,7 @@ class SwonalRepository(
      */
     private fun noteChangeAttachment() {
         declarationBeforeChange = null // shown: its declaration stays
+        stepDeclarationBeforeChange = null
         if (changeAttachmentSend != null) lifterAttachmentPick = null
         when (changeAttachmentSend) {
             MotorSend.SENT -> pendingAttachmentResend = null
