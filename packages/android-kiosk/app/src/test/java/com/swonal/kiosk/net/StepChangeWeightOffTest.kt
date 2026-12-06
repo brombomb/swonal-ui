@@ -5478,6 +5478,51 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `an app's Weight On racing the kiosk's after a refused Companion step attachment never sends it unflagged`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            // companion() marks the kiosk UI alive, so the server passes an app's engage on to the repository.
+            val (ws, received) = companion(port)
+            val (app, appReceived) = companion(port)
+            val messages = java.util.concurrent.CopyOnWriteArrayList<String>()
+            val collector = CoroutineScope(Dispatchers.Unconfined).launch(start = CoroutineStart.UNDISPATCHED) {
+                repo.effectsFlow.collect { if (it is KioskEffect.ShowMessage) messages += it.message }
+            }
+            try {
+                whileDaemonStreams(weightOn = false) {
+                    refuseLoads.set(LOAD_REFUSED_ENGAGED)
+                    clearCommands()
+                    ws.send("""{"type":"step_load","id":"s1","accessory":"ROPE"}""")
+                    withTimeout(5_000) { while (repo.pendingAttachmentResendForTest() != "ROPE") delay(20) }
+                    refuseLoads.set(null)
+                    // During the refusal's backoff: an app's engage (both commands) and the kiosk's tap at once.
+                    app.send("""{"type":"enable_weight"}""")
+                    ws.send("""{"type":"toggle_weight"}""")
+                    repo.toggleWeight()
+                    // Each socket's frames are handled in order: a pong means its engage was handled.
+                    app.send("""{"type":"ping"}""")
+                    ws.send("""{"type":"ping"}""")
+                    withTimeout(5_000) {
+                        while (received.ofType("pong").isEmpty() || appReceived.ofType("pong").isEmpty()) delay(20)
+                    }
+                    delay(150)
+                    assertTrue("enable_weight" !in motorLog(), "${motorLog()}")
+                    assertTrue(motorLog().none { it == "set_accessory:ROPE" }, "${motorLog()}")
+                    assertTrue(messages.any { "rope for this step first" in it }, "$messages")
+                    // After the backoff a weight-off frame sends it again, flagged.
+                    withTimeout(5_000) { while (motorLog().count { it == "set_accessory:ROPE!" } < 2) delay(20) }
+                }
+            } finally {
+                collector.cancel()
+            }
+            assertTrue(motorLog().none { it.startsWith("set_accessory:") && !it.endsWith("!") }, "${motorLog()}")
+            app.close(1000, null)
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
     fun `a step attachment owed between the Weight On check and its admission holds the engage`() = withRepo {
         startRepo()
         startRoutine()
