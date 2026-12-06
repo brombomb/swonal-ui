@@ -2660,8 +2660,8 @@ class StepChangeWeightOffTest {
             assertEquals("Mixed", repo.uiStateFlow.value.activeTemplateName)
             assertEquals(1, setsLogged())
 
-            // Neither the kiosk's button nor a phone logs the held step again.
-            assertEquals(listOf(SET_LOGGED_REMOTE), messagesFrom(1) { repo.logCompletedSet(10) })
+            // Neither the kiosk's button nor a phone logs the held step again (the last step: Finish, not Next).
+            assertEquals(listOf(SET_LOGGED_REMOTE_LAST_STEP), messagesFrom(1) { repo.logCompletedSet(10) })
             val (code, body) = postSet(port, sessionId, userId("Alex"), shownExerciseId())
             assertEquals(409, code, "$body")
             assertEquals(1, setsLogged())
@@ -5144,6 +5144,83 @@ class StepChangeWeightOffTest {
         }
         assertEquals(userId("Bea"), rotatedTo)
         withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Bea")) delay(20) }
+        assertEquals(listOf(SET_LOGGED_REMOTE_NOT_HELD), told)
+        // Bea's phone logs her set there too: the rotation goes back to Alex, already logged on this
+        // step, who taps Next.
+        val toldAgain = messagesFromSuspend(1) {
+            val result = repo.logRemoteSet(sessionId, bench, userId("Bea"), setNumber = 1) { lifterId ->
+                repo.localEngine.logSet(sessionId, lifterId, bench, setNumber = 1, weightLb = 30.0, repsCompleted = 8, remote = true)
+            }
+            assertTrue(result.isSuccess, "$result")
+            rotatedTo = result.getOrThrow().partnerRotation?.rotatedToUserId
+        }
+        assertEquals(userId("Alex"), rotatedTo)
+        withTimeout(5_000) { while (repo.uiStateFlow.value.activeUser?.id != userId("Alex")) delay(20) }
+        assertEquals(listOf(SET_LOGGED_REMOTE), toldAgain)
+        assertOnStep(0, "Bench Press")
+    }
+
+    @Test
+    fun `a phone's set of a routine's last step tells the lifter to tap Finish`() = withRepo {
+        startRepo()
+        startRoutine(exercises = listOf("Bench Press"))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val bench = shownExerciseId()
+        (0..3).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+        withTimeout(5_000) { while (repo.setRepCountFlow.value != 3) delay(20) }
+        val told = messagesFromSuspend(1) {
+            val result = repo.logRemoteSet(sessionId, bench, userId("Alex"), setNumber = 1) { lifterId ->
+                repo.localEngine.logSet(sessionId, lifterId, bench, setNumber = 1, weightLb = 30.0, repsCompleted = 3, remote = true)
+            }
+            assertTrue(result.isSuccess, "$result")
+        }
+        assertEquals(listOf(SET_LOGGED_REMOTE_LAST_STEP), told)
+        assertEquals(listOf(SET_LOGGED_REMOTE_LAST_STEP), messagesFrom(1) { repo.logCompletedSet(10) })
+        assertEquals(1, setsLogged())
+    }
+
+    @Test
+    fun `a phone's set of the step shown tells nothing while the kiosk is locked`() = withRepo {
+        startRepo()
+        startRoutine(exercises = listOf("Bench Press", "Front Squat"))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val bench = shownExerciseId()
+        (0..3).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
+        withTimeout(5_000) { while (repo.setRepCountFlow.value != 3) delay(20) }
+        // Passcode on, localhost not trusted: the kiosk locks.
+        repo.localEngine.configureAuth(enabled = true, passcode = "2468", trustLocalhost = false)
+        repo.bootstrapAndConnect()
+        assertTrue(repo.uiStateFlow.value.authRequired)
+        messages.clear()
+        val result = repo.logRemoteSet(sessionId, bench, userId("Alex"), setNumber = 1) { lifterId ->
+            repo.localEngine.logSet(sessionId, lifterId, bench, setNumber = 1, weightLb = 30.0, repsCompleted = 3, remote = true)
+        }
+        assertTrue(result.isSuccess, "$result")
+        delay(300) // room for a message to show up
+        assertEquals(emptyList<String>(), messages.toList())
+        assertEquals(0, repo.setRepCountFlow.value, "the held set still ends while locked")
+    }
+
+    @Test
+    fun `a phone's set whose step changes before it is told doesn't ask for Next`() = withRepo {
+        startRepo()
+        startRoutine(exercises = listOf("Bench Press", "Front Squat"))
+        val sessionId = repo.uiStateFlow.value.sessionState.activeSessionId!!
+        val bench = shownExerciseId()
+        daemonReports(weightOn = false)
+        // Once the log has ended its set, before the lifter is told: Next (the weight is off).
+        repo.afterRemoteLogResetForTest = {
+            repo.afterRemoteLogResetForTest = null
+            repo.stepRoutine(1)
+            withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+        }
+        val told = messagesFromSuspend(1) {
+            val result = repo.logRemoteSet(sessionId, bench, userId("Alex"), setNumber = 1) { lifterId ->
+                repo.localEngine.logSet(sessionId, lifterId, bench, setNumber = 1, weightLb = 30.0, repsCompleted = 8, remote = true)
+            }
+            assertTrue(result.isSuccess, "$result")
+        }
+        assertOnStep(1, "Front Squat")
         assertEquals(listOf(SET_LOGGED_REMOTE_NOT_HELD), told)
     }
 

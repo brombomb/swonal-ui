@@ -292,6 +292,8 @@ const val REMOTE_START_WEIGHT_UNKNOWN =
     "Can't confirm the weight is off yet: waiting for fresh motor telemetry to show it off. Wait a moment and start the workout again; if this keeps happening, check the motor connection on the kiosk."
 /** Another client logged the routine step shown; the kiosk holds it until the lifter taps Next. */
 const val SET_LOGGED_REMOTE = "Set logged from another device. Tap Next when ready."
+/** [SET_LOGGED_REMOTE] on a routine's last step: Next does nothing there, the lifter taps Finish. */
+const val SET_LOGGED_REMOTE_LAST_STEP = "Set logged from another device. Tap Finish when ready."
 /**
  * Another client logged the set shown and nothing waits for Next: Free Lift (the next reps are a new
  * set), or a Work-In rotation moves on to the partner, who has their own set to do on that step.
@@ -6972,8 +6974,9 @@ class SwonalRepository(
      * exercise change and no reset since the log began, so not a new set the lifter started after
      * switching away and back, and the same workout session as the one shown then), is that set used up: its held reps reset, the Auto-Complete countdown cancelled, a waiting tap told it was
      * logged ([countCommittedSet]), and a routine step held as logged ([SET_LOGGED_REMOTE]) until
-     * the lifter taps Next. The lifter is told at once (that message, else
-     * [SET_LOGGED_REMOTE_NOT_HELD]), as their live reps go to 0 under them. A Work-In rotation
+     * the lifter taps Next ([SET_LOGGED_REMOTE_LAST_STEP] on the last step: Finish). The lifter is
+     * told at once (that message if the lifter shown next is one the step is held for, else
+     * [SET_LOGGED_REMOTE_NOT_HELD]), as their live reps go to 0 under them, unless the kiosk is locked. A Work-In rotation
      * that is due then goes through [switchUser], like a profile tap (a newer one wins), with the partner's weight owed until the weight is off
      * ([applyWorkInWeight]).
      *
@@ -7078,7 +7081,11 @@ class SwonalRepository(
                 if (shown) {
                     // Not a step the lifter came back to while it saved: theirs to log again.
                     if (ui.routineSteps.isNotEmpty() && consumed) {
-                        holdStepAsLogged(ui.routineSteps, ui.currentStepIdx, ui.activeExerciseId, lifterId, changeSeqAtLog, SET_LOGGED_REMOTE)
+                        val lastStep = ui.currentStepIdx == ui.routineSteps.lastIndex
+                        holdStepAsLogged(
+                            ui.routineSteps, ui.currentStepIdx, ui.activeExerciseId, lifterId, changeSeqAtLog,
+                            if (lastStep) SET_LOGGED_REMOTE_LAST_STEP else SET_LOGGED_REMOTE
+                        )
                     }
                     if (consumed) countCommittedSet(setKeyOf(ui))
                     frameAtLog = _telemetryFlow.value
@@ -7099,7 +7106,12 @@ class SwonalRepository(
                     cancelAutoCompleteLocked()
                     resetSetRepsLocked()
                     resetGen = setRepTracker.generation
-                    endedMessage = if (loggedAwaitingAdvance?.isShownFor(ui, lifterId) == true) SET_LOGGED_REMOTE else SET_LOGGED_REMOTE_NOT_HELD
+                    // The held step's wording only for a lifter it is held for: the one who logged, or
+                    // a Work-In rotation's partner who logged it already (back to the first lifter once
+                    // everyone has). A partner still to lift there has their own set to do.
+                    val held = loggedAwaitingAdvance?.takeIf { it.isShownFor(ui, lifterId) }
+                    val shownNext = saved.partnerRotation?.rotatedToUserId ?: lifterId
+                    endedMessage = held?.takeIf { shownNext in it.userIds }?.message ?: SET_LOGGED_REMOTE_NOT_HELD
                 }
             }
             afterRemoteLogResetForTest?.invoke()
@@ -7118,10 +7130,15 @@ class SwonalRepository(
             logSetMutex.unlock()
         }
         // Told at once, not only when the lifter next taps Log Set: the reps they were lifting just
-        // went to 0. With a Work-In rotation due, the partner is shown next and has their own set to
-        // do there, so not "Tap Next" (if it doesn't apply, a Log Set tap still says the step is held).
-        endedMessage?.let {
-            _effectsFlow.tryEmit(KioskEffect.ShowMessage(if (resp.partnerRotation != null) SET_LOGGED_REMOTE_NOT_HELD else it))
+        // went to 0. Not while the kiosk is locked (a Log Set tap after unlocking still says the step
+        // is held), and the held step's wording only while that step is still shown.
+        endedMessage?.let { msg ->
+            val ui = _uiStateFlow.value
+            if (!ui.authRequired) {
+                val stillOnStep = ui.routineSteps === stepsAtLog && ui.currentStepIdx == idxAtLog && ui.activeExerciseId == exerciseId
+                val told = if (msg == SET_LOGGED_REMOTE_NOT_HELD || stillOnStep) msg else SET_LOGGED_REMOTE_NOT_HELD
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage(told))
+            }
         }
         // The saved set (rest timer, history) reaches the kiosk's state before a rotation's switch
         // publishes the next lifter: a refresh read before that switch and applied after it would
