@@ -1107,14 +1107,18 @@ const PUBLIC_USER_SELECT = {
       // Only an unfinished session is marked finished. A Finish retried after a lost reply (or a second
       // browser's Finish) then does not post the finished workout to Home Assistant and Nostr a second time.
       // One conditional write also settles two Finishes that arrive together, so exactly one of them does the work.
+      // Read first: a read that fails then fails before anything is marked, so a retry still posts the workout. The
+      // call that marks it posts what it read, with the time it wrote; one that didn't reads the row as it is now.
+      const before = await prisma.workoutSession.findUniqueOrThrow({ where: { id: req.params.id }, include });
+      const completedAt = new Date();
       const marked = await prisma.workoutSession.updateMany({
         where: { id: req.params.id, completedAt: null },
-        data: { completedAt: new Date() },
+        data: { completedAt },
       });
-      const completed = await prisma.workoutSession.findUniqueOrThrow({
-        where: { id: req.params.id },
-        include,
-      });
+      const completed =
+        marked.count === 1
+          ? { ...before, completedAt }
+          : await prisma.workoutSession.findUniqueOrThrow({ where: { id: req.params.id }, include });
       // The workout shown ends only if it is the one finished, whether this call marked it or it was already
       // marked (a kiosk sync can mark it without ending it here). Finishing an older, unfinished workout leaves
       // a workout started since active, with its rest timer.

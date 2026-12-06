@@ -76,6 +76,24 @@ describe('Finishing a workout', () => {
     expect(publishWorkout).toHaveBeenCalledTimes(1);
   });
 
+  it('a finish whose read fails marks nothing, so its retry still posts the workout', async () => {
+    const id = await newSession();
+    // The delegate's own method, bound: Prisma's model delegates don't survive a spy's restore.
+    const delegate = prisma.workoutSession;
+    const original = delegate.findUniqueOrThrow.bind(delegate) as typeof delegate.findUniqueOrThrow;
+    const read = vi.spyOn(delegate, 'findUniqueOrThrow').mockRejectedValueOnce(new Error('database busy'));
+    try {
+      expect((await finish(id)).status).toBe(500);
+    } finally {
+      read.mockImplementation(original);
+    }
+    expect((await prisma.workoutSession.findUnique({ where: { id } }))?.completedAt).toBeNull();
+
+    expect((await finish(id)).status).toBe(200);
+    expect(completedEvents()).toHaveLength(1);
+    expect(publishWorkout).toHaveBeenCalledTimes(1);
+  });
+
   it('a late finish of an old workout leaves the workout started since active', async () => {
     const oldId = await newSession();
     expect((await finish(oldId)).status).toBe(200);
