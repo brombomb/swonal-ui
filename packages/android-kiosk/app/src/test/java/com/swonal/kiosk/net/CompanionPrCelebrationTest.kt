@@ -3,6 +3,8 @@ package com.swonal.kiosk.net
 import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.db.ExerciseCatalog
+import com.swonal.kiosk.db.history.prEventsForSession
+import com.swonal.kiosk.model.PrHit
 import com.swonal.kiosk.model.WsInboundMessage
 import com.swonal.kiosk.ui.history.PrCelebration
 import androidx.sqlite.execSQL
@@ -84,6 +86,10 @@ class CompanionPrCelebrationTest {
         }
     }
 
+    /** The PRs (not first sets) the PR log holds for workout [sessionId]: what its summary lists. */
+    private suspend fun workoutPrs(repo: SwonalRepository, sessionId: String) =
+        repo.localDb.prEventsForSession(sessionId).filterNot { it.isFirst }
+
     @Test
     fun `companion sets get the first-time note, then a PR celebration that joins the summary`() {
         val tempDir = Files.createTempDirectory("swonal-companion-pr-test-").toFile()
@@ -134,15 +140,14 @@ class CompanionPrCelebrationTest {
                 assertEquals("New PR for Alex!", pr.headline)
                 assertEquals("Bench Press · 110 lb × 8 · +10 lb", pr.detail)
 
-                val hits = repo.uiStateFlow.value.sessionPrHits
-                assertEquals(listOf("Bench Press" to alex), hits.map { it.exerciseName to it.userId })
+                assertEquals(listOf(bench to alex), workoutPrs(repo, session.id).map { it.exerciseId to it.userId })
                 assertTrue(effects.none { it is KioskEffect.ShowMessage })
 
                 // Locked kiosk: nothing shown or announced, but the PR still joins the workout's summary.
                 val shown = celebrations().size
                 log(alex, 120.0, 8, locked = true)
                 assertEquals(shown, celebrations().size)
-                assertEquals(2, repo.uiStateFlow.value.sessionPrHits.size)
+                assertEquals(2, workoutPrs(repo, session.id).size)
 
                 // The router's path: unlocked throughout, the PR celebrates ...
                 var lockedNow = false
@@ -165,7 +170,7 @@ class CompanionPrCelebrationTest {
                 // though the PR still joins the summary.
                 logViaRouter(130.0, lockDuringWrite = true)
                 assertEquals(beforeRouter + 1, celebrations().size)
-                assertEquals(4, repo.uiStateFlow.value.sessionPrHits.size)
+                assertEquals(4, workoutPrs(repo, session.id).size)
                 lockedNow = false
 
                 // A heavier set added to an older, non-active workout: no overlay, not in this summary.
@@ -179,7 +184,7 @@ class CompanionPrCelebrationTest {
                 repo.refreshAppState()
                 repo.noteSetLoggedElsewhere(backDated, kioskLocked = false)
                 assertEquals(before, celebrations().size)
-                assertEquals(4, repo.uiStateFlow.value.sessionPrHits.size)
+                assertEquals(4, workoutPrs(repo, session.id).size)
             }
         } finally {
             collector.cancel()
@@ -235,8 +240,7 @@ class CompanionPrCelebrationTest {
                 val summary = effects.filterIsInstance<KioskEffect.ShowWorkoutSummary>().single()
                 assertEquals(session.id, summary.session.id)
                 assertEquals(listOf("Bench Press"), summary.prHits.map { it.exerciseName })
-                // Not carried into whatever comes next, and no overlay for a workout already finished.
-                assertTrue(repo.uiStateFlow.value.sessionPrHits.isEmpty())
+                // No overlay for a workout already finished.
                 assertTrue(effects.none { it is KioskEffect.CelebratePr && it.event is PrCelebration.Celebrate })
             }
         } finally {
@@ -399,6 +403,7 @@ class CompanionPrCelebrationTest {
             repo.afterRemoteFinishCommitForTest = null
             repo.beforePutBackUiForTest = null
             repo.afterFinishWorkoutForTest = null
+            repo.completedPrHitsForTest = null
             collector.cancel()
             scope.cancel()
             tempDir.deleteRecursively()
@@ -488,5 +493,52 @@ class CompanionPrCelebrationTest {
             val summary = kioskFinish()
             assertEquals(sessionId, summary.session.id)
             assertEquals(listOf("Bench Press"), summary.prHits.map { it.exerciseName })
+        }
+
+    @Test
+    fun `a companion PR saved just before the kiosk's Finish takes its summary is in it`() =
+        withWorkout("finish-before-callback") {
+            // The set and its PR are committed; the kiosk's Finish runs before the router's callback.
+            var summary: KioskEffect.ShowWorkoutSummary? = null
+            repo.logSetFromCompanion({ false }) { afterSave ->
+                val res = repo.localEngine.logSet(sessionId = sessionId, userId = alex, exerciseId = bench,
+                    setNumber = 1, mode = "standard", weightLb = 110.0, repsCompleted = 8, restSeconds = 0)
+                assertTrue(res.newPr)
+                summary = kioskFinish()
+                afterSave(res)
+                repo.refreshAppState()
+                Result.success(res)
+            }.getOrThrow()
+            assertEquals(sessionId, summary!!.session.id)
+            assertEquals(listOf("Bench Press"), summary!!.prHits.map { it.exerciseName })
+        }
+
+    @Test
+    fun `a companion PR saved just before a client's Finish completes the workout is published with it`() =
+        withWorkout("remote-finish-before-callback") {
+            val published = CompletableDeferred<List<PrHit>>()
+            repo.completedPrHitsForTest = { id, hits -> if (id == sessionId) published.complete(hits) }
+            // The set and its PR are committed; a client's Finish completes the workout before the router's callback.
+            repo.logSetFromCompanion({ false }) { afterSave ->
+                val res = repo.localEngine.logSet(sessionId = sessionId, userId = alex, exerciseId = bench,
+                    setNumber = 1, mode = "standard", weightLb = 110.0, repsCompleted = 8, restSeconds = 0)
+                assertTrue(res.newPr)
+                val done = repo.completeSessionUnlessLoaded(sessionId)
+                assertTrue(done is SwonalRepository.RemoteFinish.Completed, "the client's Finish: $done")
+                afterSave(res)
+                repo.refreshAppState()
+                Result.success(res)
+            }.getOrThrow()
+            assertEquals(listOf("Bench Press" to alex), withTimeout(10_000) { published.await() }.map { it.exerciseName to it.userId })
+        }
+
+    @Test
+    fun `the kiosk's Finish publishes the workout's PRs`() =
+        withWorkout("kiosk-finish-publish") {
+            val published = CompletableDeferred<List<PrHit>>()
+            repo.completedPrHitsForTest = { id, hits -> if (id == sessionId) published.complete(hits) }
+            assertTrue(companionSet(110.0).newPr)
+            assertEquals(listOf("Bench Press"), kioskFinish().prHits.map { it.exerciseName })
+            assertEquals(listOf("Bench Press"), withTimeout(10_000) { published.await() }.map { it.exerciseName })
         }
 }

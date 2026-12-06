@@ -5,6 +5,7 @@ import com.swonal.kiosk.audio.SwonalSoundEngine
 import com.swonal.kiosk.db.ExerciseCatalog
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.countDirtySyncRows
+import com.swonal.kiosk.db.history.prEventsForSession
 import com.swonal.kiosk.engine.LocalAiCoachEngine
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.integrations.LocalHomeAssistantClient
@@ -90,11 +91,6 @@ data class KioskUiState(
     val prsUserId: String? = null,
     val overloadSuggestion: OverloadSuggestion? = null,
     val lastPrBanner: String? = null,
-    /**
-     * PRs of the open workouts, each with its [PrHit.sessionId]: a finish takes only its own
-     * workout's, so one put back or still being finished keeps them, and none carry into the next.
-     */
-    val sessionPrHits: List<PrHit> = emptyList(),
     val safetyEvent: SafetyEvent? = null,
     val restSecondsRemaining: Int = 0,
     val showDemoPip: Boolean = true,
@@ -484,12 +480,14 @@ class SwonalRepository(
     }
 
     private fun handleLocalSessionCompleted(completed: WorkoutSession) {
-        val sessionPrHits = _uiStateFlow.value.sessionPrHits.filter { it.sessionId == completed.id }
-        // Partner mode: publish only the completing lifter's own PRs, as with their sets.
-        val prLabels = sessionPrHits.ownedBy(completed.userId).map {
-            "${it.exerciseName}: ${round(it.oneRepMaxEst).toInt()} lb 1RM"
-        }
         scope.launch {
+            // Read once its completion is saved: every set saved to it by then is in it.
+            val sessionPrHits = workoutPrHits(completed.id)
+            completedPrHitsForTest?.invoke(completed.id, sessionPrHits)
+            // Partner mode: publish only the completing lifter's own PRs, as with their sets.
+            val prLabels = sessionPrHits.ownedBy(completed.userId).map {
+                "${it.exerciseName}: ${round(it.oneRepMaxEst).toInt()} lb 1RM"
+            }
             runCatching { localNostr.publishWorkout(completed, prLabels) }
             runCatching {
                 localHaClient.publishEvent("workout_completed", workoutCompletedHaPayload(completed, sessionPrHits))
@@ -499,6 +497,22 @@ class SwonalRepository(
             }
         }
     }
+
+    /**
+     * The PRs set in workout [sessionId], from the PR log (`pr_events`): those of every set saved to it,
+     * the kiosk's own or a client's, each with its lifter. Empty if the read fails.
+     */
+    private suspend fun workoutPrHits(sessionId: String): List<PrHit> = runCatching {
+        val names = _uiStateFlow.value.exercises.associate { it.id to it.name }
+        localDb.prEventsForSession(sessionId).filterNot { it.isFirst }.mapNotNull { ev ->
+            val name = names[ev.exerciseId] ?: localDb.getExerciseById(ev.exerciseId)?.name ?: return@mapNotNull null
+            PrHit(name, Units.estimateEpley1Rm(ev.weightLb, ev.reps), ev.weightLb, ev.reps, userId = ev.userId, sessionId = sessionId)
+        }
+    }.getOrDefault(emptyList())
+
+    /** Unit tests only: the PRs a completed workout publishes ([handleLocalSessionCompleted]). */
+    @Volatile
+    internal var completedPrHitsForTest: ((sessionId: String, hits: List<PrHit>) -> Unit)? = null
 
     fun emitLocalBroadcast(type: String, extra: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {}) {
         val obj = buildJsonObject {
@@ -5935,7 +5949,6 @@ class SwonalRepository(
                             routineSteps = steps,
                             currentStepIdx = 0,
                             activeExerciseId = step0.exerciseId,
-                            sessionPrHits = emptyList(),
                             sessionState = if (prepared != null) {
                                 it.sessionState.copy(activeUserId = uid, activeSessionId = prepared.session.id)
                             } else it.sessionState.copy(activeUserId = uid)
@@ -6795,16 +6808,7 @@ class SwonalRepository(
             if (resp.newPr) {
                 _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.PERSONAL_RECORD))
                 duckMusicForCue(1800)
-                // The weight the set was logged at (a confirmed prompt's lift, see logSet above)
-                val loggedWeightLb = prompted?.weightLb ?: telemetry.targetWeightLb
-                val est1Rm = Units.estimateEpley1Rm(loggedWeightLb, reps)
-                val hit = PrHit(exercise.name, est1Rm, loggedWeightLb, reps, userId = user.id, sessionId = resp.setLog.sessionId)
-                _uiStateFlow.update {
-                    it.copy(
-                        lastPrBanner = exercise.name,
-                        sessionPrHits = it.sessionPrHits + hit
-                    )
-                }
+                _uiStateFlow.update { it.copy(lastPrBanner = exercise.name) }
                 prBannerJob?.cancel()
                 prBannerJob = scope.launch {
                     delay(5000L)
@@ -7647,9 +7651,6 @@ class SwonalRepository(
             // Done with this session: its entry goes, unless a later finish of it holds it now.
             synchronized(telemetryLock) {
                 if (remoteFinishSeqs[sessionId]?.seq == mySeq) remoteFinishSeqs.remove(sessionId)
-                // Saved: its PRs went out with its completion and belong to no summary now. Not put
-                // back or still open: they stay, for whichever finish completes it.
-                if (saved) _uiStateFlow.update { st -> st.copy(sessionPrHits = st.sessionPrHits.filterNot { it.sessionId == sessionId }) }
             }
         }
     }
@@ -7700,7 +7701,6 @@ class SwonalRepository(
         // stands): completing the old session below can no longer clear it. The free-lift
         // attachment resolves for the lifter active at that moment.
         var sessionId: String? = null
-        var prHits: List<PrHit> = emptyList()
         val left = synchronized(telemetryLock) {
             val cur = _uiStateFlow.value
             if (expectedStep != null) {
@@ -7715,8 +7715,6 @@ class SwonalRepository(
             // A remote finish's put-back now yields to this one, of whichever session ([completeSessionUnlessLoaded]).
             finishEpoch++
             sessionId = expectedSessionId ?: cur.sessionState.activeSessionId
-            // Only this workout's PRs: another's (one a client is still finishing) stays with it.
-            prHits = cur.sessionPrHits.filter { it.sessionId == sessionId }
             val wasInRoutine = cur.routineSteps.isNotEmpty()
             // What the step shown had (a pick made on it included), to tell whether leaving changes it.
             val shownAttachment = cur.activeExercise?.let { attachmentOwedFor(it, cur) }
@@ -7734,7 +7732,6 @@ class SwonalRepository(
                     activeTemplateName = null,
                     routineSteps = emptyList(),
                     currentStepIdx = 0,
-                    sessionPrHits = it.sessionPrHits.filterNot { hit -> hit.sessionId == sessionId },
                     sessionState = it.sessionState.copy(activeSessionId = null, restTimerEndsAt = null)
                 )
             }
@@ -7783,7 +7780,8 @@ class SwonalRepository(
                     }
                 }
             }
-            _effectsFlow.tryEmit(KioskEffect.ShowWorkoutSummary.forOwner(completed, prHits))
+            // Its PRs, read once its completion is saved: those of every set saved to it by then.
+            _effectsFlow.tryEmit(KioskEffect.ShowWorkoutSummary.forOwner(completed, workoutPrHits(completed.id)))
         }
         afterFinishWorkoutForTest?.invoke()
     }
@@ -8045,11 +8043,11 @@ class SwonalRepository(
 
     /**
      * PR 13: a set logged outside the kiosk's own Complete Set path (the companion, through the
-     * embedded API) gets the same celebration or "First time!" note, and a PR of the active workout
-     * joins its summary list. The kiosk's own path does this in its set logging, so each set
-     * celebrates once. [kioskLocked] is the lock state from before the caller refreshed app state
-     * (a refresh clears it): a locked kiosk shows and announces nothing, but the PR still joins the
-     * summary list. MainActivity checks the lock again where the effect is shown.
+     * embedded API) gets the same celebration or "First time!" note. The kiosk's own path does this
+     * in its set logging, so each set celebrates once. [kioskLocked] is the lock state from before
+     * the caller refreshed app state (a refresh clears it): a locked kiosk shows and announces
+     * nothing. A workout's summary reads its PRs from the PR log, so a locked kiosk's PR is in it
+     * too. MainActivity checks the lock again where the effect is shown.
      */
     suspend fun logSetFromCompanion(
         log: suspend (afterSave: (SetLogResponse) -> Unit) -> Result<SetLogResponse>
@@ -8060,8 +8058,7 @@ class SwonalRepository(
      * calling `afterSave` with the saved set right after the save, and refreshes app state), then
      * [noteSetLoggedElsewhere] for a set it saved. The kiosk counts as locked if [kioskLocked] is
      * true before the set is logged or right after the save (a lock that engaged during the write).
-     * Both reads come before the refresh, which clears the flag. A PR joins the workout's summary
-     * list at `afterSave` too: a Finish tapped during the refresh takes the list with it.
+     * Both reads come before the refresh, which clears the flag.
      */
     internal suspend fun logSetFromCompanion(
         kioskLocked: () -> Boolean,
@@ -8069,20 +8066,13 @@ class SwonalRepository(
     ): Result<SetLogResponse> {
         val lockedBefore = kioskLocked()
         var lockedAfterSave = false
-        var prRecorded = false
-        val result = log { saved ->
-            lockedAfterSave = kioskLocked()
-            addSessionPrHit(saved)
-            prRecorded = true
-        }
-        result.onSuccess { noteSetLoggedElsewhere(it, lockedBefore || lockedAfterSave, prRecorded) }
+        val result = log { lockedAfterSave = kioskLocked() }
+        result.onSuccess { noteSetLoggedElsewhere(it, lockedBefore || lockedAfterSave) }
         return result
     }
 
-    /** [prRecorded]: the PR has joined the summary list already ([addSessionPrHit]). */
-    fun noteSetLoggedElsewhere(resp: SetLogResponse, kioskLocked: Boolean, prRecorded: Boolean = false) {
+    fun noteSetLoggedElsewhere(resp: SetLogResponse, kioskLocked: Boolean) {
         if (!resp.newPr && !resp.firstTime) return
-        if (!prRecorded) addSessionPrHit(resp)
         if (kioskLocked) return
         val ui = _uiStateFlow.value
         val set = resp.setLog
@@ -8094,33 +8084,6 @@ class SwonalRepository(
         val accessory = exercise?.accessory ?: set.exercise?.accessory
         celebrationFor(ui, lifter, exerciseName, accessory, set.weightLb, set.repsCompleted, resp)?.let {
             _effectsFlow.tryEmit(KioskEffect.CelebratePr(it))
-        }
-    }
-
-    /**
-     * A companion-logged PR joins the summary list for its workout, if that workout is still open
-     * here: shown, active in the engine, or being finished by a client ([remoteFinishSeqs]).
-     */
-    private fun addSessionPrHit(resp: SetLogResponse) {
-        if (!resp.newPr) return
-        val ui = _uiStateFlow.value
-        val set = resp.setLog
-        if (ui.users.none { it.id == set.userId }) return
-        val exerciseName = ui.exercises.firstOrNull { it.id == set.exerciseId }?.name ?: set.exercise?.name ?: return
-        val hit = PrHit(
-            exerciseName, Units.estimateEpley1Rm(set.weightLb, set.repsCompleted), set.weightLb,
-            set.repsCompleted, userId = set.userId, sessionId = set.sessionId
-        )
-        // Under telemetryLock, where a Finish takes its workout and that workout's PRs: the PR is in
-        // what the kiosk's Finish takes, or (that workout finished) left out. A client's finish keeps
-        // the workout open here until its completion is saved, so a PR saved meanwhile stays with
-        // the workout if the write fails and it is put back. The engine's state lock nests inside.
-        synchronized(telemetryLock) {
-            val open = remoteFinishSeqs.containsKey(set.sessionId) ||
-                localEngine.getSessionState().activeSessionId == set.sessionId
-            _uiStateFlow.update {
-                if (open || it.sessionState.activeSessionId == set.sessionId) it.copy(sessionPrHits = it.sessionPrHits + hit) else it
-            }
         }
     }
 
