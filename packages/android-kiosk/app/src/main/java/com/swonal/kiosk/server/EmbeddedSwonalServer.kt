@@ -725,7 +725,12 @@ class EmbeddedSwonalServer(
                 replies.close()
                 sockets.remove(this)
                 scope.launch {
-                    runCatching { close(WebSocketFrame.CloseCode.PolicyViolation, "Too many unread replies", false) }
+                    // Not close(): NanoWSD 2.3.1 sends its close frame through the synchronized sendFrame, whose lock a
+                    // send blocked on this client's full socket holds, so it could wait forever. Closing the handshake's
+                    // input stream (the socket's own, as NanoWSD's doClose does first, with no lock) closes the socket:
+                    // the blocked send fails, and the reader's failed read ends the connection through onClose, as any
+                    // disconnect does. A client that isn't reading couldn't have read a close frame anyway.
+                    runCatching { handshakeRequest.inputStream.close() }
                 }
             }
         }
