@@ -309,6 +309,12 @@ would never reach the server or other devices.
   - Server reads (REST sessions and overload, CSV/JSON exports, MCP, AI coach) skip deleted sets and
     workouts; REST refuses to add a set to or complete a deleted workout. Sync pull and the restore
     bundle still return deleted rows, with their marks, so every device learns of a deletion.
+- **Edits vs the workout in progress (15).** An edit reads the workouts in progress inside its
+  transaction and holds them still until the write is done: the engine changes its active workout
+  only under the same guard (`ActiveWorkoutGuard`). A workout start holds the workout it may put
+  back if the start doesn't apply; putting it back is one guarded step that brings it back if a pull
+  deleted it meanwhile. A start switches the lifter only together with
+  activating its workout, so a refused start changes nothing. Edit dialogs close themselves and History when weight engages.
 - **Testing.** Data PRs are covered by JVM unit tests (the kiosk DB runs on JVM SQLite). UI PRs
   have no automated UI tests in this repo, so each needs a check on a real kiosk.
 - **Follow `AGENTS.md`.** In particular the WEIGHT OFF rule: every History screen and dialog

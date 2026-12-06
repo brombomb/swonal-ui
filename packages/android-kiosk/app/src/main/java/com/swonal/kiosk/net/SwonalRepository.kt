@@ -7,6 +7,8 @@ import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.countDirtySyncRows
 import com.swonal.kiosk.engine.LocalAiCoachEngine
 import com.swonal.kiosk.engine.LocalWorkoutEngine
+import com.swonal.kiosk.engine.ActiveWorkoutGuard
+import com.swonal.kiosk.engine.holdWorkout
 import com.swonal.kiosk.integrations.LocalHomeAssistantClient
 import com.swonal.kiosk.model.*
 import com.swonal.kiosk.music.LocalLanMusicProviders
@@ -22,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -503,6 +506,24 @@ class SwonalRepository(
 
     fun emitRawLocalBroadcast(jsonText: String) {
         _wsBroadcastFlow.tryEmit(jsonText)
+    }
+
+    /**
+     * After a History edit or undo (ui/history/HistoryEditor.kt): the shown lifter's PR badge,
+     * recent workouts and overload hint read the changed sets, and the changed rows sync.
+     */
+    suspend fun refreshAfterHistoryEdit() {
+        notifyDirtySync()
+        val uid = _uiStateFlow.value.activeUser?.id ?: return
+        // Checked inside each update, against the state it replaces, and the records published with
+        // their lifter (as refreshUserScopedData does): a lifter shown meanwhile never gets uid's.
+        runCatching { localEngine.getPrs(uid) }.onSuccess { prs ->
+            _uiStateFlow.update { if (it.activeUser?.id == uid) it.copy(prs = prs, prsUserId = uid) else it }
+        }
+        runCatching { localEngine.listSessions(uid) }.onSuccess { sessions ->
+            _uiStateFlow.update { if (it.activeUser?.id == uid) it.copy(recentSessions = sessions) else it }
+        }
+        _uiStateFlow.value.activeExercise?.id?.let { refreshOverload(uid, it) }
     }
 
     fun notifyDirtySync() {
@@ -1795,16 +1816,24 @@ class SwonalRepository(
         }
     }
 
+    /** Tests only: runs in [refreshOverload] once the hint for exerciseId is read, before it is shown. */
+    @Volatile
+    internal var afterOverloadReadForTest: (suspend (exerciseId: String) -> Unit)? = null
+
     private suspend fun refreshOverload(userId: String, exerciseId: String) {
-        runCatching { localEngine.getOverloadSuggestion(userId, exerciseId, _uiStateFlow.value.weightLimits) }
+        val read = runCatching { localEngine.getOverloadSuggestion(userId, exerciseId, _uiStateFlow.value.weightLimits) }
+        afterOverloadReadForTest?.invoke(exerciseId)
+        // Shown only while its lifter and exercise still are (checked against the state each update
+        // replaces): a late read for the exercise left meanwhile never replaces the new one's hint.
+        read
             .onSuccess { sug ->
-                if (_uiStateFlow.value.activeUser?.id == userId) {
-                    _uiStateFlow.update { it.copy(overloadSuggestion = sug) }
+                _uiStateFlow.update {
+                    if (it.activeUser?.id == userId && it.activeExercise?.id == exerciseId) it.copy(overloadSuggestion = sug) else it
                 }
             }
             .onFailure {
-                if (_uiStateFlow.value.activeUser?.id == userId) {
-                    _uiStateFlow.update { it.copy(overloadSuggestion = null) }
+                _uiStateFlow.update {
+                    if (it.activeUser?.id == userId && it.activeExercise?.id == exerciseId) it.copy(overloadSuggestion = null) else it
                 }
             }
     }
@@ -5505,11 +5534,19 @@ class SwonalRepository(
      */
     internal fun updateUserInState(updated: User) {
         // Noted before the copy reaches the screen, so a refresh whose read began earlier sees it.
-        val seq = userSaveSeq.incrementAndGet()
-        synchronized(userSavedAtSeq) { userSavedAtSeq[updated.id] = seq }
+        noteUserSaved(updated.id, userSaveSeq.incrementAndGet())
         _uiStateFlow.update { st ->
             st.copy(users = st.users.map { if (it.id == updated.id && !isNewerRevision(it, updated)) updated else it })
         }
+    }
+
+    /**
+     * Notes [seq] as [userId]'s latest published save. Two saves of one profile can reach here in
+     * either order (they run on the IO scope), so the higher sequence is kept: a late callback
+     * lowering it would hide the newer save from a refresh whose mark falls between the two.
+     */
+    internal fun noteUserSaved(userId: String, seq: Long) {
+        synchronized(userSavedAtSeq) { userSavedAtSeq[userId] = maxOf(userSavedAtSeq[userId] ?: 0L, seq) }
     }
 
     internal fun userSaveMark(): Long = userSaveSeq.get()
@@ -7514,27 +7551,52 @@ class SwonalRepository(
      */
     suspend fun completeSessionUnlessLoaded(sessionId: String): RemoteFinish {
         var mySeq = 0L
+        // The workout this finish completes, held from before it stops being active (under
+        // telemetryLock), as the kiosk's Finish does: History can't delete or edit it until the finish
+        // ends, and a pull treats it as in progress until its completion commits.
+        var finishHold: ActiveWorkoutGuard.Hold? = null
+        var sessionHeld = false
         val refusal = synchronized(telemetryLock) {
             if (isShownSession(sessionId)) remoteChangeRefusal()?.let { return@synchronized it }
-            // Every finish of this session that goes ahead counts, even once it is no longer shown:
-            // a second finish of it (a phone retrying) finds it already taken and must still stop
-            // the first one's put-back. A finish of another session never does.
-            mySeq = ++remoteFinishSeq
-            val earlier = remoteFinishSeqs[sessionId]
             var uiHad = false
-            _uiStateFlow.update {
-                if (it.sessionState.activeSessionId != sessionId) return@update it
-                uiHad = true
-                it.copy(sessionState = it.sessionState.copy(activeSessionId = null))
-            }
-            val engineTook = localEngine.takeActiveSessionIf(sessionId)
-            // Found nothing to take because an earlier finish of it, still in progress, took it: carry
-            // on what that one took (and its epoch), or both writes failing would leave the open
-            // workout active nowhere. The earlier one no longer puts back.
-            remoteFinishSeqs[sessionId] = if (engineTook == null && !uiHad && earlier != null) {
-                RemoteFinishOwner(mySeq, earlier.engineTook, earlier.uiHad, earlier.epoch)
-            } else {
-                RemoteFinishOwner(mySeq, engineTook, uiHad, finishEpoch)
+            var engineTook: LocalWorkoutEngine.TakenSession? = null
+            // Held, taken and (if nothing was taken) released in one step under the engine's state
+            // lock, where a pull reads the workouts in progress: a pull never sees a hold this finish
+            // drops. Nothing here suspends or waits for the database.
+            localEngine.withSessionStateLocked {
+                finishHold = localEngine.holdWorkout(sessionId)
+                localEngine.holdSession(sessionId)
+                sessionHeld = true
+                afterRemoteFinishHoldForTest?.invoke()
+                // Every finish of this session that goes ahead counts, even once it is no longer shown:
+                // a second finish of it (a phone retrying) finds it already taken and must still stop
+                // the first one's put-back. A finish of another session never does.
+                mySeq = ++remoteFinishSeq
+                val earlier = remoteFinishSeqs[sessionId]
+                _uiStateFlow.update {
+                    if (it.sessionState.activeSessionId != sessionId) return@update it
+                    uiHad = true
+                    it.copy(sessionState = it.sessionState.copy(activeSessionId = null))
+                }
+                engineTook = localEngine.takeActiveSessionIf(sessionId)
+                // Found nothing to take because an earlier finish of it, still in progress, took it: carry
+                // on what that one took (and its epoch), or both writes failing would leave the open
+                // workout active nowhere. The earlier one no longer puts back.
+                val owner = if (engineTook == null && !uiHad && earlier != null) {
+                    RemoteFinishOwner(mySeq, earlier.engineTook, earlier.uiHad, earlier.epoch)
+                } else {
+                    RemoteFinishOwner(mySeq, engineTook, uiHad, finishEpoch)
+                }
+                remoteFinishSeqs[sessionId] = owner
+                // Nothing active here was taken (a phone retrying a finish already done, or a workout
+                // active nowhere): nothing to keep safe, so nothing is held. Held, a pull would keep this
+                // kiosk's copy of it over a newer edit from another device and push that copy back.
+                if (owner.engineTook == null && !owner.uiHad) {
+                    finishHold?.release()
+                    finishHold = null
+                    localEngine.releaseSession(sessionId)
+                    sessionHeld = false
+                }
             }
             // The shown workout stops being the active one here, before the engine completes it, so
             // its completion hook will see it as not active and leave the set alone. Finishing it ends
@@ -7607,6 +7669,9 @@ class SwonalRepository(
                 // unfinished, or after the commit but before [onSaved], where putting the session back
                 // would be wrong.
                 withContext(NonCancellable) {
+                    // Once it commits, no hold makes it in progress for a pull any more, this one's
+                    // or another finish's of it (LocalWorkoutEngine.completeSession). History's hold
+                    // stays until the finish ends.
                     localEngine.completeSession(sessionId, onSaved = {
                         saved = true
                         // Saved: no finish of this session puts it back now, even one that carries on
@@ -7626,6 +7691,8 @@ class SwonalRepository(
         } finally {
             // Done with this session: its entry goes, unless a later finish of it holds it now.
             synchronized(telemetryLock) { if (remoteFinishSeqs[sessionId]?.seq == mySeq) remoteFinishSeqs.remove(sessionId) }
+            if (sessionHeld) localEngine.releaseSession(sessionId)
+            finishHold?.release()
         }
     }
 
@@ -7648,6 +7715,13 @@ class SwonalRepository(
     /** Unit tests only: runs at the start of a failed [completeSessionUnlessLoaded]'s put-back, before any lock. */
     @Volatile
     internal var beforePutBackForTest: (suspend () -> Unit)? = null
+
+    /**
+     * Unit tests only: runs in [completeSessionUnlessLoaded] right after it holds the workout, before
+     * it takes it (under telemetryLock and the engine's state lock).
+     */
+    @Volatile
+    internal var afterRemoteFinishHoldForTest: (() -> Unit)? = null
 
     /** Unit tests only: runs in [completeSessionUnlessLoaded] after its commit, before the engine completes the session. */
     @Volatile
@@ -7676,6 +7750,9 @@ class SwonalRepository(
         // attachment resolves for the lifter active at that moment.
         var sessionId: String? = null
         var prHits: List<PrHit> = emptyList()
+        // The workout this finish completes, held from when it is chosen (still active, under
+        // telemetryLock) until its completion is written: History can't delete it in between.
+        var finishHold: ActiveWorkoutGuard.Hold? = null
         val left = synchronized(telemetryLock) {
             val cur = _uiStateFlow.value
             if (expectedStep != null) {
@@ -7690,6 +7767,7 @@ class SwonalRepository(
             // A remote finish's put-back now yields to this one, of whichever session ([completeSessionUnlessLoaded]).
             finishEpoch++
             sessionId = expectedSessionId ?: cur.sessionState.activeSessionId
+            finishHold = localEngine.holdWorkout(sessionId)
             prHits = cur.sessionPrHits
             val wasInRoutine = cur.routineSteps.isNotEmpty()
             // What the step shown had (a pick made on it included), to tell whether leaving changes it.
@@ -7726,7 +7804,10 @@ class SwonalRepository(
             declareAccessory(freeLiftAttachment?.takeUnless { it.equals(shownAttachment, ignoreCase = true) })
             true
         }
-        if (!left) return
+        if (!left) {
+            finishHold?.release()
+            return
+        }
         cancelAutoComplete()
         val completed = try {
             disableWeight()
@@ -7735,6 +7816,7 @@ class SwonalRepository(
             // deleted it since; finishing brings it back in the same transaction.
             sessionId?.let { id -> runCatching { localEngine.completeSession(id, keepLive = true) }.getOrNull() }
         } finally {
+            finishHold?.release()
             // The routine is cleared now, so a later weight-off frame has no step to auto-log.
             synchronized(telemetryLock) {
                 autoCompleteTimer.discardReps()

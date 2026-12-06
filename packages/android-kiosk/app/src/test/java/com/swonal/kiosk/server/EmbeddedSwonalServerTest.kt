@@ -1,5 +1,7 @@
 package com.swonal.kiosk.server
 
+import com.swonal.kiosk.db.history.deleteHistoryWorkout
+import com.swonal.kiosk.engine.LocalWorkoutEngine
 import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.db.RestoreBundleDto

@@ -84,8 +84,18 @@ class LocalWorkoutEngine(
      */
     private var restTimerEdits = 0L
 
-    /** Orders the saves of the active lifter: see [persistCurrentActiveUser]. */
+    /**
+     * Orders the saves of the active lifter: see [persistCurrentActiveUser]. A workout start that
+     * switches the lifter saves it under this too (activateSessionIfLive). Taken before the DB lock.
+     */
     private val activeUserPersistMutex = Mutex()
+
+    /** Runs [block] ordered with every save of the active lifter ([persistCurrentActiveUser]). */
+    internal suspend fun <T> withActiveUserSaveOrder(block: suspend () -> T): T =
+        activeUserPersistMutex.withLock { block() }
+
+    /** Serializes active-workout changes with History edits (engine/HistoryEditing.kt). */
+    internal val activeWorkoutGuard = ActiveWorkoutGuard()
 
     @Volatile
     private var sessionState = SharedSessionState()
@@ -125,10 +135,15 @@ class LocalWorkoutEngine(
 
     fun getSessionState(): SharedSessionState = synchronized(stateLock) { sessionState }
 
+    /** Tests only: runs after [createSession] inserts its workout, before it activates it. */
+    @Volatile
+    internal var afterSessionCreatedForTest: (suspend (sessionId: String) -> Unit)? = null
+
     /**
      * Runs [block] with the session state while holding the lock every change to it takes (session
      * activation included), so whatever [block] does with that state lands before any later change.
-     * [block] must not suspend, block or take another lock; a caller may hold the repository's
+     * [block] must not suspend, block or take another lock (but this one again, or the holds' lock
+     * of [ActiveWorkoutGuard.hold], which comes after it); a caller may hold the repository's
      * telemetryLock (order: telemetryLock, then this lock).
      */
     fun <T> withSessionStateLocked(block: (SharedSessionState) -> T): T = synchronized(stateLock) { block(sessionState) }
@@ -219,8 +234,16 @@ class LocalWorkoutEngine(
      * weight and rep reset) must still run. The next lifter change saves again.
      */
     suspend fun persistCurrentActiveUser() = activeUserPersistMutex.withLock {
+        saveCurrentActiveUserUnordered(beforePersistActiveUserForTest)
+    }
+
+    /**
+     * [persistCurrentActiveUser]'s save, for a caller already in [withActiveUserSaveOrder]. Never
+     * throws for a failed write (only cancellation).
+     */
+    internal suspend fun saveCurrentActiveUserUnordered(beforeSave: (suspend () -> Unit)? = null) {
         try {
-            beforePersistActiveUserForTest?.invoke()
+            beforeSave?.invoke()
             val id = getSessionState().activeUserId
             if (id.isNotBlank()) db.setSetting(SETTING_ACTIVE_USER_ID, id)
         } catch (e: CancellationException) {
@@ -229,6 +252,24 @@ class LocalWorkoutEngine(
             runCatching { android.util.Log.w("LocalWorkoutEngine", "Active lifter not saved: ${t.message}", t) }
         }
     }
+
+    private fun SharedSessionState.withActiveUser(userId: String): SharedSessionState {
+        val idx = partnerUserIds.indexOf(userId).let { if (it >= 0) it else 0 }
+        return copy(activeUserId = userId, activePartnerIndex = idx)
+    }
+
+    /**
+     * Makes [sessionId] the active workout and, if given, [userId] the active lifter, in one state
+     * change under the guard: no one sees the lifter switched without the workout. The caller
+     * saves [userId] as the active lifter after it (see activateSessionIfLive).
+     */
+    internal fun activateWorkout(sessionId: String?, exerciseId: String?, userId: String?): SharedSessionState =
+        activeWorkoutGuard.activating {
+            updateSessionState {
+                val s = if (userId != null) withActiveUser(userId) else this
+                s.copy(activeSessionId = sessionId, activeExerciseId = exerciseId ?: s.activeExerciseId)
+            }
+        }
 
     fun setPartnerMode(enabled: Boolean, partnerUserIds: List<String>? = null): SharedSessionState {
         return updateSessionState {
@@ -253,11 +294,14 @@ class LocalWorkoutEngine(
     }
 
     fun setActiveSession(sessionId: String?, exerciseId: String? = null): SharedSessionState {
-        return updateSessionState {
-            copy(
-                activeSessionId = sessionId,
-                activeExerciseId = exerciseId ?: this.activeExerciseId
-            )
+        // Never between a History edit's in-progress check and its write.
+        return activeWorkoutGuard.activating {
+            updateSessionState {
+                copy(
+                    activeSessionId = sessionId,
+                    activeExerciseId = exerciseId ?: this.activeExerciseId
+                )
+            }
         }
     }
 
@@ -566,8 +610,10 @@ class LocalWorkoutEngine(
 
     suspend fun createSession(userId: String, templateId: String? = null): WorkoutSession {
         val sess = db.createSession(userId, templateId)
-        setActiveUser(userId)
-        setActiveSession(sess.id, null)
+        afterSessionCreatedForTest?.invoke(sess.id)
+        // Only if History hasn't deleted it meanwhile: a deleted workout is never made active. The
+        // lifter switches in the same step, so a refused start leaves the lifter as it was too.
+        if (!activateSessionIfLive(sess.id, userId = userId)) throw WorkoutDeletedException(sess.id)
         return sess
     }
 
@@ -595,13 +641,15 @@ class LocalWorkoutEngine(
      * Makes [prepared]'s session and lifter active in one publish, as [createSession] does with
      * [setActiveUser] and [setActiveSession]. Doesn't save the lifter for the next launch: call
      * [persistActiveUser] after it, outside the caller's lock. Doesn't suspend, so it can run under
-     * a caller's lock.
+     * a caller's lock. Never between a History edit's in-progress check and its write.
      */
     fun activatePreparedSession(prepared: PreparedSession): SharedSessionState =
-        updateSessionState {
-            val user = prepared.user ?: return@updateSessionState copy(activeSessionId = prepared.session.id)
-            val idx = partnerUserIds.indexOf(user.id).let { if (it >= 0) it else 0 }
-            copy(activeUserId = user.id, activePartnerIndex = idx, activeSessionId = prepared.session.id)
+        activeWorkoutGuard.activating {
+            updateSessionState {
+                val user = prepared.user ?: return@updateSessionState copy(activeSessionId = prepared.session.id)
+                val idx = partnerUserIds.indexOf(user.id).let { if (it >= 0) it else 0 }
+                copy(activeUserId = user.id, activePartnerIndex = idx, activeSessionId = prepared.session.id)
+            }
         }
 
     /**
@@ -791,13 +839,20 @@ class LocalWorkoutEngine(
         )
     }
 
-    /** Workouts being finished: no longer active, not yet completed (see [holdSession]). Guarded by [stateLock]. */
+    /** Workouts being finished, no longer active, and their hold counts (see [holdSession]). Guarded by [stateLock]. */
     private val heldSessionIds = HashMap<String, Int>()
 
     /**
-     * Marks [sessionId] as being finished, before it stops being active, until [releaseSession]:
-     * a pull treats it as in progress meanwhile, so it never edits or deletes its sets (history sync).
-     * Holds count, so overlapping finishes of one workout each release their own.
+     * Held workouts whose completion has committed ([completeSession]): no longer in progress, though
+     * a finish may still hold them. Each leaves with its last hold. Guarded by [stateLock].
+     */
+    private val completedHeldIds = HashSet<String>()
+
+    /**
+     * Marks [sessionId] as being finished, before it stops being active, until [releaseSession] or
+     * until its completion commits, whichever is first: a pull treats it as in progress meanwhile, so
+     * it never edits or deletes its sets (history sync). Holds count, so overlapping finishes of one
+     * workout each release their own; the first completion to commit ends every hold's effect at once.
      */
     fun holdSession(sessionId: String) = synchronized(stateLock) {
         heldSessionIds[sessionId] = (heldSessionIds[sessionId] ?: 0) + 1
@@ -805,12 +860,20 @@ class LocalWorkoutEngine(
 
     fun releaseSession(sessionId: String) = synchronized(stateLock) {
         val n = heldSessionIds[sessionId] ?: return@synchronized
-        if (n <= 1) heldSessionIds.remove(sessionId) else heldSessionIds[sessionId] = n - 1
+        if (n > 1) {
+            heldSessionIds[sessionId] = n - 1
+        } else {
+            heldSessionIds.remove(sessionId)
+            completedHeldIds.remove(sessionId)
+        }
     }
 
-    /** The active workout and every workout being finished: a pull never edits or deletes them. */
+    /**
+     * The active workout and every workout being finished and not yet completed: a pull never edits
+     * or deletes them.
+     */
     fun inProgressSessionIds(): Set<String> = synchronized(stateLock) {
-        heldSessionIds.keys.toMutableSet().apply { sessionState.activeSessionId?.let { add(it) } }
+        (heldSessionIds.keys - completedHeldIds).toMutableSet().apply { sessionState.activeSessionId?.let { add(it) } }
     }
 
     /**
@@ -888,10 +951,16 @@ class LocalWorkoutEngine(
      * Marks [sessionId] completed. [keepLive]: see [SwonalDatabase.markSessionCompleted] (finishing the
      * workout in progress). [onSaved] runs once the completion is saved, before the events and hooks
      * that follow it: a caller that left the session first can tell a failed write (put the session
-     * back) from a later step failing (the workout is finished, leave it so).
+     * back) from a later step failing (the workout is finished, leave it so). Once completed, it is
+     * no longer in progress for a pull, whichever finishes still hold it ([holdSession]): marked so
+     * under the database lock as the completion commits, so a pull's transaction runs wholly before
+     * (held) or after (complete), and none keeps this kiosk's copy over a newer edit from another
+     * device and pushes it back.
      */
     suspend fun completeSession(sessionId: String, keepLive: Boolean = false, onSaved: () -> Unit = {}): WorkoutSession? {
-        val completed = db.markSessionCompleted(sessionId, keepLive) ?: run {
+        val completed = db.markSessionCompleted(sessionId, keepLive, onCommitted = {
+            synchronized(stateLock) { if (sessionId in heldSessionIds) completedHeldIds += sessionId }
+        }) ?: run {
             // Missing or deleted: nothing to finish and no completion event or hook, but a stale
             // reference to it as the active workout is still dropped, and its current set with it.
             // Whether it was active is read in the same locked step as the clear, as below.
