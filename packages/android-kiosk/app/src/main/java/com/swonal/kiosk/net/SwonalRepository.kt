@@ -3534,9 +3534,13 @@ class SwonalRepository(
         return c.isShownBy(reported) && c.isShownBy(_telemetryFlow.value)
     }
 
-    /** The attachment the motor reports: the local link's latest frame, else the one shown. */
+    /**
+     * The attachment the daemon's own last frame reports, as [motorHasLoad] reads it: the local link's while it is
+     * up, else the last live one the server relayed. Never a frame the server replayed from its cache (it can
+     * predate a daemon restart) or one kept from a local socket that closed. Null if none.
+     */
     private fun motorReportedAccessory(): String? =
-        localDaemon.lastLocalTelemetry.value?.accessory ?: _telemetryFlow.value.accessory
+        (if (localDaemon.currentSocket() != null) localDaemon.lastLocalTelemetry.value else lastServerLiveFrame)?.accessory
 
     /**
      * Why a step load waits now, for its `owed` answer: the board link is down, the weight may be on, or
