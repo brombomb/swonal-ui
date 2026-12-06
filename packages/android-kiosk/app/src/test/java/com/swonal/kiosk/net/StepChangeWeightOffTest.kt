@@ -5420,7 +5420,7 @@ class StepChangeWeightOffTest {
                 assertEquals(emptyList<JsonObject>(), motorChanges())
 
                 // Left out (or null), they are the current ones, as before.
-                ws.send("""{"type":"step_load","id":"ok","weight_lb":40,"userId":null,"profile":null}""")
+                ws.send("""{"type":"step_load","id":"ok","weight_lb":40,"userId":null,"profile":null,"modifier_pct":null}""")
                 received.awaitStepLoad("ok", "sent")
             }
             assertEquals(listOf("set_weight:40.0!"), motorLog().filter { it.startsWith("set_weight") })
