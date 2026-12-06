@@ -499,10 +499,10 @@ class SwonalRepository(
     private fun handleLocalSessionCompleted(completed: WorkoutSession) {
         // The PRs of the sets its completion saved, read once: the kiosk's summary of it lists the same ones.
         val prRead = scope.async { workoutPrHits(completed) }
+        // Kept only for a workout whose summary the kiosk's Finish waits on: a client's completion
+        // of another one is never kept, so none can push it out.
         synchronized(completedPrReads) {
-            completedPrReads.add(completed to prRead)
-            // Completions no Finish takes (a client's) drop out, oldest first.
-            if (completedPrReads.size > MAX_UNTAKEN_PR_READS) completedPrReads.removeAt(0)
+            if (completed.id in summaryPendingIds) completedPrReads.add(completed to prRead)
         }
         scope.launch {
             val sessionPrHits = prRead.await()
@@ -544,21 +544,40 @@ class SwonalRepository(
     }
 
     /**
-     * Each completion's PR read ([handleLocalSessionCompleted]), kept until its summary takes it, by
-     * completion snapshot (the same object, not just the same workout). Guarded by itself.
+     * The PR reads ([handleLocalSessionCompleted]) of the completions of workouts in
+     * [summaryPendingIds], by completion snapshot (the same object, not just the same workout), until
+     * the summary takes its own. Guarded by itself, with [summaryPendingIds].
      */
     private val completedPrReads = ArrayList<Pair<WorkoutSession, Deferred<List<PrHit>>>>()
+
+    /** Workouts the kiosk's Finish is completing, whose summary will take its completion's PR read. */
+    private val summaryPendingIds = HashSet<String>()
+
+    /** The kiosk's Finish of [sessionId] is about to complete it: keep its completion's PR read. */
+    private fun awaitSummaryPrRead(sessionId: String) {
+        synchronized(completedPrReads) { summaryPendingIds.add(sessionId) }
+    }
+
+    /** No summary waits on [sessionId] any more: forget it and its kept reads (a retry's too). */
+    private fun dropSummaryPrReads(sessionId: String) {
+        synchronized(completedPrReads) {
+            summaryPendingIds.remove(sessionId)
+            val kept = completedPrReads.iterator()
+            while (kept.hasNext()) if (kept.next().first.id == sessionId) kept.remove()
+        }
+    }
 
     /**
      * [completed]'s PRs for the kiosk's summary: the read its own completion started, the one its
      * publish uses, so neither a History edit nor another completion (even a retry of this workout
      * that saw a later set) can make them disagree. A read of its own, against [completed]'s sets,
-     * only if that read is gone (dropped as one of the oldest untaken).
+     * only if that read wasn't kept (its completion ran without the Finish waiting on it).
      */
     private suspend fun completedWorkoutPrHits(completed: WorkoutSession): List<PrHit> {
         val read = synchronized(completedPrReads) {
-            val i = completedPrReads.indexOfFirst { it.first === completed }
-            if (i >= 0) completedPrReads.removeAt(i).second else null
+            val own = completedPrReads.firstOrNull { it.first === completed }?.second
+            dropSummaryPrReads(completed.id)
+            own
         } ?: return workoutPrHits(completed)
         return try {
             read.await()
@@ -8541,6 +8560,8 @@ class SwonalRepository(
         }
         cancelAutoComplete()
         val completed = try {
+            // Its summary takes the PR read its completion (below) starts.
+            sessionId?.let { awaitSummaryPrRead(it) }
             disableWeight()
             skipRestTimer()
             // keepLive: the engine already stopped calling it active (above), so a pull may have
@@ -8565,7 +8586,11 @@ class SwonalRepository(
         resetSetReps()
         // Its completion failed: the session left is put away. A started queued workout whose own
         // admission failed on it no longer waits for that session's admission (it stays queued).
-        if (completed == null) sessionId?.let { id -> synchronized(telemetryLock) { dropUnadmittedQueuedStartLocked(id) } }
+        if (completed == null) sessionId?.let { id ->
+            synchronized(telemetryLock) { dropUnadmittedQueuedStartLocked(id) }
+            // No summary for it: no PR read is kept for it.
+            dropSummaryPrReads(id)
+        }
         if (completed != null) {
             _uiStateFlow.value.activeUser?.id?.let { uid ->
                 runCatching { localEngine.listSessions(uid) }.onSuccess { sessions ->
@@ -9148,8 +9173,6 @@ class SwonalRepository(
         private const val MAX_ADMITTED_QUEUED_STARTS = 8
         /** How long a tap waits for a set log that is already running (it may be waiting for the weight to go off). */
         private const val LOG_SET_WAIT_MS = 10_000L
-        /** Completions' PR reads kept for a summary that may still take them ([completedPrReads]). */
-        private const val MAX_UNTAKEN_PR_READS = 8
         /** How long a reload of remembered settings waits for the queued saves before keeping the cache as it is. */
         private const val REMEMBERED_RELOAD_WAIT_MS = 5_000L
         /**

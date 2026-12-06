@@ -651,6 +651,34 @@ class CompanionPrCelebrationTest {
         }
 
     @Test
+    fun `many client completions and a History edit before the kiosk's summary leave it listing what the publish did`() =
+        withWorkout("many-completions") {
+            val published = CompletableDeferred<List<PrHit>>()
+            repo.completedPrHitsForTest = { id, hits -> if (id == sessionId) published.complete(hits) }
+            val pr = companionSet(110.0)
+            assertTrue(pr.newPr)
+            // Once the kiosk's Finish completed the workout and its publish read its PRs, clients
+            // complete nine other workouts, then History takes the PR set down to 90 lb.
+            var edited = false
+            repo.beforeSummaryPrReadForTest = { completed ->
+                if (completed.id == sessionId && !edited) {
+                    edited = true
+                    withTimeout(10_000) { published.await() }
+                    repeat(9) {
+                        val other = repo.localEngine.createSession(alex, null)
+                        assertTrue(repo.localEngine.completeSession(other.id) != null, "another workout did not complete")
+                    }
+                    repo.localDb.editHistorySet(pr.setLog.id, 90.0, null, activeSessionId = null)
+                }
+            }
+            val summary = kioskFinish()
+            repo.beforeSummaryPrReadForTest = null
+            assertTrue(edited, "the summary's hook did not run")
+            assertEquals(withTimeout(10_000) { published.await() }, summary.prHits)
+            assertEquals(listOf(110.0), summary.prHits.map { it.weightLb })
+        }
+
+    @Test
     fun `a summary's saved PRs don't repeat its workout's id and older saved ones still load`() =
         withWorkout("saved-summary") {
             assertTrue(companionSet(110.0).newPr)
