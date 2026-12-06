@@ -3454,7 +3454,8 @@ class SwonalRepository(
      * The newest step load wins: an earlier one still owing is told `superseded`. So does anything
      * newer for the motor: a weight of any kind (the kiosk's own Next, a +/- tap, Finish, another
      * client's weight: see [weightIntentSeq]), or an attachment picked by hand (the kiosk's or a
-     * Companion's). A lifter switch drops it (`dropped`); a weight given for a lifter is theirs only
+     * Companion's) when the attachment is all it still owes; with a weight still owed, the pick
+     * replaces only the attachment ([dropRemoteStepAttachmentLocked]). A lifter switch drops it (`dropped`); a weight given for a lifter is theirs only
      * ([lifterWeightSeq]). A weight the motor already shows, or an attachment it already reports,
      * isn't sent again.
      *
