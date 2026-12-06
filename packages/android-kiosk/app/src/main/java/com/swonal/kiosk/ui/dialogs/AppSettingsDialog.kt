@@ -488,9 +488,14 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         )
         liveDefaultRestTv = defRestValTv
         defRestRow.setOnClickListener {
+            // Safety: the picker would cover WEIGHT OFF (it also closes, with Settings, if weight engages while open).
+            if (repo.isWeightCurrentlyEngaged()) {
+                Toast.makeText(requireContext(), "Disengage weight before changing Default Rest", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
             val fm = parentFragmentManager
             if (!fm.isStateSaved && fm.findFragmentByTag("default_rest") == null) {
-                DefaultRestDialog().show(fm, "default_rest")
+                DefaultRestDialog.newInstance(cardUserId).show(fm, "default_rest")
             }
         }
         prefsCard.addView(defRestRow)

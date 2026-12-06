@@ -2747,20 +2747,26 @@ class SwonalRepository(
     /** Turns the active lifter's rest timer On or Off (Off: no countdown after a logged set). */
     fun setRestTimerEnabled(enabled: Boolean) = updateRestTimerPrefs(RestTimerEdit(enabled = enabled))
 
-    /** The active lifter's Default Rest: Free Lift's rest and a new builder block's rest (0 = none). */
-    fun setDefaultRestSec(seconds: Int) =
-        updateRestTimerPrefs(RestTimerEdit(defaultSec = RestTimerSettings.normalizeSeconds(seconds)))
+    /**
+     * The active lifter's Default Rest: Free Lift's rest and a new builder block's rest (0 = none).
+     * [forUserId]: the profile the picker was opened for; the choice is refused (false) unless it
+     * is still the active lifter, so it can't land on a lifter switched to meanwhile.
+     */
+    fun setDefaultRestSec(seconds: Int, forUserId: String? = null): Boolean =
+        updateRestTimerPrefs(RestTimerEdit(defaultSec = RestTimerSettings.normalizeSeconds(seconds)), forUserId)
 
     /**
      * Applies [edit] (one setting) to the active lifter's rest-timer settings, shows it at once and
      * saves it. Only the settings changed are saved; the other keeps what is stored, even if what
      * is shown for it is still the default (not read yet, or its read failed). Saves run one at a
      * time and each writes the latest choices, so the last tap wins; a failed save shows what is
-     * stored again. Takes effect on the next logged set; a running rest is left alone.
+     * stored again. Takes effect on the next logged set; a running rest is left alone. Returns
+     * false, saving nothing, when locked, with no lifter, or when [forUserId] isn't the active lifter.
      */
-    private fun updateRestTimerPrefs(edit: RestTimerEdit) {
-        if (_uiStateFlow.value.authRequired) return
-        val uid = _uiStateFlow.value.activeUser?.id ?: return
+    private fun updateRestTimerPrefs(edit: RestTimerEdit, forUserId: String? = null): Boolean {
+        if (_uiStateFlow.value.authRequired) return false
+        val uid = _uiStateFlow.value.activeUser?.id ?: return false
+        if (forUserId != null && forUserId != uid) return false
         val (thisEdit, chosen) = synchronized(restTimerSettingEdits) {
             val pending = (restTimerLatestChoice[uid] ?: RestTimerEdit()).then(edit)
             val editNo = (restTimerSettingEdits[uid] ?: 0L) + 1L
@@ -2809,14 +2815,17 @@ class SwonalRepository(
                 }
             }
         }
+        return true
     }
 
     /**
      * Reads every lifter's stored rest-timer settings. Per setting, a choice still saving (or made
      * meanwhile) wins over what was read. A lifter whose read failed keeps what is shown (nothing
-     * shown: the defaults, which no save writes back unless the lifter changes that setting).
+     * shown: the defaults, which no save writes back unless the lifter changes that setting). A
+     * profile not in [users] (made after the list was taken) keeps what is shown while it is still
+     * a profile: its setting may have been saved during the reads. Internal for tests.
      */
-    private suspend fun refreshRestTimerSettings(users: List<User>) {
+    internal suspend fun refreshRestTimerSettings(users: List<User>) {
         val (fieldEditsBefore, pendingBefore) = synchronized(restTimerSettingEdits) {
             HashMap(restTimerFieldEdits) to HashMap(restTimerLatestChoice)
         }
@@ -2826,6 +2835,9 @@ class SwonalRepository(
         synchronized(restTimerSettingEdits) {
             _uiStateFlow.update { state ->
                 val merged = HashMap<String, RestTimerPrefs>()
+                for (u in state.users) {
+                    if (u.id !in byUser) state.restTimerPrefsByUser[u.id]?.let { merged[u.id] = it }
+                }
                 for ((uid, read) in byUser) {
                     val shown = state.restTimerPrefsByUser[uid]
                     if (read == null) {

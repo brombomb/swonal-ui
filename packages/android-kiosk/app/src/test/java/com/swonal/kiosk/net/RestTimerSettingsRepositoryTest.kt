@@ -17,6 +17,10 @@ import androidx.sqlite.execSQL
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.nio.file.Files
@@ -151,6 +155,42 @@ class RestTimerSettingsRepositoryTest {
     }
 
     @Test
+    fun `a Default Rest picked for a profile that is no longer active is not saved`() {
+        val sam = runBlocking { repo.localEngine.createUser("Sam") }
+        runBlocking { repo.refreshAppState() }
+
+        // The picker opened for Alex; Sam became active (a Companion switch) before the choice.
+        repo.switchUser(sam.id)
+        awaitTrue("Sam active") { repo.uiStateFlow.value.activeUser?.id == sam.id }
+        assertFalse(repo.setDefaultRestSec(30, forUserId = "u-alex"), "refused")
+        Thread.sleep(200)
+        assertEquals(RestTimerPrefs(), runBlocking { repo.localEngine.getRestTimerPrefs(sam.id) }, "Sam's stays as stored")
+        assertEquals(RestTimerPrefs(), stored(), "Alex's too")
+        assertEquals(RestTimerPrefs(), repo.uiStateFlow.value.restTimerPrefs, "and Sam's shown one")
+
+        // Opened for the active lifter: saved.
+        assertTrue(repo.setDefaultRestSec(30, forUserId = sam.id))
+        awaitTrue("Sam's saved") { runBlocking { repo.localEngine.getRestTimerPrefs(sam.id) }.defaultSec == 30 }
+        assertEquals(RestTimerPrefs(), stored(), "Alex's unchanged")
+    }
+
+    @Test
+    fun `a refresh keeps the setting of a profile made after it took its list`() {
+        val alexOnly = repo.uiStateFlow.value.users
+        val sam = runBlocking { repo.localEngine.createUser("Sam") }
+        runBlocking { repo.refreshAppState() }
+        repo.switchUser(sam.id)
+        awaitTrue("Sam active") { repo.uiStateFlow.value.activeUser?.id == sam.id }
+        repo.setDefaultRestSec(40)
+        awaitTrue("Sam's saved") { runBlocking { repo.localEngine.getRestTimerPrefs(sam.id) }.defaultSec == 40 }
+        Thread.sleep(200)
+
+        // A refresh that read the profiles before Sam existed finishes now.
+        runBlocking { repo.refreshRestTimerSettings(alexOnly) }
+        assertEquals(RestTimerPrefs(defaultSec = 40), repo.uiStateFlow.value.restTimerPrefs, "Sam's 40 s still shown")
+    }
+
+    @Test
     fun `Free Lift rests for the Default Rest, a routine block for its own, and Off starts none`() {
         val bench = repo.uiStateFlow.value.exercises.first { it.id == "ex-bench" }
         repo.setDefaultRestSec(25)
@@ -158,11 +198,11 @@ class RestTimerSettingsRepositoryTest {
 
         repo.selectFreeExercise(bench)
         awaitTrue("free lift on bench") { repo.uiStateFlow.value.activeExercise?.id == "ex-bench" }
-        assertEquals(25, restAfterLogging(), "Free Lift uses the Default Rest (was a fixed 60 s)")
+        assertRestAfterLogging(25, "Free Lift uses the Default Rest (was a fixed 60 s)")
 
         repo.setRestTimerEnabled(false)
         awaitTrue("Off saved") { !runBlocking { repo.localEngine.getRestTimerPrefs("u-alex") }.enabled }
-        assertEquals(0, restAfterLogging(), "Off: no rest after a Free Lift set")
+        assertRestAfterLogging(0, "Off: no rest after a Free Lift set")
 
         repo.setRestTimerEnabled(true)
         awaitTrue("On saved") { runBlocking { repo.localEngine.getRestTimerPrefs("u-alex") }.enabled }
@@ -175,15 +215,18 @@ class RestTimerSettingsRepositoryTest {
             )
         )
         awaitTrue("routine started") { repo.uiStateFlow.value.routineSteps.size == 2 }
-        assertEquals(75, restAfterLogging(), "the block's own rest wins over the 25 s default")
+        assertRestAfterLogging(75, "the block's own rest wins over the 25 s default")
 
         repo.setRestTimerEnabled(false)
         awaitTrue("Off saved") { !runBlocking { repo.localEngine.getRestTimerPrefs("u-alex") }.enabled }
-        assertEquals(0, restAfterLogging(), "Off: no rest in a routine either")
+        assertRestAfterLogging(0, "Off: no rest in a routine either")
     }
 
-    /** Clears any rest, logs the shown set, and returns the rest it started in whole seconds (0 = none). */
-    private fun restAfterLogging(): Int {
+    /**
+     * Clears any rest, logs the shown set, and checks the rest it started: [expectedSec] from some
+     * moment while the set was being logged (0 = no rest).
+     */
+    private fun assertRestAfterLogging(expectedSec: Int, message: String) {
         repo.localEngine.setRestTimer(null)
         val before = System.currentTimeMillis()
         val setsBefore = storedSets()
@@ -191,8 +234,14 @@ class RestTimerSettingsRepositoryTest {
         awaitTrue("set logged") { storedSets() > setsBefore }
         // The rest (if any) starts in the same engine call that saved the set, just after it.
         Thread.sleep(200)
-        val endsAt = repo.localEngine.getSessionState().restTimerEndsAt ?: return 0
-        return Math.round((endsAt - before) / 1000.0).toInt()
+        val after = System.currentTimeMillis()
+        val endsAt = repo.localEngine.getSessionState().restTimerEndsAt
+        if (expectedSec == 0) {
+            assertNull(endsAt, message)
+            return
+        }
+        assertNotNull(endsAt, message)
+        assertTrue(endsAt!! - expectedSec * 1000L in before..after, "$message (ends ${endsAt - before} ms after logging began)")
     }
 
     private fun stored(): RestTimerPrefs = runBlocking { repo.localEngine.getRestTimerPrefs("u-alex") }
