@@ -98,10 +98,6 @@ dependencies {
     implementation("androidx.fragment:fragment-ktx:1.8.5")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.7")
 
-    // Embedded modern WebView engine (Mozilla GeckoView 140 ESR for arm64-v8a, minSdk 21+)
-    // Replaces Android 6.0's obsolete System WebView v44 so /history, /settings, /admin render 100% in-app.
-    implementation("org.mozilla.geckoview:geckoview-arm64-v8a:140.0.20250707120347")
-
     // Networking & Serialization
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")

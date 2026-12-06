@@ -159,7 +159,9 @@ class LocalSpotifyControllerTest {
             assertTrue(authUrl.contains("code_challenge_method=S256"))
             assertTrue(authUrl.contains("client_id=${LocalSpotifyController.KEYMASTER_CLIENT_ID}"))
 
+            assertEquals(0L, spotify.lastSpeakerPairedAtMs.value)
             spotify.exchangeKeymasterPkceCode("u-1", "http://127.0.0.1:8898/login?code=pkce-code-abc&state=u-1")
+            assertTrue(spotify.lastSpeakerPairedAtMs.value > 0L)
             val stored = db.getMusicIntegration("u-1", "spotify")
             assertNotNull(stored)
             assertEquals("access-initial-123", stored?.accessToken)

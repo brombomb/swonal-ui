@@ -24,7 +24,7 @@ import com.swonal.kiosk.model.MusicProviderInfo
 import com.swonal.kiosk.model.MusicTrack
 import com.swonal.kiosk.net.SwonalRepository
 import com.swonal.kiosk.theme.SwonalFonts
-import com.swonal.kiosk.ui.InAppWebLauncher
+import com.swonal.kiosk.ui.MainActivity
 import com.swonal.kiosk.ui.PressFeedback
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -290,10 +290,10 @@ class MusicPickerDialog : BaseSwonalDialog() {
                         isFocusable = true
                         setOnClickListener {
                             if (needsPairing) {
-                                val uid = activeSlice.activeUserId.orEmpty()
-                                val url = repo.buildSpeakerPairingUrl(uid)
+                                val uid = activeSlice.activeUserId
+                                val main = activity as? MainActivity
                                 dismiss()
-                                InAppWebLauncher.open(requireContext(), url, "Pair Tonal Speakers", p)
+                                main?.openSpotifyPairDialog(uid)
                             } else {
                                 repo.transferMusicDevice(dev.id)
                             }

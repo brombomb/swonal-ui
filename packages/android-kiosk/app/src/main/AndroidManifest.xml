@@ -53,12 +53,6 @@
             </intent-filter>
         </activity>
 
-        <activity
-            android:name=".ui.SwonalWebActivity"
-            android:configChanges="orientation|screenSize|keyboardHidden|uiMode"
-            android:exported="false"
-            android:screenOrientation="portrait" />
-
         <service
             android:name=".service.StockOverlayService"
             android:exported="true" />

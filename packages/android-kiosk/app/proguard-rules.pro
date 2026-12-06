@@ -72,13 +72,6 @@
 -keep class fi.iki.elonen.** { *; }
 -dontwarn fi.iki.elonen.**
 
-# Keep Mozilla GeckoView JNI bridges and native callbacks
--keep class org.mozilla.gecko.** { *; }
--keep class org.mozilla.geckoview.** { *; }
--dontwarn org.mozilla.gecko.**
--dontwarn org.mozilla.geckoview.**
--dontwarn java.beans.**
-
 # Keep Vosk offline STT & JNA native bindings
 -keep class com.sun.jna.** { *; }
 -keep class * implements com.sun.jna.** { *; }

@@ -173,8 +173,7 @@ Swonal Kiosk runs **100% standalone** directly on the Tonal tablet with zero sep
 *(Optionally pass `--server-url http://<SERVER_IP>:3000` if you also run the optional Home Sync Server below, or pair it anytime from the Kiosk UI under **Menu → Standalone & Home Server Sync**.)*
 
 #### What the Automated Installer Configures:
-- **Native Fullscreen Kiosk (`:53013` Embedded LAN Server)**: Deploys Swonal Kiosk with on-device SQLite persistence, built-in Web SPA (`http://<TONAL_IP>:53013/companion`), Nostr Swocial, Spotify Keymaster PKCE, and native Routine Builder.
-- **Embedded Browser Engine**: Prepares GeckoView ESR for high-performance rendering of `/history`, `/settings`, and `/admin` completely offline.
+- **Native Fullscreen Kiosk (`:53013` Embedded LAN Server)**: Deploys Swonal Kiosk with on-device SQLite persistence, built-in Web SPA (`http://<TONAL_IP>:53013/companion`), Nostr Swocial, QR-code Spotify Keymaster PKCE pairing, and 100% native Android screens for Workout, History, Settings, Admin, and Routine Builder (zero embedded browser overhead).
 - **Hardware Motor Bridge**: Configures the high-speed background service (`:8765`) that controls motor resistance and streams real-time 30Hz cable telemetry.
 - **Persistent Wireless ADB**: Keeps wireless access active across reboots so you can manage and update your Tonal without cables (kiosk setting **Keep Wi-Fi ADB enabled on boot**; see [SECURITY.md](SECURITY.md#kiosk-boot-hook-wi-fi-adb--motor-handoff)).
 - **Automatic Storage Maintenance**: Cleans temporary installation files, caches, and logs automatically so your Tonal never runs low on disk space.
