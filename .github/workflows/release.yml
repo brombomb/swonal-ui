@@ -6,6 +6,7 @@ on:
       - main
     tags:
       - 'v*'
+  workflow_dispatch:
 
 jobs:
   release-please:
@@ -188,10 +189,65 @@ jobs:
           name: swonal-server-bundle
           path: swonal-server-bundle.tar.gz
 
+  build-docker:
+    name: Build & Publish Server / MCP Docker Image
+    needs: [release-please]
+    if: ${{ !cancelled() && ((startsWith(github.ref, 'refs/tags/v') && needs.release-please.result == 'skipped') || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name || github.ref_name }}
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker Metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=false
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
+            type=raw,value=latest,enable=${{ (startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-')) || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
+            type=sha,prefix=sha-
+
+      - name: Build and Push Multi-Arch Server / MCP Image
+        uses: docker/build-push-action@v6
+        with:
+          context: packages/server-app
+          file: packages/server-app/Dockerfile
+          build-contexts: |
+            catalog=packages/catalog
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
   create-release:
     name: Publish GitHub Release Assets
-    needs: [release-please, build-apk, build-server]
-    if: ${{ !cancelled() && needs.build-apk.result == 'success' && needs.build-server.result == 'success' && (needs.release-please.result == 'success' || needs.release-please.result == 'skipped') }}
+    needs: [release-please, build-apk, build-server, build-docker]
+    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.build-apk.result == 'success' && needs.build-server.result == 'success' && needs.build-docker.result == 'success' && (needs.release-please.result == 'success' || needs.release-please.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -281,6 +337,8 @@ jobs:
           is_pre = "-" in tag
           release_url = f"https://github.com/{repo}/releases/tag/{tag}"
           apk_url = f"https://github.com/{repo}/releases/download/{tag}/swonal-kiosk-{tag}.apk"
+          image_tag = tag.lstrip("v")
+          docker_image = f"ghcr.io/{repo.lower()}:{image_tag}"
 
           notes = ""
           if os.path.exists("release-notes.md"):
@@ -306,6 +364,11 @@ jobs:
                           {
                               "name": "Android Kiosk APK",
                               "value": f"[swonal-kiosk-{tag}.apk]({apk_url})",
+                              "inline": True,
+                          },
+                          {
+                              "name": "Server / MCP Docker Image",
+                              "value": f"`{docker_image}`",
                               "inline": True,
                           },
                           {

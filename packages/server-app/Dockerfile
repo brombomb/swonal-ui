@@ -21,10 +21,17 @@ COPY --from=catalog . /catalog
 
 RUN npm run build && mkdir -p /data
 
+LABEL org.opencontainers.image.source="https://github.com/brombomb/swonal-ui" \
+      org.opencontainers.image.description="Swonal Home/Cloud Sync & 24/7 MCP Server" \
+      org.opencontainers.image.licenses="MIT"
+
 ENV NODE_ENV=production
 ENV PORT=3000
 ENV DATABASE_URL="file:/data/swonal.db"
 
 EXPOSE 3000
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:3000/api/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
 
 CMD ["sh", "-c", "npx prisma db push --skip-generate && node dist/server/index.js"]

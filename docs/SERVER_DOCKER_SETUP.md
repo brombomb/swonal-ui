@@ -32,6 +32,17 @@ curl -s http://localhost:3000/api/health
 
 You should see a JSON response with `"status":"ok"` (it is normal for `"daemonConnected":false` in server-only mode — your Tonal Kiosk connects to the server over `/ws/sync`).
 
+### Published Container Images & Architectures
+
+Multi-architecture images (`linux/amd64` and `linux/arm64` for x86 servers, Raspberry Pi, Apple Silicon, and ARM NAS hosts) are automatically built and published to GitHub Container Registry (GHCR) by [`.github/workflows/release.yml`](../.github/workflows/release.yml):
+
+| Tag | Description |
+| --- | --- |
+| `ghcr.io/brombomb/swonal-ui:latest` | Latest stable release |
+| `ghcr.io/brombomb/swonal-ui:X.Y.Z` | Pinned semantic version (e.g. `2.20.0`) |
+| `ghcr.io/brombomb/swonal-ui:X.Y` / `:X` | Rolling minor / major version tags |
+| `ghcr.io/brombomb/swonal-ui:sha-<commit>` | Immutable commit-SHA tag |
+
 ### Updating the Container
 
 ```bash
