@@ -142,7 +142,8 @@ class LocalWorkoutEngine(
     /**
      * Runs [block] with the session state while holding the lock every change to it takes (session
      * activation included), so whatever [block] does with that state lands before any later change.
-     * [block] must not suspend, block or take another lock; a caller may hold the repository's
+     * [block] must not suspend, block or take another lock (but this one again, or the holds' lock
+     * of [ActiveWorkoutGuard.hold], which comes after it); a caller may hold the repository's
      * telemetryLock (order: telemetryLock, then this lock).
      */
     fun <T> withSessionStateLocked(block: (SharedSessionState) -> T): T = synchronized(stateLock) { block(sessionState) }

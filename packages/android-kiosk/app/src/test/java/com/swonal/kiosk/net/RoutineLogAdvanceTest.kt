@@ -380,6 +380,28 @@ class RoutineLogAdvanceTest {
         assertTrue(engine.inProgressSessionIds().isEmpty())
     }
 
+    @Test
+    fun `a pull reading mid-retry never sees the hold a remote finish retry drops`() = withRepo { repo ->
+        val (_, sessionId) = startRoutine(repo, sets = 3)
+        val engine = repo.localEngine
+        assertTrue(repo.completeSessionUnlessLoaded(sessionId) is SwonalRepository.RemoteFinish.Completed)
+        engine.inProgressSessionIds() // loaded before the race, so the reader below blocks on nothing else
+        // A pull's in-progress read on another thread, right after the retry holds the workout and
+        // before it finds nothing to take and drops that hold: it must not see the completed workout.
+        var midRetry: Set<String>? = null
+        val reader = Thread { midRetry = engine.inProgressSessionIds() }
+        repo.afterRemoteFinishHoldForTest = {
+            reader.start()
+            // Until the read is done or waits for the lock the retry holds (no timing involved).
+            while (reader.state != Thread.State.TERMINATED && reader.state != Thread.State.BLOCKED) Thread.yield()
+        }
+        assertTrue(repo.completeSessionUnlessLoaded(sessionId) is SwonalRepository.RemoteFinish.Completed)
+        repo.afterRemoteFinishHoldForTest = null
+        reader.join()
+        assertEquals(emptySet<String>(), midRetry, "a pull treats the completed workout as in progress")
+        assertTrue(engine.inProgressSessionIds().isEmpty())
+    }
+
     private companion object {
         const val WEIGHT_OFF_FRAME = """{"type":"telemetry","weight_enabled":false,"rep_count":0}"""
     }
