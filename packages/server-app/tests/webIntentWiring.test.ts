@@ -340,6 +340,17 @@ describe('a workout start or finish changes this client only once the server sai
     );
   });
 
+  it('a finish that names a session leaves the rest timer to the server, so a refused or stale one keeps it', () => {
+    const body = callback('completeWorkout');
+    // The skip carries no session: sent for a finish the server refuses, or for an older session, it would clear
+    // the rest timer of the workout still active. The server clears it only for the active session it finished.
+    const skips = [...body.matchAll(/sendWs\(\{ type: 'skip_rest_timer' \}\)/g)];
+    expect(skips.length).toBeLessThanOrEqual(1);
+    for (const skip of skips) {
+      expect(body.slice(0, skip.index)).toMatch(/if \(!sessionId\) $/);
+    }
+  });
+
   it("a finish asks for no attachment once another client's newer workout is the shared one", () => {
     const body = callback('completeWorkout');
     const replaced = body.indexOf(

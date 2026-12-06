@@ -1273,7 +1273,10 @@ export function useSwonalState() {
       const wasInRoutine = routineSteps.length > 0;
       // The lifter finishing: the kiosk drops the attachment asked for below if another lifter is active by then.
       const lifterId = activeUser?.id;
-      sendWs({ type: 'skip_rest_timer' });
+      // With a session, the server ends its rest timer itself, and only if it takes the finish and that session is
+      // still the active one: the skip names no session, so sent here it would clear the timer of a workout that a
+      // refused or stale finish leaves running.
+      if (!sessionId) sendWs({ type: 'skip_rest_timer' });
       let completed: WorkoutSession | null = null;
       if (sessionId) {
         setBusy('finish');
