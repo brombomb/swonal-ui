@@ -931,10 +931,16 @@ class LocalWorkoutEngine(
      * Marks [sessionId] completed. [keepLive]: see [SwonalDatabase.markSessionCompleted] (finishing the
      * workout in progress). [onSaved] runs once the completion is saved, before the events and hooks
      * that follow it: a caller that left the session first can tell a failed write (put the session
-     * back) from a later step failing (the workout is finished, leave it so).
+     * back) from a later step failing (the workout is finished, leave it so). [onCommitted] runs
+     * before it, under the database lock right after the commit: see [SwonalDatabase.markSessionCompleted].
      */
-    suspend fun completeSession(sessionId: String, keepLive: Boolean = false, onSaved: () -> Unit = {}): WorkoutSession? {
-        val completed = db.markSessionCompleted(sessionId, keepLive) ?: run {
+    suspend fun completeSession(
+        sessionId: String,
+        keepLive: Boolean = false,
+        onSaved: () -> Unit = {},
+        onCommitted: () -> Unit = {}
+    ): WorkoutSession? {
+        val completed = db.markSessionCompleted(sessionId, keepLive, onCommitted) ?: run {
             // Missing or deleted: nothing to finish and no completion event or hook, but a stale
             // reference to it as the active workout is still dropped, and its current set with it.
             // Whether it was active is read in the same locked step as the clear, as below.
