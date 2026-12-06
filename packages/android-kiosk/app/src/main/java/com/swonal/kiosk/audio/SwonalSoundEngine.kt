@@ -64,6 +64,13 @@ class SwonalSoundEngine(context: Context) {
         WEIGHT_ENGAGE,
         WEIGHT_DISENGAGE,
         REP_COMPLETE,
+        /** A routine set's last reps before the final one (see RepCuePolicy): a higher rep beep. */
+        REP_CLOSING_IN,
+        /**
+         * The rep that reaches a routine set's target: a quick rising double beep. Not the
+         * set-complete chime, which plays when the set is logged (reps past the target still count).
+         */
+        REP_TARGET_REACHED,
         COUNTDOWN_TICK,
         COUNTDOWN_FINAL,
         SET_COMPLETE,
@@ -99,6 +106,13 @@ class SwonalSoundEngine(context: Context) {
             ),
             Cue.REP_COMPLETE to listOf(
                 ToneSpec(880.00, 0.10, Wave.SINE, 0.55, 0.00)
+            ),
+            Cue.REP_CLOSING_IN to listOf(
+                ToneSpec(1174.66, 0.10, Wave.SINE, 0.60, 0.00)
+            ),
+            Cue.REP_TARGET_REACHED to listOf(
+                ToneSpec(1174.66, 0.08, Wave.SINE, 0.60, 0.00),
+                ToneSpec(1567.98, 0.14, Wave.SINE, 0.65, 0.08)
             ),
             Cue.COUNTDOWN_TICK to listOf(
                 ToneSpec(660.00, 0.10, Wave.SINE, 0.60, 0.00)
