@@ -74,6 +74,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     // Live value of the active profile's Auto-Complete Set timer row (Tab 0)
     private var liveAutoCompleteTimerTv: TextView? = null
     private var liveAutoAdjustTv: TextView? = null
+    // The Workout Screen card's Coach row (Tab 0): follows a coach saved while Settings is open
+    private var liveCoachRow: CoachRowSync? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -236,6 +238,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                         }
                         syncAccessoryRow(st)
                         syncWeekStartRow(st)
+                        liveCoachRow?.sync(st.coachConfigured)
                     }
                 }
             }
@@ -313,6 +316,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         latestVersionTv = null
         liveAutoCompleteTimerTv = null
         liveAutoAdjustTv = null
+        liveCoachRow = null
         bodyContainer.removeAllViews()
         when (activeTab) {
             0 -> renderProfilesTab()
@@ -556,16 +560,19 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 repo.setWorkoutLayout(cardUserId, next)
                 valueTv.text = card.label(shownLayout().modeOf(card))
             }
-            // Without an AI coach the bar never shows: dim the row and say why, but keep it
-            // tappable and keep the stored choice, so it applies once a coach is set up.
-            if (card == WorkoutCard.COACH && !ui.coachConfigured) row.alpha = 0.55f
             screenCard.addView(row)
+            if (card == WorkoutCard.COACH) {
+                // Without an AI coach the bar never shows: dim the row and say why, but keep it
+                // tappable and keep the stored choice, so it applies once a coach is set up. Kept
+                // live, since a save from the AI Coach tab or the embedded API can land meanwhile.
+                val coachNote = makeRowNote("Shown only when an AI coach is set up in the AI Coach tab.")
+                screenCard.addView(coachNote)
+                liveCoachRow = CoachRowSync { configured ->
+                    row.alpha = if (configured) 1f else 0.55f
+                    coachNote.visibility = if (configured) View.GONE else View.VISIBLE
+                }.also { it.sync(ui.coachConfigured) }
+            }
             val note = when (card) {
-                WorkoutCard.COACH -> if (!ui.coachConfigured) {
-                    "Shown only when an AI coach is set up in the AI Coach tab."
-                } else {
-                    null
-                }
                 WorkoutCard.VELOCITY ->
                     "Symmetry and Velocity show only while VBT & Symmetry Telemetry is On. Hiding Velocity also hides its fatigue prompt to switch on Spotter."
                 WorkoutCard.AUDIO -> if (!ui.musicConfigured) {
@@ -2042,5 +2049,20 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         fun newInstance(initialTab: Int = 0): AppSettingsDialog = AppSettingsDialog().apply {
             arguments = Bundle().apply { putInt(ARG_INITIAL_TAB, initialTab) }
         }
+    }
+}
+
+/**
+ * Keeps the Workout Screen card's Coach row (its dimming and note) in step with whether an AI
+ * coach is set up while Settings stays open. [show] runs once with the first value, then only when
+ * it changes.
+ */
+internal class CoachRowSync(private val show: (configured: Boolean) -> Unit) {
+    private var shown: Boolean? = null
+
+    fun sync(configured: Boolean) {
+        if (configured == shown) return
+        shown = configured
+        show(configured)
     }
 }

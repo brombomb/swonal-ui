@@ -2,6 +2,7 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.ui.dialogs.CoachRowSync
 import com.swonal.kiosk.util.IdleActivityTracker
 import com.swonal.kiosk.util.PlaintextTestCipher
 import fi.iki.elonen.NanoHTTPD
@@ -10,8 +11,10 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
@@ -123,6 +126,26 @@ class WorkoutScreenSettingsRepositoryTest {
 
         repo.updateCoachConfig(provider = "local", clearApiKey = true, baseUrl = "")
         assertFalse(repo.uiStateFlow.value.coachConfigured, "back to the built-in coach still reads as configured")
+    }
+
+    @Test
+    fun `an open Settings Coach row follows a coach saved elsewhere`() = runBlocking {
+        // As AppSettingsDialog wires it: drawn from the state at hand, then kept in step by the
+        // dialog's uiStateFlow collector while the Profiles tab stays open.
+        val shown = CopyOnWriteArrayList<Boolean>()
+        val row = CoachRowSync { shown += it }
+        row.sync(repo.uiStateFlow.value.coachConfigured)
+        val collector = scope.launch { repo.uiStateFlow.collect { row.sync(it.coachConfigured) } }
+        try {
+            // The embedded API's POST /api/coach/config saves through updateCoachConfig.
+            repo.updateCoachConfig(provider = "openai", model = "gpt-4o-mini", apiKey = "sk-test", baseUrl = "")
+            awaitTrue("the row to undim") { shown.lastOrNull() == true }
+            repo.updateCoachConfig(provider = "local", clearApiKey = true, baseUrl = "")
+            awaitTrue("the row to dim again") { shown.lastOrNull() == false }
+            assertEquals(listOf(false, true, false), shown.toList(), "the row redrew without a change")
+        } finally {
+            collector.cancel()
+        }
     }
 
     private fun sendFrame(weightEnabled: Boolean) {
