@@ -6707,7 +6707,8 @@ class SwonalRepository(
                 }
             }
 
-            val restSec = step?.restSeconds ?: 60
+            // Null in Free Lift: the engine uses the lifter's Default Rest (or none while their timer is Off).
+            val restSec = step?.restSeconds
             val setNumber = step?.setNumber ?: 1
             // The set this log ends: its reps (and the board's counter) are reset only while it is
             // still the current one. A lifter picked while it saves (a tap or a Companion switch)

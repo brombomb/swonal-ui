@@ -9,6 +9,8 @@ import com.swonal.kiosk.model.AppStateResponse
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.AuthStatus
 import com.swonal.kiosk.model.AutoCompleteSetTimer
+import com.swonal.kiosk.model.RestTimerPrefs
+import com.swonal.kiosk.model.RestTimerSettings
 import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.ExercisePref
 import com.swonal.kiosk.model.OverloadSuggestion
@@ -384,6 +386,20 @@ class LocalWorkoutEngine(
         return normalized
     }
 
+    /** Per-profile rest-timer preferences (On with a 60 s default when never set). Device-local setting. */
+    suspend fun getRestTimerPrefs(userId: String): RestTimerPrefs = RestTimerPrefs(
+        enabled = RestTimerSettings.parseEnabled(db.getSetting(SETTING_REST_TIMER_ENABLED_PREFIX + userId)),
+        defaultSec = RestTimerSettings.parseDefaultSec(db.getSetting(SETTING_DEFAULT_REST_SEC_PREFIX + userId))
+    )
+
+    /** Saves both rest-timer preferences for [userId] and returns what was stored. */
+    suspend fun setRestTimerPrefs(userId: String, prefs: RestTimerPrefs): RestTimerPrefs {
+        val normalized = prefs.copy(defaultSec = RestTimerSettings.normalizeSeconds(prefs.defaultSec))
+        db.setSetting(SETTING_REST_TIMER_ENABLED_PREFIX + userId, if (normalized.enabled) "1" else "0")
+        db.setSetting(SETTING_DEFAULT_REST_SEC_PREFIX + userId, normalized.defaultSec.toString())
+        return normalized
+    }
+
     /** The lifter's default attachment (HANDLES / BAR / ROPE), or null to use each exercise's own. */
     suspend fun getPreferredAccessory(userId: String): String? =
         Accessories.normalize(db.getSetting(preferredAccessoryKey(userId)))
@@ -723,7 +739,12 @@ class LocalWorkoutEngine(
         weightLb: Double,
         repsCompleted: Int,
         rpe: Double? = null,
-        restSeconds: Int = 60,
+        /**
+         * The routine step's rest, or null for none (Free Lift, or a remote client that sent none):
+         * then the lifter's Default Rest applies. Nothing starts while the lifter's rest timer is
+         * Off ([RestTimerSettings.restAfterSet]).
+         */
+        restSeconds: Int? = null,
         remote: Boolean = false,
         resetReps: () -> Unit = daemonResetReps,
         partnerWeightStillValid: () -> Boolean = { true },
@@ -762,8 +783,19 @@ class LocalWorkoutEngine(
         ) ?: throw IllegalArgumentException("Workout session not found: $sessionId")
         val effectiveUserId = outcome.setLog.userId
 
-        if (restSeconds > 0) {
-            startRestTimerSeconds(restSeconds)
+        // The logged lifter's rest-timer setting decides (Off = none, Free Lift = their default).
+        // Unreadable: the step's rest, or today's 60 s Free Lift rest. Only the on-screen
+        // countdown; nothing here reaches the motor.
+        val prefs = try {
+            getRestTimerPrefs(effectiveUserId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            RestTimerPrefs()
+        }
+        val rest = RestTimerSettings.restAfterSet(prefs, restSeconds)
+        if (rest > 0) {
+            startRestTimerSeconds(rest)
         }
 
         // Partner "Work In" rotation matching server-app/apiRoutes.ts:514-553
@@ -1283,6 +1315,8 @@ class LocalWorkoutEngine(
         const val SETTING_SYNC_CURSOR_MS = "last_sync_cursor_ms"
         const val SETTING_INITIAL_SERVER_IMPORT_DONE = "initial_server_import_done"
         const val SETTING_AUTO_COMPLETE_TIMER_PREFIX = "auto_complete_set_timer_sec:"
+        const val SETTING_REST_TIMER_ENABLED_PREFIX = "rest_timer_enabled:"
+        const val SETTING_DEFAULT_REST_SEC_PREFIX = "default_rest_sec:"
         const val MAX_EXERCISE_NOTES_LENGTH = 500
         const val SETTING_PREFERRED_ACCESSORY_PREFIX = "preferred_accessory:"
     }

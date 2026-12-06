@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.swonal.kiosk.db.RestoreBundleDto
 import com.swonal.kiosk.db.upsertFriendActivity
+import com.swonal.kiosk.model.RestTimerPrefs
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
@@ -445,6 +446,9 @@ class EmbeddedSwonalServerTest {
                 assertEquals(201, r.code)
                 sessId = SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject["id"]!!.jsonPrimitive.content
             }
+            // No rest sent (a Companion Free Lift set): the lifter's Default Rest starts.
+            runBlocking { repo.localEngine.setRestTimerPrefs("u-alex", RestTimerPrefs(enabled = true, defaultSec = 25)) }
+            val beforeFreeSet = System.currentTimeMillis()
             http.newCall(
                 Request.Builder().url("$baseUrl/api/sessions/$sessId/sets")
                     .post("""{"exerciseId":"ex-bench","setNumber":1,"weightLb":135,"repsCompleted":8}""".toRequestBody(jsonType))
@@ -455,6 +459,10 @@ class EmbeddedSwonalServerTest {
                 val setLog = SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject["setLog"]!!.jsonObject
                 assertEquals(JsonNull, setLog["targetReps"])
             }
+            val freeRestEndsAt = repo.localEngine.getSessionState().restTimerEndsAt
+            assertNotNull(freeRestEndsAt, "the Default Rest started")
+            assertEquals(25L, Math.round((freeRestEndsAt!! - beforeFreeSet) / 1000.0))
+            runBlocking { repo.localEngine.setRestTimerPrefs("u-alex", RestTimerPrefs()) }
             // A routine set carries its plan (web kiosk / companion through the embedded server).
             http.newCall(
                 Request.Builder().url("$baseUrl/api/sessions/$sessId/sets")

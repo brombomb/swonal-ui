@@ -655,7 +655,9 @@ class EmbeddedApiRouter(
         val repsCompleted = b["repsCompleted"]?.jsonPrimitive?.intOrNull
             ?: throw IllegalArgumentException("Missing repsCompleted")
         val rpe = b["rpe"]?.jsonPrimitive?.doubleOrNull
-        val restSeconds = b["restSeconds"]?.jsonPrimitive?.intOrNull ?: 60
+        // Absent (a Free Lift set from the Companion) = the lifter's Default Rest; their rest timer
+        // setting can also turn it off (see LocalWorkoutEngine.logSet).
+        val restSeconds = (b["restSeconds"] as? JsonPrimitive)?.intOrNull
         // Logged like the kiosk's own sets (one at a time, under logSetMutex), and scoped to what the
         // kiosk shows. On its own it never disengages, advances or changes the exercise. Only if this
         // is the set shown does it end that set (held reps and the board's rep counter reset,
