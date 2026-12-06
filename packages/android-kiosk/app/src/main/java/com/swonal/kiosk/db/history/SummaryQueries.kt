@@ -119,7 +119,7 @@ private fun historyPrCountUnlocked(c: SQLiteConnection, userId: String, fromMs: 
  * read under one lock so a sync write can't land between them (Sets and the muscle groups agree).
  */
 suspend fun SwonalDatabase.historyPeriodStats(userId: String, fromMs: Long, untilMs: Long): PeriodStats =
-    withDb { c -> historyPeriodStatsUnlocked(c, userId, fromMs, untilMs) }
+    if (untilMs <= fromMs) PeriodStats() else withDb { c -> historyPeriodStatsUnlocked(c, userId, fromMs, untilMs) }
 
 private fun SwonalDatabase.historyPeriodStatsUnlocked(c: SQLiteConnection, userId: String, fromMs: Long, untilMs: Long): PeriodStats {
     if (untilMs <= fromMs) return PeriodStats()
@@ -143,6 +143,10 @@ suspend fun SwonalDatabase.historyPeriodSummary(
     tz: TimeZone
 ): PeriodSummary {
     val w = SummaryRules.window(period, nowMs, tz)
+    // Both windows empty (the period's very first instant): nothing to read, so don't wait for the lock.
+    if (w.currentUntilMs <= w.currentFromMs && w.previousUntilMs <= w.previousFromMs) {
+        return PeriodSummary(period, w, PeriodStats(), PeriodStats())
+    }
     return withDb { c ->
         PeriodSummary(
             period = period,

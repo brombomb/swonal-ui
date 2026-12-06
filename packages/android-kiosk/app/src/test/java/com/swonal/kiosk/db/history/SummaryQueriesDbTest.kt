@@ -16,6 +16,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.CountDownLatch
 
 class SummaryQueriesDbTest {
 
@@ -187,17 +188,51 @@ class SummaryQueriesDbTest {
         val thisWeek = week(now)
         // A sync pull's write reaches the database right after the totals are read.
         var writer: Thread? = null
+        var writerError: Throwable? = null
         db.afterSummaryTotalsForTest = {
             db.afterSummaryTotalsForTest = null
-            writer = Thread { set("a10", "w4", at("2026-12-04 09:30"), weight = 130) }.apply { start(); join(500) }
+            val running = CountDownLatch(1)
+            writer = Thread {
+                running.countDown()
+                try {
+                    set("a10", "w4", at("2026-12-04 09:30"), weight = 130)
+                } catch (t: Throwable) {
+                    writerError = t
+                }
+            }.apply { start() }
+            // The window starts once the writer runs: unlocked, its insert lands well within it;
+            // under the summary's lock it waits until the summary is read.
+            running.await()
+            writer!!.join(500)
         }
         val stats = try {
             db.historyPeriodStats(alex, thisWeek.startMs, thisWeek.endMs)
         } finally {
             db.afterSummaryTotalsForTest = null
         }
-        writer?.join(5_000)
+        val w = writer!!
+        w.join(5_000)
+        assertFalse(w.isAlive, "the writer is stuck")
+        writerError?.let { throw it }
         assertEquals(stats.totals.sets, stats.setsPerGroup.values.sum())
+        // The write did land, and the next summary has it in every number.
+        val after = db.historyPeriodStats(alex, thisWeek.startMs, thisWeek.endMs)
+        assertEquals(stats.totals.sets + 1, after.totals.sets)
+        assertEquals(after.totals.sets, after.setsPerGroup.values.sum())
+    }
+
+    @Test
+    fun `an empty range is empty without touching the database`() = runBlocking {
+        val thisWeek = week(now)
+        db.close()
+        // Closed, so any database access would throw; an empty range (and a period viewed at its very
+        // first instant, whose current and compared windows are both empty) needs none.
+        assertTrue(db.historyPeriodStats(alex, thisWeek.startMs, thisWeek.startMs).isEmpty)
+        assertTrue(db.historyPeriodStats(alex, thisWeek.endMs, thisWeek.startMs).isEmpty)
+        val atStart = db.historyPeriodSummary(alex, thisWeek, thisWeek.startMs, ny)
+        assertTrue(atStart.window.partial)
+        assertTrue(atStart.current.isEmpty)
+        assertTrue(atStart.previous.isEmpty)
     }
 
     @Test
