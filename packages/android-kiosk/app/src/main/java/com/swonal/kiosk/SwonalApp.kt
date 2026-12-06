@@ -28,6 +28,7 @@ class SwonalApp : Application(), ImageLoaderFactory {
         private set
     var embeddedHttpsServer: com.swonal.kiosk.server.EmbeddedSwonalServer? = null
         private set
+    private var nsdAdvertiser: com.swonal.kiosk.server.SwonalNsdAdvertiser? = null
     lateinit var localTlsCertManager: com.swonal.kiosk.server.LocalTlsCertManager
         private set
     lateinit var bleHeartRateMonitor: com.swonal.kiosk.heartrate.BleHeartRateMonitor
@@ -161,6 +162,10 @@ class SwonalApp : Application(), ImageLoaderFactory {
                 primary.listeningPort,
                 com.swonal.kiosk.server.EmbeddedSwonalServer.discoverLanIpv4s()
             )
+            nsdAdvertiser?.stop()
+            nsdAdvertiser = com.swonal.kiosk.server.SwonalNsdAdvertiser(this).also {
+                it.start(primary.listeningPort)
+            }
         }
         if (prefs.localHttpsEnabled) {
             reconfigureLocalHttps(true)

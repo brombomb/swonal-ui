@@ -5,7 +5,33 @@ Swonal supports real-time heart rate monitoring (live BPM, color-coded 5-zone mo
 ## Supported Wearables & Sensors
 
 ### Google Pixel Watch (Wear OS — Pixel Watch 2 / 3 / 4 / 5)
-Pixel Watch natively broadcasts standard BLE Heart Rate (`0x180D`):
+
+Swonal supports Pixel Watch in two complementary ways:
+
+#### Option 1: Swonal Wear OS Companion App + Google Health Connect (`packages/wear-companion`) — Recommended
+A native Wear OS companion (`:wear`) with an optional Android phone Google Health Connect bridge (`:mobile`):
+- **Google Health Services (`ExerciseClient`):** Runs a native `STRENGTH_TRAINING` Wear OS workout session with hardware-accelerated PPG heart rate (`DataType.HEART_RATE_BPM`), active calories (`DataType.CALORIES_TOTAL`), and a watch-face **Ongoing Activity** indicator. Supports both `BODY_SENSORS` (Wear OS 3–5) and `android.permission.health.READ_HEART_RATE` (Wear OS 6 / Android 16 on Pixel Watch 5).
+- **Live Heart Rate & Kiosk Sync:** Streams live BPM to the Kiosk (`POST /api/heart-rate`, `source: "wear_os"`), displays live weight (lb), reps, current exercise, and rest timer from `/ws`, and auto-starts/ends watch workouts alongside Kiosk sessions.
+- **Zero-Typing LAN Discovery:** Automatically discovers the Tonal Kiosk on local Wi-Fi via mDNS/NSD (`_swonal._tcp.`), or accepts Kiosk URL / API token pushed securely from the phone companion over the Wearable Data Layer.
+- **Google Health Connect Sync (`:mobile`):** Writes completed workouts idempotently (`clientRecordId = swonal-workout-<id>`) into Google Health Connect (using write-only Health Connect permissions) as `ExerciseSessionRecord` (`EXERCISE_TYPE_STRENGTH_TRAINING`), chunked `HeartRateRecord` series (transferred from the watch via GZIP-compressed Wearable `DataClient` `Asset`), and `TotalCaloriesBurnedRecord`.
+- **Hardware Safety Boundary:** Wrist controls are strictly read-only telemetry + workout tracking + an always-reachable round-safe red **`WEIGHT OFF`** overlay pinned across all screens whenever resistance is engaged. The watch never engages or mutates motor weight.
+
+> **Wearable Data Layer Pairing Note:** `:wear` and `:mobile` intentionally share the same `applicationId` (`com.swonal.wear`) and must be signed with the same keystore (e.g., both built with `assembleDebug` on the same machine, or both signed with your release keystore) so Play Services Wearable Data Layer delivers config pushes and workout assets between your Pixel Watch and Android phone.
+
+| Pixel Watch — Home | Pixel Watch — Active HUD + `WEIGHT OFF` | Pixel Watch — Post-Workout Summary | Android Phone — Health Connect Bridge |
+| :---: | :---: | :---: | :---: |
+| ![Pixel Watch Home](screenshots/wear_home.png) | ![Pixel Watch Active HUD](screenshots/wear_workout_hud.png) | ![Pixel Watch Summary](screenshots/wear_summary.png) | ![Android Phone Companion](screenshots/mobile_companion.png) |
+
+Build & install locally:
+```bash
+cd packages/wear-companion
+./gradlew :wear:assembleDebug :mobile:assembleDebug
+adb -s <WATCH_SERIAL> install -r wear/build/outputs/apk/debug/wear-debug.apk
+adb -s <PHONE_SERIAL> install -r mobile/build/outputs/apk/debug/mobile-debug.apk
+```
+
+#### Option 2: Direct BLE Heart Rate Sharing (`0x180D`)
+Pixel Watch also natively broadcasts standard BLE Heart Rate (`0x180D`):
 1. On your Pixel Watch, open **Connected Fitness** (quick settings or Fitbit Exercise settings) and turn on **Heart rate sharing**.
 2. On the Tonal Kiosk (with weight **OFF**), tap the **♥ Heart Rate** pill → **Scan Wearables**.
 3. Tap your Pixel Watch in the list. If prompted on the watch to confirm Bluetooth pairing, accept it — Swonal automatically retries subscribing to `0x2A37` once bonded and remembers your watch for one-tap **Reconnect**.

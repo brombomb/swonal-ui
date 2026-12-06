@@ -439,10 +439,34 @@ class SwonalRepository(
     fun freshLiveHeartRate(nowElapsedMs: Long = monotonicElapsedMs()): HeartRateLiveSnapshot? =
         synchronized(heartRateLock) {
             val current = _liveHeartRateFlow.value ?: return@synchronized null
+            val activeUserId = localEngine.getSessionState().activeUserId ?: _uiStateFlow.value.activeUser?.id
+            if (current.userId != null && activeUserId != null && current.userId != activeUserId) {
+                return@synchronized null
+            }
             val age = nowElapsedMs - lastHeartRateElapsedMs
             if (age < 0L || age >= HEART_RATE_STALE_MS) return@synchronized null
             current.copy(expiresInMs = (HEART_RATE_STALE_MS - age).coerceAtLeast(1L))
         }
+
+    private fun clearLiveHeartRateIfOwnerMismatch(newActiveUserId: String?) {
+        val cleared = synchronized(heartRateLock) {
+            val current = _liveHeartRateFlow.value ?: return@synchronized false
+            if (current.userId != null && newActiveUserId != null && current.userId != newActiveUserId) {
+                heartRateExpiryJob?.cancel()
+                heartRateExpiryJob = null
+                heartRateSeq++
+                lastHeartRateElapsedMs = 0L
+                _liveHeartRateFlow.value = null
+                true
+            } else {
+                false
+            }
+        }
+        if (cleared) {
+            heartRateRecorder.pause()
+            broadcastHeartRateSnapshot(null)
+        }
+    }
 
     fun recordHeartRateSample(
         bpm: Int,
@@ -5258,6 +5282,9 @@ class SwonalRepository(
                 afterSwitchPublishedForTest?.invoke()
                 // The held count belongs to the previous user: drop it now, not on the next telemetry frame.
                 syncSetRepKey()
+                if (user != null) {
+                    clearLiveHeartRateIfOwnerMismatch(userId)
+                }
                 if (canSendMotorViaServer()) {
                     sendWs(
                         buildJsonObject {

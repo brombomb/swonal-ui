@@ -175,7 +175,8 @@ class BleHeartRateMonitor(
         }
 
         autoConnectTargetAddress = autoConnectAddress?.takeIf { it.isNotBlank() }
-        autoConnectTargetName = autoConnectName?.takeIf { it.isNotBlank() }
+        autoConnectTargetName = autoConnectName
+            ?.takeIf { it.isNotBlank() && !it.equals(DEFAULT_SENSOR_NAME, ignoreCase = true) }
 
         val callback = object : ScanCallback() {
             override fun onScanResult(callbackType: Int, result: ScanResult) {
@@ -198,7 +199,8 @@ class BleHeartRateMonitor(
                     val targetAddr = autoConnectTargetAddress
                     val targetName = autoConnectTargetName
                     val matchesAuto = (targetAddr != null && address.equals(targetAddr, ignoreCase = true)) ||
-                        (targetName != null && name.equals(targetName, ignoreCase = true))
+                        (targetName != null && !name.equals(DEFAULT_SENSOR_NAME, ignoreCase = true) &&
+                            name.equals(targetName, ignoreCase = true))
                     if (matchesAuto) {
                         autoConnectTargetAddress = null
                         autoConnectTargetName = null
@@ -461,6 +463,7 @@ class BleHeartRateMonitor(
         const val CONNECT_TIMEOUT_MS = 15_000L
         const val BOND_TIMEOUT_MS = 30_000L
         const val GATT_AUTH_FAIL = 137
+        const val DEFAULT_SENSOR_NAME = "Heart rate sensor"
 
         fun sigUuid(short: String): UUID = UUID.fromString("0000" + short + "-0000-1000-8000-00805f9b34fb")
         val SERVICE_ID = ParcelUuid(sigUuid("180d"))
