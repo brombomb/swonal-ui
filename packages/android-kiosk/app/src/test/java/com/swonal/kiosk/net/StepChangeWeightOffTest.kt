@@ -4753,15 +4753,15 @@ class StepChangeWeightOffTest {
             whileDaemonStreams(weightOn = false) {
                 ws.send("""{"type":"set_accessory","accessory":"ROPE","require_disengaged":true}""")
                 // Retries go out only once the last backoff is over, so a backoff running after the third
-                // send means the kiosk has had that send's refusal.
+                // send means the kiosk has had that send's refusal. It is held in the same step it is found
+                // running, so a slow reconnect can't outlast it on the real clock; if it ended first, the next
+                // retry is refused too (refuseLoads is still set) and starts another to hold.
                 withTimeout(10_000) {
-                    while (motorLog().count { it == "set_accessory:ROPE!" } < 3 || !repo.loadRefusalBackoffForTest()) {
+                    while (motorLog().count { it == "set_accessory:ROPE!" } < 3 || !repo.holdLoadRefusalBackoffForTest()) {
                         delay(20)
                     }
                 }
             }
-            // A slow reconnect must not outlast the backoff on the real clock.
-            repo.holdLoadRefusalBackoffForTest()
             refuseLoads.set(null)
             // The motor drops and comes back while the backoff runs: the reconnect owes the same rope again.
             dropLink()

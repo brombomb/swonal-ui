@@ -3912,11 +3912,14 @@ class SwonalRepository(
 
     /**
      * Unit tests only: keeps a running refusal backoff ([loadRefusalRetryAtMs]) going for the
-     * longest backoff from now, so a slow test step can't outlast it on the real clock.
+     * longest backoff from now, so a slow test step can't outlast it on the real clock. Checked and
+     * extended in one step: false (nothing changed) if no backoff was running.
      */
-    internal fun holdLoadRefusalBackoffForTest() = synchronized(telemetryLock) {
+    internal fun holdLoadRefusalBackoffForTest(): Boolean = synchronized(telemetryLock) {
         val now = monotonicNowMs()
-        if (now < loadRefusalRetryAtMs) loadRefusalRetryAtMs = now + LOAD_REFUSAL_BACKOFF_MAX_MS
+        if (now >= loadRefusalRetryAtMs) return@synchronized false
+        loadRefusalRetryAtMs = now + LOAD_REFUSAL_BACKOFF_MAX_MS
+        true
     }
 
     /**
