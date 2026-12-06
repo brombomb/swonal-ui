@@ -9,14 +9,14 @@ import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.net.KioskUiState
 import com.swonal.kiosk.util.IsoTime
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.emitAll
-import kotlinx.coroutines.flow.flow
-import kotlinx.coroutines.flow.transformLatest
+import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -60,19 +60,26 @@ object LastTimeLine {
             combine(uiState, setsLogged) { ui, n -> keyOf(ui, n) }.distinctUntilChanged()
         ) { key -> LastTimeQueries.lastTime(db, key.userId, key.exerciseId, key.sessionId) }
 
-    /** [texts] over any key stream and lookup (tested with a fake lookup). */
-    @OptIn(ExperimentalCoroutinesApi::class)
-    internal fun keyTexts(keys: Flow<Key?>, lookup: suspend (Key) -> LastTime?): Flow<String?> = flow {
-        // The context of the text on screen (null: nothing shown). Read and written only here.
+    /**
+     * [texts] over any key stream and lookup (tested with a fake lookup). A new key cancels the
+     * running lookup without waiting for it: a SQLite read inside `withDb` doesn't stop until it
+     * finishes, and the clear for another lifter must not wait behind it. Collect on one thread
+     * (the main thread, as MainActivity does): a cancelled lookup then resumes after the clear and
+     * never emits, so its result never shows under the new key.
+     */
+    internal fun keyTexts(keys: Flow<Key?>, lookup: suspend (Key) -> LastTime?): Flow<String?> = channelFlow {
+        // The context of the text on screen (null: nothing shown).
         var shownFor: Key? = null
-        emitAll(
-            keys.transformLatest { key ->
-                if (key == null || shownFor?.copy(setsLogged = key.setsLogged) != key) {
-                    // Another lifter, exercise, workout or unit: never leave the old line up meanwhile.
-                    shownFor = null
-                    emit(null)
-                }
-                if (key == null) return@transformLatest
+        var running: Job? = null
+        keys.collect { key ->
+            running?.cancel()
+            if (key == null || shownFor?.copy(setsLogged = key.setsLogged) != key) {
+                // Another lifter, exercise, workout or unit: never leave the old line up meanwhile.
+                shownFor = null
+                send(null)
+            }
+            if (key == null) return@collect
+            running = launch {
                 val lastTime = try {
                     lookup(key)
                 } catch (e: CancellationException) {
@@ -80,10 +87,11 @@ object LastTimeLine {
                 } catch (_: Exception) {
                     null // A failed lookup only hides the line; it never interrupts lifting.
                 }
+                ensureActive()
                 shownFor = key
-                emit(lastTime?.let { LastTimeFormat.format(it, key.unit) })
+                send(lastTime?.let { LastTimeFormat.format(it, key.unit) })
             }
-        )
+        }
     }.distinctUntilChanged()
 
     /**
