@@ -56,6 +56,10 @@ class BacklightOffTest {
 
         override fun readDirect(path: String): Int? = if (directWorks) nodes[path] else null
 
+        override fun listDirect(): List<BacklightNode> =
+            if (directWorks) nodes.map { (path, value) -> BacklightNode(path, value, null) } else emptyList()
+
+        /** Root calls; [readDirect] and [listDirect] aren't recorded. */
         val rootCalls: Int get() = calls.size
     }
 
@@ -248,14 +252,16 @@ class BacklightOffTest {
         assertEquals(root, (0..10).map { BacklightOffPolicy.recheckDelayMs(it, directReadable = null) })
     }
 
-    // --- restore on start -------------------------------------------------------------------
+    // --- the awake watchdog: restore on start --------------------------------------------------
+
+    private fun BacklightOff.watchAwake(enabled: Boolean = true) = watch(asleep = false, featureEnabled = enabled)
 
     @Test
     fun `on start, restores a backlight a killed kiosk left at 0`() {
         val io = FakeIo(mutableMapOf(led to 0))
         val store = FakeStore(10) // written by the previous process before it went dark
         val b = blanker(io, store)
-        assertTrue(b.restoreIfLeftDark(asleep = false))
+        assertEquals(WatchResult.RESTORED, b.watchAwake())
         assertEquals(10, io.nodes[led])
         assertNull(store.value)
     }
@@ -264,36 +270,49 @@ class BacklightOffTest {
     fun `on start, a leftover marker with a lit screen just clears the marker`() {
         val io = FakeIo(mutableMapOf(led to 255))
         val store = FakeStore(10)
-        assertTrue(blanker(io, store).restoreIfLeftDark(asleep = false))
+        blanker(io, store).watchAwake()
         assertEquals(255, io.nodes[led])
         assertNull(store.value)
+
+        // Readable without root: cleared with no root call at all.
+        val direct = FakeIo(mutableMapOf(led to 255)).apply { directWorks = true }
+        val store2 = FakeStore(10)
+        assertEquals(WatchResult.LIT, blanker(direct, store2).watchAwake())
+        assertNull(store2.value)
+        assertEquals(0, direct.rootCalls)
     }
 
     @Test
     fun `on start, nothing pending means no root call`() {
         val io = FakeIo(mutableMapOf(led to 255))
-        assertFalse(blanker(io).restoreIfLeftDark(asleep = false))
+        assertEquals(WatchResult.CANT_READ, blanker(io).watchAwake(), "unreadable and nothing owed: stop")
         assertTrue(io.calls.isEmpty())
+        val direct = FakeIo(mutableMapOf(led to 255)).apply { directWorks = true }
+        assertEquals(WatchResult.LIT, blanker(direct).watchAwake())
+        assertTrue(direct.calls.isEmpty())
     }
 
     @Test
     fun `on start, a dark node seen without root is restored to max even without a marker`() {
-        val io = FakeIo(mutableMapOf(led to 10)).apply { directWorks = true }
+        val io = FakeIo(mutableMapOf(led to 0)).apply { directWorks = true }
         val store = FakeStore()
-        val b = blanker(io, store)
-        assertTrue(b.turnOff())
-        b.restore()
-        io.nodes[led] = 0 // left dark by something else; no marker this time
-        assertNull(store.value)
-        assertTrue(b.restoreIfLeftDark(asleep = false))
+        assertEquals(WatchResult.RESTORED, blanker(io, store).watchAwake())
         assertEquals(255, io.nodes[led])
     }
 
     @Test
+    fun `with the setting off, a dark node with nothing owed is left alone`() {
+        val io = FakeIo(mutableMapOf(led to 0)).apply { directWorks = true }
+        assertEquals(WatchResult.LIT, blanker(io).watchAwake(enabled = false))
+        assertEquals(0, io.nodes[led])
+        assertTrue(io.calls.isEmpty())
+    }
+
+    @Test
     fun `never restores while asleep`() {
-        val io = FakeIo(mutableMapOf(led to 0))
+        val io = FakeIo(mutableMapOf(led to 0)).apply { directWorks = true }
         val store = FakeStore(10)
-        assertFalse(blanker(io, store).restoreIfLeftDark(asleep = true))
+        blanker(io, store).watch(asleep = true, featureEnabled = true)
         assertEquals(0, io.nodes[led])
         assertEquals(10, store.value)
         assertTrue(io.calls.isEmpty())
@@ -304,9 +323,19 @@ class BacklightOffTest {
         val io = FakeIo(mutableMapOf(led to 10))
         val b = blanker(io)
         assertTrue(b.turnOff())
-        assertTrue(b.restoreIfLeftDark(asleep = false))
+        assertEquals(WatchResult.RESTORED, b.watchAwake())
         assertEquals(10, io.nodes[led])
         assertFalse(b.isHoldingOff)
+    }
+
+    @Test
+    fun `restores to the last level it saw when nothing is owed`() {
+        val io = FakeIo(mutableMapOf(led to 120)).apply { directWorks = true }
+        val b = blanker(io)
+        assertEquals(WatchResult.LIT, b.watchAwake())
+        io.nodes[led] = 0 // a late zero write, after the marker was cleared
+        assertEquals(WatchResult.RESTORED, b.watchAwake())
+        assertEquals(120, io.nodes[led])
     }
 
     // --- unknown outcomes keep the recovery state (review round 1) --------------------------
@@ -368,7 +397,7 @@ class BacklightOffTest {
         assertEquals(10, b.restoreValue)
 
         io.restoreFails = false
-        assertTrue(b.restoreIfLeftDark(asleep = false))
+        assertEquals(WatchResult.RESTORED, b.watchAwake())
         assertEquals(10, io.nodes[led])
         assertNull(store.value)
         assertNull(b.restoreValue)
@@ -386,7 +415,7 @@ class BacklightOffTest {
     }
 
     @Test
-    fun `a restore that reads back 0 keeps the marker, and the check after wake retries`() {
+    fun `a restore that reads back 0 keeps the marker, and the watchdog retries`() {
         val io = FakeIo(mutableMapOf(led to 10))
         val store = FakeStore()
         val b = blanker(io, store)
@@ -398,7 +427,7 @@ class BacklightOffTest {
         assertEquals(10, b.restoreValue)
 
         io.restoreIgnored = false
-        assertTrue(b.checkAfterWake(asleep = false))
+        assertEquals(WatchResult.RESTORED, b.watchAwake())
         assertEquals(10, io.nodes[led])
         assertNull(store.value)
         assertNull(b.restoreValue)
@@ -408,7 +437,7 @@ class BacklightOffTest {
     fun `on start, a restore that reads back 0 keeps the marker`() {
         val io = FakeIo(mutableMapOf(led to 0)).apply { restoreIgnored = true }
         val store = FakeStore(10)
-        assertFalse(blanker(io, store).restoreIfLeftDark(asleep = false))
+        assertEquals(WatchResult.DARK, blanker(io, store).watchAwake())
         assertEquals(10, store.value)
     }
 
@@ -417,43 +446,43 @@ class BacklightOffTest {
         val failing = FakeIo(mutableMapOf(led to 0)).apply { rootWorks = false }
         val kept = FakeStore(10)
         val b = blanker(failing, kept)
-        assertFalse(b.restoreIfLeftDark(asleep = false))
-        assertEquals(10, kept.value, "root timed out: try again next start")
+        assertEquals(WatchResult.DARK, b.watchAwake())
+        assertEquals(10, kept.value, "root timed out: try again")
         failing.rootWorks = true
-        assertTrue(b.restoreIfLeftDark(asleep = false), "a later start retries")
+        assertEquals(WatchResult.RESTORED, b.watchAwake(), "a later run retries")
         assertEquals(10, failing.nodes[led])
         assertNull(kept.value)
 
         val cleared = FakeStore(10)
-        assertFalse(blanker(FakeIo(mutableMapOf()), cleared).restoreIfLeftDark(asleep = false))
+        assertEquals(WatchResult.CANT_READ, blanker(FakeIo(mutableMapOf()), cleared).watchAwake())
         assertNull(cleared.value)
     }
 
     @Test
-    fun `checks after wake keep retrying a failed restore until the backlight reads on`() {
+    fun `the watchdog keeps retrying a failed restore until the backlight reads on`() {
         val io = FakeIo(mutableMapOf(led to 10))
         val store = FakeStore()
         val b = blanker(io, store)
         assertTrue(b.turnOff())
         io.restoreFails = true
         assertTrue(b.restore())
-        repeat(3) { assertTrue(b.checkAfterWake(asleep = false)) }
+        repeat(3) { assertEquals(WatchResult.DARK, b.watchAwake()) }
         assertEquals(0, io.nodes[led])
         assertEquals(10, store.value, "still owed while root keeps failing")
         assertEquals(10, b.restoreValue)
 
         io.restoreFails = false
-        assertTrue(b.checkAfterWake(asleep = false))
+        assertEquals(WatchResult.RESTORED, b.watchAwake())
         assertEquals(10, io.nodes[led])
         assertNull(store.value)
-        assertNull(b.restoreValue, "confirmed: no more checks")
+        assertNull(b.restoreValue, "confirmed: nothing owed")
         val calls = io.rootCalls
-        assertFalse(b.checkAfterWake(asleep = false))
+        assertEquals(WatchResult.CANT_READ, b.watchAwake(), "unreadable and nothing owed: no root call")
         assertEquals(calls, io.rootCalls)
     }
 
     @Test
-    fun `a check after wake that reads the node lit without root confirms the restore`() {
+    fun `a watchdog read that finds the node lit without root confirms the restore`() {
         val io = FakeIo(mutableMapOf(led to 10)).apply { directWorks = true }
         val store = FakeStore()
         val b = blanker(io, store)
@@ -462,7 +491,7 @@ class BacklightOffTest {
         b.restore()
         io.nodes[led] = 255 // Android re-applied its brightness when the overlay went away
         val calls = io.rootCalls
-        assertFalse(b.checkAfterWake(asleep = false))
+        assertEquals(WatchResult.LIT, b.watchAwake())
         assertEquals(calls, io.rootCalls, "no root call")
         assertNull(store.value)
         assertNull(b.restoreValue)
@@ -493,23 +522,24 @@ class BacklightOffTest {
     }
 
     @Test
-    fun `the check after wake makes no root call when nothing is owed, and never runs while asleep`() {
-        val io = FakeIo(mutableMapOf(led to 10))
-        val b = blanker(io)
-        assertTrue(b.turnOff())
-        assertFalse(b.checkAfterWake(asleep = true))
-        assertTrue(b.restore())
-        val calls = io.rootCalls
-        assertFalse(b.checkAfterWake(asleep = false))
-        assertEquals(calls, io.rootCalls)
-    }
-
-    @Test
-    fun `the checks after wake start soon, back off, and settle at every 5 min`() {
-        val gaps = (0..10).map { BacklightOffPolicy.wakeCheckDelayMs(it) }
-        assertTrue(gaps.first() <= 5_000L)
-        assertEquals(gaps.sorted(), gaps, "never speeds up")
-        assertEquals(300_000L, gaps.last())
+    fun `the watchdog reads fast after a wake, then slowly, and backs off root calls`() {
+        fun delay(r: WatchResult, direct: Boolean, streak: Int = 0, owed: Boolean = false, soon: Boolean = false, fg: Boolean = true) =
+            BacklightOffPolicy.watchDelayMs(r, direct, streak, owed, soon, fg)
+        // Readable without root: fast while owed or soon after a wake/start, then slow in the foreground.
+        assertEquals(BacklightOffPolicy.WATCH_FAST_MS, delay(WatchResult.LIT, true, soon = true))
+        assertEquals(BacklightOffPolicy.WATCH_FAST_MS, delay(WatchResult.LIT, true, owed = true))
+        assertEquals(BacklightOffPolicy.WATCH_SLOW_MS, delay(WatchResult.LIT, true))
+        assertNull(delay(WatchResult.LIT, true, fg = false), "no host in the foreground: stop")
+        assertTrue(BacklightOffPolicy.WATCH_FAST_MS <= 5_000L)
+        assertTrue(BacklightOffPolicy.WATCH_SOON_MS >= 30_000L)
+        // A failed restore backs off.
+        val dark = (1..10).map { delay(WatchResult.DARK, true, streak = it)!! }
+        assertEquals(dark.sorted(), dark, "never speeds up")
+        assertEquals(300_000L, dark.last())
+        // Only root can read: root checks only while a restore is owed, with backoff.
+        assertEquals(BacklightOffPolicy.ROOT_BACKOFF_MS[0], delay(WatchResult.RESTORED, false, streak = 1, owed = true))
+        assertNull(delay(WatchResult.RESTORED, false, streak = 1, soon = true))
+        assertNull(delay(WatchResult.CANT_READ, false, soon = true))
     }
 
     @Test

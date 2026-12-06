@@ -135,8 +135,8 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
             activity.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 // Returning to (or waking up into) the kiosk always starts a fresh countdown.
                 resetIdleState()
-                // A kiosk killed while the backlight was off comes back to a dark screen: undo that.
-                if (blankOverlay == null) ScreenBacklight.restoreIfLeftDark(activity)
+                // Watches for a backlight left at 0 while awake (e.g. a kiosk killed while dark).
+                ScreenBacklight.started(activity, enabled = app.prefs.screenSleepBacklightOff)
                 try {
                     while (isActive) {
                         tick()
@@ -146,6 +146,7 @@ class ScreenSleepController(private val activity: AppCompatActivity) {
                     stopGeneration++
                     dismissWarning()
                     wake()
+                    ScreenBacklight.stopped()
                 }
             }
         }

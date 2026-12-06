@@ -117,4 +117,28 @@ class RootBacklightIoTest {
         val denied = RootBacklightIo(readFile = { throw java.io.IOException("EACCES") })
         assertNull(denied.readDirect(BacklightOffPolicy.LED_BACKLIGHT))
     }
+
+    @Test
+    fun `lists the nodes it can read without root, LED backlight first, then backlight-class in name order`() {
+        val files = mapOf(
+            BacklightOffPolicy.LED_BACKLIGHT to "120\n",
+            "/sys/class/backlight/panel1/brightness" to "7",
+            "/sys/class/backlight/panel0/brightness" to "5"
+        )
+        val io = RootBacklightIo(
+            su = { error("no root call") },
+            readFile = { files[it] ?: throw java.io.IOException("EACCES") },
+            listDir = { listOf("panel1", "panel0", "locked") }
+        )
+        assertEquals(
+            listOf(
+                BacklightNode(BacklightOffPolicy.LED_BACKLIGHT, 120, null),
+                BacklightNode("/sys/class/backlight/panel0/brightness", 5, null),
+                BacklightNode("/sys/class/backlight/panel1/brightness", 7, null)
+            ),
+            io.listDirect()
+        )
+        val none = RootBacklightIo(readFile = { throw java.io.IOException("EACCES") }, listDir = { null })
+        assertEquals(emptyList<BacklightNode>(), none.listDirect())
+    }
 }

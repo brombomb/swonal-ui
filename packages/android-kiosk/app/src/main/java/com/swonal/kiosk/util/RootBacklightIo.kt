@@ -10,13 +10,15 @@ import java.io.File
  * So the zero write carries a deadline ([BacklightOffPolicy.ZERO_WRITE_DEADLINE_MS] after it is
  * sent, on the `/proc/uptime` clock that the root shell reads too) and writes nothing when it runs
  * later than that. A zero write has therefore either landed before its `su` times out or never
- * lands: it can't darken the screen after a wake or a kiosk restart.
+ * lands, except in a shell that stalls between that check and the write. Whatever is left is
+ * caught by the awake watchdog ([BacklightOff.watch]), which reads the node with [readDirect].
  *
  * No android.* imports; the command builders and parsers are unit tested.
  */
 class RootBacklightIo(
     private val su: (String) -> BoundedShell.Result = { BoundedShell.su(it, BacklightOffPolicy.ROOT_TIMEOUT_MS) },
-    private val readFile: (String) -> String = { File(it).readText() }
+    private val readFile: (String) -> String = { File(it).readText() },
+    private val listDir: (String) -> List<String>? = { File(it).list()?.toList() }
 ) : BacklightIo {
 
     override fun listNodes(): List<BacklightNode>? = parseListing(su(listCommand()))
@@ -36,10 +38,20 @@ class RootBacklightIo(
     override fun readDirect(path: String): Int? =
         runCatching { readFile(path).trim().toIntOrNull() }.getOrNull()
 
+    /** The LED backlight, then `/sys/class/backlight/<name>/brightness` in name order (the shell glob's order). */
+    override fun listDirect(): List<BacklightNode> {
+        val classNodes = runCatching { listDir(BACKLIGHT_CLASS_DIR) }.getOrNull().orEmpty()
+            .sorted().map { "$BACKLIGHT_CLASS_DIR/$it/brightness" }
+        return (listOf(BacklightOffPolicy.LED_BACKLIGHT) + classNodes).mapNotNull { path ->
+            readDirect(path)?.let { BacklightNode(path, it, null) }
+        }
+    }
+
     companion object {
         private const val TAG = "SWBL"
         private const val END = "${TAG}_END"
         private const val UPTIME = "/proc/uptime"
+        private const val BACKLIGHT_CLASS_DIR = "/sys/class/backlight"
         private const val ROOT_GUARD = "if [ \"\$(id -u)\" != \"0\" ]; then echo SWBL_NOT_ROOT; exit 2; fi; "
 
         /** Lists each existing candidate as `SWBL|path|value|max`, then `SWBL_END`. */

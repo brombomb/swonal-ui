@@ -12,7 +12,7 @@ package com.swonal.kiosk.util
  * (touch keeps working, the overlay swallows the waking tap) and the motor link up.
  *
  * Pure logic, no android.* imports, so it runs in JVM unit tests. Every method blocks on the root
- * shell, so call them from one worker thread (see `com.swonal.kiosk.ui.ScreenBacklight`).
+ * shell, so call them from one worker thread (see [BacklightCoordinator]).
  * When anything fails (no root, no node, the driver ignores 0) it gives up quietly and the
  * overlay's dimmed screen stays as it was before this feature.
  */
@@ -30,8 +30,8 @@ class BacklightOff(
      * Value to write back if the node reads 0. Non-null from the moment this class may have put the
      * backlight at 0 (a zero write that worked, or one whose outcome is unknown, e.g. a timed-out
      * `su`) until a read-back shows the backlight on again. The saved marker follows the same rule.
-     * A timed-out zero write can't land later than its own timeout (see [RootBacklightIo]), so a
-     * read-back after that is final.
+     * Recovery doesn't depend on it alone: while awake, [watch] fixes a 0 whether or not a restore
+     * is owed (with the node readable without root, as on a Tonal V1).
      */
     @Volatile
     var restoreValue: Int? = null
@@ -47,9 +47,16 @@ class BacklightOff(
     var directReadable: Boolean? = null
         private set
 
-    /** True while a confirmed zero write holds the backlight off (from [turnOff] until [restore]). */
+    /** True while a confirmed zero write holds the backlight off (from [turnOff] until [restore] or [watch]). */
     var isHoldingOff: Boolean = false
         private set
+
+    /** The last level above 0 read from the node (a restore value when nothing better is known). */
+    private var lastLit: Int? = null
+
+    /** The node [watch] reads without root before root has listed one (null: none readable). */
+    private var directPath: String? = null
+    private var directSearched = false
 
     /** Turns the backlight off. True when the node now reads 0 and [restore] will put it back. */
     fun turnOff(): Boolean {
@@ -72,6 +79,7 @@ class BacklightOff(
             return false
         }
         consecutiveRootFailures = 0
+        if (r.before != null && r.before > 0) lastLit = r.before
         if (r.after != 0) {
             // The driver ignored 0 (or the node can't be read back): don't leave it in an unknown state.
             val back = BacklightOffPolicy.restoreValue(r.before, n.max)
@@ -104,7 +112,7 @@ class BacklightOff(
         val n = node ?: return false
         val after = io.restoreIfZero(n.path, value)
         if (after == null) {
-            // Keep the marker: the checks after wake and the next kiosk start try again.
+            // Keep the marker: the awake watchdog and the next kiosk start try again.
             rootFailed("couldn't restore the backlight node ${n.path}")
         } else {
             consecutiveRootFailures = 0
@@ -132,51 +140,59 @@ class BacklightOff(
     }
 
     /**
-     * After wake, while the restore isn't confirmed yet (it failed, timed out or read back 0):
-     * puts the backlight back if it reads 0, and clears the restore value once it reads on.
-     * [com.swonal.kiosk.ui.ScreenBacklight] repeats it on [BacklightOffPolicy.wakeCheckDelayMs]
-     * until then. Nothing owed means nothing to do (no root call). True if it ran a root restore.
+     * The awake watchdog (see [BacklightCoordinator]): call it only while no sleep overlay is up and
+     * the display is on. While the kiosk is awake a backlight at 0 is always wrong, whoever wrote it
+     * (a zero write that ran late, an earlier sleep's turn-off that finished after a wake, a failed
+     * restore), so this doesn't track which write it was: it reads the node and fixes a 0.
+     *
+     * Reads the node without root. Above 0: confirms any owed restore (clears the marker) with no
+     * root call. At 0: restores it as root to the owed value, else the last level seen, else
+     * max_brightness, if the setting is on ([featureEnabled]) or a restore is owed. When the node
+     * can't be read without root, it falls back to a root restore-if-0 only while a restore is owed.
      */
-    fun checkAfterWake(asleep: Boolean): Boolean {
-        if (asleep || isHoldingOff) return false
-        val value = restoreValue ?: return false
-        val n = node ?: return false
-        val direct = io.readDirect(n.path)
+    fun watch(asleep: Boolean, featureEnabled: Boolean): WatchResult {
+        if (asleep) return WatchResult.CANT_READ
+        // Awake: nothing holds the backlight off any more, whatever an earlier sleep left behind.
+        isHoldingOff = false
+        val owed = restoreOwed()
+        val path = node?.path ?: findDirectPath()
+        val direct = path?.let { io.readDirect(it) }
+        directReadable = direct != null
         if (direct != null && direct > 0) {
-            // Readable without root and on: confirmed.
-            confirmRestored(direct)
-            return false
+            lastLit = direct
+            if (owed) clearRestore()
+            return WatchResult.LIT
         }
-        confirmRestored(io.restoreIfZero(n.path, value))
-        return true
-    }
-
-    /**
-     * On kiosk start or resume while not asleep: restores a backlight left at 0 (e.g. the kiosk was
-     * killed while dark; the Tonal has no power button). Only uses root when this class left a
-     * marker (or still owes a restore), or when a direct (non-root) read shows 0. The marker is
-     * cleared only when the backlight reads on, or when the node list confirms there is no backlight
-     * node; a root failure keeps it for the next start. True if the backlight now reads on.
-     */
-    fun restoreIfLeftDark(asleep: Boolean): Boolean {
-        if (asleep) return false
-        if (restoreValue != null) return restore() && restoreValue == null
-        val pending = store.load()
-        val known = node
-        val directZero = known != null && io.readDirect(known.path) == 0
-        if (pending == null && !directZero) return false
+        val useRoot = if (direct == 0) featureEnabled || owed else owed
+        if (!useRoot) return if (direct == 0) WatchResult.LIT else WatchResult.CANT_READ
         val n = findNode()
         if (n == null) {
             // Only a node list that worked and found nothing means there's nothing to restore.
-            if (nodeSearched) store.save(null)
-            return false
+            if (nodeSearched) {
+                if (owed) clearRestore()
+                return WatchResult.CANT_READ
+            }
+            return WatchResult.DARK
         }
-        val after = io.restoreIfZero(n.path, BacklightOffPolicy.restoreValue(pending, n.max)) ?: return false
-        if (after <= 0) return false
-        store.save(null)
-        log("backlight was left at 0 while awake; restored it to $after")
-        return true
+        val value = BacklightOffPolicy.restoreValue(restoreValue ?: store.load() ?: lastLit, n.max)
+        val after = io.restoreIfZero(n.path, value)
+        if (after == null) {
+            rootFailed("couldn't restore the backlight node ${n.path}")
+            return WatchResult.DARK
+        }
+        consecutiveRootFailures = 0
+        if (after <= 0) {
+            warnOnce("${n.path} still reads $after after restoring it")
+            return WatchResult.DARK
+        }
+        lastLit = after
+        if (owed) clearRestore()
+        if (direct == 0) log("backlight read 0 while awake; restored it to $after")
+        return WatchResult.RESTORED
     }
+
+    /** A restore may be owed: in memory, or a marker on disk (also one left by an earlier process). */
+    fun restoreOwed(): Boolean = restoreValue != null || store.load() != null
 
     /** Clears the restore value and the marker when [after] (a read-back) shows the backlight on. */
     private fun confirmRestored(after: Int?): Boolean {
@@ -188,6 +204,14 @@ class BacklightOff(
     private fun clearRestore() {
         restoreValue = null
         store.save(null)
+    }
+
+    private fun findDirectPath(): String? {
+        if (!directSearched) {
+            directSearched = true
+            directPath = BacklightOffPolicy.selectNode(io.listDirect())?.path
+        }
+        return directPath
     }
 
     private fun findNode(): BacklightNode? {
@@ -242,6 +266,24 @@ interface BacklightIo {
 
     /** Reads the node without root; null if this app isn't allowed to. */
     fun readDirect(path: String): Int?
+
+    /** The existing candidates this app can read without root (value set), in candidate order. */
+    fun listDirect(): List<BacklightNode>
+}
+
+/** What one [BacklightOff.watch] found. */
+enum class WatchResult {
+    /** The node reads on (or reads 0 with the setting off and nothing owed): nothing to do. No root. */
+    LIT,
+
+    /** The node was (or may have been) at 0 and a root restore-if-0 now reads it on. */
+    RESTORED,
+
+    /** A root restore failed or read back 0: the screen may still be dark. */
+    DARK,
+
+    /** Can't read the node without root and no restore is owed (or there is no node): stop watching. */
+    CANT_READ
 }
 
 /** Survives a kiosk crash: the value to restore while the backlight may be at 0, else null. */
@@ -275,11 +317,17 @@ object BacklightOffPolicy {
     const val RESTORE_WAIT_MS = 2_500L
 
     /**
-     * Gaps between the checks after wake ([BacklightOff.checkAfterWake]), which run only while a
-     * restore is still owed and continue (every 5 min after the last gap) until the backlight reads
-     * on or the screen sleeps again.
+     * The awake watchdog's direct (no root) reads: every [WATCH_FAST_MS] while a restore is owed or
+     * for [WATCH_SOON_MS] after a wake or a kiosk start, then every [WATCH_SLOW_MS] while the kiosk
+     * is in the foreground. Zero writes only run while asleep and are dropped by the root shell if it
+     * starts them more than [ZERO_WRITE_DEADLINE_MS] late, so one that still lands after a wake (a
+     * shell paused between its clock check and its write) lands right after it: the fast reads bound
+     * that to about 5 s of dark screen. The slow reads are a backstop for anything later. A sysfs
+     * read is a few microseconds, so neither costs anything that matters.
      */
-    val WAKE_CHECK_MS: List<Long> = listOf(3_000L, 10_000L, 30_000L, 60_000L, 300_000L)
+    const val WATCH_FAST_MS = 5_000L
+    const val WATCH_SOON_MS = 60_000L
+    const val WATCH_SLOW_MS = 30_000L
 
     /** Bound for each root command. */
     const val ROOT_TIMEOUT_MS = 2_000L
@@ -294,8 +342,12 @@ object BacklightOffPolicy {
     /** Re-check interval while asleep when the node can be read without root (cheap file read). */
     const val DIRECT_RECHECK_MS = 5_000L
 
-    /** Re-check intervals while asleep when only root can read the node: back off, then every 5 min. */
-    val ROOT_RECHECK_MS: List<Long> = listOf(2_000L, 5_000L, 15_000L, 60_000L, 300_000L)
+    /**
+     * Gaps between root calls that repeat: re-checks while asleep when only root can read the node,
+     * and the watchdog's root restores (a failed one, or every one when the node can only be read
+     * as root). Back off, then every 5 min.
+     */
+    val ROOT_BACKOFF_MS: List<Long> = listOf(2_000L, 5_000L, 15_000L, 60_000L, 300_000L)
 
     const val ROOT_FAILURES_BEFORE_GIVING_UP = 2
 
@@ -329,8 +381,29 @@ object BacklightOffPolicy {
      */
     fun restoreOnWake(armed: Boolean, restoreOwed: Boolean): Boolean = armed || restoreOwed
 
-    /** Gap before check number [index] (0-based) after a wake whose restore isn't confirmed yet. */
-    fun wakeCheckDelayMs(index: Int): Long = WAKE_CHECK_MS[index.coerceIn(0, WAKE_CHECK_MS.size - 1)]
+    private fun rootBackoffMs(index: Int): Long = ROOT_BACKOFF_MS[index.coerceIn(0, ROOT_BACKOFF_MS.size - 1)]
+
+    /**
+     * The next watchdog run after one that returned [result], or null to stop until the next wake
+     * or start. [rootStreak] counts the root calls in a row that didn't end with a direct read of
+     * the node lit (including this one); [owed]: a restore is still owed; [soon]: within
+     * [WATCH_SOON_MS] of a wake or start; [foreground]: the kiosk is in the foreground.
+     */
+    fun watchDelayMs(
+        result: WatchResult,
+        directReadable: Boolean,
+        rootStreak: Int,
+        owed: Boolean,
+        soon: Boolean,
+        foreground: Boolean
+    ): Long? = when {
+        result == WatchResult.CANT_READ -> null
+        result == WatchResult.DARK -> rootBackoffMs(rootStreak - 1)
+        !directReadable -> if (owed) rootBackoffMs(rootStreak - 1) else null
+        owed || soon -> WATCH_FAST_MS
+        foreground -> WATCH_SLOW_MS
+        else -> null
+    }
 
     fun needsReassert(value: Int): Boolean = value != 0
 
@@ -339,6 +412,6 @@ object BacklightOffPolicy {
         if (directReadable == true) {
             DIRECT_RECHECK_MS
         } else {
-            ROOT_RECHECK_MS[index.coerceIn(0, ROOT_RECHECK_MS.size - 1)]
+            rootBackoffMs(index)
         }
 }
