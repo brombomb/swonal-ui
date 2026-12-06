@@ -46,6 +46,7 @@ import { isArchived, setRoutineArchived, visibleRoutines } from '../utils/routin
 import { BlockType, CoachSuggestedAction, DynamicMode, WorkoutBlock, WorkoutTemplate } from '../types';
 import { normalizeAccessory, SELECTABLE_ACCESSORIES } from '../utils/accessories';
 import { soundEngine } from '../utils/soundEngine';
+import { sidesOf, sidesRepsSuffix, sidesTag } from '../utils/sidesLabel';
 import { acceptedPositions, armsMatchExercise, formatArmTarget } from '../utils/armPositions';
 import { formatDisplayWeight, getContrastTextColor, KG_TO_LB, stepDisplayWeight } from '../utils/units';
 import {
@@ -1057,15 +1058,23 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
               <div>
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
-                    <p className="text-[11px] uppercase tracking-widest font-bold opacity-65">
-                      Active Movement
+                    <p className="text-[11px] uppercase tracking-widest font-bold flex items-center gap-2 min-w-0">
+                      <span className="opacity-65">Active Movement</span>
+                      {sidesTag(sidesOf(activeExercise)) && (
+                        <span
+                          className="px-2 py-px rounded-full border text-[10px] font-extrabold tracking-wider whitespace-nowrap"
+                          style={{ borderColor: 'var(--accent-primary)', color: 'var(--accent-ink)' }}
+                        >
+                          {sidesTag(sidesOf(activeExercise))}
+                        </span>
+                      )}
                     </p>
                     <h2 className="text-[22px] leading-tight font-black truncate mt-0.5">
                       {activeExercise?.name ?? 'Free Lift'}
                     </h2>
                     <p className="text-xs font-semibold opacity-80 mt-0.5">
                       {currentStep
-                        ? `Set ${currentStep.setNumber} of ${currentStep.totalSetsInItem} • Target ${currentStep.targetReps} Reps`
+                        ? `Set ${currentStep.setNumber} of ${currentStep.totalSetsInItem} • Target ${currentStep.targetReps} Reps${sidesRepsSuffix(currentStep.targetReps, sidesOf(activeExercise))}`
                         : 'Free Lift Mode'}
                     </p>
                   </div>

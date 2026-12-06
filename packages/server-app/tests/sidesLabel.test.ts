@@ -1,0 +1,38 @@
+import { describe, expect, it } from 'vitest';
+import { sidesOf, sidesRepsSuffix, sidesTag } from '../src/client/src/utils/sidesLabel';
+
+describe('sides label (web views)', () => {
+  it('tags alternating and one-side moves, not together moves', () => {
+    expect(sidesTag('alternating')).toBe('Alternating');
+    expect(sidesTag('one-side')).toBe('One side at a time');
+    expect(sidesTag('together')).toBeNull();
+    expect(sidesTag(null)).toBeNull();
+  });
+
+  it('shows the per-side half of an even alternating target, nothing for an odd one', () => {
+    expect(sidesRepsSuffix(12, 'alternating')).toBe(' (6 per side)');
+    expect(sidesRepsSuffix(16, 'alternating')).toBe(' (8 per side)');
+    expect(sidesRepsSuffix(13, 'alternating')).toBe('');
+  });
+
+  it('says a one-side target is per side', () => {
+    expect(sidesRepsSuffix(10, 'one-side')).toBe(' per side');
+    expect(sidesRepsSuffix(9, 'one-side')).toBe(' per side');
+  });
+
+  it('adds nothing for together moves, no exercise or a zero target', () => {
+    expect(sidesRepsSuffix(12, 'together')).toBe('');
+    expect(sidesRepsSuffix(12, null)).toBe('');
+    expect(sidesRepsSuffix(0, 'alternating')).toBe('');
+    expect(sidesRepsSuffix(0, 'one-side')).toBe('');
+  });
+
+  it('reads a missing or unknown sides value from unilateral, like the server', () => {
+    expect(sidesOf({ unilateral: true })).toBe('one-side');
+    expect(sidesOf({ unilateral: false })).toBe('together');
+    expect(sidesOf({ unilateral: true, sides: 'alternating' })).toBe('alternating');
+    expect(sidesOf({ unilateral: true, sides: 'sideways' as never })).toBe('one-side');
+    expect(sidesOf(null)).toBeNull();
+    expect(sidesOf(undefined)).toBeNull();
+  });
+});
