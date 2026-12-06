@@ -203,6 +203,39 @@ describe('History edits and deletion marks over sync', () => {
     expect((await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).deletedAtMs).toBeNull();
   });
 
+  it('a newer edit-aware row that omits deletedAtMs keeps the stored mark; only an explicit null undoes it', async () => {
+    const sid = newSession('omit-mark');
+    const a = `edit-sync-omit-a-${stamp}`;
+    const del = t0 + 300_000;
+    await push({
+      sessions: [session(sid, { revisionMs: del, deletedAtMs: del })],
+      setLogs: [set(a, sid, { revisionMs: del, deletedAtMs: del })],
+    });
+
+    // Newer revision, no deletedAtMs: the edit applies, the deletion mark stays.
+    await push({
+      sessions: [session(sid, { revisionMs: del + 1 })],
+      setLogs: [set(a, sid, { weightLb: 110, volumeLb: 550, revisionMs: del + 1 })],
+    });
+    expect(await prisma.workoutSession.findUniqueOrThrow({ where: { id: sid } })).toMatchObject({
+      deletedAtMs: del,
+      revisionMs: del + 1,
+    });
+    expect(await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).toMatchObject({
+      weightLb: 110,
+      deletedAtMs: del,
+      revisionMs: del + 1,
+    });
+
+    // An explicit null still undoes.
+    await push({
+      sessions: [session(sid, { revisionMs: del + 2, deletedAtMs: null })],
+      setLogs: [set(a, sid, { revisionMs: del + 2, deletedAtMs: null })],
+    });
+    expect((await prisma.workoutSession.findUniqueOrThrow({ where: { id: sid } })).deletedAtMs).toBeNull();
+    expect((await prisma.setLog.findUniqueOrThrow({ where: { id: a } })).deletedAtMs).toBeNull();
+  });
+
   it('the newest change wins: a set edited after another kiosk deleted its workout brings the workout back', async () => {
     const sid = newSession('edit-vs-delete');
     const a = `edit-sync-evd-a-${stamp}`;

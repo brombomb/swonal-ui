@@ -165,8 +165,8 @@ const SyncTemplateSchema = z.object({
 
 // History edits (PR 14b). A peer that sends revisionMs knows about edits and deletion marks: its
 // deletedAtMs is then authoritative (null = live), and its row wins over the stored one only when
-// revisionMs is newer. A peer without revisionMs (an older kiosk) is append-only as before, so a
-// missing field never resets an edit or a mark.
+// revisionMs is newer; an omitted deletedAtMs keeps the stored mark. A peer without revisionMs (an
+// older kiosk) is append-only as before, so a missing field never resets an edit or a mark.
 // Whole milliseconds only (truncated): kiosks decode both as integers (Long), so a fractional value
 // stored here would make every kiosk's pull of the bundle fail. A value past the exact JSON integer
 // range is refused; any other value past the end of year 9999 saturates to it (MAX_HISTORY_MS), where
@@ -572,7 +572,10 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
                   (s.completedAt ? toSafeDate(null, s.completedAt) : null),
                 // Recomputed from the live sets below when the workout has any.
                 totalVolume: Math.max(existing.totalVolume, s.totalVolume),
-                ...(newer ? { deletedAtMs: s.deletedAtMs ?? null, revisionMs: s.revisionMs } : {}),
+                // An omitted mark is no change; only an explicit null is an Undo.
+                ...(newer
+                  ? { ...(s.deletedAtMs !== undefined ? { deletedAtMs: s.deletedAtMs } : {}), revisionMs: s.revisionMs }
+                  : {}),
               },
             });
             acceptedCounts.sessions += 1;
@@ -614,7 +617,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
                   weightLb: log.weightLb,
                   repsCompleted: log.repsCompleted,
                   volumeLb: log.volumeLb,
-                  deletedAtMs: log.deletedAtMs ?? null,
+                  ...(log.deletedAtMs !== undefined ? { deletedAtMs: log.deletedAtMs } : {}),
                   revisionMs: log.revisionMs,
                 },
               });
