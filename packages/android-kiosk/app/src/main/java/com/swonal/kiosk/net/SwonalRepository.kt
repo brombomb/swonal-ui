@@ -507,11 +507,13 @@ class SwonalRepository(
     suspend fun refreshAfterHistoryEdit() {
         notifyDirtySync()
         val uid = _uiStateFlow.value.activeUser?.id ?: return
+        // Checked inside each update, against the state it replaces, and the records published with
+        // their lifter (as refreshUserScopedData does): a lifter shown meanwhile never gets uid's.
         runCatching { localEngine.getPrs(uid) }.onSuccess { prs ->
-            if (_uiStateFlow.value.activeUser?.id == uid) _uiStateFlow.update { it.copy(prs = prs) }
+            _uiStateFlow.update { if (it.activeUser?.id == uid) it.copy(prs = prs, prsUserId = uid) else it }
         }
         runCatching { localEngine.listSessions(uid) }.onSuccess { sessions ->
-            if (_uiStateFlow.value.activeUser?.id == uid) _uiStateFlow.update { it.copy(recentSessions = sessions) }
+            _uiStateFlow.update { if (it.activeUser?.id == uid) it.copy(recentSessions = sessions) else it }
         }
         _uiStateFlow.value.activeExercise?.id?.let { refreshOverload(uid, it) }
     }
