@@ -206,7 +206,7 @@ class StepChangeWeightOffTest {
         fun disableRequests(): Int = synchronized(daemonPaths) { daemonPaths.count { it == "/api/motor/disable" } }
     }
 
-    private fun withRepo(body: suspend Harness.() -> Unit) {
+    private fun withRepo(seed: String = seedJson, body: suspend Harness.() -> Unit) {
         val tempDir = Files.createTempDirectory("swonal-step-weight-off-test-").toFile()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         val prefsStore = MemoryPrefs()
@@ -282,7 +282,7 @@ class StepChangeWeightOffTest {
                 uiAliveCheck = { true }
             ),
             localDbPath = ":memory:",
-            seedCatalogJson = seedJson,
+            seedCatalogJson = seed,
             secretCipherOverride = PlaintextTestCipher
         )
         repoRef.set(repo)
@@ -292,7 +292,7 @@ class StepChangeWeightOffTest {
         }
         try {
             runBlocking {
-                repo.localEngine.initialize(seedJson, includeDemoUsersAndRoutines = false)
+                repo.localEngine.initialize(seed, includeDemoUsersAndRoutines = false)
                 repo.refreshAppState()
                 // Motor commands go to the daemon over its WebSocket.
                 repo.localDaemon.start()
@@ -4878,6 +4878,35 @@ class StepChangeWeightOffTest {
             received.awaitStepLoad("s1", "dropped")
             withTimeout(5_000) { while (declarations().last() == "BAR") delay(20) }
             assertEquals(false, declarations().last() == "BAR", "${attachmentCommands()} (before: $before)")
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a step load owed with no lifter never goes out for the lifter who comes next`() =
+        withRepo(seed = seedJson.replace(Regex("""(?s)"users": \[.*?\],"""), "\"users\": [],")) {
+        startRepo()
+        // A new install: no lifter on the kiosk yet.
+        assertEquals("", repo.uiStateFlow.value.sessionState.activeUserId)
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            daemonReports(weightOn = true)
+            clearCommands()
+            // The Companion has no lifter to name.
+            ws.send(stepLoad("s1", "BAR", 45.0))
+            received.awaitStepLoad("s1", "owed")
+
+            // A lifter is added and becomes the kiosk's lifter (no switch: the kiosk falls back to them).
+            val cal = repo.localEngine.createUser("Cal").id
+            repo.refreshAppState()
+            withTimeout(5_000) { while (repo.uiStateFlow.value.sessionState.activeUserId != cal) delay(20) }
+
+            whileDaemonStreams(weightOn = false) {
+                assertEquals("USER_CHANGED", received.awaitStepLoad("s1", "dropped").str("reason"))
+                delay(500)
+            }
+            assertTrue("BAR" !in accessoriesSent(), "${motorLog()}")
+            assertTrue(motorLog().none { it.startsWith("set_weight:45.0") }, "${motorLog()}")
             ws.close(1000, null)
         }
     }

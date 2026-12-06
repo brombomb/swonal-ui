@@ -3288,7 +3288,7 @@ class SwonalRepository(
     private fun dropOwedWeightForAnotherLifterLocked(owed: OwedWeight): Boolean {
         if (owed.seq != lifterWeightSeq) return false
         val forUser = lifterWeightUserId ?: return false
-        if (forUser == localEngine.getSessionState().activeUserId) return false
+        if (forUser == activeLifterKey()) return false
         owedWeight = null
         weightIntentSeq.incrementAndGet()
         lifterWeightUserId = null
@@ -3338,7 +3338,11 @@ class SwonalRepository(
      * owes ([accessory]). Guarded by [telemetryLock]; [seq] is moved under [weightSendLock] too, and
      * [carryOwedWeight] (no [telemetryLock] there) only reads it, hence the volatile fields.
      */
-    private class RemoteStepLoad(val id: String, val reply: (StepLoadStatus) -> Unit, val userId: String?) {
+    /** The kiosk's lifter now, empty if it has none: whose a Companion's step load is ([RemoteStepLoad.userId]). */
+    private fun activeLifterKey(): String = localEngine.getSessionState().activeUserId.takeIf { it.isNotBlank() }.orEmpty()
+
+    /** [userId] is the lifter it was taken for, empty if the kiosk had none: it is theirs alone ([activeLifterKey]). */
+    private class RemoteStepLoad(val id: String, val reply: (StepLoadStatus) -> Unit, val userId: String) {
         @Volatile var seq = 0L
         @Volatile var accessory: String? = null
         /**
@@ -3422,7 +3426,7 @@ class SwonalRepository(
             // weight ([lifterWeightChangeSeq]). Here, not under [weightSendLock] ([markLaunchRestoreTakenOver]).
             noteLifterTookOverLaunchRestore()
             if (weightLb != null) noteLifterWeightChange()
-            val step = RemoteStepLoad(id, reply, activeUserId)
+            val step = RemoteStepLoad(id, reply, activeUserId.orEmpty())
             supersedeRemoteStepLoadLocked()
             remoteStepLoad = step
             // Checked once for both parts: under load, or with the board link down, both are owed. So are they
@@ -3463,11 +3467,11 @@ class SwonalRepository(
                         else setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false)
                         if (result != MotorSend.SENT) owedWeight = OwedWeight(weightIntentSeq.incrementAndGet(), c)
                     }
-                    // For this lifter only: a switch ends it ([endLifterWeightIntent]).
-                    if (activeUserId != null) {
-                        lifterWeightSeq = weightIntentSeq.get()
-                        lifterWeightUserId = activeUserId
-                    }
+                    // For this lifter only, or for no lifter if there is none: a switch ends it
+                    // ([endLifterWeightIntent]), and it never goes out once another is active
+                    // ([dropOwedWeightForAnotherLifterLocked]).
+                    lifterWeightSeq = weightIntentSeq.get()
+                    lifterWeightUserId = activeUserId.orEmpty()
                 }
                 step.seq = weightIntentSeq.get()
                 step.owing = step.accessory != null || (step.hasWeight && owedWeight?.seq == step.seq)
@@ -3503,7 +3507,7 @@ class SwonalRepository(
         val accessory = step.accessory ?: return null
         if (_setRepCountFlow.value > 0 || motorBoardLinkLost()) return null
         if (!followRemoteStepLoad(step)) return null
-        if (step.userId != null && step.userId != localEngine.getSessionState().activeUserId) return null
+        if (step.userId != activeLifterKey()) return null
         return accessory
     }
 
@@ -3622,7 +3626,7 @@ class SwonalRepository(
         val step = remoteStepLoad ?: return
         val accessory = step.accessory ?: return
         if (!followRemoteStepLoad(step)) return
-        if (step.userId != null && step.userId != localEngine.getSessionState().activeUserId) return
+        if (step.userId != activeLifterKey()) return
         if (attachmentSettledOn(accessory, frame.accessory)) {
             step.accessory = null
             return
@@ -3672,7 +3676,7 @@ class SwonalRepository(
         val weightOwed = current && step.hasWeight && synchronized(weightSendLock) { owedWeight?.seq == step.seq }
         val owingNow = step.accessory != null || weightOwed || (current && stepAttachmentReowed(step, frame))
         when {
-            step.userId != null && step.userId != localEngine.getSessionState().activeUserId -> {
+            step.userId != activeLifterKey() -> {
                 remoteStepLoad = null
                 abandonRemoteStepAttachmentLocked(step)
                 if (step.owing || owingNow) answerRemoteStep(step, StepLoadStatus.DROPPED, StepLoadStatus.REASON_USER_CHANGED)
@@ -5561,7 +5565,7 @@ class SwonalRepository(
                     _uiStateFlow.update { it.copy(sessionState = nextState) }
                     // A Companion's step load for the previous lifter ends with the switch, not on the next frame:
                     // with none between, a switch back would otherwise find it theirs again and send it.
-                    remoteStepLoad?.takeIf { it.userId != null && it.userId != nextState.activeUserId }
+                    remoteStepLoad?.takeIf { it.userId != nextState.activeUserId.takeIf { id -> id.isNotBlank() }.orEmpty() }
                         ?.let { settleRemoteStepLoad(_telemetryFlow.value) }
                     lifterChangeAtPublish = lifterWeightChangeSeq.get()
                 }
