@@ -4964,10 +4964,11 @@ class StepChangeWeightOffTest {
             assertEquals(3, repo.setRepCountFlow.value)
             assertEquals(emptyList<JsonObject>(), motorChanges())
 
-            // The reps are reset, but the kiosk is locked: still nothing.
-            repo.resetReps()
-            assertEquals(0, repo.setRepCountFlow.value)
+            // The kiosk is locked, then the reps are reset: still nothing. Locked first, so a weight-off frame still
+            // in flight from the stream above can't deliver it in between. (resetReps does nothing while locked.)
             setLocked(true)
+            SwonalRepository::class.java.getDeclaredMethod("resetSetReps").apply { isAccessible = true }.invoke(repo)
+            assertEquals(0, repo.setRepCountFlow.value)
             whileDaemonStreams(weightOn = false) { delay(500) }
             assertEquals(emptyList<JsonObject>(), motorChanges())
 
