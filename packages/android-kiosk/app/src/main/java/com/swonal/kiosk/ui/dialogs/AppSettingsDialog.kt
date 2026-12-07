@@ -1466,6 +1466,14 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         }
         lateinit var requestRootBtn: TextView
         requestRootBtn = makePillButton("Request / Test Superuser") {
+            if (repo.isWeightCurrentlyEngaged()) {
+                Toast.makeText(
+                    requireContext(),
+                    "Disengage weight before requesting Superuser",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@makePillButton
+            }
             requestRootBtn.isEnabled = false
             requestRootBtn.text = "Requesting root..."
             rootStatusTv.text = "Superuser (Magisk): Requesting via su (approve prompt if shown)..."
@@ -1520,10 +1528,15 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 "If root was previously denied, Magisk won't re-prompt automatically — tap Open Magisk Manager → Superuser and toggle Swonal Kiosk on."
         )
 
-        viewLifecycleOwner.lifecycleScope.launch {
-            val status = com.swonal.kiosk.util.RootShell.checkRootAccess(timeoutMs = 3_000L)
-            if (!isAdded) return@launch
-            renderRootStatus(status)
+        if (repo.isWeightCurrentlyEngaged()) {
+            rootStatusTv.text = "Superuser (Magisk): Not checked while weight is engaged"
+            rootStatusTv.setTextColor(p.textMuted)
+        } else {
+            viewLifecycleOwner.lifecycleScope.launch {
+                val status = com.swonal.kiosk.util.RootShell.checkRootAccess(timeoutMs = 3_000L)
+                if (!isAdded) return@launch
+                renderRootStatus(status)
+            }
         }
         bodyContainer.addView(card)
     }
