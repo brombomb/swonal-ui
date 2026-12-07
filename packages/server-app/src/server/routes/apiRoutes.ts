@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { SYNC_PROTOCOL_VERSION } from './syncRoutes';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -72,6 +73,7 @@ export interface DaemonCommandSender {
   sendToDaemon: (msg: Record<string, unknown>) => boolean;
   broadcastToClients: (msg: Record<string, unknown>) => void;
   isDaemonConnected: () => boolean;
+  isTonalSyncConnected?: () => boolean;
   /** Fail-safe WEIGHT OFF (daemon socket and loopback HTTP), sent before an active workout ends abnormally. */
   disableResistance: () => Promise<boolean>;
   updateExperimentalModes?: (enabled: boolean) => Promise<{ ok: boolean; enabled: boolean }>;
@@ -230,6 +232,7 @@ export function createApiRouter(
   router.get('/health', (_req, res) => {
     res.json({
       status: 'ok',
+      syncProtocolVersion: SYNC_PROTOCOL_VERSION,
       serverMode: getServerMode(),
       daemonConnected: bridge.isDaemonConnected(),
       sessionState: sessionCoordinator.getState(),
@@ -271,6 +274,7 @@ const PUBLIC_USER_SELECT = {
         serverMode: getServerMode(),
         sessionState: sessionCoordinator.getState(),
         daemonConnected: bridge.isDaemonConnected(),
+        tonalSyncConnected: bridge.isTonalSyncConnected?.() ?? false,
         experimentalModesEnabled: getExperimentalModesEnabled(),
         users,
         exercises,

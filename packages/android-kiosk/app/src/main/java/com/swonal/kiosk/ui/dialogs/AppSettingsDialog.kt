@@ -1427,7 +1427,117 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             textSize = 13f
             typeface = SwonalFonts.monoBold(requireContext())
             setTextColor(p.textPrimary)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
         })
+
+        card.addView(makeDivider())
+        card.addView(makeSectionLabel("Superuser (Magisk) Access"))
+        val d = resources.displayMetrics.density
+        val rootStatusTv = TextView(requireContext()).apply {
+            text = "Superuser (Magisk): Checking..."
+            textSize = 13f
+            typeface = SwonalFonts.monoBold(requireContext())
+            setTextColor(p.textMuted)
+            background = p.elevatedPillDrawable(d, 12f, interactive = false)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(10) }
+        }
+        card.addView(rootStatusTv)
+
+        fun renderRootStatus(status: com.swonal.kiosk.util.RootShell.RootAccessStatus) {
+            rootStatusTv.text = "Superuser (Magisk): ${status.summaryLabel}"
+            rootStatusTv.setTextColor(
+                if (status.isGranted) p.accentInk else p.criticalText
+            )
+        }
+
+        val rootBtnRow = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        lateinit var requestRootBtn: TextView
+        requestRootBtn = makePillButton("Request / Test Superuser") {
+            if (repo.isWeightCurrentlyEngaged()) {
+                Toast.makeText(
+                    requireContext(),
+                    "Disengage weight before requesting Superuser",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@makePillButton
+            }
+            requestRootBtn.isEnabled = false
+            requestRootBtn.text = "Requesting root..."
+            rootStatusTv.text = "Superuser (Magisk): Requesting via su (approve prompt if shown)..."
+            rootStatusTv.setTextColor(p.textMuted)
+            viewLifecycleOwner.lifecycleScope.launch {
+                val status = com.swonal.kiosk.util.RootShell.checkRootAccess(timeoutMs = 15_000L)
+                if (!isAdded) return@launch
+                requestRootBtn.isEnabled = true
+                requestRootBtn.text = "Request / Test Superuser"
+                renderRootStatus(status)
+                val toastMsg = when (status.state) {
+                    com.swonal.kiosk.util.RootShell.RootAccessState.GRANTED ->
+                        "Superuser access granted (uid=0)"
+                    com.swonal.kiosk.util.RootShell.RootAccessState.DENIED ->
+                        "Superuser denied — open Magisk Manager → Superuser and enable Swonal Kiosk"
+                    com.swonal.kiosk.util.RootShell.RootAccessState.TIMED_OUT ->
+                        "Superuser request timed out — check Magisk Manager"
+                    com.swonal.kiosk.util.RootShell.RootAccessState.UNAVAILABLE ->
+                        "su binary not found — is Magisk installed?"
+                }
+                Toast.makeText(requireContext(), toastMsg, Toast.LENGTH_LONG).show()
+            }
+        }.apply {
+            textSize = 14f
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1.2f).apply { marginEnd = dp(8) }
+        }
+        rootBtnRow.addView(requestRootBtn)
+
+        rootBtnRow.addView(makePillButton("Open Magisk Manager") {
+            if (repo.isWeightCurrentlyEngaged()) {
+                Toast.makeText(
+                    requireContext(),
+                    "Disengage weight before opening Magisk Manager",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return@makePillButton
+            }
+            val launchIntent = requireContext().packageManager.getLaunchIntentForPackage("com.topjohnwu.magisk")
+            if (launchIntent != null) {
+                launchIntent.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(launchIntent)
+            } else {
+                Toast.makeText(requireContext(), "Magisk Manager is not installed", Toast.LENGTH_LONG).show()
+            }
+        }.apply {
+            textSize = 14f
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f)
+        })
+        card.addView(rootBtnRow)
+        addDescription(
+            "Triggers a Magisk Superuser grant prompt if Swonal Kiosk has no saved policy yet. " +
+                "If root was previously denied, Magisk won't re-prompt automatically — tap Open Magisk Manager → Superuser and toggle Swonal Kiosk on."
+        )
+
+        if (repo.isWeightCurrentlyEngaged()) {
+            rootStatusTv.text = "Superuser (Magisk): Not checked while weight is engaged"
+            rootStatusTv.setTextColor(p.textMuted)
+        } else {
+            viewLifecycleOwner.lifecycleScope.launch {
+                val status = com.swonal.kiosk.util.RootShell.checkRootAccess(timeoutMs = 3_000L)
+                if (!isAdded) return@launch
+                renderRootStatus(status)
+            }
+        }
         bodyContainer.addView(card)
     }
 
@@ -2031,7 +2141,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         card.addView(noteInput)
 
         val includeLogsCheck = CheckBox(requireContext()).apply {
-            text = "Attach sanitized diagnostic logs (IPs, tokens, emails & profile names stripped)"
+            text = "Attach anonymized diagnostic logs (app logcat, daemon log, root & boot status — IPs, tokens, emails & profile names stripped)"
             isChecked = true
             textSize = 14f
             setTextColor(p.textPrimary)
@@ -2089,14 +2199,20 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             statusText.text = "Collecting & scrubbing diagnostic logs..."
 
             val t = repo.telemetryFlow.value
+            val latestUi = repo.uiStateFlow.value
             val ctx = BugReportContext(
                 userNote = noteInput.text.toString(),
                 includeLogs = includeLogsCheck.isChecked,
-                syncModeLabel = ui.syncMode.label,
-                daemonConnected = ui.daemonConnected,
+                syncModeLabel = latestUi.syncMode.label,
+                daemonConnected = latestUi.daemonConnected,
                 daemonState = "${t.mode}/${t.profileMode}, weightOn=${t.weightEnabled}",
-                pendingSyncCount = ui.pendingSyncCount,
-                redactNames = ui.users.map { it.name }
+                pendingSyncCount = latestUi.pendingSyncCount,
+                redactNames = latestUi.users.map { it.name },
+                localDaemonUrl = latestUi.localDaemonUrl,
+                localDaemonConnected = repo.localDaemon.connected.value,
+                lastBootMotorOutcome = prefs.lastBootMotorOutcome?.wireValue,
+                lastBootDaemonPresence = prefs.lastBootDaemonPresence?.wireValue,
+                takeOverMotorOnBoot = prefs.takeOverMotorOnBoot
             )
 
             viewLifecycleOwner.lifecycleScope.launch {

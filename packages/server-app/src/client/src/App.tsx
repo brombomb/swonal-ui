@@ -100,6 +100,7 @@ function AuthenticatedApp({ onAuthLock }: { onAuthLock: () => void }) {
   const [scale, setScale] = useState(1);
 
   const isCompanion = pathname.startsWith('/companion');
+  const isExplicitKiosk = pathname.startsWith('/kiosk');
   const isSettings = pathname.startsWith('/settings');
   const isAdmin = pathname.startsWith('/admin');
   const isHistory = pathname.startsWith('/history');
@@ -129,7 +130,7 @@ function AuthenticatedApp({ onAuthLock }: { onAuthLock: () => void }) {
     content = <AdminView swonal={swonal} />;
   } else if (isSettings) {
     content = <SettingsView swonal={swonal} onAuthLock={onAuthLock} />;
-  } else if (isCompanion || swonal.isSyncHub) {
+  } else if (isCompanion || (swonal.isSyncHub && !isExplicitKiosk)) {
     content = <CompanionView swonal={swonal} />;
   } else {
     content = (
