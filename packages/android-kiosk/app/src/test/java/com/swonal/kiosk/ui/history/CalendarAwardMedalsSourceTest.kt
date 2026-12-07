@@ -48,7 +48,7 @@ class CalendarAwardMedalsSourceTest {
             "medals refresh only for a grid that rendered a month, right after it"
         )
         assertEquals(1, Regex("""\bawardsFor\(""").findAll(medals).count(), "one read site")
-        assertTrue(medals.contains("withContext(Dispatchers.Default) { db.awardsFor(lifterId, nowMs, tz)?.let { CalendarAwardMarks.byDay(it, tz) } }"))
+        assertTrue(medals.contains("withContext(Dispatchers.IO) { db.awardsFor(lifterId, nowMs, tz)?.let { CalendarAwardMarks.byDay(it, tz) } }"))
         assertTrue(medals.contains("host.scope.launch {"), "the read runs in the page's scope")
         assertTrue(Regex("""catch \(e: CancellationException\) \{\n\s*throw e""").containsMatchIn(medals), "cancellation is rethrown")
         assertTrue(medals.contains("if (read == null || key != wantedKey || !isShown()) return@launch"))

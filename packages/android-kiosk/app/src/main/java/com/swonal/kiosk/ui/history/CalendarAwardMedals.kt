@@ -40,7 +40,7 @@ internal class CalendarAwardCache {
  * and taps stay the grid's; the cell's size doesn't change (the medal is a layer of its background).
  *
  * The grid registers its workout days ([attach]) and calls [refresh] once it has rendered. [refresh]
- * reads [awardsFor] only when the key changed and [cache] has no result for it, off the main thread
+ * reads [awardsFor] only when the key changed and [cache] has no result for it, on Dispatchers.IO
  * in the page's scope. It starts after the grid's own read, so the grid it follows never waits for it
  * (a later load, such as a quick month step, can wait for the database lock while it reads). A result
  * lands only while its key is still the wanted one and the view is still shown ([isShown]). A
@@ -102,7 +102,7 @@ internal class CalendarAwardMedals(
             // awardsFor already returns null on failure; the catch also covers byDay, so nothing here
             // can crash History.
             val read = try {
-                withContext(Dispatchers.Default) { db.awardsFor(lifterId, nowMs, tz)?.let { CalendarAwardMarks.byDay(it, tz) } }
+                withContext(Dispatchers.IO) { db.awardsFor(lifterId, nowMs, tz)?.let { CalendarAwardMarks.byDay(it, tz) } }
             } catch (e: CancellationException) {
                 throw e // History closed or the page was replaced: stop
             } catch (_: Exception) {
