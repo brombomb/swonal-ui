@@ -65,6 +65,11 @@ internal object AwardsSummaryCard {
      * Adds the card to [content], hidden, and fills it in when the awards of [session] arrive. It stays
      * hidden when the read fails, takes longer than [LOAD_TIMEOUT_MS] or finds nothing earned. The load
      * runs in the dialog's view scope, so a result that arrives after the view is gone is dropped.
+     *
+     * Called from `onCreateView`, before the fragment's view is set. The load is therefore posted with
+     * [Dispatchers.Main], not the scope's `Main.immediate`: an immediate start runs inline here, and a read
+     * that finishes before `withContext` suspends would carry on inline too, reaching the `fragment.view`
+     * check while it is still null and leaving the card hidden.
      */
     fun attach(fragment: Fragment, content: LinearLayout, session: WorkoutSession, repo: SwonalRepository, palette: SwonalPalette) {
         val card = LinearLayout(content.context).apply {
@@ -73,7 +78,8 @@ internal object AwardsSummaryCard {
         }
         content.addView(card)
         val db = repo.localDb
-        fragment.viewLifecycleOwner.lifecycleScope.launch {
+        // Main, not Main.immediate: start only after onCreateView has returned and the view is set (see KDoc).
+        fragment.viewLifecycleOwner.lifecycleScope.launch(Dispatchers.Main) {
             try {
                 val sections = awardsCardContent(
                     LOAD_TIMEOUT_MS,
