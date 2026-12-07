@@ -92,6 +92,10 @@ class SwonalDatabase(
     @Volatile
     internal var afterDriverOpenForTest: ((SQLiteConnection) -> Unit)? = null
 
+    /** Test hook: runs in each award read (db/achievements) after its reads, still under [dbMutex]. */
+    @Volatile
+    internal var afterAwardReadsForTest: (() -> Unit)? = null
+
     @Volatile
     private var conn: SQLiteConnection? = null
 
