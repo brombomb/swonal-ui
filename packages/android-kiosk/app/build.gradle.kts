@@ -63,6 +63,7 @@ android {
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
+        isCoreLibraryDesugaringEnabled = true
     }
 
     kotlinOptions {
@@ -130,6 +131,10 @@ dependencies {
 
     // Pure-Java X.509 certificate generator for optional on-device HTTPS (:53443)
     implementation("org.bouncycastle:bcpkix-jdk18on:1.78.1")
+
+    // BZip2 decompression for BSDIFF40 incremental APK delta updates (desugared for API 23)
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.4")
+    implementation("org.apache.commons:commons-compress:1.26.2")
 
     // Unit Tests (JUnit 5 + MockWebServer + Host JVM Bundled SQLite)
     testImplementation("org.junit.jupiter:junit-jupiter:5.11.3")
