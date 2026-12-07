@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.22.0](https://github.com/brombomb/swonal-ui/compare/v2.21.0...v2.22.0) (2026-12-07)
+
+
+### New Features
+
+* **kiosk,release:** add incremental BSDIFF40 delta APK updates ([#171](https://github.com/brombomb/swonal-ui/issues/171)) ([208b7bc](https://github.com/brombomb/swonal-ui/commit/208b7bc15e41ae9acf898e85df475bb92319bab0))
+
 ## [2.21.0](https://github.com/brombomb/swonal-ui/compare/v2.20.0...v2.21.0) (2026-12-06)
 
 
