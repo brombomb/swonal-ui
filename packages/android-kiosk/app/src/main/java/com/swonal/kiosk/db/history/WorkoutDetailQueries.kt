@@ -1,5 +1,6 @@
 package com.swonal.kiosk.db.history
 
+import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteStatement
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
@@ -149,12 +150,17 @@ private class SessionRow(
 
 /**
  * The workout as [userId] sees it, or null if it is deleted or holds no live set of theirs
- * (History hides workouts without sets).
+ * (History hides workouts without sets). Read under one lock, so a sync write or edit can't land
+ * between the sets, the PR log and the comparisons.
  */
-suspend fun SwonalDatabase.workoutDetail(sessionId: String, userId: String): WorkoutDetail? {
-    val session = workoutSessionRow(sessionId) ?: return null
-    val sets = historyWorkoutSets(sessionId, userId)
+suspend fun SwonalDatabase.workoutDetail(sessionId: String, userId: String): WorkoutDetail? =
+    withDb { c -> workoutDetailUnlocked(c, sessionId, userId) }
+
+private fun SwonalDatabase.workoutDetailUnlocked(c: SQLiteConnection, sessionId: String, userId: String): WorkoutDetail? {
+    val session = workoutSessionRowUnlocked(c, sessionId) ?: return null
+    val sets = historyWorkoutSetsUnlocked(c, sessionId, userId)
     if (sets.isEmpty()) return null
+    afterWorkoutDetailSetsForTest?.invoke()
 
     val startMs = IsoTime.parseUtcMs(session.startedAt)
     val finishMs = session.completedAt?.let { IsoTime.parseUtcMs(it, Long.MIN_VALUE) }?.takeIf { it != Long.MIN_VALUE }
@@ -174,16 +180,16 @@ suspend fun SwonalDatabase.workoutDetail(sessionId: String, userId: String): Wor
 
     // PR log rows are kept only for this lifter's live sets (the log isn't pruned on delete until PR 14a).
     val liveIds = sets.mapTo(HashSet()) { it.id }
-    val events = prEventsForSession(sessionId).filter { it.userId == userId && it.setLogId in liveIds }
+    val events = prEventsForSessionUnlocked(c, sessionId).filter { it.userId == userId && it.setLogId in liveIds }
     val prSetIds = events.filter { it.kind == PrLog.KIND_PR }.mapTo(HashSet()) { it.setLogId }
     val firstExerciseIds = events.filter { it.isFirst }.mapTo(HashSet()) { it.exerciseId }
 
     val groups = WorkoutDetailRules.groupByExercise(sets)
     val bodyweightById = groups.associate { g -> g[0].exerciseId to WorkoutDetailRules.isBodyweight(g[0].accessory) }
     val lastBest: Map<String, Triple<BestSet, String, Long>> = if (session.templateId != null) {
-        lastRoutineBests(session.templateId, sessionId, session.startedAt, userId, bodyweightById)
+        lastRoutineBestsUnlocked(c, session.templateId, sessionId, session.startedAt, userId, bodyweightById)
     } else {
-        lastExerciseBests(groups.map { it[0].exerciseId }, sessionId, session.startedAt, userId, bodyweightById)
+        lastExerciseBestsUnlocked(c, groups.map { it[0].exerciseId }, sessionId, session.startedAt, userId, bodyweightById)
     }
 
     val exercises = groups.map { g ->
@@ -207,14 +213,14 @@ suspend fun SwonalDatabase.workoutDetail(sessionId: String, userId: String): Wor
     return WorkoutDetail(
         summary = summary,
         templateId = session.templateId,
-        partnerNames = workoutPartnerNames(sessionId, userId),
+        partnerNames = workoutPartnerNamesUnlocked(c, sessionId, userId),
         prCount = exercises.sumOf { it.prSetIds.size },
         exercises = exercises
     )
 }
 
-private suspend fun SwonalDatabase.workoutSessionRow(sessionId: String): SessionRow? = withDb { c ->
-    c.prepare(
+private fun SwonalDatabase.workoutSessionRowUnlocked(c: SQLiteConnection, sessionId: String): SessionRow? {
+    return c.prepare(
         """
         SELECT wt.name, ws.template_id, ${utcIso("ws.started_at")}, ${utcIso("ws.completed_at")},
                (SELECT MAX(${utcIso("a.timestamp")}) FROM set_logs a WHERE a.session_id = ws.id AND a.deleted_at_ms IS NULL)
@@ -238,14 +244,17 @@ private suspend fun SwonalDatabase.workoutSessionRow(sessionId: String): Session
     }
 }
 
-/** Names of the other lifters with live sets in the workout, in the order they first lifted. */
-suspend fun SwonalDatabase.workoutPartnerNames(sessionId: String, userId: String): List<String> = withDb { c ->
-    c.prepare(
+/**
+ * Names of the other lifters with live sets in the workout, in the order they first lifted.
+ * A deleted profile isn't named, as the profile list hides it; its sets stay.
+ */
+private fun workoutPartnerNamesUnlocked(c: SQLiteConnection, sessionId: String, userId: String): List<String> {
+    return c.prepare(
         """
         SELECT u.name
         FROM set_logs sl
         JOIN workout_sessions ws ON ws.id = sl.session_id
-        JOIN users u ON u.id = COALESCE(sl.user_id, ws.user_id)
+        JOIN users u ON u.id = COALESCE(sl.user_id, ws.user_id) AND u.deleted_at_ms IS NULL
         WHERE sl.session_id = ? AND COALESCE(sl.user_id, ws.user_id) <> ?
           AND sl.deleted_at_ms IS NULL AND ws.deleted_at_ms IS NULL
         GROUP BY u.id
@@ -264,32 +273,31 @@ suspend fun SwonalDatabase.workoutPartnerNames(sessionId: String, userId: String
  * A routine compares with the last time the lifter did that routine (started before this one):
  * the best set of each exercise there. Exercises that weren't in it get no comparison.
  */
-private suspend fun SwonalDatabase.lastRoutineBests(
+private fun SwonalDatabase.lastRoutineBestsUnlocked(
+    c: SQLiteConnection,
     templateId: String,
     sessionId: String,
     startedAt: String,
     userId: String,
     bodyweightById: Map<String, Boolean>
 ): Map<String, Triple<BestSet, String, Long>> {
-    val previous = withDb { c ->
-        c.prepare(
-            """
-            SELECT ws.id, ${utcIso("ws.started_at")}
-            $LIFTER_SETS
-              AND ws.template_id = ? AND ws.id <> ? AND ${utcIso("ws.started_at")} < ?
-            ORDER BY ${utcIso("ws.started_at")} DESC, ws.id DESC
-            LIMIT 1
-            """.trimIndent()
-        ).useStmt { s ->
-            bindLifter(s, userId)
-            s.bindText(3, templateId)
-            s.bindText(4, sessionId)
-            s.bindText(5, startedAt)
-            if (s.step()) s.getText(0) to IsoTime.parseUtcMs(s.getText(1)) else null
-        }
+    val previous = c.prepare(
+        """
+        SELECT ws.id, ${utcIso("ws.started_at")}
+        $LIFTER_SETS
+          AND ws.template_id = ? AND ws.id <> ? AND ${utcIso("ws.started_at")} < ?
+        ORDER BY ${utcIso("ws.started_at")} DESC, ws.id DESC
+        LIMIT 1
+        """.trimIndent()
+    ).useStmt { s ->
+        bindLifter(s, userId)
+        s.bindText(3, templateId)
+        s.bindText(4, sessionId)
+        s.bindText(5, startedAt)
+        if (s.step()) s.getText(0) to IsoTime.parseUtcMs(s.getText(1)) else null
     } ?: return emptyMap()
     val out = HashMap<String, Triple<BestSet, String, Long>>()
-    for (g in WorkoutDetailRules.groupByExercise(historyWorkoutSets(previous.first, userId))) {
+    for (g in WorkoutDetailRules.groupByExercise(historyWorkoutSetsUnlocked(c, previous.first, userId))) {
         val exerciseId = g[0].exerciseId
         val bodyweight = bodyweightById[exerciseId] ?: continue
         WorkoutDetailRules.bestSet(g, bodyweight)?.let { out[exerciseId] = Triple(it, previous.first, previous.second) }
@@ -301,13 +309,14 @@ private suspend fun SwonalDatabase.lastRoutineBests(
  * A Free Lift compares each exercise with the last workout (any kind, started before this one)
  * in which the lifter did it with at least one rep: the best set of that exercise there.
  */
-private suspend fun SwonalDatabase.lastExerciseBests(
+private fun lastExerciseBestsUnlocked(
+    c: SQLiteConnection,
     exerciseIds: List<String>,
     sessionId: String,
     startedAt: String,
     userId: String,
     bodyweightById: Map<String, Boolean>
-): Map<String, Triple<BestSet, String, Long>> = withDb { c ->
+): Map<String, Triple<BestSet, String, Long>> {
     val out = HashMap<String, Triple<BestSet, String, Long>>()
     c.prepare(
         """
@@ -354,5 +363,5 @@ private suspend fun SwonalDatabase.lastExerciseBests(
             }
         }
     }
-    out
+    return out
 }

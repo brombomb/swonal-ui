@@ -75,9 +75,11 @@ internal fun SwonalDatabase.derivedPrsUnlocked(c: SQLiteConnection, userId: Stri
 
     val out = ArrayList<PersonalRecord>()
     val storedIds = HashMap<String, String>()
+    // updated_at in the same canonical UTC as the derived dates, so the newest-first sort is time order.
     c.prepare(
         """
-        SELECT pr.id, pr.exercise_id, pr.one_rep_max_est, pr.max_weight_lb, pr.updated_at,
+        SELECT pr.id, pr.exercise_id, pr.one_rep_max_est, pr.max_weight_lb,
+               COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', pr.updated_at), pr.updated_at),
                EXISTS (SELECT 1 FROM set_logs sl JOIN workout_sessions ws ON ws.id = sl.session_id
                        WHERE sl.exercise_id = pr.exercise_id AND sl.user_id = pr.user_id
                          AND sl.reps_completed >= 1)

@@ -5,10 +5,17 @@ import com.swonal.kiosk.audio.SwonalSoundEngine
 import com.swonal.kiosk.db.ExerciseCatalog
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.countDirtySyncRows
+import com.swonal.kiosk.db.history.prEventsForSession
 import com.swonal.kiosk.engine.LocalAiCoachEngine
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.engine.ActiveWorkoutGuard
 import com.swonal.kiosk.engine.holdWorkout
+import com.swonal.kiosk.heartrate.DEFAULT_MAX_HR_BPM
+import com.swonal.kiosk.heartrate.HEART_RATE_STALE_MS
+import com.swonal.kiosk.heartrate.HeartRateCheckpoint
+import com.swonal.kiosk.heartrate.HeartRateLiveSnapshot
+import com.swonal.kiosk.heartrate.HeartRateRecorder
+import com.swonal.kiosk.heartrate.HeartRateZones
 import com.swonal.kiosk.integrations.LocalHomeAssistantClient
 import com.swonal.kiosk.model.*
 import com.swonal.kiosk.ui.history.PrCelebration
@@ -21,10 +28,12 @@ import com.swonal.kiosk.util.SecretCipher
 import com.swonal.kiosk.util.WeightOffConfirmation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -43,6 +52,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -93,7 +103,6 @@ data class KioskUiState(
     val prsUserId: String? = null,
     val overloadSuggestion: OverloadSuggestion? = null,
     val lastPrBanner: String? = null,
-    val sessionPrHits: List<PrHit> = emptyList(),
     val safetyEvent: SafetyEvent? = null,
     val restSecondsRemaining: Int = 0,
     val showDemoPip: Boolean = true,
@@ -109,6 +118,7 @@ data class KioskUiState(
     val developerMode: Boolean = false,
     /** Active lifter's "Auto-Adjust Weights" preference: rep-goal driven ±5/10% between routine sets. */
     val autoAdjustWeights: Boolean = false,
+    val experimentalModesEnabled: Boolean = false,
     val musicProviders: List<MusicProviderInfo> = emptyList(),
     val musicState: MusicPlaybackState = MusicPlaybackState(),
     val musicDevices: List<MusicDevice> = emptyList(),
@@ -127,7 +137,9 @@ data class KioskUiState(
     /** Per-profile "Auto-Complete Set" timer seconds (0 / missing = Off), keyed by user id. */
     val autoCompleteTimerSecByUser: Map<String, Int> = emptyMap(),
     /** The running auto-complete countdown, or null when none is showing. */
-    val autoCompleteCountdown: AutoCompleteCountdown? = null
+    val autoCompleteCountdown: AutoCompleteCountdown? = null,
+    /** Per-profile rest-timer preferences, keyed by user id (missing = On, 60 s). */
+    val restTimerPrefsByUser: Map<String, RestTimerPrefs> = emptyMap()
 ) {
     val activeUser: User?
         get() = users.firstOrNull { it.id == sessionState.activeUserId } ?: users.firstOrNull()
@@ -145,6 +157,10 @@ data class KioskUiState(
     /** The active lifter's Auto-Complete Set timer in seconds (0 = Off). */
     val autoCompleteTimerSec: Int
         get() = activeUser?.id?.let { autoCompleteTimerSecByUser[it] } ?: 0
+
+    /** The active lifter's rest-timer preferences (On, 60 s when never set). */
+    val restTimerPrefs: RestTimerPrefs
+        get() = activeUser?.id?.let { restTimerPrefsByUser[it] } ?: RestTimerPrefs()
 
     val activeThemeMode: String
         get() = activeUser?.themeMode ?: "dark"
@@ -423,8 +439,171 @@ class SwonalRepository(
     @Volatile
     var sessionEventListener: ((String, JsonObject) -> Unit)? = null
 
+    private val _liveHeartRateFlow = MutableStateFlow<HeartRateLiveSnapshot?>(null)
+    val liveHeartRateFlow: StateFlow<HeartRateLiveSnapshot?> = _liveHeartRateFlow.asStateFlow()
+
+    private val heartRateLock = Any()
+    private var lastHeartRateElapsedMs: Long = 0L
+    private var heartRateSeq: Long = 0L
+    private var heartRateExpiryJob: Job? = null
+
+    private val heartRateRecorder = HeartRateRecorder(
+        saved = prefs.heartRateDraft?.let { draft ->
+            runCatching { SwonalJson.decodeFromString<Map<String, HeartRateCheckpoint>>(draft) }.getOrNull()
+        }.orEmpty(),
+        persist = { checkpoints ->
+            prefs.heartRateDraft = if (checkpoints.isEmpty()) null else SwonalJson.encodeToString(checkpoints)
+        }
+    )
+
+    fun heartRateZonesForUser(userId: String?): HeartRateZones {
+        if (userId.isNullOrBlank()) return HeartRateZones.fromMaxHr(DEFAULT_MAX_HR_BPM)
+        return HeartRateZones.parseCsvOrNull(prefs.getHeartRateZonesCsv(userId))
+            ?: HeartRateZones.fromMaxHr(prefs.getHeartRateMaxHr(userId))
+    }
+
+    private fun monotonicElapsedMs(): Long =
+        runCatching { android.os.SystemClock.elapsedRealtime() }.getOrElse { System.nanoTime() / 1_000_000L }
+
+    fun freshLiveHeartRate(nowElapsedMs: Long = monotonicElapsedMs()): HeartRateLiveSnapshot? =
+        synchronized(heartRateLock) {
+            val current = _liveHeartRateFlow.value ?: return@synchronized null
+            val activeUserId = localEngine.getSessionState().activeUserId ?: _uiStateFlow.value.activeUser?.id
+            if (current.userId != null && activeUserId != null && current.userId != activeUserId) {
+                return@synchronized null
+            }
+            val age = nowElapsedMs - lastHeartRateElapsedMs
+            if (age < 0L || age >= HEART_RATE_STALE_MS) return@synchronized null
+            current.copy(expiresInMs = (HEART_RATE_STALE_MS - age).coerceAtLeast(1L))
+        }
+
+    private fun clearLiveHeartRateIfOwnerMismatch(newActiveUserId: String?) {
+        val cleared = synchronized(heartRateLock) {
+            val current = _liveHeartRateFlow.value ?: return@synchronized false
+            if (current.userId != null && newActiveUserId != null && current.userId != newActiveUserId) {
+                heartRateExpiryJob?.cancel()
+                heartRateExpiryJob = null
+                heartRateSeq++
+                lastHeartRateElapsedMs = 0L
+                _liveHeartRateFlow.value = null
+                true
+            } else {
+                false
+            }
+        }
+        if (cleared) {
+            heartRateRecorder.pause()
+            broadcastHeartRateSnapshot(null)
+        }
+    }
+
+    fun recordHeartRateSample(
+        bpm: Int,
+        elapsedMs: Long = monotonicElapsedMs(),
+        source: String = "ble",
+        sensorName: String? = null,
+        explicitUserId: String? = null,
+        explicitMaxHr: Int? = null
+    ): HeartRateLiveSnapshot? {
+        if (bpm !in 25..250) return null
+        val ui = _uiStateFlow.value
+        val session = localEngine.getSessionState()
+        val activeUserId = session.activeUserId ?: ui.activeUser?.id
+        val explicit = explicitUserId?.takeIf { it.isNotBlank() }
+        // Ignore BLE/API samples owned by a different profile than the active lifter so one
+        // lifter's wearable never leaks into another lifter's HUD or pauses their active recording.
+        if (explicit != null && activeUserId != null && explicit != activeUserId) {
+            return null
+        }
+        val resolvedUserId = explicit ?: activeUserId
+        val zones = explicitMaxHr?.takeIf { it in 110..230 }?.let { HeartRateZones.fromMaxHr(it) }
+            ?: heartRateZonesForUser(resolvedUserId)
+        val zone = zones.zone(bpm)
+        val snapshot = HeartRateLiveSnapshot(
+            bpm = bpm,
+            zone = zone,
+            zoneName = HeartRateZones.zoneName(zone),
+            source = source,
+            sensorName = sensorName?.takeIf { it.isNotBlank() },
+            userId = resolvedUserId,
+            updatedAt = IsoTime.formatUtc(System.currentTimeMillis()),
+            expiresInMs = HEART_RATE_STALE_MS,
+            zones = zones
+        )
+        val seq = synchronized(heartRateLock) {
+            val currentActive = localEngine.getSessionState().activeUserId ?: _uiStateFlow.value.activeUser?.id
+            if (resolvedUserId != null && currentActive != null && resolvedUserId != currentActive) {
+                return null
+            }
+            val nextSeq = ++heartRateSeq
+            lastHeartRateElapsedMs = elapsedMs
+            _liveHeartRateFlow.value = snapshot
+            heartRateExpiryJob?.cancel()
+            heartRateExpiryJob = scope.launch {
+                delay(HEART_RATE_STALE_MS)
+                clearLiveHeartRate(expectedSeq = nextSeq)
+            }
+            nextSeq
+        }
+
+        val sessionId = session.activeSessionId
+        if (!ui.authRequired && !session.partnerModeEnabled && sessionId != null &&
+            resolvedUserId != null && session.activeUserId == resolvedUserId
+        ) {
+            heartRateRecorder.record(sessionId, resolvedUserId, zones, bpm, elapsedMs)
+        } else {
+            heartRateRecorder.pause()
+        }
+
+        // Only broadcast if still the newest sample
+        if (synchronized(heartRateLock) { heartRateSeq == seq }) {
+            broadcastHeartRateSnapshot(snapshot)
+        }
+        return snapshot
+    }
+
+    fun clearLiveHeartRate(sourceFilter: String? = null, expectedSeq: Long? = null) {
+        val cleared = synchronized(heartRateLock) {
+            if (expectedSeq != null && heartRateSeq != expectedSeq) return@synchronized false
+            val current = _liveHeartRateFlow.value
+            if (sourceFilter != null && current != null && current.source != sourceFilter) {
+                return@synchronized false
+            }
+            heartRateExpiryJob?.cancel()
+            heartRateExpiryJob = null
+            heartRateSeq++
+            lastHeartRateElapsedMs = 0L
+            if (current != null) {
+                _liveHeartRateFlow.value = null
+                true
+            } else {
+                false
+            }
+        }
+        if (expectedSeq == null && sourceFilter == null || cleared) {
+            heartRateRecorder.pause()
+        }
+        if (cleared) {
+            broadcastHeartRateSnapshot(null)
+        }
+    }
+
+    private fun broadcastHeartRateSnapshot(snapshot: HeartRateLiveSnapshot?) {
+        val payload = buildJsonObject {
+            put("type", "heart_rate")
+            if (snapshot != null) {
+                put("heartRate", SwonalJson.encodeToJsonElement(HeartRateLiveSnapshot.serializer(), snapshot))
+            } else {
+                put("heartRate", JsonNull)
+            }
+        }
+        _wsBroadcastFlow.tryEmit(SwonalJson.encodeToString(payload))
+        cloudSyncManager.forwardHeartRate(snapshot)
+    }
+
     val localEngine: LocalWorkoutEngine = LocalWorkoutEngine(
         db = localDb,
+        heartRateForSession = heartRateRecorder::snapshot,
         // A Work-In partner's weight, inside the set's log: the log follows it up (a free lift sends it
         // again if it is still owed, a routine's advance holds the step), so it isn't owed here. It
         // goes out only while the partner ([lifterId], the lifter the engine rotated to) is still the
@@ -463,6 +642,7 @@ class SwonalRepository(
             // (completeSessionUnlessLoaded) leave the session before completing it, so they arrive
             // here as not active and reset in finishWorkoutInternal / completeSessionUnlessLoaded.
             if (wasActive) resetSetReps()
+            heartRateRecorder.clearSession(completed.id)
             handleLocalSessionCompleted(completed)
             sessionCompletedListener?.invoke(completed)
             notifyDirtySync()
@@ -482,13 +662,34 @@ class SwonalRepository(
         }
     }
 
+    /**
+     * Call after workout sessions are deleted (History delete, a cleanup): retracts their Swocial posts
+     * in the background (NIP-09 deletion request, see [LocalNostrSwocialEngine.retractWorkoutPosts]).
+     * Returns at once and never throws: relays being offline never blocks or fails the delete. Relays
+     * that did not accept the request get it again on later feed syncs (with backoff, capped).
+     */
+    fun onWorkoutSessionsDeleted(userId: String, sessionIds: Collection<String>) {
+        if (sessionIds.isEmpty()) return
+        val ids = sessionIds.toList()
+        scope.launch { localNostr.retractWorkoutPostsBestEffort(userId, ids) }
+    }
+
     private fun handleLocalSessionCompleted(completed: WorkoutSession) {
-        val sessionPrHits = _uiStateFlow.value.sessionPrHits
-        // Partner mode: publish only the completing lifter's own PRs, as with their sets.
-        val prLabels = sessionPrHits.ownedBy(completed.userId).map {
-            "${it.exerciseName}: ${round(it.oneRepMaxEst).toInt()} lb 1RM"
+        // The PRs of the sets its completion saved, read once: the kiosk's summary of it lists the same ones.
+        val prRead = scope.async { workoutPrHits(completed) }
+        // Kept only for a workout whose summary the kiosk's Finish waits on: a client's completion
+        // of another one is never kept, so none can push it out.
+        synchronized(completedPrReads) {
+            if (completed.id in summaryPendingIds) completedPrReads.add(completed to prRead)
         }
         scope.launch {
+            val sessionPrHits = prRead.await()
+            completedPrHitsForTest?.invoke(completed.id, sessionPrHits)
+            // Partner mode: publish only the completing lifter's own PRs, as with their sets.
+            val prLabels = sessionPrHits.ownedBy(completed.userId).map {
+                "${it.exerciseName}: ${round(it.oneRepMaxEst).toInt()} lb 1RM"
+            }
+            workoutPrLabelsForTest?.invoke(completed.id, prLabels)
             runCatching { localNostr.publishWorkout(completed, prLabels) }
             runCatching {
                 localHaClient.publishEvent("workout_completed", workoutCompletedHaPayload(completed, sessionPrHits))
@@ -498,6 +699,102 @@ class SwonalRepository(
             }
         }
     }
+
+    /**
+     * The PRs set in the [completed] workout, from the PR log (`pr_events`): those of the sets its
+     * completion saved ([WorkoutSession.setLogs]), the kiosk's own or a client's, each with its lifter.
+     * A set saved to it after it completed isn't in its totals, so its PR isn't listed either.
+     * Empty (and logged) if the read fails: the summary and the publish go ahead without PRs.
+     */
+    private suspend fun workoutPrHits(completed: WorkoutSession): List<PrHit> {
+        val sessionId = completed.id
+        beforeWorkoutPrReadForTest?.invoke(sessionId)
+        val setIds = completed.setLogs.mapTo(HashSet()) { it.id }
+        return runCatching {
+            val names = _uiStateFlow.value.exercises.associate { it.id to it.name }
+            localDb.prEventsForSession(sessionId).filter { !it.isFirst && it.setLogId in setIds }.mapNotNull { ev ->
+                val name = names[ev.exerciseId] ?: localDb.getExerciseById(ev.exerciseId)?.name ?: return@mapNotNull null
+                PrHit(name, Units.estimateEpley1Rm(ev.weightLb, ev.reps), ev.weightLb, ev.reps, userId = ev.userId)
+            }
+        }.getOrElse { t ->
+            runCatching { android.util.Log.w("SwonalRepo", "Reading workout $sessionId's PRs failed: ${t.message}", t) }
+            emptyList()
+        }
+    }
+
+    /**
+     * The PR reads ([handleLocalSessionCompleted]) of the completions of workouts in
+     * [summaryPendingIds], by completion snapshot (the same object, not just the same workout), until
+     * the summary takes its own. Guarded by itself, with [summaryPendingIds].
+     */
+    private val completedPrReads = ArrayList<Pair<WorkoutSession, Deferred<List<PrHit>>>>()
+
+    /**
+     * Workouts the kiosk's Finish is completing, each with how many of its Finishes still wait to take
+     * their completion's PR read (a stale session_state can let a second one start before the first
+     * one's summary).
+     */
+    private val summaryPendingIds = HashMap<String, Int>()
+
+    /** A kiosk Finish of [sessionId] is about to complete it: keep its completion's PR read. */
+    private fun awaitSummaryPrRead(sessionId: String) {
+        synchronized(completedPrReads) { summaryPendingIds[sessionId] = (summaryPendingIds[sessionId] ?: 0) + 1 }
+    }
+
+    /**
+     * A kiosk Finish of [sessionId] no longer waits on a PR read; [taken], the completion it took one
+     * for, if any, drops out. Another Finish of it still waiting keeps its own read; once none waits,
+     * the workout and its other kept reads (a retry's) are forgotten.
+     */
+    private fun dropSummaryPrReads(sessionId: String, taken: WorkoutSession? = null) {
+        synchronized(completedPrReads) {
+            if (taken != null) {
+                val kept = completedPrReads.iterator()
+                while (kept.hasNext()) if (kept.next().first === taken) { kept.remove(); break }
+            }
+            val waiting = (summaryPendingIds[sessionId] ?: 0) - 1
+            if (waiting > 0) {
+                summaryPendingIds[sessionId] = waiting
+                return
+            }
+            summaryPendingIds.remove(sessionId)
+            val rest = completedPrReads.iterator()
+            while (rest.hasNext()) if (rest.next().first.id == sessionId) rest.remove()
+        }
+    }
+
+    /**
+     * [completed]'s PRs for the kiosk's summary: the read its own completion started, the one its
+     * publish uses, so neither a History edit nor another completion (even a retry of this workout
+     * that saw a later set) can make them disagree. A read of its own, against [completed]'s sets,
+     * only if that read wasn't kept (its completion ran without the Finish waiting on it).
+     */
+    private suspend fun completedWorkoutPrHits(completed: WorkoutSession): List<PrHit> {
+        val read = synchronized(completedPrReads) {
+            val own = completedPrReads.firstOrNull { it.first === completed }?.second
+            dropSummaryPrReads(completed.id, taken = completed)
+            own
+        } ?: return workoutPrHits(completed)
+        return try {
+            read.await()
+        } catch (e: CancellationException) {
+            // The shared read was cancelled (the repository's scope ended), not this caller: read here.
+            if (!currentCoroutineContext().isActive) throw e
+            workoutPrHits(completed)
+        }
+    }
+
+    /** Unit tests only: runs just before a finished workout's PRs are read ([workoutPrHits]). */
+    @Volatile
+    internal var beforeWorkoutPrReadForTest: (suspend (sessionId: String) -> Unit)? = null
+
+    /** Unit tests only: the PRs a completed workout publishes ([handleLocalSessionCompleted]). */
+    @Volatile
+    internal var completedPrHitsForTest: ((sessionId: String, hits: List<PrHit>) -> Unit)? = null
+
+    /** Unit tests only: the PR labels a completed workout's Nostr post gets ([handleLocalSessionCompleted]). */
+    @Volatile
+    internal var workoutPrLabelsForTest: ((sessionId: String, labels: List<String>) -> Unit)? = null
 
     fun emitLocalBroadcast(type: String, extra: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {}) {
         val obj = buildJsonObject {
@@ -696,6 +993,7 @@ class SwonalRepository(
             telemetryDisplayMode = prefs.telemetryDisplayMode,
             soundMuted = prefs.soundMuted,
             developerMode = prefs.developerMode,
+            experimentalModesEnabled = prefs.experimentalModesEnabled,
             users = initialCachedUsers,
             exercises = initialCachedExercises,
             // Not a selection: [KioskUiState.activeExercise] already shows the first exercise while
@@ -724,6 +1022,12 @@ class SwonalRepository(
     private var activeTelemetrySource = TelemetrySource.NONE
     private var lastAutoLoggedStepKey: String? = null
     /**
+     * When ([monotonicNowMs]) the weight-off cue last played, or -1: a set-complete or PR chime
+     * right after it waits for it to end (see [RepCuePolicy.endOfSetCueDelayMs]).
+     */
+    @Volatile
+    private var weightOffCueAtMs = -1L
+    /**
      * A routine step whose set was logged but that could not advance: the weight didn't read off,
      * or a step, exercise or workout change asked for meanwhile is still waiting for it. While that
      * step is shown with the lifter who logged it active, no log path (the button, the Auto-Complete
@@ -732,6 +1036,14 @@ class SwonalRepository(
      * [telemetryLock], like the step changes.
      */
     private var loggedAwaitingAdvance: LoggedStep? = null
+    /**
+     * The routine step a set was just logged on, and the set count ([SetRepTracker.generation]) its
+     * log started: reps counted on that step from the log until it advances or is held
+     * ([loggedAwaitingAdvance]) are not for its set, so they get no countdown cues
+     * ([repCueTarget]). A new set (step, exercise or lifter change, another reset) ends it.
+     * Guarded by [telemetryLock].
+     */
+    private var repCuesLoggedSet: Pair<Long, LoggedStep>? = null
     /**
      * Number of workout finishes in progress (they can overlap). While above 0, turning the weight
      * off can't release-auto-log leftover reps and the Auto-Complete timer can't start or log.
@@ -778,6 +1090,35 @@ class SwonalRepository(
     /** The most recent choice per user; saves are serialized and always write this, so the last tap wins. */
     private val autoCompleteLatestChoice = HashMap<String, Int>()
     private val autoCompleteSaveMutex = Mutex()
+
+    /**
+     * Rest-timer setting saves, as for the Auto-Complete timer above (edits, saves in flight, latest
+     * choice), but per setting: [restTimerLatestChoice] holds only the settings the lifter changed
+     * while saves are in flight, and a save writes only those, so changing one never writes the
+     * other from what was shown (a default, before the stored value was read). [restTimerFieldEdits]
+     * counts edits of each setting, for [refreshRestTimerSettings]. All guarded by [restTimerSettingEdits].
+     */
+    private val restTimerSettingEdits = HashMap<String, Long>()
+    private val restTimerPendingSaves = HashMap<String, Int>()
+    private val restTimerLatestChoice = HashMap<String, RestTimerEdit>()
+    private val restTimerFieldEdits = HashMap<String, RestTimerEditSeq>()
+    private val restTimerSaveMutex = Mutex()
+
+    /** Rest-timer settings a lifter changed: null = not changed (left as stored). */
+    private data class RestTimerEdit(val enabled: Boolean? = null, val defaultSec: Int? = null) {
+        /** This edit followed by [next]: the later choice wins for a setting both change. */
+        fun then(next: RestTimerEdit) = RestTimerEdit(next.enabled ?: enabled, next.defaultSec ?: defaultSec)
+        fun applyTo(prefs: RestTimerPrefs) =
+            RestTimerPrefs(enabled = enabled ?: prefs.enabled, defaultSec = defaultSec ?: prefs.defaultSec)
+    }
+
+    /** How many times each rest-timer setting was changed (see [refreshRestTimerSettings]). */
+    private data class RestTimerEditSeq(val enabled: Long = 0L, val defaultSec: Long = 0L) {
+        fun after(edit: RestTimerEdit) = RestTimerEditSeq(
+            enabled = if (edit.enabled != null) enabled + 1 else enabled,
+            defaultSec = if (edit.defaultSec != null) defaultSec + 1 else defaultSec
+        )
+    }
 
     // Week Starts On saves run one at a time; each writes the latest choice for its profile, so
     // quick taps can't leave an older choice stored by finishing last.
@@ -1031,6 +1372,13 @@ class SwonalRepository(
      * [LOG_SET_WAIT_MS]); the automatic logs (release, Auto-Complete timer) skip when it is held.
      */
     private val logSetMutex = Mutex()
+    private val experimentalSyncMutex = Mutex()
+    private val experimentalSyncPending = AtomicBoolean(prefs.experimentalModesSyncPending)
+
+    private fun setExperimentalSyncPending(pending: Boolean) {
+        experimentalSyncPending.set(pending)
+        prefs.experimentalModesSyncPending = pending
+    }
     /**
      * Bumped (under [telemetryLock]) each time a saved set shows as logged, with
      * [lastCommittedSetKey] the set ([setKeyOf]) it was, so a waiting tap can tell whether its own
@@ -1280,6 +1628,9 @@ class SwonalRepository(
                         val health = localDaemon.fetchDirectHealth()
                         if (health != null) applyDaemonHealth(health)
                         scheduleLaunchRestoreIfPending()
+                        if (prefs.experimentalModesEnabled || experimentalSyncPending.get()) {
+                            syncExperimentalModesToDaemon(reportFailure = false)
+                        }
                     }
                 }
             }
@@ -1674,6 +2025,7 @@ class SwonalRepository(
             _setsLoggedFlow.update { it + 1 }
             noteActiveLifterShown(_uiStateFlow.value.activeUser?.id)
             refreshAutoCompleteSettings(state.users)
+            refreshRestTimerSettings(state.users)
             // Every lifter's default, so starting another lifter's routine or a partner rotation
             // resolves their attachment without waiting for them to become the active user first.
             loadPreferredAccessories(state.users.map { it.id })
@@ -1830,16 +2182,24 @@ class SwonalRepository(
         }
     }
 
+    /** Tests only: runs in [refreshOverload] once the hint for exerciseId is read, before it is shown. */
+    @Volatile
+    internal var afterOverloadReadForTest: (suspend (exerciseId: String) -> Unit)? = null
+
     private suspend fun refreshOverload(userId: String, exerciseId: String) {
-        runCatching { localEngine.getOverloadSuggestion(userId, exerciseId, _uiStateFlow.value.weightLimits) }
+        val read = runCatching { localEngine.getOverloadSuggestion(userId, exerciseId, _uiStateFlow.value.weightLimits) }
+        afterOverloadReadForTest?.invoke(exerciseId)
+        // Shown only while its lifter and exercise still are (checked against the state each update
+        // replaces): a late read for the exercise left meanwhile never replaces the new one's hint.
+        read
             .onSuccess { sug ->
-                if (_uiStateFlow.value.activeUser?.id == userId) {
-                    _uiStateFlow.update { it.copy(overloadSuggestion = sug) }
+                _uiStateFlow.update {
+                    if (it.activeUser?.id == userId && it.activeExercise?.id == exerciseId) it.copy(overloadSuggestion = sug) else it
                 }
             }
             .onFailure {
-                if (_uiStateFlow.value.activeUser?.id == userId) {
-                    _uiStateFlow.update { it.copy(overloadSuggestion = null) }
+                _uiStateFlow.update {
+                    if (it.activeUser?.id == userId && it.activeExercise?.id == exerciseId) it.copy(overloadSuggestion = null) else it
                 }
             }
     }
@@ -2008,10 +2368,13 @@ class SwonalRepository(
     /**
      * The server socket closed (or the kiosk dropped it: a watchdog, new settings, [stop]): its last
      * frame no longer counts as fresh, even once a new socket opens (wsConnected is set there before
-     * the server's daemon_status resets the stamp).
+     * the server's daemon_status resets the stamp). Nor does it say what the motor has on the next socket.
      */
     private fun forgetServerTelemetry() {
-        synchronized(frameAdmissionLock) { lastServerTelemetryAtMs = 0L }
+        synchronized(frameAdmissionLock) {
+            lastServerTelemetryAtMs = 0L
+            lastServerLiveFrame = null
+        }
     }
 
     private fun startServerPingLoop() {
@@ -2054,6 +2417,8 @@ class SwonalRepository(
                 // nothing is admitted on server telemetry until a frame from after it is reconciled.
                 synchronized(frameAdmissionLock) {
                     lastServerTelemetryAtMs = 0L
+                    // Nor does a frame from before it say what the motor has now.
+                    lastServerLiveFrame = null
                     _uiStateFlow.update { it.copy(daemonConnected = msg.connected) }
                     if (msg.connected) {
                         // Sent when our socket connects and when the server's daemon comes back. Either
@@ -2304,6 +2669,13 @@ class SwonalRepository(
     internal var afterFrameArrivedForTest: ((TelemetryFrame) -> Unit)? = null
 
     /**
+     * Unit tests only: runs as a reconciled server frame is about to retry a Companion's owed step, after its freshness
+     * check and before it takes [telemetryLock] (only [frameAdmissionLock] held).
+     */
+    @Volatile
+    internal var beforeOwedStepRetryLockForTest: (() -> Unit)? = null
+
+    /**
      * [live] false: a server frame replayed from the server's cache. It is shown, but plays no cues,
      * isn't reconciled and doesn't stamp lastServerTelemetryAtMs, so nothing is admitted on it.
      */
@@ -2330,9 +2702,11 @@ class SwonalRepository(
         var shouldAutoLogClaim: SetClaim? = null
         var shouldAutoLogTap: SetTap? = null
         var autoCompleteFire: AutoCompleteFire? = null
+        var frameSourceSwitched = false
 
         synchronized(telemetryLock) {
             val sourceSwitched = (activeTelemetrySource != TelemetrySource.NONE && activeTelemetrySource != source)
+            frameSourceSwitched = sourceSwitched
             activeTelemetrySource = source
 
             val wasEnabled = prevWeightEnabled
@@ -2345,6 +2719,8 @@ class SwonalRepository(
             // the server replays from its cache (not [live]) can be the startup default or out of
             // date, so it never counts reps for the current set.
             val ui = _uiStateFlow.value
+            val repsBefore = setRepTracker.setReps
+            val generationBefore = setRepTracker.generation
             val setReps = if (live) setRepTracker.onFrame(frame.repCount, setKeyOf(ui)) else setRepTracker.setReps
             _setRepCountFlow.value = setReps
             _telemetryFlow.value = frame
@@ -2355,7 +2731,10 @@ class SwonalRepository(
             if (live) {
                 retireShownWeightSend(frame, source, arrivedAtMs)
                 resendPendingAttachment(frame, sourceSwitched)
-                deliverOwedWeight(frame, sourceSwitched)
+                // A Companion's step load: its attachment before its weight (owedWeight), as a step's.
+                deliverOwedRemoteAttachment(frame, sourceSwitched)
+                deliverOwedWeight(frame, sourceSwitched, arrivedAtMs)
+                settleRemoteStepLoad(frame)
                 applyHeldServerExercise()
             }
             _vbtFlow.value = vbtTracker.update(frame)
@@ -2370,6 +2749,7 @@ class SwonalRepository(
                     _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.WEIGHT_ENGAGE))
                 } else if (wasEnabled && !frame.weightEnabled) {
                     _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.WEIGHT_DISENGAGE))
+                    weightOffCueAtMs = monotonicNowMs()
                     val step = ui.currentStep
                     val stepKey = "${ui.sessionState.activeSessionId}:${ui.currentStepIdx}:${step?.exerciseId}"
                     // The V1 board already reads 0 in this disengage frame: use the held set count.
@@ -2384,7 +2764,10 @@ class SwonalRepository(
                     }
                 }
                 if (frame.repCount > oldReps) {
-                    _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.REP_COMPLETE))
+                    // This frame may have started a new set: then it counts from 0.
+                    val previousReps = if (setRepTracker.generation == generationBefore) repsBefore else 0
+                    val cue = RepCuePolicy.cueFor(previousReps, setReps, repCueTarget(ui))
+                    _effectsFlow.tryEmit(KioskEffect.PlayCue(repCueSound(cue)))
                 }
                 autoCompleteFire = updateAutoCompleteTimer(frame, setReps)
             }
@@ -2405,6 +2788,26 @@ class SwonalRepository(
             if (source == TelemetrySource.SERVER) {
                 lastServerTelemetryAtMs = monotonicNowMs()
                 reconcilingServerFrame = false
+            }
+        }
+        // A server frame's "off" confirms nothing until its timestamp is stamped (above), so a Companion's owed
+        // step attachment (and its weight, which waits for it) found no send on it then: tried again now, under the
+        // same gates, still before any newer frame (frameAdmissionLock). Only for a frame that came in fresh and after
+        // the last engage request: the stamp is the time it was reconciled, and one held up behind the locks would
+        // pass as fresh on it. A late one leaves the step owed for the next frame. Checked again once telemetryLock is
+        // held: the wait for it can make the frame late too.
+        fun owedStepRetryFresh() = (monotonicNowMs() - arrivedAtMs) in 0L..MotorAccessoryGate.TELEMETRY_FRESH_MS &&
+            arrivedAtMs > lastEngageRequestAtMs()
+        if (source == TelemetrySource.SERVER && !frame.weightEnabled && remoteStepLoad?.accessory != null &&
+            owedStepRetryFresh()
+        ) {
+            beforeOwedStepRetryLockForTest?.invoke()
+            synchronized(telemetryLock) {
+                if (owedStepRetryFresh()) {
+                    deliverOwedRemoteAttachment(frame, frameSourceSwitched)
+                    deliverOwedWeight(frame, frameSourceSwitched, arrivedAtMs)
+                    settleRemoteStepLoad(frame)
+                }
             }
         }
         if (!frame.weightEnabled) flushPendingMotorAccessory()
@@ -2708,9 +3111,168 @@ class SwonalRepository(
         }
     }
 
+    /** Turns the active lifter's rest timer On or Off (Off: no countdown after a logged set). */
+    fun setRestTimerEnabled(enabled: Boolean) = updateRestTimerPrefs(RestTimerEdit(enabled = enabled))
+
+    /**
+     * The active lifter's Default Rest: Free Lift's rest and a new builder block's rest (0 = none).
+     * [forUserId]: the profile the picker was opened for; the choice is refused (false) unless it
+     * is still the active lifter, so it can't land on a lifter switched to meanwhile.
+     */
+    fun setDefaultRestSec(seconds: Int, forUserId: String? = null): Boolean =
+        updateRestTimerPrefs(RestTimerEdit(defaultSec = RestTimerSettings.normalizeSeconds(seconds)), forUserId)
+
+    /**
+     * Applies [edit] (one setting) to the active lifter's rest-timer settings, shows it at once and
+     * saves it. Only the settings changed are saved; the other keeps what is stored, even if what
+     * is shown for it is still the default (not read yet, or its read failed). Saves run one at a
+     * time and each writes the latest choices, so the last tap wins; a failed save shows what is
+     * stored again. Takes effect on the next logged set; a running rest is left alone. Returns
+     * false, saving nothing, when locked, with no lifter, or when [forUserId] isn't the active lifter.
+     */
+    private fun updateRestTimerPrefs(edit: RestTimerEdit, forUserId: String? = null): Boolean {
+        if (_uiStateFlow.value.authRequired) return false
+        val uid = _uiStateFlow.value.activeUser?.id ?: return false
+        if (forUserId != null && forUserId != uid) return false
+        val (thisEdit, chosen) = synchronized(restTimerSettingEdits) {
+            val pending = (restTimerLatestChoice[uid] ?: RestTimerEdit()).then(edit)
+            val editNo = (restTimerSettingEdits[uid] ?: 0L) + 1L
+            restTimerSettingEdits[uid] = editNo
+            restTimerFieldEdits[uid] = (restTimerFieldEdits[uid] ?: RestTimerEditSeq()).after(edit)
+            restTimerPendingSaves[uid] = (restTimerPendingSaves[uid] ?: 0) + 1
+            restTimerLatestChoice[uid] = pending
+            _uiStateFlow.update {
+                val shown = it.restTimerPrefsByUser[uid] ?: RestTimerPrefs()
+                it.copy(restTimerPrefsByUser = it.restTimerPrefsByUser + (uid to edit.applyTo(shown)))
+            }
+            editNo to pending
+        }
+        scope.launch {
+            try {
+                restTimerSaveMutex.withLock {
+                    val latest = synchronized(restTimerSettingEdits) { restTimerLatestChoice[uid] } ?: chosen
+                    val err = runCatchingCancellable {
+                        latest.enabled?.let { localEngine.setRestTimerEnabled(uid, it) }
+                        latest.defaultSec?.let { localEngine.setDefaultRestSec(uid, it) }
+                    }.exceptionOrNull()
+                    if (err != null) {
+                        val stored = runCatchingCancellable { localEngine.getRestTimerPrefs(uid) }.getOrNull()
+                        synchronized(restTimerSettingEdits) {
+                            if (restTimerSettingEdits[uid] == thisEdit) {
+                                // Nothing left to save: what is stored stands (or what was shown, unreadable).
+                                restTimerLatestChoice[uid] = RestTimerEdit()
+                                if (stored != null) {
+                                    _uiStateFlow.update { it.copy(restTimerPrefsByUser = it.restTimerPrefsByUser + (uid to stored)) }
+                                }
+                            }
+                        }
+                        _effectsFlow.tryEmit(KioskEffect.ShowMessage(err.message ?: "Failed to save rest timer setting"))
+                    }
+                }
+            } finally {
+                synchronized(restTimerSettingEdits) {
+                    val stillSaving = (restTimerPendingSaves[uid] ?: 1) - 1
+                    if (stillSaving > 0) {
+                        restTimerPendingSaves[uid] = stillSaving
+                    } else {
+                        restTimerPendingSaves.remove(uid)
+                        // Nothing in flight: the next edit starts from what is shown (and stored).
+                        restTimerLatestChoice.remove(uid)
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    /**
+     * Reads every lifter's stored rest-timer settings. Per setting, a choice still saving (or made
+     * meanwhile) wins over what was read. A lifter whose read failed keeps what is shown (nothing
+     * shown: the defaults, which no save writes back unless the lifter changes that setting). A
+     * profile not in [users] (made after the list was taken) keeps what is shown while it is still
+     * a profile: its setting may have been saved during the reads. Internal for tests.
+     */
+    internal suspend fun refreshRestTimerSettings(users: List<User>) {
+        val (fieldEditsBefore, pendingBefore) = synchronized(restTimerSettingEdits) {
+            HashMap(restTimerFieldEdits) to HashMap(restTimerLatestChoice)
+        }
+        val byUser: Map<String, RestTimerPrefs?> = users.associate { u ->
+            u.id to runCatchingCancellable { localEngine.getRestTimerPrefs(u.id) }.getOrNull()
+        }
+        synchronized(restTimerSettingEdits) {
+            _uiStateFlow.update { state ->
+                val merged = HashMap<String, RestTimerPrefs>()
+                for (u in state.users) {
+                    if (u.id !in byUser) state.restTimerPrefsByUser[u.id]?.let { merged[u.id] = it }
+                }
+                for ((uid, read) in byUser) {
+                    val shown = state.restTimerPrefsByUser[uid]
+                    if (read == null) {
+                        shown?.let { merged[uid] = it }
+                        continue
+                    }
+                    if (shown == null) {
+                        merged[uid] = read
+                        continue
+                    }
+                    val before = fieldEditsBefore[uid] ?: RestTimerEditSeq()
+                    val now = restTimerFieldEdits[uid] ?: RestTimerEditSeq()
+                    val keepEnabled = before.enabled != now.enabled ||
+                        pendingBefore[uid]?.enabled != null || restTimerLatestChoice[uid]?.enabled != null
+                    val keepDefault = before.defaultSec != now.defaultSec ||
+                        pendingBefore[uid]?.defaultSec != null || restTimerLatestChoice[uid]?.defaultSec != null
+                    merged[uid] = RestTimerPrefs(
+                        enabled = if (keepEnabled) shown.enabled else read.enabled,
+                        defaultSec = if (keepDefault) shown.defaultSec else read.defaultSec
+                    )
+                }
+                state.copy(restTimerPrefsByUser = merged)
+            }
+        }
+    }
+
     /** A change of user, routine step or exercise starts a new set for [setRepTracker]. */
     private fun setKeyOf(ui: KioskUiState): String =
         SetRepTracker.setKeyOf(ui.activeUser?.id, ui.currentStepIdx, ui.activeExerciseId)
+
+    /**
+     * The target the rep cues count toward ([RepCuePolicy]): the routine step's, as for the weight-off
+     * auto-log. None in Free Lift, nor on a step whose set is already logged and waiting to advance
+     * (reps there are not for that set). Called under [telemetryLock].
+     */
+    private fun repCueTarget(ui: KioskUiState): Int? {
+        val step = ui.currentStep ?: return null
+        if (loggedAwaitingAdvance?.isShownIn(ui) == true) return null
+        // Nor while the log that just saved this step's set is still on its way to advancing.
+        val logged = repCuesLoggedSet
+        if (logged != null && logged.first == setRepTracker.generation && logged.second.isShownIn(ui)) return null
+        return step.targetReps
+    }
+
+    private fun repCueSound(cue: RepCuePolicy.RepCue): SwonalSoundEngine.Cue = when (cue) {
+        RepCuePolicy.RepCue.REP -> SwonalSoundEngine.Cue.REP_COMPLETE
+        RepCuePolicy.RepCue.CLOSING_IN -> SwonalSoundEngine.Cue.REP_CLOSING_IN
+        RepCuePolicy.RepCue.TARGET_REACHED -> SwonalSoundEngine.Cue.REP_TARGET_REACHED
+    }
+
+    /**
+     * The end-of-set sound for a set just logged (set complete, or a new PR), with the music ducked
+     * for it. A log right after the weight turned off (the release auto-log, mostly) would otherwise
+     * play it on top of the weight-off cue, where the two blur into one; it waits for that cue to end.
+     */
+    private fun playEndOfSetCue(cue: SwonalSoundEngine.Cue, duckMs: Int) {
+        val wait = RepCuePolicy.endOfSetCueDelayMs(monotonicNowMs(), weightOffCueAtMs)
+        if (wait <= 0L) {
+            _effectsFlow.tryEmit(KioskEffect.PlayCue(cue))
+            duckMusicForCue(duckMs)
+            return
+        }
+        scope.launch {
+            delay(wait)
+            _effectsFlow.tryEmit(KioskEffect.PlayCue(cue))
+            duckMusicForCue(duckMs)
+        }
+    }
 
     /**
      * The set a queued log is for: the tracker's [SetRepTracker.generation] and the workout session
@@ -2914,6 +3476,10 @@ class SwonalRepository(
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Tonal is asleep. Tap the screen to wake it, then engage weight."))
             return
         }
+        if (stockHandoffEngageBlocked.get()) {
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage("Switching to Stock Tonal UI — weight engagement is temporarily blocked."))
+            return
+        }
 
         val ui = _uiStateFlow.value
         if (ui.authRequired) {
@@ -2922,6 +3488,15 @@ class SwonalRepository(
         }
         if (ui.safetyEvent != null) {
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Acknowledge safety cutout banner before re-engaging"))
+            return
+        }
+
+        // A Companion's step attachment still owed, or a Companion attachment the daemon refused and the gate holds
+        // again, is never handed to this engage, which would send it without require_disengaged; nor does the set
+        // start on the old attachment. The tap is refused (not recorded as an engage) until a weight-off frame sends
+        // the attachment flagged ([deliverOwedRemoteAttachment], the gate's flush). Checked again at admission.
+        synchronized(telemetryLock) { remoteAttachmentHoldsEngageLocked() ?: motorAccessoryGate.heldForCompanion }?.let {
+            showRemoteAttachmentFirst(it)
             return
         }
 
@@ -2939,21 +3514,36 @@ class SwonalRepository(
         // Weight-off is checked again here, under the gate's lock, right before the sends: a frame
         // showing weight on may have arrived since the check above.
         var weightNowUnknown = false
+        var owedRemote: String? = null
         afterEngageAdmissionCheckForTest?.invoke()
-        val engaged = synchronized(frameAdmissionLock) { motorAccessoryGate.engageAfterFlush { held, route ->
-            // The socket is picked first and the checks apply to it: a local connection that opened
-            // after the check above (onOpen doesn't take frameAdmissionLock) must have reconciled its
-            // first frame, so the daemon's HANDLES restore is in [held] ahead of the enable.
-            val ws = pickMotorSocket(route)
-            val unreconciledLocal = ws != null && ws === localDaemon.currentSocket() && !localDaemon.isReconciled(ws)
-            // Against the engage before this one: this tap was just recorded as an engage request.
-            if (unreconciledLocal || !weightOffConfirmed(monotonicNowMs(), maxOf(prevTap, lastHandleEngageMs.get()))) {
-                weightNowUnknown = true
-                MotorAccessoryGate.Handoff.NOT_SENT
-            } else {
-                engageHandoff(held, ws)
+        // telemetryLock (after frameAdmissionLock, before the gate's lock, as a frame takes them) keeps a Companion's
+        // step load or a refusal from owing an attachment between this check and the sends.
+        val engaged = synchronized(frameAdmissionLock) { synchronized(telemetryLock) {
+            owedRemote = remoteAttachmentHoldsEngageLocked()
+            owedRemote == null && motorAccessoryGate.engageAfterFlush { held, route ->
+                // The socket is picked first and the checks apply to it: a local connection that opened
+                // after the check above (onOpen doesn't take frameAdmissionLock) must have reconciled its
+                // first frame, so the daemon's HANDLES restore is in [held] ahead of the enable.
+                val ws = pickMotorSocket(route)
+                val unreconciledLocal = ws != null && ws === localDaemon.currentSocket() && !localDaemon.isReconciled(ws)
+                owedRemote = motorAccessoryGate.heldForCompanion
+                if (owedRemote != null) {
+                    MotorAccessoryGate.Handoff.NOT_SENT
+                } else if (unreconciledLocal || !weightOffConfirmed(monotonicNowMs(), maxOf(prevTap, lastHandleEngageMs.get()))) {
+                    // Against the engage before this one: this tap was just recorded as an engage request.
+                    weightNowUnknown = true
+                    MotorAccessoryGate.Handoff.NOT_SENT
+                } else {
+                    engageHandoff(held, ws)
+                }
             }
         } }
+        owedRemote?.let {
+            // No engage went out: this tap no longer counts as one.
+            lastEnableTapMs.compareAndSet(now, prevTap)
+            showRemoteAttachmentFirst(it)
+            return
+        }
         if (weightNowUnknown) {
             disableWeight()
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Waiting for the motor's status, so weight stays off. Try again in a moment."))
@@ -2972,17 +3562,31 @@ class SwonalRepository(
         }
     }
 
+    /** Tells the lifter Weight On waits for a Companion's [accessory] to go out flagged ([toggleWeight]). */
+    private fun showRemoteAttachmentFirst(accessory: String) {
+        val name = accessory.lowercase(Locale.US).replace('_', ' ')
+        _effectsFlow.tryEmit(KioskEffect.ShowMessage("Loading the $name for this step first. Tap Weight On again once it shows, or pick the attachment yourself."))
+    }
+
     /**
      * Sends [held] (if any) and then `enable_weight` on [ws], the one socket [pickMotorSocket] chose
      * (the gate's route if it gave one, else the local link, else the server). Reports what went out
      * (see [MotorAccessoryGate.Handoff]). [held] goes without require_disengaged, like a lifter's
      * pick: the daemon applies it before the enable behind it (turning the weight off first if it
      * came on meanwhile), so this set starts on the attachment shown; a refusal would let that
-     * enable start it on the old one. A weight a refusal left owed for what is shown goes out
-     * between the two ([carryOwedWeight]).
+     * enable start it on the old one. A Companion's attachment is never [held]: an engage is
+     * refused while one is owed ([remoteAttachmentHoldsEngageLocked], [MotorAccessoryGate.heldForCompanion]). A weight a refusal left owed
+     * for what is shown goes out between the two ([carryOwedWeight]).
      */
     private fun engageHandoff(held: String?, ws: WebSocket?): MotorAccessoryGate.Handoff {
         if (ws == null) return MotorAccessoryGate.Handoff.NOT_SENT
+        if (experimentalSyncPending.get() && !prefs.experimentalModesEnabled) {
+            _effectsFlow.tryEmit(
+                KioskEffect.ShowMessage("Confirming experimental modes off with motor daemon — try again in a moment.")
+            )
+            scope.launch { syncExperimentalModesToDaemon(reportFailure = true) }
+            return MotorAccessoryGate.Handoff.NOT_SENT
+        }
         val viaLocal = ws === localDaemon.currentSocket()
         if (held != null) {
             if (!sendAccessoryOn(ws, viaLocal, held, requireDisengaged = false)) return MotorAccessoryGate.Handoff.NOT_SENT
@@ -3096,6 +3700,12 @@ class SwonalRepository(
 
     fun clearPowerActionEngageBlock() {
         powerActionEngageBlockUntilMs.set(0L)
+    }
+
+    private val stockHandoffEngageBlocked = AtomicBoolean(false)
+
+    fun setEngageBlockedForStockHandoff(blocked: Boolean) {
+        stockHandoffEngageBlocked.set(blocked)
     }
 
     fun setEngageBlockedWhileAsleep(blocked: Boolean) {
@@ -3319,7 +3929,7 @@ class SwonalRepository(
     private fun dropOwedWeightForAnotherLifterLocked(owed: OwedWeight): Boolean {
         if (owed.seq != lifterWeightSeq) return false
         val forUser = lifterWeightUserId ?: return false
-        if (forUser == localEngine.getSessionState().activeUserId) return false
+        if (forUser == activeLifterKey()) return false
         owedWeight = null
         weightIntentSeq.incrementAndGet()
         lifterWeightUserId = null
@@ -3342,7 +3952,7 @@ class SwonalRepository(
                 if (switchUserSeq.get() != seq || _uiStateFlow.value.authRequired) return
                 if (localEngine.getSessionState().activeUserId != userId) return
                 val c = load() ?: return
-                if (c.isShownBy(_telemetryFlow.value)) {
+                if (motorHasLoad(c)) {
                     // Already the motor's load: nothing to send, but it is the newest weight, so one
                     // owed for the previous lifter no longer goes out for this one.
                     owedWeight = null
@@ -3360,6 +3970,408 @@ class SwonalRepository(
             }
         }
         message?.let { _effectsFlow.tryEmit(KioskEffect.ShowMessage(it)) }
+    }
+
+    /**
+     * A Companion's step load ([applyRemoteStepLoad]): who asked ([id], answered through [reply]), the
+     * lifter it is for, the [weightIntentSeq] it is the newest weight intent at ([seq]: its weight, sent
+     * or owed as [owedWeight], or the seq it came in at if it has none), and the attachment it still
+     * owes ([accessory]). Guarded by [telemetryLock]; [seq] is moved under [weightSendLock] too, and
+     * [carryOwedWeight] (no [telemetryLock] there) only reads it, hence the volatile fields.
+     */
+    /** The kiosk's lifter now, empty if it has none: whose a Companion's step load is ([RemoteStepLoad.userId]). */
+    private fun activeLifterKey(): String = localEngine.getSessionState().activeUserId.takeIf { it.isNotBlank() }.orEmpty()
+
+    /** [userId] is the lifter it was taken for, empty if the kiosk had none: it is theirs alone ([activeLifterKey]). */
+    private class RemoteStepLoad(val id: String, val reply: (StepLoadStatus) -> Unit, val userId: String) {
+        @Volatile var seq = 0L
+        @Volatile var accessory: String? = null
+        /**
+         * Whether it asked for a weight. Only then is a weight owed at its [seq] its own: an attachment-only step
+         * load takes the seq it came in at, where a weight the kiosk owes (its own, a Work-In partner's) may sit,
+         * and must neither report that weight as its own nor drop it when superseded.
+         */
+        @Volatile var hasWeight = false
+        /**
+         * The attachment it sent ([sendCompanionPickLocked]) or handed to an engage, until a frame shows the motor
+         * on it: while the kiosk owes or holds that attachment again, so does this step load ([stepAttachmentReowed]).
+         */
+        var sentAccessory: String? = null
+        /**
+         * What was declared (expect_accessory) before its owed [accessory] was: put back if that attachment is
+         * dropped without going out, so the daemon doesn't hold button engages for an attachment nothing will send.
+         * Null once the kiosk declares that same attachment for itself ([declareAccessory]): the declaration is then
+         * the kiosk's own, for what it shows, and stays.
+         */
+        var declarationBefore: PriorDeclaration? = null
+        /**
+         * The kiosk's own owed attachment resend ([pendingAttachmentResend]) its owed [accessory] replaced (it is
+         * newer): put back if that attachment is dropped without going out.
+         */
+        var resendBefore: PendingAttachment? = null
+        /** Whether it owed something when last settled: only then is a drop or a supersede worth telling. */
+        var owing = false
+        /** The last answer given ("state:reason"), so the same one isn't sent on every frame. */
+        var lastAnswer: String? = null
+    }
+
+    /** The one Companion step load still followed (the newest wins). Guarded by [telemetryLock]. */
+    @Volatile
+    private var remoteStepLoad: RemoteStepLoad? = null
+
+    /**
+     * A Companion's step load (the embedded server's `step_load`): the attachment and weight of the
+     * step it now shows, from a client that only asks. Sent as [setAccessoryUnlessLoaded] and a
+     * flagged [setWeight] send them while the weight is off; while it may be on (or the board link is
+     * down) nothing goes out and nothing is turned off: it is owed instead, like [applyWorkInWeight]'s
+     * weight, and goes out on the first live frame reading the weight off with the board link up, the
+     * attachment first ([deliverOwedRemoteAttachment], then [deliverOwedWeight]). Once one part is
+     * owed the rest is too, so they land in that order. Not while reps are counted on what is shown,
+     * locked, or during a refusal's backoff, as an owed weight.
+     *
+     * The newest step load wins: an earlier one still owing is told `superseded`. So does anything
+     * newer for the motor: a weight of any kind (the kiosk's own Next, a +/- tap, Finish, another
+     * client's weight: see [weightIntentSeq]), or an attachment picked by hand (the kiosk's or a
+     * Companion's) when the attachment is all it still owes; with a weight still owed, the pick
+     * replaces only the attachment ([dropRemoteStepAttachmentLocked]). A lifter switch drops it (`dropped`); a weight given for a lifter is theirs only
+     * ([lifterWeightSeq]). A weight the motor already shows, or an attachment it already reports,
+     * isn't sent again.
+     *
+     * [reply] gets every answer (`step_load_status`): the first before this returns,
+     * the later ones as frames settle it ([settleRemoteStepLoad]). It is called under [telemetryLock]
+     * (and, when a frame settles it, the frame admission lock), so it must only queue: no blocking, no
+     * other lock. A step_load itself comes in on the embedded server's thread under [telemetryLock] only.
+     */
+    fun applyRemoteStepLoad(
+        id: String,
+        accessory: String?,
+        weightLb: Double?,
+        profileMode: String?,
+        modifierPct: Int?,
+        userId: String?,
+        reply: (StepLoadStatus) -> Unit
+    ) {
+        fun refuse(reason: String) =
+            refuseRemoteStepLoad(StepLoadStatus(id, StepLoadStatus.REFUSED, reason, StepLoadStatus.reasonMessage(reason)), reply)
+        if (_uiStateFlow.value.authRequired) return refuse(StepLoadStatus.REASON_LOCKED)
+        // Never owed with no link to the daemon: nothing might ever deliver it, so the Companion is told plainly.
+        if (localDaemon.currentSocket() == null && !canSendMotorViaServer()) return refuse(StepLoadStatus.REASON_NO_MOTOR)
+        synchronized(telemetryLock) {
+            val activeUserId = localEngine.getSessionState().activeUserId.takeIf { it.isNotBlank() }
+            if (userId != null && userId != activeUserId) {
+                val reason = StepLoadStatus.REASON_USER_CHANGED
+                reply(StepLoadStatus(id, StepLoadStatus.DROPPED, reason, StepLoadStatus.reasonMessage(reason)))
+                return
+            }
+            // The lifter's own step from a Companion, as its pick and weight were before step loads: a launch
+            // restore still waiting never loads over it, nor does a lifter switch's remembered or suggested
+            // weight ([lifterWeightChangeSeq]). Here, not under [weightSendLock] ([markLaunchRestoreTakenOver]).
+            noteLifterTookOverLaunchRestore()
+            if (weightLb != null) noteLifterWeightChange()
+            val step = RemoteStepLoad(id, reply, activeUserId.orEmpty())
+            supersedeRemoteStepLoadLocked()
+            remoteStepLoad = step
+            // Checked once for both parts: under load, or with the board link down, both are owed. So are they
+            // while reps are counted on what is shown (that set was lifted at the motor's load and is logged at
+            // the target shown, which a send would change first) and during a refusal's backoff: the same
+            // gates an owed load goes out under. And unless a fresh frame confirms the weight off: a stalled
+            // stream's last "off" says nothing about the motor now, so the weight is owed, as its attachment is
+            // ([sendCompanionPickLocked]), until a live frame reading it off delivers both.
+            var owing = _uiStateFlow.value.authRequired || loadBlockedNow() || motorBoardLinkLost() ||
+                _setRepCountFlow.value > 0 || monotonicNowMs() < loadRefusalRetryAtMs ||
+                !weightOffConfirmed(monotonicNowMs())
+            if (accessory != null && !attachmentSettledOn(accessory, motorReportedAccessory())) {
+                if (!owing && sendCompanionPickLocked(accessory)) {
+                    step.sentAccessory = accessory
+                } else {
+                    step.accessory = accessory
+                    owing = true
+                    // Newer than an attachment the kiosk still owes for what it shows, which would otherwise go
+                    // out first on the weight-off frame ([resendPendingAttachment]) and could leave the motor on it.
+                    step.resendBefore = pendingAttachmentResend
+                    pendingAttachmentResend = null
+                    // Declared while owed, as a sent one is: the daemon holds a Smart Handle/Bar button engage
+                    // until it lands (a BAR step on HANDLES has the bar-tilt cutout disarmed). The kiosk's Weight On
+                    // is refused until it goes out flagged ([remoteAttachmentHoldsEngageLocked]).
+                    val before = PriorDeclaration(localDaemon.accessoryDeclaration().second)
+                    declareAccessory(accessory)
+                    step.declarationBefore = before
+                }
+            } else if (accessory != null) {
+                // Already on the motor, nothing to send: still declared, as a Companion pick of the attachment the
+                // motor has is, so a declaration left from before (another client moved the motor) no longer holds
+                // a Smart Handle/Bar engage.
+                declareAccessory(accessory)
+            }
+            synchronized(weightSendLock) {
+                if (weightLb != null) {
+                    step.hasWeight = true
+                    val c = weightCommandFor(weightLb, profileMode, modifierPct)
+                    if (motorHasLoad(c)) {
+                        // Already the motor's load: nothing to send, but it is the newest weight, so
+                        // one owed before it no longer goes out.
+                        owedWeight = null
+                        weightIntentSeq.incrementAndGet()
+                    } else {
+                        val result = if (owing) MotorSend.REFUSED
+                        else setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false)
+                        if (result != MotorSend.SENT) owedWeight = OwedWeight(weightIntentSeq.incrementAndGet(), c)
+                    }
+                    // For this lifter only, or for no lifter if there is none: a switch ends it
+                    // ([endLifterWeightIntent]), and it never goes out once another is active
+                    // ([dropOwedWeightForAnotherLifterLocked]).
+                    lifterWeightSeq = weightIntentSeq.get()
+                    lifterWeightUserId = activeUserId.orEmpty()
+                }
+                step.seq = weightIntentSeq.get()
+                step.owing = step.accessory != null || (step.hasWeight && owedWeight?.seq == step.seq)
+            }
+            if (step.owing) answerRemoteStep(step, StepLoadStatus.OWED, owedReason(_telemetryFlow.value))
+            else answerRemoteStep(step, StepLoadStatus.SENT)
+        }
+    }
+
+    /**
+     * A Companion's step load refused ([status]: locked, no motor, or not valid). It still asks for a newer step,
+     * so the step load before it is no longer the one shown and never goes out: it is superseded first, as a newer
+     * accepted one would supersede it. Takes [telemetryLock] itself.
+     */
+    fun refuseRemoteStepLoad(status: StepLoadStatus, reply: (StepLoadStatus) -> Unit) {
+        synchronized(telemetryLock) { supersedeRemoteStepLoadLocked() }
+        reply(status)
+    }
+
+    /**
+     * Under [telemetryLock], as the kiosk's Weight On is tapped: the attachment a Companion's step load still owes
+     * (declared, not yet sent), if the engage must wait for it. It is never handed to the engage, which sends a
+     * held change without require_disengaged (a Companion attachment goes out flagged or not at all, as its picks
+     * do), and the set must not start on the old attachment either: the tap is refused, and a weight-off frame
+     * sends the attachment flagged ([deliverOwedRemoteAttachment]). Changes nothing.
+     *
+     * Null (the engage goes ahead) while reps are counted on what is shown, or with the board link down: the set
+     * shown goes on at the load it was lifted at, attachment included, and the step stays owed. Null too for a
+     * step load not followed ([followRemoteStepLoad]) or for another lifter.
+     */
+    private fun remoteAttachmentHoldsEngageLocked(): String? {
+        val step = remoteStepLoad ?: return null
+        val accessory = step.accessory ?: return null
+        if (_setRepCountFlow.value > 0 || motorBoardLinkLost()) return null
+        if (!followRemoteStepLoad(step)) return null
+        if (step.userId != activeLifterKey()) return null
+        return accessory
+    }
+
+    /**
+     * Under [telemetryLock]: whether the motor reports [accessory] ([reported]) and nothing queued here will move it
+     * off: no attachment owed for what is shown ([pendingAttachmentResend]), and no change the accessory gate holds
+     * or has in flight for another one. Only then does a Companion's step attachment need no send.
+     */
+    private fun attachmentSettledOn(accessory: String, reported: String?): Boolean {
+        if (!accessory.equals(reported, ignoreCase = true)) return false
+        pendingAttachmentResend?.let { if (!it.accessory.equals(accessory, ignoreCase = true)) return false }
+        motorAccessoryGate.pending?.let { if (!it.equals(accessory, ignoreCase = true)) return false }
+        return motorAccessoryGate.target?.equals(accessory, ignoreCase = true) != false
+    }
+
+    /**
+     * Whether the motor has [c] and nothing asked of it since is another load: the daemon's own last frame (the
+     * local link's while it is up, else the last live one the server relayed) shows it, and so does the copy shown, which
+     * [setWeight] sets as it sends. The copy alone can show a load the daemon then refused (nothing puts it back);
+     * the frame alone can predate a newer send. A frame replaces the copy as a whole, so both can show [c] while a
+     * send of another load ([lastWeightSend], not yet retired by a frame showing it) is still landing: then the
+     * motor may end on that one, and [c] is not taken as its load. Nor while any send since a frame last showed one
+     * go in asked for another load ([otherLoadSinceShown], as [oweRefusedWeight] reads it), even one a refusal
+     * already used up: that one may still go in after the frame, and a refusal of [c], or a weight owed, must stay
+     * owed, which it can't once this takes over the intent. Under [weightSendLock].
+     */
+    private fun motorHasLoad(c: WeightCommand): Boolean {
+        if (otherLoadSinceShown) return false
+        lastWeightSend?.let { if (!it.command.isSameLoadAs(c)) return false }
+        val reported = currentConnectionMotorFrame() ?: return false
+        return c.isShownBy(reported) && c.isShownBy(_telemetryFlow.value)
+    }
+
+    /**
+     * The attachment the daemon's own last frame reports, as [motorHasLoad] reads it ([currentConnectionMotorFrame]).
+     * Null if none.
+     */
+    private fun motorReportedAccessory(): String? = currentConnectionMotorFrame()?.accessory
+
+    /**
+     * The daemon's own last frame on the current connection: the local link's while it is up, else the last live one
+     * the server relayed on this socket since the daemon's last daemon_status. Never a frame the server replayed from
+     * its cache (it can predate a daemon restart), nor one from a socket that has since closed (the motor may have
+     * changed meanwhile): null until the current connection's first frame.
+     */
+    private fun currentConnectionMotorFrame(): TelemetryFrame? =
+        if (localDaemon.currentSocket() != null) {
+            localDaemon.lastLocalTelemetry.value?.takeIf { localDaemon.hasReconciledCurrentConnection() }
+        } else {
+            lastServerLiveFrame
+        }
+
+    /**
+     * Why a step load waits now, for its `owed` answer: the board link is down, the weight may be on, or
+     * (with the weight off) the set shown has reps not logged yet.
+     */
+    private fun owedReason(frame: TelemetryFrame): String = when {
+        frame.linkLost || motorBoardLinkLost() -> StepLoadStatus.REASON_LINK_LOST
+        !frame.weightEnabled && !isWeightCurrentlyEngaged() && _setRepCountFlow.value > 0 -> StepLoadStatus.REASON_SET_UNLOGGED
+        else -> StepLoadStatus.REASON_ENGAGED
+    }
+
+    /**
+     * Under [telemetryLock], as a newer step load comes in: the one before is settled (it may have
+     * gone out since the last frame), and if it still owes anything, that is dropped (its weight is no
+     * longer the newest) and its Companion told `superseded`.
+     */
+    private fun supersedeRemoteStepLoadLocked() {
+        val previous = remoteStepLoad ?: return
+        settleRemoteStepLoad(_telemetryFlow.value)
+        if (remoteStepLoad !== previous) return
+        // Its owed weight is dropped in the same weightSendLock hold that stops following it. An engage's
+        // [carryOwedWeight] (which holds weightSendLock but not telemetryLock) then sees either the step, whose owed
+        // attachment keeps its weight back, or no owed weight of it: never the weight with the step gone, which it
+        // would send ahead of the enable with the attachment still the old one.
+        synchronized(weightSendLock) {
+            if (previous.hasWeight && owedWeight?.seq == previous.seq && weightIntentSeq.get() == previous.seq) {
+                owedWeight = null
+                weightIntentSeq.incrementAndGet()
+            }
+            remoteStepLoad = null
+        }
+        abandonRemoteStepAttachmentLocked(previous)
+        if (previous.owing) answerRemoteStep(previous, StepLoadStatus.SUPERSEDED)
+    }
+
+    /**
+     * Under [telemetryLock]: [step]'s owed attachment won't go out (a newer step load, a lifter switch,
+     * a newer weight). Its declaration is undone if it is still the one the daemon has and the kiosk
+     * hasn't declared the same attachment for itself since, so button engages aren't held for it.
+     */
+    private fun abandonRemoteStepAttachmentLocked(step: RemoteStepLoad) {
+        val accessory = step.accessory ?: return
+        step.accessory = null
+        val before = step.declarationBefore
+        step.declarationBefore = null
+        val (declared, current) = localDaemon.accessoryDeclaration()
+        if (before != null && declared && current == accessory) declareAccessory(before.accessory)
+        if (pendingAttachmentResend == null) pendingAttachmentResend = step.resendBefore
+        step.resendBefore = null
+    }
+
+    /**
+     * Under [telemetryLock]: an attachment picked by hand (the kiosk's or a Companion's) is newer than
+     * the one a Companion's step load still owes, which no longer goes out. If that was all it owed,
+     * its Companion is told `superseded`.
+     */
+    private fun dropRemoteStepAttachmentLocked() {
+        val step = remoteStepLoad ?: return
+        if (step.accessory == null) return
+        step.accessory = null
+        val weightOwed = synchronized(weightSendLock) {
+            step.hasWeight && owedWeight?.seq == step.seq && weightIntentSeq.get() == step.seq
+        }
+        if (!weightOwed) {
+            remoteStepLoad = null
+            answerRemoteStep(step, StepLoadStatus.SUPERSEDED)
+        }
+    }
+
+    /**
+     * Called by [handleTelemetryFrame], under [telemetryLock], for a live [frame], before
+     * [deliverOwedWeight]: sends the attachment a Companion's step load owes, under the gates an owed
+     * weight goes out under (the weight reads off with the board link up, no reps counted on what is
+     * shown, unlocked, the hardware connected, no refusal's backoff, no unresolved engage), as
+     * [setAccessoryUnlessLoaded] sends it. Dropped once the frame shows the motor on it already.
+     * One that is no longer current is left to [settleRemoteStepLoad].
+     */
+    private fun deliverOwedRemoteAttachment(frame: TelemetryFrame, sourceSwitched: Boolean) {
+        val step = remoteStepLoad ?: return
+        val accessory = step.accessory ?: return
+        if (!followRemoteStepLoad(step)) return
+        if (step.userId != activeLifterKey()) return
+        if (attachmentSettledOn(accessory, frame.accessory)) {
+            step.accessory = null
+            return
+        }
+        if (sourceSwitched || frame.weightEnabled || frame.linkLost || _setRepCountFlow.value > 0) return
+        val ui = _uiStateFlow.value
+        if (ui.authRequired || !ui.hardwareConnected || monotonicNowMs() < loadRefusalRetryAtMs) return
+        if (isWeightCurrentlyEngaged() || motorBoardLinkLost() || loadBlockedNow()) return
+        if (sendCompanionPickLocked(accessory)) {
+            step.sentAccessory = accessory
+            step.accessory = null
+        }
+    }
+
+    /**
+     * Under [telemetryLock]: whether the attachment [step] sent is owed again: a daemon refusal of it left the kiosk
+     * owing it ([pendingAttachmentResend], which also puts it in the accessory gate), or the gate still holds it.
+     * Forgotten once [frame] shows the motor on it with nothing owed.
+     */
+    private fun stepAttachmentReowed(step: RemoteStepLoad, frame: TelemetryFrame): Boolean {
+        val sent = step.sentAccessory ?: return false
+        val reowed = pendingAttachmentResend?.accessory?.equals(sent, ignoreCase = true) == true ||
+            motorAccessoryGate.pending?.equals(sent, ignoreCase = true) == true
+        if (!reowed && sent.equals(frame.accessory, ignoreCase = true)) step.sentAccessory = null
+        return reowed
+    }
+
+    /**
+     * Under [telemetryLock]: moves [step] past its own owed weight's delivery ([owedWeightDelivered]:
+     * that send is still its weight), and returns whether it is still the newest weight intent.
+     */
+    private fun followRemoteStepLoad(step: RemoteStepLoad): Boolean = synchronized(weightSendLock) {
+        owedWeightDelivered?.let { if (it.fromSeq == step.seq) step.seq = it.toSeq }
+        weightIntentSeq.get() == step.seq
+    }
+
+    /**
+     * Called by [handleTelemetryFrame], under [telemetryLock], for a live [frame], after
+     * [deliverOwedWeight], and as a newer step load comes in: tells the Companion whose step load it
+     * is what became of it. Another lifter now: `dropped`. Something newer for the motor: `superseded`
+     * (only if it still owed something). Otherwise `owed` while a part is, and `sent` once none is;
+     * owed again if the daemon refused a part that went out.
+     */
+    private fun settleRemoteStepLoad(frame: TelemetryFrame) {
+        val step = remoteStepLoad ?: return
+        val current = followRemoteStepLoad(step)
+        val weightOwed = current && step.hasWeight && synchronized(weightSendLock) { owedWeight?.seq == step.seq }
+        val owingNow = step.accessory != null || weightOwed || (current && stepAttachmentReowed(step, frame))
+        when {
+            step.userId != activeLifterKey() -> {
+                remoteStepLoad = null
+                abandonRemoteStepAttachmentLocked(step)
+                if (step.owing || owingNow) answerRemoteStep(step, StepLoadStatus.DROPPED, StepLoadStatus.REASON_USER_CHANGED)
+            }
+            !current -> {
+                remoteStepLoad = null
+                abandonRemoteStepAttachmentLocked(step)
+                if (step.owing) answerRemoteStep(step, StepLoadStatus.SUPERSEDED)
+            }
+            owingNow -> {
+                step.owing = true
+                answerRemoteStep(step, StepLoadStatus.OWED, owedReason(frame))
+            }
+            else -> {
+                step.owing = false
+                answerRemoteStep(step, StepLoadStatus.SENT)
+            }
+        }
+    }
+
+    /** Under [telemetryLock]: [step]'s Companion is told [state] ([reason]), unless that was its last answer. */
+    private fun answerRemoteStep(step: RemoteStepLoad, state: String, reason: String? = null) {
+        val key = "$state:${reason.orEmpty()}"
+        if (step.lastAnswer == key) return
+        step.lastAnswer = key
+        val message = when {
+            reason != null -> StepLoadStatus.reasonMessage(reason)
+            state == StepLoadStatus.SUPERSEDED -> StepLoadStatus.MESSAGE_SUPERSEDED
+            else -> StepLoadStatus.MESSAGE_SENT
+        }
+        step.reply(StepLoadStatus(step.id, state, reason, message))
     }
 
     /**
@@ -3467,6 +4479,16 @@ class SwonalRepository(
      */
     private var lastWeightLoadShownOn: WebSocket? = null
 
+    /**
+     * Whether a `set_weight` for another load than the one before it went out ([noteWeightSent])
+     * since a frame last showed the kiosk's newest send go in ([retireShownWeightSend]). Until one
+     * does, any of those sends can be the motor's load, whatever an older frame shows, and a
+     * refusal names no send, so it can be matched to a later one than it answers: [lastWeightSend]
+     * only keeps the newest, and its [WeightSend.loadBefore] only the one before. Stays set through
+     * refusals. Guarded by [weightSendLock].
+     */
+    private var otherLoadSinceShown = false
+
     /** A weight the daemon refused, owed while it is still the newest ([seq] = [weightIntentSeq]). */
     private class OwedWeight(val seq: Long, val command: WeightCommand)
 
@@ -3477,6 +4499,16 @@ class SwonalRepository(
      * [weightSendLock].
      */
     private var owedWeight: OwedWeight? = null
+
+    /** An owed weight that went out: the [weightIntentSeq] it was owed under, and the one its send took. */
+    private class OwedWeightDelivery(val fromSeq: Long, val toSeq: Long)
+
+    /**
+     * The last owed weight that went out ([deliverOwedWeight], [carryOwedWeight]), so a Companion's
+     * step load whose weight it was still counts it as its own ([followRemoteStepLoad]). Guarded by
+     * [weightSendLock].
+     */
+    private var owedWeightDelivered: OwedWeightDelivery? = null
 
     /**
      * Whether [msg] (a set_weight refusal, code ENGAGED or LINK_LOST, unmarked) answers this kiosk's
@@ -3504,6 +4536,18 @@ class SwonalRepository(
 
     /** Unit tests only: whether a refusal's backoff holds the kiosk's automatic loads now ([loadRefusalRetryAtMs]). */
     internal fun loadRefusalBackoffForTest(): Boolean = monotonicNowMs() < loadRefusalRetryAtMs
+
+    /**
+     * Unit tests only: keeps a running refusal backoff ([loadRefusalRetryAtMs]) going for the
+     * longest backoff from now, so a slow test step can't outlast it on the real clock. Checked and
+     * extended in one step: false (nothing changed) if no backoff was running.
+     */
+    internal fun holdLoadRefusalBackoffForTest(): Boolean = synchronized(telemetryLock) {
+        val now = monotonicNowMs()
+        if (now >= loadRefusalRetryAtMs) return@synchronized false
+        loadRefusalRetryAtMs = now + LOAD_REFUSAL_BACKOFF_MAX_MS
+        true
+    }
 
     /**
      * Whether the kiosk itself confirms the weight off now ([weightOffConfirmed]): the local link's
@@ -3535,6 +4579,7 @@ class SwonalRepository(
     private fun noteWeightSent(via: WebSocket, atMs: Long, command: WeightCommand, requireDisengaged: Boolean): Long {
         afterWeightSentForTest?.invoke()
         val seq = weightIntentSeq.incrementAndGet()
+        if (lastWeightLoad?.isSameLoadAs(command) == false) otherLoadSinceShown = true
         lastWeightSend = WeightSend(
             seq, via, atMs, requireDisengaged, command,
             loadBefore = lastWeightLoad, loadBeforeShownOn = lastWeightLoadShownOn
@@ -3630,6 +4675,12 @@ class SwonalRepository(
         // Never send outside the daemon's range: it would refuse, after the optimistic update
         // below already showed the refused weight.
         val command = weightCommandFor(weightLb, profileMode, modifierPct)
+        if (Units.isExperimentalMode(command.mode) && !prefs.experimentalModesEnabled) {
+            _effectsFlow.tryEmit(
+                KioskEffect.ShowMessage("Experimental resistance modes are disabled. Opt in under Admin & System settings.")
+            )
+            return WeightSendResult(MotorSend.REFUSED, null)
+        }
         // It becomes the newest weight once a socket takes it, or it is owed (weightIntentSeq): one
         // an earlier refusal left owed no longer applies then. Until then that one still does.
         val requireDisengaged = !allowWhileEngaged
@@ -3667,10 +4718,78 @@ class SwonalRepository(
         setWeight(nextLb, current.profileMode, current.modifierPct, allowWhileEngaged = true)
     }
 
+    private val experimentalStateLock = Any()
+
+    fun setExperimentalModesEnabled(enabled: Boolean): Boolean {
+        if (_uiStateFlow.value.authRequired) return false
+        synchronized(experimentalStateLock) {
+            val wasEnabled = prefs.experimentalModesEnabled
+            prefs.experimentalModesEnabled = enabled
+            _uiStateFlow.update { it.copy(experimentalModesEnabled = enabled) }
+            if (enabled || wasEnabled) {
+                setExperimentalSyncPending(true)
+            }
+        }
+        emitRawLocalBroadcast(
+            SwonalJson.encodeToString(
+                buildJsonObject {
+                    put("type", "experimental_modes_updated")
+                    put("enabled", enabled)
+                }
+            )
+        )
+        scope.launch {
+            syncExperimentalModesToDaemon(reportFailure = true)
+        }
+        return true
+    }
+
+    private suspend fun syncExperimentalModesToDaemon(reportFailure: Boolean) {
+        experimentalSyncMutex.withLock {
+            while (true) {
+                val desired = synchronized(experimentalStateLock) { prefs.experimentalModesEnabled }
+                val ok = localDaemon.setExperimentalModesDirect(desired)
+                if (!ok) {
+                    synchronized(experimentalStateLock) { setExperimentalSyncPending(true) }
+                    if (reportFailure) {
+                        _effectsFlow.tryEmit(
+                            KioskEffect.ShowMessage(
+                                "Could not sync experimental modes to motor daemon; will retry on reconnect."
+                            )
+                        )
+                    }
+                    return
+                }
+                if (!desired) {
+                    val current = _telemetryFlow.value
+                    if (Units.isExperimentalMode(current.profileMode) && !isWeightCurrentlyEngaged()) {
+                        setWeight(current.targetWeightLb, "standard", 0, allowWhileEngaged = false)
+                    }
+                }
+                // Re-check atomically under experimentalStateLock so a newer opt-out cannot be cleared
+                val done = synchronized(experimentalStateLock) {
+                    if (prefs.experimentalModesEnabled == desired) {
+                        setExperimentalSyncPending(false)
+                        true
+                    } else {
+                        false
+                    }
+                }
+                if (done) return
+            }
+        }
+    }
+
     fun setDynamicMode(mode: String) {
         if (_uiStateFlow.value.authRequired) return
         val current = _telemetryFlow.value
         val norm = mode.lowercase(Locale.US)
+        if (Units.isExperimentalMode(norm) && !prefs.experimentalModesEnabled) {
+            _effectsFlow.tryEmit(
+                KioskEffect.ShowMessage("Experimental resistance modes are disabled. Opt in under Admin & System settings.")
+            )
+            return
+        }
         val targetPct = if (current.profileMode.equals(norm, ignoreCase = true) && current.modifierPct > 0) {
             Units.clampModifierPctForMode(norm, current.modifierPct)
         } else {
@@ -3683,7 +4802,7 @@ class SwonalRepository(
         if (_uiStateFlow.value.authRequired || deltaPct == 0) return
         val current = _telemetryFlow.value
         val norm = current.profileMode.lowercase(Locale.US)
-        if (norm !in setOf("eccentric", "chains", "smart_flex")) return
+        if (!Units.modeSupportsModifier(norm)) return
         val bounded = Units.clampModifierPctForMode(norm, current.modifierPct + deltaPct)
         if (bounded == current.modifierPct) return
         if (deltaPct < 0 && bounded > current.modifierPct) return
@@ -3695,7 +4814,7 @@ class SwonalRepository(
         if (_uiStateFlow.value.authRequired) return
         val current = _telemetryFlow.value
         val norm = current.profileMode.lowercase(Locale.US)
-        if (norm !in setOf("eccentric", "chains", "smart_flex")) return
+        if (!Units.modeSupportsModifier(norm)) return
         val bounded = Units.clampModifierPctForMode(norm, pct)
         setWeight(current.targetWeightLb, norm, bounded, allowWhileEngaged = true)
     }
@@ -3752,23 +4871,44 @@ class SwonalRepository(
         beforeSetAccessoryForTest?.invoke()
         if (_uiStateFlow.value.authRequired || loadBlockedNow()) return MotorSend.REFUSED
         synchronized(telemetryLock) {
-            // The gate's own check, first: a pick it would refuse is never declared (and undeclared).
-            if (!automaticLoadAllowed(monotonicNowMs())) return MotorSend.REFUSED
-            val priorDeclaration = localDaemon.accessoryDeclaration().second
-            // What is shown once it goes out: declared before it is sent, like a step's. Restored if
-            // the gate still refuses it (its check expired since, or no link took it).
-            declareAccessory(accessory)
-            if (!motorAccessoryGate.sendNowIfAllowed(accessory)) {
-                declareAccessory(priorDeclaration)
-                return MotorSend.REFUSED
-            }
-            // A hand pick does the first-hydration send's job, so that send can't override it later.
-            motorAccessoryHydrated.set(true)
-            pendingAttachmentResend = null
-            lifterAttachmentPick = _uiStateFlow.value.activeExercise?.let { PendingAttachment(it.id, accessory) }
+            if (!sendCompanionPickLocked(accessory)) return MotorSend.REFUSED
+            // The lifter's own pick from a Companion, so the launch restore no longer applies to it.
             noteLifterTookOverLaunchRestore()
+            // Newer than the attachment a Companion's step load still owes, which no longer goes out.
+            dropRemoteStepAttachmentLocked()
         }
         return MotorSend.SENT
+    }
+
+    /** Unit tests only: true makes a Companion pick's send find no link, after it is declared ([sendCompanionPickLocked]). */
+    @Volatile
+    internal var companionPickFindsNoLinkForTest: ((accessory: String) -> Boolean)? = null
+
+    /**
+     * Under [telemetryLock]: [setAccessoryUnlessLoaded]'s send, also used for the attachment of a
+     * Companion's step load ([applyRemoteStepLoad], [deliverOwedRemoteAttachment]). False if the gate
+     * can't send it right now, and then nothing changed.
+     */
+    private fun sendCompanionPickLocked(accessory: String): Boolean {
+        // The gate's own check, first: a pick it would refuse is never declared (and undeclared).
+        if (!automaticLoadAllowed(monotonicNowMs())) return false
+        val priorDeclaration = localDaemon.accessoryDeclaration().second
+        // Declaring a step load's own owed attachment forgets what it puts back if dropped: kept for a failed send.
+        val step = remoteStepLoad
+        val stepDeclarationBefore = step?.declarationBefore
+        // What is shown once it goes out: declared before it is sent, like a step's. Restored if
+        // the gate still refuses it (its check expired since, or no link took it).
+        declareAccessory(accessory)
+        if (companionPickFindsNoLinkForTest?.invoke(accessory) == true || !motorAccessoryGate.sendNowIfAllowed(accessory)) {
+            declareAccessory(priorDeclaration)
+            if (step != null && step === remoteStepLoad) step.declarationBefore = stepDeclarationBefore
+            return false
+        }
+        // A hand pick does the first-hydration send's job, so that send can't override it later.
+        motorAccessoryHydrated.set(true)
+        pendingAttachmentResend = null
+        lifterAttachmentPick = _uiStateFlow.value.activeExercise?.let { PendingAttachment(it.id, accessory) }
+        return true
     }
 
     /**
@@ -3784,6 +4924,8 @@ class SwonalRepository(
             lifterAttachmentPick = _uiStateFlow.value.activeExercise?.let { PendingAttachment(it.id, accessory) }
             // The pick is what is shown now: declared before it is sent, like a step's.
             declareAccessory(accessory)
+            // The lifter's own pick wins over the attachment a Companion's step load still owes.
+            dropRemoteStepAttachmentLocked()
         }
         // Compared with what the motor reports: a pick of the attachment it already has changes nothing.
         val current = localDaemon.lastLocalTelemetry.value?.accessory ?: _telemetryFlow.value.accessory
@@ -3834,11 +4976,15 @@ class SwonalRepository(
     ): MotorSend {
         changeAttachmentSend = null
         declarationBeforeChange = null
+        stepDeclarationBeforeChange = null
         changeWeightSeqAtStart = weightIntentSeq.get()
         if (accessory != null) {
             // Only when the attachment is going out (setAccessory below refuses it otherwise).
             if (!_uiStateFlow.value.authRequired && !isWeightCurrentlyEngaged() && !motorBoardLinkLost()) {
                 declarationBeforeChange = PriorDeclaration(localDaemon.accessoryDeclaration().second)
+                // Declaring the attachment a Companion's step load owes forgets what that step puts back if dropped:
+                // kept until the change is shown ([noteChangeAttachment]), restored if it isn't.
+                stepDeclarationBeforeChange = remoteStepLoad?.let { step -> step.declarationBefore?.let { step to it } }
                 declareAccessory(accessory)
             }
             val sent = setAccessory(accessory, allowWhileEngaged = false)
@@ -3921,6 +5067,13 @@ class SwonalRepository(
     private var declarationBeforeChange: PriorDeclaration? = null
 
     /**
+     * Set by [sendAttachmentAndWeight] alongside [declarationBeforeChange]: the Companion step load whose owed
+     * attachment the change declared too, and what that step had saved to put back if dropped
+     * ([RemoteStepLoad.declarationBefore], which the declaration cleared). Settled with it, in the same block.
+     */
+    private var stepDeclarationBeforeChange: Pair<RemoteStepLoad, PriorDeclaration>? = null
+
+    /**
      * Under [telemetryLock]: declares [accessory] (null clears it) to the daemon as the attachment
      * of the step shown, over the direct link ([LocalDaemonFailSafeClient.expectAccessoryDirect],
      * which also sends it first on every reconnect). While it differs from the daemon's active
@@ -3933,6 +5086,9 @@ class SwonalRepository(
      * the reply.
      */
     private fun declareAccessory(accessory: String?) {
+        // The kiosk declares it for what it shows: a Companion step load owing the same one no longer puts
+        // back what was declared before it, if dropped.
+        remoteStepLoad?.takeIf { it.accessory != null && it.accessory == accessory }?.declarationBefore = null
         val (declared, current) = localDaemon.accessoryDeclaration()
         if (declared && current == accessory) return
         localDaemon.expectAccessoryDirect(accessory)
@@ -3948,6 +5104,12 @@ class SwonalRepository(
         val prior = declarationBeforeChange
         declarationBeforeChange = null
         if (prior != null) declareAccessory(prior.accessory)
+        // The change isn't shown: a Companion step load still owing the attachment it declared again puts back what
+        // was declared before that step, if it is dropped.
+        stepDeclarationBeforeChange?.let { (step, before) ->
+            if (step === remoteStepLoad && step.accessory != null) step.declarationBefore = before
+        }
+        stepDeclarationBeforeChange = null
         if (changeAttachmentSend == MotorSend.SENT) markAttachmentResendPending()
         changeAttachmentSend = null
         settleChangeWeight(shown = false)
@@ -3958,16 +5120,18 @@ class SwonalRepository(
      * accessory gate holds it as its newest intent too ([MotorAccessoryGate.apply]): it goes out on
      * the next idle frame once telemetry confirms the weight off, and an engage sends it ahead of
      * the enable, so a set never starts on the attachment the motor had instead. Whichever goes out
-     * first, the other doesn't send it again ([resendPendingAttachment]).
+     * first, the other doesn't send it again ([resendPendingAttachment]). If it is [companion], a
+     * Companion's attachment the daemon refused, the gate marks it so no engage carries it unflagged
+     * ([MotorAccessoryGate.heldForCompanion]): it goes out only flagged.
      */
-    private fun markAttachmentResendPending() {
+    private fun markAttachmentResendPending(companion: String? = null) {
         val ex = _uiStateFlow.value.activeExercise
         pendingAttachmentResend = if (ex != null) PendingAttachment(ex.id, attachmentOwedFor(ex)) else null
         pendingAttachmentResend?.let {
             // Declared before the resend goes out (on a weight-off frame), so the daemon holds button
             // engages until it lands.
             declareAccessory(it.accessory)
-            motorAccessoryGate.apply(it.accessory)
+            motorAccessoryGate.apply(it.accessory, companion = it.accessory.equals(companion, ignoreCase = true))
         }
     }
 
@@ -3978,6 +5142,7 @@ class SwonalRepository(
      */
     private fun noteChangeAttachment() {
         declarationBeforeChange = null // shown: its declaration stays
+        stepDeclarationBeforeChange = null
         if (changeAttachmentSend != null) lifterAttachmentPick = null
         when (changeAttachmentSend) {
             MotorSend.SENT -> pendingAttachmentResend = null
@@ -4119,8 +5284,9 @@ class SwonalRepository(
         val message = synchronized(telemetryLock) {
             noteLoadRefusal(now)
             val owed = when (command) {
-                "set_accessory" -> motorAccessoryGate.noteRefused(via)
-                    ?.let { oweShownAttachment(viaLocal, reportCurrent = !it.afterOther) } == true
+                "set_accessory" -> motorAccessoryGate.noteRefused(via)?.let {
+                    oweShownAttachment(viaLocal, reportCurrent = !it.afterOther, companion = it.accessory.takeIf { _ -> it.companion })
+                } == true
                 "set_weight" -> oweRefusedWeight(via, viaLocal, now)
                 else -> false
             }
@@ -4169,9 +5335,11 @@ class SwonalRepository(
      * another change of the kiosk's went out ahead of the refused one on that link
      * ([MotorAccessoryGate.Refusal.afterOther], say Next twice within one frame). The daemon applied
      * that one first, and the last frame may predate it: the motor may have another attachment than
-     * it shows. Owing one the motor has costs only a resend. Returns whether one is owed.
+     * it shows. Owing one the motor has costs only a resend. Returns whether one is owed. [companion]:
+     * the refused change was a Companion's attachment ([MotorAccessoryGate.Refusal.companion]); owed
+     * again, it goes out only flagged ([markAttachmentResendPending]).
      */
-    private fun oweShownAttachment(viaLocal: Boolean, reportCurrent: Boolean): Boolean {
+    private fun oweShownAttachment(viaLocal: Boolean, reportCurrent: Boolean, companion: String? = null): Boolean {
         val ui = _uiStateFlow.value
         val ex = ui.activeExercise ?: return false
         val owed = attachmentOwedFor(ex, ui)
@@ -4182,10 +5350,10 @@ class SwonalRepository(
             // is still owed. The gate holds it until unlocked with the weight off, and the kiosk's
             // next engage sends it first.
             pendingAttachmentResend = PendingAttachment(ex.id, owed)
-            motorAccessoryGate.apply(owed)
+            motorAccessoryGate.apply(owed, companion = owed.equals(companion, ignoreCase = true))
             return true
         }
-        markAttachmentResendPending()
+        markAttachmentResendPending(companion)
         return pendingAttachmentResend != null
     }
 
@@ -4234,6 +5402,8 @@ class SwonalRepository(
             if (!afterLoadBefore) return
             lastWeightSend = null
             lastWeightLoadShownOn = via
+            // Built after the daemon had every earlier send (it runs them in order): the motor has this one's load.
+            otherLoadSinceShown = false
         }
     }
 
@@ -4241,10 +5411,10 @@ class SwonalRepository(
      * Under [telemetryLock], once the daemon refused a set_weight on [via]: owes this kiosk's last
      * one ([owedWeight]) if it went out flagged on [via] and is still the newest weight asked for (no
      * weight of the lifter's own, other load, step change or Finish since), unless the link's own
-     * telemetry shows the motor has that load anyway. That report counts only if the `set_weight`
-     * before it asked for the same load too ([WeightSend.loadBefore]): one for another load can have
-     * gone in after the last frame (say Next twice within one frame), and the motor be on that one.
-     * Returns whether it is owed.
+     * telemetry shows the motor has that load anyway. That report counts only if no `set_weight`
+     * since a frame last showed one go in asked for another load ([otherLoadSinceShown]): that one
+     * can have gone in after the last frame (say Next twice within one frame, or 60, 30, 30 lb with
+     * both 30 lb refused), and the motor be on it. Returns whether it is owed.
      */
     private fun oweRefusedWeight(via: WebSocket, viaLocal: Boolean, now: Long): Boolean = synchronized(weightSendLock) {
         // Under the lock a send holds until it is recorded: a reply that beat its sender's record
@@ -4260,7 +5430,7 @@ class SwonalRepository(
         // Not the optimistic copy shown (setWeight already put this load on it): the daemon's own.
         val reported = if (viaLocal) localDaemon.lastLocalTelemetry.value else lastServerLiveFrame
         val c = sent.command
-        val reportCurrent = sent.loadBefore?.isSameLoadAs(c) != false
+        val reportCurrent = !otherLoadSinceShown
         if (reportCurrent && reported != null && c.isShownBy(reported)) return false
         owedWeight = OwedWeight(sent.seq, c)
         true
@@ -4290,12 +5460,14 @@ class SwonalRepository(
      * current one: sends the weight a refusal left owed ([owedWeight]) while it is still the newest
      * asked for, once the hardware is connected, the frame reads the weight off with the board link
      * up, no engage request is unresolved ([loadBlockedNow]) and a refusal's backoff is over; a
-     * refusal of it owes it again. Not while reps are counted
+     * refusal of it owes it again. Not on a frame that came in ([arrivedAtMs]) more than
+     * [MotorAccessoryGate.TELEMETRY_FRESH_MS] ago: one held up behind the locks no longer says the
+     * weight is off now, so the weight stays owed for the next frame. Not while reps are counted
      * on what is shown: that set was lifted at the weight the motor kept, and is logged at it (the
      * next one gets the owed weight, unless the step's advance sends its own). Still owed if no link
      * takes it after all. Nothing to do on most frames.
      */
-    private fun deliverOwedWeight(frame: TelemetryFrame, sourceSwitched: Boolean) {
+    private fun deliverOwedWeight(frame: TelemetryFrame, sourceSwitched: Boolean, arrivedAtMs: Long) {
         synchronized(weightSendLock) {
             val owed = owedWeight ?: return
             if (owed.seq != weightIntentSeq.get()) {
@@ -4304,15 +5476,19 @@ class SwonalRepository(
             }
             if (dropOwedWeightForAnotherLifterLocked(owed)) return
             if (sourceSwitched || frame.weightEnabled || frame.linkLost || _setRepCountFlow.value > 0) return
+            if ((monotonicNowMs() - arrivedAtMs) !in 0L..MotorAccessoryGate.TELEMETRY_FRESH_MS) return
             val ui = _uiStateFlow.value
             if (ui.authRequired || !ui.hardwareConnected || monotonicNowMs() < loadRefusalRetryAtMs) return
             // Nor while an engage request no frame has resolved may be turning the weight on
             // ([loadBlockedNow], lock-free): the daemon would refuse it and the backoff would grow.
             if (isWeightCurrentlyEngaged() || motorBoardLinkLost() || loadBlockedNow()) return
+            // A Companion's step weight waits for its own attachment, which goes first.
+            if (remoteStepLoad?.let { it.accessory != null && it.hasWeight && it.seq == owed.seq } == true) return
             val c = owed.command
             // Sent: the newest weight now, whose own refusal would owe it again.
             if (setWeight(c.weightLb, c.mode, c.modifierPct, allowWhileEngaged = false, owedIfLinkLost = false) == MotorSend.SENT) {
                 owedWeight = null
+                owedWeightDelivered = OwedWeightDelivery(owed.seq, weightIntentSeq.get())
                 // Still the same lifter's weight, if it was one ([lifterWeightSeq]).
                 if (owed.seq == lifterWeightSeq) lifterWeightSeq = weightIntentSeq.get()
             }
@@ -4331,13 +5507,16 @@ class SwonalRepository(
             val owed = owedWeight ?: return
             if (owed.seq != weightIntentSeq.get() || _setRepCountFlow.value > 0 || motorBoardLinkLost()) return
             if (dropOwedWeightForAnotherLifterLocked(owed)) return
+            // Not a Companion's step weight ahead of its attachment, which only a frame sends
+            // ([deliverOwedRemoteAttachment]): the set would start at the new weight on the old attachment.
+            if (remoteStepLoad?.let { it.accessory != null && it.hasWeight && it.seq == owed.seq } == true) return
             // Within the daemon's range as it is now, as setWeight sends it.
             val c = weightCommandFor(owed.command.weightLb, owed.command.mode, owed.command.modifierPct)
             val atMs = monotonicNowMs()
             // Not taken: the enable can't go out on this socket either, and it is still owed.
             if (!sendWeightOn(ws, viaLocal, c, requireDisengaged = true)) return
             owedWeight = null
-            noteWeightSent(ws, atMs, c, requireDisengaged = true)
+            owedWeightDelivered = OwedWeightDelivery(owed.seq, noteWeightSent(ws, atMs, c, requireDisengaged = true))
             if (owed.seq == lifterWeightSeq) lifterWeightSeq = weightIntentSeq.get()
             c
         }
@@ -5173,11 +6352,18 @@ class SwonalRepository(
                     if (user != null && userId != _uiStateFlow.value.activeUser?.id) dismissRepPromptLocked()
                     val nextState = user?.let { localEngine.activateUser(it) } ?: localEngine.getSessionState()
                     _uiStateFlow.update { it.copy(sessionState = nextState) }
+                    // A Companion's step load for the previous lifter ends with the switch, not on the next frame:
+                    // with none between, a switch back would otherwise find it theirs again and send it.
+                    remoteStepLoad?.takeIf { it.userId != nextState.activeUserId.takeIf { id -> id.isNotBlank() }.orEmpty() }
+                        ?.let { settleRemoteStepLoad(_telemetryFlow.value) }
                     lifterChangeAtPublish = lifterWeightChangeSeq.get()
                 }
                 afterSwitchPublishedForTest?.invoke()
                 // The held count belongs to the previous user: drop it now, not on the next telemetry frame.
                 syncSetRepKey()
+                if (user != null) {
+                    clearLiveHeartRateIfOwnerMismatch(userId)
+                }
                 if (canSendMotorViaServer()) {
                     sendWs(
                         buildJsonObject {
@@ -5964,7 +7150,6 @@ class SwonalRepository(
                             routineSteps = steps,
                             currentStepIdx = 0,
                             activeExerciseId = step0.exerciseId,
-                            sessionPrHits = emptyList(),
                             sessionState = if (prepared != null) {
                                 it.sessionState.copy(activeUserId = uid, activeSessionId = prepared.session.id)
                             } else it.sessionState.copy(activeUserId = uid)
@@ -6043,6 +7228,7 @@ class SwonalRepository(
             }
             refreshOverload(uid, step0.exerciseId)
             notifyDirtySync()
+            afterWorkoutStartedForTest?.invoke()
         }
     }
 
@@ -6252,6 +7438,10 @@ class SwonalRepository(
 
     /** Unit tests only: how many sets [logCompletedSetInternal] has counted as committed. */
     internal fun committedSetCountForTest(): Long = committedSetSeq.get()
+
+    /** Unit tests only: run once a workout start has applied, after its rep reset (the start's last step). */
+    @Volatile
+    internal var afterWorkoutStartedForTest: (() -> Unit)? = null
 
     /** Unit tests only: runs in a kiosk log ([logCompletedSetInternal]) just before its set is saved. */
     @Volatile
@@ -6707,16 +7897,25 @@ class SwonalRepository(
                 }
             }
 
-            val restSec = step?.restSeconds ?: 60
+            // Null in Free Lift: the engine uses the lifter's Default Rest (or none while their timer is Off).
+            val restSec = step?.restSeconds
             val setNumber = step?.setNumber ?: 1
             // The set this log ends: its reps (and the board's counter) are reset only while it is
             // still the current one. A lifter picked while it saves (a tap or a Companion switch)
             // starts their own set, and their reps stay.
             val genAtLog = current.claim.generation
+            // Ends the logged set's count (under telemetryLock). A routine step's reps from here until
+            // it advances (or is held as logged) get no countdown cues (repCueTarget): its set is logged.
+            val loggedStepForCues = loggedSteps.takeIf { it.isNotEmpty() }
+                ?.let { LoggedStep(it, loggedIdx, loggedExerciseId, setOf(user.id), message = "") }
+            fun endLoggedSetCountLocked() {
+                resetSetRepsLocked()
+                loggedStepForCues?.let { repCuesLoggedSet = setRepTracker.generation to it }
+            }
             val endLoggedSet = {
                 synchronized(telemetryLock) {
                     if (setRepTracker.generation == genAtLog) {
-                        resetSetRepsLocked()
+                        endLoggedSetCountLocked()
                         resetBoardReps()
                     }
                 }
@@ -6807,7 +8006,7 @@ class SwonalRepository(
             // Logged (counted, entered or auto-logged): the next set starts at 0. The engine has
             // ended it already (endLoggedSet) unless a newer set began while it saved; this only
             // covers a log that didn't reach it.
-            synchronized(telemetryLock) { if (setRepTracker.generation == genAtLog) resetSetRepsLocked() }
+            synchronized(telemetryLock) { if (setRepTracker.generation == genAtLog) endLoggedSetCountLocked() }
 
             emitLocalBroadcast("set_logged") {
                 // Who lifted (the row's userId is the session owner, not a Work-In partner or a
@@ -6826,26 +8025,15 @@ class SwonalRepository(
             notifyDirtySync()
 
             if (resp.newPr) {
-                _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.PERSONAL_RECORD))
-                duckMusicForCue(1800)
-                // The weight the set was logged at (a confirmed prompt's lift, see logSet above)
-                val loggedWeightLb = prompted?.weightLb ?: telemetry.targetWeightLb
-                val est1Rm = Units.estimateEpley1Rm(loggedWeightLb, reps)
-                val hit = PrHit(exercise.name, est1Rm, loggedWeightLb, reps, userId = user.id)
-                _uiStateFlow.update {
-                    it.copy(
-                        lastPrBanner = exercise.name,
-                        sessionPrHits = it.sessionPrHits + hit
-                    )
-                }
+                playEndOfSetCue(SwonalSoundEngine.Cue.PERSONAL_RECORD, 1800)
+                _uiStateFlow.update { it.copy(lastPrBanner = exercise.name) }
                 prBannerJob?.cancel()
                 prBannerJob = scope.launch {
                     delay(5000L)
                     _uiStateFlow.update { it.copy(lastPrBanner = null) }
                 }
             } else {
-                _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.SET_COMPLETE))
-                duckMusicForCue(1200)
+                playEndOfSetCue(SwonalSoundEngine.Cue.SET_COMPLETE, 1200)
             }
             // PR 13: celebration overlay / "First time!" note (sound and music dip stay above).
             // From the saved set: the engine clamps the weight and caps reps, and the PR log judged those.
@@ -7573,32 +8761,51 @@ class SwonalRepository(
     suspend fun completeSessionUnlessLoaded(sessionId: String): RemoteFinish {
         var mySeq = 0L
         // The workout this finish completes, held from before it stops being active (under
-        // telemetryLock) until the finish ends, as the kiosk's Finish does: History can't delete or
-        // edit it, and a pull treats it as in progress, while it is active nowhere.
+        // telemetryLock), as the kiosk's Finish does: History can't delete or edit it until the finish
+        // ends, and a pull treats it as in progress until its completion commits.
         var finishHold: ActiveWorkoutGuard.Hold? = null
+        var sessionHeld = false
         val refusal = synchronized(telemetryLock) {
             if (isShownSession(sessionId)) remoteChangeRefusal()?.let { return@synchronized it }
-            finishHold = localEngine.holdWorkout(sessionId)
-            localEngine.holdSession(sessionId)
-            // Every finish of this session that goes ahead counts, even once it is no longer shown:
-            // a second finish of it (a phone retrying) finds it already taken and must still stop
-            // the first one's put-back. A finish of another session never does.
-            mySeq = ++remoteFinishSeq
-            val earlier = remoteFinishSeqs[sessionId]
             var uiHad = false
-            _uiStateFlow.update {
-                if (it.sessionState.activeSessionId != sessionId) return@update it
-                uiHad = true
-                it.copy(sessionState = it.sessionState.copy(activeSessionId = null))
-            }
-            val engineTook = localEngine.takeActiveSessionIf(sessionId)
-            // Found nothing to take because an earlier finish of it, still in progress, took it: carry
-            // on what that one took (and its epoch), or both writes failing would leave the open
-            // workout active nowhere. The earlier one no longer puts back.
-            remoteFinishSeqs[sessionId] = if (engineTook == null && !uiHad && earlier != null) {
-                RemoteFinishOwner(mySeq, earlier.engineTook, earlier.uiHad, earlier.epoch)
-            } else {
-                RemoteFinishOwner(mySeq, engineTook, uiHad, finishEpoch)
+            var engineTook: LocalWorkoutEngine.TakenSession? = null
+            // Held, taken and (if nothing was taken) released in one step under the engine's state
+            // lock, where a pull reads the workouts in progress: a pull never sees a hold this finish
+            // drops. Nothing here suspends or waits for the database.
+            localEngine.withSessionStateLocked {
+                finishHold = localEngine.holdWorkout(sessionId)
+                localEngine.holdSession(sessionId)
+                sessionHeld = true
+                afterRemoteFinishHoldForTest?.invoke()
+                // Every finish of this session that goes ahead counts, even once it is no longer shown:
+                // a second finish of it (a phone retrying) finds it already taken and must still stop
+                // the first one's put-back. A finish of another session never does.
+                mySeq = ++remoteFinishSeq
+                val earlier = remoteFinishSeqs[sessionId]
+                _uiStateFlow.update {
+                    if (it.sessionState.activeSessionId != sessionId) return@update it
+                    uiHad = true
+                    it.copy(sessionState = it.sessionState.copy(activeSessionId = null))
+                }
+                engineTook = localEngine.takeActiveSessionIf(sessionId)
+                // Found nothing to take because an earlier finish of it, still in progress, took it: carry
+                // on what that one took (and its epoch), or both writes failing would leave the open
+                // workout active nowhere. The earlier one no longer puts back.
+                val owner = if (engineTook == null && !uiHad && earlier != null) {
+                    RemoteFinishOwner(mySeq, earlier.engineTook, earlier.uiHad, earlier.epoch)
+                } else {
+                    RemoteFinishOwner(mySeq, engineTook, uiHad, finishEpoch)
+                }
+                remoteFinishSeqs[sessionId] = owner
+                // Nothing active here was taken (a phone retrying a finish already done, or a workout
+                // active nowhere): nothing to keep safe, so nothing is held. Held, a pull would keep this
+                // kiosk's copy of it over a newer edit from another device and push that copy back.
+                if (owner.engineTook == null && !owner.uiHad) {
+                    finishHold?.release()
+                    finishHold = null
+                    localEngine.releaseSession(sessionId)
+                    sessionHeld = false
+                }
             }
             // The shown workout stops being the active one here, before the engine completes it, so
             // its completion hook will see it as not active and leave the set alone. Finishing it ends
@@ -7671,6 +8878,9 @@ class SwonalRepository(
                 // unfinished, or after the commit but before [onSaved], where putting the session back
                 // would be wrong.
                 withContext(NonCancellable) {
+                    // Once it commits, no hold makes it in progress for a pull any more, this one's
+                    // or another finish's of it (LocalWorkoutEngine.completeSession). History's hold
+                    // stays until the finish ends.
                     localEngine.completeSession(sessionId, onSaved = {
                         saved = true
                         // Saved: no finish of this session puts it back now, even one that carries on
@@ -7690,7 +8900,7 @@ class SwonalRepository(
         } finally {
             // Done with this session: its entry goes, unless a later finish of it holds it now.
             synchronized(telemetryLock) { if (remoteFinishSeqs[sessionId]?.seq == mySeq) remoteFinishSeqs.remove(sessionId) }
-            localEngine.releaseSession(sessionId)
+            if (sessionHeld) localEngine.releaseSession(sessionId)
             finishHold?.release()
         }
     }
@@ -7714,6 +8924,13 @@ class SwonalRepository(
     /** Unit tests only: runs at the start of a failed [completeSessionUnlessLoaded]'s put-back, before any lock. */
     @Volatile
     internal var beforePutBackForTest: (suspend () -> Unit)? = null
+
+    /**
+     * Unit tests only: runs in [completeSessionUnlessLoaded] right after it holds the workout, before
+     * it takes it (under telemetryLock and the engine's state lock).
+     */
+    @Volatile
+    internal var afterRemoteFinishHoldForTest: (() -> Unit)? = null
 
     /** Unit tests only: runs in [completeSessionUnlessLoaded] after its commit, before the engine completes the session. */
     @Volatile
@@ -7741,7 +8958,6 @@ class SwonalRepository(
         // stands): completing the old session below can no longer clear it. The free-lift
         // attachment resolves for the lifter active at that moment.
         var sessionId: String? = null
-        var prHits: List<PrHit> = emptyList()
         // The workout this finish completes, held from when it is chosen (still active, under
         // telemetryLock) until its completion is written: History can't delete it in between.
         var finishHold: ActiveWorkoutGuard.Hold? = null
@@ -7760,7 +8976,6 @@ class SwonalRepository(
             finishEpoch++
             sessionId = expectedSessionId ?: cur.sessionState.activeSessionId
             finishHold = localEngine.holdWorkout(sessionId)
-            prHits = cur.sessionPrHits
             val wasInRoutine = cur.routineSteps.isNotEmpty()
             // What the step shown had (a pick made on it included), to tell whether leaving changes it.
             val shownAttachment = cur.activeExercise?.let { attachmentOwedFor(it, cur) }
@@ -7778,7 +8993,6 @@ class SwonalRepository(
                     activeTemplateName = null,
                     routineSteps = emptyList(),
                     currentStepIdx = 0,
-                    sessionPrHits = emptyList(),
                     sessionState = it.sessionState.copy(activeSessionId = null, restTimerEndsAt = null)
                 )
             }
@@ -7802,11 +9016,17 @@ class SwonalRepository(
         }
         cancelAutoComplete()
         val completed = try {
+            // Its summary takes the PR read its completion (below) starts.
+            sessionId?.let { awaitSummaryPrRead(it) }
             disableWeight()
             skipRestTimer()
             // keepLive: the engine already stopped calling it active (above), so a pull may have
-            // deleted it since; finishing brings it back in the same transaction.
-            sessionId?.let { id -> runCatching { localEngine.completeSession(id, keepLive = true) }.getOrNull() }
+            // deleted it since; finishing brings it back in the same transaction, unless another
+            // finish (a phone's) completed it first (see SwonalDatabase.markSessionCompleted).
+            sessionId?.let { id ->
+                beforeFinishCompletionForTest?.invoke()
+                runCatching { localEngine.completeSession(id, keepLive = true) }.getOrNull()
+            }
         } finally {
             finishHold?.release()
             // The routine is cleared now, so a later weight-off frame has no step to auto-log.
@@ -7822,7 +9042,11 @@ class SwonalRepository(
         resetSetReps()
         // Its completion failed: the session left is put away. A started queued workout whose own
         // admission failed on it no longer waits for that session's admission (it stays queued).
-        if (completed == null) sessionId?.let { id -> synchronized(telemetryLock) { dropUnadmittedQueuedStartLocked(id) } }
+        if (completed == null) sessionId?.let { id ->
+            synchronized(telemetryLock) { dropUnadmittedQueuedStartLocked(id) }
+            // No summary for it: no PR read is kept for it.
+            dropSummaryPrReads(id)
+        }
         if (completed != null) {
             _uiStateFlow.value.activeUser?.id?.let { uid ->
                 runCatching { localEngine.listSessions(uid) }.onSuccess { sessions ->
@@ -7831,14 +9055,24 @@ class SwonalRepository(
                     }
                 }
             }
-            _effectsFlow.tryEmit(KioskEffect.ShowWorkoutSummary.forOwner(completed, prHits))
+            // Its PRs: those of the sets its completion saved.
+            beforeSummaryPrReadForTest?.invoke(completed)
+            _effectsFlow.tryEmit(KioskEffect.ShowWorkoutSummary.forOwner(completed, completedWorkoutPrHits(completed)))
         }
         afterFinishWorkoutForTest?.invoke()
     }
 
+    /** Unit tests only: runs in [finishWorkoutInternal] after it took the workout, before it completes it. */
+    @Volatile
+    internal var beforeFinishCompletionForTest: (suspend () -> Unit)? = null
+
     /** Unit tests only: runs at the end of a finish that went ahead ([finishWorkoutInternal]). */
     @Volatile
     internal var afterFinishWorkoutForTest: (() -> Unit)? = null
+
+    /** Unit tests only: runs just before a finish takes its summary's PRs ([completedWorkoutPrHits]). */
+    @Volatile
+    internal var beforeSummaryPrReadForTest: (suspend (completed: WorkoutSession) -> Unit)? = null
 
     fun addRestSeconds(extraSec: Int) {
         if (_uiStateFlow.value.authRequired) return
@@ -8093,11 +9327,11 @@ class SwonalRepository(
 
     /**
      * PR 13: a set logged outside the kiosk's own Complete Set path (the companion, through the
-     * embedded API) gets the same celebration or "First time!" note, and a PR of the active workout
-     * joins its summary list. The kiosk's own path does this in its set logging, so each set
-     * celebrates once. [kioskLocked] is the lock state from before the caller refreshed app state
-     * (a refresh clears it): a locked kiosk shows and announces nothing, but the PR still joins the
-     * summary list. MainActivity checks the lock again where the effect is shown.
+     * embedded API) gets the same celebration or "First time!" note. The kiosk's own path does this
+     * in its set logging, so each set celebrates once. [kioskLocked] is the lock state from before
+     * the caller refreshed app state (a refresh clears it): a locked kiosk shows and announces
+     * nothing. A workout's summary reads its PRs from the PR log, so a locked kiosk's PR is in it
+     * too. MainActivity checks the lock again where the effect is shown.
      */
     suspend fun logSetFromCompanion(log: suspend () -> SetLogResponse): SetLogResponse =
         logSetFromCompanion({ _uiStateFlow.value.authRequired }, log)
@@ -8122,6 +9356,7 @@ class SwonalRepository(
 
     fun noteSetLoggedElsewhere(resp: SetLogResponse, kioskLocked: Boolean) {
         if (!resp.newPr && !resp.firstTime) return
+        if (kioskLocked) return
         val ui = _uiStateFlow.value
         val set = resp.setLog
         // A set added to an older workout isn't "just lifted": no overlay mid-way through today's.
@@ -8130,17 +9365,6 @@ class SwonalRepository(
         val exercise = ui.exercises.firstOrNull { it.id == set.exerciseId }
         val exerciseName = exercise?.name ?: set.exercise?.name ?: return
         val accessory = exercise?.accessory ?: set.exercise?.accessory
-        if (resp.newPr) {
-            val hit = PrHit(
-                exerciseName, Units.estimateEpley1Rm(set.weightLb, set.repsCompleted), set.weightLb,
-                set.repsCompleted, userId = lifter.id
-            )
-            // Re-checked inside the update: the workout may have finished (and another started) since.
-            _uiStateFlow.update {
-                if (it.sessionState.activeSessionId == set.sessionId) it.copy(sessionPrHits = it.sessionPrHits + hit) else it
-            }
-        }
-        if (kioskLocked) return
         celebrationFor(ui, lifter, exerciseName, accessory, set.weightLb, set.repsCompleted, resp)?.let {
             _effectsFlow.tryEmit(KioskEffect.CelebratePr(it))
         }

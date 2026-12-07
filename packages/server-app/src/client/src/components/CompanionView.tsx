@@ -1,6 +1,8 @@
+import { ProfileSwitcher } from './ProfileSwitcher';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
+  AlertTriangle,
   Archive,
   ArchiveRestore,
   ArrowDown,
@@ -11,6 +13,7 @@ import {
   Copy,
   Dumbbell,
   FastForward,
+  Heart,
   History,
   Info,
   ListPlus,
@@ -42,10 +45,20 @@ import { MusicPickerDialog } from './MusicPickerDialog';
 import { ProgressionAnalytics } from './ProgressionAnalytics';
 import { RepCountDialog } from './RepCountDialog';
 import { RoutineListControls, useRoutineSort } from './RoutineListControls';
+import { shouldShowBootstrapScreen } from '../utils/bootstrapState';
 import { isArchived, setRoutineArchived, visibleRoutines } from '../utils/routineList';
-import { BlockType, CoachSuggestedAction, DynamicMode, WorkoutBlock, WorkoutTemplate } from '../types';
+import {
+  BlockType,
+  CoachSuggestedAction,
+  DynamicMode,
+  EXPERIMENTAL_DYNAMIC_MODES,
+  modeSupportsModifier,
+  WorkoutBlock,
+  WorkoutTemplate,
+} from '../types';
 import { normalizeAccessory, SELECTABLE_ACCESSORIES } from '../utils/accessories';
 import { soundEngine } from '../utils/soundEngine';
+import { sidesOf, sidesRepsSuffix, sidesTag } from '../utils/sidesLabel';
 import { acceptedPositions, armsMatchExercise, formatArmTarget } from '../utils/armPositions';
 import { formatDisplayWeight, getContrastTextColor, KG_TO_LB, stepDisplayWeight } from '../utils/units';
 import {
@@ -69,6 +82,7 @@ const DYNAMIC_MODES: Array<{ id: DynamicMode; label: string; defaultPct: number 
 
 export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) => {
   const {
+    bootstrapState,
     users,
     activeUser,
     activeUnit,
@@ -78,8 +92,10 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     sessions,
     sessionState,
     telemetry,
+    heartRate,
     daemonConnected,
     wsConnected,
+    experimentalModesEnabled,
     activeExercise,
     activeAccessory,
     currentStep,
@@ -112,6 +128,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     startWorkoutTemplate,
     stepRoutine,
     completeSet,
+    finishActiveWorkout,
     repConfirm,
     confirmRepCount,
     cancelRepConfirm,
@@ -160,8 +177,16 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     [lifterTemplates, showArchivedRoutines, routineSort]
   );
   const holdTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scrollContainerRef = useRef<HTMLDivElement>(null);
   const musicDialogRef = useRef<HTMLDialogElement>(null);
   const workoutPickerDialogRef = useRef<HTMLDialogElement>(null);
+
+  const selectTab = useCallback((nextTab: CompanionTab) => {
+    setTab(nextTab);
+    scrollContainerRef.current?.scrollTo({ top: 0 });
+  }, []);
+
+  const showInitialBootstrapState = shouldShowBootstrapScreen(bootstrapState);
 
   const accentTextColor = getContrastTextColor(activeUser?.accentColor ?? '#00F0FF');
 
@@ -931,53 +956,54 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
 
   return (
     <div
-      className="relative swonal-canvas min-h-screen pb-24 overflow-x-hidden transition-colors duration-300"
+      className="companion-shell relative swonal-canvas flex flex-col transition-colors duration-300"
       style={{ color: 'var(--text-primary)' }}
     >
       {/* Subtle Architectural Crosshair / Blueprint Grid & Anodized Grain */}
       <div
         aria-hidden="true"
-        className="swonal-dot-grid fixed inset-0 pointer-events-none z-0"
+        className="swonal-dot-grid absolute inset-0 pointer-events-none z-0"
       />
       <div
         aria-hidden="true"
-        className="swonal-noise-grain fixed inset-0 pointer-events-none z-0"
+        className="swonal-noise-grain absolute inset-0 pointer-events-none z-0"
       />
       {/* Dynamic Ambient Profile Bloom */}
       <div
         aria-hidden="true"
-        className="fixed -top-24 -right-24 w-[420px] h-[420px] rounded-full blur-[140px] opacity-80 pointer-events-none z-0 transition-colors duration-500"
+        className="absolute -top-24 -right-24 w-[420px] h-[420px] rounded-full blur-[140px] opacity-80 pointer-events-none z-0 transition-colors duration-500"
         style={{ backgroundColor: 'var(--accent-muted)' }}
       />
 
       {/* Mobile-First Header */}
-      <header className="sticky top-0 z-20 backdrop-blur-xl border-b px-4 py-3" style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface)' }}>
+      <header
+        className="relative z-20 shrink-0 border-b px-4 py-3"
+        style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
+      >
         <div className="max-w-lg mx-auto w-full flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 overflow-x-auto">
-            {users.map((u) => {
-              const active = u.id === activeUser?.id;
-              return (
-                <button
-                  key={u.id}
-                  type="button"
-                  onClick={() => void switchUser(u.id)}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold shrink-0 transition ${
-                    active ? '' : 'elevated-pill opacity-75'
-                  }`}
-                  style={
-                    active
-                      ? {
-                          backgroundColor: u.accentColor,
-                          color: getContrastTextColor(u.accentColor),
-                        }
-                      : undefined
-                  }
-                >
-                  <span>{u.name}</span>
-                </button>
-              );
-            })}
-          </div>
+          {showInitialBootstrapState && users.length === 0 ? (
+            <span className="elevated-pill inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold opacity-80 shrink-0">
+              {bootstrapState.status === 'error' ? (
+                <>
+                  <AlertTriangle size={12} className="text-amber-400" />
+                  <span>Offline</span>
+                </>
+              ) : (
+                <>
+                  <RefreshCw size={12} className="animate-spin" style={{ color: 'var(--accent-ink)' }} />
+                  <span>Loading...</span>
+                </>
+              )}
+            </span>
+          ) : (
+            <ProfileSwitcher
+              users={users}
+              activeUserId={activeUser?.id}
+              onSelect={switchUser}
+              weightEnabled={telemetry.weight_enabled}
+              compact
+            />
+          )}
 
           <div className="flex items-center gap-1.5 shrink-0">
             {!isSyncHub && (
@@ -1032,6 +1058,47 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
             >
               {isLightTheme ? <Moon size={15} /> : <Sun size={15} />}
             </button>
+            {heartRate && (
+              <span
+                className="elevated-pill px-2.5 py-1 rounded-xl text-xs font-mono font-black tabular-nums flex items-center gap-1.5 border"
+                title={
+                  heartRate.sensorName
+                    ? `${heartRate.sensorName} · Zone ${heartRate.zone} (${heartRate.zoneName})`
+                    : `Zone ${heartRate.zone} (${heartRate.zoneName})`
+                }
+                style={{
+                  borderColor:
+                    heartRate.zone === 5
+                      ? '#EF4444'
+                      : heartRate.zone === 4
+                        ? '#F59E0B'
+                        : heartRate.zone === 3
+                          ? '#10B981'
+                          : heartRate.zone === 2
+                            ? '#3B82F6'
+                            : '#64748B',
+                }}
+              >
+                <Heart
+                  size={12}
+                  className="fill-current"
+                  style={{
+                    color:
+                      heartRate.zone === 5
+                        ? '#EF4444'
+                        : heartRate.zone === 4
+                          ? '#D97706'
+                          : heartRate.zone === 3
+                            ? '#059669'
+                            : heartRate.zone === 2
+                              ? '#2563EB'
+                              : '#64748B',
+                  }}
+                />
+                <span>{heartRate.bpm}</span>
+                <span className="opacity-75">Z{heartRate.zone}</span>
+              </span>
+            )}
             <span
               className="elevated-pill px-2 py-1.5 rounded-xl flex items-center justify-center gap-1.5 text-[10px] font-bold"
               title={
@@ -1061,37 +1128,152 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         </div>
       </header>
 
-      {/* Toast Feedback */}
-      {toast && (
-        <div className="max-w-lg mx-auto w-full px-4 pt-3">
-          <div
-            className="surface-card rounded-2xl px-4 py-2.5 text-sm font-bold flex items-center gap-2 border"
-            style={{ borderColor: 'var(--accent-primary)', color: 'var(--accent-ink)' }}
-          >
-            <Sparkles size={16} />
-            <span>{toast}</span>
-          </div>
+      {/* Scrollable Main Region (keeps header & bottom nav pinned with zero scroll jank) */}
+      <div ref={scrollContainerRef} className="companion-scroll-area relative z-10">
+        {/* Toast Feedback: a motor change owed or refused (or a start or finish that failed), and the generic toast,
+            each on its own line with its own timer (neither hides the other). The live region stays mounted, so its
+            first message is announced too. */}
+        <div role="status" aria-live="polite" className="max-w-lg mx-auto w-full px-4">
+          {swonal.motorNotice && (
+            <div className="pt-3">
+              <div
+                className="surface-card rounded-2xl px-4 py-2.5 text-sm font-bold flex items-center gap-2 border"
+                style={{ borderColor: 'var(--accent-primary)', color: 'var(--accent-ink)' }}
+              >
+                <AlertTriangle size={16} />
+                <span>{swonal.motorNotice}</span>
+              </div>
+            </div>
+          )}
+          {toast && (
+            <div className="pt-3">
+              <div
+                className="surface-card rounded-2xl px-4 py-2.5 text-sm font-bold flex items-center gap-2 border"
+                style={{ borderColor: 'var(--accent-primary)', color: 'var(--accent-ink)' }}
+              >
+                <Sparkles size={16} />
+                <span>{toast}</span>
+              </div>
+            </div>
+          )}
         </div>
-      )}
 
-      {/* Main Content */}
-      <main className="max-w-lg mx-auto w-full px-4 py-4 pb-24 space-y-4">
-        {!isSyncHub && tab === 'remote' && (
+        {/* Non-blocking sync error banner after initial load */}
+        {!showInitialBootstrapState && bootstrapState.error && (
+          <div className="max-w-lg mx-auto w-full px-4 pt-3">
+            <div className="surface-card rounded-2xl px-4 py-2.5 text-xs font-bold flex items-center justify-between gap-3 border border-amber-500/40 text-amber-300">
+              <span className="flex items-center gap-2 min-w-0">
+                <AlertTriangle size={15} className="shrink-0" />
+                <span className="truncate">{bootstrapState.error}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => void refreshBootstrap()}
+                disabled={bootstrapState.isRefreshing}
+                className="elevated-pill px-2.5 py-1 rounded-lg text-xs font-bold shrink-0 inline-flex items-center gap-1"
+              >
+                <RefreshCw size={12} className={bootstrapState.isRefreshing ? 'animate-spin' : ''} />
+                <span>Retry</span>
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Main Content */}
+        <main className="max-w-lg mx-auto w-full px-4 py-4 pb-6 space-y-4">
+          {showInitialBootstrapState ? (
+            <section
+              role="status"
+              aria-live="polite"
+              className="surface-card rounded-3xl p-6 text-center space-y-4 mt-4"
+            >
+              {!isSyncHub && telemetry.weight_enabled ? (
+                <button
+                  type="button"
+                  onClick={() => setWeightEnabled(false)}
+                  className="w-full py-3.5 rounded-2xl font-black text-sm tracking-wider uppercase bg-rose-500 text-white shadow-lg"
+                >
+                  WEIGHT OFF
+                </button>
+              ) : null}
+              {bootstrapState.status === 'error' ? (
+                <>
+                  <div className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center bg-amber-500/15 border border-amber-500/35 text-amber-400">
+                    <AlertTriangle size={24} />
+                  </div>
+                  <div className="space-y-1">
+                    <h2 className="text-lg font-black tracking-tight">Couldn&apos;t Load Gym State</h2>
+                    <p className="text-xs opacity-75">
+                      {bootstrapState.error ?? 'Unable to connect to the Swonal server.'}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void refreshBootstrap()}
+                    disabled={bootstrapState.isRefreshing}
+                    className="w-full py-3 rounded-xl font-black text-sm inline-flex items-center justify-center gap-2 disabled:opacity-50"
+                    style={{
+                      backgroundColor: 'var(--accent-primary)',
+                      color: accentTextColor,
+                    }}
+                  >
+                    <RefreshCw size={15} className={bootstrapState.isRefreshing ? 'animate-spin' : ''} />
+                    <span>{bootstrapState.isRefreshing ? 'Retrying...' : 'Retry Connection'}</span>
+                  </button>
+                </>
+              ) : (
+                <>
+                  <div
+                    className="w-9 h-9 rounded-full mx-auto border-2 border-cyan-500/20 border-t-cyan-400 animate-spin"
+                    style={{ borderTopColor: 'var(--accent-primary)' }}
+                  />
+                  <div className="space-y-1">
+                    <h2 className="text-base font-black tracking-tight">Loading Swonal Companion...</h2>
+                    <p className="text-xs opacity-70">
+                      {bootstrapState.isSlow
+                        ? 'Still connecting to the Swonal server. This is taking longer than usual.'
+                        : 'Fetching profiles, exercises, routines, and live gym status.'}
+                    </p>
+                  </div>
+                  {bootstrapState.isSlow ? (
+                    <button
+                      type="button"
+                      onClick={() => void refreshBootstrap()}
+                      className="elevated-pill px-4 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1.5"
+                    >
+                      <RefreshCw size={13} />
+                      <span>Retry Now</span>
+                    </button>
+                  ) : null}
+                </>
+              )}
+            </section>
+          ) : null}
+
+          {!showInitialBootstrapState && !isSyncHub && tab === 'remote' && (
           <>
             {/* Live Telemetry & Big Weight Toggle Card */}
             <section className="surface-card rounded-3xl p-5 space-y-5">
               <div>
                 <div className="flex items-start justify-between gap-3">
                   <div className="min-w-0 flex-1">
-                    <p className="text-[11px] uppercase tracking-widest font-bold opacity-65">
-                      Active Movement
+                    <p className="text-[11px] uppercase tracking-widest font-bold flex flex-wrap items-center gap-x-2 gap-y-1 min-w-0">
+                      <span className="opacity-65">Active Movement</span>
+                      {sidesTag(sidesOf(activeExercise)) && (
+                        <span
+                          className="px-2 py-px rounded-full border text-[10px] font-extrabold tracking-wider truncate min-w-0 max-w-full"
+                          style={{ borderColor: 'var(--accent-primary)', color: 'var(--accent-ink)' }}
+                        >
+                          {sidesTag(sidesOf(activeExercise))}
+                        </span>
+                      )}
                     </p>
                     <h2 className="text-[22px] leading-tight font-black truncate mt-0.5">
                       {activeExercise?.name ?? 'Free Lift'}
                     </h2>
                     <p className="text-xs font-semibold opacity-80 mt-0.5">
                       {currentStep
-                        ? `Set ${currentStep.setNumber} of ${currentStep.totalSetsInItem} • Target ${currentStep.targetReps} Reps`
+                        ? `Set ${currentStep.setNumber} of ${currentStep.totalSetsInItem} • Target ${currentStep.targetReps} Reps${sidesRepsSuffix(currentStep.targetReps, sidesOf(activeExercise))}`
                         : 'Free Lift Mode'}
                     </p>
                   </div>
@@ -1178,7 +1360,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                     <button
                       type="button"
                       onClick={() => stepRoutine(-1)}
-                      className="h-8 px-2.5 rounded-lg elevated-pill inline-flex items-center gap-0.5 text-xs font-sans font-bold hover:opacity-90"
+                      disabled={swonal.busy !== null}
+                      className="h-8 px-2.5 rounded-lg elevated-pill inline-flex items-center gap-0.5 text-xs font-sans font-bold hover:opacity-90 disabled:opacity-40"
                     >
                       <ChevronLeft size={14} />
                       <span>Prev</span>
@@ -1186,11 +1369,25 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                     <button
                       type="button"
                       onClick={() => stepRoutine(1)}
-                      className="h-8 px-2.5 rounded-lg elevated-pill inline-flex items-center gap-0.5 text-xs font-sans font-bold hover:opacity-90"
+                      disabled={swonal.busy !== null}
+                      className="h-8 px-2.5 rounded-lg elevated-pill inline-flex items-center gap-0.5 text-xs font-sans font-bold hover:opacity-90 disabled:opacity-40"
                     >
                       <span>Next</span>
                       <ChevronRight size={14} />
                     </button>
+                    {sessionState.activeSessionId && (
+                      // The kiosk has Finish Workout beside its step buttons; without one here a Companion lifter
+                      // could end a workout only by logging its last set, and could not retry a refused finish.
+                      <button
+                        type="button"
+                        onClick={() => void finishActiveWorkout()}
+                        disabled={swonal.busy !== null}
+                        className="h-8 px-2.5 rounded-lg elevated-pill inline-flex items-center gap-0.5 text-xs font-sans font-bold hover:opacity-90 disabled:opacity-40"
+                      >
+                        <Check size={14} />
+                        <span>Finish Workout</span>
+                      </button>
+                    )}
                   </div>
                 </div>
               </div>
@@ -1344,9 +1541,42 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                 })}
               </div>
 
-              {(telemetry.profile_mode === 'eccentric' ||
-                telemetry.profile_mode === 'chains' ||
-                telemetry.profile_mode === 'smart_flex') && (
+              {/* Experimental Firmware ROM Modes (only shown when opted in from Admin) */}
+              {experimentalModesEnabled && (
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-amber-400">
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40">
+                      EXP
+                    </span>
+                    <span>Experimental Firmware Modes</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {EXPERIMENTAL_DYNAMIC_MODES.map((m) => {
+                      const active = telemetry.profile_mode === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          title={m.description}
+                          onClick={() => setWeight(telemetry.target_weight_lb, m.id, m.defaultPct)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold ${
+                            active ? '' : 'elevated-pill opacity-80 border border-amber-500/30'
+                          }`}
+                          style={
+                            active
+                              ? { backgroundColor: 'var(--accent-primary)', color: accentTextColor }
+                              : undefined
+                          }
+                        >
+                          {m.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {modeSupportsModifier(telemetry.profile_mode) && (
                 <div className="elevated-pill rounded-xl px-3 py-2 flex items-center justify-between text-xs">
                   <span className="font-bold uppercase tracking-wider opacity-75">
                     {telemetry.profile_mode.replace('_', ' ')} Extra Load
@@ -1458,7 +1688,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                         if (result === 'logged') showToast('Logged set!');
                       });
                     }}
-                    className="flex-1 py-3 rounded-2xl font-extrabold text-sm"
+                    disabled={swonal.busy !== null}
+                    className="flex-1 py-3 rounded-2xl font-extrabold text-sm disabled:opacity-40"
                     style={{ backgroundColor: 'var(--accent-primary)', color: accentTextColor }}
                   >
                     Log Set & Start Rest
@@ -1645,11 +1876,14 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                         <button
                           type="button"
                           onClick={() => {
-                            startWorkoutTemplate(tpl);
-                            void queueTemplateToTonal(tpl.id, tpl.name);
+                            // Queued to the kiosk only once the start has been answered: a start that goes ahead
+                            // clears the kiosk's queued workout, which must not wipe this one. A start that failed
+                            // is still queued, so the lifter can start it from the kiosk.
+                            void startWorkoutTemplate(tpl).then(() => queueTemplateToTonal(tpl.id, tpl.name));
                             workoutPickerDialogRef.current?.close();
                           }}
-                          className="px-3.5 py-2 rounded-xl text-xs font-extrabold text-slate-950 shrink-0"
+                          disabled={swonal.busy !== null}
+                          className="px-3.5 py-2 rounded-xl text-xs font-extrabold text-slate-950 shrink-0 disabled:opacity-40"
                           style={{ backgroundColor: 'var(--accent-primary)' }}
                         >
                           Start
@@ -1704,7 +1938,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           </>
         )}
 
-        {tab === 'builder' && (
+        {!showInitialBootstrapState && tab === 'builder' && (
           <div className="space-y-4">
             {/* Existing Routines + One-Tap Send to Tonal */}
             <section className="surface-card rounded-3xl p-5 space-y-3">
@@ -2066,10 +2300,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                     const m = e.target.value as DynamicMode;
                                     updateBlockItem(bIdx, iIdx, {
                                       mode: m,
-                                      modifierPct:
-                                        m === 'eccentric' || m === 'chains' || m === 'smart_flex'
-                                          ? 25
-                                          : 0,
+                                      modifierPct: modeSupportsModifier(m) ? 25 : 0,
                                     });
                                   }}
                                   className="elevated-pill px-1.5 py-1.5 rounded-lg"
@@ -2079,12 +2310,19 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                       {m.label}
                                     </option>
                                   ))}
+                                  {experimentalModesEnabled && (
+                                    <optgroup label="Experimental (Firmware ROM)">
+                                      {EXPERIMENTAL_DYNAMIC_MODES.map((m) => (
+                                        <option key={m.id} value={m.id}>
+                                          [EXP] {m.label}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  )}
                                 </select>
                               </label>
                             </div>
-                            {(item.mode === 'eccentric' ||
-                              item.mode === 'chains' ||
-                              item.mode === 'smart_flex') && (
+                            {modeSupportsModifier(item.mode) && (
                               <div className="mt-2 flex items-center justify-between text-[11px] elevated-pill px-2.5 py-1.5 rounded-lg">
                                 <span className="opacity-75 font-bold uppercase">
                                   Modifier %
@@ -2207,7 +2445,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           </div>
         )}
 
-        {tab === 'history' && (
+        {!showInitialBootstrapState && tab === 'history' && (
           <div className="space-y-4">
             <ProgressionAnalytics
               sessions={sessions}
@@ -2301,7 +2539,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           </div>
         )}
 
-        {tab === 'friends' && (
+        {!showInitialBootstrapState && tab === 'friends' && (
           <div className="space-y-4">
             {/* My Swocial Code & QR Card */}
             <div className="surface-card rounded-3xl p-5 space-y-3.5 border border-white/10">
@@ -2620,18 +2858,21 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
             )}
           </div>
         )}
-      </main>
+        </main>
+      </div>
 
-      {/* Bottom Mobile Navigation Bar */}
+      {/* Bottom Mobile Navigation Bar (flex-pinned inside 100dvh shell — zero scroll jank) */}
       <nav
-        className="fixed bottom-0 inset-x-0 z-20 border-t border-white/10 backdrop-blur-xl pb-[env(safe-area-inset-bottom)]"
-        style={{ background: 'var(--bg-secondary-bar)' }}
+        aria-label="Companion navigation"
+        className="companion-bottom-nav relative z-20 shrink-0 border-t"
+        style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-solid)' }}
       >
         <div className={`max-w-lg mx-auto grid ${isSyncHub ? 'grid-cols-3' : 'grid-cols-4'} h-[4.25rem]`}>
           {!isSyncHub && (
             <button
               type="button"
-              onClick={() => setTab('remote')}
+              onClick={() => selectTab('remote')}
+              aria-current={tab === 'remote' ? 'page' : undefined}
               className="flex flex-col items-center justify-center gap-1 text-xs font-bold"
               style={{ color: tab === 'remote' ? 'var(--accent-primary)' : 'var(--text-muted)' }}
             >
@@ -2641,7 +2882,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           )}
           <button
             type="button"
-            onClick={() => setTab('history')}
+            onClick={() => selectTab('history')}
+            aria-current={tab === 'history' ? 'page' : undefined}
             className="flex flex-col items-center justify-center gap-1 text-xs font-bold"
             style={{ color: tab === 'history' ? 'var(--accent-primary)' : 'var(--text-muted)' }}
           >
@@ -2650,7 +2892,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           </button>
           <button
             type="button"
-            onClick={() => setTab('friends')}
+            onClick={() => selectTab('friends')}
+            aria-current={tab === 'friends' ? 'page' : undefined}
             className="flex flex-col items-center justify-center gap-1 text-xs font-bold"
             style={{ color: tab === 'friends' ? 'var(--accent-primary)' : 'var(--text-muted)' }}
           >
@@ -2659,7 +2902,8 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           </button>
           <button
             type="button"
-            onClick={() => setTab('builder')}
+            onClick={() => selectTab('builder')}
+            aria-current={tab === 'builder' ? 'page' : undefined}
             className="flex flex-col items-center justify-center gap-1 text-xs font-bold"
             style={{ color: tab === 'builder' ? 'var(--accent-primary)' : 'var(--text-muted)' }}
           >
@@ -2679,6 +2923,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           });
         }}
         onCancel={cancelRepConfirm}
+        onWeightOff={() => setWeightEnabled(false)}
       />
 
       <MusicPickerDialog

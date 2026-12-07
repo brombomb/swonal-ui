@@ -80,6 +80,20 @@ class SoundEngine {
     this.playTone(880, 0.09, 'sine', 0.11, 0);
   }
 
+  /** A routine set's last reps before the target rep (see repCues.ts): a higher rep beep. */
+  playRepClosingIn() {
+    this.playTone(1174.66, 0.09, 'sine', 0.12, 0);
+  }
+
+  /**
+   * The rep that reaches a routine set's target: a quick rising double beep. Not the set-complete
+   * chime, which plays when the set is logged (reps past the target still count).
+   */
+  playRepTargetReached() {
+    this.playTone(1174.66, 0.08, 'sine', 0.12, 0);
+    this.playTone(1567.98, 0.13, 'sine', 0.13, 0.08);
+  }
+
   playCountdownTick(finalTick = false) {
     this.playTone(finalTick ? 1046.5 : 660, finalTick ? 0.28 : 0.1, 'sine', 0.15, 0);
   }

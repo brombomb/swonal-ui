@@ -177,6 +177,15 @@ class PrTimelineQueriesTest {
     }
 
     @Test
+    fun `a bodyweight first with added weight shows its reps`() {
+        // The bodyweight record is reps, so a first shows them next to the added weight.
+        assertEquals("20 lb × 5", PrTimelineRules.recordText(entry(20.0, 5, null, null, first = true, bodyweight = true), "LB"))
+        assertEquals("5 reps", PrTimelineRules.recordText(entry(0.0, 5, null, null, first = true, bodyweight = true), "LB"))
+        // An ordinary weight first stays weight only.
+        assertEquals("185 lb", PrTimelineRules.recordText(entry(185.0, 5, null, null, first = true), "LB"))
+    }
+
+    @Test
     fun `kg rows show the gain between shown weights`() {
         // 100 lb = 45.4 kg, 110 lb = 49.9 kg.
         assertEquals("49.9 kg (+4.5)", PrTimelineRules.recordText(entry(110.0, 5, 100.0, 5), "KG"))

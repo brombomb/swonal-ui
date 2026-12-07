@@ -466,9 +466,14 @@ stop adbd
 sleep 1
 start adbd
 
-# Early shutdown and disable of stock MCB service
+# Early shutdown and disable of stock MCB service & stock Tonal app
+# (keeping stock Tonal enabled while MCB is disabled triggers "Unfortunately, Tonal has stopped." popups)
 pm disable com.riptlabs.mcb.service 2>/dev/null || true
 am force-stop com.riptlabs.mcb.service 2>/dev/null || true
+pm disable com.tonal.apps.machineclient2.beta 2>/dev/null || true
+am force-stop com.tonal.apps.machineclient2.beta 2>/dev/null || true
+pm disable com.tonal.app 2>/dev/null || true
+am force-stop com.tonal.app 2>/dev/null || true
 
 if [ -c /dev/ttyACM0 ]; then
     chown 0:0 /dev/ttyACM0
@@ -483,6 +488,10 @@ fi
 
     pm disable com.riptlabs.mcb.service 2>/dev/null || true
     am force-stop com.riptlabs.mcb.service 2>/dev/null || true
+    pm disable com.tonal.apps.machineclient2.beta 2>/dev/null || true
+    am force-stop com.tonal.apps.machineclient2.beta 2>/dev/null || true
+    pm disable com.tonal.app 2>/dev/null || true
+    am force-stop com.tonal.app 2>/dev/null || true
 
     if [ -c /dev/ttyACM0 ]; then
         chown 0:0 /dev/ttyACM0
@@ -543,7 +552,9 @@ EOF
   "${ADB[@]}" shell "su -c '
     pm disable com.riptlabs.mcb.service 2>/dev/null || true
     am force-stop com.riptlabs.mcb.service 2>/dev/null || true
+    pm disable com.tonal.app 2>/dev/null || true
     am force-stop com.tonal.app 2>/dev/null || true
+    pm disable com.tonal.apps.machineclient2.beta 2>/dev/null || true
     am force-stop com.tonal.apps.machineclient2.beta 2>/dev/null || true
     if [ -c /dev/ttyACM0 ]; then
       chown 0:0 /dev/ttyACM0

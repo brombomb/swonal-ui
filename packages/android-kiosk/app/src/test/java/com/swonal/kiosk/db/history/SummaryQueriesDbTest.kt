@@ -16,6 +16,7 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
+import java.util.concurrent.CountDownLatch
 
 class SummaryQueriesDbTest {
 
@@ -182,6 +183,64 @@ class SummaryQueriesDbTest {
     }
 
     @Test
+    fun `a set a sync writes while the summary loads is in all of its numbers or none`() = runBlocking {
+        seed()
+        val thisWeek = week(now)
+        // A sync pull's write reaches the database right after the totals are read.
+        var writer: Thread? = null
+        var writerError: Throwable? = null
+        var lockHeld = false
+        db.afterSummaryTotalsForTest = {
+            db.afterSummaryTotalsForTest = null
+            // The rest of the summary is read under the lock the totals were read under, so no write
+            // can land in between; checked directly, whatever the writer's timing.
+            lockHeld = db.dbMutex.isLocked
+            val running = CountDownLatch(1)
+            writer = Thread {
+                running.countDown()
+                try {
+                    set("a10", "w4", at("2026-12-04 09:30"), weight = 130)
+                } catch (t: Throwable) {
+                    writerError = t
+                }
+            }.apply { start() }
+            // The window starts once the writer runs: unlocked, its insert lands well within it;
+            // under the summary's lock it waits until the summary is read.
+            running.await()
+            writer!!.join(500)
+        }
+        val stats = try {
+            db.historyPeriodStats(alex, thisWeek.startMs, thisWeek.endMs)
+        } finally {
+            db.afterSummaryTotalsForTest = null
+        }
+        assertTrue(lockHeld, "the summary let go of the lock between the totals and the rest")
+        val w = writer!!
+        w.join(5_000)
+        assertFalse(w.isAlive, "the writer is stuck")
+        writerError?.let { throw it }
+        assertEquals(stats.totals.sets, stats.setsPerGroup.values.sum())
+        // The write did land, and the next summary has it in every number.
+        val after = db.historyPeriodStats(alex, thisWeek.startMs, thisWeek.endMs)
+        assertEquals(stats.totals.sets + 1, after.totals.sets)
+        assertEquals(after.totals.sets, after.setsPerGroup.values.sum())
+    }
+
+    @Test
+    fun `an empty range is empty without touching the database`() = runBlocking {
+        val thisWeek = week(now)
+        db.close()
+        // Closed, so any database access would throw; an empty range (and a period viewed at its very
+        // first instant, whose current and compared windows are both empty) needs none.
+        assertTrue(db.historyPeriodStats(alex, thisWeek.startMs, thisWeek.startMs).isEmpty)
+        assertTrue(db.historyPeriodStats(alex, thisWeek.endMs, thisWeek.startMs).isEmpty)
+        val atStart = db.historyPeriodSummary(alex, thisWeek, thisWeek.startMs, ny)
+        assertTrue(atStart.window.partial)
+        assertTrue(atStart.current.isEmpty)
+        assertTrue(atStart.previous.isEmpty)
+    }
+
+    @Test
     fun `a PR in a workout whose start was stored with an offset lands in the same week as its totals`() = runBlocking {
         session("w0", at("2026-11-20 09:00")); set("b0", "w0", at("2026-11-20 09:05"), weight = 100)
         // A JSON restore kept Mon Nov 30 00:30 New York as "-05:00" text, which sorts before the week's UTC bound.
@@ -214,6 +273,40 @@ class SummaryQueriesDbTest {
         // Bodyweight compares reps only: 5 reps after 10 is no PR. The trigger only marks the exercise.
         exec("UPDATE exercises SET accessory = 'BODYWEIGHT' WHERE id = '$press'")
         assertEquals(0, db.historyPrCount(alex, thisWeek.startMs, thisWeek.endMs))
+    }
+
+    private fun rolling(kind: PeriodKind, anchor: Long) = HistoryCalendar.periodContaining(kind, anchor, ny, Calendar.MONDAY)
+
+    @Test
+    fun `last 7 days counts today so far and compares with the 7 days before up to the same time`() = runBlocking {
+        seed()
+        // Fri Dec 4 10:00: the last 7 days are Nov 28 – Dec 4, ending at now; the 7 before are Nov 21 – 27.
+        val s = db.historyPeriodSummary(alex, rolling(PeriodKind.LAST_7_DAYS, now), now, ny)
+        assertTrue(s.window.partial)
+        assertEquals(listOf(at("2026-11-28 00:00"), now), listOf(s.window.currentFromMs, s.window.currentUntilMs))
+        assertEquals(listOf(at("2026-11-21 00:00"), at("2026-11-27 10:00")), listOf(s.window.previousFromMs, s.window.previousUntilMs))
+        // Saturday's workout is in this window though it was last calendar week.
+        val cur = s.current
+        assertEquals(listOf(3, 6, 5740.0, 3), listOf(cur.totals.workouts, cur.totals.sets, cur.totals.volumeLb, cur.prs))
+        val prev = s.previous
+        assertEquals(listOf(1, 1, 1000.0, 0), listOf(prev.totals.workouts, prev.totals.sets, prev.totals.volumeLb, prev.prs))
+
+        val month = db.historyPeriodSummary(alex, rolling(PeriodKind.LAST_30_DAYS, now), now, ny)
+        assertEquals(at("2026-11-05 00:00"), month.window.currentFromMs)
+        assertEquals(listOf(4, 7), listOf(month.current.totals.workouts, month.current.totals.sets))
+        assertEquals(listOf(at("2026-10-06 00:00"), at("2026-11-04 10:00")), listOf(month.window.previousFromMs, month.window.previousUntilMs))
+        assertTrue(month.previous.isEmpty)
+    }
+
+    @Test
+    fun `a past 7-day window is compared whole with the 7 days before it`() = runBlocking {
+        seed()
+        val s = db.historyPeriodSummary(alex, rolling(PeriodKind.LAST_7_DAYS, at("2026-11-27 12:00")), now, ny)
+        assertFalse(s.window.partial)
+        assertEquals(listOf(at("2026-11-21 00:00"), at("2026-11-28 00:00")), listOf(s.window.currentFromMs, s.window.currentUntilMs))
+        assertEquals(listOf(at("2026-11-14 00:00"), at("2026-11-21 00:00")), listOf(s.window.previousFromMs, s.window.previousUntilMs))
+        assertEquals(listOf(1, 1), listOf(s.current.totals.workouts, s.current.totals.sets))
+        assertTrue(s.previous.isEmpty)
     }
 
     @Test

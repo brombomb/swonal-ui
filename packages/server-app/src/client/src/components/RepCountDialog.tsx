@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X } from 'lucide-react';
+import { Power, X } from 'lucide-react';
 import { parseEnteredReps, RepConfirmRequest } from '../utils/setReps';
 
 interface RepCountDialogProps {
@@ -8,6 +8,11 @@ interface RepCountDialogProps {
   accentTextColor: string;
   onConfirm: (reps: number) => void;
   onCancel: () => void;
+  /**
+   * The lifter's own Weight Off. Opening the prompt never turns the weight off, and the modal makes the page's
+   * Weight Off unreachable, so the prompt offers its own.
+   */
+  onWeightOff: () => void;
 }
 
 /**
@@ -19,6 +24,7 @@ export const RepCountDialog: React.FC<RepCountDialogProps> = ({
   accentTextColor,
   onConfirm,
   onCancel,
+  onWeightOff,
 }) => {
   const dialogRef = useRef<HTMLDialogElement | null>(null);
   const [draft, setDraft] = useState('');
@@ -82,6 +88,15 @@ export const RepCountDialog: React.FC<RepCountDialogProps> = ({
       <p className="text-sm opacity-70 mb-4">
         The rep counter didn&apos;t pick up this set. How many reps did you do?
       </p>
+
+      <button
+        type="button"
+        onClick={onWeightOff}
+        className="elevated-pill w-full py-3 rounded-2xl font-bold text-base hover:opacity-90 inline-flex items-center justify-center gap-2 mb-4"
+      >
+        <Power size={18} />
+        <span>Weight Off</span>
+      </button>
 
       <div className="elevated-pill rounded-2xl px-5 py-4 text-center mb-4">
         <span className="font-mono tabular-nums text-5xl font-black">{draft || '0'}</span>

@@ -87,6 +87,50 @@ class WorkoutDetailQueriesDbTest {
     }
 
     @Test
+    fun `a deleted partner profile isn't named, but the lifter's sets still show`() {
+        session("w1", t0, t0 + 40 * min)
+        set("a1", "w1", t0 + 5 * min, 60.0, 10)
+        set("t1", "w1", t0 + 10 * min, 40.0, 10, lifter = taylor)
+        assertTrue(runBlocking { db.deleteUser(taylor) })
+
+        val d = detail("w1")!!
+        assertEquals(emptyList<String>(), d.partnerNames)
+        assertEquals(listOf("a1"), d.exercises.single().sets.map { it.id })
+    }
+
+    @Test
+    fun `a set deleted while the detail loads is shown with its PR badge or not at all`() {
+        session("w0", t0 - day, t0 - day + 30 * min)
+        set("p0", "w0", t0 - day + 5 * min, 50.0, 10)
+        session("w1", t0, t0 + 40 * min)
+        set("a1", "w1", t0 + 5 * min, 60.0, 10)
+        set("a2", "w1", t0 + 10 * min, 40.0, 10, exercise = row)
+        rebuildPrLog()
+        // Another writer deletes the PR set right after the detail reads the lifter's sets.
+        var writer: Thread? = null
+        var lockedAtHook = false
+        var deleted: HistoryEditStatus? = null
+        db.afterWorkoutDetailSetsForTest = {
+            db.afterWorkoutDetailSetsForTest = null
+            // The detail must still hold the lock here, whatever the writer's scheduling.
+            lockedAtHook = db.dbMutex.isLocked
+            writer = Thread { deleted = runBlocking { db.deleteHistorySet("a1", activeSessionId = null) }.status }
+                .apply { start(); join(500) }
+        }
+        val d = try {
+            detail("w1")!!
+        } finally {
+            db.afterWorkoutDetailSetsForTest = null
+        }
+        writer!!.join(5_000)
+        assertTrue(lockedAtHook)
+        assertEquals(HistoryEditStatus.DONE, deleted)
+        val shown = d.exercises.flatMap { it.sets }.any { it.id == "a1" }
+        assertEquals(shown, d.exercises.any { "a1" in it.prSetIds })
+        assertEquals(if (shown) 1 else 0, d.prCount)
+    }
+
+    @Test
     fun `missing, deleted and empty workouts have no detail`() {
         assertNull(detail("nope"))
         session("w1", t0)

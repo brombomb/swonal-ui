@@ -64,8 +64,8 @@ class PrsTab : HistoryPage {
         }
         val scroller = ScrollView(ctx).apply {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
-            // View.setOnScrollChangeListener is API 23.
-            setOnScrollChangeListener { _, _, y, _, _ -> scrollY = y }
+            // View.setOnScrollChangeListener is API 23. Qualified: a bare scrollY here is the ScrollView's own.
+            setOnScrollChangeListener { _, _, y, _, _ -> this@PrsTab.scrollY = y }
             addView(list)
         }
         val root = LinearLayout(ctx).apply {

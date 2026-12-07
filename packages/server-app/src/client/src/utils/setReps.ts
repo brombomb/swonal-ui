@@ -1,3 +1,5 @@
+import type { SessionPrHit } from '../types';
+
 /**
  * How many reps a "Complete & Log Set" stores (upstream issue #16).
  *
@@ -159,6 +161,33 @@ export function setLogGuard(
 }
 
 /**
+ * The count a log was taken from: whether the rep tracker has not been reset since ([tracker]'s generation, or the
+ * prompt's [expected] one). Unlike `setLogGuard` it ignores the workout seq: a seq bump that keeps the set's key
+ * (an exercise re-picked, a one-exercise Free Lift's Next) doesn't reset the tracker, so the logged reps are still
+ * the ones counted and must still be cleared.
+ */
+export function repCountGuard(
+  tracker: { readonly generation: number },
+  expected?: { generation: number }
+): () => boolean {
+  const generation = expected?.generation ?? tracker.generation;
+  return () => tracker.generation === generation;
+}
+
+/**
+ * Once a log's write is stored: starts the next set's count at 0 ([reset]) only while the count is still the one
+ * it logged ([isSameCount], its `repCountGuard`). If the tracker was reset while the write was out (the server's own
+ * `set_logged` broadcast, which can come before the HTTP answer, or a step, exercise, lifter or workout change), the
+ * count now is the next set's, and a late reset would wipe the reps the lifter has done in it.
+ * Returns whether it reset.
+ */
+export function resetRepsIfSameSet(isSameCount: () => boolean, reset: () => void): boolean {
+  if (!isSameCount()) return false;
+  reset();
+  return true;
+}
+
+/**
  * Whether a change of the shared session (a `session_state` broadcast) ends the current set: the
  * workout was completed (X → none) or replaced (X → Y), possibly by another client. A session
  * appearing (none → X) is how a Free Lift's first set gets its session, so it keeps the held count.
@@ -310,4 +339,35 @@ export function setKeyOf(set: {
   exerciseId: string | null | undefined;
 }): string {
   return `${set.userId ?? 'none'}:${set.stepIdx}:${set.exerciseId ?? 'none'}`;
+}
+
+/** A PR hit with the session it was logged into, so one workout's PRs never show in another's summary. */
+export interface SessionPrEntry {
+  sessionId: string;
+  hit: SessionPrHit;
+}
+
+/**
+ * Records [hit] for [sessionId]: it replaces that session's earlier PR on the same exercise (in place, keeping the
+ * order), and another session's PR on that exercise stays.
+ */
+export function recordSessionPr(list: SessionPrEntry[], sessionId: string, hit: SessionPrHit): SessionPrEntry[] {
+  const idx = list.findIndex((e) => e.sessionId === sessionId && e.hit.exerciseId === hit.exerciseId);
+  if (idx < 0) return [...list, { sessionId, hit }];
+  return list.map((e, i) => (i === idx ? { sessionId, hit } : e));
+}
+
+/**
+ * The PRs of [sessionId] (for its summary), and what stays: every other session's, so a workout whose finish
+ * failed, or one left unfinished, keeps its own PRs out of the next workout's summary.
+ */
+export function takeSessionPrs(
+  list: SessionPrEntry[],
+  sessionId: string | null,
+): { prs: SessionPrHit[]; rest: SessionPrEntry[] } {
+  if (!sessionId) return { prs: [], rest: list };
+  return {
+    prs: list.filter((e) => e.sessionId === sessionId).map((e) => e.hit),
+    rest: list.filter((e) => e.sessionId !== sessionId),
+  };
 }

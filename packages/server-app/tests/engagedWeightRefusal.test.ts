@@ -6,7 +6,8 @@ import { createSwonalServer, SwonalServerHandle } from '../src/server/index';
 
 // A remote set_weight while telemetry shows the weight engaged: the server's own pre-check refuses it with
 // a coded error, flagged require_disengaged or not (a daemon older than the flag would apply a flagged one),
-// and so does a flagged set_accessory. An unflagged set_accessory is the lifter's pick and goes through.
+// and so does a flagged set_accessory (the web client flags every one). An unflagged set_accessory is the kiosk
+// touchscreen's own pick, sent here while its local daemon link is down, and goes through.
 describe('remote set_weight while the weight is engaged', () => {
   let daemon: WebSocketServer;
   let daemonSocket: WebSocket | null = null;

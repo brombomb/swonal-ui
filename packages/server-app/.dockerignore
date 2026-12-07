@@ -1,13 +1,13 @@
 node_modules
 dist
-tests
 data
 prisma/data
 .env
 .env.*
 *.log
+tests
+coverage
+.git
 *.db
-*.db-journal
 *.db-wal
 *.db-shm
-.DS_Store

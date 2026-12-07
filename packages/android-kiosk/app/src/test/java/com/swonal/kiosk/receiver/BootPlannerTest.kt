@@ -9,18 +9,23 @@ import org.junit.jupiter.api.Test
 
 class BootPlannerTest {
 
-    // The exact commands BootReceiver ran before the boot hook was gated (v2.3.3), spelled out
-    // literally so a change to the constants can't silently change the default boot.
+    // The exact commands BootReceiver runs, spelled out literally so a change to the constants
+    // can't silently change the default boot or stock-handoff behavior.
     private val legacyExitKiosk = "am broadcast -a com.tonal.apps.machineclient2.EXIT_KIOSK"
     private val legacyAdb = "setprop persist.adb.tcp.port 5555; setprop service.adb.tcp.port 5555; stop adbd; start adbd"
-    private val legacyTakeover =
-        "pm disable com.riptlabs.mcb.service; am force-stop com.riptlabs.mcb.service; chown 0:0 /dev/ttyACM0; chmod 0600 /dev/ttyACM0"
-    private val enableStock = "pm enable com.riptlabs.mcb.service"
+    private val disableStockApps =
+        "pm disable com.tonal.apps.machineclient2.beta 2>/dev/null || true; am force-stop com.tonal.apps.machineclient2.beta 2>/dev/null || true; " +
+            "pm disable com.tonal.app 2>/dev/null || true; am force-stop com.tonal.app 2>/dev/null || true"
+    private val enableStockApps =
+        "pm enable com.tonal.apps.machineclient2.beta 2>/dev/null || true; pm enable com.tonal.app 2>/dev/null || true"
+    private val expectedTakeover =
+        "pm disable com.riptlabs.mcb.service; am force-stop com.riptlabs.mcb.service; $disableStockApps; chown 0:0 /dev/ttyACM0; chmod 0600 /dev/ttyACM0"
+    private val enableStock = "pm enable com.riptlabs.mcb.service; $enableStockApps"
 
     @Test
-    fun `defaults with the daemon installed run exactly the legacy commands in order`() {
+    fun `defaults with the daemon installed run the takeover commands in order`() {
         val plan = BootPlanner.plan(DaemonPresence.INSTALLED, takeOverMotor = true, keepWifiAdb = true)
-        assertEquals(listOf(legacyExitKiosk, legacyAdb, legacyTakeover), plan.commands)
+        assertEquals(listOf(legacyExitKiosk, legacyAdb, expectedTakeover), plan.commands)
         assertEquals(MotorBootOutcome.TAKEN_OVER, plan.motorOutcome)
     }
 
@@ -38,7 +43,7 @@ class BootPlannerTest {
         val cases = mutableListOf<Case>()
         for (adbOn in listOf(true, false)) {
             val head = listOf(legacyExitKiosk) + adb(adbOn)
-            cases += Case(DaemonPresence.INSTALLED, true, adbOn, head + legacyTakeover, MotorBootOutcome.TAKEN_OVER)
+            cases += Case(DaemonPresence.INSTALLED, true, adbOn, head + expectedTakeover, MotorBootOutcome.TAKEN_OVER)
             cases += Case(DaemonPresence.NOT_FOUND, true, adbOn, head, MotorBootOutcome.SKIPPED_DAEMON_NOT_FOUND)
             cases += Case(DaemonPresence.UNKNOWN, true, adbOn, head, MotorBootOutcome.SKIPPED_ROOT_UNAVAILABLE)
             for (daemon in DaemonPresence.values()) {
@@ -73,9 +78,23 @@ class BootPlannerTest {
     }
 
     @Test
-    fun `takeover off re-enables stock and leaves port permissions alone`() {
+    fun `takeover disables and force-stops stock Tonal apps to prevent background crash dialogs`() {
+        val plan = BootPlanner.plan(DaemonPresence.INSTALLED, takeOverMotor = true, keepWifiAdb = true)
+        val cmd = plan.motorCommand!!
+        assertTrue("pm disable com.riptlabs.mcb.service" in cmd, cmd)
+        assertTrue("pm disable com.tonal.apps.machineclient2.beta" in cmd, cmd)
+        assertTrue("am force-stop com.tonal.apps.machineclient2.beta" in cmd, cmd)
+        assertTrue("pm disable com.tonal.app" in cmd, cmd)
+        assertTrue("am force-stop com.tonal.app" in cmd, cmd)
+    }
+
+    @Test
+    fun `takeover off re-enables stock motor service and stock Tonal apps and leaves port permissions alone`() {
         val commands = BootPlanner.plan(DaemonPresence.INSTALLED, takeOverMotor = false, keepWifiAdb = true).commands
         assertTrue(enableStock in commands)
+        assertTrue("pm enable com.riptlabs.mcb.service" in enableStock)
+        assertTrue("pm enable com.tonal.apps.machineclient2.beta" in enableStock)
+        assertTrue("pm enable com.tonal.app" in enableStock)
         assertFalse(commands.any { "ttyACM0" in it })
     }
 

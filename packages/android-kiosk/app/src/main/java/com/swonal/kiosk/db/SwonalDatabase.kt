@@ -31,6 +31,7 @@ import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.UnknownExerciseException
 import com.swonal.kiosk.model.User
 import com.swonal.kiosk.model.WorkoutBlock
+import com.swonal.kiosk.heartrate.HeartRateSummary
 import com.swonal.kiosk.model.WorkoutSession
 import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.util.IsoTime
@@ -68,17 +69,33 @@ class SwonalDatabase(
      */
     private var preparedSweepDone = false
 
+    /** Test hook: runs in workoutDetail after the lifter's sets are read, before the PR log and comparisons. */
+    @Volatile
+    internal var afterWorkoutDetailSetsForTest: (() -> Unit)? = null
+
     /** Test hook: runs inside [discardPreparedSession]'s transaction, before its DELETE. */
     @Volatile
     internal var beforePreparedDiscardForTest: (() -> Unit)? = null
+
+    /** Test hook: runs in historyLifetime and historyYearInReview after the workouts are read, before the rest. */
+    @Volatile
+    internal var afterLifetimeWorkoutsForTest: (() -> Unit)? = null
 
     /** Test hook: runs inside [markSessionDirty]'s transaction, before its UPDATE. */
     @Volatile
     internal var beforeMarkSessionDirtyForTest: (() -> Unit)? = null
 
+    /** Test hook: runs in historyPeriodStats after the totals are read, before the PR count and muscle groups. */
+    @Volatile
+    internal var afterSummaryTotalsForTest: (() -> Unit)? = null
+
     /** Test hook: runs in [close] on the closing thread, right before it waits for [dbMutex]. */
     @Volatile
     internal var beforeCloseLockForTest: (() -> Unit)? = null
+
+    /** Test hook: runs with each connection [ensureOpenUnlocked] opens, before it's set up. */
+    @Volatile
+    internal var afterDriverOpenForTest: ((SQLiteConnection) -> Unit)? = null
 
     @Volatile
     private var conn: SQLiteConnection? = null
@@ -100,10 +117,14 @@ class SwonalDatabase(
         }
     }
 
-    internal suspend fun <T> withTx(block: (SQLiteConnection) -> T): T = withContext(Dispatchers.IO) {
+    /**
+     * Runs [block] in a transaction. [afterCommit] gets its result once it commits, still under the
+     * database lock, so no later transaction runs before it; it must not suspend or block.
+     */
+    internal suspend fun <T> withTx(afterCommit: (T) -> Unit = {}, block: (SQLiteConnection) -> T): T = withContext(Dispatchers.IO) {
         dbMutex.withLock {
             val c = ensureOpenUnlocked()
-            inTxUnlocked(c) { block(c) }
+            inTxUnlocked(c) { block(c) }.also(afterCommit)
         }
     }
 
@@ -114,14 +135,23 @@ class SwonalDatabase(
             File(dbPath).parentFile?.mkdirs()
         }
         val opened = driver.open(dbPath)
-        runCatching { opened.execSQL("PRAGMA journal_mode = WAL;") }
-        opened.execSQL("PRAGMA synchronous = NORMAL;")
-        opened.execSQL("PRAGMA foreign_keys = ON;")
-        opened.execSQL("PRAGMA busy_timeout = 5000;")
-        migrateSchemaUnlocked(opened)
-        if (!preparedSweepDone) {
-            preparedSweepDone = true
-            runCatching { sweepPreparedSessionsUnlocked(opened) }
+        // Set up before it's published: if a step throws (a migration, the PR log's replay), the
+        // connection is closed here, as [close] only sees a published one, and the next call
+        // opens a fresh one.
+        try {
+            afterDriverOpenForTest?.invoke(opened)
+            runCatching { opened.execSQL("PRAGMA journal_mode = WAL;") }
+            opened.execSQL("PRAGMA synchronous = NORMAL;")
+            opened.execSQL("PRAGMA foreign_keys = ON;")
+            opened.execSQL("PRAGMA busy_timeout = 5000;")
+            migrateSchemaUnlocked(opened)
+            if (!preparedSweepDone) {
+                preparedSweepDone = true
+                runCatching { sweepPreparedSessionsUnlocked(opened) }
+            }
+        } catch (t: Throwable) {
+            runCatching { opened.close() }
+            throw t
         }
         conn = opened
         return opened
@@ -234,6 +264,7 @@ class SwonalDatabase(
         )
         // Existing installs: 1 = a prepared start not yet admitted (see createSession).
         ensureColumnUnlocked(c, "workout_sessions", "prepared", "INTEGER NOT NULL DEFAULT 0")
+        ensureColumnUnlocked(c, "workout_sessions", "heart_rate_summary_json", "TEXT")
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS set_logs (
@@ -329,6 +360,28 @@ class SwonalDatabase(
             );
             """.trimIndent()
         )
+        // Signed Nostr deletion requests (NIP-09, kind 5): ours and those our friends published. The
+        // feed hides what they delete even when a relay keeps it. For ours, relay_status_json records
+        // each relay's answer; relays that did not accept are sent the same signed request again.
+        c.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS nostr_deletions (
+                id TEXT PRIMARY KEY,
+                author_pubkey_hex TEXT NOT NULL,
+                created_at_sec INTEGER NOT NULL,
+                event_json TEXT NOT NULL,
+                own INTEGER NOT NULL DEFAULT 0,
+                relay_status_json TEXT NOT NULL DEFAULT '{}',
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_attempt_ms INTEGER NOT NULL DEFAULT 0,
+                received_at_ms INTEGER NOT NULL
+            );
+            """.trimIndent()
+        )
+        // An early build of this table had a single relays_ok count instead of per-relay answers.
+        ensureColumnUnlocked(c, "nostr_deletions", "relay_status_json", "TEXT NOT NULL DEFAULT '{}'")
+        ensureColumnUnlocked(c, "nostr_deletions", "attempts", "INTEGER NOT NULL DEFAULT 0")
+        ensureColumnUnlocked(c, "nostr_deletions", "last_attempt_ms", "INTEGER NOT NULL DEFAULT 0")
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS app_settings (
@@ -1457,7 +1510,7 @@ class SwonalDatabase(
         val sql = buildString {
             append(
                 """
-                SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, $LIVE_SESSION_VOLUME_SQL, wt.name
+                SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, $LIVE_SESSION_VOLUME_SQL, wt.name, ws.heart_rate_summary_json
                 FROM workout_sessions ws
                 LEFT JOIN workout_templates wt ON wt.id = ws.template_id
                 """.trimIndent()
@@ -1480,6 +1533,9 @@ class SwonalDatabase(
                 val completedAt = getNullableText(s, 4)
                 val totalVol = s.getDouble(5)
                 val tplName = getNullableText(s, 6)
+                val hrSummary = getNullableText(s, 7)?.let {
+                    runCatching { SwonalJson.decodeFromString<HeartRateSummary>(it) }.getOrNull()
+                }
                 rows += WorkoutSession(
                     id = sessId,
                     userId = uid,
@@ -1488,7 +1544,8 @@ class SwonalDatabase(
                     completedAt = completedAt,
                     totalVolume = totalVol,
                     template = tplName?.let { SessionTemplateSummary(it) },
-                    setLogs = emptyList()
+                    setLogs = emptyList(),
+                    heartRateSummary = hrSummary
                 )
             }
         }
@@ -1509,7 +1566,7 @@ class SwonalDatabase(
     suspend fun getSessionWithLogs(sessionId: String): WorkoutSession? = withDb { c ->
         val sess = c.prepare(
             """
-            SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, $LIVE_SESSION_VOLUME_SQL, wt.name
+            SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, $LIVE_SESSION_VOLUME_SQL, wt.name, ws.heart_rate_summary_json
             FROM workout_sessions ws
             LEFT JOIN workout_templates wt ON wt.id = ws.template_id
             WHERE ws.id = ? AND ws.deleted_at_ms IS NULL
@@ -1518,6 +1575,9 @@ class SwonalDatabase(
             s.bindText(1, sessionId)
             if (s.step()) {
                 val tplName = getNullableText(s, 6)
+                val hrSummary = getNullableText(s, 7)?.let {
+                    runCatching { SwonalJson.decodeFromString<HeartRateSummary>(it) }.getOrNull()
+                }
                 WorkoutSession(
                     id = s.getText(0),
                     userId = s.getText(1),
@@ -1526,7 +1586,8 @@ class SwonalDatabase(
                     completedAt = getNullableText(s, 4),
                     totalVolume = s.getDouble(5),
                     template = tplName?.let { SessionTemplateSummary(it) },
-                    setLogs = emptyList()
+                    setLogs = emptyList(),
+                    heartRateSummary = hrSummary
                 )
             } else {
                 null
@@ -1800,14 +1861,31 @@ class SwonalDatabase(
         Unit
     }
 
+    /** Whether [sessionId] exists and has no completion time (deleted or not). */
+    private fun isUnfinishedUnlocked(c: SQLiteConnection, sessionId: String): Boolean =
+        c.prepare("SELECT completed_at IS NULL FROM workout_sessions WHERE id = ?").useStmt { s ->
+            s.bindText(1, sessionId)
+            s.step() && s.getLong(0) == 1L
+        }
+
     /**
      * Completes a live workout. [keepLive]: it is the workout in progress being finished, which the
      * engine has already stopped calling active, so a pull may have deleted it in between; it is
-     * brought back in this same transaction (the workout in progress is never deleted). Without it,
-     * a deleted workout is refused (null).
+     * brought back in this same transaction (the workout in progress is never deleted), unless another
+     * finish completed it first. Without it, or so completed, a deleted workout is refused (null). [onCommitted] runs once it is completed, under the database
+     * lock right after the commit (a sync pull's transaction runs wholly before or after it); it must
+     * not suspend or block (the engine's state lock is fine: it comes after this one).
      */
-    suspend fun markSessionCompleted(sessionId: String, keepLive: Boolean = false): WorkoutSession? = withTx { c ->
-        if (keepLive) HistoryEditSync.keepWorkoutLiveUnlocked(c, sessionId)
+    suspend fun markSessionCompleted(
+        sessionId: String,
+        keepLive: Boolean = false,
+        heartRate: Pair<String, HeartRateSummary>? = null,
+        onCommitted: () -> Unit = {}
+    ): WorkoutSession? = withTx(afterCommit = { if (it != null) onCommitted() }) { c ->
+        // Only while it is unfinished: once another finish (a phone's) completed it, it is no longer
+        // in progress for a pull (LocalWorkoutEngine.completeSession), so a newer deletion a pull took
+        // since stands. Brought back here, it would sync back over that deletion.
+        if (keepLive && isUnfinishedUnlocked(c, sessionId)) HistoryEditSync.keepWorkoutLiveUnlocked(c, sessionId)
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
         // A deleted workout isn't finished: it isn't stamped, and it's returned as missing (null), so
@@ -1824,7 +1902,7 @@ class SwonalDatabase(
         }
         val row = c.prepare(
             """
-            SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, $LIVE_SESSION_VOLUME_SQL, wt.name
+            SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, $LIVE_SESSION_VOLUME_SQL, wt.name, ws.heart_rate_summary_json
             FROM workout_sessions ws
             LEFT JOIN workout_templates wt ON wt.id = ws.template_id
             WHERE ws.id = ? AND ws.deleted_at_ms IS NULL
@@ -1833,6 +1911,9 @@ class SwonalDatabase(
             s.bindText(1, sessionId)
             if (s.step()) {
                 val tplName = getNullableText(s, 6)
+                val existingHr = getNullableText(s, 7)?.let {
+                    runCatching { SwonalJson.decodeFromString<HeartRateSummary>(it) }.getOrNull()
+                }
                 WorkoutSession(
                     id = s.getText(0),
                     userId = s.getText(1),
@@ -1841,13 +1922,27 @@ class SwonalDatabase(
                     completedAt = getNullableText(s, 4),
                     totalVolume = s.getDouble(5),
                     template = tplName?.let { SessionTemplateSummary(it) },
-                    setLogs = emptyList()
+                    setLogs = emptyList(),
+                    heartRateSummary = existingHr
                 )
             } else {
                 null
             }
         } ?: return@withTx null
-        row.copy(setLogs = listSetLogsForSessionUnlocked(c, sessionId))
+        var finalSummary = row.heartRateSummary
+        if (finalSummary == null && heartRate != null && heartRate.first == row.userId) {
+            val encoded = SwonalJson.encodeToString(heartRate.second)
+            c.prepare(
+                "UPDATE workout_sessions SET heart_rate_summary_json = ?, updated_at_ms = MAX(?, updated_at_ms), dirty_sync = 1 WHERE id = ?"
+            ).useStmt { s ->
+                s.bindText(1, encoded)
+                s.bindLong(2, nowMs)
+                s.bindText(3, sessionId)
+                s.step()
+            }
+            finalSummary = heartRate.second
+        }
+        row.copy(setLogs = listSetLogsForSessionUnlocked(c, sessionId), heartRateSummary = finalSummary)
     }
 
     /**

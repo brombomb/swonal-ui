@@ -31,6 +31,7 @@ import { prisma } from './db';
 import { seedDatabase } from '../../prisma/seed';
 import { reconcileExerciseCatalog } from './services/exerciseCatalog';
 import { runStartupSchemaUpgrades } from './services/schemaUpgrade';
+import { LiveHeartRateStore } from './services/heartRate';
 import { createSwonalMcpServer, clearPendingQueuedWorkout, getPendingQueuedWorkout } from './mcp/mcpServer';
 import { UnknownExerciseError, unknownExerciseErrorBody } from './services/exerciseValidation';
 import { musicRegistry } from './music/Registry';
@@ -44,7 +45,11 @@ import { createSyncRouter } from './routes/syncRoutes';
 import { startScheduledBackupLoop } from './services/backupService';
 import { getServerConfig } from './config';
 import { isRequestAuthenticated } from './services/authService';
-import { getEffectivePublicBaseUrl } from './services/runtimeSettings';
+import {
+  getEffectivePublicBaseUrl,
+  getExperimentalModesEnabled,
+  setExperimentalModesEnabled,
+} from './services/runtimeSettings';
 import { sessionCoordinator } from './services/sessionState';
 import { ROTATION_REFUSAL_MATCH_MS, rotationWeightHold } from './services/rotationWeight';
 import { homeAssistantBus } from './integrations/homeAssistantBus';
@@ -308,7 +313,13 @@ export async function createSwonalServer(
   let lastSetWeightSender: { client: WebSocket; atMs: number } | null = null;
   // When the server last forwarded each /ws client's set_weight to the daemon (see relayUnattributedRefusal).
   const lastSetWeightForwardAt = new Map<WebSocket, number>();
-  // The clock both of these are read on: monotonic, so an NTP sync or a manual clock set between a forward and
+  // The /ws client whose set_accessory the server last forwarded, and when. A browser flags every one, so the
+  // daemon refuses one under load; its refusal names no request and goes to this client as its own if it comes within
+  // ROTATION_REFUSAL_MATCH_MS (see the error handler).
+  let lastSetAccessorySender: { client: WebSocket; atMs: number } | null = null;
+  // When the server last forwarded each /ws client's set_accessory to the daemon (see relayUnattributedRefusal).
+  const lastSetAccessoryForwardAt = new Map<WebSocket, number>();
+  // The clock these are read on: monotonic, so an NTP sync or a manual clock set between a forward and
   // its refusal can't move the refusal out of its window and send it to its own sender marked as another client's.
   const monoNowMs = () => performance.now();
 
@@ -334,19 +345,19 @@ export async function createSwonalServer(
   };
 
   /**
-   * Relays a set_weight refusal attributed to no client (a second one after a forward, or one that came over
-   * ROTATION_REFUSAL_MATCH_MS after it): as it came to each /ws client whose own set_weight was forwarded within
-   * CLIENT_REFUSAL_MATCH_MS (it may be theirs, the late sender's included), and marked `"origin": "other-client"` to
-   * the rest. A client with no recent forward (an idle kiosk whose last load went in long ago) then never takes it
-   * for its own.
+   * Relays a set_weight (or set_accessory) refusal attributed to no client (a second one after a forward, or one
+   * that came over ROTATION_REFUSAL_MATCH_MS after it): as it came to each /ws client whose own command of that type
+   * was forwarded within CLIENT_REFUSAL_MATCH_MS ([forwardAt]; it may be theirs, the late sender's included), and
+   * marked `"origin": "other-client"` to the rest. A client with no recent forward (an idle kiosk whose last load
+   * went in long ago) then never takes it for its own.
    */
-  const relayUnattributedRefusal = (msg: Record<string, unknown>) => {
+  const relayUnattributedRefusal = (msg: Record<string, unknown>, forwardAt = lastSetWeightForwardAt) => {
     const own = JSON.stringify(msg);
     const others = JSON.stringify({ ...msg, origin: 'other-client' });
     const now = monoNowMs();
     for (const client of browserClients) {
       if (client.readyState !== WebSocket.OPEN) continue;
-      const at = lastSetWeightForwardAt.get(client);
+      const at = forwardAt.get(client);
       const recent = at !== undefined && now - at >= 0 && now - at <= CLIENT_REFUSAL_MATCH_MS;
       client.send(recent ? own : others);
     }
@@ -430,6 +441,84 @@ export async function createSwonalServer(
   sessionCoordinator.on('state_changed', onStateChanged);
   sessionCoordinator.on('workout_queued', onWorkoutQueued);
 
+  let experimentalModesQueue: Promise<unknown> = Promise.resolve();
+
+  const canSendDaemonBearerToken = (urlStr: string): boolean => {
+    try {
+      const u = new URL(urlStr);
+      if (u.protocol === 'https:') return true;
+      const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+      return host === '127.0.0.1' || host === 'localhost' || host === '::1';
+    } catch {
+      return false;
+    }
+  };
+
+  const postExperimentalModesToDaemon = async (enabled: boolean): Promise<boolean> => {
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const daemonToken = (process.env.DAEMON_API_TOKEN ?? '').trim();
+      if (daemonToken && canSendDaemonBearerToken(daemonHttpUrl)) {
+        headers.Authorization = `Bearer ${daemonToken}`;
+      }
+      const resp = await fetch(`${daemonHttpUrl}/api/motor/experimental-modes`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ enabled }),
+        signal: AbortSignal.timeout(2000),
+      });
+      if (!resp.ok) {
+        console.warn(`[daemon] experimental-modes sync failed with HTTP ${resp.status}`);
+        return false;
+      }
+      return true;
+    } catch (err) {
+      console.warn('[daemon] experimental-modes sync failed:', err instanceof Error ? err.message : err);
+      return false;
+    }
+  };
+
+  const enqueueExperimentalModesOp = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = experimentalModesQueue.then(fn, fn);
+    experimentalModesQueue = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  };
+
+  const updateExperimentalModes = (enabled: boolean): Promise<{ ok: boolean; enabled: boolean }> =>
+    enqueueExperimentalModesOp(async () => {
+      if (!enabled) {
+        // Persist opt-out immediately so a failed daemon revert can never replay a stale opt-in on reconnect.
+        const saved = setExperimentalModesEnabled(false);
+        broadcastToClients({ type: 'experimental_modes_updated', enabled: saved });
+        if (daemonConnected) {
+          const synced = await postExperimentalModesToDaemon(false);
+          if (!synced) {
+            return { ok: false, enabled: saved };
+          }
+        }
+        return { ok: true, enabled: saved };
+      }
+      if (daemonConnected) {
+        const synced = await postExperimentalModesToDaemon(true);
+        if (!synced) {
+          return { ok: false, enabled: getExperimentalModesEnabled() };
+        }
+      }
+      const saved = setExperimentalModesEnabled(true);
+      broadcastToClients({ type: 'experimental_modes_updated', enabled: saved });
+      return { ok: true, enabled: saved };
+    });
+
+  const syncPersistedExperimentalModesOnReconnect = (): void => {
+    void enqueueExperimentalModesOp(async () => {
+      if (!daemonConnected) return;
+      await postExperimentalModesToDaemon(getExperimentalModesEnabled());
+    });
+  };
+
   const connectToDaemon = () => {
     if (closing || !connectDaemonWs) return;
     try {
@@ -440,6 +529,7 @@ export async function createSwonalServer(
         daemonConnected = true;
         broadcastToClients({ type: 'daemon_status', connected: true });
         ws.send(JSON.stringify({ type: 'ping' }));
+        syncPersistedExperimentalModesOnReconnect();
       });
 
       ws.on('message', (raw) => {
@@ -464,7 +554,10 @@ export async function createSwonalServer(
             // `"origin": "other-client"` (relayClientRefusal). It clears lastSetWeightSender either way, so a second
             // refusal before another client's set_weight is forwarded is attributed to no one: it goes as it came
             // only to clients whose set_weight was forwarded within CLIENT_REFUSAL_MATCH_MS, and marked to the
-            // rest (relayUnattributedRefusal). Every other error is relayed to every client as it came.
+            // rest (relayUnattributedRefusal). A set_accessory refusal goes the same way, matched against
+            // set_accessory forwards, so no browser shows another's refused pick as its own and a kiosk whose
+            // attachment went out first still gets one unmarked. Every other error is relayed to every client as
+            // it came.
             if (rotationWeightHold.onDaemonError(msg, Date.now())) {
               msg.origin = 'server';
             } else if (msg.command === 'set_weight') {
@@ -478,6 +571,16 @@ export async function createSwonalServer(
                 }
               }
               relayUnattributedRefusal(msg);
+              return;
+            } else if (msg.command === 'set_accessory') {
+              const last = lastSetAccessorySender;
+              lastSetAccessorySender = null;
+              const age = last ? monoNowMs() - last.atMs : -1;
+              if (last && age >= 0 && age <= ROTATION_REFUSAL_MATCH_MS) {
+                relayClientRefusal(msg, last.client);
+              } else {
+                relayUnattributedRefusal(msg, lastSetAccessoryForwardAt);
+              }
               return;
             }
           } else if (msg.type === 'safety_event') {
@@ -572,12 +675,16 @@ export async function createSwonalServer(
         }
 
         if (DAEMON_FORWARD_TYPES.has(type)) {
-          // A load the client flagged itself (an app-made load, which a kiosk owes when it is refused).
+          // A load the client flagged itself: an app-made load (which a kiosk owes when it is refused), or any
+          // browser attachment pick (the web client flags every one, so a remote pick never turns the weight
+          // off to switch it).
           const clientFlagged =
             (type === 'set_weight' || type === 'set_accessory') && msg.require_disengaged === true;
           // A flagged set_accessory gets the same two cached checks as any set_weight (below), so a daemon
           // older than the flag (v2.10.0) never switches the attachment under load or with its board link
-          // down. An unflagged one is the lifter's explicit pick: the daemon turns the weight off first.
+          // down. An unflagged one is the kiosk touchscreen's own pick or engage handoff, sent here while the
+          // kiosk's local daemon link is down: the daemon turns the weight off first and runs the enable behind
+          // it on the attachment shown, as it does over the kiosk's local link.
           if (type === 'set_accessory' && clientFlagged && daemonConnected) {
             const code = latestTelemetry.weight_enabled ? 'ENGAGED' : daemonBoardLinkLost ? 'LINK_LOST' : null;
             if (code) {
@@ -642,8 +749,27 @@ export async function createSwonalServer(
             }
             if (msg.profile !== undefined) {
               const p = String(msg.profile).trim().toUpperCase();
-              if (!['STANDARD', 'ECCENTRIC', 'CHAINS', 'SPOTTER', 'BURNOUT', 'SMART_FLEX'].includes(p)) {
+              const standardProfiles = ['STANDARD', 'ECCENTRIC', 'CHAINS', 'SPOTTER', 'BURNOUT', 'SMART_FLEX'];
+              const experimentalProfiles = [
+                'BELL_ECCENTRIC',
+                'REVERSE_CHAINS_ECCENTRIC',
+                'CHAINS_ECCENTRIC',
+                'QUADRATIC_ECCENTRIC',
+                'PERTURBATION',
+                'REVERSE_CHAINS',
+                'ECCENTRIC_REDUCTION',
+              ];
+              if (!standardProfiles.includes(p) && !experimentalProfiles.includes(p)) {
                 client.send(JSON.stringify({ type: 'error', message: `Invalid weight profile: ${msg.profile}` }));
+                return;
+              }
+              if (experimentalProfiles.includes(p) && !getExperimentalModesEnabled()) {
+                client.send(
+                  JSON.stringify({
+                    type: 'error',
+                    message: 'Experimental resistance modes are disabled; opt in from Admin settings first',
+                  })
+                );
                 return;
               }
               msg.profile = p.toLowerCase();
@@ -681,6 +807,12 @@ export async function createSwonalServer(
             return;
           }
           // A client's weight wins over a held Work-In rotation weight.
+          // Only a flagged pick can be refused with a code (an unflagged one turns the weight off first), so an
+          // unflagged one never takes a flagged sender's refusal.
+          if (sent && type === 'set_accessory' && clientFlagged) {
+            lastSetAccessorySender = { client, atMs: monoNowMs() };
+            lastSetAccessoryForwardAt.set(client, lastSetAccessorySender.atMs);
+          }
           if (sent && type === 'set_weight') {
             rotationWeightHold.otherSetWeightSent();
             lastSetWeightSender = { client, atMs: monoNowMs() };
@@ -745,6 +877,7 @@ export async function createSwonalServer(
     client.on('close', () => {
       browserClients.delete(client);
       lastSetWeightForwardAt.delete(client);
+      lastSetAccessoryForwardAt.delete(client);
       // lastSetWeightSender may still name this client: a refusal of its set_weight then goes to every client
       // still here marked as another client's.
       if (
@@ -793,6 +926,37 @@ export async function createSwonalServer(
         } else if (type === 'ack_queued_workout') {
           const queuedAt = typeof msg.queuedAt === 'string' ? msg.queuedAt : undefined;
           void clearPendingQueuedWorkout(queuedAt);
+        } else if (type === 'heart_rate') {
+          if (msg.heartRate === null) {
+            liveHeartRate.clear();
+            broadcastToClients({ type: 'heart_rate', heartRate: null });
+          } else if (typeof msg.heartRate === 'object' && msg.heartRate !== null) {
+            const hr = msg.heartRate as Record<string, unknown>;
+            if (typeof hr.bpm === 'number' && Number.isFinite(hr.bpm) && hr.bpm >= 25 && hr.bpm <= 250) {
+              const rawBounds = (hr.zones as { lowerBounds?: unknown } | undefined)?.lowerBounds;
+              const validZones =
+                Array.isArray(rawBounds) &&
+                rawBounds.length === 4 &&
+                rawBounds.every((n) => typeof n === 'number' && Number.isInteger(n) && n >= 40 && n <= 240) &&
+                rawBounds[0] < rawBounds[1] &&
+                rawBounds[1] < rawBounds[2] &&
+                rawBounds[2] < rawBounds[3]
+                  ? { lowerBounds: rawBounds as [number, number, number, number] }
+                  : undefined;
+              const snap = liveHeartRate.record(hr.bpm, {
+                source: typeof hr.source === 'string' ? hr.source.slice(0, 32) : 'ble',
+                sensorName: typeof hr.sensorName === 'string' ? hr.sensorName.slice(0, 80) : null,
+                userId: typeof hr.userId === 'string' ? hr.userId.slice(0, 120) : null,
+                zones: validZones,
+                zone: typeof hr.zone === 'number' ? hr.zone : undefined,
+                zoneName: typeof hr.zoneName === 'string' ? hr.zoneName.slice(0, 32) : undefined,
+                expiresInMs: typeof hr.expiresInMs === 'number' ? hr.expiresInMs : undefined,
+              });
+              if (snap) {
+                broadcastToClients({ type: 'heart_rate', heartRate: snap });
+              }
+            }
+          }
         }
       } catch {
         // Ignore invalid /ws/sync messages
@@ -803,6 +967,8 @@ export async function createSwonalServer(
       tonalSyncClients.delete(client);
     });
   });
+
+  const liveHeartRate = new LiveHeartRateStore();
 
   // REST Routes
   app.use('/api/auth', createAuthRouter());
@@ -831,12 +997,16 @@ export async function createSwonalServer(
   );
   app.use(
     '/api',
-    createApiRouter({
-      sendToDaemon,
-      broadcastToClients,
-      isDaemonConnected: () => daemonConnected,
-      disableResistance,
-    })
+    createApiRouter(
+      {
+        sendToDaemon,
+        broadcastToClients,
+        isDaemonConnected: () => daemonConnected,
+        disableResistance,
+        updateExperimentalModes,
+      },
+      liveHeartRate
+    )
   );
   app.use('/api/music', createMusicRouter(broadcastToClients));
   app.use('/api/spotify', createSpotifyRouter(broadcastToClients));

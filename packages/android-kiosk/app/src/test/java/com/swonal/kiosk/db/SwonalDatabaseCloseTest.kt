@@ -1,5 +1,10 @@
 package com.swonal.kiosk.db
 
+import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.SQLiteException
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import androidx.sqlite.execSQL
+import com.swonal.kiosk.db.history.PrLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
@@ -178,6 +183,44 @@ class SwonalDatabaseCloseTest {
         }
 
         // Closing again is a no-op.
+        db.close()
+    }
+
+    @Test
+    fun `an open that fails while it sets up closes its connection`() {
+        val path = dbPath()
+        SwonalDatabase(path).use { db -> runBlocking { db.createUser("Bea") } }
+        // A store from the previous PR log version, whose replay then fails at open.
+        BundledSQLiteDriver().open(path).let { c ->
+            try {
+                c.execSQL("UPDATE app_settings SET value_json = '${PrLog.VERSION - 1}' WHERE key = '${PrLog.VERSION_SETTING_KEY}'")
+                c.execSQL(
+                    "CREATE TRIGGER fail_pr_upgrade BEFORE UPDATE ON app_settings " +
+                        "WHEN NEW.key = '${PrLog.VERSION_SETTING_KEY}' BEGIN SELECT RAISE(ABORT, 'replay failed'); END;"
+                )
+            } finally {
+                c.close()
+            }
+        }
+
+        val db = SwonalDatabase(path)
+        val opened = mutableListOf<SQLiteConnection>()
+        db.afterDriverOpenForTest = { opened += it }
+        // Each call tries a fresh open, and each failed one is closed rather than left open.
+        repeat(2) {
+            val err = assertThrows<SQLiteException> { runBlocking { db.withDb { } } }
+            // The PR log's upgrade is what failed (the driver's message is empty under unit tests).
+            assertTrue(err.stackTrace.any { it.methodName.startsWith("upgradeIfNeededUnlocked") }, err.stackTraceToString())
+        }
+        assertEquals(2, opened.size)
+        opened.forEach { c -> assertThrows<SQLiteException> { c.prepare("SELECT 1").close() } }
+
+        // Once the replay can run, the next call opens and stays open.
+        BundledSQLiteDriver().open(path).let { c ->
+            try { c.execSQL("DROP TRIGGER fail_pr_upgrade") } finally { c.close() }
+        }
+        assertEquals(1L, runBlocking { db.withDb { c -> db.queryLongUnlocked(c, "SELECT COUNT(*) FROM users WHERE name = 'Bea'") } })
+        assertEquals(3, opened.size)
         db.close()
     }
 }

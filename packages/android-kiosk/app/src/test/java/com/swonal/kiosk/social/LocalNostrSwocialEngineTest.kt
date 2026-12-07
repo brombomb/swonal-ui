@@ -2,6 +2,8 @@ package com.swonal.kiosk.social
 
 import com.swonal.kiosk.db.ExerciseCatalogTest
 import com.swonal.kiosk.db.SwonalDatabase
+import com.swonal.kiosk.db.getNostrCredentials
+import com.swonal.kiosk.db.saveNostrIdentity
 import com.swonal.kiosk.db.upsertFriendActivity
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.model.Exercise
@@ -13,8 +15,15 @@ import com.swonal.kiosk.model.UnknownExerciseException
 import com.swonal.kiosk.model.User
 import com.swonal.kiosk.model.WorkoutBlock
 import com.swonal.kiosk.model.WorkoutBlockItem
+import com.swonal.kiosk.util.FallbackSecretCipher
 import com.swonal.kiosk.util.IsoTime
+import com.swonal.kiosk.util.LocalAesGcmCipher
+import com.swonal.kiosk.util.SecretCipher
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.runBlocking
+import java.security.ProviderException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
@@ -260,5 +269,92 @@ class LocalNostrSwocialEngineTest {
         assertEquals("c", SharedRoutineExercises.pickByName(lib, "Bench press")?.id)
         assertNull(SharedRoutineExercises.pickByName(lib, "Deadlift"))
         assertEquals("x", SharedRoutineExercises.pickByName(listOf(ExerciseName("y", "X"), ExerciseName("x", "X")), "x")?.id)
+    }
+
+    @Test
+    fun `getOrCreateIdentity generates valid npub and persists across calls`() = runBlocking<Unit> {
+        val freshUser = db.createUser("Nostr Tester")
+        val first = social.getOrCreateIdentity(freshUser.id)
+        assertTrue(first.npub.startsWith("npub1"))
+        assertEquals(64, first.pubkeyHex.length)
+        val (decodedHex, decodedNpub) = NostrCrypto.normalizePubkey(first.npub)
+        assertEquals(first.pubkeyHex, decodedHex)
+        assertEquals(first.npub, decodedNpub)
+
+        val second = social.getOrCreateIdentity(freshUser.id)
+        assertEquals(first.npub, second.npub)
+        assertEquals(first.pubkeyHex, second.pubkeyHex)
+    }
+
+    @Test
+    fun `concurrent getOrCreateIdentity calls produce one stable identity`() = runBlocking<Unit> {
+        val freshUser = db.createUser("Concurrent Lifter")
+        val results = coroutineScope {
+            (1..6).map { async { social.getOrCreateIdentity(freshUser.id) } }.awaitAll()
+        }
+        assertEquals(1, results.map { it.npub }.distinct().size)
+        assertEquals(1, results.map { it.pubkeyHex }.distinct().size)
+    }
+
+    @Test
+    fun `getOrCreateIdentity derives pubkey and npub from existing private key without rotating it`() = runBlocking<Unit> {
+        val freshUser = db.createUser("Existing Key Lifter")
+        val privHex = NostrCrypto.generateSecretKeyHex()
+        val expectedPub = NostrCrypto.getPublicKeyHex(privHex)
+        val expectedNpub = NostrCrypto.npubEncode(expectedPub)
+        db.saveNostrIdentity(freshUser.id, privHex, null, null, LocalNostrSwocialEngine.DEFAULT_RELAYS, null)
+
+        val ident = social.getOrCreateIdentity(freshUser.id)
+        assertEquals(expectedPub, ident.pubkeyHex)
+        assertEquals(expectedNpub, ident.npub)
+        assertEquals(privHex, db.getNostrCredentials(freshUser.id)?.privKeyHex)
+    }
+
+    @Test
+    fun `getOrCreateIdentity throws for unknown user`() {
+        assertThrows(IllegalArgumentException::class.java) {
+            runBlocking { social.getOrCreateIdentity("nonexistent-user-id") }
+        }
+    }
+
+    @Test
+    fun `getOrCreateIdentity succeeds when AndroidKeyStore fails by falling back to LocalAesGcmCipher`() = runBlocking<Unit> {
+        val brokenKeystore = object : SecretCipher {
+            override fun encrypt(plaintext: String): String =
+                throw ProviderException("Simulated API 23 Keymaster failure")
+            override fun decrypt(stored: String): String? = null
+        }
+        val keyFile = tempDir.resolve("fallback_aes.key").toFile()
+        val fallbackCipher = FallbackSecretCipher(
+            primary = brokenKeystore,
+            fallback = LocalAesGcmCipher(keyFile)
+        )
+        val dbPath = tempDir.resolve("fallback_swocial.db").toFile().absolutePath
+        val firstNpub: String
+        val userId: String
+
+        SwonalDatabase(dbPath, cipher = fallbackCipher).use { fallbackDb ->
+            val user = fallbackDb.createUser("Tonal V1 Lifter")
+            userId = user.id
+            val engine = LocalNostrSwocialEngine(fallbackDb)
+            val ident = engine.getOrCreateIdentity(userId)
+            assertTrue(ident.npub.startsWith("npub1"))
+            firstNpub = ident.npub
+
+            val creds = fallbackDb.getNostrCredentials(userId)
+            assertEquals(firstNpub, creds?.npub)
+            assertEquals(64, creds?.privKeyHex?.length)
+        }
+
+        // Reopen with a new LocalAesGcmCipher instance pointing at the same key file
+        val reopenedCipher = FallbackSecretCipher(
+            primary = brokenKeystore,
+            fallback = LocalAesGcmCipher(keyFile)
+        )
+        SwonalDatabase(dbPath, cipher = reopenedCipher).use { reopenedDb ->
+            val engine = LocalNostrSwocialEngine(reopenedDb)
+            val reloaded = engine.getOrCreateIdentity(userId)
+            assertEquals(firstNpub, reloaded.npub)
+        }
     }
 }
