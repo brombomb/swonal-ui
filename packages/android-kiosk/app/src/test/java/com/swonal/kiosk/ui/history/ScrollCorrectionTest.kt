@@ -20,8 +20,11 @@ class ScrollCorrectionTest {
     /** The same card after it lost a row (60 px). */
     private val shorter = occupiedHeight(shown = true, height = 60, topMargin = topMargin, bottomMargin = bottomMargin)
 
-    /** No clamp: the page is where it was when the view changed. */
-    private fun scrolled(top: Int, before: Int, after: Int, y: Int = scrollY) = scrolledAfterChange(top, before, after, y, y)
+    /** A long page: its end is far below. */
+    private val farEnd = 10_000
+
+    /** No clamp and no scrolling meanwhile: the page is where it was when the view changed. */
+    private fun scrolled(top: Int, before: Int, after: Int, y: Int = scrollY) = scrolledAfterChange(top, before, after, y, y, farEnd)
 
     @Test
     fun `a shown view takes its height and margins, a hidden or unlaid one nothing`() {
@@ -46,15 +49,22 @@ class ScrollCorrectionTest {
     @Test
     fun `a page clamped to its new end by the shrink moves from where it was, not twice`() {
         // At the bottom: the layout already pulled the page up to its new end (120 px shorter).
-        assertEquals(scrollY - 120, scrolledAfterChange(above, card, 0, scrollYAtChange = scrollY, scrollYNow = scrollY - 120))
-        // Partly clamped (the page was 50 px from its end): still one move of 40.
-        assertEquals(scrollY - 40, scrolledAfterChange(above, card, shorter, scrollYAtChange = scrollY, scrollYNow = scrollY - 30))
+        assertEquals(scrollY - 120, scrolledAfterChange(above, card, 0, scrollYAtChange = scrollY, scrollYNow = scrollY - 120, maxScrollY = scrollY - 120))
+        // Partly clamped (the page was 10 px from its end): still one move of 40.
+        assertEquals(scrollY - 40, scrolledAfterChange(above, card, shorter, scrollYAtChange = scrollY, scrollYNow = scrollY - 30, maxScrollY = scrollY - 30))
     }
 
     @Test
     fun `a page that moved since the change, as by a restored scroll position, moves from where it is now`() {
-        assertEquals(scrollY + 120, scrolledAfterChange(above, 0, card, scrollYAtChange = 0, scrollYNow = scrollY))
-        assertEquals(scrollY - 120, scrolledAfterChange(above, card, 0, scrollYAtChange = 0, scrollYNow = scrollY))
+        assertEquals(scrollY + 120, scrolledAfterChange(above, 0, card, scrollYAtChange = 0, scrollYNow = scrollY, maxScrollY = farEnd))
+        assertEquals(scrollY - 120, scrolledAfterChange(above, card, 0, scrollYAtChange = 0, scrollYNow = scrollY, maxScrollY = farEnd))
+    }
+
+    @Test
+    fun `a lifter's upward drag before the next draw is kept, and the shrink applied on top`() {
+        // Dragged up 100 px between the change and the draw, away from the page's end: 1100 - 40, not 1200 - 40.
+        assertEquals(1_060, scrolledAfterChange(900, card, shorter, scrollYAtChange = 1_200, scrollYNow = 1_100, maxScrollY = farEnd))
+        assertEquals(980, scrolledAfterChange(900, card, 0, scrollYAtChange = 1_200, scrollYNow = 1_100, maxScrollY = farEnd))
     }
 
     @Test

@@ -131,7 +131,8 @@ class HistoryAwardsSourceTest {
         assertTrue(stop.contains("(if (observer.isAlive) observer else view.viewTreeObserver).removeOnPreDrawListener(this)"),
             "removed from the observer it was added to while that one is alive")
         assertTrue(views.contains("val top = before.top ?: contentTop(view) ?: return\n") &&
-            views.contains("val y = scrolledAfterChange(top, before.occupied, occupiedOf(view), scrollYAtChange, scroll.scrollY)\n") &&
+            views.contains("val y = scrolledAfterChange(top, before.occupied, occupiedOf(view), scrollYAtChange, scroll.scrollY, maxScrollY(scroll))\n") &&
+            views.contains("return maxOf(0, content.height - (scroll.height - scroll.paddingTop - scroll.paddingBottom))\n") &&
             views.contains("if (y != scroll.scrollY) scroll.scrollTo(scroll.scrollX, y)\n"),
             "the correction is the change in the space taken, at the view's place before the change")
         assertTrue(indexOf(views, "val scrollYAtChange = enclosingScrollView(view)?.scrollY ?: 0") < indexOf(views, "observer.addOnPreDrawListener(once)"),

@@ -86,7 +86,7 @@ internal fun keepContentInPlace(view: View, before: Placement = Placement.NOT_SH
 private fun scrollByChange(view: View, before: Placement, scrollYAtChange: Int) {
     val scroll = enclosingScrollView(view) ?: return
     val top = before.top ?: contentTop(view) ?: return
-    val y = scrolledAfterChange(top, before.occupied, occupiedOf(view), scrollYAtChange, scroll.scrollY)
+    val y = scrolledAfterChange(top, before.occupied, occupiedOf(view), scrollYAtChange, scroll.scrollY, maxScrollY(scroll))
     // scrollTo keeps the page within its ends.
     if (y != scroll.scrollY) scroll.scrollTo(scroll.scrollX, y)
 }
@@ -111,6 +111,15 @@ private fun enclosingScrollView(view: View): ScrollView? {
     return null
 }
 
+/**
+ * How far [scroll] can scroll now: its content's height past its own, as ScrollView clamps to. It assumes
+ * the content has no vertical margins, which is how both History pages add it.
+ */
+private fun maxScrollY(scroll: ScrollView): Int {
+    val content = scroll.getChildAt(0) ?: return 0
+    return maxOf(0, content.height - (scroll.height - scroll.paddingTop - scroll.paddingBottom))
+}
+
 /** [view]'s top within the content of the [ScrollView] around it; null outside one. */
 private fun contentTop(view: View): Int? {
     var top = 0
@@ -133,14 +142,24 @@ internal fun occupiedHeight(shown: Boolean, height: Int, topMargin: Int, bottomM
 /**
  * Where the page should be scrolled so the content in view stays put, after a view at [top] within the
  * scrolled content went from taking [occupiedBefore] px to [occupiedAfter] px. [scrollYAtChange] is where the
- * page was when the view changed and [scrollYNow] where it is after the layout. When the view starts above
- * the viewport's top, the page moves by the difference (negative when it shrank or went); else it stays at
- * [scrollYNow]. A view that shrank or went can shorten the page, and the layout then clamps the scroll to the
- * page's new end ([scrollYNow] below [scrollYAtChange]): the move starts from where the page was, so it
- * isn't counted twice. The caller keeps the result within the page's ends.
+ * page was when the view changed, [scrollYNow] where it is after the layout and [maxScrollY] how far it can
+ * scroll now. When the view starts above the viewport's top, the page moves by the difference (negative when
+ * it shrank or went); else it stays at [scrollYNow]. The move starts from where the page is now, keeping any
+ * scrolling the lifter did meanwhile, except when a view that shrank or went shortened the page so much that
+ * the layout clamped the scroll to the page's new end ([scrollYNow] at [maxScrollY], below [scrollYAtChange]):
+ * it then starts from where the page was, so the shrink isn't counted twice. The caller keeps the result
+ * within the page's ends.
  */
-internal fun scrolledAfterChange(top: Int, occupiedBefore: Int, occupiedAfter: Int, scrollYAtChange: Int, scrollYNow: Int): Int {
+internal fun scrolledAfterChange(
+    top: Int,
+    occupiedBefore: Int,
+    occupiedAfter: Int,
+    scrollYAtChange: Int,
+    scrollYNow: Int,
+    maxScrollY: Int
+): Int {
     val by = occupiedAfter - occupiedBefore
-    val from = if (by < 0) maxOf(scrollYNow, scrollYAtChange) else scrollYNow
+    val clamped = by < 0 && scrollYNow == maxScrollY && scrollYNow < scrollYAtChange
+    val from = if (clamped) scrollYAtChange else scrollYNow
     return if (top < from) from + by else scrollYNow
 }
