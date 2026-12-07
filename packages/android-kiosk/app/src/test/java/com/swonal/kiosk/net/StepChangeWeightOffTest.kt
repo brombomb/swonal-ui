@@ -6975,6 +6975,35 @@ class StepChangeWeightOffTest {
     }
 
     @Test
+    fun `a History refresh's late overload hint never replaces the next exercise's`() = withRepo {
+        startRepo()
+        showFreeLift("Bench Press")
+        val alex = repo.uiStateFlow.value.activeUser!!.id
+        val bench = shownExerciseId()
+        val squat = repo.uiStateFlow.value.exercises.first { it.name == "Front Squat" }
+        // Alex's last Bench set was 100 lb; Alex has no Front Squat set.
+        val session = repo.localEngine.db.createSession(alex, null)
+        repo.localEngine.logSet(session.id, alex, bench, 1, weightLb = 100.0, repsCompleted = 5, restSeconds = 0)
+        repo.refreshAfterHistoryEdit()
+        assertEquals(100.0, repo.uiStateFlow.value.overloadSuggestion?.lastWeightLb)
+
+        // A History edit's refresh reads Bench's hint; the lifter picks Front Squat, and its own
+        // hint is shown, before Bench's lands.
+        repo.afterOverloadReadForTest = { exerciseId ->
+            if (exerciseId == bench) {
+                repo.afterOverloadReadForTest = null
+                repo.selectFreeExercise(squat)
+                withTimeout(5_000) {
+                    while (repo.uiStateFlow.value.overloadSuggestion.let { it == null || it.lastWeightLb != null }) delay(20)
+                }
+            }
+        }
+        repo.refreshAfterHistoryEdit()
+        assertEquals("Front Squat", repo.uiStateFlow.value.activeExercise?.name)
+        assertNull(repo.uiStateFlow.value.overloadSuggestion?.lastWeightLb, "Bench's overload hint shown on Front Squat")
+    }
+
+    @Test
     fun `switching to a lifter loads their remembered weight through the daemon`() = withRepo {
         startRepo()
         val bea = userId("Bea")

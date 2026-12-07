@@ -68,6 +68,10 @@ class SwonalDatabase(
      */
     private var preparedSweepDone = false
 
+    /** Test hook: runs in workoutDetail after the lifter's sets are read, before the PR log and comparisons. */
+    @Volatile
+    internal var afterWorkoutDetailSetsForTest: (() -> Unit)? = null
+
     /** Test hook: runs inside [discardPreparedSession]'s transaction, before its DELETE. */
     @Volatile
     internal var beforePreparedDiscardForTest: (() -> Unit)? = null
@@ -76,9 +80,17 @@ class SwonalDatabase(
     @Volatile
     internal var beforeMarkSessionDirtyForTest: (() -> Unit)? = null
 
+    /** Test hook: runs in historyPeriodStats after the totals are read, before the PR count and muscle groups. */
+    @Volatile
+    internal var afterSummaryTotalsForTest: (() -> Unit)? = null
+
     /** Test hook: runs in [close] on the closing thread, right before it waits for [dbMutex]. */
     @Volatile
     internal var beforeCloseLockForTest: (() -> Unit)? = null
+
+    /** Test hook: runs with each connection [ensureOpenUnlocked] opens, before it's set up. */
+    @Volatile
+    internal var afterDriverOpenForTest: ((SQLiteConnection) -> Unit)? = null
 
     @Volatile
     private var conn: SQLiteConnection? = null
@@ -100,10 +112,14 @@ class SwonalDatabase(
         }
     }
 
-    internal suspend fun <T> withTx(block: (SQLiteConnection) -> T): T = withContext(Dispatchers.IO) {
+    /**
+     * Runs [block] in a transaction. [afterCommit] gets its result once it commits, still under the
+     * database lock, so no later transaction runs before it; it must not suspend or block.
+     */
+    internal suspend fun <T> withTx(afterCommit: (T) -> Unit = {}, block: (SQLiteConnection) -> T): T = withContext(Dispatchers.IO) {
         dbMutex.withLock {
             val c = ensureOpenUnlocked()
-            inTxUnlocked(c) { block(c) }
+            inTxUnlocked(c) { block(c) }.also(afterCommit)
         }
     }
 
@@ -114,14 +130,23 @@ class SwonalDatabase(
             File(dbPath).parentFile?.mkdirs()
         }
         val opened = driver.open(dbPath)
-        runCatching { opened.execSQL("PRAGMA journal_mode = WAL;") }
-        opened.execSQL("PRAGMA synchronous = NORMAL;")
-        opened.execSQL("PRAGMA foreign_keys = ON;")
-        opened.execSQL("PRAGMA busy_timeout = 5000;")
-        migrateSchemaUnlocked(opened)
-        if (!preparedSweepDone) {
-            preparedSweepDone = true
-            runCatching { sweepPreparedSessionsUnlocked(opened) }
+        // Set up before it's published: if a step throws (a migration, the PR log's replay), the
+        // connection is closed here, as [close] only sees a published one, and the next call
+        // opens a fresh one.
+        try {
+            afterDriverOpenForTest?.invoke(opened)
+            runCatching { opened.execSQL("PRAGMA journal_mode = WAL;") }
+            opened.execSQL("PRAGMA synchronous = NORMAL;")
+            opened.execSQL("PRAGMA foreign_keys = ON;")
+            opened.execSQL("PRAGMA busy_timeout = 5000;")
+            migrateSchemaUnlocked(opened)
+            if (!preparedSweepDone) {
+                preparedSweepDone = true
+                runCatching { sweepPreparedSessionsUnlocked(opened) }
+            }
+        } catch (t: Throwable) {
+            runCatching { opened.close() }
+            throw t
         }
         conn = opened
         return opened
@@ -1822,14 +1847,30 @@ class SwonalDatabase(
         Unit
     }
 
+    /** Whether [sessionId] exists and has no completion time (deleted or not). */
+    private fun isUnfinishedUnlocked(c: SQLiteConnection, sessionId: String): Boolean =
+        c.prepare("SELECT completed_at IS NULL FROM workout_sessions WHERE id = ?").useStmt { s ->
+            s.bindText(1, sessionId)
+            s.step() && s.getLong(0) == 1L
+        }
+
     /**
      * Completes a live workout. [keepLive]: it is the workout in progress being finished, which the
      * engine has already stopped calling active, so a pull may have deleted it in between; it is
-     * brought back in this same transaction (the workout in progress is never deleted). Without it,
-     * a deleted workout is refused (null).
+     * brought back in this same transaction (the workout in progress is never deleted), unless another
+     * finish completed it first. Without it, or so completed, a deleted workout is refused (null). [onCommitted] runs once it is completed, under the database
+     * lock right after the commit (a sync pull's transaction runs wholly before or after it); it must
+     * not suspend or block (the engine's state lock is fine: it comes after this one).
      */
-    suspend fun markSessionCompleted(sessionId: String, keepLive: Boolean = false): WorkoutSession? = withTx { c ->
-        if (keepLive) HistoryEditSync.keepWorkoutLiveUnlocked(c, sessionId)
+    suspend fun markSessionCompleted(
+        sessionId: String,
+        keepLive: Boolean = false,
+        onCommitted: () -> Unit = {}
+    ): WorkoutSession? = withTx(afterCommit = { if (it != null) onCommitted() }) { c ->
+        // Only while it is unfinished: once another finish (a phone's) completed it, it is no longer
+        // in progress for a pull (LocalWorkoutEngine.completeSession), so a newer deletion a pull took
+        // since stands. Brought back here, it would sync back over that deletion.
+        if (keepLive && isUnfinishedUnlocked(c, sessionId)) HistoryEditSync.keepWorkoutLiveUnlocked(c, sessionId)
         val nowMs = System.currentTimeMillis()
         val nowIso = IsoTime.formatUtc(nowMs)
         // A deleted workout isn't finished: it isn't stamped, and it's returned as missing (null), so

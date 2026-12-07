@@ -150,6 +150,51 @@ object ExerciseChartMath {
 }
 
 /**
+ * How a touch on the chart is classified, apart from the View so the rules are unit-tested. The chart holds
+ * the gesture from touch-down: a ScrollView intercepts on the first MOVE whose vertical distance passes the
+ * slop, before the chart sees it, so a fast horizontal drag would otherwise scroll the page.
+ */
+internal class ChartGesture(private val touchSlop: Float) {
+    var scrubbing = false
+        private set
+    private var moved = false
+    private var downX = 0f
+    private var downY = 0f
+
+    /** A new touch. Returns true: the chart holds it (no ancestor may intercept) until it's classified. */
+    fun down(x: Float, y: Float): Boolean {
+        downX = x
+        downY = y
+        scrubbing = false
+        moved = false
+        return true
+    }
+
+    /**
+     * A move. Past the slop, a horizontal drag keeps the gesture (a scrub) and a vertical one hands it
+     * back, so a ScrollView that can scroll takes it on the next MOVE. The first classification holds for
+     * the rest of the touch: a vertical drag that later turns sideways (on a page that can't scroll) never
+     * becomes a scrub. Returns whether ancestors must stay out, or null when that doesn't change.
+     */
+    fun move(x: Float, y: Float): Boolean? {
+        if (moved) return null
+        val dx = abs(x - downX)
+        val dy = abs(y - downY)
+        if (dx <= touchSlop && dy <= touchSlop) return null
+        moved = true
+        scrubbing = dx > dy
+        return scrubbing
+    }
+
+    /** UP or CANCEL: the gesture is over and ancestors may intercept again. Returns whether it was a tap. */
+    fun end(): Boolean {
+        val tap = !moved
+        scrubbing = false
+        return tap
+    }
+}
+
+/**
  * The exercise progress chart: one dot per workout on a time axis, joined by a line; PR workouts get a
  * larger ringed dot. Drawn by hand on a Canvas (minSdk 23 rules out chart libraries). Every Paint and
  * the Path are allocated once; [setData] does the per-point math, so onDraw allocates nothing.
@@ -211,11 +256,7 @@ class ExerciseChartView(context: Context, private val palette: SwonalPalette) : 
 
     // Touch: a tap selects; a drag selects only once it is clearly horizontal, so a page scroll that
     // starts on the chart never moves the selection.
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
-    private var downX = 0f
-    private var downY = 0f
-    private var scrubbing = false
-    private var moved = false
+    private val gesture = ChartGesture(ViewConfiguration.get(context).scaledTouchSlop.toFloat())
 
     /** Called with the tapped point's index into the last [setData] list. */
     var onSelect: ((Int) -> Unit)? = null
@@ -391,26 +432,14 @@ class ExerciseChartView(context: Context, private val palette: SwonalPalette) : 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (count == 0) return super.onTouchEvent(event)
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                downX = event.x
-                downY = event.y
-                scrubbing = false
-                moved = false
-            }
+            MotionEvent.ACTION_DOWN -> parent?.requestDisallowInterceptTouchEvent(gesture.down(event.x, event.y))
             MotionEvent.ACTION_MOVE -> {
-                val dx = abs(event.x - downX)
-                val dy = abs(event.y - downY)
-                if (!scrubbing && (dx > touchSlop || dy > touchSlop)) {
-                    moved = true
-                    if (dx > dy) {
-                        scrubbing = true
-                        parent?.requestDisallowInterceptTouchEvent(true)
-                    }
-                }
-                if (scrubbing) select(event.x)
+                gesture.move(event.x, event.y)?.let { parent?.requestDisallowInterceptTouchEvent(it) }
+                if (gesture.scrubbing) select(event.x)
             }
             MotionEvent.ACTION_UP -> {
-                if (!moved) {
+                parent?.requestDisallowInterceptTouchEvent(false)
+                if (gesture.end()) {
                     select(event.x)
                     touchClickInProgress = true
                     try {
@@ -419,10 +448,12 @@ class ExerciseChartView(context: Context, private val palette: SwonalPalette) : 
                         touchClickInProgress = false
                     }
                 }
-                scrubbing = false
             }
             // A vertical drag: the ScrollView took the gesture, so nothing is selected.
-            MotionEvent.ACTION_CANCEL -> scrubbing = false
+            MotionEvent.ACTION_CANCEL -> {
+                gesture.end()
+                parent?.requestDisallowInterceptTouchEvent(false)
+            }
         }
         return true
     }

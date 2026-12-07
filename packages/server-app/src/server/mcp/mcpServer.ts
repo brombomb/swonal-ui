@@ -15,7 +15,13 @@ import {
   WorkoutHistoryArgsSchema,
 } from '../services/workoutHistory';
 import { formatWeight, toCanonicalLb, WeightUnit } from '../utils/units';
-import { toApiExerciseRow } from '../utils/exerciseFields';
+import { Sides, SIDES, toApiExerciseRow } from '../utils/exerciseFields';
+import {
+  LIST_EXERCISES_DESCRIPTION,
+  SIDES_FILTER_DESCRIPTION,
+  SIDES_TOOL_NOTE,
+  TARGET_REPS_DESCRIPTION,
+} from './exerciseSides';
 import { QueuedWorkoutPayload, sessionCoordinator } from '../services/sessionState';
 import { assertExercisesExist } from '../services/exerciseValidation';
 import { LIVE_SESSION, LIVE_SET } from '../services/historyEdits';
@@ -32,7 +38,7 @@ import {
 export const WorkoutItemSchema = z.object({
   exerciseId: z.string().uuid(),
   sets: z.number().int().min(1).max(20),
-  targetReps: z.number().int().min(1).max(100),
+  targetReps: z.number().int().min(1).max(100).describe(TARGET_REPS_DESCRIPTION),
   mode: z.enum(RESISTANCE_MODES).default('standard').describe(MODE_FIELD_DESCRIPTION),
   modifierPct: z.number().int().min(0).max(100).default(0).describe(MODIFIER_PCT_DESCRIPTION),
   targetWeightLb: z.number().positive().describe(TARGET_WEIGHT_DESCRIPTION),
@@ -124,6 +130,8 @@ export async function getExercisesCatalog(filters?: {
   muscleGroup?: string;
   accessory?: string;
   unilateral?: boolean;
+  /** Effective sides (a row with none stored follows unilateral), so filtered after mapping. */
+  sides?: Sides;
 }) {
   const rows = await prisma.exercise.findMany({
     where: {
@@ -134,7 +142,8 @@ export async function getExercisesCatalog(filters?: {
     },
     orderBy: [{ muscleGroup: 'asc' }, { name: 'asc' }],
   });
-  return rows.map(toApiExerciseRow);
+  const exercises = rows.map(toApiExerciseRow);
+  return filters?.sides ? exercises.filter((e) => e.sides === filters.sides) : exercises;
 }
 
 export async function getUserProfileAndPrs(userId: string) {
@@ -478,7 +487,8 @@ export function createSwonalMcpServer(): McpServer {
       title: 'Tonal Exercise Catalog',
       description:
         'Complete list of Tonal movements, muscle groups, accessories, and arm positions: recommended* plus allowed* sets ' +
-        '(empty = recommended only). Height 1 bottom-9 top; rotation 1 stowed, 2-6 latches; angle 1 down-5 up.',
+        '(empty = recommended only). Height 1 bottom-9 top; rotation 1 stowed, 2-6 latches; angle 1 down-5 up. ' +
+        'sides: together, alternating or one-side; list_exercises says how targetReps counts for each.',
       mimeType: 'application/json',
     },
     async (uri) => {
@@ -595,15 +605,16 @@ export function createSwonalMcpServer(): McpServer {
     'list_exercises',
     {
       title: 'List Exercises',
-      description: 'List Tonal exercises filtered by muscle group, accessory, or unilateral flag.',
+      description: LIST_EXERCISES_DESCRIPTION,
       schema: z.object({
         muscleGroup: z.string().optional(),
         accessory: AccessorySchema.optional(),
         unilateral: z.boolean().optional(),
+        sides: z.enum(SIDES).optional().describe(SIDES_FILTER_DESCRIPTION),
       }),
     },
-    async ({ muscleGroup, accessory, unilateral }) => {
-      const exercises = await getExercisesCatalog({ muscleGroup, accessory, unilateral });
+    async ({ muscleGroup, accessory, unilateral, sides }) => {
+      const exercises = await getExercisesCatalog({ muscleGroup, accessory, unilateral, sides });
       return {
         content: [{ type: 'text', text: JSON.stringify(exercises, null, 2) }],
       };
@@ -651,7 +662,8 @@ export function createSwonalMcpServer(): McpServer {
       description:
         'Design and store a new structured workout template for a user. Weights are in unit (left out: the lifter\'s own unit setting) and stored as pounds (5-200 lb). ' +
         WORKOUT_ITEM_TOOL_NOTE +
-        ' If you build a fresh one-off workout each time, archive old ones with archive_workout so the lifter\'s routine list stays short (archived ones keep their history and can be restored).',
+        ' If you build a fresh one-off workout each time, archive old ones with archive_workout so the lifter\'s routine list stays short (archived ones keep their history and can be restored). ' +
+        SIDES_TOOL_NOTE,
       schema: z.object({
         userId: z.string().uuid(),
         name: z.string().min(1),
@@ -691,7 +703,9 @@ export function createSwonalMcpServer(): McpServer {
       title: 'Update Workout Template',
       description:
         'Update blocks, name, or description of an existing workout template. Blocks replace the whole routine. ' +
-        WORKOUT_ITEM_TOOL_NOTE,
+        WORKOUT_ITEM_TOOL_NOTE +
+        ' ' +
+        SIDES_TOOL_NOTE,
       schema: z.object({
         templateId: z.string().uuid(),
         name: z.string().min(1).optional(),

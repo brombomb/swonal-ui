@@ -52,8 +52,8 @@ class ExerciseHistoryScreen(private val exerciseId: String) : HistoryPage {
         }
         val scroll = ScrollView(ctx).apply {
             layoutParams = ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-            // View.setOnScrollChangeListener is API 23.
-            setOnScrollChangeListener { _, _, y, _, _ -> scrollY = y }
+            // View.setOnScrollChangeListener is API 23. Qualified: a bare scrollY here is the ScrollView's own.
+            setOnScrollChangeListener { _, _, y, _, _ -> this@ExerciseHistoryScreen.scrollY = y }
         }
         val body = LinearLayout(ctx).apply {
             orientation = LinearLayout.VERTICAL

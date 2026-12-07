@@ -761,6 +761,12 @@ class SwonalRepository(
     private var activeTelemetrySource = TelemetrySource.NONE
     private var lastAutoLoggedStepKey: String? = null
     /**
+     * When ([monotonicNowMs]) the weight-off cue last played, or -1: a set-complete or PR chime
+     * right after it waits for it to end (see [RepCuePolicy.endOfSetCueDelayMs]).
+     */
+    @Volatile
+    private var weightOffCueAtMs = -1L
+    /**
      * A routine step whose set was logged but that could not advance: the weight didn't read off,
      * or a step, exercise or workout change asked for meanwhile is still waiting for it. While that
      * step is shown with the lifter who logged it active, no log path (the button, the Auto-Complete
@@ -769,6 +775,14 @@ class SwonalRepository(
      * [telemetryLock], like the step changes.
      */
     private var loggedAwaitingAdvance: LoggedStep? = null
+    /**
+     * The routine step a set was just logged on, and the set count ([SetRepTracker.generation]) its
+     * log started: reps counted on that step from the log until it advances or is held
+     * ([loggedAwaitingAdvance]) are not for its set, so they get no countdown cues
+     * ([repCueTarget]). A new set (step, exercise or lifter change, another reset) ends it.
+     * Guarded by [telemetryLock].
+     */
+    private var repCuesLoggedSet: Pair<Long, LoggedStep>? = null
     /**
      * Number of workout finishes in progress (they can overlap). While above 0, turning the weight
      * off can't release-auto-log leftover reps and the Auto-Complete timer can't start or log.
@@ -1867,16 +1881,24 @@ class SwonalRepository(
         }
     }
 
+    /** Tests only: runs in [refreshOverload] once the hint for exerciseId is read, before it is shown. */
+    @Volatile
+    internal var afterOverloadReadForTest: (suspend (exerciseId: String) -> Unit)? = null
+
     private suspend fun refreshOverload(userId: String, exerciseId: String) {
-        runCatching { localEngine.getOverloadSuggestion(userId, exerciseId, _uiStateFlow.value.weightLimits) }
+        val read = runCatching { localEngine.getOverloadSuggestion(userId, exerciseId, _uiStateFlow.value.weightLimits) }
+        afterOverloadReadForTest?.invoke(exerciseId)
+        // Shown only while its lifter and exercise still are (checked against the state each update
+        // replaces): a late read for the exercise left meanwhile never replaces the new one's hint.
+        read
             .onSuccess { sug ->
-                if (_uiStateFlow.value.activeUser?.id == userId) {
-                    _uiStateFlow.update { it.copy(overloadSuggestion = sug) }
+                _uiStateFlow.update {
+                    if (it.activeUser?.id == userId && it.activeExercise?.id == exerciseId) it.copy(overloadSuggestion = sug) else it
                 }
             }
             .onFailure {
-                if (_uiStateFlow.value.activeUser?.id == userId) {
-                    _uiStateFlow.update { it.copy(overloadSuggestion = null) }
+                _uiStateFlow.update {
+                    if (it.activeUser?.id == userId && it.activeExercise?.id == exerciseId) it.copy(overloadSuggestion = null) else it
                 }
             }
     }
@@ -2396,6 +2418,8 @@ class SwonalRepository(
             // the server replays from its cache (not [live]) can be the startup default or out of
             // date, so it never counts reps for the current set.
             val ui = _uiStateFlow.value
+            val repsBefore = setRepTracker.setReps
+            val generationBefore = setRepTracker.generation
             val setReps = if (live) setRepTracker.onFrame(frame.repCount, setKeyOf(ui)) else setRepTracker.setReps
             _setRepCountFlow.value = setReps
             _telemetryFlow.value = frame
@@ -2424,6 +2448,7 @@ class SwonalRepository(
                     _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.WEIGHT_ENGAGE))
                 } else if (wasEnabled && !frame.weightEnabled) {
                     _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.WEIGHT_DISENGAGE))
+                    weightOffCueAtMs = monotonicNowMs()
                     val step = ui.currentStep
                     val stepKey = "${ui.sessionState.activeSessionId}:${ui.currentStepIdx}:${step?.exerciseId}"
                     // The V1 board already reads 0 in this disengage frame: use the held set count.
@@ -2438,7 +2463,10 @@ class SwonalRepository(
                     }
                 }
                 if (frame.repCount > oldReps) {
-                    _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.REP_COMPLETE))
+                    // This frame may have started a new set: then it counts from 0.
+                    val previousReps = if (setRepTracker.generation == generationBefore) repsBefore else 0
+                    val cue = RepCuePolicy.cueFor(previousReps, setReps, repCueTarget(ui))
+                    _effectsFlow.tryEmit(KioskEffect.PlayCue(repCueSound(cue)))
                 }
                 autoCompleteFire = updateAutoCompleteTimer(frame, setReps)
             }
@@ -2786,6 +2814,45 @@ class SwonalRepository(
     /** A change of user, routine step or exercise starts a new set for [setRepTracker]. */
     private fun setKeyOf(ui: KioskUiState): String =
         SetRepTracker.setKeyOf(ui.activeUser?.id, ui.currentStepIdx, ui.activeExerciseId)
+
+    /**
+     * The target the rep cues count toward ([RepCuePolicy]): the routine step's, as for the weight-off
+     * auto-log. None in Free Lift, nor on a step whose set is already logged and waiting to advance
+     * (reps there are not for that set). Called under [telemetryLock].
+     */
+    private fun repCueTarget(ui: KioskUiState): Int? {
+        val step = ui.currentStep ?: return null
+        if (loggedAwaitingAdvance?.isShownIn(ui) == true) return null
+        // Nor while the log that just saved this step's set is still on its way to advancing.
+        val logged = repCuesLoggedSet
+        if (logged != null && logged.first == setRepTracker.generation && logged.second.isShownIn(ui)) return null
+        return step.targetReps
+    }
+
+    private fun repCueSound(cue: RepCuePolicy.RepCue): SwonalSoundEngine.Cue = when (cue) {
+        RepCuePolicy.RepCue.REP -> SwonalSoundEngine.Cue.REP_COMPLETE
+        RepCuePolicy.RepCue.CLOSING_IN -> SwonalSoundEngine.Cue.REP_CLOSING_IN
+        RepCuePolicy.RepCue.TARGET_REACHED -> SwonalSoundEngine.Cue.REP_TARGET_REACHED
+    }
+
+    /**
+     * The end-of-set sound for a set just logged (set complete, or a new PR), with the music ducked
+     * for it. A log right after the weight turned off (the release auto-log, mostly) would otherwise
+     * play it on top of the weight-off cue, where the two blur into one; it waits for that cue to end.
+     */
+    private fun playEndOfSetCue(cue: SwonalSoundEngine.Cue, duckMs: Int) {
+        val wait = RepCuePolicy.endOfSetCueDelayMs(monotonicNowMs(), weightOffCueAtMs)
+        if (wait <= 0L) {
+            _effectsFlow.tryEmit(KioskEffect.PlayCue(cue))
+            duckMusicForCue(duckMs)
+            return
+        }
+        scope.launch {
+            delay(wait)
+            _effectsFlow.tryEmit(KioskEffect.PlayCue(cue))
+            duckMusicForCue(duckMs)
+        }
+    }
 
     /**
      * The set a queued log is for: the tracker's [SetRepTracker.generation] and the workout session
@@ -6689,6 +6756,7 @@ class SwonalRepository(
             }
             refreshOverload(uid, step0.exerciseId)
             notifyDirtySync()
+            afterWorkoutStartedForTest?.invoke()
         }
     }
 
@@ -6898,6 +6966,10 @@ class SwonalRepository(
 
     /** Unit tests only: how many sets [logCompletedSetInternal] has counted as committed. */
     internal fun committedSetCountForTest(): Long = committedSetSeq.get()
+
+    /** Unit tests only: run once a workout start has applied, after its rep reset (the start's last step). */
+    @Volatile
+    internal var afterWorkoutStartedForTest: (() -> Unit)? = null
 
     /** Unit tests only: runs in a kiosk log ([logCompletedSetInternal]) just before its set is saved. */
     @Volatile
@@ -7359,10 +7431,18 @@ class SwonalRepository(
             // still the current one. A lifter picked while it saves (a tap or a Companion switch)
             // starts their own set, and their reps stay.
             val genAtLog = current.claim.generation
+            // Ends the logged set's count (under telemetryLock). A routine step's reps from here until
+            // it advances (or is held as logged) get no countdown cues (repCueTarget): its set is logged.
+            val loggedStepForCues = loggedSteps.takeIf { it.isNotEmpty() }
+                ?.let { LoggedStep(it, loggedIdx, loggedExerciseId, setOf(user.id), message = "") }
+            fun endLoggedSetCountLocked() {
+                resetSetRepsLocked()
+                loggedStepForCues?.let { repCuesLoggedSet = setRepTracker.generation to it }
+            }
             val endLoggedSet = {
                 synchronized(telemetryLock) {
                     if (setRepTracker.generation == genAtLog) {
-                        resetSetRepsLocked()
+                        endLoggedSetCountLocked()
                         resetBoardReps()
                     }
                 }
@@ -7453,7 +7533,7 @@ class SwonalRepository(
             // Logged (counted, entered or auto-logged): the next set starts at 0. The engine has
             // ended it already (endLoggedSet) unless a newer set began while it saved; this only
             // covers a log that didn't reach it.
-            synchronized(telemetryLock) { if (setRepTracker.generation == genAtLog) resetSetRepsLocked() }
+            synchronized(telemetryLock) { if (setRepTracker.generation == genAtLog) endLoggedSetCountLocked() }
 
             emitLocalBroadcast("set_logged") {
                 // Who lifted (the row's userId is the session owner, not a Work-In partner or a
@@ -7472,8 +7552,7 @@ class SwonalRepository(
             notifyDirtySync()
 
             if (resp.newPr) {
-                _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.PERSONAL_RECORD))
-                duckMusicForCue(1800)
+                playEndOfSetCue(SwonalSoundEngine.Cue.PERSONAL_RECORD, 1800)
                 // The weight the set was logged at (a confirmed prompt's lift, see logSet above)
                 val loggedWeightLb = prompted?.weightLb ?: telemetry.targetWeightLb
                 val est1Rm = Units.estimateEpley1Rm(loggedWeightLb, reps)
@@ -7490,8 +7569,7 @@ class SwonalRepository(
                     _uiStateFlow.update { it.copy(lastPrBanner = null) }
                 }
             } else {
-                _effectsFlow.tryEmit(KioskEffect.PlayCue(SwonalSoundEngine.Cue.SET_COMPLETE))
-                duckMusicForCue(1200)
+                playEndOfSetCue(SwonalSoundEngine.Cue.SET_COMPLETE, 1200)
             }
             // PR 13: celebration overlay / "First time!" note (sound and music dip stay above).
             // From the saved set: the engine clamps the weight and caps reps, and the PR log judged those.
@@ -8219,32 +8297,51 @@ class SwonalRepository(
     suspend fun completeSessionUnlessLoaded(sessionId: String): RemoteFinish {
         var mySeq = 0L
         // The workout this finish completes, held from before it stops being active (under
-        // telemetryLock) until the finish ends, as the kiosk's Finish does: History can't delete or
-        // edit it, and a pull treats it as in progress, while it is active nowhere.
+        // telemetryLock), as the kiosk's Finish does: History can't delete or edit it until the finish
+        // ends, and a pull treats it as in progress until its completion commits.
         var finishHold: ActiveWorkoutGuard.Hold? = null
+        var sessionHeld = false
         val refusal = synchronized(telemetryLock) {
             if (isShownSession(sessionId)) remoteChangeRefusal()?.let { return@synchronized it }
-            finishHold = localEngine.holdWorkout(sessionId)
-            localEngine.holdSession(sessionId)
-            // Every finish of this session that goes ahead counts, even once it is no longer shown:
-            // a second finish of it (a phone retrying) finds it already taken and must still stop
-            // the first one's put-back. A finish of another session never does.
-            mySeq = ++remoteFinishSeq
-            val earlier = remoteFinishSeqs[sessionId]
             var uiHad = false
-            _uiStateFlow.update {
-                if (it.sessionState.activeSessionId != sessionId) return@update it
-                uiHad = true
-                it.copy(sessionState = it.sessionState.copy(activeSessionId = null))
-            }
-            val engineTook = localEngine.takeActiveSessionIf(sessionId)
-            // Found nothing to take because an earlier finish of it, still in progress, took it: carry
-            // on what that one took (and its epoch), or both writes failing would leave the open
-            // workout active nowhere. The earlier one no longer puts back.
-            remoteFinishSeqs[sessionId] = if (engineTook == null && !uiHad && earlier != null) {
-                RemoteFinishOwner(mySeq, earlier.engineTook, earlier.uiHad, earlier.epoch)
-            } else {
-                RemoteFinishOwner(mySeq, engineTook, uiHad, finishEpoch)
+            var engineTook: LocalWorkoutEngine.TakenSession? = null
+            // Held, taken and (if nothing was taken) released in one step under the engine's state
+            // lock, where a pull reads the workouts in progress: a pull never sees a hold this finish
+            // drops. Nothing here suspends or waits for the database.
+            localEngine.withSessionStateLocked {
+                finishHold = localEngine.holdWorkout(sessionId)
+                localEngine.holdSession(sessionId)
+                sessionHeld = true
+                afterRemoteFinishHoldForTest?.invoke()
+                // Every finish of this session that goes ahead counts, even once it is no longer shown:
+                // a second finish of it (a phone retrying) finds it already taken and must still stop
+                // the first one's put-back. A finish of another session never does.
+                mySeq = ++remoteFinishSeq
+                val earlier = remoteFinishSeqs[sessionId]
+                _uiStateFlow.update {
+                    if (it.sessionState.activeSessionId != sessionId) return@update it
+                    uiHad = true
+                    it.copy(sessionState = it.sessionState.copy(activeSessionId = null))
+                }
+                engineTook = localEngine.takeActiveSessionIf(sessionId)
+                // Found nothing to take because an earlier finish of it, still in progress, took it: carry
+                // on what that one took (and its epoch), or both writes failing would leave the open
+                // workout active nowhere. The earlier one no longer puts back.
+                val owner = if (engineTook == null && !uiHad && earlier != null) {
+                    RemoteFinishOwner(mySeq, earlier.engineTook, earlier.uiHad, earlier.epoch)
+                } else {
+                    RemoteFinishOwner(mySeq, engineTook, uiHad, finishEpoch)
+                }
+                remoteFinishSeqs[sessionId] = owner
+                // Nothing active here was taken (a phone retrying a finish already done, or a workout
+                // active nowhere): nothing to keep safe, so nothing is held. Held, a pull would keep this
+                // kiosk's copy of it over a newer edit from another device and push that copy back.
+                if (owner.engineTook == null && !owner.uiHad) {
+                    finishHold?.release()
+                    finishHold = null
+                    localEngine.releaseSession(sessionId)
+                    sessionHeld = false
+                }
             }
             // The shown workout stops being the active one here, before the engine completes it, so
             // its completion hook will see it as not active and leave the set alone. Finishing it ends
@@ -8317,6 +8414,9 @@ class SwonalRepository(
                 // unfinished, or after the commit but before [onSaved], where putting the session back
                 // would be wrong.
                 withContext(NonCancellable) {
+                    // Once it commits, no hold makes it in progress for a pull any more, this one's
+                    // or another finish's of it (LocalWorkoutEngine.completeSession). History's hold
+                    // stays until the finish ends.
                     localEngine.completeSession(sessionId, onSaved = {
                         saved = true
                         // Saved: no finish of this session puts it back now, even one that carries on
@@ -8336,7 +8436,7 @@ class SwonalRepository(
         } finally {
             // Done with this session: its entry goes, unless a later finish of it holds it now.
             synchronized(telemetryLock) { if (remoteFinishSeqs[sessionId]?.seq == mySeq) remoteFinishSeqs.remove(sessionId) }
-            localEngine.releaseSession(sessionId)
+            if (sessionHeld) localEngine.releaseSession(sessionId)
             finishHold?.release()
         }
     }
@@ -8360,6 +8460,13 @@ class SwonalRepository(
     /** Unit tests only: runs at the start of a failed [completeSessionUnlessLoaded]'s put-back, before any lock. */
     @Volatile
     internal var beforePutBackForTest: (suspend () -> Unit)? = null
+
+    /**
+     * Unit tests only: runs in [completeSessionUnlessLoaded] right after it holds the workout, before
+     * it takes it (under telemetryLock and the engine's state lock).
+     */
+    @Volatile
+    internal var afterRemoteFinishHoldForTest: (() -> Unit)? = null
 
     /** Unit tests only: runs in [completeSessionUnlessLoaded] after its commit, before the engine completes the session. */
     @Volatile
@@ -8451,8 +8558,12 @@ class SwonalRepository(
             disableWeight()
             skipRestTimer()
             // keepLive: the engine already stopped calling it active (above), so a pull may have
-            // deleted it since; finishing brings it back in the same transaction.
-            sessionId?.let { id -> runCatching { localEngine.completeSession(id, keepLive = true) }.getOrNull() }
+            // deleted it since; finishing brings it back in the same transaction, unless another
+            // finish (a phone's) completed it first (see SwonalDatabase.markSessionCompleted).
+            sessionId?.let { id ->
+                beforeFinishCompletionForTest?.invoke()
+                runCatching { localEngine.completeSession(id, keepLive = true) }.getOrNull()
+            }
         } finally {
             finishHold?.release()
             // The routine is cleared now, so a later weight-off frame has no step to auto-log.
@@ -8481,6 +8592,10 @@ class SwonalRepository(
         }
         afterFinishWorkoutForTest?.invoke()
     }
+
+    /** Unit tests only: runs in [finishWorkoutInternal] after it took the workout, before it completes it. */
+    @Volatile
+    internal var beforeFinishCompletionForTest: (suspend () -> Unit)? = null
 
     /** Unit tests only: runs at the end of a finish that went ahead ([finishWorkoutInternal]). */
     @Volatile

@@ -21,6 +21,7 @@ import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.theme.SwonalFonts
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.text.DateFormatSymbols
 import java.text.NumberFormat
@@ -79,6 +80,9 @@ class CalendarTab : HistoryPage {
         /** The load whose month the grid shows; taps are ignored until it matches [loadToken]. */
         private var renderedToken = 0
 
+        /** The local date the last load took as today (outline, future days, month arrows). */
+        private var shownDayKey = 0
+
         init {
             val column = LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
@@ -103,6 +107,8 @@ class CalendarTab : HistoryPage {
             })
             root.addView(scroller.apply { addView(column) })
             load()
+            // Left open past midnight, redraw for the new today; the page scope stops this with the page.
+            host.scope.launch { CalendarGrid.refreshOnNewDay(tz, System::currentTimeMillis, { shownDayKey }) { load() } }
         }
 
         private fun step(months: Int) {
@@ -119,6 +125,7 @@ class CalendarTab : HistoryPage {
             // The old month stays visible (no layout jump) but dimmed and inert until the new one renders.
             grid.alpha = 0.4f
             val now = System.currentTimeMillis()
+            shownDayKey = HistoryCalendar.dayKey(now, tz)
             val anchor = monthAnchorMs ?: now
             val thisMonth = HistoryCalendar.startOfMonth(now, tz)
             val shownMonth = HistoryCalendar.startOfMonth(anchor, tz)
@@ -318,6 +325,21 @@ class CalendarTab : HistoryPage {
 
 /** Month grid layout and text (pure, unit-tested). */
 internal object CalendarGrid {
+    /** How often a shown calendar checks whether the local date has moved on. */
+    const val DAY_CHECK_MS = 60_000L
+
+    /**
+     * Calls [reload] whenever the local date by [clock] differs from the day the calendar was drawn
+     * for ([shownDayKey]), checking every [DAY_CHECK_MS]. Polls the wall clock, so a clock
+     * correction is picked up too. Runs until its scope is cancelled.
+     */
+    suspend fun refreshOnNewDay(tz: TimeZone, clock: () -> Long, shownDayKey: () -> Int, reload: () -> Unit) {
+        while (true) {
+            delay(DAY_CHECK_MS)
+            if (HistoryCalendar.dayKey(clock(), tz) != shownDayKey()) reload()
+        }
+    }
+
     /** The line under the grid: load failure, empty month, or how (or why not) days are shaded. */
     fun footnote(month: CalendarMonth?): String {
         val days = CalendarShading.BASELINE_DAYS

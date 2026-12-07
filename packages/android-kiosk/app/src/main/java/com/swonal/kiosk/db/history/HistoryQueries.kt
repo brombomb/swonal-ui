@@ -1,5 +1,6 @@
 package com.swonal.kiosk.db.history
 
+import androidx.sqlite.SQLiteConnection
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.history.HistoryCalendar
@@ -42,8 +43,12 @@ private val STARTED_AT = utcIso("ws.started_at")
  * lifter has at least one live set in it; the counts are that lifter's sets only. The duration
  * uses every live set in the workout (partners share its clock), per [HistoryRules.workoutTimes].
  */
-suspend fun SwonalDatabase.historyWorkouts(userId: String, fromMs: Long, untilMs: Long): List<WorkoutSummary> = withDb { c ->
-    c.prepare(
+suspend fun SwonalDatabase.historyWorkouts(userId: String, fromMs: Long, untilMs: Long): List<WorkoutSummary> =
+    withDb { c -> historyWorkoutsUnlocked(c, userId, fromMs, untilMs) }
+
+/** [historyWorkouts] on a connection the caller already holds (under dbMutex). */
+internal fun SwonalDatabase.historyWorkoutsUnlocked(c: SQLiteConnection, userId: String, fromMs: Long, untilMs: Long): List<WorkoutSummary> {
+    return c.prepare(
         """
         SELECT ws.id, wt.name, $STARTED_AT, ${utcIso("ws.completed_at")},
                COUNT(*), COALESCE(SUM(sl.reps_completed), 0), COALESCE(SUM(sl.volume_lb), 0.0),
@@ -82,8 +87,12 @@ suspend fun SwonalDatabase.historyWorkouts(userId: String, fromMs: Long, untilMs
 }
 
 /** The lifter's live sets in one workout, in the order they were logged. */
-suspend fun SwonalDatabase.historyWorkoutSets(sessionId: String, userId: String): List<HistorySet> = withDb { c ->
-    c.prepare(
+suspend fun SwonalDatabase.historyWorkoutSets(sessionId: String, userId: String): List<HistorySet> =
+    withDb { c -> historyWorkoutSetsUnlocked(c, sessionId, userId) }
+
+/** [historyWorkoutSets] on a connection the caller already holds (under dbMutex). */
+internal fun SwonalDatabase.historyWorkoutSetsUnlocked(c: SQLiteConnection, sessionId: String, userId: String): List<HistorySet> {
+    return c.prepare(
         """
         SELECT sl.id, sl.session_id, sl.exercise_id, ex.name, ex.muscle_group, ex.accessory,
                sl.set_number, sl.mode, sl.weight_lb, sl.reps_completed, sl.volume_lb, ${utcIso("sl.timestamp")}
@@ -124,8 +133,12 @@ suspend fun SwonalDatabase.historyDailyTotals(userId: String, fromMs: Long, unti
     HistoryRules.totalsByDay(historyWorkouts(userId, fromMs, untilMs), tz)
 
 /** The lifter's set count per display muscle group (see [HistoryRules.displayMuscleGroup]), empty groups left out. */
-suspend fun SwonalDatabase.historySetsPerMuscleGroup(userId: String, fromMs: Long, untilMs: Long): Map<String, Int> = withDb { c ->
-    c.prepare(
+suspend fun SwonalDatabase.historySetsPerMuscleGroup(userId: String, fromMs: Long, untilMs: Long): Map<String, Int> =
+    withDb { c -> historySetsPerMuscleGroupUnlocked(c, userId, fromMs, untilMs) }
+
+/** [historySetsPerMuscleGroup] on a connection the caller already holds (under dbMutex). */
+internal fun SwonalDatabase.historySetsPerMuscleGroupUnlocked(c: SQLiteConnection, userId: String, fromMs: Long, untilMs: Long): Map<String, Int> {
+    return c.prepare(
         """
         SELECT ex.muscle_group, COUNT(*)
         $OWN_SETS

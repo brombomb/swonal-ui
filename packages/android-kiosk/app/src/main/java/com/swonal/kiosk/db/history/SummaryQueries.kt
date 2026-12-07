@@ -1,5 +1,6 @@
 package com.swonal.kiosk.db.history
 
+import androidx.sqlite.SQLiteConnection
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.history.HistoryCalendar
@@ -88,10 +89,13 @@ object SummaryRules {
  * still belong to the lifter (a set re-attributed by a sync pull before the PR log is rebuilt
  * doesn't count for its old lifter, so the PR count agrees with the set totals).
  */
-suspend fun SwonalDatabase.historyPrCount(userId: String, fromMs: Long, untilMs: Long): Int = withDb { c ->
+suspend fun SwonalDatabase.historyPrCount(userId: String, fromMs: Long, untilMs: Long): Int =
+    withDb { c -> historyPrCountUnlocked(c, userId, fromMs, untilMs) }
+
+private fun historyPrCountUnlocked(c: SQLiteConnection, userId: String, fromMs: Long, untilMs: Long): Int {
     // An exercise switched to/from bodyweight is replayed first, like every other PR-log read.
     PrLog.replayMarkedUnlocked(c)
-    c.prepare(
+    return c.prepare(
         """
         SELECT COUNT(*)
         FROM pr_events pe
@@ -110,17 +114,28 @@ suspend fun SwonalDatabase.historyPrCount(userId: String, fromMs: Long, untilMs:
     }
 }
 
-/** Totals, PR count and sets per muscle group for the lifter's workouts started in [fromMs, untilMs). */
-suspend fun SwonalDatabase.historyPeriodStats(userId: String, fromMs: Long, untilMs: Long): PeriodStats {
+/**
+ * Totals, PR count and sets per muscle group for the lifter's workouts started in [fromMs, untilMs),
+ * read under one lock so a sync write can't land between them (Sets and the muscle groups agree).
+ */
+suspend fun SwonalDatabase.historyPeriodStats(userId: String, fromMs: Long, untilMs: Long): PeriodStats =
+    if (untilMs <= fromMs) PeriodStats() else withDb { c -> historyPeriodStatsUnlocked(c, userId, fromMs, untilMs) }
+
+private fun SwonalDatabase.historyPeriodStatsUnlocked(c: SQLiteConnection, userId: String, fromMs: Long, untilMs: Long): PeriodStats {
     if (untilMs <= fromMs) return PeriodStats()
+    val totals = HistoryRules.totalsOf(historyWorkoutsUnlocked(c, userId, fromMs, untilMs))
+    afterSummaryTotalsForTest?.invoke()
     return PeriodStats(
-        totals = historyTotals(userId, fromMs, untilMs),
-        prs = historyPrCount(userId, fromMs, untilMs),
-        setsPerGroup = historySetsPerMuscleGroup(userId, fromMs, untilMs)
+        totals = totals,
+        prs = historyPrCountUnlocked(c, userId, fromMs, untilMs),
+        setsPerGroup = historySetsPerMuscleGroupUnlocked(c, userId, fromMs, untilMs)
     )
 }
 
-/** [period]'s summary for the lifter and the previous period's, compared per [SummaryRules.window]. */
+/**
+ * [period]'s summary for the lifter and the previous period's, compared per [SummaryRules.window].
+ * Both periods are read under one lock, so the comparison is from one state of the database.
+ */
 suspend fun SwonalDatabase.historyPeriodSummary(
     userId: String,
     period: HistoryCalendar.Period,
@@ -128,12 +143,18 @@ suspend fun SwonalDatabase.historyPeriodSummary(
     tz: TimeZone
 ): PeriodSummary {
     val w = SummaryRules.window(period, nowMs, tz)
-    return PeriodSummary(
-        period = period,
-        window = w,
-        current = historyPeriodStats(userId, w.currentFromMs, w.currentUntilMs),
-        previous = historyPeriodStats(userId, w.previousFromMs, w.previousUntilMs)
-    )
+    // Both windows empty (the period's very first instant): nothing to read, so don't wait for the lock.
+    if (w.currentUntilMs <= w.currentFromMs && w.previousUntilMs <= w.previousFromMs) {
+        return PeriodSummary(period, w, PeriodStats(), PeriodStats())
+    }
+    return withDb { c ->
+        PeriodSummary(
+            period = period,
+            window = w,
+            current = historyPeriodStatsUnlocked(c, userId, w.currentFromMs, w.currentUntilMs),
+            previous = historyPeriodStatsUnlocked(c, userId, w.previousFromMs, w.previousUntilMs)
+        )
+    }
 }
 
 /**

@@ -291,8 +291,10 @@ suspend fun SwonalDatabase.exerciseHistoryWorkouts(
     val setsBySession = HashMap<String, MutableList<ExerciseHistoryRules.SetRow>>()
     if (page.isNotEmpty()) {
         val marks = page.joinToString(",") { "?" }
+        // Oldest set first (by instant, then id, as the PR log replays them), so bestSet's earliest-wins tie holds.
         c.prepare(
-            "SELECT sl.session_id, sl.weight_lb, sl.reps_completed, sl.mode $LIFTER_SETS AND sl.exercise_id = ? AND sl.session_id IN ($marks)"
+            "SELECT sl.session_id, sl.weight_lb, sl.reps_completed, sl.mode $LIFTER_SETS AND sl.exercise_id = ? AND sl.session_id IN ($marks) " +
+                "ORDER BY COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', sl.timestamp), sl.timestamp), sl.id"
         ).useStmt { s ->
             s.bindText(1, userId)
             s.bindText(2, exerciseId)

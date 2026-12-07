@@ -6,6 +6,9 @@ import org.junit.jupiter.api.Test
 import com.swonal.kiosk.db.history.CalendarDay
 import com.swonal.kiosk.db.history.CalendarMonth
 import com.swonal.kiosk.db.history.CalendarShading
+import com.swonal.kiosk.history.HistoryCalendar
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
@@ -54,5 +57,41 @@ class CalendarGridTest {
     @Test
     fun `leap February has 29 days`() {
         assertEquals(20280229, CalendarGrid.cells(monthStart(2028, 2), ny, Calendar.MONDAY).filterNotNull().last())
+    }
+
+    @Test
+    fun `the calendar redraws once when the local date changes`() = runTest {
+        val beforeMidnight = Calendar.getInstance(ny, Locale.US).apply { clear(); set(2026, 11, 31, 23, 59, 30) }.timeInMillis
+        var nowMs = beforeMidnight
+        var shownDay = HistoryCalendar.dayKey(nowMs, ny)
+        var reloads = 0
+        backgroundScope.launch {
+            CalendarGrid.refreshOnNewDay(ny, { nowMs }, { shownDay }) { reloads++; shownDay = HistoryCalendar.dayKey(nowMs, ny) }
+        }
+
+        testScheduler.advanceTimeBy(CalendarGrid.DAY_CHECK_MS * 3)
+        assertEquals(0, reloads, "same day: nothing to redraw")
+
+        nowMs = beforeMidnight + 60_000 // 00:00:30 on January 1st: new day, new month
+        testScheduler.advanceTimeBy(CalendarGrid.DAY_CHECK_MS + 1)
+        assertEquals(1, reloads)
+        assertEquals(20270101, shownDay)
+
+        testScheduler.advanceTimeBy(CalendarGrid.DAY_CHECK_MS * 5)
+        assertEquals(1, reloads, "already showing the new day")
+    }
+
+    @Test
+    fun `a calendar already redrawn for the new day isn't redrawn again`() = runTest {
+        val beforeMidnight = Calendar.getInstance(ny, Locale.US).apply { clear(); set(2026, 11, 4, 23, 59, 30) }.timeInMillis
+        var nowMs = beforeMidnight
+        var shownDay = HistoryCalendar.dayKey(nowMs, ny)
+        var reloads = 0
+        backgroundScope.launch { CalendarGrid.refreshOnNewDay(ny, { nowMs }, { shownDay }) { reloads++ } }
+
+        nowMs = beforeMidnight + 60_000
+        shownDay = HistoryCalendar.dayKey(nowMs, ny) // e.g. Today was tapped after midnight
+        testScheduler.advanceTimeBy(CalendarGrid.DAY_CHECK_MS * 3)
+        assertEquals(0, reloads)
     }
 }
