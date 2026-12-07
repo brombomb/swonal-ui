@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.27.0](https://github.com/brombomb/swonal-ui/compare/v2.26.1...v2.27.0) (2026-12-07)
+
+
+### New Features
+
+* **wear-mobile:** auto-update with BSDIFF40 deltas, matching Wear APK push, and Find Tonal rescan ([#226](https://github.com/brombomb/swonal-ui/issues/226)) ([e413d1e](https://github.com/brombomb/swonal-ui/commit/e413d1e6661d1daafaf1d44c8c943fb44b3c84ab))
+
 ## [2.26.1](https://github.com/brombomb/swonal-ui/compare/v2.26.0...v2.26.1) (2026-12-07)
 
 
