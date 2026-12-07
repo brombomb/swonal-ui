@@ -9,6 +9,8 @@ import com.swonal.kiosk.model.AppStateResponse
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.AuthStatus
 import com.swonal.kiosk.model.AutoCompleteSetTimer
+import com.swonal.kiosk.model.RestTimerPrefs
+import com.swonal.kiosk.model.RestTimerSettings
 import com.swonal.kiosk.model.Exercise
 import com.swonal.kiosk.model.ExercisePref
 import com.swonal.kiosk.model.OverloadSuggestion
@@ -24,6 +26,7 @@ import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.model.User
 import com.swonal.kiosk.model.WorkoutBlock
+import com.swonal.kiosk.heartrate.HeartRateSummary
 import com.swonal.kiosk.model.WorkoutSession
 import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.model.ArchivedFilter
@@ -74,7 +77,9 @@ class LocalWorkoutEngine(
      */
     private val daemonSetLifterWeight: ((userId: String, weightLb: Double, profile: String, modifierPct: Int, stillValid: () -> Boolean) -> Unit)? = null,
     /** The clock [queueTemplate] stamps queuedAt from; tests fix it. */
-    private val queuedAtClockMs: () -> Long = { System.currentTimeMillis() }
+    private val queuedAtClockMs: () -> Long = { System.currentTimeMillis() },
+    /** Optional supplier returning (userId, HeartRateSummary) for a completing session. */
+    private val heartRateForSession: (String) -> Pair<String, HeartRateSummary>? = { null }
 ) {
     private val stateLock = Any()
     /**
@@ -382,6 +387,29 @@ class LocalWorkoutEngine(
     suspend fun setAutoCompleteTimerSec(userId: String, seconds: Int): Int {
         val normalized = AutoCompleteSetTimer.normalizeSeconds(seconds)
         db.setSetting(SETTING_AUTO_COMPLETE_TIMER_PREFIX + userId, normalized.toString())
+        return normalized
+    }
+
+    /** Per-profile rest-timer preferences (On with a 60 s default when never set). Device-local setting. */
+    suspend fun getRestTimerPrefs(userId: String): RestTimerPrefs = RestTimerPrefs(
+        enabled = RestTimerSettings.parseEnabled(db.getSetting(SETTING_REST_TIMER_ENABLED_PREFIX + userId)),
+        defaultSec = RestTimerSettings.parseDefaultSec(db.getSetting(SETTING_DEFAULT_REST_SEC_PREFIX + userId))
+    )
+
+    /**
+     * Saves [userId]'s Rest Timer On / Off only: their Default Rest is left as stored. Each setting
+     * is saved on its own, so changing one never writes the other from a value shown before it
+     * was read (or after a read failed).
+     */
+    suspend fun setRestTimerEnabled(userId: String, enabled: Boolean): Boolean {
+        db.setSetting(SETTING_REST_TIMER_ENABLED_PREFIX + userId, if (enabled) "1" else "0")
+        return enabled
+    }
+
+    /** Saves [userId]'s Default Rest only (clamped to 0–600 s) and returns what was stored. */
+    suspend fun setDefaultRestSec(userId: String, seconds: Int): Int {
+        val normalized = RestTimerSettings.normalizeSeconds(seconds)
+        db.setSetting(SETTING_DEFAULT_REST_SEC_PREFIX + userId, normalized.toString())
         return normalized
     }
 
@@ -724,7 +752,12 @@ class LocalWorkoutEngine(
         weightLb: Double,
         repsCompleted: Int,
         rpe: Double? = null,
-        restSeconds: Int = 60,
+        /**
+         * The routine step's rest, or null for none (Free Lift, or a remote client that sent none):
+         * then the lifter's Default Rest applies. Nothing starts while the lifter's rest timer is
+         * Off ([RestTimerSettings.restAfterSet]).
+         */
+        restSeconds: Int? = null,
         remote: Boolean = false,
         resetReps: () -> Unit = daemonResetReps,
         partnerWeightStillValid: () -> Boolean = { true },
@@ -746,6 +779,18 @@ class LocalWorkoutEngine(
             throw IllegalArgumentException("Unknown userId for this set")
         }
         val lifterUserId = explicitUserId ?: omittedSetLifter(sessionId, state)
+        // The set's lifter's rest-timer setting, read now and not after the insert: between the
+        // insert and a local log's Work-In rotation and rep reset below nothing suspends (but a test
+        // hook), so no other change can land in between. The insert saves the set for this same
+        // lifter (the one named or active, else the session's owner). Unreadable: On with the 60 s
+        // default, so the step's rest or today's 60 s Free Lift rest.
+        val restPrefs = try {
+            (lifterUserId ?: db.getSessionOwnerId(sessionId))?.let { getRestTimerPrefs(it) } ?: RestTimerPrefs()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            RestTimerPrefs()
+        }
 
         val outcome = db.insertSetAndEvaluatePr(
             sessionId = sessionId,
@@ -763,8 +808,11 @@ class LocalWorkoutEngine(
         ) ?: throw IllegalArgumentException("Workout session not found: $sessionId")
         val effectiveUserId = outcome.setLog.userId
 
-        if (restSeconds > 0) {
-            startRestTimerSeconds(restSeconds)
+        // The logged lifter's rest-timer setting (read before the insert) decides: Off = none, Free
+        // Lift = their default. Only the on-screen countdown; nothing here reaches the motor.
+        val rest = RestTimerSettings.restAfterSet(restPrefs, restSeconds)
+        if (rest > 0) {
+            startRestTimerSeconds(rest)
         }
 
         // Partner "Work In" rotation matching server-app/apiRoutes.ts:514-553
@@ -953,9 +1001,14 @@ class LocalWorkoutEngine(
      * device and pushes it back.
      */
     suspend fun completeSession(sessionId: String, keepLive: Boolean = false, onSaved: () -> Unit = {}): WorkoutSession? {
-        val completed = db.markSessionCompleted(sessionId, keepLive, onCommitted = {
-            synchronized(stateLock) { if (sessionId in heldSessionIds) completedHeldIds += sessionId }
-        }) ?: run {
+        val completed = db.markSessionCompleted(
+            sessionId = sessionId,
+            keepLive = keepLive,
+            heartRate = heartRateForSession(sessionId),
+            onCommitted = {
+                synchronized(stateLock) { if (sessionId in heldSessionIds) completedHeldIds += sessionId }
+            }
+        ) ?: run {
             // Missing or deleted: nothing to finish and no completion event or hook, but a stale
             // reference to it as the active workout is still dropped, and its current set with it.
             // Whether it was active is read in the same locked step as the clear, as below.
@@ -1305,6 +1358,8 @@ class LocalWorkoutEngine(
         const val SETTING_SYNC_CURSOR_MS = "last_sync_cursor_ms"
         const val SETTING_INITIAL_SERVER_IMPORT_DONE = "initial_server_import_done"
         const val SETTING_AUTO_COMPLETE_TIMER_PREFIX = "auto_complete_set_timer_sec:"
+        const val SETTING_REST_TIMER_ENABLED_PREFIX = "rest_timer_enabled:"
+        const val SETTING_DEFAULT_REST_SEC_PREFIX = "default_rest_sec:"
         const val MAX_EXERCISE_NOTES_LENGTH = 500
         const val SETTING_PREFERRED_ACCESSORY_PREFIX = "preferred_accessory:"
     }

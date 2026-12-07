@@ -445,6 +445,9 @@ class EmbeddedSwonalServerTest {
                 assertEquals(201, r.code)
                 sessId = SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject["id"]!!.jsonPrimitive.content
             }
+            // No rest sent (a Companion Free Lift set): the lifter's Default Rest starts.
+            runBlocking { repo.localEngine.setDefaultRestSec("u-alex", 25) }
+            val beforeFreeSet = System.currentTimeMillis()
             http.newCall(
                 Request.Builder().url("$baseUrl/api/sessions/$sessId/sets")
                     .post("""{"exerciseId":"ex-bench","setNumber":1,"weightLb":135,"repsCompleted":8}""".toRequestBody(jsonType))
@@ -455,6 +458,15 @@ class EmbeddedSwonalServerTest {
                 val setLog = SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject["setLog"]!!.jsonObject
                 assertEquals(JsonNull, setLog["targetReps"])
             }
+            val afterFreeSet = System.currentTimeMillis()
+            val freeRestEndsAt = repo.localEngine.getSessionState().restTimerEndsAt
+            assertNotNull(freeRestEndsAt, "the Default Rest started")
+            // Started while the request ran: 25 s from some moment between the two clock reads.
+            assertTrue(
+                freeRestEndsAt!! in (beforeFreeSet + 25_000L)..(afterFreeSet + 25_000L),
+                "a 25 s rest (ends ${freeRestEndsAt - beforeFreeSet} ms after the request started)"
+            )
+            runBlocking { repo.localEngine.setDefaultRestSec("u-alex", 60) }
             // A routine set carries its plan (web kiosk / companion through the embedded server).
             http.newCall(
                 Request.Builder().url("$baseUrl/api/sessions/$sessId/sets")

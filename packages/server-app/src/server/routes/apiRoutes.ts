@@ -25,10 +25,18 @@ import {
 import { aiCoachService } from '../services/aiCoach';
 import { computeOverloadSuggestion, OVERLOAD_RECENT_SET_COUNT } from '../services/overloadSuggestion';
 import {
+  DEFAULT_MAX_HR_BPM,
+  heartRateZonesFromMaxHr,
+  LiveHeartRateStore,
+  parseHeartRateSummaryJson,
+} from '../services/heartRate';
+import {
   getDemoPipEnabled,
   getEffectivePublicBaseUrl,
+  getExperimentalModesEnabled,
   getPublicUrlOverride,
   setDemoPipEnabled,
+  setExperimentalModesEnabled,
   setPublicUrlOverride,
 } from '../services/runtimeSettings';
 import { homeAssistantBus } from '../integrations/homeAssistantBus';
@@ -65,6 +73,7 @@ export interface DaemonCommandSender {
   isDaemonConnected: () => boolean;
   /** Fail-safe WEIGHT OFF (daemon socket and loopback HTTP), sent before an active workout ends abnormally. */
   disableResistance: () => Promise<boolean>;
+  updateExperimentalModes?: (enabled: boolean) => Promise<{ ok: boolean; enabled: boolean }>;
 }
 
 const UserBaseSchema = z.object({
@@ -130,7 +139,23 @@ const LogSetSchema = z.object({
   userId: z.string().uuid().optional(),
   exerciseId: z.string().uuid(),
   setNumber: z.number().int().min(1),
-  mode: z.enum(['standard', 'eccentric', 'chains', 'spotter', 'burnout', 'smart_flex']).default('standard'),
+  mode: z
+    .enum([
+      'standard',
+      'eccentric',
+      'chains',
+      'spotter',
+      'burnout',
+      'smart_flex',
+      'bell_eccentric',
+      'reverse_chains_eccentric',
+      'chains_eccentric',
+      'quadratic_eccentric',
+      'perturbation',
+      'reverse_chains',
+      'eccentric_reduction',
+    ])
+    .default('standard'),
   modifierPct: z.number().int().min(0).max(100).default(0),
   weightLb: z.number().min(MIN_WEIGHT_LB).max(MAX_WEIGHT_LB),
   repsCompleted: z.number().int().min(0).max(500),
@@ -194,8 +219,12 @@ function jsonReferencesExercise(
   return blocksReferenceExercise(blocks, exerciseId, () => jsonMentions(parsed, exerciseId));
 }
 
-export function createApiRouter(bridge: DaemonCommandSender): Router {
+export function createApiRouter(
+  bridge: DaemonCommandSender,
+  liveHeartRateStore?: LiveHeartRateStore
+): Router {
   const router = Router();
+  const liveHeartRate = liveHeartRateStore ?? new LiveHeartRateStore();
 
   router.get('/health', (_req, res) => {
     res.json({
@@ -239,6 +268,7 @@ const PUBLIC_USER_SELECT = {
       res.json({
         sessionState: sessionCoordinator.getState(),
         daemonConnected: bridge.isDaemonConnected(),
+        experimentalModesEnabled: getExperimentalModesEnabled(),
         users,
         exercises,
         templates: templates.map((t) => ({
@@ -246,10 +276,52 @@ const PUBLIC_USER_SELECT = {
           blocks: JSON.parse(t.blocksJson),
           scheduleDays: parseScheduleDays(t.scheduleDays),
         })),
+        heartRate: liveHeartRate.getFresh(),
       });
     } catch (err) {
       next(err);
     }
+  });
+
+  // Live Heart Rate Ingest & Query (for wearables / companion bridges)
+  const HeartRateIngestSchema = z.object({
+    bpm: z.number().min(25).max(250),
+    source: z.string().trim().max(32).optional(),
+    sensorName: z.string().trim().max(80).nullable().optional(),
+    userId: z.string().trim().max(120).nullable().optional(),
+    maxHr: z.number().int().min(110).max(230).optional(),
+  });
+
+  router.get('/heart-rate', (_req, res) => {
+    res.json({
+      heartRate: liveHeartRate.getFresh(),
+      zones: liveHeartRate.getFreshZones(),
+    });
+  });
+
+  router.post('/heart-rate', (req, res, next) => {
+    try {
+      const parsed = HeartRateIngestSchema.parse(req.body);
+      const snapshot = liveHeartRate.record(parsed.bpm, {
+        source: parsed.source ?? 'api',
+        sensorName: parsed.sensorName ?? null,
+        userId: parsed.userId ?? sessionCoordinator.getState().activeUserId ?? null,
+        maxHr: parsed.maxHr,
+      });
+      if (!snapshot) {
+        return res.status(400).json({ error: 'Invalid bpm (must be 25..250)' });
+      }
+      bridge.broadcastToClients({ type: 'heart_rate', heartRate: snapshot });
+      res.json({ ok: true, heartRate: snapshot });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  router.delete('/heart-rate', (_req, res) => {
+    liveHeartRate.clear();
+    bridge.broadcastToClients({ type: 'heart_rate', heartRate: null });
+    res.json({ ok: true });
   });
 
   // Users
@@ -855,7 +927,12 @@ const PUBLIC_USER_SELECT = {
           },
         },
       });
-      res.json(sessions);
+      res.json(
+        sessions.map((s) => ({
+          ...s,
+          heartRateSummary: parseHeartRateSummaryJson(s.heartRateSummaryJson),
+        }))
+      );
     } catch (err) {
       next(err);
     }
@@ -1415,6 +1492,33 @@ const PUBLIC_USER_SELECT = {
           })),
         })),
       });
+    } catch (err) {
+      next(err);
+    }
+  });
+
+  // Experimental Tonal V1 Firmware ROM Modes opt-in
+  router.get('/admin/experimental-modes', (_req, res) => {
+    res.json({ enabled: getExperimentalModesEnabled() });
+  });
+
+  router.post('/admin/experimental-modes', async (req, res, next) => {
+    try {
+      const parsed = z.object({ enabled: z.boolean() }).parse(req.body);
+      if (bridge.updateExperimentalModes) {
+        const result = await bridge.updateExperimentalModes(parsed.enabled);
+        if (!result.ok) {
+          return res.status(502).json({
+            ok: false,
+            enabled: result.enabled,
+            error: 'Motor daemon did not accept the experimental modes update',
+          });
+        }
+        return res.json({ ok: true, enabled: result.enabled });
+      }
+      const enabled = setExperimentalModesEnabled(parsed.enabled);
+      bridge.broadcastToClients({ type: 'experimental_modes_updated', enabled });
+      res.json({ ok: true, enabled });
     } catch (err) {
       next(err);
     }
