@@ -55,11 +55,20 @@ import java.util.TimeZone
 object StreakFlame {
 
     /**
-     * What the streak depends on: the lifter and their week start (null = region default), which the
-     * read uses; [setsLogged] and [day] only trigger a fresh read. [setsLogged] also moves after History edits,
-     * deletes and Undo, and after sync pulls (the repository bumps it).
+     * What the streak depends on. The read uses the lifter, their week start (null = region default)
+     * and the time zone [tzId]; [setsLogged] and [day] only trigger a fresh read. [setsLogged] also
+     * moves after History edits, deletes and Undo, and after sync pulls (the repository bumps it).
      */
-    internal data class Key(val lifterId: String, val weekStart: Int?, val setsLogged: Long, val day: Int)
+    internal data class Key(
+        val lifterId: String,
+        val weekStart: Int?,
+        val setsLogged: Long,
+        val day: Int,
+        val tzId: String
+    )
+
+    /** The local day key [day] in the time zone [tzId]; a new zone on the same date is a new tick. */
+    internal data class DayTick(val day: Int, val tzId: String)
 
     /** A streak to show for [lifterId] (weeks ≥ 1). */
     internal data class Shown(val lifterId: String, val weeks: Int)
@@ -73,8 +82,9 @@ object StreakFlame {
     private const val MARGIN_START_DP = 8
     private const val TEXT_SP = 12f
 
-    internal fun keyOf(activeUser: User?, setsLogged: Long, day: Int, enabled: Boolean): Key? =
-        if (!enabled || activeUser == null) null else Key(activeUser.id, activeUser.weekStart, setsLogged, day)
+    internal fun keyOf(activeUser: User?, setsLogged: Long, tick: DayTick, enabled: Boolean): Key? =
+        if (!enabled || activeUser == null) null
+        else Key(activeUser.id, activeUser.weekStart, setsLogged, tick.day, tick.tzId)
 
     internal fun label(weeks: Int): String = weeks.toString()
 
@@ -100,15 +110,18 @@ object StreakFlame {
         return (midnight - nowMs).coerceIn(MIN_TICK_MS, HOUR_MS)
     }
 
-    /** The local day key, again after each local midnight (re-checked at least hourly). */
+    /**
+     * The local day and time zone, again after each local midnight and after a zone change (both
+     * picked up within the hour). Repeats of the same day and zone are dropped.
+     */
     internal fun dayTicks(
         now: () -> Long = { System.currentTimeMillis() },
         zone: () -> TimeZone = { TimeZone.getDefault() }
-    ): Flow<Int> = flow {
+    ): Flow<DayTick> = flow {
         while (true) {
             val nowMs = now()
             val tz = zone()
-            emit(HistoryCalendar.dayKey(nowMs, tz))
+            emit(DayTick(HistoryCalendar.dayKey(nowMs, tz), tz.id))
             delay(nextTickDelayMs(nowMs, tz))
         }
     }.distinctUntilChanged()
@@ -130,7 +143,7 @@ object StreakFlame {
     }
 
     /**
-     * The flame for each change of lifter, week start, logged-set count, local day or the switch.
+     * The flame for each change of lifter, week start, logged-set count, local day, time zone or the switch.
      * Another lifter (or the switch going off) clears it at once, before the new read returns; a
      * refresh for the same lifter keeps the flame until the new value arrives. A new key cancels
      * the running read without waiting for it; collected on one thread (the main thread), a
@@ -180,21 +193,25 @@ object StreakFlame {
         val enabled = rechecks(activity).onStart { emit(Unit) }.map { awardsEnabled(prefs) }
         val keys = keys(uiState.map { it.activeUser }, setsLogged, dayTicks(), enabled)
         return keyStreaks(keys, initiallyShownFor = stateOf(container).shown?.lifterId) { key ->
-            currentWeeks(db, key.lifterId, key.weekStart, System.currentTimeMillis(), TimeZone.getDefault())
+            read(db, key, System.currentTimeMillis())
         }
     }
 
+    /** The streak for [key], in the key's own time zone, so the key and the read always agree. */
+    internal suspend fun read(db: SwonalDatabase, key: Key, nowMs: Long): Int =
+        currentWeeks(db, key.lifterId, key.weekStart, nowMs, TimeZone.getTimeZone(key.tzId))
+
     /**
-     * The keys from the active lifter, logged-set count, local day and switch. Only the lifter's id
-     * and week start count (other profile edits don't re-read), and only a flip of the switch.
+     * The keys from the active lifter, logged-set count, local day and zone, and switch. Only the
+     * lifter's id and week start count (other profile edits don't re-read), and only a flip of the switch.
      */
-    internal fun keys(lifter: Flow<User?>, setsLogged: Flow<Long>, days: Flow<Int>, enabled: Flow<Boolean>): Flow<Key?> =
+    internal fun keys(lifter: Flow<User?>, setsLogged: Flow<Long>, days: Flow<DayTick>, enabled: Flow<Boolean>): Flow<Key?> =
         combine(
             lifter.distinctUntilChanged { a, b -> a?.id == b?.id && a?.weekStart == b?.weekStart },
             setsLogged,
             days,
             enabled.distinctUntilChanged()
-        ) { user, n, day, on -> keyOf(user, n, day, on) }.distinctUntilChanged()
+        ) { user, n, tick, on -> keyOf(user, n, tick, on) }.distinctUntilChanged()
 
     /**
      * The one place the flame's gate is read: awards (this streak flame included) show only in the

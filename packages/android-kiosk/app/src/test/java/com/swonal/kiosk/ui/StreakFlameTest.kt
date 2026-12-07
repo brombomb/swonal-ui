@@ -41,24 +41,29 @@ class StreakFlameTest {
     /** 2026-12-04T15:00:00Z, a Friday. */
     private val t0 = 1_796_396_400_000L
 
-    private fun key(user: String, sets: Long = 0, day: Int = 20261204) = StreakFlame.Key(user, null, sets, day)
+    private fun key(user: String, sets: Long = 0, day: Int = 20261204) = StreakFlame.Key(user, null, sets, day, "UTC")
+
+    private fun tick(day: Int, tzId: String = "UTC") = StreakFlame.DayTick(day, tzId)
 
     // --- Key, label, colors -------------------------------------------------------------------
 
     @Test
     fun `no key while the switch is off or nobody is active`() {
         val alex = User(id = "alex", name = "Alex", weekStart = Calendar.MONDAY)
-        assertNull(StreakFlame.keyOf(alex, 3, 20261204, enabled = false))
-        assertNull(StreakFlame.keyOf(null, 3, 20261204, enabled = true))
-        assertEquals(StreakFlame.Key("alex", Calendar.MONDAY, 3, 20261204), StreakFlame.keyOf(alex, 3, 20261204, enabled = true))
+        assertNull(StreakFlame.keyOf(alex, 3, tick(20261204), enabled = false))
+        assertNull(StreakFlame.keyOf(null, 3, tick(20261204), enabled = true))
+        assertEquals(
+            StreakFlame.Key("alex", Calendar.MONDAY, 3, 20261204, "America/New_York"),
+            StreakFlame.keyOf(alex, 3, tick(20261204, "America/New_York"), enabled = true)
+        )
     }
 
     @Test
-    fun `a new read only for the lifter, their week start, a logged set, a new day or a switch flip`() = runTest(UnconfinedTestDispatcher()) {
+    fun `a new read only for the lifter, their week start, a logged set, a new day or zone, or a switch flip`() = runTest(UnconfinedTestDispatcher()) {
         val alex = User(id = "alex", name = "Alex", weekStart = Calendar.MONDAY)
         val lifter = MutableStateFlow<User?>(alex)
         val sets = MutableStateFlow(0L)
-        val days = MutableStateFlow(20261204)
+        val days = MutableSharedFlow<StreakFlame.DayTick>(replay = 1).apply { tryEmit(tick(20261204)) }
         val enabled = MutableSharedFlow<Boolean>(replay = 1).apply { tryEmit(true) }
         val keys = mutableListOf<StreakFlame.Key?>()
         val job = launch { StreakFlame.keys(lifter, sets, days, enabled).collect { keys += it } }
@@ -66,21 +71,25 @@ class StreakFlameTest {
         lifter.value = alex.copy(name = "Alex B", accentColor = "#FF0000") // other profile edits: no read
         enabled.emit(true) // the switch re-read but not flipped: no read
         assertEquals(listOf<StreakFlame.Key?>(key("alex").copy(weekStart = Calendar.MONDAY)), keys)
+        days.emit(tick(20261204)) // the hourly check, same day and zone: no read
+        assertEquals(1, keys.size)
 
         lifter.value = alex.copy(weekStart = Calendar.SUNDAY)
         sets.value = 1
-        days.value = 20261205
+        days.emit(tick(20261205))
+        days.emit(tick(20261205, "America/New_York")) // same date, new zone: a new read
         enabled.emit(false)
         lifter.value = User(id = "taylor", name = "Taylor") // ignored while off
         enabled.emit(true)
         assertEquals(
             listOf(
-                StreakFlame.Key("alex", Calendar.MONDAY, 0, 20261204),
-                StreakFlame.Key("alex", Calendar.SUNDAY, 0, 20261204),
-                StreakFlame.Key("alex", Calendar.SUNDAY, 1, 20261204),
-                StreakFlame.Key("alex", Calendar.SUNDAY, 1, 20261205),
+                StreakFlame.Key("alex", Calendar.MONDAY, 0, 20261204, "UTC"),
+                StreakFlame.Key("alex", Calendar.SUNDAY, 0, 20261204, "UTC"),
+                StreakFlame.Key("alex", Calendar.SUNDAY, 1, 20261204, "UTC"),
+                StreakFlame.Key("alex", Calendar.SUNDAY, 1, 20261205, "UTC"),
+                StreakFlame.Key("alex", Calendar.SUNDAY, 1, 20261205, "America/New_York"),
                 null,
-                StreakFlame.Key("taylor", null, 1, 20261205)
+                StreakFlame.Key("taylor", null, 1, 20261205, "America/New_York")
             ),
             keys
         )
@@ -164,29 +173,40 @@ class StreakFlameTest {
     }
 
     @Test
-    fun `the day rolls over at local midnight and a clock jump shows within the hour`() = runTest(UnconfinedTestDispatcher()) {
+    fun `the day rolls over at local midnight, and a clock jump or zone change shows within the hour`() = runTest(UnconfinedTestDispatcher()) {
         var jump = 0L
+        var zone = utc
         val start = t0 + 8 * hourMs + 30 * minuteMs // Fri Dec 4, 23:30 UTC
-        val days = mutableListOf<Int>()
+        val ticks = mutableListOf<StreakFlame.DayTick>()
         val job = launch {
-            StreakFlame.dayTicks(now = { start + testScheduler.currentTime + jump }, zone = { utc }).collect { days += it }
+            StreakFlame.dayTicks(now = { start + testScheduler.currentTime + jump }, zone = { zone }).collect { ticks += it }
         }
-        assertEquals(listOf(20261204), days)
+        assertEquals(listOf(tick(20261204)), ticks)
         advanceTimeBy(30 * minuteMs - 1)
         runCurrent()
-        assertEquals(listOf(20261204), days)
+        assertEquals(listOf(tick(20261204)), ticks)
         advanceTimeBy(1)
         runCurrent()
-        assertEquals(listOf(20261204, 20261205), days)
+        assertEquals(listOf(tick(20261204), tick(20261205)), ticks)
 
         // The wall clock jumps three days ahead (it was set by hand): picked up by the next hourly check.
         jump = 3 * dayMs
         advanceTimeBy(hourMs - 1)
         runCurrent()
-        assertEquals(listOf(20261204, 20261205), days)
+        assertEquals(2, ticks.size)
         advanceTimeBy(1)
         runCurrent()
-        assertEquals(listOf(20261204, 20261205, 20261208), days)
+        assertEquals(tick(20261208), ticks.last())
+
+        // The kiosk moves to London (UTC+0 in December): same date, new zone, picked up within the hour.
+        zone = TimeZone.getTimeZone("Europe/London")
+        advanceTimeBy(hourMs)
+        runCurrent()
+        assertEquals(tick(20261208, "Europe/London"), ticks.last())
+        // Later hourly checks on the same day and zone add nothing.
+        advanceTimeBy(hourMs)
+        runCurrent()
+        assertEquals(listOf(tick(20261204), tick(20261205), tick(20261208), tick(20261208, "Europe/London")), ticks)
         job.cancel()
     }
 
@@ -325,12 +345,13 @@ class StreakFlameTest {
     }
 
     @Test
-    fun `reads History's current weekly streak for the lifter and their week start`() = runBlocking {
+    fun `reads History's current weekly streak for the lifter, their week start and the key's zone`() = runBlocking {
         val db = SwonalDatabase(":memory:")
         try {
             val alex = db.createUser("Alex", weekStart = Calendar.MONDAY).id
             val taylor = db.createUser("Taylor", weekStart = Calendar.MONDAY).id
             val sam = db.createUser("Sam", weekStart = Calendar.MONDAY).id
+            val riley = db.createUser("Riley", weekStart = Calendar.MONDAY).id
             val press = db.createExercise("Flame Press", "Chest").id
             suspend fun exec(sql: String) = db.withDb { it.execSQL(sql) }
             suspend fun workout(id: String, lifter: String, startedAt: String) {
@@ -349,11 +370,17 @@ class StreakFlameTest {
             workout("t1", taylor, "2026-11-30T10:00:00-05:00")
             // Sam: one workout three weeks ago; the run is over (longest 1, current 0).
             workout("s0", sam, IsoTime.formatUtc(t0 - 21 * dayMs))
+            // Riley: Wed Nov 25 and Mon Nov 30 01:00Z, which is still Sunday Nov 29 in New York.
+            workout("r0", riley, "2026-11-25T15:00:00.000Z")
+            workout("r1", riley, "2026-11-30T01:00:00.000Z")
 
             assertEquals(3, StreakFlame.currentWeeks(db, alex, Calendar.MONDAY, t0, ny))
             assertEquals(2, StreakFlame.currentWeeks(db, taylor, Calendar.MONDAY, t0, ny))
             assertEquals(1, StreakFlame.currentWeeks(db, taylor, Calendar.SUNDAY, t0, ny))
             assertEquals(0, StreakFlame.currentWeeks(db, sam, Calendar.MONDAY, t0, ny))
+            // A key reads in its own zone: Monday weeks, UTC → this week and last (2); New York → last week only (1).
+            assertEquals(2, StreakFlame.read(db, StreakFlame.Key(riley, Calendar.MONDAY, 0, 20261204, "UTC"), t0))
+            assertEquals(1, StreakFlame.read(db, StreakFlame.Key(riley, Calendar.MONDAY, 0, 20261204, "America/New_York"), t0))
         } finally {
             db.close()
         }
@@ -395,6 +422,9 @@ class StreakFlameTest {
             Regex("""withContext\(Dispatchers\.IO\) \{\s*db\.historyWeeklyStreakFor\(lifterId, nowMs, tz, HistoryCalendar\.resolveWeekStart\(weekStart\)\)\.current\s*}""")
                 .containsMatchIn(flame)
         )
+        // The read uses the key's zone; the device default is only sampled by the day tick.
+        assertTrue("TimeZone.getTimeZone(key.tzId)" in flame)
+        assertEquals(1, Regex("""TimeZone\.getDefault\(\)""").findAll(flame).count())
         assertTrue(Regex("""catch \(e: CancellationException\) \{\s*throw e\s*}""").containsMatchIn(flame))
         // The switch is re-read on resume and when a dialog such as Settings closes.
         assertTrue("onFragmentDetached" in flame && "Lifecycle.Event.ON_RESUME" in flame)

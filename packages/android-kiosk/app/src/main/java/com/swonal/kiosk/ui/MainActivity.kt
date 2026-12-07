@@ -1170,7 +1170,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 // 6. Weekly streak flame on the active lifter's pill ("Try new History" only): read on IO
-                // when the lifter, week start, logged-set count, local day or switch changes.
+                // when the lifter, week start, logged-set count, local day, time zone or switch changes.
                 launch {
                     val pills = binding.profilePillsContainer
                     StreakFlame.streaks(this@MainActivity, pills, repo.localDb, repo.uiStateFlow, repo.setsLoggedFlow, app.prefs)
