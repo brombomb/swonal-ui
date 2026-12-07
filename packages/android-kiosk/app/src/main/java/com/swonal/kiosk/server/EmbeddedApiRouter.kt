@@ -25,6 +25,7 @@ import com.swonal.kiosk.net.REMOTE_FINISH_WEIGHT_UNKNOWN
 import com.swonal.kiosk.net.REMOTE_START_WEIGHT_ON
 import com.swonal.kiosk.net.REMOTE_START_WEIGHT_UNKNOWN
 import com.swonal.kiosk.net.SwonalRepository
+import com.swonal.kiosk.sync.CloudSyncManager
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.UrlSecurity
 import fi.iki.elonen.NanoHTTPD.IHTTPSession
@@ -173,6 +174,7 @@ class EmbeddedApiRouter(
         val payload = buildJsonObject {
             put("status", "ok")
             put("standalone", true)
+            put("syncProtocolVersion", CloudSyncManager.SYNC_PROTOCOL_VERSION)
             put("daemonConnected", ui.daemonConnected)
             put("sessionState", SwonalJson.encodeToJsonElement(com.swonal.kiosk.model.SharedSessionState.serializer(), engine.getSessionState()))
             put("timestamp", IsoTime.nowIso())
