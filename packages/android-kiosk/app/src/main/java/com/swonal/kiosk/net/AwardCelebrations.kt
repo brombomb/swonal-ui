@@ -14,6 +14,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import java.util.TimeZone
 
@@ -22,18 +24,22 @@ import java.util.TimeZone
  *
  * Logging never waits for the check: the kiosk starts it ([afterSetLogged]) once `logSetMutex` is
  * released, and it reads ([awardsEarnedBySet]) on [Dispatchers.IO]. The set's own PR or first-time
- * celebration is not waited for either: it is emitted at once, keyed by the set's id ([emitForSet]).
+ * celebration is not waited for either: it is emitted at once, keyed by the set's id ([emitForSet];
+ * [emitForSavedSet] for another client's set).
  * The award then arrives with the same key: an award line on the PR card still playing, or the award
  * card ([PrCelebration.withAwards], [PrCelebration.updateAction]).
  *
  * [AWARD_CHECK_BUDGET_MS] bounds how long the celebration waits for the read. Past it the read is
  * cancelled, but SQL already running finishes under the database lock (only its fold is skipped), as
- * any read's would: a set logged at that moment waits for that SQL, not for the budget.
+ * any read's would: a set logged at that moment waits for that SQL, not for the budget. One check reads
+ * at a time ([readLock]): a fold already running finishes even when its check is cancelled, and the next
+ * set's read waits for it, within that set's own budget.
  *
  * Nothing is shown for the award (the workout's summary still lists it) when:
  *  - the read takes longer than the budget, fails, or reports another lifter or workout;
- *  - a newer set was logged since ([emitForSet] marks each one); a newer set's check also cancels
- *    this one, while an older set's never cancels a newer one's;
+ *  - a newer set was logged since (marked where each set is saved: [emitForSet] on the kiosk,
+ *    [noteSetSaved] for another client's); a newer set's check also cancels this one, while an older
+ *    set's never cancels a newer one's;
  *  - the set's workout is no longer the active one, or the kiosk is locked ([canShow]). Checked
  *    before the read too: a routine's last set finishes its workout before the check starts, and
  *    then nothing is read.
@@ -98,8 +104,18 @@ internal class AwardCelebrations(
     /** The running check, if any. Guarded by [lock]. */
     private var job: Job? = null
 
-    /** The set logged last ([emitForSet]): a check for any other set shows nothing. Guarded by [lock]. */
+    /**
+     * The set saved last ([emitForSet], [noteSetSaved]): a check for any other set shows nothing.
+     * Guarded by [lock].
+     */
     private var newestSetId: String? = null
+
+    /**
+     * Held for a check's whole read, fold included, so checks never read or fold at once: cancelling a
+     * check can't stop a fold that is already running (it doesn't suspend). A newer check waits for it
+     * within its own budget, and stops waiting when it is cancelled or past that budget.
+     */
+    private val readLock = Mutex()
 
     /** Unit tests only: the read's time budget instead of [AWARD_CHECK_BUDGET_MS]. */
     @Volatile
@@ -121,8 +137,8 @@ internal class AwardCelebrations(
 
     /**
      * Marks [setId] as the newest logged set and emits [event] (its PR or first-time celebration, if
-     * any) keyed by it; returns the keyed event. Called where a logged set's celebration is decided,
-     * on the kiosk and for a companion set.
+     * any) keyed by it; returns the keyed event. Called where a kiosk set's celebration is decided,
+     * under `logSetMutex` right after its save.
      * Both happen under the lock an award's final check takes, so an older set's award is either out
      * before this card or dropped: it can never replace this set's card. No I/O and nothing that
      * waits: an award's emit holds the lock only for a non-blocking check and emit.
@@ -137,7 +153,28 @@ internal class AwardCelebrations(
     }
 
     /**
-     * Starts the award check for [set], once its celebration went out through [emitForSet], and
+     * Marks [setId], a set another client logged, as the newest logged set. Called where it is saved
+     * (under `logSetMutex`, as the kiosk's [emitForSet] is), not where its celebration is decided later:
+     * a kiosk set saved in between is newer, and the late celebration must not take the award check
+     * back from it ([emitForSavedSet]).
+     */
+    fun noteSetSaved(setId: String) {
+        synchronized(lock) { newestSetId = setId }
+    }
+
+    /**
+     * Emits [event] (the PR or first-time celebration of a set [noteSetSaved] marked) keyed by [setId],
+     * and returns the keyed event. Unlike [emitForSet] it marks nothing: if a newer set was saved since,
+     * this card still shows, but [afterSetLogged] then checks no awards for [setId].
+     */
+    fun emitForSavedSet(event: PrCelebration.Event?, setId: String): PrCelebration.Event? {
+        val keyed = event?.withKey(setId) ?: return null
+        synchronized(lock) { emit(keyed) }
+        return keyed
+    }
+
+    /**
+     * Starts the award check for [set], once its celebration went out ([emitForSet], [emitForSavedSet]), and
      * cancels the check of an earlier set. If a newer set was logged meanwhile, [set]'s check is not
      * started and the newer one's is left running. When [set] can no longer show ([canShow]: its
      * workout ended or the kiosk locked), nothing is read and only any running check is cancelled.
@@ -170,7 +207,8 @@ internal class AwardCelebrations(
             val tz = TimeZone.getDefault()
             // Not a child of this check: the budget below can end the wait while the read is still
             // blocked under the database lock, and the read is cancelled rather than waited for.
-            val read = scope.async(Dispatchers.IO) { readAwards(set.setId, nowMs, tz) }
+            // Waiting for readLock is within the budget too.
+            val read = scope.async(Dispatchers.IO) { readLock.withLock { readAwards(set.setId, nowMs, tz) } }
             val result = try {
                 withTimeoutOrNull(budgetMs) { ReadResult(read.await()) }
             } finally {

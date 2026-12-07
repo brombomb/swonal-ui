@@ -17,6 +17,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
@@ -34,6 +35,7 @@ import java.nio.file.Files
 import java.util.Calendar
 import java.util.Locale
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -90,6 +92,14 @@ class AwardCelebrationTest {
 
         fun toCheck(setId: String, event: PrCelebration.Event? = null, lifter: String = ALEX, sessionId: String = WORKOUT) =
             AwardCelebrations.SetToCheck(setId, sessionId, lifter, "LB", null, ACCENT, event)
+    }
+
+    /**
+     * Waits until every check and read started on [scope] has ended (fake-read tests only: a [Kiosk]'s
+     * effects collector never ends).
+     */
+    private fun joinChecksAndReads() = runBlocking {
+        scope.coroutineContext[Job]!!.children.toList().forEach { it.join() }
     }
 
     private fun workouts10(sessionId: String = WORKOUT) =
@@ -150,7 +160,10 @@ class AwardCelebrationTest {
         try {
             checks.log("set-1", pr)
             assertEquals(AwardCelebrations.Outcome.OVER_BUDGET, checks.nextOutcome())
-            runBlocking { cancelled.await() }
+            // The read ends while `never` is still held, so it was cancelled: having started, it saw
+            // that (a busy worker may not start it within the budget at all).
+            joinChecksAndReads()
+            assertTrue(checks.reads.get() == 0 || cancelled.isCompleted)
             assertEquals(listOf<PrCelebration.Event>(pr.copy(key = "set-1")), checks.emitted)
         } finally {
             never.complete(Unit)
@@ -230,6 +243,62 @@ class AwardCelebrationTest {
         } finally {
             never.complete(Unit)
         }
+    }
+
+    @Test
+    fun `a cancelled check's fold still running holds off the next set's read`() {
+        val folding = CompletableDeferred<Unit>()
+        val release = CountDownLatch(1)
+        val checks = Checks { setId ->
+            if (setId == "set-1") {
+                folding.complete(Unit)
+                // Like a fold: it doesn't suspend, so cancelling its check can't stop it.
+                release.await()
+            }
+            earned(workouts10())
+        }
+        checks.awards.awardCheckBudgetMsForTest = 60_000L
+        try {
+            checks.log("set-1")
+            runBlocking { folding.await() }
+            checks.awards.awardCheckBudgetMsForTest = 200L
+            checks.log("set-2")
+            // Set 2's read waits for set 1's fold until its budget runs out, and never starts.
+            assertEquals(AwardCelebrations.Outcome.OVER_BUDGET, checks.nextOutcome())
+            assertEquals(1, checks.reads.get())
+        } finally {
+            release.countDown()
+        }
+        joinChecksAndReads()
+        assertEquals(1, checks.reads.get())
+        assertTrue(checks.emitted.isEmpty())
+        // Set 1's check was cancelled by set 2's: it reported nothing.
+        assertTrue(checks.outcomes.tryReceive().isFailure)
+    }
+
+    @Test
+    fun `another client's set celebrated after a newer kiosk set leaves that set's check alone`() {
+        val release = CompletableDeferred<Unit>()
+        val checks = Checks { release.await(); earned(workouts10()) }
+        try {
+            // The companion's set is saved first ...
+            checks.awards.noteSetSaved("set-c")
+            // ... then a kiosk set is saved and celebrated, and starts its check ...
+            checks.log("set-k")
+            val kioskCheck = checks.awards.jobForTest!!
+            // ... and only then is the companion's set celebrated: its PR still shows, but it reads
+            // nothing and cancels nothing.
+            val event = checks.awards.emitForSavedSet(pr, "set-c")
+            checks.awards.afterSetLogged(checks.toCheck("set-c", event))
+            assertEquals(AwardCelebrations.Outcome.DROPPED, checks.nextOutcome())
+            assertTrue(kioskCheck === checks.awards.jobForTest && kioskCheck.isActive)
+        } finally {
+            release.complete(Unit)
+        }
+        assertEquals(AwardCelebrations.Outcome.SHOWN, checks.nextOutcome())
+        assertEquals(pr.copy(key = "set-c"), checks.emitted.first())
+        assertEquals(listOf("set-c", "set-k"), checks.emitted.map { it.key })
+        assertEquals(1, checks.reads.get())
     }
 
     @Test
@@ -360,15 +429,20 @@ class AwardCelebrationTest {
          * Alex's set as the companion logs it through the embedded API's set route: saved by
          * [SwonalRepository.logRemoteSet] (under logSetMutex), then [SwonalRepository.noteSetLoggedElsewhere].
          */
-        fun companionSet(sessionId: String, weightLb: Double, locked: Boolean = false, setNumber: Int = 1): SetLogResponse = runBlocking {
-            val res = repo.logRemoteSet(sessionId, BENCH, ALEX, setNumber = setNumber) { lifterId ->
+        fun companionSet(sessionId: String, weightLb: Double, locked: Boolean = false, setNumber: Int = 1): SetLogResponse {
+            val res = savedByCompanion(sessionId, weightLb, setNumber)
+            repo.noteSetLoggedElsewhere(res, locked)
+            return res
+        }
+
+        /** Alex's set saved as the companion's is ([SwonalRepository.logRemoteSet]), not yet celebrated. */
+        fun savedByCompanion(sessionId: String, weightLb: Double, setNumber: Int = 1): SetLogResponse = runBlocking {
+            repo.logRemoteSet(sessionId, BENCH, ALEX, setNumber = setNumber) { lifterId ->
                 repo.localEngine.logSet(
                     sessionId = sessionId, userId = lifterId, exerciseId = BENCH, setNumber = setNumber,
                     mode = "standard", weightLb = weightLb, repsCompleted = 5, restSeconds = 0, remote = true
                 )
             }.getOrThrow()
-            repo.noteSetLoggedElsewhere(res, locked)
-            res
         }
 
         /** Work-In with Alex and Taylor. */
@@ -496,6 +570,22 @@ class AwardCelebrationTest {
 
         kiosk.companionSet(today, weightLb = 25.0, locked = true)
         assertNull(kiosk.repo.awardCelebrations.jobForTest)
+        assertEquals(0, kiosk.awardReads.get())
+        assertTrue(kiosk.celebrations().isEmpty())
+    }
+
+    @Test
+    fun `a companion set celebrated only after a newer kiosk set reads nothing for itself`() {
+        val kiosk = Kiosk()
+        val today = kiosk.nineEarlierWorkouts(weightLb = 50.0)
+        // Saved first (it makes the 10th workout), but celebrated only after the kiosk's next set.
+        val companion = kiosk.savedByCompanion(today, weightLb = 25.0)
+        kiosk.repo.logCompletedSet(5)
+        // The kiosk set's own check: the workout's awards came with the companion's set.
+        assertEquals(AwardCelebrations.Outcome.NONE, kiosk.nextOutcome())
+        kiosk.countReads()
+        kiosk.repo.noteSetLoggedElsewhere(companion, kioskLocked = false)
+        assertEquals(AwardCelebrations.Outcome.DROPPED, kiosk.nextOutcome())
         assertEquals(0, kiosk.awardReads.get())
         assertTrue(kiosk.celebrations().isEmpty())
     }

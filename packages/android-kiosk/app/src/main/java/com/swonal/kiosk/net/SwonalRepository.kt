@@ -8527,6 +8527,8 @@ class SwonalRepository(
                 _setsLoggedFlow.update { it + 1 }
             }
             lifterId = saved.setLog.userId
+            // Newest from its save on: a kiosk set saved before its celebration ([noteSetLoggedElsewhere]) is newer.
+            awardCelebrations.noteSetSaved(saved.setLog.id)
             synchronized(telemetryLock) {
                 val ui = _uiStateFlow.value
                 shown = ui.showsSet(sessionId, exerciseId, lifterId, setNumber)
@@ -9445,7 +9447,8 @@ class SwonalRepository(
      * A set logged by the companion (embedded API): runs [log], refreshes app state, then
      * [noteSetLoggedElsewhere]. The kiosk counts as locked if [kioskLocked] is true before the set
      * is logged or right after it (a lock that engaged during the write). Both reads come before
-     * refreshAppState(), which clears the flag.
+     * refreshAppState(), which clears the flag. The set's awards are checked only if [log] saved it
+     * through [logRemoteSet], which marks it as the newest set ([AwardCelebrations.noteSetSaved]).
      */
     internal suspend fun logSetFromCompanion(
         kioskLocked: () -> Boolean,
@@ -9463,7 +9466,8 @@ class SwonalRepository(
      * The celebration for a set another client logged ([logSetFromCompanion]; the embedded API's set
      * route): its PR or "First time!" note and the awards it earned ([awardCelebrations]). Only for a
      * set of the active workout by a known lifter of an exercise whose name is known, and nothing while
-     * [kioskLocked].
+     * [kioskLocked]. Its awards are checked only while it is still the newest set saved ([logRemoteSet]
+     * marks it): a kiosk set saved since keeps its own award check.
      */
     fun noteSetLoggedElsewhere(resp: SetLogResponse, kioskLocked: Boolean) {
         // Nothing while locked. Otherwise any set can earn an award (awardCelebrations, below), not only
@@ -9477,7 +9481,7 @@ class SwonalRepository(
         val exercise = ui.exercises.firstOrNull { it.id == set.exerciseId }
         val exerciseName = exercise?.name ?: set.exercise?.name ?: return
         val accessory = exercise?.accessory ?: set.exercise?.accessory
-        val prEvent = awardCelebrations.emitForSet(
+        val prEvent = awardCelebrations.emitForSavedSet(
             celebrationFor(ui, lifter, exerciseName, accessory, set.weightLb, set.repsCompleted, resp),
             set.id
         )
