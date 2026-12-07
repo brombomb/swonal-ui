@@ -32,6 +32,7 @@ import java.util.Locale
 import java.util.TimeZone
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class AwardQueriesDbTest {
 
@@ -283,43 +284,47 @@ class AwardQueriesDbTest {
 
     @Test
     @Timeout(30)
-    fun `the reads run under the lock and a concurrent write lands only after them`() = runBlocking {
+    fun `a write started during awardsFor's reads lands only after them, and they never see it`() = runBlocking {
         val now = at("2026-11-10 12:00")
         session("w1", at("2026-11-02 09:00")); rawSet("a1", "w1", at("2026-11-02 09:05"))
         session("w2", at("2026-11-04 09:00"))
-        var lockHeld = false
+        val lockHeld = AtomicBoolean(false)
         val writeDone = AtomicBoolean(false)
-        var writeDoneDuringReads = true
-        var writer: Thread? = null
-        var writerError: Throwable? = null
-        db.afterAwardReadsForTest = {
-            db.afterAwardReadsForTest = null
-            lockHeld = db.dbMutex.isLocked
+        val landedMidRead = AtomicBoolean(true)
+        val writerError = AtomicReference<Throwable?>(null)
+        val writer = AtomicReference<Thread?>(null)
+        // Midway through awardsFor's reads (PR replay and exercises read, the lifter's workouts not yet).
+        db.beforeAwardLifterReadForTest = {
+            db.beforeAwardLifterReadForTest = null
+            lockHeld.set(db.dbMutex.isLocked)
             val w = Thread {
                 try {
                     rawSet("b1", "w2", at("2026-11-04 09:05"))
                     writeDone.set(true)
                 } catch (t: Throwable) {
-                    writerError = t
+                    writerError.set(t)
                 }
             }
-            writer = w
+            writer.set(w)
             w.start()
-            // Give the write a window to land. Held back by the lock, it can't, so the window runs out
-            // (this never fails spuriously); if the reads didn't hold the lock, it lands within it.
+            // Give the write a window to land. While the reads hold the lock it can't, so with correct
+            // code the window always runs out (the wait never decides a pass). If the lock isn't held
+            // here, or is let go before the lifter's reads, a writer that reaches it within the window
+            // lands first and the assertions below catch it.
             val deadline = System.nanoTime() + WRITE_WINDOW_NS
-            while (!writeDone.get() && writerError == null && System.nanoTime() < deadline) Thread.yield()
-            writeDoneDuringReads = writeDone.get()
+            while (!writeDone.get() && writerError.get() == null && System.nanoTime() < deadline) Thread.yield()
+            landedMidRead.set(writeDone.get())
         }
         val s = try {
             awards(now = now)
         } finally {
-            db.afterAwardReadsForTest = null
+            db.beforeAwardLifterReadForTest = null
         }
-        writer!!.join()
-        writerError?.let { throw it }
-        assertTrue(lockHeld, "the award reads didn't hold the database lock")
-        assertFalse(writeDoneDuringReads, "a write landed while the award reads held the lock")
+        writer.get()!!.join()
+        writerError.get()?.let { throw it }
+        assertTrue(lockHeld.get(), "the award reads didn't hold the database lock")
+        assertFalse(landedMidRead.get(), "a write landed in the middle of the award reads")
+        // The reads after the hook ran before the write: w2 has no set yet, so one workout.
         assertEquals(1.0, progress(s, AwardId.WORKOUTS))
         // The write landed once the reads let go of the lock, and the next read sees it.
         assertTrue(writeDone.get())
