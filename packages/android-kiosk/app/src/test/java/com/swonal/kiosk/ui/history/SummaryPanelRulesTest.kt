@@ -6,6 +6,11 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Test
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -158,6 +163,61 @@ class SummaryPanelRulesTest {
         // A past period stays as it is, however much later the screen starts.
         val november = period(PeriodKind.MONTH, at("2026-11-10 12:00"))
         assertFalse(SummaryPanelRules.isStale(november, loaded, at("2026-12-09 08:00"), ny))
+    }
+
+    @Test
+    fun `the midnight reload resumes after stepping back to a past period and forward again`() = runTest {
+        val due = MutableStateFlow<Long?>(null) // a past period on screen: nothing to reload
+        val fired = mutableListOf<Long>()
+        val day = 24 * 60 * 60 * 1000L
+        val watcher = launch {
+            SummaryPanelRules.runAtDueTimes(due, { testScheduler.currentTime }) {
+                fired += testScheduler.currentTime
+                due.value = testScheduler.currentTime + day
+            }
+        }
+        runCurrent()
+        // Forward to the current period: it must reload at its midnight, and every midnight after.
+        due.value = 5_000L
+        advanceTimeBy(5_200L)
+        assertEquals(1, fired.size)
+        // Each wait ends just after its time (a 100 ms margin), so allow a second.
+        advanceTimeBy(day + 1_000L)
+        assertEquals(2, fired.size)
+
+        // Back to a past period cancels the wait; forward again with an earlier time is honored.
+        due.value = null
+        runCurrent()
+        advanceTimeBy(2 * day)
+        assertEquals(2, fired.size)
+        due.value = testScheduler.currentTime + 1_000L
+        advanceTimeBy(1_200L)
+        assertEquals(3, fired.size)
+        watcher.cancel()
+    }
+
+    @Test
+    fun `a reload that sets the same time after the clock stepped back still waits for it`() = runTest {
+        var clockOffset = 0L
+        val now = { testScheduler.currentTime + clockOffset }
+        val due = MutableStateFlow<Long?>(10_000L)
+        var fired = 0
+        val watcher = launch {
+            SummaryPanelRules.runAtDueTimes(due, now) {
+                fired++
+                if (fired == 1) {
+                    clockOffset = -5_000L // the wall clock steps back as the reload runs
+                    due.value = 10_000L // still today, so the same midnight again
+                } else {
+                    due.value = null
+                }
+            }
+        }
+        advanceTimeBy(10_200L)
+        assertEquals(1, fired)
+        advanceTimeBy(6_000L)
+        assertEquals(2, fired)
+        watcher.cancel()
     }
 
     @Test

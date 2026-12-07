@@ -30,6 +30,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -156,15 +159,8 @@ internal class PeriodSummaryPanel(
                                 .collect { if (it != loadedWeekStart) refresh() }
                         }
                         launch {
-                            // Wakes when the shown period's numbers or label go stale (SummaryPanelRules.refreshAt);
-                            // each refresh sets the next time, so a past period stops the loop.
-                            while (true) {
-                                val due = refreshDueMs ?: break
-                                val waitMs = due - System.currentTimeMillis()
-                                if (waitMs > 0L) delay(waitMs.coerceAtMost(60L * 60L * 1000L) + 100L)
-                                val dueNow = refreshDueMs ?: break
-                                if (System.currentTimeMillis() >= dueNow) refresh()
-                            }
+                            // Wakes when the shown period's numbers or label go stale (SummaryPanelRules.refreshAt).
+                            SummaryPanelRules.runAtDueTimes(refreshDue, System::currentTimeMillis) { refresh() }
                         }
                     }
                     if (owner != null) owner.repeatOnLifecycle(Lifecycle.State.STARTED) { watch() } else watch()
@@ -180,8 +176,11 @@ internal class PeriodSummaryPanel(
 
     private var canGoForwardShown = false
 
-    /** When the period shown must be reloaded, or null when it never goes stale (a past period). */
-    private var refreshDueMs: Long? = null
+    /**
+     * When the period shown must be reloaded, or null when it never goes stale (a past period).
+     * A flow, so the watcher follows it as the user steps between past and current periods.
+     */
+    private val refreshDue = MutableStateFlow<Long?>(null)
 
     /** The clock time the period shown was built at. */
     private var loadedAtMs = 0L
@@ -198,7 +197,7 @@ internal class PeriodSummaryPanel(
         displayedPeriod = period
         canGoForwardShown = SummaryPanelRules.canGoForward(period, now)
         loadedAtMs = now
-        refreshDueMs = SummaryPanelRules.refreshAt(period, now, tz)
+        refreshDue.value = SummaryPanelRules.refreshAt(period, now, tz)
         renderControls(period, now)
         body.removeAllViews()
         body.addView(mutedText("Loading…", 14f).apply { setPadding(0, host.dp(24), 0, 0) })
@@ -475,6 +474,28 @@ internal object SummaryPanelRules {
      */
     fun isStale(shown: HistoryCalendar.Period, loadedAtMs: Long, nowMs: Long, tz: TimeZone): Boolean =
         refreshAt(shown, loadedAtMs, tz)?.let { nowMs >= it } ?: false
+
+    /**
+     * Calls [onDue] each time the instant in [due] arrives (by [now]), until cancelled. [onDue] is
+     * expected to set the next instant; null (a past period on screen) waits for one.
+     */
+    suspend fun runAtDueTimes(due: StateFlow<Long?>, now: () -> Long, onDue: () -> Unit) {
+        // collectLatest: a new time (or null) replaces the wait in progress, and the collector never ends.
+        due.collectLatest { at ->
+            if (at == null) return@collectLatest
+            do {
+                // Steps of at most an hour, so a wall-clock change is noticed within the hour.
+                while (true) {
+                    val waitMs = at - now()
+                    if (waitMs <= 0L) break
+                    delay(waitMs.coerceAtMost(60L * 60L * 1000L) + 100L)
+                }
+                onDue()
+                // A StateFlow doesn't re-emit an equal value: if the clock stepped back and onDue set the
+                // same time again, keep waiting for it here. (Otherwise the new value restarts this block.)
+            } while (due.value == at && now() < at)
+        }
+    }
 
     /** Forward goes no further than the current period (the rolling window ending today). */
     fun canGoForward(shown: HistoryCalendar.Period, nowMs: Long): Boolean = shown.endMs <= nowMs
