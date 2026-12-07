@@ -29,6 +29,8 @@ abstract class NumericKeypadDialog : BaseSwonalDialog() {
     protected abstract val submitLabel: String
     protected abstract val presets: List<Preset>
     protected open val presetColumns: Int = 3
+    /** Height of a quick-preset button (and its row filler), in dp. */
+    protected open val presetHeightDp: Int = 42
 
     /** Allows one decimal digit (adds a "." key; Clear moves next to the display). */
     protected open val allowDecimal: Boolean = false
@@ -140,7 +142,7 @@ abstract class NumericKeypadDialog : BaseSwonalDialog() {
                 val btn = makePillButton(preset.label, active = isPresetActive(preset), mono = isNumeric) {
                     if (onValueChosen(preset.value)) dismiss()
                 }.apply {
-                    layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, dp(presetHeightDp), 1f).apply {
                         if (colIdx < cols - 1) marginEnd = dp(8)
                     }
                     if (!isPresetEnabled(preset)) {
@@ -153,7 +155,7 @@ abstract class NumericKeypadDialog : BaseSwonalDialog() {
             // Keep a short last row's buttons the same width as the full rows above.
             repeat(cols - rowPresets.size) {
                 row.addView(View(requireContext()).apply {
-                    layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f)
+                    layoutParams = LinearLayout.LayoutParams(0, dp(presetHeightDp), 1f)
                 })
             }
             root.addView(row)

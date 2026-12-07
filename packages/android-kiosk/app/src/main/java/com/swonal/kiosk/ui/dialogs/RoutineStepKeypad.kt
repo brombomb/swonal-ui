@@ -42,6 +42,9 @@ object RoutineStepKeypad {
     /** The line on an AUTO step's weight keypad while the lifter's Auto-Adjust Weights is off (no AUTO choice). */
     const val AUTO_OFF_NOTE = "This step is AUTO. Type a weight to make it a fixed weight."
 
+    /** Toast when AUTO is tapped on a fixed step after the lifter's Auto-Adjust Weights was turned off. */
+    const val AUTO_UNAVAILABLE_MESSAGE = "Auto-Adjust is off for this lifter, so AUTO isn't available"
+
     /** Tolerance for comparing display weights. */
     private const val WEIGHT_EPSILON = 1e-9
 
@@ -77,6 +80,12 @@ object RoutineStepKeypad {
     fun isWeightPresetEnabled(presetDisplay: Double, unit: String, limits: WeightLimits): Boolean =
         presetDisplay >= limits.minDisplay(unit) - WEIGHT_EPSILON &&
             presetDisplay <= limits.maxDisplay(unit) + WEIGHT_EPSILON
+
+    /**
+     * Whether tapping AUTO may make the step AUTO: always for a step that already is ([stepIsAuto]),
+     * otherwise only while the active lifter's Auto-Adjust Weights is on now ([autoAdjustOn]).
+     */
+    fun mayChooseAuto(stepIsAuto: Boolean, autoAdjustOn: Boolean): Boolean = stepIsAuto || autoAdjustOn
 
     /** Whether the quick weight [presetDisplay] is the step's current weight (never while the step is AUTO). */
     fun isWeightPresetActive(presetDisplay: Double, currentDisplay: Double, auto: Boolean): Boolean =

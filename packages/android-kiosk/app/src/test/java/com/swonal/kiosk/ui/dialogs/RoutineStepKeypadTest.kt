@@ -118,6 +118,18 @@ class RoutineStepKeypadTest {
     }
 
     @Test
+    fun `AUTO makes a fixed step AUTO only while Auto-Adjust is still on`() {
+        // (step is AUTO, Auto-Adjust on now) -> may choose AUTO
+        assertEquals(
+            listOf(true, true, true, false),
+            listOf(true to true, true to false, false to true, false to false).map { (stepIsAuto, on) ->
+                RoutineStepKeypad.mayChooseAuto(stepIsAuto, on)
+            }
+        )
+        assertEquals("Auto-Adjust is off for this lifter, so AUTO isn't available", RoutineStepKeypad.AUTO_UNAVAILABLE_MESSAGE)
+    }
+
+    @Test
     fun `titles name the exercise and the value`() {
         assertEquals("Bench Press: Target Weight (LB)", RoutineStepKeypad.title(RoutineStepField.WEIGHT, "Bench Press", "lb"))
         assertEquals("Bench Press: Target Weight (KG)", RoutineStepKeypad.title(RoutineStepField.WEIGHT, "Bench Press", "KG"))

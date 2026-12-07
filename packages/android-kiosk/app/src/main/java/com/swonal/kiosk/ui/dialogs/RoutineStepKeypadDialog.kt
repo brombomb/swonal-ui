@@ -6,6 +6,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
@@ -75,6 +76,7 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
         get() = stepField == RoutineStepField.WEIGHT && Units.isKg(unit)
     override val maxDigits: Int
         get() = if (stepField == RoutineStepField.WEIGHT) super.maxDigits else COUNT_MAX_DIGITS
+    override val presetHeightDp: Int = TOUCH_TARGET_DP
 
     /** It opens on the step's value; typing starts a new number ("3 sets", then 5, is 5 sets). */
     override val replaceDraftOnFirstKey: Boolean = true
@@ -113,7 +115,7 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
         }
         root.addView(makePillButton("AUTO", active = currentAuto, mono = true) { chooseAuto() }.apply {
             contentDescription = if (currentAuto) "AUTO weight, selected" else "AUTO weight"
-            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(AUTO_BUTTON_HEIGHT_DP))
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(TOUCH_TARGET_DP))
                 .apply { bottomMargin = dp(4) }
         })
         root.addView(makeAutoNote(RoutineStepKeypad.AUTO_EXPLANATION))
@@ -156,10 +158,18 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
         return true
     }
 
+    /**
+     * AUTO tapped. Not while weight is engaged; and a step that isn't AUTO yet becomes AUTO only if the
+     * active lifter's Auto-Adjust Weights is still on (it may have been turned off since the keypad opened).
+     */
     private fun chooseAuto() {
         if (!isAdded || isRemoving) return
         if (repo.isWeightCurrentlyEngaged()) {
             closeForWeight()
+            return
+        }
+        if (!RoutineStepKeypad.mayChooseAuto(currentAuto, repo.uiStateFlow.value.autoAdjustWeights)) {
+            Toast.makeText(requireContext(), RoutineStepKeypad.AUTO_UNAVAILABLE_MESSAGE, Toast.LENGTH_SHORT).show()
             return
         }
         sendResult(auto = true, value = currentValue)
@@ -225,7 +235,8 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
         private const val WEIGHT_PRESET_COLUMNS = 3
         private const val COUNT_PRESET_COLUMNS = 4
         private const val COUNT_MAX_DIGITS = 3
-        private const val AUTO_BUTTON_HEIGHT_DP = 48
+        /** Height of the quick choices and the AUTO choice: the kiosk's touch-target minimum. */
+        private const val TOUCH_TARGET_DP = 48
         private const val AUTO_EXPLANATION_TEXT_SP = 11.5f
 
         /**
