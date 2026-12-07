@@ -9462,7 +9462,8 @@ class SwonalRepository(
     /**
      * The celebration for a set another client logged ([logSetFromCompanion]; the embedded API's set
      * route): its PR or "First time!" note and the awards it earned ([awardCelebrations]). Only for a
-     * set of the active workout by a known lifter, and nothing while [kioskLocked].
+     * set of the active workout by a known lifter of an exercise whose name is known, and nothing while
+     * [kioskLocked].
      */
     fun noteSetLoggedElsewhere(resp: SetLogResponse, kioskLocked: Boolean) {
         // Nothing while locked. Otherwise any set can earn an award (awardCelebrations, below), not only
