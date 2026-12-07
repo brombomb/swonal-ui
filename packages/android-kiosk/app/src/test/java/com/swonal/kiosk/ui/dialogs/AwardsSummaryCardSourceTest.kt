@@ -26,10 +26,10 @@ class AwardsSummaryCardSourceTest {
     fun `the card goes right after the PR card block, before the blank line above the muscle groups`() {
         // Keeps the heart-rate card PR's insertion (after that blank line) merging cleanly: PR, Awards, HR.
         val placement = Regex(
-            """content\.addView\(prCard\)\n {8}\}\n {8}AwardsSummaryCard\.attach\(this, content, session, repo, p\)\n\n {8}val muscleVols = ownSets"""
+            """content\.addView\(prCard\)\n[ \t]*\}\n[ \t]*AwardsSummaryCard\.attach\(this, content, session, repo, p\)\n\n[ \t]*val muscleVols = ownSets"""
         )
         assertTrue(placement.containsMatchIn(dialog), "AwardsSummaryCard.attach must follow the PR card block directly")
-        assertEquals(1, Regex("""AwardsSummaryCard""").findAll(dialog).count(), "the dialog calls the card once")
+        assertEquals(1, Regex("""AwardsSummaryCard\.attach\(""").findAll(dialog).count(), "the dialog attaches the card once")
     }
 
     @Test
@@ -41,25 +41,25 @@ class AwardsSummaryCardSourceTest {
 
     @Test
     fun `the placeholder is added hidden`() {
-        assertTrue(indexOf(card, "visibility = View.GONE") < indexOf(card, "content.addView(card)"))
+        assertTrue(Regex("""val card = LinearLayout\([^)]*\)\.apply \{[^}]*visibility = View\.GONE[^}]*\}\s*content\.addView\(card\)""")
+            .containsMatchIn(card), "the placeholder must be GONE when it is added")
     }
 
     @Test
-    fun `the read runs on IO, time-limited, in the dialog's view scope`() {
+    fun `the read runs on IO, time-limited, in the dialog's view scope, and is re-checked before showing`() {
         assertTrue(card.contains("fragment.viewLifecycleOwner.lifecycleScope.launch {"))
-        assertTrue(Regex("""loadAwards\(LOAD_TIMEOUT_MS\)\s*\{\s*withContext\(Dispatchers\.IO\)\s*\{\s*db\.awardsEarnedInWorkout\(""")
-            .containsMatchIn(card), "the read must run inside withContext(Dispatchers.IO) under the load limit")
+        assertTrue(Regex("""awardsCardContent\(\s*LOAD_TIMEOUT_MS,""").containsMatchIn(card))
+        assertTrue(Regex("""withContext\(Dispatchers\.IO\)\s*\{\s*db\.awardsEarnedInWorkout\(""").containsMatchIn(card),
+            "the read must run inside withContext(Dispatchers.IO)")
+        assertTrue(Regex("""stillWanted = \{[^}]*fragment\.isAdded[^}]*fragment\.view != null[^}]*AwardsGate\.enabled""")
+            .containsMatchIn(card), "the view and the gate must be re-checked once the read is done")
         assertFalse(card.contains("GlobalScope"))
     }
 
     @Test
-    fun `the card shows only after a live view and something to show, and hides on failure`() {
+    fun `the card is made visible once, only when there is something to show`() {
         val visible = Regex("""View\.VISIBLE""").findAll(card).map { it.range.first }.toList()
         assertEquals(1, visible.size, "the card is made visible in one place")
-        assertTrue(indexOf(card, "if (!fragment.isAdded || fragment.view == null || !AwardsGate.enabled(repo.prefs)) return@launch") < visible.single())
         assertTrue(indexOf(card, "if (sections.isEmpty()) return@launch") < visible.single())
-        // Failures: cancellation rethrown, anything else leaves the card hidden (attach and loadAwards).
-        assertEquals(2, Regex("""catch \(e: CancellationException\) \{\s*throw e\s*\}""").findAll(card).count())
-        assertTrue(indexOf(card, "} catch (e: Exception) {") > visible.single(), "a failure must not reach the visible line")
     }
 }

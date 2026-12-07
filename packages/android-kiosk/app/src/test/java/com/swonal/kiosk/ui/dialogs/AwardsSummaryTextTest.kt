@@ -14,26 +14,30 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.currentTime
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.util.Locale
 
-/** The summary's awards card text ([awardsCardSections]) and its time-limited load ([loadAwards]). */
+/**
+ * The summary's awards card: its text ([awardsCardSections]), its time-limited load ([loadAwards]) and
+ * what it shows once loaded ([awardsCardContent]).
+ */
 class AwardsSummaryTextTest {
 
-    private val session = "s-1"
+    private val sessionId = "s-1"
     private val owner = User(id = "u-owner", name = "Sam", weightUnit = "LB")
     private val partner = User(id = "u-partner", name = "Alex", weightUnit = "KG")
 
     private val totalWeight = ladder(AwardId.TOTAL_WEIGHT, AwardCatalog.TOTAL_WEIGHT, tier = 2)
     private val heavyHitter = ladder(AwardId.HEAVY_HITTER, AwardCatalog.HEAVY_HITTER, tier = 2)
     private val strongWeek = EarnedAward(AwardId.STRONG_WEEK, tier = 3, threshold = null, points = 10,
-        sessionId = session, sessionStartMs = 1_000L, weekKey = 20_000L)
+        sessionId = sessionId, sessionStartMs = 1_000L, weekKey = 20_000L)
 
     private fun ladder(id: AwardId, l: AwardCatalog.Ladder, tier: Int) = EarnedAward(id, tier,
-        threshold = l.thresholdOf(tier), points = l.pointsOf(tier)!!, sessionId = session,
+        threshold = l.thresholdOf(tier), points = l.pointsOf(tier)!!, sessionId = sessionId,
         sessionStartMs = 1_000L, weekKey = null)
 
     private fun lifter(userId: String, earned: List<EarnedAward>, score: Int = 500, streak: Int = 3) =
@@ -95,6 +99,15 @@ class AwardsSummaryTextTest {
     }
 
     @Test
+    fun `an unknown owner listed beside a partner is still labelled`() {
+        val sections = awardsCardSections(
+            listOf(lifter(owner.id, listOf(totalWeight)), lifter(partner.id, listOf(strongWeek))),
+            owner.id, listOf(partner), fallbackUnit = "LB"
+        )
+        assertEquals(listOf(UNKNOWN_OWNER_NAME, "Alex"), sections.map { it.name })
+    }
+
+    @Test
     fun `the owner is unnamed when only the owner earned something, even with a partner present`() {
         val sections = awardsCardSections(
             listOf(lifter(owner.id, listOf(totalWeight)), lifter(partner.id, emptyList())),
@@ -126,16 +139,16 @@ class AwardsSummaryTextTest {
         val saved = Locale.getDefault()
         try {
             Locale.setDefault(Locale("ar", "EG"))
-            val s = awardsCardSections(listOf(lifter(owner.id, listOf(totalWeight), score = 12_345, streak = 1_000)),
-                owner.id, listOf(owner), "LB").single()
-            assertEquals("+${totalWeight.points} points · Score 12,345 after this workout", s.totals)
+            val big = LifterAwards(owner.id, listOf(totalWeight), pointsGained = 1_250, scoreAfter = 12_345,
+                streak = HistoryCalendar.Streak(1_000, 1_000))
+            val s = awardsCardSections(listOf(big), owner.id, listOf(owner), "LB").single()
+            assertEquals("+1,250 points · Score 12,345 after this workout", s.totals)
             assertEquals("1,000-week streak", s.streak)
         } finally {
             Locale.setDefault(saved)
         }
     }
 
-    @OptIn(ExperimentalCoroutinesApi::class)
     @Test
     fun `the load returns what the read found within the limit`() = runTest {
         val found = listOf(lifter(owner.id, listOf(totalWeight)))
@@ -169,5 +182,40 @@ class AwardsSummaryTextTest {
             e
         }
         assertEquals("view destroyed", thrown?.message)
+    }
+
+    @Test
+    fun `once loaded, the card is built from what was read while still wanted`() = runTest {
+        val found = listOf(lifter(owner.id, listOf(totalWeight)))
+        var builtFrom: List<LifterAwards>? = null
+        val shown = awardsCardContent(AwardsSummaryCard.LOAD_TIMEOUT_MS, read = { found }, stillWanted = { true }) {
+            builtFrom = it
+            awardsCardSections(it, owner.id, listOf(owner), "LB")
+        }
+        assertEquals(found, builtFrom)
+        assertEquals(listOf(AwardText.title(totalWeight, "LB")), shown.single().awards.map { it.title })
+    }
+
+    @Test
+    fun `awards turned off or the view gone during the load shows nothing and builds nothing`() = runTest {
+        var wanted = true
+        var built = false
+        val shown = awardsCardContent(
+            AwardsSummaryCard.LOAD_TIMEOUT_MS,
+            read = { wanted = false; listOf(lifter(owner.id, listOf(totalWeight))) },
+            stillWanted = { wanted }
+        ) { built = true; awardsCardSections(it, owner.id, listOf(owner), "LB") }
+        assertTrue(shown.isEmpty())
+        assertFalse(built)
+    }
+
+    @Test
+    fun `a failed or timed-out load shows nothing`() = runTest {
+        val failed = awardsCardContent(AwardsSummaryCard.LOAD_TIMEOUT_MS, read = { throw IllegalStateException() },
+            stillWanted = { true }) { awardsCardSections(it, owner.id, listOf(owner), "LB") }
+        val timedOut = awardsCardContent(AwardsSummaryCard.LOAD_TIMEOUT_MS, read = { awaitCancellation() },
+            stillWanted = { true }) { awardsCardSections(it, owner.id, listOf(owner), "LB") }
+        assertTrue(failed.isEmpty())
+        assertTrue(timedOut.isEmpty())
     }
 }

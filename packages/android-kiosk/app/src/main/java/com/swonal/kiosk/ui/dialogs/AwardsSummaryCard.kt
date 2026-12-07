@@ -33,10 +33,14 @@ import java.util.TimeZone
 internal object AwardsSummaryCard {
 
     /**
-     * How long the summary waits for the awards before leaving the card hidden. The read waits for the
-     * database lock (a sync or History load may hold it right after Finish) and then reads every lifter's
-     * whole history; on a JVM it takes well under 100 ms for 30,000 sets, and the kiosk's CPU is many
-     * times slower. Past this, a card would pop in long after the lifter started reading the summary.
+     * How long the summary waits for the awards before leaving the card hidden. The read first waits its
+     * turn for the database (any other read or write holding it goes first) and then reads every lifter's
+     * whole history: well under 100 ms for 30,000 sets on a desktop JVM (#205's benchmark), many times that
+     * on the kiosk's MT8173. Past this, the card would pop in long after the lifter started reading the
+     * summary.
+     *
+     * The limit ends the wait, not the database work: a read that already holds the database lock
+     * finishes its queries (nothing interrupts them), and its result is then dropped.
      */
     internal const val LOAD_TIMEOUT_MS = 5_000L
 
@@ -55,6 +59,9 @@ internal object AwardsSummaryCard {
     private const val AWARD_SP = 12.5f
     private const val DETAIL_SP = 11.5f
 
+    /** The totals line may wrap once on a narrow dialog rather than cut its score. */
+    private const val TOTALS_MAX_LINES = 2
+
     /**
      * Adds the card to [content], hidden, and fills it in when the awards of [session] arrive: only when
      * awards are on ([AwardsGate]). It stays hidden when the read fails, takes longer than
@@ -71,15 +78,20 @@ internal object AwardsSummaryCard {
         val db = repo.localDb
         fragment.viewLifecycleOwner.lifecycleScope.launch {
             try {
-                val lifters = loadAwards(LOAD_TIMEOUT_MS) {
-                    withContext(Dispatchers.IO) {
-                        db.awardsEarnedInWorkout(session.id, System.currentTimeMillis(), TimeZone.getDefault())
-                    }
+                val sections = awardsCardContent(
+                    LOAD_TIMEOUT_MS,
+                    // The query switches threads itself; IO here keeps the call site off Main by construction.
+                    read = {
+                        withContext(Dispatchers.IO) {
+                            db.awardsEarnedInWorkout(session.id, System.currentTimeMillis(), TimeZone.getDefault())
+                        }
+                    },
+                    // The gate is asked again: turning awards off while this loaded hides them.
+                    stillWanted = { fragment.isAdded && fragment.view != null && AwardsGate.enabled(repo.prefs) }
+                ) { lifters ->
+                    val ui = repo.uiStateFlow.value
+                    awardsCardSections(lifters, session.userId, ui.users, ui.activeUnit)
                 }
-                // The gate is asked again: turning awards off while this loaded hides them.
-                if (!fragment.isAdded || fragment.view == null || !AwardsGate.enabled(repo.prefs)) return@launch
-                val ui = repo.uiStateFlow.value
-                val sections = awardsCardSections(lifters, session.userId, ui.users, ui.activeUnit)
                 if (sections.isEmpty()) return@launch
                 fill(card, sections, palette)
                 card.visibility = View.VISIBLE
@@ -100,19 +112,19 @@ internal object AwardsSummaryCard {
         card.setPadding(dp(CARD_PADDING_H_DP), dp(CARD_PADDING_V_DP), dp(CARD_PADDING_H_DP), dp(CARD_PADDING_V_DP))
         card.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             .apply { topMargin = dp(CARD_MARGIN_TOP_DP); bottomMargin = dp(CARD_MARGIN_BOTTOM_DP) }
-        fun label(value: String, sp: Float, color: Int, bold: Boolean, topDp: Int): TextView = TextView(ctx).apply {
+        fun label(value: String, sp: Float, color: Int, heading: Boolean, topDp: Int): TextView = TextView(ctx).apply {
             text = value
             textSize = sp
-            typeface = if (bold) SwonalFonts.interExtraBold(ctx) else SwonalFonts.monoBold(ctx)
+            typeface = if (heading) SwonalFonts.interExtraBold(ctx) else SwonalFonts.monoBold(ctx)
             setTextColor(color)
             maxLines = 1
             ellipsize = TextUtils.TruncateAt.END
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 .apply { topMargin = dp(topDp) }
         }
-        card.addView(label(AWARDS_CARD_HEADER, HEADER_SP, p.accentInk, bold = true, topDp = 0))
+        card.addView(label(AWARDS_CARD_HEADER, HEADER_SP, p.accentInk, heading = true, topDp = 0))
         sections.forEach { section ->
-            section.name?.let { card.addView(label(it, NAME_SP, p.textPrimary, bold = true, topDp = SECTION_GAP_DP)) }
+            section.name?.let { card.addView(label(it, NAME_SP, p.textPrimary, heading = true, topDp = SECTION_GAP_DP)) }
             section.awards.forEach { award ->
                 // Only the title ellipsizes: the points always show in full.
                 card.addView(LinearLayout(ctx).apply {
@@ -120,11 +132,11 @@ internal object AwardsSummaryCard {
                     contentDescription = award.spoken
                     layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                         .apply { topMargin = dp(LINE_GAP_DP) }
-                    addView(label(award.title, AWARD_SP, p.textPrimary, bold = false, topDp = 0).apply {
+                    addView(label(award.title, AWARD_SP, p.textPrimary, heading = false, topDp = 0).apply {
                         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                         layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                     })
-                    addView(label(award.points, AWARD_SP, p.accentInk, bold = false, topDp = 0).apply {
+                    addView(label(award.points, AWARD_SP, p.accentInk, heading = false, topDp = 0).apply {
                         importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                         ellipsize = null
                         layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -132,16 +144,19 @@ internal object AwardsSummaryCard {
                     })
                 })
             }
-            card.addView(label(section.totals, DETAIL_SP, p.textMuted, bold = false, topDp = LINE_GAP_DP).apply { maxLines = 2 })
-            section.streak?.let { card.addView(label(it, DETAIL_SP, p.textMuted, bold = false, topDp = 0)) }
+            card.addView(label(section.totals, DETAIL_SP, p.textMuted, heading = false, topDp = LINE_GAP_DP).apply { maxLines = TOTALS_MAX_LINES })
+            section.streak?.let { card.addView(label(it, DETAIL_SP, p.textMuted, heading = false, topDp = 0)) }
         }
     }
 }
 
 internal const val AWARDS_CARD_HEADER = "AWARDS EARNED"
 
-/** Shown for a lifter of the workout whose profile the kiosk doesn't have (deleted, or not synced yet). */
+/** Shown for a partner whose profile the kiosk doesn't have (deleted, or not synced yet), or whose name is blank. */
 internal const val UNKNOWN_LIFTER_NAME = "Partner"
+
+/** Shown for the workout's owner when a partner is listed too and the owner's profile is unknown or has a blank name. */
+internal const val UNKNOWN_OWNER_NAME = "Lifter"
 
 /** One earned award as the card shows it: [title] (ellipsized if long), [points] (always whole), and what TalkBack reads. */
 internal data class AwardsCardLine(val title: String, val points: String, val spoken: String)
@@ -158,7 +173,8 @@ internal data class AwardsCardSection(
 
 /**
  * [read] with a time limit: its result, or empty when it took longer than [timeoutMs] or failed (the
- * card then stays hidden; it never shows zeros). Cancellation of the caller propagates.
+ * card then stays hidden; it never shows zeros). Any cancellation propagates: the caller's, and a
+ * closed database's ([com.swonal.kiosk.db.DatabaseClosedException] is one).
  */
 internal suspend fun loadAwards(timeoutMs: Long, read: suspend () -> List<LifterAwards>): List<LifterAwards> = try {
     withTimeoutOrNull(timeoutMs) { read() }.orEmpty()
@@ -169,11 +185,25 @@ internal suspend fun loadAwards(timeoutMs: Long, read: suspend () -> List<Lifter
 }
 
 /**
+ * What the card shows once loaded: [build] over what [loadAwards] read, or nothing (the card stays
+ * hidden) when [stillWanted] says no by then, e.g. the view is gone or awards were turned off meanwhile.
+ */
+internal suspend fun awardsCardContent(
+    timeoutMs: Long,
+    read: suspend () -> List<LifterAwards>,
+    stillWanted: () -> Boolean,
+    build: (List<LifterAwards>) -> List<AwardsCardSection>
+): List<AwardsCardSection> {
+    val lifters = loadAwards(timeoutMs, read)
+    return if (stillWanted()) build(lifters) else emptyList()
+}
+
+/**
  * The card's text: one section per lifter of [lifters] who earned something, in the order given (the
  * workout's owner first). Each lifter's awards use their own weight unit, or [fallbackUnit] when their
  * profile is unknown. A lifter other than [ownerId] is listed under their name ([UNKNOWN_LIFTER_NAME]
- * when unknown); the owner is named only when someone else is listed too. Empty when nobody earned
- * anything: the card stays hidden.
+ * when unknown); the owner is named only when someone else is listed too ([UNKNOWN_OWNER_NAME] when
+ * unknown). Empty when nobody earned anything: the card stays hidden.
  */
 internal fun awardsCardSections(
     lifters: List<LifterAwards>,
@@ -190,7 +220,7 @@ internal fun awardsCardSections(
         AwardsCardSection(
             name = when {
                 lifter.userId != ownerId -> knownName ?: UNKNOWN_LIFTER_NAME
-                othersListed -> knownName
+                othersListed -> knownName ?: UNKNOWN_OWNER_NAME
                 else -> null
             },
             awards = lifter.earned.map { award ->
