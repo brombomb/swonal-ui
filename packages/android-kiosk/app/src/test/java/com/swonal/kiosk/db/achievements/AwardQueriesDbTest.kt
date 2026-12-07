@@ -161,12 +161,16 @@ class AwardQueriesDbTest {
         session("w1", at("2026-11-02 09:00"))
         rawSet("a1", "w1", at("2026-11-02 09:05"), weight = 100)
         rawSet("a2", "w1", at("2026-11-02 09:10"), weight = 110)
+        // Taylor's own first set (not a PR), so Taylor's read reaches the PR count.
+        rawSet("t1", "w1", at("2026-11-02 09:12"), weight = 60, lifter = taylor)
         rebuildPrLog()
         assertEquals(1.0, progress(awards(now = now), AwardId.PRS_SET))
+        assertEquals(0.0, progress(awards(taylor, now), AwardId.PRS_SET))
 
         // A stale event: the set is still Alex's, but the event names Taylor.
         exec("UPDATE pr_events SET user_id = '$taylor' WHERE set_log_id = 'a2'")
         assertEquals(0.0, progress(awards(now = now), AwardId.PRS_SET))
+        // Taylor is in the workout, but the set is Alex's.
         assertEquals(0.0, progress(awards(taylor, now), AwardId.PRS_SET))
     }
 
@@ -301,9 +305,10 @@ class AwardQueriesDbTest {
             }
             writer = w
             w.start()
-            // Wait (no sleep) until the writer has stopped running: parked on the lock, or done if
-            // nothing held it back.
-            while (w.state == Thread.State.NEW || w.state == Thread.State.RUNNABLE) Thread.yield()
+            // Give the write a window to land. Held back by the lock, it can't, so the window runs out
+            // (this never fails spuriously); if the reads didn't hold the lock, it lands within it.
+            val deadline = System.nanoTime() + WRITE_WINDOW_NS
+            while (!writeDone.get() && writerError == null && System.nanoTime() < deadline) Thread.yield()
             writeDoneDuringReads = writeDone.get()
         }
         val s = try {
@@ -315,8 +320,9 @@ class AwardQueriesDbTest {
         writerError?.let { throw it }
         assertTrue(lockHeld, "the award reads didn't hold the database lock")
         assertFalse(writeDoneDuringReads, "a write landed while the award reads held the lock")
-        // The reads saw the database before the write, and the next read sees it.
         assertEquals(1.0, progress(s, AwardId.WORKOUTS))
+        // The write landed once the reads let go of the lock, and the next read sees it.
+        assertTrue(writeDone.get())
         assertEquals(2.0, progress(awards(now = now), AwardId.WORKOUTS))
     }
 
@@ -535,7 +541,7 @@ class AwardQueriesDbTest {
         rebuildPrLog()
 
         suspend fun read() = Triple(
-            db.withDb { c -> listOf(alex, taylor).map { awardWorkoutsUnlocked(c, it, exercisesUnlocked(c)) } },
+            db.withDb { c -> listOf(alex, taylor).map { awardWorkoutsUnlocked(c, it, exercisesUnlocked(c)).sortedBy { w -> w.sessionId } } },
             listOf(awards(alex, now), awards(taylor, now)),
             db.awardsEarnedInWorkout("w1", now, ny)
         )
@@ -603,7 +609,7 @@ class AwardQueriesDbTest {
     }
 
     @Test
-    fun `a failed read hides awards and cancellation still propagates`() = runBlocking {
+    fun `a failed read hides awards and cancellation still propagates`() = runBlocking<Unit> {
         val now = at("2026-11-10 12:00")
         session("w1", at("2026-11-02 09:00")); rawSet("a1", "w1", at("2026-11-02 09:05"))
         db.afterAwardReadsForTest = { throw IllegalStateException("disk I/O error") }
@@ -623,5 +629,6 @@ class AwardQueriesDbTest {
 
     private companion object {
         const val MINUTE = 60_000L
+        const val WRITE_WINDOW_NS = 500_000_000L
     }
 }
