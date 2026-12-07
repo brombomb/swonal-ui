@@ -105,6 +105,7 @@ class CompanionMainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         nsdDiscovery.startDiscovery()
+        companionClient.ensureConnected()
     }
 
     override fun onStop() {
@@ -297,6 +298,10 @@ class CompanionMainActivity : ComponentActivity() {
                         isConfigured = currentConfig().isConfigured(),
                         actionFeedback = liftFeedback,
                         onOpenSetup = { activeTab = NativeCompanionTab.WATCH },
+                        onReconnect = {
+                            val cfg = currentConfig()
+                            if (cfg.isConfigured()) companionClient.connect(cfg)
+                        },
                         onSwitchUser = { uid ->
                             companionClient.switchUser(uid)
                         },
@@ -409,9 +414,18 @@ class CompanionMainActivity : ComponentActivity() {
                             val cfg = currentConfig().copy(baseUrl = kiosk.baseUrl)
                             scope.launch {
                                 withContext(Dispatchers.IO) { store.saveConfig(cfg) }
-                                companionClient.connect(cfg)
                                 statusIsError = false
-                                statusMessage = "Connected to ${kiosk.serviceName} (${kiosk.baseUrl})"
+                                statusMessage = "Connecting to ${kiosk.serviceName} (${kiosk.baseUrl})…"
+                                companionClient.connect(cfg)
+                                companionClient.checkHealth(cfg.baseUrl, cfg.apiToken)
+                                    .onSuccess { h ->
+                                        statusIsError = false
+                                        statusMessage = "Connected to ${kiosk.serviceName} (status=${h.status}, daemon=${h.daemonConnected})"
+                                    }
+                                    .onFailure { err ->
+                                        statusIsError = true
+                                        statusMessage = "Could not reach ${kiosk.serviceName} (${kiosk.baseUrl}): ${err.message}"
+                                    }
                             }
                         },
                         statusMessage = statusMessage,
