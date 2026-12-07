@@ -10,6 +10,7 @@ import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import java.util.Random
 import java.util.TimeZone
@@ -579,6 +580,146 @@ class AwardEngineTest {
         val fallback = HistoryCalendar.resolveWeekStart(0)
         assertEquals(compute(ws, weekStart = fallback, now = day(8)), compute(ws, weekStart = 0, now = day(8)))
         assertEquals(compute(ws, weekStart = fallback, now = day(8)), compute(ws, weekStart = 9, now = day(8)))
+    }
+
+    // ---- Local date stepping back (DST fall-back across midnight) ------------------------------
+
+    /**
+     * A zone whose UTC offset jumps from [before] to [after] at [atMs] (a negative jump steps local time
+     * back). Only millis-to-fields is modelled (`getOffset(Long)`), which is all `HistoryCalendar.dayKey` uses.
+     */
+    private class JumpZone(private val atMs: Long, private val before: Int, private val after: Int) : TimeZone() {
+        override fun getOffset(date: Long): Int = if (date < atMs) before else after
+        override fun getOffset(era: Int, year: Int, month: Int, day: Int, dayOfWeek: Int, milliseconds: Int): Int = before
+        override fun setRawOffset(offsetMillis: Int) = Unit
+        override fun getRawOffset(): Int = before
+        override fun useDaylightTime(): Boolean = false
+        override fun inDaylightTime(date: Date): Boolean = false
+    }
+
+    @Test
+    fun `St John's 2010 fall-back steps back into last week without breaking this week`() {
+        val stJohns = TimeZone.getTimeZone("America/St_Johns")
+        val wed = ms(2010, 11, 3, 15, 0) // Wednesday 12:30 NDT
+        val sunday = ms(2010, 11, 7, 2, 30) + 30_000L // Sunday 00:00:30 NDT, just before the 00:01 fall-back
+        val saturday = ms(2010, 11, 7, 3, 0) // 23:30 NST on Saturday the 6th, after the fall-back
+        assertEquals(listOf(20101103, 20101107, 20101106), listOf(wed, sunday, saturday).map { HistoryCalendar.dayKey(it, stJohns) })
+        val ws = listOf(
+            wo("wed", wed, groups = setOf("Chest", "Back", "Shoulders")),
+            wo("sun", sunday, groups = setOf("Arms")),
+            wo("sat", saturday, groups = setOf("Arms", "Core", "Legs", "Legs / Posterior"))
+        )
+        val s = compute(ws, weekStart = sun, tz = stJohns, now = ms(2010, 11, 7, 3, 30))
+        // The week of Oct 31 gets its second day and seventh group from the late Saturday workout, once each.
+        val oct31 = epochDay(2010, 10, 31)
+        assertEquals(listOf("sat" to oct31), s.of(AwardId.STRONG_WEEK).map { it.sessionId to it.weekKey })
+        assertEquals(listOf("sat" to oct31), s.of(AwardId.FULL_BODY_WEEK).map { it.sessionId to it.weekKey })
+        // Today is Sunday the 7th: this week holds only the 00:00:30 workout.
+        assertTrue(s.thisWeekHasWorkout)
+        assertEquals(1, s.strongWeekDaysThisWeek)
+        assertEquals(setOf("Arms"), s.fullBodyGroupsThisWeek)
+        assertEquals(HistoryCalendar.Streak(2, 2), s.streak)
+        val keys = s.earned.map(AwardEngine::key)
+        assertEquals(keys.size, keys.toSet().size)
+    }
+
+    @Test
+    fun `a week visited again after a later week never awards twice`() {
+        // Saturday (week A), Sunday (week B), then local time steps back two days into Friday (week A again).
+        val zone = JumpZone(atMs = day(7, 120), before = 0, after = (-2 * dayMs).toInt())
+        val ws = listOf(
+            wo("a1", day(6), groups = seven),
+            wo("b", day(7), groups = setOf("Chest")),
+            wo("a2", day(7, 180), groups = seven)
+        )
+        assertEquals(listOf(20260110, 20260111, 20260109), ws.map { HistoryCalendar.dayKey(it.startMs, zone) })
+        val s = compute(ws, weekStart = sun, tz = zone, now = day(7, 240))
+        val weekA = epochDay(2026, 1, 4)
+        assertEquals(listOf("a1" to weekA), s.of(AwardId.FULL_BODY_WEEK).map { it.sessionId to it.weekKey })
+        assertEquals(listOf("a2" to weekA), s.of(AwardId.STRONG_WEEK).map { it.sessionId to it.weekKey })
+        val keys = s.earned.map(AwardEngine::key)
+        assertEquals(keys.size, keys.toSet().size)
+        assertEquals(10 + 15 + 10, s.score) // Workouts tier 1, one Full-body week, one Strong week
+        // Now is Friday of week A again (local), whose state includes both visits.
+        assertTrue(s.thisWeekHasWorkout)
+        assertEquals(2, s.strongWeekDaysThisWeek)
+        assertEquals(AwardCatalog.FULL_BODY_GROUPS, s.fullBodyGroupsThisWeek)
+        assertEquals(HistoryCalendar.Streak(1, 2), s.streak) // today is back in week A
+    }
+
+    @Test
+    fun `an earlier unseen week joins two runs and the streak tier follows History`() {
+        // Weeks 0, 1, 3, 4 in time order; then local time steps back 14 days into week 2, joining them into 5.
+        val jumpDays = 14
+        val zone = JumpZone(atMs = day(29), before = 0, after = (-jumpDays * dayMs).toInt())
+        val ws = listOf(wo("w0", day(0)), wo("w1", day(7)), wo("w3", day(21)), wo("w4", day(28)), wo("x", day(30)))
+        val dayKeys = ws.map { HistoryCalendar.dayKey(it.startMs, zone) }
+        assertEquals(20260120, dayKeys.last()) // in week 2 (starting Jan 18), never seen before
+        val now = day(31)
+        val s = compute(ws, weekStart = sun, tz = zone, now = now)
+        val history = HistoryCalendar.weeklyStreak(dayKeys, HistoryCalendar.dayKey(now, zone), sun)
+        assertEquals(HistoryCalendar.Streak(3, 5), history)
+        assertEquals(history, s.streak)
+        val tier = s.of(AwardId.WEEKLY_STREAK).single()
+        assertEquals("x" to epochDay(2026, 1, 18), tier.sessionId to tier.weekKey)
+        assertEquals(AwardProgress(AwardId.WEEKLY_STREAK, history.current.toDouble(), 12.0), s.progressOf(AwardId.WEEKLY_STREAK))
+        assertTrue(s.of(AwardId.COMEBACK).isEmpty())
+        // The run ending at the latest week now counts the joined weeks: seven more weeks make it 12.
+        val ws12 = ws + (1..7).map { k -> wo("n$k", day(28 + 7 * k + jumpDays, 60)) } // local Feb 1 + k weeks
+        val later = day(200)
+        val history12 = HistoryCalendar.weeklyStreak(
+            ws12.map { HistoryCalendar.dayKey(it.startMs, zone) }, HistoryCalendar.dayKey(later, zone), sun
+        )
+        assertEquals(12, history12.longest)
+        val s12 = compute(ws12, weekStart = sun, tz = zone, now = later)
+        assertEquals(listOf("x" to 4L, "n7" to 12L), s12.of(AwardId.WEEKLY_STREAK).map { it.sessionId to it.threshold })
+        assertEquals(26.0, s12.progressOf(AwardId.WEEKLY_STREAK)!!.target)
+    }
+
+    @Test
+    fun `after an earlier week joins runs, the run continues from the latest week, not the longest`() {
+        // Weeks 0, 1, 3, 4, 6 in time order; local time then steps back 24 days into week 2: longest 5,
+        // but the run ending at week 6 is still 1. Seven more weeks make it 8, not 12.
+        val jumpDays = 24 // an Int offset holds at most ~24.8 days
+        val zone = JumpZone(atMs = day(42, 60), before = 0, after = (-jumpDays * dayMs).toInt())
+        val before = listOf(wo("w0", day(0)), wo("w1", day(7)), wo("w3", day(21)), wo("w4", day(28)), wo("w6", day(42)))
+        val x = wo("x", day(43)) // local day(19), week 2
+        val after = (1..7).map { k -> wo("n$k", day(42 + 7 * k + jumpDays, 60)) } // local weeks 7..13
+        val ws = before + x + after
+        val now = day(200)
+        val dayKeys = ws.map { HistoryCalendar.dayKey(it.startMs, zone) }
+        assertEquals(20260123, dayKeys[5])
+        assertEquals(8, HistoryCalendar.weeklyStreak(dayKeys, HistoryCalendar.dayKey(now, zone), sun).longest)
+        val s = compute(ws, weekStart = sun, tz = zone, now = now)
+        assertEquals(listOf("x" to 4L), s.of(AwardId.WEEKLY_STREAK).map { it.sessionId to it.threshold })
+        assertEquals(12.0, s.progressOf(AwardId.WEEKLY_STREAK)!!.target)
+    }
+
+    @Test
+    fun `an earlier unseen week that joins nothing is never a comeback and earns no tier`() {
+        // Weeks 0 and 4, then local time steps back 15 days into week 2 (alone), then week 5.
+        val zone = JumpZone(atMs = day(28, 60), before = 0, after = (-15 * dayMs).toInt())
+        val ws = listOf(wo("w0", day(0)), wo("w4", day(28)), wo("lone", day(29)), wo("w5", day(50)))
+        assertEquals(listOf(20260104, 20260201, 20260118, 20260208), ws.map { HistoryCalendar.dayKey(it.startMs, zone) })
+        val s = compute(ws, weekStart = sun, tz = zone, now = day(51))
+        assertTrue(s.of(AwardId.COMEBACK).isEmpty())
+        assertTrue(s.of(AwardId.WEEKLY_STREAK).isEmpty())
+        assertEquals(HistoryCalendar.Streak(2, 2), s.streak)
+        assertEquals(AwardProgress(AwardId.WEEKLY_STREAK, 2.0, 4.0), s.progressOf(AwardId.WEEKLY_STREAK))
+    }
+
+    @Test
+    fun `comeback is judged in time order when the date steps back`() {
+        // St John's: last workout the week of Oct 3, then Sunday Nov 7 00:00:30 (5 weeks later: a comeback),
+        // then the fall-back puts a workout on Saturday Nov 6 (week of Oct 31). The comeback stays on Sunday.
+        val stJohns = TimeZone.getTimeZone("America/St_Johns")
+        val ws = listOf(
+            wo("oct3", ms(2010, 10, 5, 15, 0)),
+            wo("sun", ms(2010, 11, 7, 2, 30) + 30_000L),
+            wo("sat", ms(2010, 11, 7, 3, 0))
+        )
+        val s = compute(ws, weekStart = sun, tz = stJohns, now = ms(2010, 11, 7, 3, 30))
+        assertEquals(listOf("sun" to epochDay(2010, 11, 7)), s.of(AwardId.COMEBACK).map { it.sessionId to it.weekKey })
     }
 
     // ---- State shape --------------------------------------------------------------------------

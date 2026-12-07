@@ -333,7 +333,7 @@ internal fun awardWorkoutsUnlocked(c: SQLiteConnection, userId: String, exercise
     }
     if (builders.isEmpty()) return emptyList()
     for ((sessionId, prs) in prsPerWorkoutUnlocked(c, userId)) builders[sessionId]?.prs = prs
-    val partners = partnerJoinsUnlocked(c, userId, builders.keys)
+    val partners = partnerJoinsUnlocked(c, userId, builders.mapValues { it.value.startMs })
     return builders.values.map { it.build(partners[it.sessionId]) }
 }
 
@@ -360,14 +360,16 @@ private fun prsPerWorkoutUnlocked(c: SQLiteConnection, userId: String): Map<Stri
     }
 
 /**
- * Per workout in [sessionIds]: when the first live set by anyone but [userId] (another profile,
- * deleted or not) was logged in it, normalized to UTC. One indexed lookup per workout. Workouts where
- * that time can't be read are left out, as are sets with an empty lifter, which belong to no one.
+ * Per workout in [startsMs] (session id to its start) that has a live set by anyone but [userId]
+ * (another profile, deleted or not): when the first of those sets was logged, normalized to UTC, or the
+ * workout's start when none of their times can be read (the partner was there all the same). One
+ * indexed lookup per workout. Workouts without such a set are left out; a set with an empty lifter
+ * belongs to no one.
  */
-private fun partnerJoinsUnlocked(c: SQLiteConnection, userId: String, sessionIds: Collection<String>): Map<String, Long> =
+private fun partnerJoinsUnlocked(c: SQLiteConnection, userId: String, startsMs: Map<String, Long>): Map<String, Long> =
     c.prepare(
         """
-        SELECT MIN(${awardUtcIso("o.timestamp")})
+        SELECT COUNT(*), MIN(${awardUtcIso("o.timestamp")})
         FROM set_logs o
         JOIN workout_sessions os ON os.id = o.session_id
         WHERE o.session_id = ?1
@@ -376,10 +378,10 @@ private fun partnerJoinsUnlocked(c: SQLiteConnection, userId: String, sessionIds
         """.trimIndent()
     ).useStmt { s ->
         val out = HashMap<String, Long>()
-        for (sessionId in sessionIds) {
+        for ((sessionId, startMs) in startsMs) {
             s.bindText(1, sessionId)
             s.bindText(2, userId)
-            if (s.step() && !s.isNull(0)) out[sessionId] = IsoTime.parseUtcMs(s.getText(0))
+            if (s.step() && s.getLong(0) > 0L) out[sessionId] = if (s.isNull(1)) startMs else IsoTime.parseUtcMs(s.getText(1))
             s.reset()
             s.clearBindings()
         }

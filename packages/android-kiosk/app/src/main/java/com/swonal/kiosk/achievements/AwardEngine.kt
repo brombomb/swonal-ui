@@ -30,6 +30,12 @@ object AwardEngine {
     /** "No week yet", as [HistoryCalendar.weeklyStreak] marks it. */
     private const val NO_WEEK = Long.MIN_VALUE
 
+    /** One local week's distinct workout days and full-body groups so far. */
+    private class WeekTally {
+        val days = HashSet<Int>()
+        val groups = HashSet<String>()
+    }
+
     /** Every award earned in [inputs]' workouts, the score, progress and this week's state. See [AwardState]. */
     fun compute(inputs: AwardInputs): AwardState {
         val workouts = inputs.workouts.sortedWith(ORDER)
@@ -59,11 +65,13 @@ object AwardEngine {
         var explorer = false
 
         val pastDayKeys = HashSet<Int>()
-        var prevWeek = NO_WEEK
-        var run = 0
+        // Per week, not just the current one: workout order is time order, but a DST fall-back across
+        // midnight can step the local date back into an earlier week (St. John's, 2010-11-07 00:01).
+        val tallies = HashMap<Long, WeekTally>()
+        var latestWeek = NO_WEEK
+        var latestDay = 0 // a day key in latestWeek
+        var run = 0 // weeks in a row ending at latestWeek
         var longestRun = 0
-        val weekDays = HashSet<Int>()
-        val weekGroups = HashSet<String>()
         val fullBody = AwardCatalog.FULL_BODY_GROUPS.size
 
         val earned = ArrayList<EarnedAward>()
@@ -99,38 +107,48 @@ object AwardEngine {
                 badge(AwardId.MODE_EXPLORER)
             }
 
-            // Week-based awards: workouts started by now only. Sorted by start, so weeks never go backwards.
+            // Week-based awards: workouts started by now only.
             if (w.startMs <= inputs.nowMs) {
                 val day = HistoryCalendar.dayKey(w.startMs, inputs.tz)
                 val week = weekOfDay.getOrPut(day) { HistoryCalendar.weekStartEpochDay(day, weekStart) }
                 pastDayKeys += day
-                if (week != prevWeek) {
-                    val hadWeek = prevWeek != NO_WEEK
-                    run = if (hadWeek && week - prevWeek == DAYS_PER_WEEK) run + 1 else 1
-                    if (run > longestRun) longestRun = run
+                var tally = tallies[week]
+                if (tally == null) {
+                    tally = WeekTally()
+                    tallies[week] = tally
+                    if (week > latestWeek) {
+                        val hadWeek = latestWeek != NO_WEEK
+                        run = if (hadWeek && week - latestWeek == DAYS_PER_WEEK) run + 1 else 1
+                        if (run > longestRun) longestRun = run
+                        // Comeback is judged when the workout happens: against the latest week so far.
+                        if (hadWeek && week - latestWeek >= AwardCatalog.COMEBACK_GAP_DAYS) badge(AwardId.COMEBACK, week)
+                        latestWeek = week
+                        latestDay = day
+                    } else {
+                        // A new week behind the latest (DST stepped the date back) may join two runs:
+                        // recount them exactly as History does. Never a comeback.
+                        val runs = HistoryCalendar.weeklyStreak(pastDayKeys, latestDay, weekStart)
+                        run = runs.current
+                        if (runs.longest > longestRun) longestRun = runs.longest
+                    }
                     streakTrack.advance(longestRun.toDouble(), w, week, inWorkout)
-                    if (hadWeek && week - prevWeek >= AwardCatalog.COMEBACK_GAP_DAYS) badge(AwardId.COMEBACK, week)
-                    weekDays.clear()
-                    weekGroups.clear()
-                    prevWeek = week
                 }
-                if (weekDays.add(day) && weekDays.size == AwardCatalog.STRONG_WEEK_DAYS) badge(AwardId.STRONG_WEEK, week)
-                val groupsBefore = weekGroups.size
+                if (tally.days.add(day) && tally.days.size == AwardCatalog.STRONG_WEEK_DAYS) badge(AwardId.STRONG_WEEK, week)
+                val groupsBefore = tally.groups.size
                 for (g in w.catalogGroups) {
                     val display = displayGroups.getOrPut(g) { HistoryRules.displayMuscleGroup(g) }
-                    if (display in AwardCatalog.FULL_BODY_GROUPS) weekGroups += display
+                    if (display in AwardCatalog.FULL_BODY_GROUPS) tally.groups += display
                 }
-                if (groupsBefore < fullBody && weekGroups.size == fullBody) badge(AwardId.FULL_BODY_WEEK, week)
+                if (groupsBefore < fullBody && tally.groups.size == fullBody) badge(AwardId.FULL_BODY_WEEK, week)
             }
             earned += if (inWorkout.size > 1) inWorkout.sortedWith(WITHIN_WORKOUT) else inWorkout
         }
 
         val streak = HistoryCalendar.weeklyStreak(pastDayKeys, todayKey, weekStart)
-        // Past workouts are never in a later week than today's, so the last one's week is this week
-        // exactly when this week has a workout.
-        val thisWeekHasWorkout = prevWeek == thisWeek
-        val daysThisWeek = if (thisWeekHasWorkout) weekDays.size else 0
-        val groupsThisWeek: Set<String> = if (thisWeekHasWorkout) weekGroups else emptySet()
+        val thisWeekTally = tallies[thisWeek]
+        val thisWeekHasWorkout = thisWeekTally != null
+        val daysThisWeek = thisWeekTally?.days?.size ?: 0
+        val groupsThisWeek: Set<String> = thisWeekTally?.groups ?: emptySet()
 
         val progress = ArrayList<AwardProgress>()
         weightTrack.progress(volume, progress)
