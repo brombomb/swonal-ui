@@ -272,6 +272,8 @@ export function useSwonalState() {
 
   const [telemetry, setTelemetry] = useState<TelemetryFrame>(DEFAULT_TELEMETRY);
   const [daemonConnected, setDaemonConnected] = useState(false);
+  const [tonalSyncConnected, setTonalSyncConnected] = useState(false);
+  const serverModeRef = useRef<'kiosk' | 'sync-hub'>('kiosk');
   const [heartRate, setHeartRate] = useState<HeartRateLive | null>(null);
   const heartRateStaleTimerRef = useRef<number | null>(null);
   const heartRateWsSeqRef = useRef(0);
@@ -690,6 +692,9 @@ export function useSwonalState() {
    */
   const sendStepIntent = useCallback(
     (accessory: AccessoryType | null, load: WeightLoad | null, userId?: string): boolean => {
+      // A Docker Sync Hub has no local motor daemon; workouts are queued for the Tonal kiosk instead,
+      // so never fire app-made motor commands that would only bounce back as LINK_LOST.
+      if (serverModeRef.current === 'sync-hub') return false;
       const ws = wsRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) return false;
       if (!accessory && !load) return true;
@@ -756,11 +761,14 @@ export function useSwonalState() {
         templates: WorkoutTemplate[];
         sessionState: SharedSessionState;
         daemonConnected: boolean;
+        tonalSyncConnected?: boolean;
         heartRate?: HeartRateLive | null;
         experimentalModesEnabled?: boolean;
       };
       if (bootstrapSeqRef.current !== seq) return;
-      setServerMode(data.serverMode === 'sync-hub' ? 'sync-hub' : 'kiosk');
+      const nextServerMode = data.serverMode === 'sync-hub' ? 'sync-hub' : 'kiosk';
+      serverModeRef.current = nextServerMode;
+      setServerMode(nextServerMode);
       setUsers(data.users);
       setExercises(data.exercises);
       setExercisesLoaded(true);
@@ -768,6 +776,9 @@ export function useSwonalState() {
       applySharedSessionId(data.sessionState?.activeSessionId);
       setSessionState(data.sessionState);
       setDaemonConnected(data.daemonConnected);
+      if (typeof data.tonalSyncConnected === 'boolean') {
+        setTonalSyncConnected(data.tonalSyncConnected);
+      }
       if (data.heartRate !== undefined && heartRateWsSeqRef.current === wsSeqAtStart) {
         applyHeartRate(data.heartRate ?? null, false);
       }
@@ -1076,6 +1087,8 @@ export function useSwonalState() {
           } else if (msg.type === 'daemon_status') {
             setDaemonConnected(Boolean(msg.connected));
             stepLoadsSupportedRef.current = msg.stepLoads === true;
+          } else if (msg.type === 'tonal_sync_status') {
+            setTonalSyncConnected(Boolean(msg.connected));
           } else if (msg.type === 'heart_rate') {
             applyHeartRate((msg.heartRate as HeartRateLive | null | undefined) ?? null, true);
           } else if (msg.type === 'step_load_status') {
@@ -2255,6 +2268,7 @@ export function useSwonalState() {
     exercisesLoaded,
     serverMode,
     isSyncHub: serverMode === 'sync-hub',
+    tonalSyncConnected,
     experimentalModesEnabled,
     setExperimentalModesEnabled,
   };

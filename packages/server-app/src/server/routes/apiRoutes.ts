@@ -73,6 +73,7 @@ export interface DaemonCommandSender {
   sendToDaemon: (msg: Record<string, unknown>) => boolean;
   broadcastToClients: (msg: Record<string, unknown>) => void;
   isDaemonConnected: () => boolean;
+  isTonalSyncConnected?: () => boolean;
   /** Fail-safe WEIGHT OFF (daemon socket and loopback HTTP), sent before an active workout ends abnormally. */
   disableResistance: () => Promise<boolean>;
   updateExperimentalModes?: (enabled: boolean) => Promise<{ ok: boolean; enabled: boolean }>;
@@ -273,6 +274,7 @@ const PUBLIC_USER_SELECT = {
         serverMode: getServerMode(),
         sessionState: sessionCoordinator.getState(),
         daemonConnected: bridge.isDaemonConnected(),
+        tonalSyncConnected: bridge.isTonalSyncConnected?.() ?? false,
         experimentalModesEnabled: getExperimentalModesEnabled(),
         users,
         exercises,
