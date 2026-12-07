@@ -52,7 +52,8 @@ private data class AwardsLoaded(val key: AwardsTabModel.LoadKey, val setsVersion
 
 /**
  * The Awards tab's body for one lifter. One loader ([load]) reads on Dispatchers.IO in the page's
- * scope: a newer load drops older results through [generation], and a replaced page cancels its scope.
+ * scope, one read at a time: a reload asked for while a read runs waits for it, drops its result and
+ * then reads the latest state once, however many were asked for. A replaced page cancels its scope.
  * A panel built while [cached] still matches shows it without reading. While the panel is on screen and
  * STARTED it reloads when anything the load read changes ([AwardsTabModel.LoadKey]): a set logged,
  * edited or undone (`setsLoggedFlow`, which History edits and sync pulls also bump), the lifter's week
@@ -74,7 +75,11 @@ private class AwardsPanel(
     private val p = host.palette
     private val density = ctx.resources.displayMetrics.density
 
-    private var generation = 0
+    /** The read in flight, if any; the panel never runs two, so stale reads don't queue on the database lock. */
+    private var loadJob: Job? = null
+
+    /** A reload was asked for while [loadJob] ran; it runs once that read ends. */
+    private var reloadPending = false
 
     /** What the content shown (or loading) was read with; null before the first load. */
     private var loadedKey: AwardsTabModel.LoadKey? = null
@@ -125,18 +130,25 @@ private class AwardsPanel(
 
     private fun unitOf(ui: KioskUiState): String = ui.users.firstOrNull { it.id == lifterId }?.weightUnit ?: ui.activeUnit
 
-    /** Reads the lifter's awards as of now and renders them; the only place the tab reads. */
+    /**
+     * Reads the lifter's awards as of now and renders them; the only place the tab reads. While a read
+     * runs, a call only marks a reload pending (see [loadJob]).
+     */
     private fun load() {
+        if (loadJob?.isActive == true) {
+            reloadPending = true
+            return
+        }
+        reloadPending = false
         val tz = TimeZone.getDefault()
         val now = System.currentTimeMillis()
         val key = currentKey(now, tz)
         loadedKey = key
         loadedSetsVersion = host.repo.setsLoggedFlow.value
-        val gen = ++generation
         if (!hasContent) showMessage("Loading…", retry = false)
         val setsVersion = loadedSetsVersion
         val db = host.repo.localDb
-        host.scope.launch {
+        loadJob = host.scope.launch {
             val state = try {
                 withContext(Dispatchers.IO) { db.awardsFor(lifterId, now, tz) }
             } catch (e: CancellationException) {
@@ -145,7 +157,11 @@ private class AwardsPanel(
                 logFailure("load", e)
                 null
             }
-            if (gen != generation) return@launch
+            loadJob = null
+            if (reloadPending) {
+                load()
+                return@launch
+            }
             val shown = state != null && show(state, key)
             if (!shown) showMessage("Couldn't load awards.", retry = true)
             onLoaded(if (shown && state != null) AwardsLoaded(key, setsVersion, state) else null)
