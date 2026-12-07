@@ -277,13 +277,6 @@ class SwonalPreferences(context: Context) {
             prefs.edit().putBoolean(KEY_DEV_MODE, value).apply()
         }
 
-    /** Device-local opt-in to the new History screen while it is built (not synced). */
-    var tryNewHistory: Boolean
-        get() = prefs.getBoolean(KEY_TRY_NEW_HISTORY, false)
-        set(value) {
-            prefs.edit().putBoolean(KEY_TRY_NEW_HISTORY, value).apply()
-        }
-
     /** Version of the Safety & Liability Notice acknowledged by the user (0 = not yet accepted). */
     var safetyDisclaimerAcceptedVersion: Int
         get() = prefs.getInt(KEY_SAFETY_DISCLAIMER_VERSION, 0)
@@ -410,7 +403,6 @@ class SwonalPreferences(context: Context) {
         private const val KEY_SOUND_MUTED = "sound_muted"
         private const val KEY_ROUTINE_SORT = "routine_sort"
         private const val KEY_DEV_MODE = "developer_mode"
-        private const val KEY_TRY_NEW_HISTORY = "try_new_history"
         private const val KEY_CACHED_USERS = "cached_users_json"
         private const val KEY_CACHED_EXERCISES = "cached_exercises_json"
         private const val KEY_BUG_REPORT_WEBHOOK_URL = "bug_report_webhook_url"
