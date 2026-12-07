@@ -2,6 +2,7 @@ package com.swonal.kiosk.ui.history
 
 import com.swonal.kiosk.ui.history.PrCelebration.Award
 import com.swonal.kiosk.ui.history.PrCelebration.AwardLine
+import com.swonal.kiosk.ui.history.PrCelebration.AwardSummary
 import com.swonal.kiosk.ui.history.PrCelebration.Celebrate
 import com.swonal.kiosk.ui.history.PrCelebration.Event
 import com.swonal.kiosk.ui.history.PrCelebration.FirstTime
@@ -142,13 +143,13 @@ class PrCelebrationAwardsTest {
         assertEquals("New PR! Bench Press · 110 lb × 8 · +10 lb", pr.announcement)
         assertEquals(
             "New PR! Bench Press · 110 lb × 8 · +10 lb. Award unlocked: Big day · +5 pts",
-            pr.copy(awardLine = "Award unlocked: Big day · +5 pts").announcement
+            pr.copy(award = AwardSummary("Big day", 5, 0)).announcement
         )
     }
 
     @Test
     fun `an in-place update announces only the new award line`() {
-        val withLine = pr.copy(awardLine = "Award unlocked: Big day · +5 pts")
+        val withLine = pr.copy(award = AwardSummary("Big day", 5, 0))
         assertEquals("Award unlocked: Big day · +5 pts", PrCelebration.updateAnnouncement(withLine))
         assertEquals(award().announcement, PrCelebration.updateAnnouncement(award()))
         assertEquals(pr.announcement, PrCelebration.updateAnnouncement(pr))
@@ -206,13 +207,58 @@ class PrCelebrationAwardsTest {
         assertTrue(peak <= PrCelebration.MEDAL_RASTER_SCALE)
     }
 
+    @Test
+    fun `award summaries split into a title and a suffix that recompose to the shown text`() {
+        val withMore = AwardSummary("100,000 lb lifted", 75, 2)
+        assertEquals(" · +75 pts · +2 more", withMore.suffix)
+        assertEquals("100,000 lb lifted · +75 pts · +2 more", withMore.text)
+        assertEquals(withMore.title + withMore.suffix, withMore.text)
+        val single = AwardSummary("Big day", 1, 0)
+        assertEquals(" · +1 pt", single.suffix)
+        // The PR card's line and the award card's detail are built from the same parts.
+        val ev = PrCelebration.withAwards(
+            pr, listOf(AwardLine("Strong week", 10), AwardLine("100,000 lb lifted", 75), AwardLine("x", 5)), 0, 90, null, null, null
+        ) as Celebrate
+        assertEquals(withMore, ev.award)
+        assertEquals(PrCelebration.AWARD_LINE_PREFIX + withMore.title + withMore.suffix, ev.awardLine)
+        val card = award(title = "100,000 lb lifted", points = 75, more = 2)
+        assertEquals(withMore, card.summary)
+        assertEquals(card.summary.title + card.summary.suffix, card.detail)
+    }
+
+    @Test
+    fun `a fresh layout centers the block in the band, never above its margin`() {
+        // Band 0..1000, margin 8, block 300: centered at 350.
+        assertEquals(350f, PrCelebration.blockTop(0f, 1000f, 8f, 300f))
+        // Taller than the band: pinned under the top margin.
+        assertEquals(508f, PrCelebration.blockTop(500f, 700f, 8f, 300f))
+    }
+
+    @Test
+    fun `an in-place update keeps the block while it fits the band`() {
+        assertEquals(200f, PrCelebration.blockTop(0f, 1000f, 8f, 300f, anchorTop = 200f))
+        // Exactly at both margins still fits.
+        assertEquals(8f, PrCelebration.blockTop(0f, 1000f, 8f, 300f, anchorTop = 8f))
+        assertEquals(692f, PrCelebration.blockTop(0f, 1000f, 8f, 300f, anchorTop = 692f))
+    }
+
+    @Test
+    fun `an in-place update re-places a block the band no longer holds`() {
+        // The taller card overflows the band's bottom: placed afresh (centered).
+        assertEquals(350f, PrCelebration.blockTop(0f, 1000f, 8f, 300f, anchorTop = 693f))
+        // A keep-clear view now covers the band's top (e.g. the rest timer appeared above): re-placed below it.
+        assertEquals(850f, PrCelebration.blockTop(400f, 1600f, 8f, 300f, anchorTop = 200f))
+        // The band moved entirely (the block's old place is now under the dial).
+        assertEquals(1450f, PrCelebration.blockTop(1200f, 2000f, 8f, 300f, anchorTop = 300f))
+    }
+
     // ---- styles and keyed updates ----
 
     @Test
     fun `every event kind has its own style and duration`() {
         val events: List<Pair<Event, Style>> = listOf(
             pr to Style.PR,
-            pr.copy(awardLine = "Award unlocked: x · +5 pts") to Style.PR,
+            pr.copy(award = AwardSummary("x", 5, 0)) to Style.PR,
             first to Style.FIRST_TIME,
             award(big = true) to Style.AWARD_BIG,
             award(big = false) to Style.AWARD_SMALL
@@ -259,7 +305,7 @@ class PrCelebrationAwardsTest {
 
     @Test
     fun `the same key updates in place while playing in the same style`() {
-        val withLine = pr.copy(awardLine = "Award unlocked: x · +5 pts")
+        val withLine = pr.copy(award = AwardSummary("x", 5, 0))
         assertEquals(UpdateAction.UPDATE_IN_PLACE, PrCelebration.updateAction("set-1", true, Style.PR, withLine))
         assertEquals(UpdateAction.UPDATE_IN_PLACE, PrCelebration.updateAction("set-1", true, Style.AWARD_BIG, award()))
     }
@@ -277,7 +323,7 @@ class PrCelebrationAwardsTest {
     @Test
     fun `a late update for a set whose celebration was replaced is dropped`() {
         // Set 1's PR was replaced by set 2's; set 1's award line must not replay set 1's card over it.
-        val late = pr.copy(awardLine = "Award unlocked: x · +5 pts")
+        val late = pr.copy(award = AwardSummary("x", 5, 0))
         assertEquals(UpdateAction.DROP, PrCelebration.updateAction("set-2", true, Style.PR, late, listOf("set-1")))
         assertEquals(UpdateAction.DROP, PrCelebration.updateAction(null, false, null, award(), listOf("set-0", "set-1")))
         // A key never shown is new.
@@ -290,7 +336,7 @@ class PrCelebrationAwardsTest {
 
     @Test
     fun `the same key after its celebration ended is dropped`() {
-        val withLine = pr.copy(awardLine = "Award unlocked: x · +5 pts")
+        val withLine = pr.copy(award = AwardSummary("x", 5, 0))
         assertEquals(UpdateAction.DROP, PrCelebration.updateAction("set-1", false, Style.PR, withLine))
         assertEquals(UpdateAction.DROP, PrCelebration.updateAction("set-1", false, Style.AWARD_BIG, award()))
         assertEquals(UpdateAction.DROP, PrCelebration.updateAction("set-1", false, Style.AWARD_SMALL, award(big = false)))

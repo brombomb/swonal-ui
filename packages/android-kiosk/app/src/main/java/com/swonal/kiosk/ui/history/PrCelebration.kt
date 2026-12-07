@@ -5,6 +5,7 @@ import com.swonal.kiosk.model.Units
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.ceil
+import kotlin.math.max
 
 /**
  * What the kiosk shows right after a set is logged (docs/history-design.md §14), decided from the PR
@@ -37,10 +38,12 @@ object PrCelebration {
         val headline: String,
         val detail: String,
         override val accentHex: String?,
-        /** A third card line when the same set also earned an award: "Award unlocked: … · +25 pts". */
-        val awardLine: String? = null,
+        /** The award the same set also earned, shown as a third card line ([awardLine]). */
+        val award: AwardSummary? = null,
         override val key: String? = null
     ) : Event {
+        /** "Award unlocked: 50 PRs set · +75 pts · +1 more", or null without an award. */
+        val awardLine: String? get() = award?.let { AWARD_LINE_PREFIX + it.text }
         override val announcement: String
             get() = if (awardLine == null) "$headline $detail" else "$headline $detail. $awardLine"
         override fun withKey(key: String?): Event = copy(key = key)
@@ -75,14 +78,28 @@ object PrCelebration {
     ) : Event {
         private val lifter: String? get() = lifterName?.trim()?.takeIf { it.isNotEmpty() }
         val headline: String get() = lifter?.let { "$it: $AWARD_UNLOCKED" } ?: AWARD_UNLOCKED
+        /** The detail line in parts: the title (the overlay shortens only this) and its suffix. */
+        val summary: AwardSummary get() = AwardSummary(title, points, moreCount)
         /** "Big day · +5 pts · +2 more" */
-        val detail: String get() = awardSummary(title, points, moreCount)
+        val detail: String get() = summary.text
         override val announcement: String
             get() = (lifter?.let { "$AWARD_UNLOCKED for $it: " } ?: "$AWARD_UNLOCKED: ") +
                 "$title, plus ${if (points == 1) "1 point" else "$points points"}" +
                 (if (moreCount > 0) ", and $moreCount more ${if (moreCount == 1) "award" else "awards"}" else "") +
                 ". ${scoreText(scoreTo)}."
         override fun withKey(key: String?): Event = copy(key = key)
+    }
+
+    /**
+     * The top award as a card line shows it, in parts: [title] (which the overlay ellipsizes to fit)
+     * and [suffix] (points and "+K more", always shown whole).
+     */
+    data class AwardSummary(val title: String, val points: Int, val moreCount: Int) {
+        /** " · +25 pts · +2 more" */
+        val suffix: String
+            get() = SEPARATOR + pointsText(points) + (if (moreCount > 0) "$SEPARATOR+$moreCount more" else "")
+        /** "Big day · +25 pts · +2 more" */
+        val text: String get() = title + suffix
     }
 
     /** One award a set earned, as the awards check reports it ([title] already in the lifter's unit). */
@@ -114,7 +131,7 @@ object PrCelebration {
         val more = ordered.size - 1
         return when (pr) {
             is Celebrate -> pr.copy(
-                awardLine = "$AWARD_UNLOCKED: " + awardSummary(top.title, top.points, more),
+                award = AwardSummary(top.title, top.points, more),
                 key = pr.key ?: key
             )
             is FirstTime, is Award, null -> Award(
@@ -185,6 +202,19 @@ object PrCelebration {
     }
 
     /**
+     * Top of the icon + card block (height [blockHeight]) in the free band [bandTop]..[bandBottom].
+     * A fresh layout centers it, never above `bandTop + margin`. With [anchorTop] (an in-place update)
+     * the block stays where it is while it fits inside the band's margins; if the band moved (a
+     * keep-clear view appeared or moved) or the taller card no longer fits, it is placed afresh.
+     */
+    fun blockTop(bandTop: Float, bandBottom: Float, margin: Float, blockHeight: Float, anchorTop: Float? = null): Float {
+        if (anchorTop != null && anchorTop >= bandTop + margin && anchorTop + blockHeight <= bandBottom - margin) {
+            return anchorTop
+        }
+        return max(bandTop + margin, (bandTop + bandBottom) / 2f - blockHeight / 2f)
+    }
+
+    /**
      * Records that a celebration keyed [key] replaced the one keyed [previous]: [previous] joins
      * [earlierKeys] (oldest first, at most [limit]). Returns the new last key.
      */
@@ -212,9 +242,6 @@ object PrCelebration {
 
     /** "+25 pts" */
     fun pointsText(points: Int): String = if (points == 1) "+1 pt" else "+$points pts"
-
-    private fun awardSummary(title: String, points: Int, more: Int): String =
-        title + SEPARATOR + pointsText(points) + (if (more > 0) "$SEPARATOR+$more more" else "")
 
     /** "Score 1,250" */
     fun scoreText(score: Int): String {
@@ -348,6 +375,8 @@ object PrCelebration {
     const val AWARD_BIG_POINTS = 25
 
     const val AWARD_UNLOCKED = "Award unlocked"
+    /** Starts a PR card's award line. */
+    const val AWARD_LINE_PREFIX = "$AWARD_UNLOCKED: "
     private const val SCORE_PREFIX = "Score "
     /** Fits "Score " and any Int with grouping commas and a sign. */
     const val SCORE_BUFFER_CHARS = 24

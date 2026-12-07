@@ -177,6 +177,18 @@ class PrCelebrationOverlaySourceTest {
     }
 
     @Test
+    fun `award lines shorten only the title, never the points or "+K more"`() {
+        val layout = body("layoutFor")
+        assertTrue(layout.contains("fitTitle(PrCelebration.AWARD_LINE_PREFIX, it, linePaint, textWidth)"), "PR award line")
+        assertTrue(layout.contains("fitTitle(\"\", event.summary, detailPaint, textWidth)"), "award card detail (big and small)")
+        assertFalse(layout.contains("ellipsize(event.awardLine"))
+        assertFalse(layout.contains("ellipsize(it,"))
+        val fit = body("fitTitle")
+        assertTrue(fit.contains("paint.measureText(award.suffix)"))
+        assertTrue(fit.contains("TextUtils.ellipsize(award.title, paint, room, TextUtils.TruncateAt.END) + award.suffix"))
+    }
+
+    @Test
     fun `colors come from the theme layer, not inline literals`() {
         assertFalse(Regex("""0x[Ff]{2}[0-9A-Fa-f]{6}""").containsMatchIn(src), "inline ARGB color literal")
         assertFalse(Regex("""Color\.(a?rgb)\(\s*\d""").containsMatchIn(src), "inline Color.rgb/argb literal")
@@ -205,6 +217,10 @@ class PrCelebrationOverlaySourceTest {
         assertTrue(update.contains("if (event == this.event) return"))
         assertTrue(update.contains("if (animator == null) return"))
         assertTrue(update.contains("layoutFor(event, keepAnchor = true)"))
+        // In place, the block is re-checked against the band read afresh (both edges, pure helper).
+        val layout = body("layoutFor")
+        assertTrue(layout.contains("PrCelebration.blockTop(bandTop, bandBottom, dp(BAND_MARGIN_DP), block, anchorTop)"))
+        assertTrue(Regex("""if \(keepAnchor\) return""").containsMatchIn(layout), "an in-place update keeps the burst point")
         assertFalse(update.contains("startAnimation"), "an in-place update never restarts")
         // dismiss keeps the key, so a late same-key update is dropped.
         assertFalse(body("dismiss").contains("lastKey"))

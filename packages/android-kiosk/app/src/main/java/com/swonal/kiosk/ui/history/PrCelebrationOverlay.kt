@@ -214,8 +214,8 @@ class PrCelebrationOverlay(
 
     /**
      * Same key, same style, still playing: swap the text in without restarting the animation. The card
-     * grows downward and the trophy/medal stays put (both move up only if the band has no room below),
-     * and the card stays up long enough to read the new line.
+     * grows downward and the trophy/medal stays put while the block still fits the free band (else it
+     * is placed afresh, see [layoutFor]), and the card stays up long enough to read the new line.
      */
     private fun updateInPlace(event: PrCelebration.Event, palette: SwonalPalette, lifterAccent: Int) {
         if (event == this.event) return // Delivered twice: nothing new to show or say.
@@ -273,8 +273,9 @@ class PrCelebrationOverlay(
 
     /**
      * Places the trophy (or medal) and card in the largest free band above or below the keep-clear
-     * views. [keepAnchor] (an in-place update): keep the trophy and the card's top where they are and
-     * grow the card downward, moving the block up only as far as the band needs.
+     * views, the band read afresh each time. [keepAnchor] (an in-place update): keep the trophy and
+     * the card's top where they are and grow the card downward while the block still fits in the band,
+     * else place it afresh ([PrCelebration.blockTop]); either way the confetti keeps its burst point.
      */
     private fun layoutFor(event: PrCelebration.Event, keepAnchor: Boolean) {
         val w = width.toFloat()
@@ -316,8 +317,8 @@ class PrCelebrationOverlay(
             is PrCelebration.Celebrate -> {
                 headlineText = TextUtils.ellipsize(event.headline, headlinePaint, textWidth, TextUtils.TruncateAt.END)
                 detailText = TextUtils.ellipsize(event.detail, detailPaint, textWidth, TextUtils.TruncateAt.END)
-                event.awardLine?.let {
-                    awardLineText = TextUtils.ellipsize(it, linePaint, textWidth, TextUtils.TruncateAt.END)
+                event.award?.let {
+                    awardLineText = fitTitle(PrCelebration.AWARD_LINE_PREFIX, it, linePaint, textWidth)
                 }
             }
             is PrCelebration.FirstTime -> {
@@ -326,7 +327,7 @@ class PrCelebrationOverlay(
             }
             is PrCelebration.Award -> {
                 headlineText = TextUtils.ellipsize(event.headline, headlinePaint, textWidth, TextUtils.TruncateAt.END)
-                detailText = TextUtils.ellipsize(event.detail, detailPaint, textWidth, TextUtils.TruncateAt.END)
+                detailText = fitTitle("", event.summary, detailPaint, textWidth)
                 if (keepAnchor && shownScore != Int.MIN_VALUE) {
                     // Updated in place: count on from the number on screen, starting now.
                     scoreFrom = shownScore
@@ -347,27 +348,26 @@ class PrCelebrationOverlay(
         val trophySize = if (wide) dp(TROPHY_DP) else 0f
         val gap = if (wide) dp(ICON_GAP_DP) else 0f
         val left = (w - cardWidth) / 2f
-        if (keepAnchor) {
-            var cardTop = cardRect.top
-            val overflow = cardTop + cardHeight - (bandBottom - dp(BAND_MARGIN_DP))
-            if (overflow > 0f) {
-                val room = max(0f, cardTop - trophySize - gap - (bandTop + dp(BAND_MARGIN_DP)))
-                val shift = min(overflow, room)
-                cardTop -= shift
-                trophyCy -= shift
-            }
-            cardRect.set(left, cardTop, left + cardWidth, cardTop + cardHeight)
-            return // The confetti keeps its burst point.
-        }
         val block = trophySize + gap + cardHeight
-        val centerY = (bandTop + bandBottom) / 2f
-        val blockTop = max(bandTop + dp(BAND_MARGIN_DP), centerY - block / 2f)
+        val anchorTop = if (keepAnchor) cardRect.top - trophySize - gap else null
+        val blockTop = PrCelebration.blockTop(bandTop, bandBottom, dp(BAND_MARGIN_DP), block, anchorTop)
         trophyCx = w / 2f
         trophyCy = blockTop + trophySize / 2f
         val cardTop = blockTop + trophySize + gap
         cardRect.set(left, cardTop, left + cardWidth, cardTop + cardHeight)
+        if (keepAnchor) return // The confetti keeps its burst point.
         burstX = trophyCx
         burstY = if (wide) trophyCy else cardRect.centerY()
+    }
+
+    /**
+     * [prefix] + [award]'s title + its suffix in [width]: only the title is shortened, so the points
+     * and "+K more" always show. If even the prefix and suffix don't fit, the whole line is ellipsized.
+     */
+    private fun fitTitle(prefix: String, award: PrCelebration.AwardSummary, paint: TextPaint, width: Float): CharSequence {
+        val room = width - paint.measureText(prefix) - paint.measureText(award.suffix)
+        if (room <= 0f) return TextUtils.ellipsize(prefix + award.text, paint, width, TextUtils.TruncateAt.END)
+        return prefix + TextUtils.ellipsize(award.title, paint, room, TextUtils.TruncateAt.END) + award.suffix
     }
 
     private fun seedConfetti() {
