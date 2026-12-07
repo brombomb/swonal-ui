@@ -21,6 +21,7 @@ object WearDataPaths {
     const val CONFIG_PATH = "/swonal/config"
     const val WORKOUT_COMPLETED_PATH = "/swonal/workout/completed"
     const val WORKOUT_ACK_PATH = "/swonal/workout/ack"
+    const val APK_INSTALL_CHANNEL_PATH = "/swonal/apk/install"
     const val WORKOUT_ASSET_KEY = "workout_payload_gz"
     const val WORKOUT_ID_KEY = "workout_id"
     const val NSD_SERVICE_TYPE = "_swonal._tcp."

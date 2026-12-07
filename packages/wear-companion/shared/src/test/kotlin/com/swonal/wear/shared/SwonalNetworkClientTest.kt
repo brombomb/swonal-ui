@@ -8,6 +8,7 @@ import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 
 class SwonalNetworkClientTest {
@@ -173,5 +175,123 @@ class SwonalNetworkClientTest {
         val compressed = gzipCompress(original)
         val restored = gzipDecompress(compressed)
         assertEquals(original.decodeToString(), restored.decodeToString())
+    }
+
+    @Test
+    fun `stalled WebSocket handshake times out to ERROR and schedules reconnect`() {
+        val wsAttempts = AtomicInteger(0)
+        val secondAttemptOpened = CountDownLatch(1)
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/api/state" -> MockResponse().setResponseCode(200).setBody(
+                    """{"daemonConnected":true,"sessionState":{}}"""
+                )
+                "/ws" -> {
+                    val attempt = wsAttempts.incrementAndGet()
+                    if (attempt == 1) {
+                        // Stall the upgrade handshake indefinitely (simulates half-open LAN TCP / Doze)
+                        MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE)
+                    } else {
+                        MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                            override fun onOpen(webSocket: WebSocket, response: Response) {
+                                secondAttemptOpened.countDown()
+                            }
+                        })
+                    }
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        val fastTimeoutClient = SwonalNetworkClient(handshakeTimeoutMs = 250L)
+        try {
+            val baseUrl = server.url("/").toString().trimEnd('/')
+            fastTimeoutClient.connect(WearConnectionConfig(baseUrl = baseUrl))
+
+            // Must transition from CONNECTING -> ERROR after handshakeTimeoutMs instead of hanging forever
+            val errorDeadline = System.currentTimeMillis() + 2_500L
+            while (System.currentTimeMillis() < errorDeadline &&
+                fastTimeoutClient.liveState.value.connectionStatus != KioskConnectionStatus.ERROR
+            ) {
+                Thread.sleep(20)
+            }
+            assertEquals(KioskConnectionStatus.ERROR, fastTimeoutClient.liveState.value.connectionStatus)
+            assertTrue(
+                fastTimeoutClient.liveState.value.statusMessage.contains("timed out", ignoreCase = true),
+                "Expected timeout status message, got: ${fastTimeoutClient.liveState.value.statusMessage}"
+            )
+
+            // Scheduled reconnect should fire and establish the WebSocket on attempt 2
+            assertTrue(secondAttemptOpened.await(5, TimeUnit.SECONDS), "Expected scheduled reconnect to succeed")
+            val connectedDeadline = System.currentTimeMillis() + 2_000L
+            while (System.currentTimeMillis() < connectedDeadline &&
+                fastTimeoutClient.liveState.value.connectionStatus != KioskConnectionStatus.CONNECTED
+            ) {
+                Thread.sleep(20)
+            }
+            assertEquals(KioskConnectionStatus.CONNECTED, fastTimeoutClient.liveState.value.connectionStatus)
+            assertTrue(wsAttempts.get() >= 2)
+        } finally {
+            fastTimeoutClient.close()
+        }
+    }
+
+    @Test
+    fun `ensureConnected reconnects when not CONNECTED and is a no-op when already CONNECTED`() {
+        val wsAttempts = AtomicInteger(0)
+        val openLatch = CountDownLatch(1)
+
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse = when (request.path) {
+                "/api/state" -> MockResponse().setResponseCode(200).setBody(
+                    """{"daemonConnected":true,"sessionState":{}}"""
+                )
+                "/ws" -> {
+                    val attempt = wsAttempts.incrementAndGet()
+                    if (attempt == 1) {
+                        // Fail first attempt immediately so client enters ERROR with backoff
+                        MockResponse().setResponseCode(503)
+                    } else {
+                        MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+                            override fun onOpen(webSocket: WebSocket, response: Response) {
+                                openLatch.countDown()
+                            }
+                        })
+                    }
+                }
+                else -> MockResponse().setResponseCode(404)
+            }
+        }
+
+        val baseUrl = server.url("/").toString().trimEnd('/')
+        client.connect(WearConnectionConfig(baseUrl = baseUrl))
+
+        val errorDeadline = System.currentTimeMillis() + 3_000L
+        while (System.currentTimeMillis() < errorDeadline &&
+            client.liveState.value.connectionStatus != KioskConnectionStatus.ERROR
+        ) {
+            Thread.sleep(20)
+        }
+        assertEquals(KioskConnectionStatus.ERROR, client.liveState.value.connectionStatus)
+
+        // Calling ensureConnected() while in ERROR should immediately trigger reconnect without waiting for backoff
+        client.ensureConnected()
+        assertTrue(openLatch.await(3, TimeUnit.SECONDS), "Expected ensureConnected() to reconnect")
+
+        val connectedDeadline = System.currentTimeMillis() + 2_000L
+        while (System.currentTimeMillis() < connectedDeadline &&
+            client.liveState.value.connectionStatus != KioskConnectionStatus.CONNECTED
+        ) {
+            Thread.sleep(20)
+        }
+        assertEquals(KioskConnectionStatus.CONNECTED, client.liveState.value.connectionStatus)
+
+        // Calling ensureConnected() while already CONNECTED must be a no-op
+        val attemptsWhileConnected = wsAttempts.get()
+        client.ensureConnected()
+        Thread.sleep(150)
+        assertEquals(attemptsWhileConnected, wsAttempts.get())
+        assertEquals(KioskConnectionStatus.CONNECTED, client.liveState.value.connectionStatus)
     }
 }

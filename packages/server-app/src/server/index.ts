@@ -107,10 +107,15 @@ export async function createSwonalServer(
     console.error('[catalog] exercise catalog reconcile failed:', err);
   }
 
-  // Auto-seed fresh SQLite databases cleanly (essential for first Docker boot)
-  const existingUsers = await prisma.user.count();
-  if (existingUsers === 0) {
-    await seedDatabase(prisma);
+  // Auto-seed demo profiles only in standalone/kiosk server mode.
+  // In sync-hub mode (Docker Home/Cloud Sync Hub), keep the database clean with only the built-in
+  // exercise catalog (already reconciled above) so default demo users (Alex & Taylor) never
+  // pollute or overwrite real Tonal lifter profiles on first sync.
+  if (serverConfig.SWONAL_SERVER_MODE !== 'sync-hub') {
+    const existingUsers = await prisma.user.count();
+    if (existingUsers === 0) {
+      await seedDatabase(prisma);
+    }
   }
 
   await sessionCoordinator.selectFallbackIfMissing(prisma);
@@ -659,6 +664,7 @@ export async function createSwonalServer(
     browserClients.add(client);
     lastClientPingAt = Date.now();
     client.send(JSON.stringify({ type: 'daemon_status', connected: daemonConnected }));
+    client.send(JSON.stringify({ type: 'tonal_sync_status', connected: tonalSyncClients.size > 0 }));
     client.send(
       JSON.stringify({ type: 'session_state', state: sessionCoordinator.getState() })
     );
@@ -905,6 +911,7 @@ export async function createSwonalServer(
       return;
     }
     tonalSyncClients.add(client);
+    broadcastToClients({ type: 'tonal_sync_status', connected: tonalSyncClients.size > 0 });
     client.send(JSON.stringify({ type: 'sync_hello', serverTimeMs: Date.now() }));
     void getPendingQueuedWorkout()
       .then((pending) => {
@@ -972,6 +979,7 @@ export async function createSwonalServer(
 
     client.on('close', () => {
       tonalSyncClients.delete(client);
+      broadcastToClients({ type: 'tonal_sync_status', connected: tonalSyncClients.size > 0 });
     });
   });
 
@@ -1009,6 +1017,7 @@ export async function createSwonalServer(
         sendToDaemon,
         broadcastToClients,
         isDaemonConnected: () => daemonConnected,
+        isTonalSyncConnected: () => tonalSyncClients.size > 0,
         disableResistance,
         updateExperimentalModes,
       },
@@ -1129,6 +1138,8 @@ export async function createSwonalServer(
     app.get(
       [
         '/',
+        '/kiosk',
+        '/kiosk/*',
         '/companion',
         '/companion/*',
         '/settings',
@@ -1143,7 +1154,7 @@ export async function createSwonalServer(
       }
     );
   } else {
-    app.get(['/', '/companion'], (_req, res) => {
+    app.get(['/', '/kiosk', '/companion'], (_req, res) => {
       res
         .status(200)
         .send(

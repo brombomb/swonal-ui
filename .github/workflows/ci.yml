@@ -17,7 +17,7 @@ concurrency:
 
 jobs:
   changes:
-    name: Detect Changed Packages
+    name: Detect Changed Packages & Lint Workflows
     runs-on: ubuntu-latest
     outputs:
       server_app: ${{ steps.filter.outputs.server_app }}
@@ -31,7 +31,7 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Validate Workflow YAML Files
+      - name: Validate Workflow YAML & Run actionlint
         run: |
           python3 - <<'PY'
           import glob, re, sys, yaml
@@ -47,15 +47,22 @@ jobs:
               print(f"OK: {path}")
           PY
 
+          ACTIONLINT_VER="1.7.7"
+          curl -fsSL "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VER}/actionlint_${ACTIONLINT_VER}_linux_amd64.tar.gz" \
+            | tar -xz -C "${RUNNER_TEMP}" actionlint
+          "${RUNNER_TEMP}/actionlint" -color
+
       - name: Determine Affected Packages
         id: filter
         run: |
           if [ "${{ github.event_name }}" != "pull_request" ]; then
-            echo "server_app=true" >> "$GITHUB_OUTPUT"
-            echo "tonal_daemon=true" >> "$GITHUB_OUTPUT"
-            echo "android_kiosk=true" >> "$GITHUB_OUTPUT"
-            echo "wear_companion=true" >> "$GITHUB_OUTPUT"
-            echo "scripts=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "server_app=true"
+              echo "tonal_daemon=true"
+              echo "android_kiosk=true"
+              echo "wear_companion=true"
+              echo "scripts=true"
+            } >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -69,7 +76,7 @@ jobs:
             printf '%s\n' "$CHANGED" | grep -qE "$1"
           }
 
-          if has_match '^(packages/server-app/|packages/catalog/|docker-compose(\.server)?\.yml$|\.github/workflows/ci\.yml$)'; then
+          if has_match '^(packages/server-app/|packages/catalog/|docker-compose(\.server)?\.yml$|version\.properties$|\.github/workflows/ci\.yml$)'; then
             echo "server_app=true" >> "$GITHUB_OUTPUT"
           else
             echo "server_app=false" >> "$GITHUB_OUTPUT"
@@ -81,7 +88,7 @@ jobs:
             echo "tonal_daemon=false" >> "$GITHUB_OUTPUT"
           fi
 
-          if has_match '^(packages/android-kiosk/|packages/catalog/|packages/server-app/src/client/|packages/server-app/package(-lock)?\.json$|\.github/workflows/ci\.yml$)'; then
+          if has_match '^(packages/android-kiosk/|packages/catalog/|packages/server-app/src/client/|packages/server-app/package(-lock)?\.json$|version\.properties$|\.github/workflows/ci\.yml$)'; then
             echo "android_kiosk=true" >> "$GITHUB_OUTPUT"
           else
             echo "android_kiosk=false" >> "$GITHUB_OUTPUT"
@@ -98,6 +105,31 @@ jobs:
           else
             echo "scripts=false" >> "$GITHUB_OUTPUT"
           fi
+
+  security:
+    name: PR Security (Dependency Review & Secret Scan)
+    needs: changes
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Dependency Review
+        uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
+
+      - name: Scan PR Commits for Leaked Secrets (Gitleaks)
+        run: |
+          GITLEAKS_VER="8.24.2"
+          curl -fsSL "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VER}/gitleaks_${GITLEAKS_VER}_linux_x64.tar.gz" \
+            | tar -xz -C "${RUNNER_TEMP}" gitleaks
+          BASE_REF="origin/${{ github.base_ref }}"
+          MERGE_BASE="$(git merge-base "$BASE_REF" HEAD || echo "$BASE_REF")"
+          "${RUNNER_TEMP}/gitleaks" git --no-banner --redact --log-opts="${MERGE_BASE}..HEAD"
 
   server-app:
     name: Server App (Typecheck, Build & Tests)
@@ -146,7 +178,7 @@ jobs:
         run: npm test
 
   server-docker:
-    name: Server / MCP Docker Image (Build & Smoke Test)
+    name: Server / MCP Docker Image (Build, Smoke Test & Trivy Scan)
     needs: changes
     if: needs.changes.outputs.server_app == 'true'
     runs-on: ubuntu-latest
@@ -175,6 +207,10 @@ jobs:
           docker run -d --name swonal-server-ci -p 127.0.0.1:3000:3000 swonal-server:ci
           trap 'docker logs swonal-server-ci || true; docker rm -f swonal-server-ci || true' EXIT
 
+          CONTAINER_USER="$(docker exec swonal-server-ci whoami)"
+          echo "Container running as user: ${CONTAINER_USER}"
+          test "${CONTAINER_USER}" = "node"
+
           for i in $(seq 1 30); do
             if curl -fsS http://127.0.0.1:3000/api/health | grep -q '"status":"ok"'; then
               echo "Health endpoint is ready."
@@ -198,6 +234,15 @@ jobs:
           echo
           test "$MCP_STATUS" -eq 200
           grep -q '"serverInfo"' /tmp/mcp-init.json
+
+      - name: Scan Docker Image for Vulnerabilities (Trivy)
+        uses: aquasecurity/trivy-action@v0.36.0
+        continue-on-error: true
+        with:
+          image-ref: swonal-server:ci
+          format: table
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
 
   tonal-daemon:
     name: Tonal Daemon (Lint & Safety Tests)
@@ -242,7 +287,7 @@ jobs:
         run: pytest -v
 
   android-kiosk:
-    name: Android Kiosk (Unit Tests, Lint & Release R8 Build)
+    name: Android Kiosk (Unit Tests, API 23 Lint & Release R8 Build)
     needs: changes
     if: needs.changes.outputs.android_kiosk == 'true'
     runs-on: ubuntu-latest
@@ -275,8 +320,24 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v6
 
+      - name: Cache Offline Vosk Speech Model
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/vosk-cache
+          key: vosk-model-small-en-us-0.15-v1
+
       - name: Run Unit Tests, API 23 Lint & Release R8 Build
-        run: ./gradlew :app:testDebugUnitTest :app:assembleRelease --no-daemon --console=plain
+        env:
+          SWONAL_VOSK_CACHE_DIR: ${{ runner.temp }}/vosk-cache
+        run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease --no-daemon --console=plain
+
+      - name: Upload Android Lint Report on Failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-kiosk-lint-report
+          path: packages/android-kiosk/app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
 
   wear-companion:
     name: Wear OS & Health Connect Companion (Unit Tests & Release R8 APKs)
@@ -318,7 +379,7 @@ jobs:
 
   ci-gate:
     name: CI Gate
-    needs: [changes, server-app, server-docker, tonal-daemon, android-kiosk, wear-companion, scripts]
+    needs: [changes, security, server-app, server-docker, tonal-daemon, android-kiosk, wear-companion, scripts]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -339,6 +400,7 @@ jobs:
             exit 1
           fi
 
+          check_result "security" "${{ needs.security.result }}"
           check_result "server-app" "${{ needs.server-app.result }}"
           check_result "server-docker" "${{ needs.server-docker.result }}"
           check_result "tonal-daemon" "${{ needs.tonal-daemon.result }}"
