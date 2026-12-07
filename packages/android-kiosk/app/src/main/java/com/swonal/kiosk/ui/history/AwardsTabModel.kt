@@ -140,7 +140,7 @@ internal object AwardsTabModel {
         }
         AwardId.HEAVY_HITTER -> {
             val target = AwardText.weightLabel(p.target.toLong(), unit)
-            "${heaviestText(p.current, p.target, unit)}$separator$target"
+            "${heaviestText(p.current, p.target, unit, target)}$separator$target"
         }
         AwardId.WORKOUTS, AwardId.WEEKLY_STREAK, AwardId.PRS_SET, AwardId.EXERCISES_TRIED, AwardId.REPS,
         AwardId.PR_HAUL, AwardId.BIG_DAY, AwardId.WORK_IN, AwardId.FULL_BODY_WEEK, AwardId.COMEBACK,
@@ -215,20 +215,26 @@ internal object AwardsTabModel {
      * The heaviest set as the rest of the app shows it ([Units.formatCompactWeight]: 0.5 kg steps for
      * kg), so a set dialled at 45 kg reads "45". When that rounded value would log the target on the
      * dial ([Units.parseDisplayWeightToLb]), e.g. 149.5 lb read in kg rounds to the "68 kg" label, it
-     * is rounded down to 0.1 instead ("67.8"). Below a tier, dial-logged weights (0.5 lb steps) never
-     * show the target's own number.
+     * is rounded down to 0.1 instead ("67.8"), and kept under [targetLabel]'s number: a weight
+     * logged off the dial (e.g. 149.95 lb from sync, 68.02 kg) can be within 0.1 kg of a kg label
+     * that is itself just under the exact threshold ("68 kg" for 150 lb = 68.04 kg), and shows as
+     * "67.9". Below a tier, the shown value is always below the target's own number.
      */
-    private fun heaviestText(lb: Double, targetLb: Double, unit: String): String {
+    private fun heaviestText(lb: Double, targetLb: Double, unit: String, targetLabel: String): String {
         val dialLb = Units.parseDisplayWeightToLb(Units.formatDisplayWeight(lb, unit), unit, UNCLAMPED)
-        return if (dialLb + AwardCatalog.EPS < targetLb) Units.formatCompactWeight(lb, unit) else tenthsDown(toUnit(lb, unit))
+        if (dialLb + AwardCatalog.EPS < targetLb) return Units.formatCompactWeight(lb, unit)
+        val tenths = floor(toUnit(lb, unit) * TENTHS + AwardCatalog.EPS) / TENTHS
+        val labelValue = targetLabel.substringBefore(' ').replace(",", "").toDoubleOrNull()
+        val shown = if (labelValue != null && tenths + AwardCatalog.EPS >= labelValue) {
+            (Math.round(labelValue * TENTHS) - 1) / TENTHS
+        } else {
+            tenths
+        }
+        return String.format(Locale.US, "%.1f", shown).removeSuffix(".0")
     }
 
     /** The dial's display → lb conversion without the machine's limits (a threshold can be any value). */
     private val UNCLAMPED = WeightLimits(minLb = 0.0, maxLb = Double.MAX_VALUE)
-
-    /** [value] rounded down to 0.1, without a trailing ".0". */
-    private fun tenthsDown(value: Double): String =
-        String.format(Locale.US, "%.1f", floor(value * TENTHS + AwardCatalog.EPS) / TENTHS).removeSuffix(".0")
 
     private const val TENTHS = 10.0
 

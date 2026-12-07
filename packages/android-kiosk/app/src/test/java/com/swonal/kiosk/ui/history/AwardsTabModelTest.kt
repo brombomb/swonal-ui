@@ -192,6 +192,13 @@ class AwardsTabModelTest {
         // 149.5 lb = 67.81 kg rounds to 68 kg, which logs 150 lb on the dial: rounded down instead.
         assertEquals("68 kg", AwardText.weightLabel(150, "KG"))
         assertEquals("67.8 / 68 kg", AwardsTabModel.progressText(AwardProgress(AwardId.HEAVY_HITTER, 149.5, 150.0), "KG"))
+        // Off the dial (e.g. from sync): 149.95 lb = 68.02 kg and exactly 68 kg (149.91 lb) are both
+        // under 150 lb, and round down to the label's own "68": kept under it instead.
+        assertEquals("67.9 / 68 kg", AwardsTabModel.progressText(AwardProgress(AwardId.HEAVY_HITTER, 149.95, 150.0), "KG"))
+        assertEquals("67.9 / 68 kg", AwardsTabModel.progressText(AwardProgress(AwardId.HEAVY_HITTER, 68.0 / Units.LB_TO_KG, 150.0), "KG"))
+        assertEquals("149.9 / 150 lb", AwardsTabModel.progressText(AwardProgress(AwardId.HEAVY_HITTER, 149.95, 150.0), "LB"))
+        // A label above the exact threshold (45.5 kg for 100 lb = 45.36 kg) needs no cap: rounded down as before.
+        assertEquals("45.3 / 45.5 kg", AwardsTabModel.progressText(AwardProgress(AwardId.HEAVY_HITTER, 99.95, 100.0), "KG"))
         assertEquals("9 / 10", AwardsTabModel.progressText(AwardProgress(AwardId.PRS_SET, 9.0, 10.0), "LB"))
     }
 
