@@ -418,11 +418,20 @@ open class SwonalNetworkClient private constructor(
                 }
                 .onFailure { err ->
                     val isStillCurrent = synchronized(socketLock) {
-                        !manuallyClosed && currentConfig?.baseUrl == config.baseUrl
+                        !manuallyClosed &&
+                            currentConfig?.baseUrl == config.baseUrl &&
+                            currentConfig?.apiToken == config.apiToken
                     }
                     if (!isStillCurrent) return@onFailure
                     if (err is UnauthorizedException) {
                         val socketToCancel = synchronized(socketLock) {
+                            if (activeSocketOpened &&
+                                currentConfig?.baseUrl == config.baseUrl &&
+                                currentConfig?.apiToken == config.apiToken
+                            ) {
+                                // Current socket already authenticated and opened; ignore stale 401.
+                                return@onFailure
+                            }
                             reconnectJob?.cancel()
                             reconnectJob = null
                             handshakeTimeoutJob?.cancel()

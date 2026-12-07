@@ -132,6 +132,7 @@ class CompanionMainActivity : ComponentActivity() {
         var autoStart by remember { mutableStateOf(true) }
         var statusMessage by remember { mutableStateOf<String?>(null) }
         var statusIsError by remember { mutableStateOf(false) }
+        var healthCheckSeq by remember { mutableIntStateOf(0) }
         var liftFeedback by remember { mutableStateOf<String?>(null) }
         var weightOffError by remember { mutableStateOf<String?>(null) }
         var syncHistory by remember { mutableStateOf<List<SyncedWorkoutLogEntry>>(emptyList()) }
@@ -231,7 +232,8 @@ class CompanionMainActivity : ComponentActivity() {
                     updateStatusMessage = "Preparing update…"
                     val res = MobileAppUpdateManager.downloadAndInstallMobileUpdate(
                         context = this@CompanionMainActivity,
-                        update = info
+                        update = info,
+                        isWeightEngaged = { companionClient.liveState.value.weightEnabled }
                     ) { pct, msg ->
                         updateProgressPct = pct
                         updateStatusMessage = msg
@@ -412,17 +414,21 @@ class CompanionMainActivity : ComponentActivity() {
                         onSelectDiscoveredKiosk = { kiosk ->
                             baseUrl = kiosk.baseUrl
                             val cfg = currentConfig().copy(baseUrl = kiosk.baseUrl)
+                            val seq = ++healthCheckSeq
                             scope.launch {
                                 withContext(Dispatchers.IO) { store.saveConfig(cfg) }
+                                if (seq != healthCheckSeq) return@launch
                                 statusIsError = false
                                 statusMessage = "Connecting to ${kiosk.serviceName} (${kiosk.baseUrl})…"
                                 companionClient.connect(cfg)
                                 companionClient.checkHealth(cfg.baseUrl, cfg.apiToken)
                                     .onSuccess { h ->
+                                        if (seq != healthCheckSeq) return@onSuccess
                                         statusIsError = false
                                         statusMessage = "Connected to ${kiosk.serviceName} (status=${h.status}, daemon=${h.daemonConnected})"
                                     }
                                     .onFailure { err ->
+                                        if (seq != healthCheckSeq) return@onFailure
                                         statusIsError = true
                                         statusMessage = "Could not reach ${kiosk.serviceName} (${kiosk.baseUrl}): ${err.message}"
                                     }
@@ -438,17 +444,21 @@ class CompanionMainActivity : ComponentActivity() {
                         },
                         onConnectAndTest = {
                             val cfg = currentConfig()
+                            val seq = ++healthCheckSeq
                             scope.launch {
                                 withContext(Dispatchers.IO) { store.saveConfig(cfg) }
+                                if (seq != healthCheckSeq) return@launch
                                 statusIsError = false
                                 statusMessage = "Connecting to Kiosk…"
                                 companionClient.connect(cfg)
                                 companionClient.checkHealth(cfg.baseUrl, cfg.apiToken)
                                     .onSuccess { h ->
+                                        if (seq != healthCheckSeq) return@onSuccess
                                         statusIsError = false
                                         statusMessage = "Connected (status=${h.status}, daemon=${h.daemonConnected})"
                                     }
                                     .onFailure { err ->
+                                        if (seq != healthCheckSeq) return@onFailure
                                         statusIsError = true
                                         statusMessage = "Connection failed: ${err.message}"
                                     }

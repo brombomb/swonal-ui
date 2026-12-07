@@ -522,6 +522,7 @@ object MobileAppUpdateManager {
     suspend fun downloadAndInstallMobileUpdate(
         context: Context,
         update: MobileUpdateInfo,
+        isWeightEngaged: () -> Boolean = { false },
         onProgress: (percent: Int, status: String) -> Unit
     ): MobileUpdateInstallResult = withContext(Dispatchers.IO) {
         if (!isAllowedDownloadUrl(update.apkDownloadUrl)) {
@@ -604,6 +605,7 @@ object MobileAppUpdateManager {
                             val scaledPct = 60 + ((patchPct * 39) / 100)
                             onProgress(scaledPct, "Applying delta patch ($patchPct%)…")
                         }
+                        coroutineContext.ensureActive()
 
                         if (!isValidApkFile(tmpFile)) {
                             throw IOException("Patched APK failed ZIP header check")
@@ -651,6 +653,12 @@ object MobileAppUpdateManager {
                 }
 
                 val expectedFullSha = checksums?.fullSha256
+                if (!update.checksumManifestUrl.isNullOrBlank() && expectedFullSha.isNullOrBlank()) {
+                    runCatching { tmpFile.delete() }
+                    return@withContext MobileUpdateInstallResult.Failed(
+                        "Unable to verify APK checksum manifest — please retry."
+                    )
+                }
                 if (!expectedFullSha.isNullOrBlank()) {
                     onProgress(100, "Verifying APK checksum…")
                     val actualFullSha = ApkDeltaPatcher.computeSha256(tmpFile)
@@ -661,10 +669,24 @@ object MobileAppUpdateManager {
                 }
             }
 
+            coroutineContext.ensureActive()
+            if (isWeightEngaged()) {
+                runCatching { tmpFile.delete() }
+                return@withContext MobileUpdateInstallResult.Failed(
+                    "Weight is engaged — turn WEIGHT OFF before installing update."
+                )
+            }
+
             runCatching { finalFile.delete() }
             if (!tmpFile.renameTo(finalFile)) {
                 tmpFile.copyTo(finalFile, overwrite = true)
                 runCatching { tmpFile.delete() }
+            }
+
+            if (isWeightEngaged()) {
+                return@withContext MobileUpdateInstallResult.Failed(
+                    "Weight is engaged — turn WEIGHT OFF before installing update."
+                )
             }
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
@@ -935,7 +957,9 @@ object MobileAppUpdateManager {
         for (i in 0..2) {
             if (r[i] != c[i]) return r[i] > c[i]
         }
-        return false
+        val remoteIsPre = normalizeVersion(remote).contains('-')
+        val currentIsPre = normalizeVersion(current).contains('-')
+        return !remoteIsPre && currentIsPre
     }
 
     private fun parseSemVer(raw: String): IntArray? {
