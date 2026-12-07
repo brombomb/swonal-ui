@@ -33,7 +33,10 @@ class AwardsTabSourceTest {
         assertTrue(Regex("""if \(loadJob\?\.isActive == true\)\s*\{\s*reloadPending = true\s*return\s*}""").containsMatchIn(tab))
         assertTrue(tab.contains("loadJob = host.scope.launch {"))
         // When the read ends, a pending reload drops its result and reads the latest state once.
-        assertTrue(Regex("""loadJob = null\s*if \(reloadPending\)\s*\{\s*load\(\)\s*return@launch\s*}""").containsMatchIn(tab))
+        // ...but only while the panel is watched (attached and STARTED); a stopped page rereads on its next start.
+        assertTrue(Regex("""loadJob = null\s*if \(reloadPending\)\s*\{[^}]*if \(watchers > 0\) load\(\)\s*return@launch\s*}""").containsMatchIn(tab))
+        assertTrue(Regex("""watchers\+\+\s*launch\s*\{\s*try\s*\{\s*awaitCancellation\(\)\s*}\s*finally\s*\{\s*watchers--""").containsMatchIn(tab))
+        assertTrue(Regex("""if \(reloadPending\) load\(\)\s*launch\s*\{\s*host\.repo\.uiStateFlow""").containsMatchIn(tab))
         assertFalse(tab.contains("generation"))
         assertTrue(Regex("""catch \(e: CancellationException\)\s*\{\s*throw e\s*}""").containsMatchIn(tab))
         assertFalse(tab.contains("GlobalScope"))
