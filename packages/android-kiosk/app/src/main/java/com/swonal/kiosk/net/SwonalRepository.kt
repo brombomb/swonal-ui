@@ -362,7 +362,7 @@ sealed interface KioskEffect {
      * dialog stays open.
      */
     data class DismissRepPrompt(val promptId: String) : KioskEffect
-    /** A set was logged as a PR or a "first": play the celebration / note (never modal). */
+    /** A set was logged as a PR or a "first", or earned awards: play the celebration / note (never modal). */
     data class CelebratePr(val event: PrCelebration.Event) : KioskEffect
 }
 
@@ -1057,6 +1057,10 @@ class SwonalRepository(
      * [LOG_SET_WAIT_MS]); the automatic logs (release, Auto-Complete timer) skip when it is held.
      */
     private val logSetMutex = Mutex()
+    /** The awards a logged set earned, checked and celebrated after [logSetMutex] is released. */
+    internal val awardCelebrations = AwardCelebrations.of(prefs, localDb, scope, uiStateFlow) {
+        _effectsFlow.tryEmit(KioskEffect.CelebratePr(it))
+    }
     /**
      * Bumped (under [telemetryLock]) each time a saved set shows as logged, with
      * [lastCommittedSetKey] the set ([setKeyOf]) it was, so a waiting tap can tell whether its own
@@ -7198,6 +7202,8 @@ class SwonalRepository(
             return
         }
         var committed = false
+        // The saved set's award check, started once logSetMutex is released (finally, below).
+        var awardSet: AwardCelebrations.SetToCheck? = null
         var counted = false
         var loggedSetKey = ""
         // Counts the saved set (see committedSetSeq) once. Called under telemetryLock, in the same
@@ -7506,9 +7512,12 @@ class SwonalRepository(
             }
             // PR 13: celebration overlay / "First time!" note (sound and music dip stay above).
             // From the saved set: the engine clamps the weight and caps reps, and the PR log judged those.
-            celebrationFor(ui, user, exercise.name, exercise.accessory, resp.setLog.weightLb, resp.setLog.repsCompleted, resp)?.let {
-                _effectsFlow.tryEmit(KioskEffect.CelebratePr(it))
-            }
+            // Keyed by the set even with awards off: a new key always shows, as an unkeyed event did.
+            val prEvent = awardCelebrations.emitForSet(
+                celebrationFor(ui, user, exercise.name, exercise.accessory, resp.setLog.weightLb, resp.setLog.repsCompleted, resp),
+                resp.setLog.id
+            )
+            awardSet = AwardCelebrations.SetToCheck.of(ui, user, resp.setLog.sessionId, resp.setLog.id, prEvent)
 
             val effectiveUid = resp.partnerRotation?.rotatedToUserId ?: user.id
             runCatching { localEngine.getPrs(effectiveUid) }.onSuccess { prs ->
@@ -7773,6 +7782,8 @@ class SwonalRepository(
             // Not counted yet (the workout finished, or an error): counted now, with whatever shows.
             synchronized(telemetryLock) { countCommitted() }
             logSetMutex.unlock()
+            // Off the hot path: its own coroutine, after the set's follow-up work and the unlock.
+            awardSet?.let { awardCelebrations.afterSetLogged(it) }
         }
     }
 
@@ -8814,8 +8825,16 @@ class SwonalRepository(
         return res
     }
 
+    /**
+     * The celebration for a set another client logged ([logSetFromCompanion]; the embedded API's set
+     * route): its PR or "First time!" note and, with awards on, the awards it earned
+     * ([awardCelebrations]). Only for a set of the active workout by a known lifter, and nothing while
+     * [kioskLocked].
+     */
     fun noteSetLoggedElsewhere(resp: SetLogResponse, kioskLocked: Boolean) {
-        if (!resp.newPr && !resp.firstTime) return
+        // With awards on, any set can earn one (awardCelebrations, below).
+        val awardsOn = awardCelebrations.enabled()
+        if (!resp.newPr && !resp.firstTime && !awardsOn) return
         val ui = _uiStateFlow.value
         val set = resp.setLog
         // A set added to an older workout isn't "just lifted": no overlay mid-way through today's.
@@ -8835,9 +8854,14 @@ class SwonalRepository(
             }
         }
         if (kioskLocked) return
-        celebrationFor(ui, lifter, exerciseName, accessory, set.weightLb, set.repsCompleted, resp)?.let {
-            _effectsFlow.tryEmit(KioskEffect.CelebratePr(it))
+        val celebration = celebrationFor(ui, lifter, exerciseName, accessory, set.weightLb, set.repsCompleted, resp)
+        if (!awardsOn) {
+            celebration?.let { _effectsFlow.tryEmit(KioskEffect.CelebratePr(it)) }
+            return
         }
+        val prEvent = awardCelebrations.emitForSet(celebration, set.id)
+        // After the PR's emit, so an award line can only ever follow it.
+        awardCelebrations.afterSetLogged(AwardCelebrations.SetToCheck.of(ui, lifter, set.sessionId, set.id, prEvent))
     }
 
     /** PR 13: what to show for a logged set, judged by the PR log (null: an ordinary set). */
@@ -8850,7 +8874,6 @@ class SwonalRepository(
         reps: Int,
         resp: SetLogResponse
     ): PrCelebration.Event? {
-        val partner = ui.sessionState.partnerModeEnabled && ui.sessionState.partnerUserIds.size >= 2
         return PrCelebration.eventFor(
             PrCelebration.LoggedSet(
                 exerciseName = exerciseName,
@@ -8862,7 +8885,7 @@ class SwonalRepository(
                 firstTime = resp.firstTime,
                 previousBestWeightLb = resp.previousBestWeightLb,
                 previousBestReps = resp.previousBestReps,
-                lifterName = lifter.name.takeIf { partner },
+                lifterName = celebratedLifterName(ui, lifter),
                 accentHex = lifter.accentColor
             )
         )
