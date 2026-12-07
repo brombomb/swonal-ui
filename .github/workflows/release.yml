@@ -668,6 +668,8 @@ jobs:
           is_pre = "-" in tag
           release_url = f"https://github.com/{repo}/releases/tag/{tag}"
           apk_url = f"https://github.com/{repo}/releases/download/{tag}/swonal-kiosk-{tag}.apk"
+          mobile_apk_url = f"https://github.com/{repo}/releases/download/{tag}/swonal-wear-mobile-{tag}.apk"
+          wear_apk_url = f"https://github.com/{repo}/releases/download/{tag}/swonal-wear-{tag}.apk"
           image_tag = tag.lstrip("v")
           docker_image = f"ghcr.io/{repo.lower()}:{image_tag}"
 
@@ -695,6 +697,16 @@ jobs:
                           {
                               "name": "Android Kiosk APK",
                               "value": f"[swonal-kiosk-{tag}.apk]({apk_url})",
+                              "inline": True,
+                          },
+                          {
+                              "name": "Android Companion APK",
+                              "value": f"[swonal-wear-mobile-{tag}.apk]({mobile_apk_url})",
+                              "inline": True,
+                          },
+                          {
+                              "name": "Wear OS APK",
+                              "value": f"[swonal-wear-{tag}.apk]({wear_apk_url})",
                               "inline": True,
                           },
                           {
