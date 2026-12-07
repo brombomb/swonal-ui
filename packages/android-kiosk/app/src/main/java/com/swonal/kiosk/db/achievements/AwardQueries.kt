@@ -360,14 +360,15 @@ private fun prsPerWorkoutUnlocked(c: SQLiteConnection, userId: String): Map<Stri
     }
 
 /**
- * Per workout in [sessionIds]: when the first live set by anyone but [userId] (another profile,
- * deleted or not) was logged in it, normalized to UTC. One indexed lookup per workout. Workouts where
- * that time can't be read are left out, as are sets with an empty lifter, which belong to no one.
+ * Per workout in [sessionIds] that has a live set by anyone but [userId] (another profile, deleted or
+ * not): when the first of those sets was logged, normalized to UTC, or the workout's start when none
+ * of their times can be read (the partner was there all the same). One indexed lookup per workout.
+ * Workouts without such a set are left out; a set with an empty lifter belongs to no one.
  */
 private fun partnerJoinsUnlocked(c: SQLiteConnection, userId: String, sessionIds: Collection<String>): Map<String, Long> =
     c.prepare(
         """
-        SELECT MIN(${awardUtcIso("o.timestamp")})
+        SELECT COUNT(*), MIN(${awardUtcIso("o.timestamp")}), MIN(${awardUtcIso("os.started_at")})
         FROM set_logs o
         JOIN workout_sessions os ON os.id = o.session_id
         WHERE o.session_id = ?1
@@ -379,7 +380,10 @@ private fun partnerJoinsUnlocked(c: SQLiteConnection, userId: String, sessionIds
         for (sessionId in sessionIds) {
             s.bindText(1, sessionId)
             s.bindText(2, userId)
-            if (s.step() && !s.isNull(0)) out[sessionId] = IsoTime.parseUtcMs(s.getText(0))
+            if (s.step() && s.getLong(0) > 0L) {
+                val joined = if (!s.isNull(1)) s.getText(1) else if (!s.isNull(2)) s.getText(2) else null
+                if (joined != null) out[sessionId] = IsoTime.parseUtcMs(joined)
+            }
             s.reset()
             s.clearBindings()
         }
