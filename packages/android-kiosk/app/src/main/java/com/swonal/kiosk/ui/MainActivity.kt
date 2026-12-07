@@ -1168,6 +1168,14 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                 }
+
+                // 6. Weekly streak flame on the active lifter's pill ("Try new History" only): read on IO
+                // when the lifter, week start, logged-set count, local day or switch changes.
+                launch {
+                    val pills = binding.profilePillsContainer
+                    StreakFlame.streaks(this@MainActivity, pills, repo.localDb, repo.uiStateFlow, repo.setsLoggedFlow, app.prefs)
+                        .collect { shown -> StreakFlame.show(pills, shown, currentPalette) }
+                }
             }
         }
     }
@@ -1396,6 +1404,7 @@ class MainActivity : AppCompatActivity() {
         if (usersKey != lastUsersKey) {
             lastUsersKey = usersKey
             rebuildProfilePills(ui)
+            StreakFlame.onPillsRebuilt(binding.profilePillsContainer, ui, currentPalette)
         }
 
         // 4. Partner Work-In Toggle (diffed to avoid per-second drawable reallocations)
