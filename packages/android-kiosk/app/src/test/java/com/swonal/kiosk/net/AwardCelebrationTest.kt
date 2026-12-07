@@ -295,6 +295,17 @@ class AwardCelebrationTest {
         assertEquals(listOf<PrCelebration.Event>(pr.copy(key = "set-1")), checks.emitted)
     }
 
+    @Test
+    fun `a set whose workout ended, or the kiosk locked, before its check starts reads nothing`() {
+        val checks = Checks { earned(workouts10()) }
+        checks.showable = false
+        checks.log("set-1", pr)
+        assertEquals(AwardCelebrations.Outcome.DROPPED, checks.nextOutcome())
+        assertEquals(0, checks.reads.get())
+        assertNull(checks.awards.jobForTest)
+        assertEquals(listOf<PrCelebration.Event>(pr.copy(key = "set-1")), checks.emitted)
+    }
+
     // --- Real sets, through the repository -------------------------------------------------------
 
     /** A repository on an in-memory database: Alex and Taylor (Monday weeks) and Bench Press; awards on unless [awardsOn] is false. */
@@ -322,6 +333,8 @@ class AwardCelebrationTest {
                 repo.effectsFlow.collect { effects += it }
             }
             repo.awardCelebrations.afterAwardCheckForTest = { outcomes.trySend(it) }
+            // A slow test machine must not turn a real read into OVER_BUDGET; the budget test sets its own.
+            repo.awardCelebrations.awardCheckBudgetMsForTest = 60_000L
             runBlocking {
                 repo.localEngine.initialize(SEED, includeDemoUsersAndRoutines = false)
                 exec("UPDATE users SET week_start = ${Calendar.MONDAY} WHERE id IN ('$ALEX', '$TAYLOR')")

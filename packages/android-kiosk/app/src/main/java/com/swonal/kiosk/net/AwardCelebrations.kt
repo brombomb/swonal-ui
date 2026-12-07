@@ -36,8 +36,9 @@ import java.util.TimeZone
  *  - the read takes longer than the budget, fails, or reports another lifter or workout;
  *  - a newer set was logged since ([emitForSet] marks each one); a newer set's check also cancels
  *    this one, while an older set's never cancels a newer one's;
- *  - the set's workout is no longer the active one (a routine's last set finishes it before the
- *    check starts), or the kiosk is locked ([canShow]).
+ *  - the set's workout is no longer the active one, or the kiosk is locked ([canShow]). Checked
+ *    before the read too: a routine's last set finishes its workout before the check starts, and
+ *    then nothing is read.
  * No sound is added: the set's own cue has played already (design D7).
  */
 internal class AwardCelebrations(
@@ -119,7 +120,9 @@ internal class AwardCelebrations(
 
     /**
      * Marks [setId] as the newest logged set and emits [event] (its PR or first-time celebration, if
-     * any) keyed by it; returns the keyed event. Called where a logged set's celebration is decided.
+     * any) keyed by it; returns the keyed event. Called where a logged set's celebration is decided:
+     * always on the kiosk, and for a companion set only with awards on (otherwise it emits unkeyed,
+     * as before awards).
      * Both happen under the lock an award's final check takes, so an older set's award is either out
      * before this card or dropped: it can never replace this set's card. No I/O and nothing that
      * waits: an award's emit holds the lock only for a non-blocking check and emit.
@@ -136,8 +139,9 @@ internal class AwardCelebrations(
     /**
      * Starts the award check for [set], once its celebration went out through [emitForSet], and
      * cancels the check of an earlier set. If a newer set was logged meanwhile, [set]'s check is not
-     * started and the newer one's is left running. While awards are off, only any running check is
-     * cancelled. Returns at once: the check runs on [scope].
+     * started and the newer one's is left running. While awards are off, or when [set] can no longer
+     * show ([canShow]: its workout ended or the kiosk locked), nothing is read and only any running
+     * check is cancelled. Returns at once: the check runs on [scope].
      */
     fun afterSetLogged(set: SetToCheck) {
         val on = enabled()
@@ -149,6 +153,11 @@ internal class AwardCelebrations(
                     Outcome.GATE_OFF
                 }
                 newestSetId != set.setId -> Outcome.DROPPED
+                !canShow(set.sessionId) -> {
+                    job?.cancel()
+                    job = null
+                    Outcome.DROPPED
+                }
                 else -> {
                     job?.cancel()
                     job = scope.launch(Dispatchers.IO) { check(set) }
