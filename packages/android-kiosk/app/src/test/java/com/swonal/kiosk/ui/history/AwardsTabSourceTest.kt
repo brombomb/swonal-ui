@@ -59,15 +59,20 @@ class AwardsTabSourceTest {
         // Sets logged/edited/undone, week start and unit, and the day/zone loop.
         assertTrue(tab.contains(".combine(host.repo.setsLoggedFlow)"))
         assertTrue(Regex("""\?\.weekStart to unitOf\(ui\)""").containsMatchIn(tab))
-        assertTrue(tab.contains("AwardsTabModel.reloadWaitMs("))
+        assertTrue(tab.contains("AwardsTabModel.reloadWaitMs(System.currentTimeMillis(), tz, loadedAtMs)"))
+        // A result also expires by age: a workout stamped ahead starts counting mid-day.
+        assertTrue(Regex("""AwardsTabModel\.isStale\(loadedKey, loadedAtMs, currentKey\(now, TimeZone\.getDefault\(\)\), now\)""").containsMatchIn(tab))
+        assertTrue(Regex("""loadedAtMs = now\s""").containsMatchIn(tab))
         // A value equal to the one loaded doesn't reload again (deduplicated with the page re-render).
         assertTrue(tab.contains("if (sets != loadedSetsVersion || isStale()) load()"))
     }
 
     @Test
-    fun `coming back to the tab reuses the last result only while nothing it read has changed`() {
-        assertTrue(Regex("""it\.key == currentKey\([^)]*\)[^&]*&&\s*it\.setsVersion == host\.repo\.setsLoggedFlow\.value""").containsMatchIn(tab))
-        assertTrue(tab.contains("onLoaded(if (shown && state != null) AwardsLoaded(key, setsVersion, state) else null)"))
+    fun `coming back to the tab reuses the last result only while nothing it read has changed and it is fresh`() {
+        // Reused only while the key, the logged-sets count and the result's age all still hold.
+        assertTrue(Regex("""!AwardsTabModel\.isStale\(it\.key, it\.loadedAtMs, currentKey\(now, TimeZone\.getDefault\(\)\), now\)\s*&&\s*it\.setsVersion == host\.repo\.setsLoggedFlow\.value""").containsMatchIn(tab))
+        assertTrue(tab.contains("loadedAtMs = reusable.loadedAtMs"))
+        assertTrue(tab.contains("onLoaded(if (shown && state != null) AwardsLoaded(key, setsVersion, now, state) else null)"))
     }
 
     @Test

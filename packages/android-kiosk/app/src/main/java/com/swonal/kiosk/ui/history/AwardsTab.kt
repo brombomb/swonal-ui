@@ -48,8 +48,16 @@ class AwardsTab : HistoryPage {
         AwardsPanel(host, lifterId, awardsScroll, lastLoaded) { lastLoaded = it }.root
 }
 
-/** A result and everything it was read with; reusable while the key and the logged-sets count are unchanged. */
-private data class AwardsLoaded(val key: AwardsTabModel.LoadKey, val setsVersion: Long, val state: AwardState)
+/**
+ * A result and everything it was read with; reusable while the key and the logged-sets count are
+ * unchanged and it hasn't expired ([AwardsTabModel.isStale]).
+ */
+private data class AwardsLoaded(
+    val key: AwardsTabModel.LoadKey,
+    val setsVersion: Long,
+    val loadedAtMs: Long,
+    val state: AwardState
+)
 
 /**
  * The Awards tab's body for one lifter. One loader ([load]) reads on Dispatchers.IO in the page's
@@ -60,7 +68,10 @@ private data class AwardsLoaded(val key: AwardsTabModel.LoadKey, val setsVersion
  * STARTED it reloads when anything the load read changes ([AwardsTabModel.LoadKey]): a set logged,
  * edited or undone (`setsLoggedFlow`, which History edits and sync pulls also bump), the lifter's week
  * start or weight unit, and the local day or time zone (checked just after local midnight, at least
- * hourly, and on every start).
+ * hourly, and on every start). A result also expires an hour after its read ([AwardsTabModel.isStale]):
+ * week-based awards count only workouts started by "now", so a workout stamped ahead by a skewed clock
+ * becomes eligible mid-day with nothing else changing. A reload keeps the content and scroll on screen
+ * until its result arrives.
  *
  * After an edit or Undo, History re-renders the page itself. When the edit's `setsLoggedFlow` bump
  * reaches this panel first, it starts a read that the re-render then cancels, and the new panel reads
@@ -96,6 +107,9 @@ private class AwardsPanel(
     private var loadedKey: AwardsTabModel.LoadKey? = null
     private var loadedSetsVersion = 0L
 
+    /** The "now" that read used. */
+    private var loadedAtMs = 0L
+
     /** Content is on screen (not just "Loading…"), so a reload keeps it until the new result arrives. */
     private var hasContent = false
 
@@ -116,8 +130,9 @@ private class AwardsPanel(
 
     init {
         memory.beginView()
+        val now = System.currentTimeMillis()
         val reusable = cached?.takeIf {
-            it.key == currentKey(System.currentTimeMillis(), TimeZone.getDefault()) &&
+            !AwardsTabModel.isStale(it.key, it.loadedAtMs, currentKey(now, TimeZone.getDefault()), now) &&
                 it.setsVersion == host.repo.setsLoggedFlow.value
         }
         when {
@@ -126,6 +141,7 @@ private class AwardsPanel(
             reusable != null -> {
                 loadedKey = reusable.key
                 loadedSetsVersion = reusable.setsVersion
+                loadedAtMs = reusable.loadedAtMs
                 if (!show(reusable.state, reusable.key)) load()
             }
             else -> load()
@@ -156,6 +172,7 @@ private class AwardsPanel(
         val key = currentKey(now, tz)
         loadedKey = key
         loadedSetsVersion = host.repo.setsLoggedFlow.value
+        loadedAtMs = now
         if (!hasContent) showMessage("Loading…", retry = false)
         val setsVersion = loadedSetsVersion
         val db = host.repo.localDb
@@ -176,7 +193,7 @@ private class AwardsPanel(
             }
             val shown = state != null && show(state, key)
             if (!shown) showMessage("Couldn't load awards.", retry = true)
-            onLoaded(if (shown && state != null) AwardsLoaded(key, setsVersion, state) else null)
+            onLoaded(if (shown && state != null) AwardsLoaded(key, setsVersion, now, state) else null)
         }
     }
 
@@ -221,7 +238,7 @@ private class AwardsPanel(
                             while (true) {
                                 if (isStale()) load()
                                 val tz = TimeZone.getDefault()
-                                delay(AwardsTabModel.reloadWaitMs(System.currentTimeMillis(), tz))
+                                delay(AwardsTabModel.reloadWaitMs(System.currentTimeMillis(), tz, loadedAtMs))
                             }
                         }
                     }
@@ -236,8 +253,11 @@ private class AwardsPanel(
         })
     }
 
-    /** The lifter, week start, unit, local day or time zone differs from what was loaded. */
-    private fun isStale(): Boolean = currentKey(System.currentTimeMillis(), TimeZone.getDefault()) != loadedKey
+    /** The lifter, week start, unit, local day or time zone differs from what was loaded, or the result expired. */
+    private fun isStale(): Boolean {
+        val now = System.currentTimeMillis()
+        return AwardsTabModel.isStale(loadedKey, loadedAtMs, currentKey(now, TimeZone.getDefault()), now)
+    }
 
     /** Renders [state]; false (logged) if building the views failed, so the kiosk never crashes on it. */
     private fun show(state: AwardState, key: AwardsTabModel.LoadKey): Boolean = try {

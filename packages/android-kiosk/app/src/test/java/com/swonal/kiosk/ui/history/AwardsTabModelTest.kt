@@ -259,14 +259,46 @@ class AwardsTabModelTest {
 
     @Test
     fun `the day check waits until just after midnight, at most an hour`() {
+        // Each read just now, so the result's expiry is an hour off.
+        fun waitAt(now: Long) = AwardsTabModel.reloadWaitMs(now, ny, loadedAtMs = now)
+        assertEquals(AwardsTabModel.MAX_RELOAD_WAIT_MS + AwardsTabModel.BOUNDARY_SLACK_MS, waitAt(at("2026-12-04 12:00:00")))
+        assertEquals(30L * 60 * 1000 + AwardsTabModel.BOUNDARY_SLACK_MS, waitAt(at("2026-12-04 23:30:00")))
+        assertEquals(AwardsTabModel.MIN_RELOAD_WAIT_MS + AwardsTabModel.BOUNDARY_SLACK_MS, waitAt(at("2026-12-04 23:59:59") + 900))
+    }
+
+    @Test
+    fun `a result expires an hour after its read, or when the clock steps back before it`() {
+        val k = AwardsTabModel.loadKey("u1", Calendar.MONDAY, "LB", at("2026-12-04 12:00:00"), ny)
+        val read = at("2026-12-04 12:00:00")
+        val hour = AwardsTabModel.RESULT_MAX_AGE_MS
+        assertEquals(60L * 60 * 1000, hour)
+        assertFalse(AwardsTabModel.isStale(k, read, k, read))
+        assertFalse(AwardsTabModel.isStale(k, read, k, read + hour - 1))
+        // A workout stamped ahead (a skewed clock) starts counting mid-day with the key unchanged: the age catches it.
+        assertTrue(AwardsTabModel.isStale(k, read, k, read + hour))
+        assertTrue(AwardsTabModel.isStale(k, read, k, read - 1))
+        // Any key change, or no read yet, is stale at once.
+        val kg = AwardsTabModel.loadKey("u1", Calendar.MONDAY, "KG", read, ny)
+        assertTrue(AwardsTabModel.isStale(k, read, kg, read))
+        assertTrue(AwardsTabModel.isStale(null, read, k, read))
+    }
+
+    @Test
+    fun `the check waits for the result's expiry when that comes before midnight`() {
+        val slack = AwardsTabModel.BOUNDARY_SLACK_MS
+        // Read at 12:00, checked at 12:40: 20 minutes to expiry, not a full hour more.
+        assertEquals(20L * 60 * 1000 + slack, AwardsTabModel.reloadWaitMs(at("2026-12-04 12:40:00"), ny, at("2026-12-04 12:00:00")))
+        // Midnight first: read at 23:20, checked at 23:30.
+        assertEquals(30L * 60 * 1000 + slack, AwardsTabModel.reloadWaitMs(at("2026-12-04 23:30:00"), ny, at("2026-12-04 23:20:00")))
+        // Already expired: the floor, never a spin.
         assertEquals(
-            AwardsTabModel.MAX_RELOAD_WAIT_MS + AwardsTabModel.BOUNDARY_SLACK_MS,
-            AwardsTabModel.reloadWaitMs(at("2026-12-04 12:00:00"), ny)
+            AwardsTabModel.MIN_RELOAD_WAIT_MS + slack,
+            AwardsTabModel.reloadWaitMs(at("2026-12-04 13:30:00"), ny, at("2026-12-04 12:00:00"))
         )
-        assertEquals(30L * 60 * 1000 + AwardsTabModel.BOUNDARY_SLACK_MS, AwardsTabModel.reloadWaitMs(at("2026-12-04 23:30:00"), ny))
+        // The clock stepped back before the read: capped at an hour (the check itself reloads at once).
         assertEquals(
-            AwardsTabModel.MIN_RELOAD_WAIT_MS + AwardsTabModel.BOUNDARY_SLACK_MS,
-            AwardsTabModel.reloadWaitMs(at("2026-12-04 23:59:59") + 900, ny)
+            AwardsTabModel.MAX_RELOAD_WAIT_MS + slack,
+            AwardsTabModel.reloadWaitMs(at("2026-12-04 11:00:00"), ny, at("2026-12-04 12:00:00"))
         )
     }
 
@@ -278,7 +310,7 @@ class AwardsTabModelTest {
         val now = SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ssXXX", Locale.US).parse("2010-11-07T02:41:00Z")!!.time
         assertEquals(20101106, HistoryCalendar.dayKey(now, stJohns))
         assertTrue(AwardsTabModel.nextDayStartMs(now, stJohns) <= now, "precondition: the first Nov 7 midnight is past")
-        assertEquals(AwardsTabModel.PAST_MIDNIGHT_WAIT_MS, AwardsTabModel.reloadWaitMs(now, stJohns))
+        assertEquals(AwardsTabModel.PAST_MIDNIGHT_WAIT_MS, AwardsTabModel.reloadWaitMs(now, stJohns, loadedAtMs = now))
     }
 
     @Test

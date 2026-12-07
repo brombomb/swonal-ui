@@ -37,6 +37,9 @@ internal object AwardsTabModel {
     /** The day check's interval while the next midnight's first occurrence is already past (see [reloadWaitMs]). */
     const val PAST_MIDNIGHT_WAIT_MS = 60L * 1000L
 
+    /** A result older than this is read again even when nothing in its [LoadKey] changed (see [isStale]). */
+    const val RESULT_MAX_AGE_MS = MAX_RELOAD_WAIT_MS
+
     /** Everything a load reads: when any of it differs from what is shown, the tab reloads. */
     data class LoadKey(
         val lifterId: String,
@@ -175,15 +178,32 @@ internal object AwardsTabModel {
     }
 
     /**
-     * How long to wait before the next day check: until just after local midnight, at most an hour.
-     * Where a DST fall-back steps the clock back past midnight (America/St_Johns, 2010-11-07 00:01 →
-     * 23:01 the day before), the next midnight's first occurrence is already past: check again after
+     * Whether a result read at [loadedAtMs] with [loaded] must be read again at [nowMs]: its key
+     * differs from [current], it is [RESULT_MAX_AGE_MS] old, or the clock has stepped back before the
+     * read. Week-based awards count only workouts started by "now" ([com.swonal.kiosk.achievements.AwardEngine]),
+     * so a workout stamped ahead by a skewed clock becomes eligible mid-day with no set, key or day
+     * change; the age limit shows it within the hour.
+     */
+    fun isStale(loaded: LoadKey?, loadedAtMs: Long, current: LoadKey, nowMs: Long): Boolean =
+        loaded != current || nowMs < loadedAtMs || nowMs - loadedAtMs >= RESULT_MAX_AGE_MS
+
+    /**
+     * How long to wait before the next check: until just after local midnight or just after the result
+     * read at [loadedAtMs] expires ([isStale]), whichever is first, and at most an hour. Where a DST
+     * fall-back steps the clock back past midnight (America/St_Johns, 2010-11-07 00:01 → 23:01 the day
+     * before), the next midnight's first occurrence is already past: check again within
      * [PAST_MIDNIGHT_WAIT_MS] until the day really changes.
      */
-    fun reloadWaitMs(nowMs: Long, tz: TimeZone): Long {
+    fun reloadWaitMs(nowMs: Long, tz: TimeZone, loadedAtMs: Long): Long {
         val untilMidnight = nextDayStartMs(nowMs, tz) - nowMs
-        if (untilMidnight <= 0L) return PAST_MIDNIGHT_WAIT_MS
-        return untilMidnight.coerceIn(MIN_RELOAD_WAIT_MS, MAX_RELOAD_WAIT_MS) + BOUNDARY_SLACK_MS
+        val dayWait = if (untilMidnight <= 0L) {
+            PAST_MIDNIGHT_WAIT_MS
+        } else {
+            untilMidnight.coerceIn(MIN_RELOAD_WAIT_MS, MAX_RELOAD_WAIT_MS) + BOUNDARY_SLACK_MS
+        }
+        val untilExpiry = loadedAtMs + RESULT_MAX_AGE_MS - nowMs
+        val expiryWait = untilExpiry.coerceIn(MIN_RELOAD_WAIT_MS, MAX_RELOAD_WAIT_MS) + BOUNDARY_SLACK_MS
+        return minOf(dayWait, expiryWait)
     }
 
     fun weeks(n: Int): String = if (n == 1) "1 week" else "${grouped(n.toLong())} weeks"
