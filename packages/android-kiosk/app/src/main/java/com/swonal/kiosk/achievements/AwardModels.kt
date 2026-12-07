@@ -93,7 +93,7 @@ data class AwardInputs(
 /** One award earned in one workout. */
 data class EarnedAward(
     val id: AwardId,
-    /** Ladders: 1-based tier (`thresholds.size + k` = the k-th endless repeat); badges: instance 1..N. */
+    /** Ladders: 1-based tier ([AwardCatalog.Ladder.tierCount] `+ k` = the k-th endless repeat); badges: instance 1..N. */
     val tier: Int,
     /** Ladders: the tier's threshold (e.g. Total weight 10_000, 6_000_000 for its first endless repeat); badges: null. */
     val threshold: Long?,
