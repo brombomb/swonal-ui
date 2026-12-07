@@ -1,3 +1,5 @@
+import { WorkInControl } from './WorkInControl';
+import { ProfileSwitcher } from './ProfileSwitcher';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
@@ -12,6 +14,7 @@ import {
   Copy,
   Dumbbell,
   FastForward,
+  Heart,
   History,
   Info,
   ListPlus,
@@ -45,7 +48,15 @@ import { RepCountDialog } from './RepCountDialog';
 import { RoutineListControls, useRoutineSort } from './RoutineListControls';
 import { shouldShowBootstrapScreen } from '../utils/bootstrapState';
 import { isArchived, setRoutineArchived, visibleRoutines } from '../utils/routineList';
-import { BlockType, CoachSuggestedAction, DynamicMode, WorkoutBlock, WorkoutTemplate } from '../types';
+import {
+  BlockType,
+  CoachSuggestedAction,
+  DynamicMode,
+  EXPERIMENTAL_DYNAMIC_MODES,
+  modeSupportsModifier,
+  WorkoutBlock,
+  WorkoutTemplate,
+} from '../types';
 import { normalizeAccessory, SELECTABLE_ACCESSORIES } from '../utils/accessories';
 import { soundEngine } from '../utils/soundEngine';
 import { sidesOf, sidesRepsSuffix, sidesTag } from '../utils/sidesLabel';
@@ -82,8 +93,10 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     sessions,
     sessionState,
     telemetry,
+    heartRate,
     daemonConnected,
     wsConnected,
+    experimentalModesEnabled,
     activeExercise,
     activeAccessory,
     currentStep,
@@ -961,65 +974,41 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         className="relative z-20 shrink-0 border-b px-4 py-3"
         style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
       >
-        <div className="max-w-lg mx-auto w-full flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 overflow-x-auto">
-            {showInitialBootstrapState && users.length === 0 ? (
-              <span className="elevated-pill inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold opacity-80 shrink-0">
-                {bootstrapState.status === 'error' ? (
-                  <>
-                    <AlertTriangle size={12} className="text-amber-400" />
-                    <span>Offline</span>
-                  </>
-                ) : (
-                  <>
-                    <RefreshCw size={12} className="animate-spin" style={{ color: 'var(--accent-ink)' }} />
-                    <span>Loading...</span>
-                  </>
-                )}
-              </span>
-            ) : (
-              users.map((u) => {
-                const active = u.id === activeUser?.id;
-                return (
-                  <button
-                    key={u.id}
-                    type="button"
-                    onClick={() => void switchUser(u.id)}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold shrink-0 transition ${
-                      active ? '' : 'elevated-pill opacity-75'
-                    }`}
-                    style={
-                      active
-                        ? {
-                            backgroundColor: u.accentColor,
-                            color: getContrastTextColor(u.accentColor),
-                          }
-                        : undefined
-                    }
-                  >
-                    <span>{u.name}</span>
-                  </button>
-                );
-              })
-            )}
-          </div>
+        <div className="relative max-w-lg mx-auto w-full flex items-center justify-between gap-2">
+          {showInitialBootstrapState && users.length === 0 ? (
+            <span className="elevated-pill inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold opacity-80 shrink-0">
+              {bootstrapState.status === 'error' ? (
+                <>
+                  <AlertTriangle size={12} className="text-amber-400" />
+                  <span>Offline</span>
+                </>
+              ) : (
+                <>
+                  <RefreshCw size={12} className="animate-spin" style={{ color: 'var(--accent-ink)' }} />
+                  <span>Loading...</span>
+                </>
+              )}
+            </span>
+          ) : (
+            <ProfileSwitcher
+              users={users}
+              activeUserId={activeUser?.id}
+              onSelect={switchUser}
+              weightEnabled={telemetry.weight_enabled}
+              compact
+            />
+          )}
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <button
-              type="button"
-              onClick={() => togglePartnerMode(!sessionState.partnerModeEnabled)}
-              className={`px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1 ${
-                sessionState.partnerModeEnabled ? '' : 'elevated-pill'
-              }`}
-              style={
-                sessionState.partnerModeEnabled
-                  ? { backgroundColor: 'var(--accent-primary)', color: accentTextColor }
-                  : undefined
-              }
-            >
-              <Users size={14} />
-              <span>Work In</span>
-            </button>
+            <WorkInControl
+              users={users}
+              activeUser={activeUser}
+              sessionState={sessionState}
+              weightEnabled={telemetry.weight_enabled}
+              accentTextColor={accentTextColor}
+              onChange={togglePartnerMode}
+              compact
+            />
             <button
               type="button"
               onClick={() => {
@@ -1053,6 +1042,47 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
             >
               {isLightTheme ? <Moon size={15} /> : <Sun size={15} />}
             </button>
+            {heartRate && (
+              <span
+                className="elevated-pill px-2.5 py-1 rounded-xl text-xs font-mono font-black tabular-nums flex items-center gap-1.5 border"
+                title={
+                  heartRate.sensorName
+                    ? `${heartRate.sensorName} · Zone ${heartRate.zone} (${heartRate.zoneName})`
+                    : `Zone ${heartRate.zone} (${heartRate.zoneName})`
+                }
+                style={{
+                  borderColor:
+                    heartRate.zone === 5
+                      ? '#EF4444'
+                      : heartRate.zone === 4
+                        ? '#F59E0B'
+                        : heartRate.zone === 3
+                          ? '#10B981'
+                          : heartRate.zone === 2
+                            ? '#3B82F6'
+                            : '#64748B',
+                }}
+              >
+                <Heart
+                  size={12}
+                  className="fill-current"
+                  style={{
+                    color:
+                      heartRate.zone === 5
+                        ? '#EF4444'
+                        : heartRate.zone === 4
+                          ? '#D97706'
+                          : heartRate.zone === 3
+                            ? '#059669'
+                            : heartRate.zone === 2
+                              ? '#2563EB'
+                              : '#64748B',
+                  }}
+                />
+                <span>{heartRate.bpm}</span>
+                <span className="opacity-75">Z{heartRate.zone}</span>
+              </span>
+            )}
             <span
               className="elevated-pill p-2 rounded-xl flex items-center justify-center"
               title={daemonConnected ? 'Connected to Tonal' : 'Daemon waiting'}
@@ -1480,9 +1510,42 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                 })}
               </div>
 
-              {(telemetry.profile_mode === 'eccentric' ||
-                telemetry.profile_mode === 'chains' ||
-                telemetry.profile_mode === 'smart_flex') && (
+              {/* Experimental Firmware ROM Modes (only shown when opted in from Admin) */}
+              {experimentalModesEnabled && (
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-amber-400">
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40">
+                      EXP
+                    </span>
+                    <span>Experimental Firmware Modes</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {EXPERIMENTAL_DYNAMIC_MODES.map((m) => {
+                      const active = telemetry.profile_mode === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          title={m.description}
+                          onClick={() => setWeight(telemetry.target_weight_lb, m.id, m.defaultPct)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold ${
+                            active ? '' : 'elevated-pill opacity-80 border border-amber-500/30'
+                          }`}
+                          style={
+                            active
+                              ? { backgroundColor: 'var(--accent-primary)', color: accentTextColor }
+                              : undefined
+                          }
+                        >
+                          {m.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {modeSupportsModifier(telemetry.profile_mode) && (
                 <div className="elevated-pill rounded-xl px-3 py-2 flex items-center justify-between text-xs">
                   <span className="font-bold uppercase tracking-wider opacity-75">
                     {telemetry.profile_mode.replace('_', ' ')} Extra Load
@@ -2206,10 +2269,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                     const m = e.target.value as DynamicMode;
                                     updateBlockItem(bIdx, iIdx, {
                                       mode: m,
-                                      modifierPct:
-                                        m === 'eccentric' || m === 'chains' || m === 'smart_flex'
-                                          ? 25
-                                          : 0,
+                                      modifierPct: modeSupportsModifier(m) ? 25 : 0,
                                     });
                                   }}
                                   className="elevated-pill px-1.5 py-1.5 rounded-lg"
@@ -2219,12 +2279,19 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                       {m.label}
                                     </option>
                                   ))}
+                                  {experimentalModesEnabled && (
+                                    <optgroup label="Experimental (Firmware ROM)">
+                                      {EXPERIMENTAL_DYNAMIC_MODES.map((m) => (
+                                        <option key={m.id} value={m.id}>
+                                          [EXP] {m.label}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  )}
                                 </select>
                               </label>
                             </div>
-                            {(item.mode === 'eccentric' ||
-                              item.mode === 'chains' ||
-                              item.mode === 'smart_flex') && (
+                            {modeSupportsModifier(item.mode) && (
                               <div className="mt-2 flex items-center justify-between text-[11px] elevated-pill px-2.5 py-1.5 rounded-lg">
                                 <span className="opacity-75 font-bold uppercase">
                                   Modifier %
