@@ -22,6 +22,7 @@ import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.ArmPositionSets
 import com.swonal.kiosk.model.AutoCompleteSetTimer
+import com.swonal.kiosk.model.RestTimerSettings
 import com.swonal.kiosk.model.ColorMath
 import com.swonal.kiosk.net.AppUpdateManager
 import com.swonal.kiosk.net.BugReportContext
@@ -72,6 +73,9 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     // Live value of the active profile's Auto-Complete Set timer row (Tab 0)
     private var liveAutoCompleteTimerTv: TextView? = null
     private var liveAutoAdjustTv: TextView? = null
+    // Live values of the active profile's Rest Timer and Default Rest rows (Tab 0)
+    private var liveRestTimerTv: TextView? = null
+    private var liveDefaultRestTv: TextView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -239,6 +243,14 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                             val label = autoAdjustLabel(st.autoAdjustWeights)
                             if (tv.text.toString() != label) tv.text = label
                         }
+                        liveRestTimerTv?.let { tv ->
+                            val label = RestTimerSettings.enabledLabel(st.restTimerPrefs.enabled)
+                            if (tv.text.toString() != label) tv.text = label
+                        }
+                        liveDefaultRestTv?.let { tv ->
+                            val label = RestTimerSettings.label(st.restTimerPrefs.defaultSec)
+                            if (tv.text.toString() != label) tv.text = label
+                        }
                         syncAccessoryRow(st)
                         syncWeekStartRow(st)
                     }
@@ -318,6 +330,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         latestVersionTv = null
         liveAutoCompleteTimerTv = null
         liveAutoAdjustTv = null
+        liveRestTimerTv = null
+        liveDefaultRestTv = null
         bodyContainer.removeAllViews()
         when (activeTab) {
             0 -> renderProfilesTab()
@@ -342,7 +356,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         val prefsCard = createSurfaceCard()
         prefsCard.addView(makeCardHeading(
             "Personal Preferences — ${activeUser?.name ?: "Active Lifter"}",
-            "Units, theme, form demo video, default accessory, VBT/symmetry telemetry, auto-complete set timer, auto-adjust weights, and accent color"
+            "Units, theme, form demo video, default accessory, VBT/symmetry telemetry, auto-complete set timer, rest timer, auto-adjust weights, and accent color"
         ))
 
         // Toggle rows: Theme, Units, Form Demo Video, VBT & Symmetry
@@ -451,6 +465,49 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         prefsCard.addView(autoRow)
         prefsCard.addView(TextView(requireContext()).apply {
             text = "After at least 1 rep, logs the set automatically once you stop (handles back at rest) or turn the weight off. Tap ✕ on the countdown to cancel."
+            textSize = 12f
+            setTextColor(p.textMuted)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = -dp(4)
+                bottomMargin = dp(10)
+                marginStart = dp(4)
+                marginEnd = dp(4)
+            }
+        })
+        // Rest timer (per profile, On with 60 s by default): Off = no rest countdown after a logged set.
+        val (restRow, restValTv) = makeLargeToggleRow(
+            "Rest Timer",
+            RestTimerSettings.enabledLabel(ui.restTimerPrefs.enabled)
+        )
+        liveRestTimerTv = restValTv
+        restRow.setOnClickListener {
+            // Flips what is shown for the active lifter (the repository publishes the tap at once)
+            repo.setRestTimerEnabled(!repo.uiStateFlow.value.restTimerPrefs.enabled)
+            restValTv.text = RestTimerSettings.enabledLabel(repo.uiStateFlow.value.restTimerPrefs.enabled)
+        }
+        prefsCard.addView(restRow)
+        val (defRestRow, defRestValTv) = makeLargeToggleRow(
+            "Default Rest",
+            RestTimerSettings.label(ui.restTimerPrefs.defaultSec)
+        )
+        liveDefaultRestTv = defRestValTv
+        defRestRow.setOnClickListener {
+            // Safety: the picker would cover WEIGHT OFF (it also closes, with Settings, if weight engages while open).
+            if (repo.isWeightCurrentlyEngaged()) {
+                Toast.makeText(requireContext(), "Disengage weight before changing Default Rest", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val fm = parentFragmentManager
+            if (!fm.isStateSaved && fm.findFragmentByTag("default_rest") == null) {
+                DefaultRestDialog.newInstance(cardUserId).show(fm, "default_rest")
+            }
+        }
+        prefsCard.addView(defRestRow)
+        prefsCard.addView(TextView(requireContext()).apply {
+            text = "Rest Timer Off: no rest countdown after a logged set, in Free Lift or routines. Default Rest is the rest after a Free Lift set and for new blocks in this kiosk's routine builder. While the timer is On, a routine block's own rest still wins. In Work-In, the setting of the lifter who logged the set applies."
             textSize = 12f
             setTextColor(p.textMuted)
             layoutParams = LinearLayout.LayoutParams(
@@ -1060,7 +1117,6 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         renderVersionUpdateCard()
         renderScreenSleepCard()
         renderBootHandoffCard()
-        renderPreviewFeaturesCard()
         renderEmbeddedHardwareDiagnosticsCard()
         renderEmbeddedCloudSyncCard()
         renderEmbeddedExerciseCatalogCard()
@@ -1233,19 +1289,6 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             typeface = SwonalFonts.monoBold(requireContext())
             setTextColor(p.textPrimary)
         })
-        bodyContainer.addView(card)
-    }
-
-    private fun renderPreviewFeaturesCard() {
-        val card = createSurfaceCard()
-        card.addView(makeCardHeading("Preview Features", "Unfinished screens, on this kiosk only."))
-        fun onOff(value: Boolean) = if (value) "On" else "Off"
-        val (row, valueTv) = makeLargeToggleRow("Try new History", onOff(app.prefs.tryNewHistory))
-        row.setOnClickListener {
-            app.prefs.tryNewHistory = !app.prefs.tryNewHistory
-            valueTv.text = onOff(app.prefs.tryNewHistory)
-        }
-        card.addView(row)
         bodyContainer.addView(card)
     }
 

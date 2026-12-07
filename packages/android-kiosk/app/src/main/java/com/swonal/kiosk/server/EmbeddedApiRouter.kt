@@ -6,6 +6,8 @@ import com.swonal.kiosk.db.applyPulledSync
 import com.swonal.kiosk.db.exportRestoreBundle
 import com.swonal.kiosk.db.getFriendActivityByEventId
 import com.swonal.kiosk.engine.LocalWorkoutEngine
+import com.swonal.kiosk.heartrate.HeartRateLiveSnapshot
+import com.swonal.kiosk.heartrate.HeartRateZones
 import com.swonal.kiosk.model.AppStateResponse
 import com.swonal.kiosk.model.ArchivedFilter
 import com.swonal.kiosk.model.Exercise
@@ -89,6 +91,7 @@ class EmbeddedApiRouter(
             "admin" -> handleAdmin(session, m, segs)
             "daemon" -> handleDaemon(session, m, segs)
             "integrations" -> handleIntegrations(session, m, segs)
+            "heart-rate" -> handleHeartRate(session, m, segs)
             "coach" -> handleCoach(session, m, segs)
             "friends" -> handleFriends(session, m, segs)
             "spotify" -> handleSpotify(session, m, segs, auth)
@@ -179,8 +182,56 @@ class EmbeddedApiRouter(
 
     private suspend fun handleState(): Response {
         val daemonOk = repo.uiStateFlow.value.daemonConnected || repo.localDaemon.connected.value
-        val state = engine.getAppState(daemonOk)
+        val state = engine.getAppState(daemonOk).copy(heartRate = repo.freshLiveHeartRate())
         return jsonOk(SwonalJson.encodeToString(AppStateResponse.serializer(), state))
+    }
+
+    private suspend fun handleHeartRate(session: IHTTPSession, m: Method, segs: List<String>): Response {
+        if (segs.size != 2) return server.jsonError(Status.NOT_FOUND, "Not found")
+        if (m == Method.GET) {
+            val userId = engine.getSessionState().activeUserId ?: repo.uiStateFlow.value.activeUser?.id
+            val zones = repo.heartRateZonesForUser(userId)
+            val live = repo.freshLiveHeartRate()
+            val payload = buildJsonObject {
+                if (live != null) {
+                    put("heartRate", SwonalJson.encodeToJsonElement(HeartRateLiveSnapshot.serializer(), live))
+                } else {
+                    put("heartRate", JsonNull)
+                }
+                put("zones", SwonalJson.encodeToJsonElement(HeartRateZones.serializer(), zones))
+            }
+            return jsonOk(SwonalJson.encodeToString(payload))
+        }
+        if (m == Method.POST) {
+            val body = parseJsonBody(session)
+            val rawBpm = body["bpm"]?.jsonPrimitive?.doubleOrNull
+                ?: return server.jsonError(Status.BAD_REQUEST, "bpm (25..250) is required")
+            if (!rawBpm.isFinite() || rawBpm < 25.0 || rawBpm > 250.0) {
+                return server.jsonError(Status.BAD_REQUEST, "bpm must be between 25 and 250")
+            }
+            val bpm = kotlin.math.round(rawBpm).toInt()
+            val source = body["source"]?.jsonPrimitive?.contentOrNull?.trim()?.take(32)?.ifBlank { "api" } ?: "api"
+            val sensorName = body["sensorName"]?.jsonPrimitive?.contentOrNull?.trim()?.take(80)
+            val userId = body["userId"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotBlank() }
+            val maxHr = body["maxHr"]?.jsonPrimitive?.intOrNull
+            val snapshot = repo.recordHeartRateSample(
+                bpm = bpm,
+                source = source,
+                sensorName = sensorName,
+                explicitUserId = userId,
+                explicitMaxHr = maxHr
+            ) ?: return server.jsonError(Status.BAD_REQUEST, "Invalid heart rate sample")
+            val payload = buildJsonObject {
+                put("ok", true)
+                put("heartRate", SwonalJson.encodeToJsonElement(HeartRateLiveSnapshot.serializer(), snapshot))
+            }
+            return jsonOk(SwonalJson.encodeToString(payload))
+        }
+        if (m == Method.DELETE) {
+            repo.clearLiveHeartRate()
+            return jsonOk("""{"ok":true}""")
+        }
+        return server.jsonError(Status.METHOD_NOT_ALLOWED, "Method not allowed")
     }
 
     private suspend fun handleNetworkInfo(session: IHTTPSession, m: Method, segs: List<String>): Response {
@@ -655,7 +706,9 @@ class EmbeddedApiRouter(
         val repsCompleted = b["repsCompleted"]?.jsonPrimitive?.intOrNull
             ?: throw IllegalArgumentException("Missing repsCompleted")
         val rpe = b["rpe"]?.jsonPrimitive?.doubleOrNull
-        val restSeconds = b["restSeconds"]?.jsonPrimitive?.intOrNull ?: 60
+        // Absent (a Free Lift set from the Companion) = the lifter's Default Rest; their rest timer
+        // setting can also turn it off (see LocalWorkoutEngine.logSet).
+        val restSeconds = (b["restSeconds"] as? JsonPrimitive)?.intOrNull
         // Logged like the kiosk's own sets (one at a time, under logSetMutex), and scoped to what the
         // kiosk shows. On its own it never disengages, advances or changes the exercise. Only if this
         // is the set shown does it end that set (held reps and the board's rep counter reset,

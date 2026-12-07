@@ -1,3 +1,4 @@
+import { ProfileSwitcher } from './ProfileSwitcher';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import {
@@ -12,6 +13,7 @@ import {
   Copy,
   Dumbbell,
   FastForward,
+  Heart,
   History,
   Info,
   ListPlus,
@@ -82,6 +84,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     sessions,
     sessionState,
     telemetry,
+    heartRate,
     daemonConnected,
     wsConnected,
     activeExercise,
@@ -962,47 +965,29 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         style={{ borderColor: 'var(--border-subtle)', background: 'var(--bg-surface)' }}
       >
         <div className="max-w-lg mx-auto w-full flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2 overflow-x-auto">
-            {showInitialBootstrapState && users.length === 0 ? (
-              <span className="elevated-pill inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold opacity-80 shrink-0">
-                {bootstrapState.status === 'error' ? (
-                  <>
-                    <AlertTriangle size={12} className="text-amber-400" />
-                    <span>Offline</span>
-                  </>
-                ) : (
-                  <>
-                    <RefreshCw size={12} className="animate-spin" style={{ color: 'var(--accent-ink)' }} />
-                    <span>Loading...</span>
-                  </>
-                )}
-              </span>
-            ) : (
-              users.map((u) => {
-                const active = u.id === activeUser?.id;
-                return (
-                  <button
-                    key={u.id}
-                    type="button"
-                    onClick={() => void switchUser(u.id)}
-                    className={`flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold shrink-0 transition ${
-                      active ? '' : 'elevated-pill opacity-75'
-                    }`}
-                    style={
-                      active
-                        ? {
-                            backgroundColor: u.accentColor,
-                            color: getContrastTextColor(u.accentColor),
-                          }
-                        : undefined
-                    }
-                  >
-                    <span>{u.name}</span>
-                  </button>
-                );
-              })
-            )}
-          </div>
+          {showInitialBootstrapState && users.length === 0 ? (
+            <span className="elevated-pill inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-bold opacity-80 shrink-0">
+              {bootstrapState.status === 'error' ? (
+                <>
+                  <AlertTriangle size={12} className="text-amber-400" />
+                  <span>Offline</span>
+                </>
+              ) : (
+                <>
+                  <RefreshCw size={12} className="animate-spin" style={{ color: 'var(--accent-ink)' }} />
+                  <span>Loading...</span>
+                </>
+              )}
+            </span>
+          ) : (
+            <ProfileSwitcher
+              users={users}
+              activeUserId={activeUser?.id}
+              onSelect={switchUser}
+              weightEnabled={telemetry.weight_enabled}
+              compact
+            />
+          )}
 
           <div className="flex items-center gap-1.5 shrink-0">
             <button
@@ -1053,6 +1038,47 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
             >
               {isLightTheme ? <Moon size={15} /> : <Sun size={15} />}
             </button>
+            {heartRate && (
+              <span
+                className="elevated-pill px-2.5 py-1 rounded-xl text-xs font-mono font-black tabular-nums flex items-center gap-1.5 border"
+                title={
+                  heartRate.sensorName
+                    ? `${heartRate.sensorName} · Zone ${heartRate.zone} (${heartRate.zoneName})`
+                    : `Zone ${heartRate.zone} (${heartRate.zoneName})`
+                }
+                style={{
+                  borderColor:
+                    heartRate.zone === 5
+                      ? '#EF4444'
+                      : heartRate.zone === 4
+                        ? '#F59E0B'
+                        : heartRate.zone === 3
+                          ? '#10B981'
+                          : heartRate.zone === 2
+                            ? '#3B82F6'
+                            : '#64748B',
+                }}
+              >
+                <Heart
+                  size={12}
+                  className="fill-current"
+                  style={{
+                    color:
+                      heartRate.zone === 5
+                        ? '#EF4444'
+                        : heartRate.zone === 4
+                          ? '#D97706'
+                          : heartRate.zone === 3
+                            ? '#059669'
+                            : heartRate.zone === 2
+                              ? '#2563EB'
+                              : '#64748B',
+                  }}
+                />
+                <span>{heartRate.bpm}</span>
+                <span className="opacity-75">Z{heartRate.zone}</span>
+              </span>
+            )}
             <span
               className="elevated-pill p-2 rounded-xl flex items-center justify-center"
               title={daemonConnected ? 'Connected to Tonal' : 'Daemon waiting'}

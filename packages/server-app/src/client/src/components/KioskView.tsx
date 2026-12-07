@@ -1,3 +1,4 @@
+import { ProfileSwitcher } from './ProfileSwitcher';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
 import { KioskCableBar } from './KioskCableBar';
@@ -1120,43 +1121,12 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
       <header className="relative surface-card rounded-3xl px-6 py-4 flex items-center justify-between gap-4 z-30">
         {/* Household Profile Quick Switcher */}
         <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2">
-            {users.map((u) => {
-              const isActive = u.id === activeUser?.id;
-              return (
-                <button
-                  key={u.id}
-                  type="button"
-                  onClick={() => void switchUser(u.id)}
-                  className={`flex items-center gap-2.5 px-4 py-2.5 rounded-2xl transition font-bold ${
-                    isActive
-                      ? 'ring-2 shadow-lg'
-                      : 'opacity-70 hover:opacity-100 elevated-pill'
-                  }`}
-                  style={
-                    isActive
-                      ? {
-                          backgroundColor: 'var(--accent-muted)',
-                          borderColor: u.accentColor,
-                          boxShadow: `0 0 20px var(--accent-glow)`,
-                        }
-                      : undefined
-                  }
-                >
-                  <span
-                    className="w-9 h-9 rounded-full flex items-center justify-center text-sm font-black"
-                    style={{
-                      backgroundColor: u.accentColor,
-                      color: getContrastTextColor(u.accentColor),
-                    }}
-                  >
-                    {u.name.slice(0, 1).toUpperCase()}
-                  </span>
-                  <span className="text-base">{u.name}</span>
-                </button>
-              );
-            })}
-          </div>
+          <ProfileSwitcher
+            users={users}
+            activeUserId={activeUser?.id}
+            onSelect={switchUser}
+            weightEnabled={telemetry.weight_enabled}
+          />
 
           {/* Partner Work-In Mode Toggle */}
           {users.length >= 2 && (

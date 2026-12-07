@@ -5,6 +5,7 @@ import com.swonal.kiosk.db.ExerciseCatalog
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.model.ExercisePref as P
+import com.swonal.kiosk.model.RestTimerPrefs
 import com.swonal.kiosk.model.UnknownExerciseException
 import com.swonal.kiosk.model.WeightLimits
 import com.swonal.kiosk.model.WorkoutBlock
@@ -502,6 +503,135 @@ class LocalWorkoutEngineTest {
         assertEquals(60, engine.getAutoCompleteTimerSec(taylor.id))
         assertEquals(0, engine.setAutoCompleteTimerSec(alex.id, 0))
         assertEquals(0, engine.getAutoCompleteTimerSec(alex.id))
+    }
+
+    @Test
+    fun `rest timer settings are per profile, On with 60 s by default, and normalized`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        val (alex, taylor) = engine.getAppState(daemonConnected = true).users
+
+        assertEquals(RestTimerPrefs(enabled = true, defaultSec = 60), engine.getRestTimerPrefs(alex.id))
+        assertEquals(false, engine.setRestTimerEnabled(alex.id, false))
+        assertEquals(45, engine.setDefaultRestSec(alex.id, 45))
+        assertEquals(RestTimerPrefs(false, 45), engine.getRestTimerPrefs(alex.id))
+        assertEquals(RestTimerPrefs(), engine.getRestTimerPrefs(taylor.id), "another profile keeps its own")
+
+        assertEquals(600, engine.setDefaultRestSec(taylor.id, 9999))
+        assertEquals(RestTimerPrefs(true, 600), engine.getRestTimerPrefs(taylor.id))
+        assertEquals(0, engine.setDefaultRestSec(taylor.id, -1))
+        assertEquals(RestTimerPrefs(true, 0), engine.getRestTimerPrefs(taylor.id))
+    }
+
+    @Test
+    fun `saving one rest timer setting leaves the other as stored`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true)
+        val alex = engine.getAppState(daemonConnected = true).users.first()
+
+        engine.setRestTimerEnabled(alex.id, false)
+        engine.setDefaultRestSec(alex.id, 90)
+        // Default Rest changed: the timer stays Off.
+        engine.setDefaultRestSec(alex.id, 45)
+        assertEquals(RestTimerPrefs(enabled = false, defaultSec = 45), engine.getRestTimerPrefs(alex.id))
+        // Turned On: the Default Rest stays 45.
+        engine.setRestTimerEnabled(alex.id, true)
+        assertEquals(RestTimerPrefs(enabled = true, defaultSec = 45), engine.getRestTimerPrefs(alex.id))
+    }
+
+    @Test
+    fun `a logged set starts the rest its lifter's rest timer setting picks`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val state = engine.getAppState(daemonConnected = true)
+        val (alex, taylor) = state.users
+        val bench = state.exercises.first { it.name == "Bench Press" }
+        val session = engine.createSession(alex.id, templateId = null)
+        var setNo = 0
+
+        /** Logs a set and returns the rest it started, in whole seconds (0 = none). */
+        suspend fun restAfter(userId: String, restSeconds: Int?, remote: Boolean = false): Int {
+            engine.setRestTimer(null)
+            val before = System.currentTimeMillis()
+            engine.logSet(
+                sessionId = session.id, userId = userId, exerciseId = bench.id, setNumber = ++setNo,
+                weightLb = 40.0, repsCompleted = 8, restSeconds = restSeconds, remote = remote
+            )
+            val endsAt = engine.getSessionState().restTimerEndsAt ?: return 0
+            return Math.round((endsAt - before) / 1000.0).toInt()
+        }
+
+        // Defaults: Free Lift rests 60 s (as before); a routine step its own rest.
+        assertEquals(60, restAfter(alex.id, null))
+        assertEquals(75, restAfter(alex.id, 75))
+        assertEquals(0, restAfter(alex.id, 0), "a block set to no rest stays without one")
+
+        // A Default Rest of 30 s: Free Lift follows it, a routine block's own rest still wins.
+        engine.setDefaultRestSec(alex.id, 30)
+        assertEquals(30, restAfter(alex.id, null))
+        assertEquals(30, restAfter(alex.id, null, remote = true), "a Companion Free Lift set (no rest sent)")
+        assertEquals(75, restAfter(alex.id, 75))
+
+        // Off: no rest after any set, local or remote, routine or Free Lift.
+        engine.setRestTimerEnabled(alex.id, false)
+        assertEquals(0, restAfter(alex.id, null))
+        assertEquals(0, restAfter(alex.id, 75))
+        assertEquals(0, restAfter(alex.id, 75, remote = true))
+
+        // The logged lifter's setting decides: Taylor's set (defaults) still rests.
+        assertEquals(60, restAfter(taylor.id, null))
+        assertEquals(90, restAfter(taylor.id, 90))
+
+        // A set posted without a lifter to Alex's workout while Taylor's is the active one is its
+        // owner's (read before the insert): Alex's Off, not Taylor's On.
+        engine.createSession(taylor.id, templateId = null)
+        assertEquals(taylor.id, engine.getSessionState().activeUserId)
+        engine.setRestTimer(null)
+        engine.logSet(
+            sessionId = session.id, exerciseId = bench.id, setNumber = ++setNo,
+            weightLb = 40.0, repsCompleted = 8, restSeconds = null, remote = true
+        )
+        assertNull(engine.getSessionState().restTimerEndsAt)
+
+        // The setting can't be read (its table is gone): the set still logs, with On and the 60 s
+        // default, so a routine step's own rest or 60 s in Free Lift.
+        db.withDb { c -> c.execSQL("ALTER TABLE app_settings RENAME TO app_settings_away") }
+        try {
+            assertEquals(60, restAfter(alex.id, null))
+            assertEquals(75, restAfter(alex.id, 75))
+        } finally {
+            db.withDb { c -> c.execSQL("ALTER TABLE app_settings_away RENAME TO app_settings") }
+        }
+        assertEquals(0, restAfter(alex.id, null), "readable again: Alex's Off")
+    }
+
+    @Test
+    fun `Work-In partners each rest by their own setting, the logging lifter's`() = runBlocking {
+        engine.initialize(loadBundledSeed(), includeDemoUsersAndRoutines = true, catalog = loadCatalog())
+        val state = engine.getAppState(daemonConnected = true)
+        val (alex, taylor) = state.users
+        val bench = state.exercises.first { it.name == "Bench Press" }
+        engine.setRestTimerEnabled(alex.id, false)
+        engine.setDefaultRestSec(taylor.id, 30)
+        val session = engine.createSession(alex.id, templateId = null)
+        engine.setPartnerMode(true, listOf(alex.id, taylor.id))
+        assertEquals(alex.id, engine.getSessionState().activeUserId)
+
+        /** The active lifter logs a Free Lift set on the kiosk; returns the rest it started (0 = none) and who is up next. */
+        suspend fun logActive(setNumber: Int): Pair<Int, String?> {
+            engine.setRestTimer(null)
+            val before = System.currentTimeMillis()
+            engine.logSet(
+                sessionId = session.id, exerciseId = bench.id, setNumber = setNumber,
+                weightLb = 40.0, repsCompleted = 8, restSeconds = null
+            )
+            val s = engine.getSessionState()
+            val rest = s.restTimerEndsAt?.let { Math.round((it - before) / 1000.0).toInt() } ?: 0
+            return rest to s.activeUserId
+        }
+
+        // Alex (Off) logs: no rest, and Taylor is up.
+        assertEquals(0 to taylor.id, logActive(1))
+        // Taylor (On, 30 s) logs: 30 s, not Alex's Off, and Alex is up again.
+        assertEquals(30 to alex.id, logActive(1))
+        assertEquals(0 to taylor.id, logActive(2))
     }
 
     private fun singleItemBlock(exerciseId: String) = listOf(

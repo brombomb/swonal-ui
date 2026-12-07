@@ -5,10 +5,17 @@ import com.swonal.kiosk.audio.SwonalSoundEngine
 import com.swonal.kiosk.db.ExerciseCatalog
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.countDirtySyncRows
+import com.swonal.kiosk.db.history.prEventsForSession
 import com.swonal.kiosk.engine.LocalAiCoachEngine
 import com.swonal.kiosk.engine.LocalWorkoutEngine
 import com.swonal.kiosk.engine.ActiveWorkoutGuard
 import com.swonal.kiosk.engine.holdWorkout
+import com.swonal.kiosk.heartrate.DEFAULT_MAX_HR_BPM
+import com.swonal.kiosk.heartrate.HEART_RATE_STALE_MS
+import com.swonal.kiosk.heartrate.HeartRateCheckpoint
+import com.swonal.kiosk.heartrate.HeartRateLiveSnapshot
+import com.swonal.kiosk.heartrate.HeartRateRecorder
+import com.swonal.kiosk.heartrate.HeartRateZones
 import com.swonal.kiosk.integrations.LocalHomeAssistantClient
 import com.swonal.kiosk.model.*
 import com.swonal.kiosk.ui.history.PrCelebration
@@ -21,10 +28,12 @@ import com.swonal.kiosk.util.SecretCipher
 import com.swonal.kiosk.util.WeightOffConfirmation
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -43,6 +52,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
@@ -93,7 +103,6 @@ data class KioskUiState(
     val prsUserId: String? = null,
     val overloadSuggestion: OverloadSuggestion? = null,
     val lastPrBanner: String? = null,
-    val sessionPrHits: List<PrHit> = emptyList(),
     val safetyEvent: SafetyEvent? = null,
     val restSecondsRemaining: Int = 0,
     val showDemoPip: Boolean = true,
@@ -127,7 +136,9 @@ data class KioskUiState(
     /** Per-profile "Auto-Complete Set" timer seconds (0 / missing = Off), keyed by user id. */
     val autoCompleteTimerSecByUser: Map<String, Int> = emptyMap(),
     /** The running auto-complete countdown, or null when none is showing. */
-    val autoCompleteCountdown: AutoCompleteCountdown? = null
+    val autoCompleteCountdown: AutoCompleteCountdown? = null,
+    /** Per-profile rest-timer preferences, keyed by user id (missing = On, 60 s). */
+    val restTimerPrefsByUser: Map<String, RestTimerPrefs> = emptyMap()
 ) {
     val activeUser: User?
         get() = users.firstOrNull { it.id == sessionState.activeUserId } ?: users.firstOrNull()
@@ -145,6 +156,10 @@ data class KioskUiState(
     /** The active lifter's Auto-Complete Set timer in seconds (0 = Off). */
     val autoCompleteTimerSec: Int
         get() = activeUser?.id?.let { autoCompleteTimerSecByUser[it] } ?: 0
+
+    /** The active lifter's rest-timer preferences (On, 60 s when never set). */
+    val restTimerPrefs: RestTimerPrefs
+        get() = activeUser?.id?.let { restTimerPrefsByUser[it] } ?: RestTimerPrefs()
 
     val activeThemeMode: String
         get() = activeUser?.themeMode ?: "dark"
@@ -423,8 +438,171 @@ class SwonalRepository(
     @Volatile
     var sessionEventListener: ((String, JsonObject) -> Unit)? = null
 
+    private val _liveHeartRateFlow = MutableStateFlow<HeartRateLiveSnapshot?>(null)
+    val liveHeartRateFlow: StateFlow<HeartRateLiveSnapshot?> = _liveHeartRateFlow.asStateFlow()
+
+    private val heartRateLock = Any()
+    private var lastHeartRateElapsedMs: Long = 0L
+    private var heartRateSeq: Long = 0L
+    private var heartRateExpiryJob: Job? = null
+
+    private val heartRateRecorder = HeartRateRecorder(
+        saved = prefs.heartRateDraft?.let { draft ->
+            runCatching { SwonalJson.decodeFromString<Map<String, HeartRateCheckpoint>>(draft) }.getOrNull()
+        }.orEmpty(),
+        persist = { checkpoints ->
+            prefs.heartRateDraft = if (checkpoints.isEmpty()) null else SwonalJson.encodeToString(checkpoints)
+        }
+    )
+
+    fun heartRateZonesForUser(userId: String?): HeartRateZones {
+        if (userId.isNullOrBlank()) return HeartRateZones.fromMaxHr(DEFAULT_MAX_HR_BPM)
+        return HeartRateZones.parseCsvOrNull(prefs.getHeartRateZonesCsv(userId))
+            ?: HeartRateZones.fromMaxHr(prefs.getHeartRateMaxHr(userId))
+    }
+
+    private fun monotonicElapsedMs(): Long =
+        runCatching { android.os.SystemClock.elapsedRealtime() }.getOrElse { System.nanoTime() / 1_000_000L }
+
+    fun freshLiveHeartRate(nowElapsedMs: Long = monotonicElapsedMs()): HeartRateLiveSnapshot? =
+        synchronized(heartRateLock) {
+            val current = _liveHeartRateFlow.value ?: return@synchronized null
+            val activeUserId = localEngine.getSessionState().activeUserId ?: _uiStateFlow.value.activeUser?.id
+            if (current.userId != null && activeUserId != null && current.userId != activeUserId) {
+                return@synchronized null
+            }
+            val age = nowElapsedMs - lastHeartRateElapsedMs
+            if (age < 0L || age >= HEART_RATE_STALE_MS) return@synchronized null
+            current.copy(expiresInMs = (HEART_RATE_STALE_MS - age).coerceAtLeast(1L))
+        }
+
+    private fun clearLiveHeartRateIfOwnerMismatch(newActiveUserId: String?) {
+        val cleared = synchronized(heartRateLock) {
+            val current = _liveHeartRateFlow.value ?: return@synchronized false
+            if (current.userId != null && newActiveUserId != null && current.userId != newActiveUserId) {
+                heartRateExpiryJob?.cancel()
+                heartRateExpiryJob = null
+                heartRateSeq++
+                lastHeartRateElapsedMs = 0L
+                _liveHeartRateFlow.value = null
+                true
+            } else {
+                false
+            }
+        }
+        if (cleared) {
+            heartRateRecorder.pause()
+            broadcastHeartRateSnapshot(null)
+        }
+    }
+
+    fun recordHeartRateSample(
+        bpm: Int,
+        elapsedMs: Long = monotonicElapsedMs(),
+        source: String = "ble",
+        sensorName: String? = null,
+        explicitUserId: String? = null,
+        explicitMaxHr: Int? = null
+    ): HeartRateLiveSnapshot? {
+        if (bpm !in 25..250) return null
+        val ui = _uiStateFlow.value
+        val session = localEngine.getSessionState()
+        val activeUserId = session.activeUserId ?: ui.activeUser?.id
+        val explicit = explicitUserId?.takeIf { it.isNotBlank() }
+        // Ignore BLE/API samples owned by a different profile than the active lifter so one
+        // lifter's wearable never leaks into another lifter's HUD or pauses their active recording.
+        if (explicit != null && activeUserId != null && explicit != activeUserId) {
+            return null
+        }
+        val resolvedUserId = explicit ?: activeUserId
+        val zones = explicitMaxHr?.takeIf { it in 110..230 }?.let { HeartRateZones.fromMaxHr(it) }
+            ?: heartRateZonesForUser(resolvedUserId)
+        val zone = zones.zone(bpm)
+        val snapshot = HeartRateLiveSnapshot(
+            bpm = bpm,
+            zone = zone,
+            zoneName = HeartRateZones.zoneName(zone),
+            source = source,
+            sensorName = sensorName?.takeIf { it.isNotBlank() },
+            userId = resolvedUserId,
+            updatedAt = IsoTime.formatUtc(System.currentTimeMillis()),
+            expiresInMs = HEART_RATE_STALE_MS,
+            zones = zones
+        )
+        val seq = synchronized(heartRateLock) {
+            val currentActive = localEngine.getSessionState().activeUserId ?: _uiStateFlow.value.activeUser?.id
+            if (resolvedUserId != null && currentActive != null && resolvedUserId != currentActive) {
+                return null
+            }
+            val nextSeq = ++heartRateSeq
+            lastHeartRateElapsedMs = elapsedMs
+            _liveHeartRateFlow.value = snapshot
+            heartRateExpiryJob?.cancel()
+            heartRateExpiryJob = scope.launch {
+                delay(HEART_RATE_STALE_MS)
+                clearLiveHeartRate(expectedSeq = nextSeq)
+            }
+            nextSeq
+        }
+
+        val sessionId = session.activeSessionId
+        if (!ui.authRequired && !session.partnerModeEnabled && sessionId != null &&
+            resolvedUserId != null && session.activeUserId == resolvedUserId
+        ) {
+            heartRateRecorder.record(sessionId, resolvedUserId, zones, bpm, elapsedMs)
+        } else {
+            heartRateRecorder.pause()
+        }
+
+        // Only broadcast if still the newest sample
+        if (synchronized(heartRateLock) { heartRateSeq == seq }) {
+            broadcastHeartRateSnapshot(snapshot)
+        }
+        return snapshot
+    }
+
+    fun clearLiveHeartRate(sourceFilter: String? = null, expectedSeq: Long? = null) {
+        val cleared = synchronized(heartRateLock) {
+            if (expectedSeq != null && heartRateSeq != expectedSeq) return@synchronized false
+            val current = _liveHeartRateFlow.value
+            if (sourceFilter != null && current != null && current.source != sourceFilter) {
+                return@synchronized false
+            }
+            heartRateExpiryJob?.cancel()
+            heartRateExpiryJob = null
+            heartRateSeq++
+            lastHeartRateElapsedMs = 0L
+            if (current != null) {
+                _liveHeartRateFlow.value = null
+                true
+            } else {
+                false
+            }
+        }
+        if (expectedSeq == null && sourceFilter == null || cleared) {
+            heartRateRecorder.pause()
+        }
+        if (cleared) {
+            broadcastHeartRateSnapshot(null)
+        }
+    }
+
+    private fun broadcastHeartRateSnapshot(snapshot: HeartRateLiveSnapshot?) {
+        val payload = buildJsonObject {
+            put("type", "heart_rate")
+            if (snapshot != null) {
+                put("heartRate", SwonalJson.encodeToJsonElement(HeartRateLiveSnapshot.serializer(), snapshot))
+            } else {
+                put("heartRate", JsonNull)
+            }
+        }
+        _wsBroadcastFlow.tryEmit(SwonalJson.encodeToString(payload))
+        cloudSyncManager.forwardHeartRate(snapshot)
+    }
+
     val localEngine: LocalWorkoutEngine = LocalWorkoutEngine(
         db = localDb,
+        heartRateForSession = heartRateRecorder::snapshot,
         // A Work-In partner's weight, inside the set's log: the log follows it up (a free lift sends it
         // again if it is still owed, a routine's advance holds the step), so it isn't owed here. It
         // goes out only while the partner ([lifterId], the lifter the engine rotated to) is still the
@@ -463,6 +641,7 @@ class SwonalRepository(
             // (completeSessionUnlessLoaded) leave the session before completing it, so they arrive
             // here as not active and reset in finishWorkoutInternal / completeSessionUnlessLoaded.
             if (wasActive) resetSetReps()
+            heartRateRecorder.clearSession(completed.id)
             handleLocalSessionCompleted(completed)
             sessionCompletedListener?.invoke(completed)
             notifyDirtySync()
@@ -495,12 +674,21 @@ class SwonalRepository(
     }
 
     private fun handleLocalSessionCompleted(completed: WorkoutSession) {
-        val sessionPrHits = _uiStateFlow.value.sessionPrHits
-        // Partner mode: publish only the completing lifter's own PRs, as with their sets.
-        val prLabels = sessionPrHits.ownedBy(completed.userId).map {
-            "${it.exerciseName}: ${round(it.oneRepMaxEst).toInt()} lb 1RM"
+        // The PRs of the sets its completion saved, read once: the kiosk's summary of it lists the same ones.
+        val prRead = scope.async { workoutPrHits(completed) }
+        // Kept only for a workout whose summary the kiosk's Finish waits on: a client's completion
+        // of another one is never kept, so none can push it out.
+        synchronized(completedPrReads) {
+            if (completed.id in summaryPendingIds) completedPrReads.add(completed to prRead)
         }
         scope.launch {
+            val sessionPrHits = prRead.await()
+            completedPrHitsForTest?.invoke(completed.id, sessionPrHits)
+            // Partner mode: publish only the completing lifter's own PRs, as with their sets.
+            val prLabels = sessionPrHits.ownedBy(completed.userId).map {
+                "${it.exerciseName}: ${round(it.oneRepMaxEst).toInt()} lb 1RM"
+            }
+            workoutPrLabelsForTest?.invoke(completed.id, prLabels)
             runCatching { localNostr.publishWorkout(completed, prLabels) }
             runCatching {
                 localHaClient.publishEvent("workout_completed", workoutCompletedHaPayload(completed, sessionPrHits))
@@ -510,6 +698,102 @@ class SwonalRepository(
             }
         }
     }
+
+    /**
+     * The PRs set in the [completed] workout, from the PR log (`pr_events`): those of the sets its
+     * completion saved ([WorkoutSession.setLogs]), the kiosk's own or a client's, each with its lifter.
+     * A set saved to it after it completed isn't in its totals, so its PR isn't listed either.
+     * Empty (and logged) if the read fails: the summary and the publish go ahead without PRs.
+     */
+    private suspend fun workoutPrHits(completed: WorkoutSession): List<PrHit> {
+        val sessionId = completed.id
+        beforeWorkoutPrReadForTest?.invoke(sessionId)
+        val setIds = completed.setLogs.mapTo(HashSet()) { it.id }
+        return runCatching {
+            val names = _uiStateFlow.value.exercises.associate { it.id to it.name }
+            localDb.prEventsForSession(sessionId).filter { !it.isFirst && it.setLogId in setIds }.mapNotNull { ev ->
+                val name = names[ev.exerciseId] ?: localDb.getExerciseById(ev.exerciseId)?.name ?: return@mapNotNull null
+                PrHit(name, Units.estimateEpley1Rm(ev.weightLb, ev.reps), ev.weightLb, ev.reps, userId = ev.userId)
+            }
+        }.getOrElse { t ->
+            runCatching { android.util.Log.w("SwonalRepo", "Reading workout $sessionId's PRs failed: ${t.message}", t) }
+            emptyList()
+        }
+    }
+
+    /**
+     * The PR reads ([handleLocalSessionCompleted]) of the completions of workouts in
+     * [summaryPendingIds], by completion snapshot (the same object, not just the same workout), until
+     * the summary takes its own. Guarded by itself, with [summaryPendingIds].
+     */
+    private val completedPrReads = ArrayList<Pair<WorkoutSession, Deferred<List<PrHit>>>>()
+
+    /**
+     * Workouts the kiosk's Finish is completing, each with how many of its Finishes still wait to take
+     * their completion's PR read (a stale session_state can let a second one start before the first
+     * one's summary).
+     */
+    private val summaryPendingIds = HashMap<String, Int>()
+
+    /** A kiosk Finish of [sessionId] is about to complete it: keep its completion's PR read. */
+    private fun awaitSummaryPrRead(sessionId: String) {
+        synchronized(completedPrReads) { summaryPendingIds[sessionId] = (summaryPendingIds[sessionId] ?: 0) + 1 }
+    }
+
+    /**
+     * A kiosk Finish of [sessionId] no longer waits on a PR read; [taken], the completion it took one
+     * for, if any, drops out. Another Finish of it still waiting keeps its own read; once none waits,
+     * the workout and its other kept reads (a retry's) are forgotten.
+     */
+    private fun dropSummaryPrReads(sessionId: String, taken: WorkoutSession? = null) {
+        synchronized(completedPrReads) {
+            if (taken != null) {
+                val kept = completedPrReads.iterator()
+                while (kept.hasNext()) if (kept.next().first === taken) { kept.remove(); break }
+            }
+            val waiting = (summaryPendingIds[sessionId] ?: 0) - 1
+            if (waiting > 0) {
+                summaryPendingIds[sessionId] = waiting
+                return
+            }
+            summaryPendingIds.remove(sessionId)
+            val rest = completedPrReads.iterator()
+            while (rest.hasNext()) if (rest.next().first.id == sessionId) rest.remove()
+        }
+    }
+
+    /**
+     * [completed]'s PRs for the kiosk's summary: the read its own completion started, the one its
+     * publish uses, so neither a History edit nor another completion (even a retry of this workout
+     * that saw a later set) can make them disagree. A read of its own, against [completed]'s sets,
+     * only if that read wasn't kept (its completion ran without the Finish waiting on it).
+     */
+    private suspend fun completedWorkoutPrHits(completed: WorkoutSession): List<PrHit> {
+        val read = synchronized(completedPrReads) {
+            val own = completedPrReads.firstOrNull { it.first === completed }?.second
+            dropSummaryPrReads(completed.id, taken = completed)
+            own
+        } ?: return workoutPrHits(completed)
+        return try {
+            read.await()
+        } catch (e: CancellationException) {
+            // The shared read was cancelled (the repository's scope ended), not this caller: read here.
+            if (!currentCoroutineContext().isActive) throw e
+            workoutPrHits(completed)
+        }
+    }
+
+    /** Unit tests only: runs just before a finished workout's PRs are read ([workoutPrHits]). */
+    @Volatile
+    internal var beforeWorkoutPrReadForTest: (suspend (sessionId: String) -> Unit)? = null
+
+    /** Unit tests only: the PRs a completed workout publishes ([handleLocalSessionCompleted]). */
+    @Volatile
+    internal var completedPrHitsForTest: ((sessionId: String, hits: List<PrHit>) -> Unit)? = null
+
+    /** Unit tests only: the PR labels a completed workout's Nostr post gets ([handleLocalSessionCompleted]). */
+    @Volatile
+    internal var workoutPrLabelsForTest: ((sessionId: String, labels: List<String>) -> Unit)? = null
 
     fun emitLocalBroadcast(type: String, extra: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {}) {
         val obj = buildJsonObject {
@@ -804,6 +1088,35 @@ class SwonalRepository(
     /** The most recent choice per user; saves are serialized and always write this, so the last tap wins. */
     private val autoCompleteLatestChoice = HashMap<String, Int>()
     private val autoCompleteSaveMutex = Mutex()
+
+    /**
+     * Rest-timer setting saves, as for the Auto-Complete timer above (edits, saves in flight, latest
+     * choice), but per setting: [restTimerLatestChoice] holds only the settings the lifter changed
+     * while saves are in flight, and a save writes only those, so changing one never writes the
+     * other from what was shown (a default, before the stored value was read). [restTimerFieldEdits]
+     * counts edits of each setting, for [refreshRestTimerSettings]. All guarded by [restTimerSettingEdits].
+     */
+    private val restTimerSettingEdits = HashMap<String, Long>()
+    private val restTimerPendingSaves = HashMap<String, Int>()
+    private val restTimerLatestChoice = HashMap<String, RestTimerEdit>()
+    private val restTimerFieldEdits = HashMap<String, RestTimerEditSeq>()
+    private val restTimerSaveMutex = Mutex()
+
+    /** Rest-timer settings a lifter changed: null = not changed (left as stored). */
+    private data class RestTimerEdit(val enabled: Boolean? = null, val defaultSec: Int? = null) {
+        /** This edit followed by [next]: the later choice wins for a setting both change. */
+        fun then(next: RestTimerEdit) = RestTimerEdit(next.enabled ?: enabled, next.defaultSec ?: defaultSec)
+        fun applyTo(prefs: RestTimerPrefs) =
+            RestTimerPrefs(enabled = enabled ?: prefs.enabled, defaultSec = defaultSec ?: prefs.defaultSec)
+    }
+
+    /** How many times each rest-timer setting was changed (see [refreshRestTimerSettings]). */
+    private data class RestTimerEditSeq(val enabled: Long = 0L, val defaultSec: Long = 0L) {
+        fun after(edit: RestTimerEdit) = RestTimerEditSeq(
+            enabled = if (edit.enabled != null) enabled + 1 else enabled,
+            defaultSec = if (edit.defaultSec != null) defaultSec + 1 else defaultSec
+        )
+    }
 
     // Week Starts On saves run one at a time; each writes the latest choice for its profile, so
     // quick taps can't leave an older choice stored by finishing last.
@@ -1700,6 +2013,7 @@ class SwonalRepository(
             _setsLoggedFlow.update { it + 1 }
             noteActiveLifterShown(_uiStateFlow.value.activeUser?.id)
             refreshAutoCompleteSettings(state.users)
+            refreshRestTimerSettings(state.users)
             // Every lifter's default, so starting another lifter's routine or a partner rotation
             // resolves their attachment without waiting for them to become the active user first.
             loadPreferredAccessories(state.users.map { it.id })
@@ -2785,6 +3099,126 @@ class SwonalRepository(
         }
     }
 
+    /** Turns the active lifter's rest timer On or Off (Off: no countdown after a logged set). */
+    fun setRestTimerEnabled(enabled: Boolean) = updateRestTimerPrefs(RestTimerEdit(enabled = enabled))
+
+    /**
+     * The active lifter's Default Rest: Free Lift's rest and a new builder block's rest (0 = none).
+     * [forUserId]: the profile the picker was opened for; the choice is refused (false) unless it
+     * is still the active lifter, so it can't land on a lifter switched to meanwhile.
+     */
+    fun setDefaultRestSec(seconds: Int, forUserId: String? = null): Boolean =
+        updateRestTimerPrefs(RestTimerEdit(defaultSec = RestTimerSettings.normalizeSeconds(seconds)), forUserId)
+
+    /**
+     * Applies [edit] (one setting) to the active lifter's rest-timer settings, shows it at once and
+     * saves it. Only the settings changed are saved; the other keeps what is stored, even if what
+     * is shown for it is still the default (not read yet, or its read failed). Saves run one at a
+     * time and each writes the latest choices, so the last tap wins; a failed save shows what is
+     * stored again. Takes effect on the next logged set; a running rest is left alone. Returns
+     * false, saving nothing, when locked, with no lifter, or when [forUserId] isn't the active lifter.
+     */
+    private fun updateRestTimerPrefs(edit: RestTimerEdit, forUserId: String? = null): Boolean {
+        if (_uiStateFlow.value.authRequired) return false
+        val uid = _uiStateFlow.value.activeUser?.id ?: return false
+        if (forUserId != null && forUserId != uid) return false
+        val (thisEdit, chosen) = synchronized(restTimerSettingEdits) {
+            val pending = (restTimerLatestChoice[uid] ?: RestTimerEdit()).then(edit)
+            val editNo = (restTimerSettingEdits[uid] ?: 0L) + 1L
+            restTimerSettingEdits[uid] = editNo
+            restTimerFieldEdits[uid] = (restTimerFieldEdits[uid] ?: RestTimerEditSeq()).after(edit)
+            restTimerPendingSaves[uid] = (restTimerPendingSaves[uid] ?: 0) + 1
+            restTimerLatestChoice[uid] = pending
+            _uiStateFlow.update {
+                val shown = it.restTimerPrefsByUser[uid] ?: RestTimerPrefs()
+                it.copy(restTimerPrefsByUser = it.restTimerPrefsByUser + (uid to edit.applyTo(shown)))
+            }
+            editNo to pending
+        }
+        scope.launch {
+            try {
+                restTimerSaveMutex.withLock {
+                    val latest = synchronized(restTimerSettingEdits) { restTimerLatestChoice[uid] } ?: chosen
+                    val err = runCatchingCancellable {
+                        latest.enabled?.let { localEngine.setRestTimerEnabled(uid, it) }
+                        latest.defaultSec?.let { localEngine.setDefaultRestSec(uid, it) }
+                    }.exceptionOrNull()
+                    if (err != null) {
+                        val stored = runCatchingCancellable { localEngine.getRestTimerPrefs(uid) }.getOrNull()
+                        synchronized(restTimerSettingEdits) {
+                            if (restTimerSettingEdits[uid] == thisEdit) {
+                                // Nothing left to save: what is stored stands (or what was shown, unreadable).
+                                restTimerLatestChoice[uid] = RestTimerEdit()
+                                if (stored != null) {
+                                    _uiStateFlow.update { it.copy(restTimerPrefsByUser = it.restTimerPrefsByUser + (uid to stored)) }
+                                }
+                            }
+                        }
+                        _effectsFlow.tryEmit(KioskEffect.ShowMessage(err.message ?: "Failed to save rest timer setting"))
+                    }
+                }
+            } finally {
+                synchronized(restTimerSettingEdits) {
+                    val stillSaving = (restTimerPendingSaves[uid] ?: 1) - 1
+                    if (stillSaving > 0) {
+                        restTimerPendingSaves[uid] = stillSaving
+                    } else {
+                        restTimerPendingSaves.remove(uid)
+                        // Nothing in flight: the next edit starts from what is shown (and stored).
+                        restTimerLatestChoice.remove(uid)
+                    }
+                }
+            }
+        }
+        return true
+    }
+
+    /**
+     * Reads every lifter's stored rest-timer settings. Per setting, a choice still saving (or made
+     * meanwhile) wins over what was read. A lifter whose read failed keeps what is shown (nothing
+     * shown: the defaults, which no save writes back unless the lifter changes that setting). A
+     * profile not in [users] (made after the list was taken) keeps what is shown while it is still
+     * a profile: its setting may have been saved during the reads. Internal for tests.
+     */
+    internal suspend fun refreshRestTimerSettings(users: List<User>) {
+        val (fieldEditsBefore, pendingBefore) = synchronized(restTimerSettingEdits) {
+            HashMap(restTimerFieldEdits) to HashMap(restTimerLatestChoice)
+        }
+        val byUser: Map<String, RestTimerPrefs?> = users.associate { u ->
+            u.id to runCatchingCancellable { localEngine.getRestTimerPrefs(u.id) }.getOrNull()
+        }
+        synchronized(restTimerSettingEdits) {
+            _uiStateFlow.update { state ->
+                val merged = HashMap<String, RestTimerPrefs>()
+                for (u in state.users) {
+                    if (u.id !in byUser) state.restTimerPrefsByUser[u.id]?.let { merged[u.id] = it }
+                }
+                for ((uid, read) in byUser) {
+                    val shown = state.restTimerPrefsByUser[uid]
+                    if (read == null) {
+                        shown?.let { merged[uid] = it }
+                        continue
+                    }
+                    if (shown == null) {
+                        merged[uid] = read
+                        continue
+                    }
+                    val before = fieldEditsBefore[uid] ?: RestTimerEditSeq()
+                    val now = restTimerFieldEdits[uid] ?: RestTimerEditSeq()
+                    val keepEnabled = before.enabled != now.enabled ||
+                        pendingBefore[uid]?.enabled != null || restTimerLatestChoice[uid]?.enabled != null
+                    val keepDefault = before.defaultSec != now.defaultSec ||
+                        pendingBefore[uid]?.defaultSec != null || restTimerLatestChoice[uid]?.defaultSec != null
+                    merged[uid] = RestTimerPrefs(
+                        enabled = if (keepEnabled) shown.enabled else read.enabled,
+                        defaultSec = if (keepDefault) shown.defaultSec else read.defaultSec
+                    )
+                }
+                state.copy(restTimerPrefsByUser = merged)
+            }
+        }
+    }
+
     /** A change of user, routine step or exercise starts a new set for [setRepTracker]. */
     private fun setKeyOf(ui: KioskUiState): String =
         SetRepTracker.setKeyOf(ui.activeUser?.id, ui.currentStepIdx, ui.activeExerciseId)
@@ -3030,6 +3464,10 @@ class SwonalRepository(
             _effectsFlow.tryEmit(KioskEffect.ShowMessage("Tonal is asleep. Tap the screen to wake it, then engage weight."))
             return
         }
+        if (stockHandoffEngageBlocked.get()) {
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage("Switching to Stock Tonal UI — weight engagement is temporarily blocked."))
+            return
+        }
 
         val ui = _uiStateFlow.value
         if (ui.authRequired) {
@@ -3243,6 +3681,12 @@ class SwonalRepository(
 
     fun clearPowerActionEngageBlock() {
         powerActionEngageBlockUntilMs.set(0L)
+    }
+
+    private val stockHandoffEngageBlocked = AtomicBoolean(false)
+
+    fun setEngageBlockedForStockHandoff(blocked: Boolean) {
+        stockHandoffEngageBlocked.set(blocked)
     }
 
     fun setEngageBlockedWhileAsleep(blocked: Boolean) {
@@ -5824,6 +6268,9 @@ class SwonalRepository(
                 afterSwitchPublishedForTest?.invoke()
                 // The held count belongs to the previous user: drop it now, not on the next telemetry frame.
                 syncSetRepKey()
+                if (user != null) {
+                    clearLiveHeartRateIfOwnerMismatch(userId)
+                }
                 if (canSendMotorViaServer()) {
                     sendWs(
                         buildJsonObject {
@@ -6610,7 +7057,6 @@ class SwonalRepository(
                             routineSteps = steps,
                             currentStepIdx = 0,
                             activeExerciseId = step0.exerciseId,
-                            sessionPrHits = emptyList(),
                             sessionState = if (prepared != null) {
                                 it.sessionState.copy(activeUserId = uid, activeSessionId = prepared.session.id)
                             } else it.sessionState.copy(activeUserId = uid)
@@ -7358,7 +7804,8 @@ class SwonalRepository(
                 }
             }
 
-            val restSec = step?.restSeconds ?: 60
+            // Null in Free Lift: the engine uses the lifter's Default Rest (or none while their timer is Off).
+            val restSec = step?.restSeconds
             val setNumber = step?.setNumber ?: 1
             // The set this log ends: its reps (and the board's counter) are reset only while it is
             // still the current one. A lifter picked while it saves (a tap or a Companion switch)
@@ -7486,16 +7933,7 @@ class SwonalRepository(
 
             if (resp.newPr) {
                 playEndOfSetCue(SwonalSoundEngine.Cue.PERSONAL_RECORD, 1800)
-                // The weight the set was logged at (a confirmed prompt's lift, see logSet above)
-                val loggedWeightLb = prompted?.weightLb ?: telemetry.targetWeightLb
-                val est1Rm = Units.estimateEpley1Rm(loggedWeightLb, reps)
-                val hit = PrHit(exercise.name, est1Rm, loggedWeightLb, reps, userId = user.id)
-                _uiStateFlow.update {
-                    it.copy(
-                        lastPrBanner = exercise.name,
-                        sessionPrHits = it.sessionPrHits + hit
-                    )
-                }
+                _uiStateFlow.update { it.copy(lastPrBanner = exercise.name) }
                 prBannerJob?.cancel()
                 prBannerJob = scope.launch {
                     delay(5000L)
@@ -8427,7 +8865,6 @@ class SwonalRepository(
         // stands): completing the old session below can no longer clear it. The free-lift
         // attachment resolves for the lifter active at that moment.
         var sessionId: String? = null
-        var prHits: List<PrHit> = emptyList()
         // The workout this finish completes, held from when it is chosen (still active, under
         // telemetryLock) until its completion is written: History can't delete it in between.
         var finishHold: ActiveWorkoutGuard.Hold? = null
@@ -8446,7 +8883,6 @@ class SwonalRepository(
             finishEpoch++
             sessionId = expectedSessionId ?: cur.sessionState.activeSessionId
             finishHold = localEngine.holdWorkout(sessionId)
-            prHits = cur.sessionPrHits
             val wasInRoutine = cur.routineSteps.isNotEmpty()
             // What the step shown had (a pick made on it included), to tell whether leaving changes it.
             val shownAttachment = cur.activeExercise?.let { attachmentOwedFor(it, cur) }
@@ -8464,7 +8900,6 @@ class SwonalRepository(
                     activeTemplateName = null,
                     routineSteps = emptyList(),
                     currentStepIdx = 0,
-                    sessionPrHits = emptyList(),
                     sessionState = it.sessionState.copy(activeSessionId = null, restTimerEndsAt = null)
                 )
             }
@@ -8488,6 +8923,8 @@ class SwonalRepository(
         }
         cancelAutoComplete()
         val completed = try {
+            // Its summary takes the PR read its completion (below) starts.
+            sessionId?.let { awaitSummaryPrRead(it) }
             disableWeight()
             skipRestTimer()
             // keepLive: the engine already stopped calling it active (above), so a pull may have
@@ -8512,7 +8949,11 @@ class SwonalRepository(
         resetSetReps()
         // Its completion failed: the session left is put away. A started queued workout whose own
         // admission failed on it no longer waits for that session's admission (it stays queued).
-        if (completed == null) sessionId?.let { id -> synchronized(telemetryLock) { dropUnadmittedQueuedStartLocked(id) } }
+        if (completed == null) sessionId?.let { id ->
+            synchronized(telemetryLock) { dropUnadmittedQueuedStartLocked(id) }
+            // No summary for it: no PR read is kept for it.
+            dropSummaryPrReads(id)
+        }
         if (completed != null) {
             _uiStateFlow.value.activeUser?.id?.let { uid ->
                 runCatching { localEngine.listSessions(uid) }.onSuccess { sessions ->
@@ -8521,7 +8962,9 @@ class SwonalRepository(
                     }
                 }
             }
-            _effectsFlow.tryEmit(KioskEffect.ShowWorkoutSummary.forOwner(completed, prHits))
+            // Its PRs: those of the sets its completion saved.
+            beforeSummaryPrReadForTest?.invoke(completed)
+            _effectsFlow.tryEmit(KioskEffect.ShowWorkoutSummary.forOwner(completed, completedWorkoutPrHits(completed)))
         }
         afterFinishWorkoutForTest?.invoke()
     }
@@ -8533,6 +8976,10 @@ class SwonalRepository(
     /** Unit tests only: runs at the end of a finish that went ahead ([finishWorkoutInternal]). */
     @Volatile
     internal var afterFinishWorkoutForTest: (() -> Unit)? = null
+
+    /** Unit tests only: runs just before a finish takes its summary's PRs ([completedWorkoutPrHits]). */
+    @Volatile
+    internal var beforeSummaryPrReadForTest: (suspend (completed: WorkoutSession) -> Unit)? = null
 
     fun addRestSeconds(extraSec: Int) {
         if (_uiStateFlow.value.authRequired) return
@@ -8787,11 +9234,11 @@ class SwonalRepository(
 
     /**
      * PR 13: a set logged outside the kiosk's own Complete Set path (the companion, through the
-     * embedded API) gets the same celebration or "First time!" note, and a PR of the active workout
-     * joins its summary list. The kiosk's own path does this in its set logging, so each set
-     * celebrates once. [kioskLocked] is the lock state from before the caller refreshed app state
-     * (a refresh clears it): a locked kiosk shows and announces nothing, but the PR still joins the
-     * summary list. MainActivity checks the lock again where the effect is shown.
+     * embedded API) gets the same celebration or "First time!" note. The kiosk's own path does this
+     * in its set logging, so each set celebrates once. [kioskLocked] is the lock state from before
+     * the caller refreshed app state (a refresh clears it): a locked kiosk shows and announces
+     * nothing. A workout's summary reads its PRs from the PR log, so a locked kiosk's PR is in it
+     * too. MainActivity checks the lock again where the effect is shown.
      */
     suspend fun logSetFromCompanion(log: suspend () -> SetLogResponse): SetLogResponse =
         logSetFromCompanion({ _uiStateFlow.value.authRequired }, log)
@@ -8816,6 +9263,7 @@ class SwonalRepository(
 
     fun noteSetLoggedElsewhere(resp: SetLogResponse, kioskLocked: Boolean) {
         if (!resp.newPr && !resp.firstTime) return
+        if (kioskLocked) return
         val ui = _uiStateFlow.value
         val set = resp.setLog
         // A set added to an older workout isn't "just lifted": no overlay mid-way through today's.
@@ -8824,17 +9272,6 @@ class SwonalRepository(
         val exercise = ui.exercises.firstOrNull { it.id == set.exerciseId }
         val exerciseName = exercise?.name ?: set.exercise?.name ?: return
         val accessory = exercise?.accessory ?: set.exercise?.accessory
-        if (resp.newPr) {
-            val hit = PrHit(
-                exerciseName, Units.estimateEpley1Rm(set.weightLb, set.repsCompleted), set.weightLb,
-                set.repsCompleted, userId = lifter.id
-            )
-            // Re-checked inside the update: the workout may have finished (and another started) since.
-            _uiStateFlow.update {
-                if (it.sessionState.activeSessionId == set.sessionId) it.copy(sessionPrHits = it.sessionPrHits + hit) else it
-            }
-        }
-        if (kioskLocked) return
         celebrationFor(ui, lifter, exerciseName, accessory, set.weightLb, set.repsCompleted, resp)?.let {
             _effectsFlow.tryEmit(KioskEffect.CelebratePr(it))
         }

@@ -31,6 +31,7 @@ import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.UnknownExerciseException
 import com.swonal.kiosk.model.User
 import com.swonal.kiosk.model.WorkoutBlock
+import com.swonal.kiosk.heartrate.HeartRateSummary
 import com.swonal.kiosk.model.WorkoutSession
 import com.swonal.kiosk.model.WorkoutTemplate
 import com.swonal.kiosk.util.IsoTime
@@ -75,6 +76,10 @@ class SwonalDatabase(
     /** Test hook: runs inside [discardPreparedSession]'s transaction, before its DELETE. */
     @Volatile
     internal var beforePreparedDiscardForTest: (() -> Unit)? = null
+
+    /** Test hook: runs in historyLifetime and historyYearInReview after the workouts are read, before the rest. */
+    @Volatile
+    internal var afterLifetimeWorkoutsForTest: (() -> Unit)? = null
 
     /** Test hook: runs inside [markSessionDirty]'s transaction, before its UPDATE. */
     @Volatile
@@ -259,6 +264,7 @@ class SwonalDatabase(
         )
         // Existing installs: 1 = a prepared start not yet admitted (see createSession).
         ensureColumnUnlocked(c, "workout_sessions", "prepared", "INTEGER NOT NULL DEFAULT 0")
+        ensureColumnUnlocked(c, "workout_sessions", "heart_rate_summary_json", "TEXT")
         c.execSQL(
             """
             CREATE TABLE IF NOT EXISTS set_logs (
@@ -1504,7 +1510,7 @@ class SwonalDatabase(
         val sql = buildString {
             append(
                 """
-                SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, $LIVE_SESSION_VOLUME_SQL, wt.name
+                SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, $LIVE_SESSION_VOLUME_SQL, wt.name, ws.heart_rate_summary_json
                 FROM workout_sessions ws
                 LEFT JOIN workout_templates wt ON wt.id = ws.template_id
                 """.trimIndent()
@@ -1527,6 +1533,9 @@ class SwonalDatabase(
                 val completedAt = getNullableText(s, 4)
                 val totalVol = s.getDouble(5)
                 val tplName = getNullableText(s, 6)
+                val hrSummary = getNullableText(s, 7)?.let {
+                    runCatching { SwonalJson.decodeFromString<HeartRateSummary>(it) }.getOrNull()
+                }
                 rows += WorkoutSession(
                     id = sessId,
                     userId = uid,
@@ -1535,7 +1544,8 @@ class SwonalDatabase(
                     completedAt = completedAt,
                     totalVolume = totalVol,
                     template = tplName?.let { SessionTemplateSummary(it) },
-                    setLogs = emptyList()
+                    setLogs = emptyList(),
+                    heartRateSummary = hrSummary
                 )
             }
         }
@@ -1556,7 +1566,7 @@ class SwonalDatabase(
     suspend fun getSessionWithLogs(sessionId: String): WorkoutSession? = withDb { c ->
         val sess = c.prepare(
             """
-            SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, $LIVE_SESSION_VOLUME_SQL, wt.name
+            SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, $LIVE_SESSION_VOLUME_SQL, wt.name, ws.heart_rate_summary_json
             FROM workout_sessions ws
             LEFT JOIN workout_templates wt ON wt.id = ws.template_id
             WHERE ws.id = ? AND ws.deleted_at_ms IS NULL
@@ -1565,6 +1575,9 @@ class SwonalDatabase(
             s.bindText(1, sessionId)
             if (s.step()) {
                 val tplName = getNullableText(s, 6)
+                val hrSummary = getNullableText(s, 7)?.let {
+                    runCatching { SwonalJson.decodeFromString<HeartRateSummary>(it) }.getOrNull()
+                }
                 WorkoutSession(
                     id = s.getText(0),
                     userId = s.getText(1),
@@ -1573,7 +1586,8 @@ class SwonalDatabase(
                     completedAt = getNullableText(s, 4),
                     totalVolume = s.getDouble(5),
                     template = tplName?.let { SessionTemplateSummary(it) },
-                    setLogs = emptyList()
+                    setLogs = emptyList(),
+                    heartRateSummary = hrSummary
                 )
             } else {
                 null
@@ -1865,6 +1879,7 @@ class SwonalDatabase(
     suspend fun markSessionCompleted(
         sessionId: String,
         keepLive: Boolean = false,
+        heartRate: Pair<String, HeartRateSummary>? = null,
         onCommitted: () -> Unit = {}
     ): WorkoutSession? = withTx(afterCommit = { if (it != null) onCommitted() }) { c ->
         // Only while it is unfinished: once another finish (a phone's) completed it, it is no longer
@@ -1887,7 +1902,7 @@ class SwonalDatabase(
         }
         val row = c.prepare(
             """
-            SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, $LIVE_SESSION_VOLUME_SQL, wt.name
+            SELECT ws.id, ws.user_id, ws.template_id, ws.started_at, ws.completed_at, $LIVE_SESSION_VOLUME_SQL, wt.name, ws.heart_rate_summary_json
             FROM workout_sessions ws
             LEFT JOIN workout_templates wt ON wt.id = ws.template_id
             WHERE ws.id = ? AND ws.deleted_at_ms IS NULL
@@ -1896,6 +1911,9 @@ class SwonalDatabase(
             s.bindText(1, sessionId)
             if (s.step()) {
                 val tplName = getNullableText(s, 6)
+                val existingHr = getNullableText(s, 7)?.let {
+                    runCatching { SwonalJson.decodeFromString<HeartRateSummary>(it) }.getOrNull()
+                }
                 WorkoutSession(
                     id = s.getText(0),
                     userId = s.getText(1),
@@ -1904,13 +1922,27 @@ class SwonalDatabase(
                     completedAt = getNullableText(s, 4),
                     totalVolume = s.getDouble(5),
                     template = tplName?.let { SessionTemplateSummary(it) },
-                    setLogs = emptyList()
+                    setLogs = emptyList(),
+                    heartRateSummary = existingHr
                 )
             } else {
                 null
             }
         } ?: return@withTx null
-        row.copy(setLogs = listSetLogsForSessionUnlocked(c, sessionId))
+        var finalSummary = row.heartRateSummary
+        if (finalSummary == null && heartRate != null && heartRate.first == row.userId) {
+            val encoded = SwonalJson.encodeToString(heartRate.second)
+            c.prepare(
+                "UPDATE workout_sessions SET heart_rate_summary_json = ?, updated_at_ms = MAX(?, updated_at_ms), dirty_sync = 1 WHERE id = ?"
+            ).useStmt { s ->
+                s.bindText(1, encoded)
+                s.bindLong(2, nowMs)
+                s.bindText(3, sessionId)
+                s.step()
+            }
+            finalSummary = heartRate.second
+        }
+        row.copy(setLogs = listSetLogsForSessionUnlocked(c, sessionId), heartRateSummary = finalSummary)
     }
 
     /**

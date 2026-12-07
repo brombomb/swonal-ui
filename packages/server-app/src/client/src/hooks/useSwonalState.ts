@@ -3,6 +3,7 @@ import {
   AccessoryType,
   DynamicMode,
   Exercise,
+  HeartRateLive,
   MusicDevice,
   MusicPlaybackState,
   MusicPlaylist,
@@ -43,7 +44,7 @@ import { nextFreeLiftExercise } from '../utils/freeLiftNavigation';
 import { findMissingExerciseId } from '../utils/missingExercise';
 import { endOfSetCueDelayMs, type LoggedSetMark, repCueFor, repCueTarget } from '../utils/repCues';
 import { applyCompletedSession } from '../utils/routineList';
-import { setPlanForStep } from '../utils/setPlan';
+import { restFieldForStep, setPlanForStep } from '../utils/setPlan';
 import {
   finishFailedNotice,
   FINISH_UNREACHABLE,
@@ -269,6 +270,38 @@ export function useSwonalState() {
 
   const [telemetry, setTelemetry] = useState<TelemetryFrame>(DEFAULT_TELEMETRY);
   const [daemonConnected, setDaemonConnected] = useState(false);
+  const [heartRate, setHeartRate] = useState<HeartRateLive | null>(null);
+  const heartRateStaleTimerRef = useRef<number | null>(null);
+  const heartRateWsSeqRef = useRef(0);
+
+  const applyHeartRate = useCallback((next: HeartRateLive | null, fromWs = false) => {
+    if (fromWs) {
+      heartRateWsSeqRef.current += 1;
+    }
+    if (heartRateStaleTimerRef.current !== null) {
+      window.clearTimeout(heartRateStaleTimerRef.current);
+      heartRateStaleTimerRef.current = null;
+    }
+    setHeartRate(next);
+    if (next) {
+      const ttl =
+        typeof next.expiresInMs === 'number' && Number.isFinite(next.expiresInMs)
+          ? Math.min(8_000, Math.max(250, Math.round(next.expiresInMs)))
+          : 8_000;
+      heartRateStaleTimerRef.current = window.setTimeout(() => {
+        setHeartRate(null);
+        heartRateStaleTimerRef.current = null;
+      }, ttl);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (heartRateStaleTimerRef.current !== null) {
+        window.clearTimeout(heartRateStaleTimerRef.current);
+      }
+    };
+  }, []);
   const [wsConnected, setWsConnected] = useState(false);
   const [safetyEvent, setSafetyEvent] = useState<SafetyEvent | null>(null);
   const [lastPrBanner, setLastPrBanner] = useState<string | null>(null);
@@ -677,6 +710,7 @@ export function useSwonalState() {
 
   const refreshBootstrap = useCallback(async () => {
     const seq = ++bootstrapSeqRef.current;
+    const wsSeqAtStart = heartRateWsSeqRef.current;
     bootstrapAbortRef.current?.abort();
     if (bootstrapSlowTimerRef.current) {
       clearTimeout(bootstrapSlowTimerRef.current);
@@ -716,6 +750,7 @@ export function useSwonalState() {
         templates: WorkoutTemplate[];
         sessionState: SharedSessionState;
         daemonConnected: boolean;
+        heartRate?: HeartRateLive | null;
       };
       if (bootstrapSeqRef.current !== seq) return;
       setUsers(data.users);
@@ -725,6 +760,9 @@ export function useSwonalState() {
       applySharedSessionId(data.sessionState?.activeSessionId);
       setSessionState(data.sessionState);
       setDaemonConnected(data.daemonConnected);
+      if (data.heartRate !== undefined && heartRateWsSeqRef.current === wsSeqAtStart) {
+        applyHeartRate(data.heartRate ?? null, false);
+      }
 
       if (data.exercises.length > 0) {
         setSelectedExerciseId((prev) => pickInitialExerciseId(prev, data.exercises));
@@ -748,7 +786,7 @@ export function useSwonalState() {
         }
       }
     }
-  }, [applySharedSessionId]);
+  }, [applySharedSessionId, applyHeartRate]);
 
   const refreshUserHistory = useCallback(async (userId: string) => {
     if (!userId) return;
@@ -1021,6 +1059,8 @@ export function useSwonalState() {
           } else if (msg.type === 'daemon_status') {
             setDaemonConnected(Boolean(msg.connected));
             stepLoadsSupportedRef.current = msg.stepLoads === true;
+          } else if (msg.type === 'heart_rate') {
+            applyHeartRate((msg.heartRate as HeartRateLive | null | undefined) ?? null, true);
           } else if (msg.type === 'step_load_status') {
             // Only the answer to this client's newest step load: an older one was replaced by it here.
             const status = msg as StepLoadStatus;
@@ -1536,7 +1576,8 @@ export function useSwonalState() {
           weightLb: telemetry.target_weight_lb,
           repsCompleted,
           rpe: rpe ?? null,
-          restSeconds: currentStep?.restSeconds ?? 60,
+          // The step's rest; left out in a free lift (the kiosk then uses the lifter's Default Rest).
+          ...restFieldForStep(currentStep),
           // The routine's plan for this set (all null in a free lift).
           ...setPlanForStep(currentStep, activeExercise.id),
         }),
@@ -2084,6 +2125,10 @@ export function useSwonalState() {
     sessions,
     sessionState,
     telemetry,
+    heartRate:
+      heartRate && (!heartRate.userId || !activeUser?.id || heartRate.userId === activeUser.id)
+        ? heartRate
+        : null,
     daemonConnected,
     wsConnected,
     safetyEvent,

@@ -11,7 +11,8 @@ import com.swonal.kiosk.theme.SwonalFonts
 
 /**
  * Shared exact-number keypad (draft display, range hint, quick presets, 3x4 keypad, submit CTA).
- * Subclasses: [WeightKeypadDialog] (target weight) and [AutoCompleteTimerDialog] (timer seconds).
+ * Subclasses: [WeightKeypadDialog] (target weight), [AutoCompleteTimerDialog] (timer seconds) and
+ * [DefaultRestDialog] (rest seconds).
  */
 abstract class NumericKeypadDialog : BaseSwonalDialog() {
 
