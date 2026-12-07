@@ -350,12 +350,27 @@ class ApkDeltaPatcherTest {
                     isUrlAllowed = { url -> url == allowedStartUrl }
                 ).close()
             }
-            // Crucially, evilServer must never receive a connection!
+            // Verify the allowed origin was contacted once and evilServer never received a connection.
+            assertEquals(1, allowedServer.requestCount)
             assertEquals(0, evilServer.requestCount)
         } finally {
             allowedServer.shutdown()
             evilServer.shutdown()
         }
+    }
+
+    @Test
+    fun `isAllowedDownloadUrl rejects URLs with embedded credentials`() {
+        assertFalse(
+            AppUpdateManager.isAllowedDownloadUrl(
+                "https://user:pass@github.com/brombomb/swonal-ui/releases/download/v2.17.0/swonal.apk"
+            )
+        )
+        assertFalse(
+            AppUpdateManager.isAllowedReleaseApiUrl(
+                "https://token@api.github.com/repos/brombomb/swonal-ui/releases/latest"
+            )
+        )
     }
 
     private fun buildBsdiff40Patch(

@@ -226,7 +226,7 @@ jobs:
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
           if ! command -v bsdiff >/dev/null 2>&1 || ! command -v bspatch >/dev/null 2>&1; then
-            (sudo apt-get update -qq && sudo apt-get install -y -qq bsdiff) || echo "::warning::Could not install bsdiff; continuing with full APK and checksum manifest only."
+            (timeout 60 sudo apt-get update -qq && timeout 60 sudo apt-get install -y -qq bsdiff) || echo "::warning::Could not install bsdiff; continuing with full APK and checksum manifest only."
           fi
           python3 - <<'PY'
           import hashlib, json, os, shutil, subprocess, tempfile
@@ -266,6 +266,7 @@ jobs:
                       capture_output=True,
                       text=True,
                       check=False,
+                      timeout=30,
                   )
                   if res.returncode != 0:
                       print(f"::warning::Could not list previous releases ({res.stderr.strip()}); skipping delta patch.")
@@ -305,6 +306,7 @@ jobs:
                               capture_output=True,
                               text=True,
                               check=False,
+                              timeout=180,
                           )
                           prev_apk_path = os.path.join(tmp_dir, prev_asset_name)
                           if dl.returncode != 0 or not os.path.isfile(prev_apk_path):
@@ -320,6 +322,7 @@ jobs:
                                   capture_output=True,
                                   text=True,
                                   check=False,
+                                  timeout=180,
                               )
                               if diff_res.returncode != 0 or not os.path.isfile(staged_patch_path):
                                   print(f"::warning::bsdiff failed ({diff_res.stderr.strip()}); skipping delta patch.")
@@ -336,6 +339,7 @@ jobs:
                                           capture_output=True,
                                           text=True,
                                           check=False,
+                                          timeout=120,
                                       )
                                       reconstructed_sha = sha256_file(reconstructed) if (
                                           verify_res.returncode == 0 and os.path.isfile(reconstructed)

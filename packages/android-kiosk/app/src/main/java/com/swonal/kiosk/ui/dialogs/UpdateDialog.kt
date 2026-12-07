@@ -19,6 +19,7 @@ import com.swonal.kiosk.net.UpdateInstallResult
 import com.swonal.kiosk.theme.SwonalFonts
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -300,6 +301,14 @@ class UpdateDialog : BaseSwonalDialog() {
                         if (frame.weightEnabled || repo.isWeightCurrentlyEngaged()) {
                             dismissIfWeightEngaged(force = true)
                         }
+                    }
+                }
+                // Re-evaluate periodically even when telemetry streams go silent (e.g. >500ms stale)
+                // so a fail-closed engagement state still auto-dismisses the dialog promptly.
+                launch {
+                    while (true) {
+                        delay(250L)
+                        if (dismissIfWeightEngaged()) break
                     }
                 }
             }

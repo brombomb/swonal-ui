@@ -10,9 +10,13 @@ import androidx.core.content.FileProvider
 import com.swonal.kiosk.BuildConfig
 import com.swonal.kiosk.util.RootShell
 import com.swonal.kiosk.util.UrlSecurity
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -151,7 +155,7 @@ object AppUpdateManager {
     /**
      * Execute a GET request while manually following up to [MAX_REDIRECTS] redirects,
      * validating both the initial URL and every `Location` target via [isUrlAllowed]
-     * BEFORE connecting to the next hop.
+     * BEFORE connecting to the next hop. Cancels the active HTTP call if [job] is canceled.
      */
     @Throws(IOException::class)
     internal fun executeWithValidatedRedirects(
@@ -159,6 +163,7 @@ object AppUpdateManager {
         userAgent: String,
         acceptHeader: String? = null,
         client: OkHttpClient = getExternalHttpClient(),
+        job: Job? = null,
         isUrlAllowed: (String) -> Boolean
     ): Response {
         var currentUrl = initialUrl.trim()
@@ -167,6 +172,7 @@ object AppUpdateManager {
         }
 
         for (hop in 0..MAX_REDIRECTS) {
+            job?.ensureActive()
             val reqBuilder = Request.Builder()
                 .url(currentUrl)
                 .header("User-Agent", userAgent)
@@ -174,7 +180,18 @@ object AppUpdateManager {
             if (!acceptHeader.isNullOrBlank()) {
                 reqBuilder.header("Accept", acceptHeader)
             }
-            val resp = client.newCall(reqBuilder.build()).execute()
+            val call = client.newCall(reqBuilder.build())
+            val cancelHandle = job?.invokeOnCompletion { cause ->
+                if (cause != null) call.cancel()
+            }
+            val resp = try {
+                call.execute()
+            } catch (e: IOException) {
+                job?.ensureActive()
+                throw e
+            } finally {
+                cancelHandle?.dispose()
+            }
             val code = resp.code
             val isRedirect = code == 301 || code == 302 || code == 303 || code == 307 || code == 308
             if (!isRedirect) {
@@ -240,6 +257,7 @@ object AppUpdateManager {
                 initialUrl = releaseApiUrl,
                 userAgent = "SwonalKiosk/$currentVersion",
                 acceptHeader = "application/vnd.github+json",
+                job = coroutineContext[Job],
                 isUrlAllowed = ::isAllowedReleaseApiUrl
             ).use { resp ->
                 if (!resp.isSuccessful) {
@@ -356,12 +374,14 @@ object AppUpdateManager {
         }.getOrNull()
     }
 
-    private fun fetchChecksumManifest(manifestUrl: String): UpdateChecksums? {
+    private suspend fun fetchChecksumManifest(manifestUrl: String): UpdateChecksums? {
         if (!isAllowedDownloadUrl(manifestUrl)) return null
+        val activeJob = coroutineContext[Job]
         return runCatching {
             executeWithValidatedRedirects(
                 initialUrl = manifestUrl,
                 userAgent = "SwonalKiosk/${BuildConfig.VERSION_NAME}",
+                job = activeJob,
                 isUrlAllowed = ::isAllowedDownloadUrl
             ).use { resp ->
                 if (!resp.isSuccessful) return@use null
@@ -369,12 +389,13 @@ object AppUpdateManager {
                 if (raw.isBlank()) return@use null
                 parseChecksumManifest(raw)
             }
-        }.onFailure {
-            Log.w(TAG, "Optional checksum manifest fetch failed: ${it.message}")
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
+            Log.w(TAG, "Optional checksum manifest fetch failed: ${err.message}")
         }.getOrNull()
     }
 
-    private fun downloadToFile(
+    private suspend fun downloadToFile(
         url: String,
         expectedSizeBytes: Long,
         destFile: File,
@@ -383,10 +404,13 @@ object AppUpdateManager {
         if (!isAllowedDownloadUrl(url)) {
             throw IOException("Untrusted download URL")
         }
+        val activeJob = coroutineContext[Job]
+        coroutineContext.ensureActive()
 
         executeWithValidatedRedirects(
             initialUrl = url,
             userAgent = "SwonalKiosk/${BuildConfig.VERSION_NAME}",
+            job = activeJob,
             isUrlAllowed = ::isAllowedDownloadUrl
         ).use { resp ->
             if (!resp.isSuccessful) {
@@ -397,24 +421,35 @@ object AppUpdateManager {
 
             var downloaded = 0L
             var lastReportedPct = -1
-            body.byteStream().use { input ->
-                FileOutputStream(destFile).use { output ->
-                    val buf = ByteArray(16 * 1024)
-                    while (true) {
-                        val n = input.read(buf)
-                        if (n < 0) break
-                        output.write(buf, 0, n)
-                        downloaded += n
-                        if (totalBytes > 0L) {
-                            val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                            if (pct != lastReportedPct) {
-                                lastReportedPct = pct
-                                onDownloadProgress(downloaded, totalBytes, pct)
+            val cancelHandle = activeJob?.invokeOnCompletion { cause ->
+                if (cause != null) runCatching { resp.close() }
+            }
+            try {
+                body.byteStream().use { input ->
+                    FileOutputStream(destFile).use { output ->
+                        val buf = ByteArray(16 * 1024)
+                        while (true) {
+                            coroutineContext.ensureActive()
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            output.write(buf, 0, n)
+                            downloaded += n
+                            if (totalBytes > 0L) {
+                                val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                                if (pct != lastReportedPct) {
+                                    lastReportedPct = pct
+                                    onDownloadProgress(downloaded, totalBytes, pct)
+                                }
                             }
                         }
+                        output.flush()
                     }
-                    output.flush()
                 }
+            } catch (e: IOException) {
+                coroutineContext.ensureActive()
+                throw e
+            } finally {
+                cancelHandle?.dispose()
             }
         }
     }
@@ -534,12 +569,16 @@ object AppUpdateManager {
 
                         deltaSucceeded = true
                         Log.i(TAG, "Successfully applied delta patch (${update.deltaSizeBytes} bytes) -> ${tmpFile.length()} byte APK")
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
+                        coroutineContext.ensureActive()
                         Log.w(TAG, "Delta update failed (${e.message}); falling back to full APK download")
                         runCatching { patchFile.delete() }
                         runCatching { tmpFile.delete() }
                         onProgress(0, "Delta patch unavailable — downloading full APK...")
                     } catch (e: LinkageError) {
+                        coroutineContext.ensureActive()
                         Log.w(TAG, "Delta update linkage error (${e.message}); falling back to full APK download")
                         runCatching { patchFile.delete() }
                         runCatching { tmpFile.delete() }
@@ -550,6 +589,11 @@ object AppUpdateManager {
                 } else {
                     Log.w(TAG, "Base APK sourceDir unreadable; falling back to full APK download")
                 }
+            }
+
+            coroutineContext.ensureActive()
+            if (isWeightEngaged()) {
+                return@withContext UpdateInstallResult.Failed("Weight engaged — cancelled install for safety")
             }
 
             if (!deltaSucceeded) {
@@ -670,6 +714,10 @@ object AppUpdateManager {
                 throw e
             }
             UpdateInstallResult.FallbackInstallerLaunched(finalFile)
+        } catch (e: CancellationException) {
+            runCatching { patchFile.delete() }
+            runCatching { tmpFile.delete() }
+            throw e
         } catch (e: Exception) {
             Log.e(TAG, "Update download/install failed", e)
             runCatching { patchFile.delete() }
@@ -705,10 +753,12 @@ object AppUpdateManager {
     }
 
     /**
-     * Strict allowlist for APK downloads: HTTPS only on github.com or *.githubusercontent.com.
+     * Strict allowlist for APK downloads: sanitized external HTTPS URL on github.com or *.githubusercontent.com.
      */
     fun isAllowedDownloadUrl(url: String): Boolean {
-        val parsed = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        val sanitized = runCatching { UrlSecurity.sanitizeExternalUrl(url, allowLoopback = false) }
+            .getOrNull() ?: return false
+        val parsed = runCatching { URI(sanitized) }.getOrNull() ?: return false
         if (!parsed.scheme.equals("https", ignoreCase = true)) return false
         val host = parsed.host?.lowercase(Locale.US).orEmpty()
         return host == "github.com" ||
@@ -721,10 +771,12 @@ object AppUpdateManager {
      * Strict allowlist for GitHub Releases API metadata requests.
      */
     fun isAllowedReleaseApiUrl(url: String): Boolean {
-        val parsed = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        val sanitized = runCatching { UrlSecurity.sanitizeExternalUrl(url, allowLoopback = false) }
+            .getOrNull() ?: return false
+        val parsed = runCatching { URI(sanitized) }.getOrNull() ?: return false
         if (!parsed.scheme.equals("https", ignoreCase = true)) return false
         val host = parsed.host?.lowercase(Locale.US).orEmpty()
-        return host == "api.github.com" || isAllowedDownloadUrl(url)
+        return host == "api.github.com" || isAllowedDownloadUrl(sanitized)
     }
 
     /**
