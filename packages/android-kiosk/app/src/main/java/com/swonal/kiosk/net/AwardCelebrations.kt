@@ -109,6 +109,13 @@ internal class AwardCelebrations(
     @Volatile
     internal var afterAwardCheckForTest: ((Outcome) -> Unit)? = null
 
+    /**
+     * Unit tests only: no award check starts ([afterSetLogged] returns at once), for tests of the PR
+     * and first-time celebrations alone. [emitForSet] still keys and emits them.
+     */
+    @Volatile
+    internal var skipChecksForTest = false
+
     /** Unit tests only: the check started last (still running or not). */
     internal val jobForTest: Job? get() = synchronized(lock) { job }
 
@@ -137,6 +144,7 @@ internal class AwardCelebrations(
      * Returns at once: the check runs on [scope].
      */
     fun afterSetLogged(set: SetToCheck) {
+        if (skipChecksForTest) return
         val skipped = synchronized(lock) {
             when {
                 newestSetId != set.setId -> Outcome.DROPPED

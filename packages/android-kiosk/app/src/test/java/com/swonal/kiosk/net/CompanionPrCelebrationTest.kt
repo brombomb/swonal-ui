@@ -118,6 +118,8 @@ class CompanionPrCelebrationTest {
             seedCatalogJson = seedJson,
             secretCipherOverride = PlaintextTestCipher
         )
+        // PR and first-time celebrations alone: these sets' awards are AwardCelebrationTest's.
+        repo.awardCelebrations.skipChecksForTest = true
         val effects = Collections.synchronizedList(mutableListOf<KioskEffect>())
         val collector = scope.launch(Dispatchers.Unconfined) { repo.effectsFlow.collect { effects += it } }
         try {
@@ -138,11 +140,12 @@ class CompanionPrCelebrationTest {
                     pinToSecond(repo, res.setLog.id, ++second)
                     repo.refreshAppState()
                     repo.noteSetLoggedElsewhere(res, kioskLocked = locked)
+                    res
                 }
                 fun celebrations() = effects.filterIsInstance<KioskEffect.CelebratePr>().map { it.event }
 
-                log(alex, 100.0, 8)
-                assertEquals(listOf<PrCelebration.Event>(PrCelebration.FirstTime("First time for Alex! Bench Press", "#FF007A")), celebrations())
+                val first = log(alex, 100.0, 8)
+                assertEquals(listOf<PrCelebration.Event>(PrCelebration.FirstTime("First time for Alex! Bench Press", "#FF007A", key = first.setLog.id)), celebrations())
 
                 log(alex, 90.0, 5) // ordinary set: nothing
                 assertEquals(1, celebrations().size)
