@@ -182,7 +182,10 @@ class EmbeddedApiRouter(
 
     private suspend fun handleState(): Response {
         val daemonOk = repo.uiStateFlow.value.daemonConnected || repo.localDaemon.connected.value
-        val state = engine.getAppState(daemonOk).copy(heartRate = repo.freshLiveHeartRate())
+        val state = engine.getAppState(daemonOk).copy(
+            heartRate = repo.freshLiveHeartRate(),
+            experimentalModesEnabled = repo.prefs.experimentalModesEnabled
+        )
         return jsonOk(SwonalJson.encodeToString(AppStateResponse.serializer(), state))
     }
 
@@ -820,6 +823,25 @@ class EmbeddedApiRouter(
                     put("restoredUsers", bundle.users.size)
                     put("restoredTemplates", bundle.templates.size)
                     put("restoredSessions", bundle.sessions.size)
+                }))
+            }
+        }
+        if (action == "experimental-modes") {
+            if (m == Method.GET) {
+                return jsonOk(SwonalJson.encodeToString(buildJsonObject {
+                    put("enabled", repo.prefs.experimentalModesEnabled)
+                }))
+            }
+            if (m == Method.POST) {
+                val b = parseJsonBody(session)
+                val enabled = b["enabled"]?.jsonPrimitive?.booleanOrNull
+                    ?: throw IllegalArgumentException("enabled boolean is required")
+                if (!repo.setExperimentalModesEnabled(enabled)) {
+                    return server.jsonError(Status.FORBIDDEN, "Kiosk is locked")
+                }
+                return jsonOk(SwonalJson.encodeToString(buildJsonObject {
+                    put("ok", true)
+                    put("enabled", enabled)
                 }))
             }
         }

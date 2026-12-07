@@ -1117,6 +1117,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         renderVersionUpdateCard()
         renderScreenSleepCard()
         renderBootHandoffCard()
+        renderExperimentalModesCard()
         renderEmbeddedHardwareDiagnosticsCard()
         renderEmbeddedCloudSyncCard()
         renderEmbeddedExerciseCatalogCard()
@@ -1220,6 +1221,144 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             valueTv.text = ScreenSleepPolicy.label(minutes)
         }
         card.addView(row)
+        bodyContainer.addView(card)
+    }
+
+    private fun renderExperimentalModesCard() {
+        val p = palette
+        val d = resources.displayMetrics.density
+        val card = createSurfaceCard()
+        card.addView(makeCardHeading(
+            "Experimental Resistance Modes",
+            "Opt in to unexposed Tonal V1 firmware ROM curve modes (0x0013 flags 1-3, 5-8). Off by default."
+        ))
+
+        // Prominent EXPERIMENTAL warning callout
+        val warningBg = android.graphics.drawable.GradientDrawable().apply {
+            setColor(ColorMath.withAlpha(0xFFF59E0B.toInt(), if (p.isDark) 0.14f else 0.12f))
+            cornerRadius = 14f * d
+            setStroke(dp(1), ColorMath.withAlpha(0xFFF59E0B.toInt(), 0.65f))
+        }
+        val warningBox = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            background = warningBg
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+        warningBox.addView(TextView(requireContext()).apply {
+            text = "EXPERIMENTAL — UNVERIFIED FIRMWARE MODES"
+            textSize = 12f
+            typeface = SwonalFonts.interExtraBold(requireContext())
+            setTextColor(if (p.isDark) 0xFFFBBF24.toInt() else 0xFFB45309.toInt())
+        })
+        warningBox.addView(TextView(requireContext()).apply {
+            text = "Enables 7 additional Tonal V1 motor-controller ROM curves not exposed by the stock app " +
+                "(Bell + Eccentric, Reverse Chains + Eccentric, Chains + Eccentric, Quadratic + Eccentric, " +
+                "Perturbation, Reverse Chains, and Eccentric Reduction). These curves are unverified in swolectl " +
+                "and may produce unexpected cable feel. Always test at low weight (5–15 lb) first."
+            textSize = 12.5f
+            setTextColor(p.textPrimary)
+            setLineSpacing(dpf(2f), 1f)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+        })
+        card.addView(warningBox)
+
+        fun statusText(enabled: Boolean) = if (enabled) "Enabled (Opted In)" else "Disabled"
+        var enabled = app.prefs.experimentalModesEnabled
+        val (toggleRow, valueTv) = makeLargeToggleRow(
+            "Enable experimental firmware modes",
+            statusText(enabled)
+        )
+        toggleRow.setOnClickListener {
+            if (!enabled) {
+                if (repo.isWeightCurrentlyEngaged()) {
+                    Toast.makeText(
+                        requireContext(),
+                        "Disengage weight before enabling experimental resistance modes",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@setOnClickListener
+                }
+                val confirmDialog = android.app.AlertDialog.Builder(requireContext())
+                    .setTitle("Enable Experimental Resistance Modes?")
+                    .setMessage(
+                        "You are opting into 7 unverified Tonal V1 firmware ROM curve modes:\n\n" +
+                            "• Bell + Eccentric\n" +
+                            "• Reverse Chains + Eccentric\n" +
+                            "• Chains + Eccentric\n" +
+                            "• Quadratic + Eccentric\n" +
+                            "• Perturbation\n" +
+                            "• Reverse Chains\n" +
+                            "• Eccentric Reduction\n\n" +
+                            "These modes are not exposed by the stock Tonal app and lack established safety bounds in swolectl. " +
+                            "Peak load remains capped at your configured maximum weight and modifier is limited to 60%, " +
+                            "but resistance feel may be abrupt or unexpected. Always start at low weight (5–15 lb)."
+                    )
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("I Understand — Enable") { _, _ ->
+                        if (repo.setExperimentalModesEnabled(true)) {
+                            enabled = true
+                            valueTv.text = statusText(true)
+                            Toast.makeText(
+                                requireContext(),
+                                "Experimental resistance modes enabled",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                    .create()
+
+                // Safety invariant: observe BOTH telemetry streams while confirmation is open;
+                // if weight engages, dismiss BOTH the confirmation and parent AppSettingsDialog
+                // so the main WEIGHT OFF dial is immediately unobstructed.
+                val safetyWatchJob = viewLifecycleOwner.lifecycleScope.launch {
+                    fun unwindForSafety() {
+                        if (confirmDialog.isShowing) confirmDialog.dismiss()
+                        if (isAdded) dismissAllowingStateLoss()
+                    }
+                    launch {
+                        repo.telemetryFlow.collect { frame ->
+                            if (frame.weightEnabled) unwindForSafety()
+                        }
+                    }
+                    launch {
+                        repo.localDaemon.localTelemetry.collect { frame ->
+                            if (frame.weightEnabled) unwindForSafety()
+                        }
+                    }
+                }
+                confirmDialog.setOnDismissListener { safetyWatchJob.cancel() }
+                if (repo.isWeightCurrentlyEngaged()) {
+                    safetyWatchJob.cancel()
+                    if (isAdded) dismissAllowingStateLoss()
+                    return@setOnClickListener
+                }
+                confirmDialog.show()
+            } else {
+                if (!repo.setExperimentalModesEnabled(false)) {
+                    Toast.makeText(
+                        requireContext(),
+                        "Unlock Swonal before changing experimental modes",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    return@setOnClickListener
+                }
+                enabled = false
+                valueTv.text = statusText(false)
+                Toast.makeText(
+                    requireContext(),
+                    "Experimental resistance modes disabled",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+        card.addView(toggleRow)
         bodyContainer.addView(card)
     }
 

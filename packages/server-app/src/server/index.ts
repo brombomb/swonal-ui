@@ -45,7 +45,11 @@ import { createSyncRouter } from './routes/syncRoutes';
 import { startScheduledBackupLoop } from './services/backupService';
 import { getServerConfig } from './config';
 import { isRequestAuthenticated } from './services/authService';
-import { getEffectivePublicBaseUrl } from './services/runtimeSettings';
+import {
+  getEffectivePublicBaseUrl,
+  getExperimentalModesEnabled,
+  setExperimentalModesEnabled,
+} from './services/runtimeSettings';
 import { sessionCoordinator } from './services/sessionState';
 import { ROTATION_REFUSAL_MATCH_MS, rotationWeightHold } from './services/rotationWeight';
 import { homeAssistantBus } from './integrations/homeAssistantBus';
@@ -437,6 +441,84 @@ export async function createSwonalServer(
   sessionCoordinator.on('state_changed', onStateChanged);
   sessionCoordinator.on('workout_queued', onWorkoutQueued);
 
+  let experimentalModesQueue: Promise<unknown> = Promise.resolve();
+
+  const canSendDaemonBearerToken = (urlStr: string): boolean => {
+    try {
+      const u = new URL(urlStr);
+      if (u.protocol === 'https:') return true;
+      const host = u.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+      return host === '127.0.0.1' || host === 'localhost' || host === '::1';
+    } catch {
+      return false;
+    }
+  };
+
+  const postExperimentalModesToDaemon = async (enabled: boolean): Promise<boolean> => {
+    try {
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      const daemonToken = (process.env.DAEMON_API_TOKEN ?? '').trim();
+      if (daemonToken && canSendDaemonBearerToken(daemonHttpUrl)) {
+        headers.Authorization = `Bearer ${daemonToken}`;
+      }
+      const resp = await fetch(`${daemonHttpUrl}/api/motor/experimental-modes`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ enabled }),
+        signal: AbortSignal.timeout(2000),
+      });
+      if (!resp.ok) {
+        console.warn(`[daemon] experimental-modes sync failed with HTTP ${resp.status}`);
+        return false;
+      }
+      return true;
+    } catch (err) {
+      console.warn('[daemon] experimental-modes sync failed:', err instanceof Error ? err.message : err);
+      return false;
+    }
+  };
+
+  const enqueueExperimentalModesOp = <T>(fn: () => Promise<T>): Promise<T> => {
+    const next = experimentalModesQueue.then(fn, fn);
+    experimentalModesQueue = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  };
+
+  const updateExperimentalModes = (enabled: boolean): Promise<{ ok: boolean; enabled: boolean }> =>
+    enqueueExperimentalModesOp(async () => {
+      if (!enabled) {
+        // Persist opt-out immediately so a failed daemon revert can never replay a stale opt-in on reconnect.
+        const saved = setExperimentalModesEnabled(false);
+        broadcastToClients({ type: 'experimental_modes_updated', enabled: saved });
+        if (daemonConnected) {
+          const synced = await postExperimentalModesToDaemon(false);
+          if (!synced) {
+            return { ok: false, enabled: saved };
+          }
+        }
+        return { ok: true, enabled: saved };
+      }
+      if (daemonConnected) {
+        const synced = await postExperimentalModesToDaemon(true);
+        if (!synced) {
+          return { ok: false, enabled: getExperimentalModesEnabled() };
+        }
+      }
+      const saved = setExperimentalModesEnabled(true);
+      broadcastToClients({ type: 'experimental_modes_updated', enabled: saved });
+      return { ok: true, enabled: saved };
+    });
+
+  const syncPersistedExperimentalModesOnReconnect = (): void => {
+    void enqueueExperimentalModesOp(async () => {
+      if (!daemonConnected) return;
+      await postExperimentalModesToDaemon(getExperimentalModesEnabled());
+    });
+  };
+
   const connectToDaemon = () => {
     if (closing || !connectDaemonWs) return;
     try {
@@ -447,6 +529,7 @@ export async function createSwonalServer(
         daemonConnected = true;
         broadcastToClients({ type: 'daemon_status', connected: true });
         ws.send(JSON.stringify({ type: 'ping' }));
+        syncPersistedExperimentalModesOnReconnect();
       });
 
       ws.on('message', (raw) => {
@@ -666,8 +749,27 @@ export async function createSwonalServer(
             }
             if (msg.profile !== undefined) {
               const p = String(msg.profile).trim().toUpperCase();
-              if (!['STANDARD', 'ECCENTRIC', 'CHAINS', 'SPOTTER', 'BURNOUT', 'SMART_FLEX'].includes(p)) {
+              const standardProfiles = ['STANDARD', 'ECCENTRIC', 'CHAINS', 'SPOTTER', 'BURNOUT', 'SMART_FLEX'];
+              const experimentalProfiles = [
+                'BELL_ECCENTRIC',
+                'REVERSE_CHAINS_ECCENTRIC',
+                'CHAINS_ECCENTRIC',
+                'QUADRATIC_ECCENTRIC',
+                'PERTURBATION',
+                'REVERSE_CHAINS',
+                'ECCENTRIC_REDUCTION',
+              ];
+              if (!standardProfiles.includes(p) && !experimentalProfiles.includes(p)) {
                 client.send(JSON.stringify({ type: 'error', message: `Invalid weight profile: ${msg.profile}` }));
+                return;
+              }
+              if (experimentalProfiles.includes(p) && !getExperimentalModesEnabled()) {
+                client.send(
+                  JSON.stringify({
+                    type: 'error',
+                    message: 'Experimental resistance modes are disabled; opt in from Admin settings first',
+                  })
+                );
                 return;
               }
               msg.profile = p.toLowerCase();
@@ -901,6 +1003,7 @@ export async function createSwonalServer(
         broadcastToClients,
         isDaemonConnected: () => daemonConnected,
         disableResistance,
+        updateExperimentalModes,
       },
       liveHeartRate
     )

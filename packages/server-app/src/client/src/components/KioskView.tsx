@@ -94,6 +94,7 @@ import {
   CoachSuggestedAction,
   DynamicMode,
   Exercise,
+  EXPERIMENTAL_DYNAMIC_MODES,
   HomeAssistantBusStatus,
 } from '../types';
 import { soundEngine } from '../utils/soundEngine';
@@ -148,6 +149,7 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     telemetry,
     daemonConnected,
     wsConnected,
+    experimentalModesEnabled,
     safetyEvent,
     clearSafetyEvent,
     lastPrBanner,
@@ -2349,6 +2351,40 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
               );
             })}
           </div>
+
+          {experimentalModesEnabled && (
+            <div className="flex items-center gap-2 overflow-x-auto pb-1">
+              <span className="shrink-0 px-2 py-1 rounded-lg text-[10px] font-black uppercase tracking-wider bg-amber-500/20 text-amber-400 border border-amber-500/40">
+                EXP
+              </span>
+              {EXPERIMENTAL_DYNAMIC_MODES.map((m) => {
+                const active = telemetry.profile_mode === m.id;
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    title={m.description}
+                    onClick={() => setWeight(telemetry.target_weight_lb, m.id, m.defaultPct)}
+                    className={`shrink-0 py-2.5 px-3.5 rounded-xl font-extrabold text-xs transition ${
+                      active ? '' : 'elevated-pill opacity-85 hover:opacity-100 border border-amber-500/30'
+                    }`}
+                    style={
+                      active
+                        ? {
+                            backgroundColor: 'var(--accent-primary)',
+                            color: accentTextColor,
+                            boxShadow: '0 0 14px var(--accent-glow)',
+                          }
+                        : undefined
+                    }
+                  >
+                    {m.label}
+                    {active && telemetry.modifier_pct > 0 ? ` (+${telemetry.modifier_pct}%)` : ''}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {/* Voice Coach (Shown only when an AI provider is configured in Settings) */}
           <div className="grid grid-cols-2 gap-4">

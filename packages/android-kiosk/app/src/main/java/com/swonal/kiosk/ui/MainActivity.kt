@@ -842,6 +842,13 @@ class MainActivity : AppCompatActivity() {
         binding.btnModeSpotter.setOnClickListener { repo.setDynamicMode("spotter") }
         binding.btnModeBurnout.setOnClickListener { repo.setDynamicMode("burnout") }
         binding.btnModeSmartFlex.setOnClickListener { repo.setDynamicMode("smart_flex") }
+        binding.btnModeBellEccentric.setOnClickListener { repo.setDynamicMode("bell_eccentric") }
+        binding.btnModeRevChainsEcc.setOnClickListener { repo.setDynamicMode("reverse_chains_eccentric") }
+        binding.btnModeChainsEcc.setOnClickListener { repo.setDynamicMode("chains_eccentric") }
+        binding.btnModeQuadEcc.setOnClickListener { repo.setDynamicMode("quadratic_eccentric") }
+        binding.btnModePerturbation.setOnClickListener { repo.setDynamicMode("perturbation") }
+        binding.btnModeRevChains.setOnClickListener { repo.setDynamicMode("reverse_chains") }
+        binding.btnModeEccReduction.setOnClickListener { repo.setDynamicMode("eccentric_reduction") }
         binding.btnModifierMinus.setOnClickListener { repo.stepModifierPct(-5) }
         binding.btnModifierPlus.setOnClickListener { repo.stepModifierPct(5) }
 
@@ -1096,7 +1103,15 @@ class MainActivity : AppCompatActivity() {
                 // 3. Discrete UI / Session / Music / Theme State
                 launch {
                     repo.uiStateFlow.collect { ui ->
-                        renderDiscreteUiState(ui, repo.telemetryFlow.value)
+                        val frame = repo.telemetryFlow.value
+                        renderDiscreteUiState(ui, frame)
+                        renderDynamicModeButtonsIfChanged(
+                            frame.profileMode,
+                            frame.modifierPct,
+                            frame.targetWeightLb,
+                            ui.activeUnit,
+                            ui.experimentalModesEnabled
+                        )
                         if (lastObservedAuthRequired && !ui.authRequired) {
                             if (!app.prefs.hasAcceptedSafetyDisclaimer) {
                                 maybeShowSafetyDisclaimer()
@@ -1253,7 +1268,13 @@ class MainActivity : AppCompatActivity() {
 
         renderArmAlignmentBadgeIfChanged(frame, ui)
         renderAccessoryButtonsIfChanged(frame.accessory)
-        renderDynamicModeButtonsIfChanged(frame.profileMode, frame.modifierPct, frame.targetWeightLb, unit)
+        renderDynamicModeButtonsIfChanged(
+            frame.profileMode,
+            frame.modifierPct,
+            frame.targetWeightLb,
+            unit,
+            ui.experimentalModesEnabled
+        )
         renderAutoCompleteCountdown(ui)
     }
 
@@ -1864,11 +1885,12 @@ class MainActivity : AppCompatActivity() {
         activeMode: String,
         modifierPct: Int,
         targetWeightLb: Double,
-        unit: String
+        unit: String,
+        experimentalEnabled: Boolean
     ) {
         val norm = activeMode.lowercase(Locale.US)
         val effPct = Units.effectiveModifierPct(norm, modifierPct)
-        val key = "$norm|$effPct|$targetWeightLb|$unit"
+        val key = "$norm|$effPct|$targetWeightLb|$unit|$experimentalEnabled"
         if (key == lastModeKey) return
         lastModeKey = key
 
@@ -1888,7 +1910,34 @@ class MainActivity : AppCompatActivity() {
             view.background = if (selected) p.accentPillDrawable(d, 12f) else p.elevatedPillDrawable(d, 12f)
             view.setTextColor(if (selected) p.accentTextColor else p.textPrimary)
         }
-        val showModifierRow = norm in setOf("eccentric", "chains", "smart_flex")
+
+        binding.experimentalModesRow.visibility = if (experimentalEnabled) View.VISIBLE else View.GONE
+        if (experimentalEnabled) {
+            binding.tvExperimentalModesBadge.background = GradientDrawable().apply {
+                setColor(ColorMath.withAlpha(0xFFF59E0B.toInt(), if (p.isDark) 0.18f else 0.15f))
+                cornerRadius = 8f * d
+                setStroke((1f * d).toInt(), ColorMath.withAlpha(0xFFF59E0B.toInt(), 0.7f))
+            }
+            binding.tvExperimentalModesBadge.setTextColor(if (p.isDark) 0xFFFBBF24.toInt() else 0xFFB45309.toInt())
+
+            val expModes = listOf(
+                Triple("bell_eccentric", "Bell + Ecc", binding.btnModeBellEccentric),
+                Triple("reverse_chains_eccentric", "Rev Chains + Ecc", binding.btnModeRevChainsEcc),
+                Triple("chains_eccentric", "Chains + Ecc", binding.btnModeChainsEcc),
+                Triple("quadratic_eccentric", "Quad + Ecc", binding.btnModeQuadEcc),
+                Triple("perturbation", "Perturbation", binding.btnModePerturbation),
+                Triple("reverse_chains", "Rev Chains", binding.btnModeRevChains),
+                Triple("eccentric_reduction", "Ecc Reduction", binding.btnModeEccReduction)
+            )
+            expModes.forEach { (id, label, view) ->
+                val selected = norm == id
+                view.text = label
+                view.background = if (selected) p.accentPillDrawable(d, 10f) else p.elevatedPillDrawable(d, 10f)
+                view.setTextColor(if (selected) p.accentTextColor else p.textPrimary)
+            }
+        }
+
+        val showModifierRow = Units.modeSupportsModifier(norm)
         binding.modifierControlRow.visibility = if (showModifierRow) View.VISIBLE else View.GONE
         if (showModifierRow) {
             val addedLb = Units.calculateDynamicAddedWeightLb(targetWeightLb, norm, effPct)
@@ -1902,6 +1951,13 @@ class MainActivity : AppCompatActivity() {
             "spotter" -> "Spotter — Automatically reduces weight if you slow down or stall mid-rep"
             "burnout" -> "Burnout — Gradually drops weight as you fatigue so you can push further"
             "smart_flex" -> "Smart Flex — Dynamically adds up to +$effPct% at your strongest point"
+            "bell_eccentric" -> "Experimental: Bell + Eccentric — Bell curve resistance with +$effPct% eccentric load"
+            "reverse_chains_eccentric" -> "Experimental: Rev Chains + Ecc — Heavier at start with +$effPct% eccentric load"
+            "chains_eccentric" -> "Experimental: Chains + Ecc — Progressive chains with +$effPct% eccentric load"
+            "quadratic_eccentric" -> "Experimental: Quad + Ecc — Quadratic ascending curve with +$effPct% eccentric load"
+            "perturbation" -> "Experimental: Perturbation — Oscillating stability load up to +$effPct%"
+            "reverse_chains" -> "Experimental: Reverse Chains — Heavier at the bottom (+$effPct%), lighter at full extension"
+            "eccentric_reduction" -> "Experimental: Eccentric Reduction — Reduces resistance during the lowering phase ($effPct%)"
             else -> "Standard — Constant resistance through the full range of motion"
         }
     }

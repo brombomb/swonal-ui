@@ -428,15 +428,29 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1.2f).apply { marginEnd = dp(4) }
                 })
-                val modes = listOf("standard", "chains", "eccentric", "spotter", "burnout", "smart_flex")
+                val baseModes = listOf("standard", "chains", "eccentric", "spotter", "burnout", "smart_flex")
+                val modes = if (ui.experimentalModesEnabled) {
+                    baseModes + listOf(
+                        "bell_eccentric",
+                        "reverse_chains_eccentric",
+                        "chains_eccentric",
+                        "quadratic_eccentric",
+                        "perturbation",
+                        "reverse_chains",
+                        "eccentric_reduction"
+                    )
+                } else {
+                    baseModes
+                }
                 val modeLower = item.mode.lowercase(Locale.US)
-                val supportsModifierPct = Units.supportsModifierPct(modeLower)
-                paramsRow.addView(makeStepperButton(item.mode.uppercase(Locale.US)) {
-                    val nextIdx = (modes.indexOf(modeLower) + 1) % modes.size
+                val supportsModifierPct = Units.modeSupportsModifier(modeLower)
+                paramsRow.addView(makeStepperButton(item.mode.replace('_', ' ').uppercase(Locale.US)) {
+                    val curIdx = modes.indexOf(modeLower)
+                    val nextIdx = if (curIdx < 0) 0 else (curIdx + 1) % modes.size
                     val nextMode = modes[nextIdx]
                     item.mode = nextMode
-                    if (Units.supportsModifierPct(nextMode)) {
-                        if (item.modifierPct <= 0) item.modifierPct = 20
+                    if (Units.modeSupportsModifier(nextMode)) {
+                        if (item.modifierPct <= 0) item.modifierPct = Units.dynamicModeDefaultPct(nextMode)
                     } else {
                         item.modifierPct = 0
                     }

@@ -4,6 +4,7 @@ import {
   DynamicMode,
   Exercise,
   HeartRateLive,
+  modeSupportsModifier,
   MusicDevice,
   MusicPlaybackState,
   MusicPlaylist,
@@ -302,6 +303,8 @@ export function useSwonalState() {
       }
     };
   }, []);
+  const [experimentalModesEnabled, setExperimentalModesEnabledState] = useState(false);
+  const experimentalModesSeqRef = useRef(0);
   const [wsConnected, setWsConnected] = useState(false);
   const [safetyEvent, setSafetyEvent] = useState<SafetyEvent | null>(null);
   const [lastPrBanner, setLastPrBanner] = useState<string | null>(null);
@@ -711,6 +714,7 @@ export function useSwonalState() {
   const refreshBootstrap = useCallback(async () => {
     const seq = ++bootstrapSeqRef.current;
     const wsSeqAtStart = heartRateWsSeqRef.current;
+    const expSeqBefore = experimentalModesSeqRef.current;
     bootstrapAbortRef.current?.abort();
     if (bootstrapSlowTimerRef.current) {
       clearTimeout(bootstrapSlowTimerRef.current);
@@ -751,6 +755,7 @@ export function useSwonalState() {
         sessionState: SharedSessionState;
         daemonConnected: boolean;
         heartRate?: HeartRateLive | null;
+        experimentalModesEnabled?: boolean;
       };
       if (bootstrapSeqRef.current !== seq) return;
       setUsers(data.users);
@@ -762,6 +767,9 @@ export function useSwonalState() {
       setDaemonConnected(data.daemonConnected);
       if (data.heartRate !== undefined && heartRateWsSeqRef.current === wsSeqAtStart) {
         applyHeartRate(data.heartRate ?? null, false);
+      }
+      if (experimentalModesSeqRef.current === expSeqBefore) {
+        setExperimentalModesEnabledState(Boolean(data.experimentalModesEnabled));
       }
 
       if (data.exercises.length > 0) {
@@ -1093,6 +1101,13 @@ export function useSwonalState() {
               timestamp: Date.now(),
             });
             soundEngine.playSafetyCutout(activeProviderIdRef.current, activeUserIdRef.current);
+          } else if (msg.type === 'experimental_modes_updated') {
+            if (typeof msg.enabled === 'boolean') {
+              experimentalModesSeqRef.current += 1;
+              setExperimentalModesEnabledState(msg.enabled);
+            } else {
+              void refreshBootstrapRef.current();
+            }
           } else if (
             msg.type === 'users_updated' ||
             msg.type === 'user_updated' ||
@@ -2109,6 +2124,27 @@ export function useSwonalState() {
     };
   }, [webPlayerEnabled, activeProviderId, musicState.isConnected, activeUser?.id, refreshMusic]);
 
+  const setExperimentalModesEnabled = useCallback(async (enabled: boolean) => {
+    const reqSeq = ++experimentalModesSeqRef.current;
+    try {
+      const resp = await fetch('/api/admin/experimental-modes', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ enabled }),
+      });
+      if (!resp.ok) {
+        void refreshBootstrap();
+        throw new Error('Failed to update experimental modes setting');
+      }
+      if (experimentalModesSeqRef.current === reqSeq) {
+        setExperimentalModesEnabledState(enabled);
+      }
+    } catch (err) {
+      void refreshBootstrap();
+      throw err;
+    }
+  }, [refreshBootstrap]);
+
   return {
     bootstrapState,
     bootstrapLoading: bootstrapState.status === 'loading',
@@ -2209,5 +2245,7 @@ export function useSwonalState() {
     refreshBootstrap,
     refreshUserHistory,
     subscribeLiveTelemetry,
+    experimentalModesEnabled,
+    setExperimentalModesEnabled,
   };
 }
