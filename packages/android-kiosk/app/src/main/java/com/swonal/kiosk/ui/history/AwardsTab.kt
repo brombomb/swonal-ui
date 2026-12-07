@@ -33,9 +33,6 @@ import java.util.TimeZone
  * Awards tab: the lifter's score, current and longest weekly streak, what this week still needs, and
  * the awards closest to done ("Next up"). Everything is computed from History data by [awardsFor]; a
  * failed read shows an error row, never zeros.
- *
- * No separate [com.swonal.kiosk.achievements.AwardsGate] check: this tab only exists inside the new
- * History screen, which [HistoryEntry.create] opens only while the gate's switch is on.
  */
 class AwardsTab : HistoryPage {
     override val title: String = "Awards"
