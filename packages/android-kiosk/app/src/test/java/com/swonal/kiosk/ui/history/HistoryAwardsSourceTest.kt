@@ -92,8 +92,9 @@ class HistoryAwardsSourceTest {
         assertTrue(Regex("""changeInPlace\(card\) \{\s*if \(section == null\) \{(\s*//[^\n]*)*\s*card\.visibility = View\.GONE\s*\} else \{\s*show\(host, card, section\)\s*\}\s*\}""")
             .containsMatchIn(card), "the fresh section, shown or hidden, keeps the content in view in place")
         assertTrue(card.contains("changeInPlace(card) { hide(card, e) }"), "so does a failure hiding a kept card")
-        assertTrue(Regex("""if \(\(card\.parent as\? View\)\?\.isLaidOut == false\) \{\s*card\.post \{ changeNow\(card, change\) \}\s*\} else \{\s*changeNow\(card, change\)\s*\}""")
-            .containsMatchIn(card), "on a page not laid out yet, the change waits for the scroll restore")
+        assertTrue(Regex("""if \(!card\.isLaidOut\) \{\s*card\.post \{ changeNow\(card, change\) \}\s*\} else \{\s*changeNow\(card, change\)\s*\}""")
+            .containsMatchIn(card), "a card not laid out yet changes after the page's layout and scroll restore")
+        assertFalse(card.contains("card.parent as? View"), "the body may be laid out already around \"Loading…\": only the card's own layout tells")
         assertTrue(Regex("""val before = placementOf\(card\)\s*change\(\)\s*before\?\.let \{ keepContentInPlace\(card, it\) \}""")
             .containsMatchIn(card), "the card's place is taken before the change and corrected after it")
     }

@@ -90,12 +90,14 @@ internal class WorkoutAwardsCard {
 
     /**
      * Runs [change] on the card, then keeps the content the lifter is looking at in place ([keepContentInPlace]):
-     * the card appeared, or a card kept from before changed height or went. On a page not laid out yet, which
-     * hasn't restored its scroll position either (that runs once it is, see [WorkoutDetailScreen]), the change
-     * waits until after both ([View.post], queued behind the restore), so it is measured from the restored place.
+     * the card appeared, or a card kept from before changed height or went. A card not laid out yet waits
+     * ([View.post]): on a page just rebuilt, its first layout and then the scroll restore queued before this
+     * ([WorkoutDetailScreen]) run first, so the change is measured from the restored place. (The page's body
+     * may have been laid out already, around "Loading…": only the card's own layout tells.) A hidden card is
+     * never laid out, so its change waits one turn of the main thread too, which changes nothing else.
      */
     private fun changeInPlace(card: View, change: () -> Unit) {
-        if ((card.parent as? View)?.isLaidOut == false) {
+        if (!card.isLaidOut) {
             card.post { changeNow(card, change) }
         } else {
             changeNow(card, change)
