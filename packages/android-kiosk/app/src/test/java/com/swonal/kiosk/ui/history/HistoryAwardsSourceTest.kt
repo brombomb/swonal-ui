@@ -76,9 +76,17 @@ class HistoryAwardsSourceTest {
     @Test
     fun `the card reads on IO in the page's scope, time-limited, re-checked, and keeps the content in place when it appears`() {
         assertTrue(card.contains("host.scope.launch {"))
-        assertTrue(Regex("""awardsCardContent\(\s*AwardsSummaryCard\.LOAD_TIMEOUT_MS,""").containsMatchIn(card))
-        assertTrue(Regex("""withContext\(Dispatchers\.IO\)\s*\{\s*db\.awardsEarnedInWorkout\(sessionId,""").containsMatchIn(card),
-            "the read must run inside withContext(Dispatchers.IO)")
+        assertTrue(Regex("""workoutAwardsSection\(\s*readScope = host\.scope,\s*timeoutMs = AwardsSummaryCard\.LOAD_TIMEOUT_MS,\s*""" +
+            """read = \{ db\.awardsEarnedInWorkout\(sessionId,""").containsMatchIn(card), "the page's read, time-limited, in its scope")
+        assertTrue(card.contains("val pending = readScope.async(readDispatcher) { read() }") &&
+            card.contains("readDispatcher: CoroutineDispatcher = Dispatchers.IO,\n"),
+            "the read must run on IO, not as a child of the waiting coroutine")
+        assertFalse(Regex("readDispatcher =").containsMatchIn(card.substring(indexOf(card, "fun attach("), indexOf(card, "private fun show("))),
+            "the page's read keeps the IO default")
+        assertTrue(Regex("""awardsCardContent\(timeoutMs, read = \{ pending\.await\(\) \}""").containsMatchIn(card),
+            "the limit ends the wait, not the read")
+        assertTrue(Regex("""\} finally \{\s*(//[^\n]*\n\s*)*pending\.cancel\(\)\s*\}""").containsMatchIn(card),
+            "a read past the limit or of a closed page is cancelled")
         assertTrue(Regex("""stillWanted = \{ showsWorkoutAwards\(sessionId, host\.repo\.uiStateFlow\.value\.sessionState\.activeSessionId\) \}""")
             .containsMatchIn(card), "the active workout must be re-checked once the read is done")
         assertTrue(card.contains("val appearing = card.visibility != View.VISIBLE\n                if (show(host, card, section) && appearing) keepContentInPlace(card)"))
@@ -104,9 +112,18 @@ class HistoryAwardsSourceTest {
     }
 
     @Test
-    fun `the scroll is kept only when the new view starts above the viewport, after layout`() {
-        assertTrue(views.contains("added.post {"))
-        assertTrue(views.contains("if (added.height > 0 && top < parent.scrollY) parent.scrollBy(0, height)"))
+    fun `the scroll is checked once, just before the next draw (after layout), and the listener never lingers`() {
+        assertFalse(views.contains("added.post"))
+        assertTrue(views.contains("observer.addOnPreDrawListener(once)") && views.contains("added.addOnAttachStateChangeListener(once)"))
+        assertTrue(Regex("""override fun onPreDraw\(\): Boolean \{\s*stop\(\)\s*""" +
+            """if \(added\.visibility == View\.VISIBLE\) scrollPastIfAbove\(added\)\s*return true\s*\}""").containsMatchIn(views),
+            "the listener removes itself first, checks a shown view, and never cancels the draw")
+        assertTrue(views.contains("override fun onViewDetachedFromWindow(v: View) = stop()"), "a view gone before a draw drops it too")
+        val stop = views.substring(indexOf(views, "fun stop() {"), indexOf(views, "observer.addOnPreDrawListener(once)"))
+        assertTrue(stop.contains("added.removeOnAttachStateChangeListener(this)"))
+        assertTrue(stop.contains("(if (observer.isAlive) observer else added.viewTreeObserver).removeOnPreDrawListener(this)"),
+            "removed from the observer it was added to while that one is alive")
+        assertTrue(views.contains("val by = scrollCorrection(top, added.height, lp?.topMargin ?: 0, lp?.bottomMargin ?: 0, parent.scrollY)"))
     }
 
     @Test

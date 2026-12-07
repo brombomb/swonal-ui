@@ -15,9 +15,11 @@ import com.swonal.kiosk.ui.dialogs.AwardsSummaryCard
 import com.swonal.kiosk.ui.dialogs.awardsCardContent
 import com.swonal.kiosk.ui.dialogs.awardsCardSections
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import java.util.TimeZone
 
 /**
@@ -40,7 +42,8 @@ internal class WorkoutAwardsCard {
      * never delays the page, and a page that is replaced or rebuilt cancels it. Until then the card shows
      * what it showed last for [lifterId] on this page, if anything. Nothing is read or shown while the
      * workout is the active one ([active]); the card is hidden when the read fails, takes longer than
-     * [AwardsSummaryCard.LOAD_TIMEOUT_MS] or finds nothing [lifterId] earned.
+     * [AwardsSummaryCard.LOAD_TIMEOUT_MS] (at the limit, even while the read still runs) or finds nothing
+     * [lifterId] earned.
      */
     fun attach(host: HistoryHost, body: LinearLayout, sessionId: String, lifterId: String, active: Boolean) {
         if (active) {
@@ -56,23 +59,20 @@ internal class WorkoutAwardsCard {
         val db = host.repo.localDb
         host.scope.launch {
             try {
-                val sections = awardsCardContent(
-                    AwardsSummaryCard.LOAD_TIMEOUT_MS,
-                    read = {
-                        withContext(Dispatchers.IO) {
-                            db.awardsEarnedInWorkout(sessionId, System.currentTimeMillis(), TimeZone.getDefault())
-                        }
-                    },
+                val section = workoutAwardsSection(
+                    readScope = host.scope,
+                    timeoutMs = AwardsSummaryCard.LOAD_TIMEOUT_MS,
+                    read = { db.awardsEarnedInWorkout(sessionId, System.currentTimeMillis(), TimeZone.getDefault()) },
                     // A workout that became the active one meanwhile shows no awards (the page is rebuilt then too).
                     stillWanted = { showsWorkoutAwards(sessionId, host.repo.uiStateFlow.value.sessionState.activeSessionId) }
                 ) { lifters ->
                     val ui = host.repo.uiStateFlow.value
                     workoutAwardsSections(lifters, lifterId, ui.users, ui.activeUnit)
                 }
-                val section = sections.singleOrNull()
                 lastShown = section?.let { Shown(lifterId, it) }
                 if (section == null) {
-                    // Nothing earned, or the read failed: a card kept from before goes too, never stale.
+                    // Nothing earned, the read failed or timed out, or the workout became the active one: a card
+                    // kept from before goes too, never stale.
                     card.visibility = View.GONE
                     return@launch
                 }
@@ -162,6 +162,32 @@ internal class WorkoutAwardsCard {
 
         /** The totals line may wrap once rather than cut its score. */
         const val TOTALS_MAX_LINES = 2
+    }
+}
+
+/**
+ * The card's section, or null (the card is hidden) when [read] failed, found nothing, took longer than
+ * [timeoutMs], or the card is no longer [stillWanted] once it is done ([awardsCardContent]). [read] runs on
+ * [readDispatcher] (IO by default) in [readScope], not as a child of the caller: a blocking query can't be cut
+ * short, so the wait ends at [timeoutMs] while the read may still run. The read is then cancelled, and its late
+ * result is never used. [readScope] must be a supervisor scope, such as the page's ([HistoryHost.scope]), so
+ * a failed read doesn't cancel the page's other work.
+ */
+internal suspend fun workoutAwardsSection(
+    readScope: CoroutineScope,
+    timeoutMs: Long,
+    read: suspend () -> List<LifterAwards>,
+    stillWanted: () -> Boolean,
+    readDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    build: (List<LifterAwards>) -> List<AwardsCardSection>
+): AwardsCardSection? {
+    val pending = readScope.async(readDispatcher) { read() }
+    return try {
+        awardsCardContent(timeoutMs, read = { pending.await() }, stillWanted = stillWanted, build = build).singleOrNull()
+    } finally {
+        // Past the limit, or the caller was cancelled: the read's result is no longer wanted. A read that
+        // already finished ignores it.
+        pending.cancel()
     }
 }
 
