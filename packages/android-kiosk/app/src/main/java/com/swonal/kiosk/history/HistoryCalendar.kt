@@ -92,6 +92,10 @@ object HistoryCalendar {
 
     fun startOfDay(epochMs: Long, tz: TimeZone): Long = cal(tz, epochMs).toStartOfDay().timeInMillis
 
+    /** Local midnight at the start of the day after [epochMs]'s (01:00 where DST skips that midnight). */
+    fun startOfNextDay(epochMs: Long, tz: TimeZone): Long =
+        startOfDay(cal(tz, startOfDay(epochMs, tz)).apply { add(Calendar.DAY_OF_MONTH, 1) }.timeInMillis, tz)
+
     fun startOfWeek(epochMs: Long, tz: TimeZone, weekStart: Int): Long {
         val c = cal(tz, epochMs).toStartOfDay()
         // Calendar.add keeps local wall time, so a week that crosses a DST change still starts at midnight.

@@ -143,7 +143,10 @@ internal class PeriodSummaryPanel(
                         // Catch a period boundary crossed while stopped/detached without triggering on unchanged weekStart.
                         val nowOnStart = System.currentTimeMillis()
                         val shown = displayedPeriod
-                        if (shown != null && ((anchorMs == null && currentPeriod(nowOnStart) != shown) || (shown.endMs <= nowOnStart && !canGoForwardShown))) {
+                        // Also a date change within the same period while the screen was off: "Dec 1 – 6" on Dec 7.
+                        if (shown != null && ((anchorMs == null && currentPeriod(nowOnStart) != shown) ||
+                                (shown.endMs <= nowOnStart && !canGoForwardShown) || SummaryPanelRules.isStale(shown, loadedAtMs, nowOnStart, tz))
+                        ) {
                             refresh()
                         }
                         launch {
@@ -153,17 +156,14 @@ internal class PeriodSummaryPanel(
                                 .collect { if (it != loadedWeekStart) refresh() }
                         }
                         launch {
+                            // Wakes when the shown period's numbers or label go stale (SummaryPanelRules.refreshAt);
+                            // each refresh sets the next time, so a past period stops the loop.
                             while (true) {
-                                val pNow = displayedPeriod ?: break
-                                val nowMs = System.currentTimeMillis()
-                                val waitMs = pNow.endMs - nowMs
-                                if (waitMs <= 0L) break
-                                delay(waitMs.coerceAtMost(60L * 60L * 1000L) + 100L)
-                                val after = System.currentTimeMillis()
-                                val currentShown = displayedPeriod
-                                if (currentShown != null && after >= currentShown.endMs) {
-                                    refresh()
-                                }
+                                val due = refreshDueMs ?: break
+                                val waitMs = due - System.currentTimeMillis()
+                                if (waitMs > 0L) delay(waitMs.coerceAtMost(60L * 60L * 1000L) + 100L)
+                                val dueNow = refreshDueMs ?: break
+                                if (System.currentTimeMillis() >= dueNow) refresh()
                             }
                         }
                     }
@@ -180,6 +180,12 @@ internal class PeriodSummaryPanel(
 
     private var canGoForwardShown = false
 
+    /** When the period shown must be reloaded, or null when it never goes stale (a past period). */
+    private var refreshDueMs: Long? = null
+
+    /** The clock time the period shown was built at. */
+    private var loadedAtMs = 0L
+
     private fun currentPeriod(nowMs: Long, ws: Int = weekStart): HistoryCalendar.Period =
         HistoryCalendar.periodContaining(kind, anchorMs ?: nowMs, tz, ws)
 
@@ -191,6 +197,8 @@ internal class PeriodSummaryPanel(
         val period = currentPeriod(now, ws)
         displayedPeriod = period
         canGoForwardShown = SummaryPanelRules.canGoForward(period, now)
+        loadedAtMs = now
+        refreshDueMs = SummaryPanelRules.refreshAt(period, now, tz)
         renderControls(period, now)
         body.removeAllViews()
         body.addView(mutedText("Loading…", 14f).apply { setPadding(0, host.dp(24), 0, 0) })
@@ -452,6 +460,21 @@ internal object SummaryPanelRules {
         Toggle(PeriodKind.WEEK, "Week"),
         Toggle(PeriodKind.MONTH, "Month")
     )
+
+    /**
+     * When a panel showing [shown] at [nowMs] must reload: for a current period, the next local
+     * midnight (its "so far" label and numbers move on a day; a rolling window moves) or its end if
+     * sooner; null for a period already over, which never changes.
+     */
+    fun refreshAt(shown: HistoryCalendar.Period, nowMs: Long, tz: TimeZone): Long? =
+        if (shown.endMs <= nowMs) null else minOf(shown.endMs, HistoryCalendar.startOfNextDay(nowMs, tz))
+
+    /**
+     * Whether a panel that built [shown] at [loadedAtMs] is out of date at [nowMs], e.g. when the
+     * screen starts again after the kiosk slept overnight with History open.
+     */
+    fun isStale(shown: HistoryCalendar.Period, loadedAtMs: Long, nowMs: Long, tz: TimeZone): Boolean =
+        refreshAt(shown, loadedAtMs, tz)?.let { nowMs >= it } ?: false
 
     /** Forward goes no further than the current period (the rolling window ending today). */
     fun canGoForward(shown: HistoryCalendar.Period, nowMs: Long): Boolean = shown.endMs <= nowMs

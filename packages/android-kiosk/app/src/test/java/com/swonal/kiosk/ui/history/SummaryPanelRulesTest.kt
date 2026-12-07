@@ -120,6 +120,47 @@ class SummaryPanelRulesTest {
     }
 
     @Test
+    fun `a current period reloads at the next local midnight so its so-far label moves on`() {
+        val now = at("2026-12-06 15:00")
+        val midnight = at("2026-12-07 00:00")
+        // Week and month labels read "… – 6" today and must read "… – 7" tomorrow, not wait for the period's end.
+        assertEquals(midnight, SummaryPanelRules.refreshAt(period(PeriodKind.MONTH, now), now, ny))
+        assertEquals(midnight, SummaryPanelRules.refreshAt(HistoryCalendar.periodContaining(PeriodKind.WEEK, now, ny, Calendar.SUNDAY), now, ny))
+        assertEquals(midnight, SummaryPanelRules.refreshAt(period(PeriodKind.LAST_7_DAYS, now), now, ny))
+        assertEquals(midnight, SummaryPanelRules.refreshAt(period(PeriodKind.YEAR, now), now, ny))
+        // On the period's last day, midnight is its end.
+        val newYearsEve = at("2026-12-31 23:00")
+        assertEquals(at("2027-01-01 00:00"), SummaryPanelRules.refreshAt(period(PeriodKind.MONTH, newYearsEve), newYearsEve, ny))
+        // A past period never changes.
+        assertNull(SummaryPanelRules.refreshAt(period(PeriodKind.MONTH, at("2026-11-10 12:00")), now, ny))
+        assertNull(SummaryPanelRules.refreshAt(period(PeriodKind.LAST_7_DAYS, at("2026-11-29 12:00")), now, ny))
+        // Across DST: the next local midnight, an hour sooner or later in real time.
+        assertEquals(at("2026-03-08 00:00"), SummaryPanelRules.refreshAt(period(PeriodKind.MONTH, at("2026-03-07 22:00")), at("2026-03-07 22:00"), ny))
+        assertEquals(at("2026-11-02 00:00"), SummaryPanelRules.refreshAt(period(PeriodKind.MONTH, at("2026-11-01 22:00")), at("2026-11-01 22:00"), ny))
+        // Havana skips midnight on 2026-03-08: the day starts at 01:00.
+        val havana = TimeZone.getTimeZone("America/Havana")
+        val h = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.US).apply { timeZone = havana }
+        val lateSat = h.parse("2026-03-07 23:00")!!.time
+        val march = HistoryCalendar.periodContaining(PeriodKind.MONTH, lateSat, havana, mon)
+        assertEquals("2026-03-08 01:00", h.format(SummaryPanelRules.refreshAt(march, lateSat, havana)!!))
+    }
+
+    @Test
+    fun `a current period loaded yesterday is stale when the screen starts again`() {
+        val loaded = at("2026-12-06 15:00")
+        val month = period(PeriodKind.MONTH, loaded)
+        val week = HistoryCalendar.periodContaining(PeriodKind.WEEK, loaded, ny, Calendar.SUNDAY)
+        // Kiosk slept overnight with History open; it starts again on Dec 7, still in December and in the same week.
+        assertTrue(SummaryPanelRules.isStale(month, loaded, at("2026-12-07 08:00"), ny))
+        assertTrue(SummaryPanelRules.isStale(week, loaded, at("2026-12-07 08:00"), ny))
+        // Same day: nothing to reload.
+        assertFalse(SummaryPanelRules.isStale(month, loaded, at("2026-12-06 23:59"), ny))
+        // A past period stays as it is, however much later the screen starts.
+        val november = period(PeriodKind.MONTH, at("2026-11-10 12:00"))
+        assertFalse(SummaryPanelRules.isStale(november, loaded, at("2026-12-09 08:00"), ny))
+    }
+
+    @Test
     fun `notes and arrow names say what is compared`() {
         assertEquals("Compared with the 7 days before, up to this time of day", SummaryPanelRules.comparisonNote(PeriodKind.LAST_7_DAYS, true))
         assertEquals("Compared with the 30 days before", SummaryPanelRules.comparisonNote(PeriodKind.LAST_30_DAYS, false))
