@@ -53,14 +53,24 @@ private fun bodyweightSql(accessory: String) =
 private fun finiteSql(column: String) = "ABS($column) <= ${Double.MAX_VALUE}"
 
 /**
- * CTE `live_ws`: live workouts with a readable start (id, user_id, started). Materialized, so each start
- * is normalized once per query rather than once per set.
+ * CTE `live_ws`: the live workouts with a readable start (id, user_id, started) that can hold a row for
+ * the lifter bound as ?1, which are the workouts they own (a set with no lifter is the owner's) and the
+ * workouts where they logged a live set (shared and work-in sets). Rows are still attributed by
+ * `COALESCE(sl.user_id, ws.user_id) = ?1`; the scope only keeps the read, and the lock it holds, from
+ * growing with other lifters' history. Both halves are index lookups (`idx_sessions_user_started` and
+ * one of the `set_logs(user_id, …)` indexes). Materialized, so each start is normalized once per query
+ * rather than once per set.
  */
 private val LIVE_WORKOUTS = """
     WITH live_ws AS MATERIALIZED (
         SELECT ws.id, ws.user_id, $AWARD_STARTED_AT AS started
         FROM workout_sessions ws
-        WHERE ws.deleted_at_ms IS NULL AND $AWARD_STARTED_AT >= '$EARLIEST_START_ISO'
+        WHERE ws.id IN (
+                SELECT id FROM workout_sessions WHERE user_id = ?1
+                UNION
+                SELECT session_id FROM set_logs WHERE user_id = ?1 AND deleted_at_ms IS NULL
+              )
+          AND ws.deleted_at_ms IS NULL AND $AWARD_STARTED_AT >= '$EARLIEST_START_ISO'
     )
 """
 
@@ -291,6 +301,19 @@ internal fun exercisesUnlocked(c: SQLiteConnection): Map<String, ExerciseInfo> =
         out
     }
 
+/** [awardWorkoutsUnlocked]'s query, one row per (workout, exercise, mode); bind the lifter as ?1. */
+internal val AWARD_WORKOUTS_SQL = """
+    $LIVE_WORKOUTS
+    SELECT sl.session_id, ws.started, sl.exercise_id, sl.mode,
+           COUNT(*), COALESCE(SUM(sl.reps_completed), 0),
+           COALESCE(SUM(CASE WHEN ${finiteSql("sl.volume_lb")} THEN sl.volume_lb END), 0.0),
+           MAX(CASE WHEN sl.reps_completed >= 1 AND ${finiteSql("sl.weight_lb")} THEN sl.weight_lb END)
+    FROM live_ws ws
+    JOIN set_logs sl ON sl.session_id = ws.id
+    WHERE COALESCE(sl.user_id, ws.user_id) = ?1 AND sl.deleted_at_ms IS NULL
+    GROUP BY sl.session_id, sl.exercise_id, sl.mode
+""".trimIndent()
+
 /**
  * [userId]'s workouts (live sessions with at least one of their live sets and a readable start), each
  * aggregated exactly as [awardWorkoutOf] would aggregate its rows. Sets are grouped per (workout,
@@ -300,19 +323,7 @@ internal fun exercisesUnlocked(c: SQLiteConnection): Map<String, ExerciseInfo> =
  */
 internal fun awardWorkoutsUnlocked(c: SQLiteConnection, userId: String, exercises: Map<String, ExerciseInfo>): List<AwardWorkout> {
     val builders = LinkedHashMap<String, WorkoutBuilder>()
-    c.prepare(
-        """
-        $LIVE_WORKOUTS
-        SELECT sl.session_id, ws.started, sl.exercise_id, sl.mode,
-               COUNT(*), COALESCE(SUM(sl.reps_completed), 0),
-               COALESCE(SUM(CASE WHEN ${finiteSql("sl.volume_lb")} THEN sl.volume_lb END), 0.0),
-               MAX(CASE WHEN sl.reps_completed >= 1 AND ${finiteSql("sl.weight_lb")} THEN sl.weight_lb END)
-        FROM live_ws ws
-        JOIN set_logs sl ON sl.session_id = ws.id
-        WHERE COALESCE(sl.user_id, ws.user_id) = ?1 AND sl.deleted_at_ms IS NULL
-        GROUP BY sl.session_id, sl.exercise_id, sl.mode
-        """.trimIndent()
-    ).useStmt { s ->
+    c.prepare(AWARD_WORKOUTS_SQL).useStmt { s ->
         s.bindText(1, userId)
         while (s.step()) {
             val sessionId = s.getText(0)
