@@ -30,7 +30,10 @@ data class AwardWorkout(
     val catalogGroups: Set<String?>,
     /** Allowlisted modes used ([AwardCatalog.EXPLORER_MODES]), normalized (trim + lowercase). */
     val modes: Set<String>,
-    /** First live set by any other lifter in the session; null if none. */
+    /**
+     * First live set by any other lifter in the session (the workout's start when none of their set
+     * times is readable); null if no other lifter has a live set. The engine only checks presence.
+     */
     val partnerJoinMs: Long?
 )
 
