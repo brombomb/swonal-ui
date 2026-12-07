@@ -57,7 +57,9 @@ class AwardTextTest {
             total
         )
         val heavy = (1..AwardCatalog.HEAVY_HITTER.tierCount).map { AwardText.tierLabel(ladder(AwardId.HEAVY_HITTER, it), "kg") }
-        assertEquals(listOf("45.5 kg", "68 kg", "91 kg"), heavy)
+        // 200 lb: 91 kg would earn it but is past the top of the kg dial (90.5), so the exact 90.7 kg.
+        assertEquals(listOf("45.5 kg", "68 kg", "90.7 kg"), heavy)
+        assertEquals("Heavy hitter: 90.7 kg", AwardText.title(ladder(AwardId.HEAVY_HITTER, 3), "KG"))
         assertEquals("45,360 kg lifted", AwardText.title(ladder(AwardId.TOTAL_WEIGHT, 2), "KG"))
         assertEquals("Heavy hitter: 68 kg", AwardText.title(ladder(AwardId.HEAVY_HITTER, 2), "KG"))
         assertEquals("Lift 4,536 kg in one workout", AwardText.rule(AwardId.BIG_DAY, "KG"))
@@ -73,12 +75,15 @@ class AwardTextTest {
             assertTrue(kg * Units.KG_TO_LB + AwardCatalog.EPS >= lb, "$kg kg doesn't reach $lb lb")
             assertTrue((kg - 1) * Units.KG_TO_LB < lb, "${kg - 1} kg already reaches $lb lb")
         }
-        // Heavy hitter: the label logs at least the tier on the kg dial; one dial step less doesn't.
+        // Heavy hitter: the label logs at least the tier; no 0.5 kg dial value below it does.
+        val machineMaxKg = Units.MAX_WEIGHT_LB * Units.LB_TO_KG
         for (tier in 1..AwardCatalog.HEAVY_HITTER.tierCount) {
             val lb = AwardCatalog.HEAVY_HITTER.thresholdOf(tier)!!
             val kg = AwardText.weightLabel(lb, "KG").removeSuffix(" kg").toDouble()
+            assertTrue(kg <= machineMaxKg, "$kg kg is past the machine's maximum")
             assertTrue(Units.parseDisplayWeightToLb(kg, "KG") + AwardCatalog.EPS >= lb, "$kg kg doesn't log $lb lb")
-            assertTrue(Units.parseDisplayWeightToLb(kg - 0.5, "KG") < lb, "${kg - 0.5} kg already logs $lb lb")
+            val dialBelow = Math.ceil(kg / 0.5) * 0.5 - 0.5
+            assertTrue(Units.parseDisplayWeightToLb(dialBelow, "KG") < lb, "$dialBelow kg already logs $lb lb")
         }
     }
 

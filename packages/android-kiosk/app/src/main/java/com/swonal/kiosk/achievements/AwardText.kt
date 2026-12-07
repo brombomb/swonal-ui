@@ -12,7 +12,10 @@ import kotlin.math.floor
  * unit) sees kg, and a kg label never shows a value the lifter can reach without earning the award:
  *  - from [KG_WHOLE_FROM_LB] lb up: whole kg, rounded up ("4,536 kg");
  *  - below it (Heavy hitter): the smallest dial value, in 0.5 kg steps, that logs at least the
- *    threshold once the dial converts it to lb (45.5 / 68 / 91 kg for 100 / 150 / 200 lb).
+ *    threshold once the dial converts it to lb (45.5 / 68 kg for 100 / 150 lb);
+ *  - when that dial value is above the machine's maximum ([Units.MAX_WEIGHT_LB] in kg), so the dial
+ *    never shows it: the exact threshold rounded down to 0.1 kg (200 lb: "90.7 kg"; 90.5 kg on the
+ *    dial logs 199.5 lb, and only the top of the range reaches 200 lb).
  */
 object AwardText {
 
@@ -24,6 +27,12 @@ object AwardText {
 
     /** The dial's kg → lb conversion without its own weight limits, so any threshold can be labeled. */
     private val UNCLAMPED = WeightLimits(minLb = 0.0, maxLb = Double.MAX_VALUE)
+
+    /** The machine's maximum load in kg, exactly converted. */
+    private val MACHINE_MAX_KG = Units.MAX_WEIGHT_LB * Units.LB_TO_KG
+
+    /** Exact kg labels are in tenths. */
+    private const val KG_EXACT_PER_UNIT = 10.0
 
     private const val DAYS_PER_WEEK = 7L
 
@@ -116,7 +125,13 @@ object AwardText {
         // Start at or below the answer (the exact conversion, rounded down to a dial step) and step up.
         var steps = floor(lb * Units.LB_TO_KG / KG_DIAL_STEP).toLong()
         while (Units.parseDisplayWeightToLb(steps * KG_DIAL_STEP, unit, UNCLAMPED) + AwardCatalog.EPS < lb) steps++
-        return String.format(Locale.US, "%.1f", steps * KG_DIAL_STEP).removeSuffix(".0") + " kg"
+        val dialKg = steps * KG_DIAL_STEP
+        if (dialKg > MACHINE_MAX_KG + AwardCatalog.EPS) {
+            // Past the top of the dial: the exact threshold, rounded down to 0.1 kg.
+            val exactKg = floor(lb * Units.LB_TO_KG * KG_EXACT_PER_UNIT + AwardCatalog.EPS) / KG_EXACT_PER_UNIT
+            return String.format(Locale.US, "%.1f", exactKg).removeSuffix(".0") + " kg"
+        }
+        return String.format(Locale.US, "%.1f", dialKg).removeSuffix(".0") + " kg"
     }
 
     /** A badge's instance: "" for the first, "×N" for the N-th. */
