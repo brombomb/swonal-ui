@@ -102,7 +102,7 @@ private class LifetimePanel(
                 return@launch
             }
             renderLifetime(stats)
-            LifetimeAwardsLine.attach(host, lifetimeBody, lifterId, tz) { label, value -> infoRow(label, value) }
+            LifetimeAwardsLine.attach(host, lifetimeBody, lifterId, now, tz) { label, value -> infoRow(label, value) }
             // The picker reaches back to the first year with a workout.
             firstYear = LifetimeRules.firstPickerYear(stats.years, currentYear)
             // A year kept from another lifter can be before this lifter's first workout: clamp it.

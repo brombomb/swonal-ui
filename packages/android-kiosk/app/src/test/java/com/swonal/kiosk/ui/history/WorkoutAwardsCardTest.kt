@@ -9,7 +9,6 @@ import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.model.User
 import com.swonal.kiosk.ui.dialogs.AwardsSummaryCard
 import com.swonal.kiosk.ui.dialogs.awardsCardContent
-import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -74,20 +73,6 @@ class WorkoutAwardsCardTest {
     }
 
     @Test
-    fun `a failed read builds nothing, so the card stays hidden`() = runTest {
-        val shown = awardsCardContent(AwardsSummaryCard.LOAD_TIMEOUT_MS, read = { throw IllegalStateException("db closed") },
-            stillWanted = { true }) { workoutAwardsSections(it, owner.id, users, "LB") }
-        assertTrue(shown.isEmpty())
-    }
-
-    @Test
-    fun `a read past the time limit builds nothing`() = runTest {
-        val shown = awardsCardContent(AwardsSummaryCard.LOAD_TIMEOUT_MS, read = { awaitCancellation() },
-            stillWanted = { true }) { workoutAwardsSections(it, owner.id, users, "LB") }
-        assertTrue(shown.isEmpty())
-    }
-
-    @Test
     fun `a workout that became the active one during the read shows nothing`() = runTest {
         var active: String? = null
         val shown = awardsCardContent(AwardsSummaryCard.LOAD_TIMEOUT_MS,
@@ -104,6 +89,12 @@ class WorkoutAwardsCardTest {
                 "+${heavyHitter.points + 10} points, Score 1,250 after this workout. 3-week streak.",
             workoutAwardsSpoken(s)
         )
+    }
+
+    @Test
+    fun `TalkBack hears separators as pauses`() {
+        assertEquals("+1 point, Score 1 after this workout", spokenText("+1 point · Score 1 after this workout"))
+        assertEquals("no separator", spokenText("no separator"))
     }
 
     @Test

@@ -1,14 +1,15 @@
 package com.swonal.kiosk.ui.history
 
 import android.view.View
-import android.view.ViewGroup
 import android.widget.LinearLayout
 import com.swonal.kiosk.achievements.AwardState
 import com.swonal.kiosk.db.achievements.awardsFor
+import com.swonal.kiosk.ui.dialogs.AwardsSummaryCard
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.Locale
 import java.util.TimeZone
 
@@ -22,20 +23,31 @@ internal object LifetimeAwardsLine {
     private const val LOG_TAG = "SwonalAwards"
 
     /**
-     * Reads [lifterId]'s awards ([awardsFor], on IO, in the page's scope) and adds their line to the end of
-     * [into], built by [row] (the tab's labelled line). Call it once the totals are shown: the read never
-     * delays or fails them, and since it runs with each totals load it reloads when they do. Nothing is
-     * added when the read fails or returns null.
+     * Reads [lifterId]'s awards as of [nowMs] ([awardsFor], on IO, in the page's scope) and adds their line to
+     * the end of [into], built by [row] (the tab's labelled line). Call it once the totals are shown, with the
+     * totals' [nowMs] and [tz]: the read never delays or fails them, and since it runs with each totals load
+     * it reloads when they do. Nothing is added when the read fails, returns null or takes longer than
+     * [AwardsSummaryCard.LOAD_TIMEOUT_MS] (the line would otherwise push the page down long after it showed).
      */
-    fun attach(host: HistoryHost, into: LinearLayout, lifterId: String, tz: TimeZone, row: (label: String, value: String) -> View) {
+    fun attach(
+        host: HistoryHost,
+        into: LinearLayout,
+        lifterId: String,
+        nowMs: Long,
+        tz: TimeZone,
+        row: (label: String, value: String) -> View
+    ) {
         val db = host.repo.localDb
         host.scope.launch {
             try {
-                val state = withContext(Dispatchers.IO) { db.awardsFor(lifterId, System.currentTimeMillis(), tz) }
+                val state = withTimeoutOrNull(AwardsSummaryCard.LOAD_TIMEOUT_MS) {
+                    withContext(Dispatchers.IO) { db.awardsFor(lifterId, nowMs, tz) }
+                }
                 val text = lifetimeAwardsText(state) ?: return@launch
                 val line = row(text.label, text.value)
-                (line as? ViewGroup)?.let { readAsOneStop(it, text.spoken) }
+                readAsOneStop(line, text.spoken)
                 into.addView(line)
+                keepContentInPlace(line)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -51,10 +63,10 @@ internal data class LifetimeAwardsText(val label: String, val value: String) {
     /** "Award score 1,250 · longest streak 12 weeks". */
     val full: String get() = "$label $value"
 
-    val spoken: String get() = full.replace(" · ", ", ")
+    val spoken: String get() = spokenText(full)
 }
 
-/** "Award score" + "1,250 · longest streak 12 weeks" (a singular "1 week"); null when [state] is null (the read failed). */
+/** "Award score" + "1,250 · longest streak 12 weeks" (a singular "1 week"); null when [state] is null (the read failed or timed out). */
 internal fun lifetimeAwardsText(state: AwardState?): LifetimeAwardsText? {
     if (state == null) return null
     val longest = state.streak.longest

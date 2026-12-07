@@ -24,41 +24,36 @@ import java.util.TimeZone
  * Workout detail's "AWARDS EARNED" card: what the selected lifter earned in this workout, worded as the
  * post-workout summary's card ([awardsCardSections]). Not tappable: the lifter is already on that workout.
  * No gate of its own: workout detail exists only inside the new History.
+ *
+ * One instance per workout page: it keeps the section it showed last, so a page rebuilt after an edit (or
+ * shown again on Back) shows the card at once, keeping its height for the scroll position it restores,
+ * while the awards are read again.
  */
-internal object WorkoutAwardsCard {
+internal class WorkoutAwardsCard {
 
-    /** The card goes right under the workout's header, the page body's first child. */
-    private const val UNDER_HEADER = 1
+    private class Shown(val lifterId: String, val section: AwardsCardSection)
 
-    private const val LOG_TAG = "SwonalAwards"
-
-    private const val CARD_RADIUS_DP = 18f
-    private const val CARD_PADDING_H_DP = 20
-    private const val CARD_PADDING_V_DP = 16
-    private const val CARD_MARGIN_TOP_DP = 14
-    private const val LINE_GAP_DP = 6
-    private const val POINTS_GAP_DP = 8
-    private const val HEADER_SP = 12f
-    private const val AWARD_SP = 15f
-    private const val DETAIL_SP = 13f
-
-    /** The totals line may wrap once rather than cut its score. */
-    private const val TOTALS_MAX_LINES = 2
+    private var lastShown: Shown? = null
 
     /**
-     * Adds the card to [body], hidden, right under the header, and fills it in once the awards of [sessionId]
-     * arrive. Call it after the page is built: the read runs on IO in the page's scope ([HistoryHost.scope]),
-     * so it never delays the page, and a page that is replaced or rebuilt (after an edit) cancels it. Nothing is
-     * read while the workout is the active one ([active]); the card stays hidden when the read fails, takes
-     * longer than [AwardsSummaryCard.LOAD_TIMEOUT_MS] or finds nothing [lifterId] earned.
+     * Adds the card to [body], right under the header, and fills it in once the awards of [sessionId] arrive.
+     * Call it after the page is built: the read runs on IO in the page's scope ([HistoryHost.scope]), so it
+     * never delays the page, and a page that is replaced or rebuilt cancels it. Until then the card shows
+     * what it showed last for [lifterId] on this page, if anything. Nothing is read or shown while the
+     * workout is the active one ([active]); the card is hidden when the read fails, takes longer than
+     * [AwardsSummaryCard.LOAD_TIMEOUT_MS] or finds nothing [lifterId] earned.
      */
     fun attach(host: HistoryHost, body: LinearLayout, sessionId: String, lifterId: String, active: Boolean) {
-        if (active) return
+        if (active) {
+            lastShown = null
+            return
+        }
         val card = LinearLayout(host.context).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
         }
         body.addView(card, UNDER_HEADER)
+        lastShown?.takeIf { it.lifterId == lifterId }?.let { show(host, card, it.section) }
         val db = host.repo.localDb
         host.scope.launch {
             try {
@@ -75,16 +70,39 @@ internal object WorkoutAwardsCard {
                     val ui = host.repo.uiStateFlow.value
                     workoutAwardsSections(lifters, lifterId, ui.users, ui.activeUnit)
                 }
-                val section = sections.singleOrNull() ?: return@launch
-                fill(host, card, section)
-                card.visibility = View.VISIBLE
+                val section = sections.singleOrNull()
+                lastShown = section?.let { Shown(lifterId, it) }
+                if (section == null) {
+                    // Nothing earned, or the read failed: a card kept from before goes too, never stale.
+                    card.visibility = View.GONE
+                    return@launch
+                }
+                val appearing = card.visibility != View.VISIBLE
+                if (show(host, card, section) && appearing) keepContentInPlace(card)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                // Never let the card break the page: it stays hidden. Class name only, no ids.
-                runCatching { android.util.Log.w(LOG_TAG, "workout awards card: failed (${e.javaClass.simpleName})") }
+                hide(card, e)
             }
         }
+    }
+
+    /** Fills [card] with [section] and shows it; false (and hidden) when that failed. */
+    private fun show(host: HistoryHost, card: LinearLayout, section: AwardsCardSection): Boolean = try {
+        card.removeAllViews()
+        fill(host, card, section)
+        card.visibility = View.VISIBLE
+        true
+    } catch (e: Exception) {
+        hide(card, e)
+        false
+    }
+
+    /** Never lets the card break the page: it is hidden and not shown again from [lastShown]. Class name only, no ids. */
+    private fun hide(card: View, e: Exception) {
+        lastShown = null
+        card.visibility = View.GONE
+        runCatching { android.util.Log.w(LOG_TAG, "workout awards card: failed (${e.javaClass.simpleName})") }
     }
 
     private fun fill(host: HistoryHost, card: LinearLayout, section: AwardsCardSection) {
@@ -94,10 +112,10 @@ internal object WorkoutAwardsCard {
         card.setPadding(host.dp(CARD_PADDING_H_DP), host.dp(CARD_PADDING_V_DP), host.dp(CARD_PADDING_H_DP), host.dp(CARD_PADDING_V_DP))
         card.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             .apply { topMargin = host.dp(CARD_MARGIN_TOP_DP) }
-        fun label(value: String, sp: Float, color: Int, heading: Boolean, topDp: Int): TextView = TextView(ctx).apply {
+        fun label(value: String, sp: Float, color: Int, bold: Boolean, topDp: Int): TextView = TextView(ctx).apply {
             text = value
             textSize = sp
-            typeface = if (heading) SwonalFonts.interExtraBold(ctx) else SwonalFonts.interSemiBold(ctx)
+            typeface = if (bold) SwonalFonts.interExtraBold(ctx) else SwonalFonts.interSemiBold(ctx)
             includeFontPadding = false
             setTextColor(color)
             maxLines = 1
@@ -105,26 +123,46 @@ internal object WorkoutAwardsCard {
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                 .apply { topMargin = host.dp(topDp) }
         }
-        card.addView(label(AWARDS_CARD_HEADER, HEADER_SP, p.accentInk, heading = true, topDp = 0))
+        card.addView(label(AWARDS_CARD_HEADER, HEADER_SP, p.accentInk, bold = true, topDp = 0))
         section.awards.forEach { award ->
             // Only the title ellipsizes: the points always show in full.
             card.addView(LinearLayout(ctx).apply {
                 orientation = LinearLayout.HORIZONTAL
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                     .apply { topMargin = host.dp(LINE_GAP_DP) }
-                addView(label(award.title, AWARD_SP, p.textPrimary, heading = false, topDp = 0).apply {
+                addView(label(award.title, AWARD_SP, p.textPrimary, bold = false, topDp = 0).apply {
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 })
-                addView(label(award.points, AWARD_SP, p.accentInk, heading = true, topDp = 0).apply {
+                addView(label(award.points, AWARD_SP, p.accentInk, bold = true, topDp = 0).apply {
                     ellipsize = null
                     layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
                         .apply { marginStart = host.dp(POINTS_GAP_DP) }
                 })
             })
         }
-        card.addView(label(section.totals, DETAIL_SP, p.textMuted, heading = false, topDp = LINE_GAP_DP).apply { maxLines = TOTALS_MAX_LINES })
-        section.streak?.let { card.addView(label(it, DETAIL_SP, p.textMuted, heading = false, topDp = LINE_GAP_DP)) }
+        card.addView(label(section.totals, DETAIL_SP, p.textMuted, bold = false, topDp = LINE_GAP_DP).apply { maxLines = TOTALS_MAX_LINES })
+        section.streak?.let { card.addView(label(it, DETAIL_SP, p.textMuted, bold = false, topDp = LINE_GAP_DP)) }
         readAsOneStop(card, workoutAwardsSpoken(section))
+    }
+
+    private companion object {
+        /** The card goes right under the workout's header, the page body's first child. */
+        const val UNDER_HEADER = 1
+
+        const val LOG_TAG = "SwonalAwards"
+
+        const val CARD_RADIUS_DP = 18f
+        const val CARD_PADDING_H_DP = 20
+        const val CARD_PADDING_V_DP = 16
+        const val CARD_MARGIN_TOP_DP = 14
+        const val LINE_GAP_DP = 6
+        const val POINTS_GAP_DP = 8
+        const val HEADER_SP = 12f
+        const val AWARD_SP = 15f
+        const val DETAIL_SP = 13f
+
+        /** The totals line may wrap once rather than cut its score. */
+        const val TOTALS_MAX_LINES = 2
     }
 }
 
@@ -146,20 +184,5 @@ internal fun workoutAwardsSections(
 
 /** What TalkBack reads for the whole card, as one sentence per line. */
 internal fun workoutAwardsSpoken(section: AwardsCardSection): String =
-    (listOf("Awards earned") + section.awards.map { it.spoken } + spokenTotals(section.totals) + listOfNotNull(section.streak))
+    (listOf("Awards earned") + section.awards.map { it.spoken } + spokenText(section.totals) + listOfNotNull(section.streak))
         .joinToString(". ", postfix = ".")
-
-/** The shown totals line without its separator dot, which TalkBack would read out. */
-private fun spokenTotals(totals: String): String = totals.replace(" · ", ", ")
-
-/**
- * Makes [group] one TalkBack stop that reads [sentence]: its children are hidden from accessibility, so
- * their pieces aren't read again one by one. The group stays non-focusable for the D-pad (it isn't tappable).
- */
-internal fun readAsOneStop(group: ViewGroup, sentence: String) {
-    group.contentDescription = sentence
-    group.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
-    for (i in 0 until group.childCount) {
-        group.getChildAt(i).importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
-    }
-}
