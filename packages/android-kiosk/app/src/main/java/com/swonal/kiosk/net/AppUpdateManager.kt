@@ -9,19 +9,22 @@ import android.util.Log
 import androidx.core.content.FileProvider
 import com.swonal.kiosk.BuildConfig
 import com.swonal.kiosk.util.RootShell
+import com.swonal.kiosk.util.UrlSecurity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
@@ -84,6 +87,7 @@ object AppUpdateManager {
     private const val DEFAULT_LATEST_RELEASE_URL =
         "https://api.github.com/repos/brombomb/swonal-ui/releases/latest"
     private const val CHECKSUM_MANIFEST_ASSET = "swonal-kiosk-checksums.json"
+    private const val MAX_REDIRECTS = 5
 
     private val json = Json { ignoreUnknownKeys = true }
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
@@ -98,7 +102,10 @@ object AppUpdateManager {
     val pendingFallbackInstall = AtomicBoolean(false)
 
     @Volatile
-    private var cachedClient: OkHttpClient? = null
+    private var cachedExternalClient: OkHttpClient? = null
+
+    @Volatile
+    private var cachedDaemonClient: OkHttpClient? = null
 
     /**
      * Wire the app's bundled modern CA trust configuration into this isolated, cookie-less
@@ -106,20 +113,95 @@ object AppUpdateManager {
      */
     fun configureTls(config: SwonalTlsConfig) {
         tlsConfigRef = config
-        cachedClient = null
+        cachedExternalClient = null
     }
 
-    private fun getHttpClient(): OkHttpClient {
-        cachedClient?.let { return it }
+    /**
+     * Hardened external HTTP client for GitHub API, checksum manifests, and release asset downloads:
+     * resolves hosts via [UrlSecurity.createSafeDns] (blocking loopback/link-local/unspecified IPs)
+     * and disables automatic redirects so every redirect hop is allowlist-checked before connecting.
+     */
+    private fun getExternalHttpClient(): OkHttpClient {
+        cachedExternalClient?.let { return it }
         val builder = OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
+            .dns(UrlSecurity.createSafeDns(allowLoopback = false))
+            .followRedirects(false)
+            .followSslRedirects(false)
         tlsConfigRef?.let { tls ->
             builder.sslSocketFactory(tls.sslSocketFactory, tls.trustManager)
         }
-        return builder.build().also { cachedClient = it }
+        return builder.build().also { cachedExternalClient = it }
+    }
+
+    /** Loopback-only HTTP client for local `tonal-daemon` maintenance lock calls. */
+    private fun getDaemonHttpClient(): OkHttpClient {
+        cachedDaemonClient?.let { return it }
+        return OkHttpClient.Builder()
+            .connectTimeout(5, TimeUnit.SECONDS)
+            .readTimeout(10, TimeUnit.SECONDS)
+            .dns(UrlSecurity.createSafeDns(allowLoopback = true))
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+            .also { cachedDaemonClient = it }
+    }
+
+    /**
+     * Execute a GET request while manually following up to [MAX_REDIRECTS] redirects,
+     * validating both the initial URL and every `Location` target via [isUrlAllowed]
+     * BEFORE connecting to the next hop.
+     */
+    @Throws(IOException::class)
+    internal fun executeWithValidatedRedirects(
+        initialUrl: String,
+        userAgent: String,
+        acceptHeader: String? = null,
+        client: OkHttpClient = getExternalHttpClient(),
+        isUrlAllowed: (String) -> Boolean
+    ): Response {
+        var currentUrl = initialUrl.trim()
+        if (!isUrlAllowed(currentUrl)) {
+            throw IOException("Blocked untrusted URL")
+        }
+
+        for (hop in 0..MAX_REDIRECTS) {
+            val reqBuilder = Request.Builder()
+                .url(currentUrl)
+                .header("User-Agent", userAgent)
+                .get()
+            if (!acceptHeader.isNullOrBlank()) {
+                reqBuilder.header("Accept", acceptHeader)
+            }
+            val resp = client.newCall(reqBuilder.build()).execute()
+            val code = resp.code
+            val isRedirect = code == 301 || code == 302 || code == 303 || code == 307 || code == 308
+            if (!isRedirect) {
+                return resp
+            }
+
+            val location = resp.header("Location")?.trim()
+            val resolved = if (!location.isNullOrBlank()) {
+                resp.request.url.resolve(location)?.toString()
+            } else {
+                null
+            }
+            resp.close()
+
+            if (resolved.isNullOrBlank()) {
+                throw IOException("Redirect response (HTTP $code) missing valid Location header")
+            }
+            if (!isUrlAllowed(resolved)) {
+                throw IOException("Blocked redirect to untrusted host")
+            }
+            if (hop == MAX_REDIRECTS) {
+                throw IOException("Too many redirects (>$MAX_REDIRECTS)")
+            }
+            currentUrl = resolved
+        }
+
+        throw IOException("Too many redirects (>$MAX_REDIRECTS)")
     }
 
     @Volatile
@@ -145,7 +227,7 @@ object AppUpdateManager {
             .post(body)
             .build()
         runCatching {
-            getHttpClient().newCall(req).execute().use { it.isSuccessful }
+            getDaemonHttpClient().newCall(req).execute().use { it.isSuccessful }
         }.getOrDefault(false)
     }
 
@@ -154,14 +236,12 @@ object AppUpdateManager {
         releaseApiUrl: String = DEFAULT_LATEST_RELEASE_URL
     ): UpdateCheckResult = withContext(Dispatchers.IO) {
         try {
-            val req = Request.Builder()
-                .url(releaseApiUrl)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "SwonalKiosk/$currentVersion")
-                .get()
-                .build()
-
-            getHttpClient().newCall(req).execute().use { resp ->
+            executeWithValidatedRedirects(
+                initialUrl = releaseApiUrl,
+                userAgent = "SwonalKiosk/$currentVersion",
+                acceptHeader = "application/vnd.github+json",
+                isUrlAllowed = ::isAllowedReleaseApiUrl
+            ).use { resp ->
                 if (!resp.isSuccessful) {
                     return@withContext UpdateCheckResult.Error("Update server returned HTTP ${resp.code}")
                 }
@@ -180,14 +260,20 @@ object AppUpdateManager {
         }
     }
 
+    private fun JsonElement?.stringOrNull(): String? =
+        (this as? JsonPrimitive)?.contentOrNull
+
+    private fun JsonElement?.longOrNullSafe(): Long? =
+        (this as? JsonPrimitive)?.longOrNull
+
     /**
      * Parse a GitHub Release JSON payload and select the full APK plus an optional matching
      * `BSDIFF40` delta asset (`swonal-kiosk-delta-from-v<currentVersion>.bsdiff`) and checksum manifest.
      */
     internal fun parseReleaseUpdate(rawJson: String, currentVersion: String): UpdateCheckResult {
-        val obj = runCatching { json.parseToJsonElement(rawJson).jsonObject }.getOrNull()
+        val obj = runCatching { json.parseToJsonElement(rawJson) as? JsonObject }.getOrNull()
             ?: return UpdateCheckResult.Error("Invalid release response payload")
-        val tag = obj["tag_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val tag = obj["tag_name"].stringOrNull()?.trim().orEmpty()
         if (tag.isBlank()) {
             return UpdateCheckResult.Error("Release response missing tag_name")
         }
@@ -196,23 +282,21 @@ object AppUpdateManager {
             return UpdateCheckResult.UpToDate(currentVersion)
         }
 
-        val assets = obj["assets"]?.jsonArray.orEmpty().mapNotNull {
-            runCatching { it.jsonObject }.getOrNull()
-        }
+        val assets = (obj["assets"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
         val apkAsset = assets.firstOrNull { asset ->
-            val name = asset["name"]?.jsonPrimitive?.contentOrNull?.lowercase(Locale.US).orEmpty()
+            val name = asset["name"].stringOrNull()?.lowercase(Locale.US).orEmpty()
             name.endsWith(".apk")
         } ?: return UpdateCheckResult.Error("Release $tag has no APK asset yet")
 
-        val downloadUrl = apkAsset["browser_download_url"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val downloadUrl = apkAsset["browser_download_url"].stringOrNull().orEmpty()
         if (!isAllowedDownloadUrl(downloadUrl)) {
             return UpdateCheckResult.Error("Blocked untrusted APK download host")
         }
 
-        val sizeBytes = apkAsset["size"]?.jsonPrimitive?.longOrNull ?: 0L
-        val title = obj["name"]?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() } ?: "Swonal $tag"
-        val body = obj["body"]?.jsonPrimitive?.contentOrNull.orEmpty()
-        val publishedAt = obj["published_at"]?.jsonPrimitive?.contentOrNull.orEmpty()
+        val sizeBytes = apkAsset["size"].longOrNullSafe() ?: 0L
+        val title = obj["name"].stringOrNull()?.takeIf { it.isNotBlank() } ?: "Swonal $tag"
+        val body = obj["body"].stringOrNull().orEmpty()
+        val publishedAt = obj["published_at"].stringOrNull().orEmpty()
 
         // Look for an incremental BSDIFF40 delta patch built from the currently installed version
         val normalizedCurrent = normalizeVersion(currentVersion)
@@ -221,12 +305,12 @@ object AppUpdateManager {
             "swonal-kiosk-delta-from-$normalizedCurrent.bsdiff".lowercase(Locale.US)
         )
         val deltaAsset = assets.firstOrNull { asset ->
-            val name = asset["name"]?.jsonPrimitive?.contentOrNull?.lowercase(Locale.US).orEmpty()
+            val name = asset["name"].stringOrNull()?.lowercase(Locale.US).orEmpty()
             name in expectedDeltaNames
         }
-        val candidateDeltaUrl = deltaAsset?.get("browser_download_url")?.jsonPrimitive?.contentOrNull.orEmpty()
-        val candidateDeltaSize = deltaAsset?.get("size")?.jsonPrimitive?.longOrNull ?: 0L
-        val candidateDeltaName = deltaAsset?.get("name")?.jsonPrimitive?.contentOrNull
+        val candidateDeltaUrl = deltaAsset?.get("browser_download_url").stringOrNull().orEmpty()
+        val candidateDeltaSize = deltaAsset?.get("size").longOrNullSafe() ?: 0L
+        val candidateDeltaName = deltaAsset?.get("name").stringOrNull()
         val useDelta = candidateDeltaUrl.isNotBlank() &&
             isAllowedDownloadUrl(candidateDeltaUrl) &&
             candidateDeltaSize > 0L &&
@@ -234,10 +318,10 @@ object AppUpdateManager {
 
         // Look for optional SHA-256 checksum manifest
         val manifestAsset = assets.firstOrNull { asset ->
-            val name = asset["name"]?.jsonPrimitive?.contentOrNull?.lowercase(Locale.US).orEmpty()
+            val name = asset["name"].stringOrNull()?.lowercase(Locale.US).orEmpty()
             name == CHECKSUM_MANIFEST_ASSET
         }
-        val manifestUrl = manifestAsset?.get("browser_download_url")?.jsonPrimitive?.contentOrNull
+        val manifestUrl = manifestAsset?.get("browser_download_url").stringOrNull()
             ?.takeIf { isAllowedDownloadUrl(it) }
 
         val info = AppUpdateInfo(
@@ -259,15 +343,15 @@ object AppUpdateManager {
 
     internal fun parseChecksumManifest(rawJson: String): UpdateChecksums? {
         return runCatching {
-            val obj = json.parseToJsonElement(rawJson).jsonObject
+            val obj = json.parseToJsonElement(rawJson) as? JsonObject ?: return null
             UpdateChecksums(
-                fullSha256 = obj["fullSha256"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() },
-                fullSizeBytes = obj["fullSizeBytes"]?.jsonPrimitive?.longOrNull ?: 0L,
-                patchFromVersion = obj["patchFromVersion"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() },
-                patchFromSha256 = obj["patchFromSha256"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() },
-                patchAssetName = obj["patchAssetName"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() },
-                patchSha256 = obj["patchSha256"]?.jsonPrimitive?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() },
-                patchSizeBytes = obj["patchSizeBytes"]?.jsonPrimitive?.longOrNull ?: 0L
+                fullSha256 = obj["fullSha256"].stringOrNull()?.trim()?.takeIf { it.isNotEmpty() },
+                fullSizeBytes = obj["fullSizeBytes"].longOrNullSafe() ?: 0L,
+                patchFromVersion = obj["patchFromVersion"].stringOrNull()?.trim()?.takeIf { it.isNotEmpty() },
+                patchFromSha256 = obj["patchFromSha256"].stringOrNull()?.trim()?.takeIf { it.isNotEmpty() },
+                patchAssetName = obj["patchAssetName"].stringOrNull()?.trim()?.takeIf { it.isNotEmpty() },
+                patchSha256 = obj["patchSha256"].stringOrNull()?.trim()?.takeIf { it.isNotEmpty() },
+                patchSizeBytes = obj["patchSizeBytes"].longOrNullSafe() ?: 0L
             )
         }.getOrNull()
     }
@@ -275,14 +359,12 @@ object AppUpdateManager {
     private fun fetchChecksumManifest(manifestUrl: String): UpdateChecksums? {
         if (!isAllowedDownloadUrl(manifestUrl)) return null
         return runCatching {
-            val req = Request.Builder()
-                .url(manifestUrl)
-                .header("User-Agent", "SwonalKiosk/${BuildConfig.VERSION_NAME}")
-                .get()
-                .build()
-            getHttpClient().newCall(req).execute().use { resp ->
+            executeWithValidatedRedirects(
+                initialUrl = manifestUrl,
+                userAgent = "SwonalKiosk/${BuildConfig.VERSION_NAME}",
+                isUrlAllowed = ::isAllowedDownloadUrl
+            ).use { resp ->
                 if (!resp.isSuccessful) return@use null
-                if (!isAllowedDownloadUrl(resp.request.url.toString())) return@use null
                 val raw = resp.body?.string().orEmpty()
                 if (raw.isBlank()) return@use null
                 parseChecksumManifest(raw)
@@ -301,19 +383,14 @@ object AppUpdateManager {
         if (!isAllowedDownloadUrl(url)) {
             throw IOException("Untrusted download URL")
         }
-        val req = Request.Builder()
-            .url(url)
-            .header("User-Agent", "SwonalKiosk/${BuildConfig.VERSION_NAME}")
-            .get()
-            .build()
 
-        getHttpClient().newCall(req).execute().use { resp ->
+        executeWithValidatedRedirects(
+            initialUrl = url,
+            userAgent = "SwonalKiosk/${BuildConfig.VERSION_NAME}",
+            isUrlAllowed = ::isAllowedDownloadUrl
+        ).use { resp ->
             if (!resp.isSuccessful) {
                 throw IOException("Download failed (HTTP ${resp.code})")
-            }
-            val finalUrl = resp.request.url.toString()
-            if (!isAllowedDownloadUrl(finalUrl)) {
-                throw IOException("Blocked redirect to untrusted host")
             }
             val body = resp.body ?: throw IOException("Empty download body")
             val totalBytes = body.contentLength().takeIf { it > 0L } ?: expectedSizeBytes
@@ -377,14 +454,21 @@ object AppUpdateManager {
         try {
             onProgress(0, "Connecting to GitHub Releases...")
             val checksums = update.checksumManifestUrl?.let { fetchChecksumManifest(it) }
-            val manifestMatchesDelta = checksums != null && (
-                checksums.patchAssetName.isNullOrBlank() ||
-                    checksums.patchAssetName.equals(update.deltaAssetName, ignoreCase = true)
-                )
+            val manifestMatchesDelta = checksums != null &&
+                !checksums.patchAssetName.isNullOrBlank() &&
+                checksums.patchAssetName.equals(update.deltaAssetName, ignoreCase = true)
+            val deltaInputsVerifiable = manifestMatchesDelta &&
+                !checksums?.patchFromSha256.isNullOrBlank() &&
+                !checksums?.patchSha256.isNullOrBlank() &&
+                !checksums?.fullSha256.isNullOrBlank()
 
             var deltaSucceeded = false
             val deltaUrl = update.deltaDownloadUrl
-            if (update.hasDeltaForCurrentVersion && deltaUrl != null && isAllowedDownloadUrl(deltaUrl)) {
+            if (update.hasDeltaForCurrentVersion &&
+                deltaUrl != null &&
+                isAllowedDownloadUrl(deltaUrl) &&
+                deltaInputsVerifiable
+            ) {
                 val baseApk = context.applicationInfo.sourceDir
                     ?.takeIf { it.isNotBlank() }
                     ?.let(::File)
@@ -452,6 +536,11 @@ object AppUpdateManager {
                         Log.i(TAG, "Successfully applied delta patch (${update.deltaSizeBytes} bytes) -> ${tmpFile.length()} byte APK")
                     } catch (e: Exception) {
                         Log.w(TAG, "Delta update failed (${e.message}); falling back to full APK download")
+                        runCatching { patchFile.delete() }
+                        runCatching { tmpFile.delete() }
+                        onProgress(0, "Delta patch unavailable — downloading full APK...")
+                    } catch (e: LinkageError) {
+                        Log.w(TAG, "Delta update linkage error (${e.message}); falling back to full APK download")
                         runCatching { patchFile.delete() }
                         runCatching { tmpFile.delete() }
                         onProgress(0, "Delta patch unavailable — downloading full APK...")
@@ -626,6 +715,16 @@ object AppUpdateManager {
             host == "objects.githubusercontent.com" ||
             host == "release-assets.githubusercontent.com" ||
             host.endsWith(".githubusercontent.com")
+    }
+
+    /**
+     * Strict allowlist for GitHub Releases API metadata requests.
+     */
+    fun isAllowedReleaseApiUrl(url: String): Boolean {
+        val parsed = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        if (!parsed.scheme.equals("https", ignoreCase = true)) return false
+        val host = parsed.host?.lowercase(Locale.US).orEmpty()
+        return host == "api.github.com" || isAllowedDownloadUrl(url)
     }
 
     /**

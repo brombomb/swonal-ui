@@ -9,13 +9,16 @@ import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import com.swonal.kiosk.BuildConfig
 import com.swonal.kiosk.net.AppUpdateInfo
 import com.swonal.kiosk.net.AppUpdateManager
 import com.swonal.kiosk.net.UpdateInstallResult
 import com.swonal.kiosk.theme.SwonalFonts
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -31,6 +34,7 @@ class UpdateDialog : BaseSwonalDialog() {
 
     private var updateInfo: AppUpdateInfo? = null
     private var installing = false
+    private var installJob: Job? = null
 
     override fun onCreateView(
         inflater: LayoutInflater,
@@ -169,6 +173,23 @@ class UpdateDialog : BaseSwonalDialog() {
         root.addView(statusText)
         root.addView(progressBar)
 
+        // Always-reachable emergency WEIGHT OFF control shown while the dialog is non-cancelable
+        // during installation (works unconditionally even when telemetry is stale or disconnected).
+        val emergencyWeightOffBtn = makePillButton("WEIGHT OFF") {
+            repo.disableWeight()
+            dismissForSafety()
+        }.apply {
+            textSize = 14f
+            typeface = SwonalFonts.interExtraBold(requireContext())
+            setTextColor(p.criticalText)
+            background = p.criticalBannerDrawable(d, 12f, interactive = true)
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(48)
+            ).apply { topMargin = dp(10) }
+        }
+
         // Action Buttons
         val btnRow = LinearLayout(requireContext()).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -183,7 +204,7 @@ class UpdateDialog : BaseSwonalDialog() {
                 dismiss()
             }
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1f).apply { marginEnd = dp(8) }
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1f).apply { marginEnd = dp(8) }
         }
 
         lateinit var installBtn: TextView
@@ -195,6 +216,7 @@ class UpdateDialog : BaseSwonalDialog() {
                     "Disengage weight before installing updates",
                     Toast.LENGTH_LONG
                 ).show()
+                dismissForSafety()
                 return@makeAccentButton
             }
             installing = true
@@ -205,8 +227,9 @@ class UpdateDialog : BaseSwonalDialog() {
             installBtn.text = "Updating..."
             statusText.visibility = View.VISIBLE
             progressBar.visibility = View.VISIBLE
+            emergencyWeightOffBtn.visibility = View.VISIBLE
 
-            viewLifecycleOwner.lifecycleScope.launch {
+            installJob = viewLifecycleOwner.lifecycleScope.launch {
                 val result = AppUpdateManager.downloadAndInstall(
                     context = requireContext().applicationContext,
                     update = info,
@@ -229,11 +252,13 @@ class UpdateDialog : BaseSwonalDialog() {
                         is UpdateInstallResult.FallbackInstallerLaunched -> {
                             installing = false
                             isCancelable = true
+                            emergencyWeightOffBtn.visibility = View.GONE
                             dismiss()
                         }
                         is UpdateInstallResult.Failed -> {
                             installing = false
                             isCancelable = true
+                            emergencyWeightOffBtn.visibility = View.GONE
                             laterBtn.isEnabled = true
                             laterBtn.alpha = 1f
                             installBtn.isEnabled = true
@@ -245,16 +270,69 @@ class UpdateDialog : BaseSwonalDialog() {
                 }
             }
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(0, dp(42), 1.4f)
+            layoutParams = LinearLayout.LayoutParams(0, dp(48), 1.4f)
         }
 
         btnRow.addView(laterBtn)
         btnRow.addView(installBtn)
         root.addView(btnRow)
+        root.addView(emergencyWeightOffBtn)
         return root
     }
 
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        if (dismissIfWeightEngaged()) return
+
+        // Hardware safety invariant: observe both UI telemetry and direct local daemon telemetry
+        // so UpdateDialog (even while non-cancelable during install) never obscures WEIGHT OFF.
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                launch {
+                    repo.telemetryFlow.collect { frame ->
+                        if (frame.weightEnabled || repo.isWeightCurrentlyEngaged()) {
+                            dismissIfWeightEngaged(force = true)
+                        }
+                    }
+                }
+                launch {
+                    repo.localDaemon.localTelemetry.collect { frame ->
+                        if (frame.weightEnabled || repo.isWeightCurrentlyEngaged()) {
+                            dismissIfWeightEngaged(force = true)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        dismissIfWeightEngaged()
+    }
+
+    private fun dismissIfWeightEngaged(force: Boolean = false): Boolean {
+        if (!force && !repo.isWeightCurrentlyEngaged()) return false
+        dismissForSafety()
+        return true
+    }
+
+    private fun dismissForSafety() {
+        installJob?.cancel()
+        installJob = null
+        installing = false
+        isCancelable = true
+        if (isAdded) {
+            if (parentFragmentManager.fragments.any { it is AppSettingsDialog }) {
+                parentFragmentManager.setFragmentResult(RESULT_KEY_SAFETY_DISMISSED, Bundle.EMPTY)
+            }
+            dismissAllowingStateLoss()
+        }
+    }
+
     companion object {
+        const val RESULT_KEY_SAFETY_DISMISSED = "update_dialog_safety_dismissed"
+
         fun newInstance(info: AppUpdateInfo? = null): UpdateDialog {
             return UpdateDialog().apply { updateInfo = info }
         }

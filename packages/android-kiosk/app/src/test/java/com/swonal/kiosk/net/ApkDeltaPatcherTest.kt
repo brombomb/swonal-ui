@@ -1,5 +1,8 @@
 package com.swonal.kiosk.net
 
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
 import org.apache.commons.compress.compressors.bzip2.BZip2CompressorOutputStream
 import org.junit.jupiter.api.Assertions.assertArrayEquals
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -263,6 +266,96 @@ class ApkDeltaPatcherTest {
         assertEquals("cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc", parsed.patchSha256)
         assertEquals("swonal-kiosk-delta-from-v2.16.1.bsdiff", parsed.patchAssetName)
         assertEquals(3145728L, parsed.patchSizeBytes)
+    }
+
+    @Test
+    fun `applyPatch rejects truncated BZip2 footer in extra section`() {
+        val baseBytes = "base-payload-0123456789".toByteArray()
+        val extraBytes = "extra-payload-abcdef".toByteArray()
+        val patchBytes = buildBsdiff40Patch(
+            newSize = (baseBytes.size + extraBytes.size).toLong(),
+            controls = listOf(Triple(baseBytes.size.toLong(), extraBytes.size.toLong(), 0L)),
+            diffData = ByteArray(baseBytes.size),
+            extraData = extraBytes
+        )
+        // Truncate the last 4 bytes of the extra BZip2 stream (its end-of-stream CRC footer).
+        val truncatedPatch = patchBytes.copyOf(patchBytes.size - 4)
+
+        val baseFile = tempDir.resolve("base-trunc.apk").toFile().apply { writeBytes(baseBytes) }
+        val patchFile = tempDir.resolve("trunc.bsdiff").toFile().apply { writeBytes(truncatedPatch) }
+        val outFile = tempDir.resolve("out-trunc.apk").toFile()
+
+        assertThrows(IOException::class.java) {
+            ApkDeltaPatcher.applyPatch(baseFile, patchFile, outFile)
+        }
+    }
+
+    @Test
+    fun `parseReleaseUpdate tolerates malformed optional delta metadata and keeps full APK`() {
+        val releaseJson = """
+            {
+              "tag_name": "v2.17.0",
+              "name": "Swonal v2.17.0",
+              "body": "- Release",
+              "published_at": "2026-12-05T20:00:00Z",
+              "assets": [
+                {
+                  "name": "swonal-kiosk-v2.17.0.apk",
+                  "size": 10000000,
+                  "browser_download_url": "https://github.com/brombomb/swonal-ui/releases/download/v2.17.0/swonal-kiosk-v2.17.0.apk"
+                },
+                {
+                  "name": "swonal-kiosk-delta-from-v2.16.1.bsdiff",
+                  "size": {},
+                  "browser_download_url": "https://github.com/brombomb/swonal-ui/releases/download/v2.17.0/swonal-kiosk-delta-from-v2.16.1.bsdiff"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val result = AppUpdateManager.parseReleaseUpdate(releaseJson, currentVersion = "2.16.1")
+        assertTrue(result is UpdateCheckResult.UpdateAvailable)
+        val info = (result as UpdateCheckResult.UpdateAvailable).info
+        assertFalse(info.hasDeltaForCurrentVersion)
+        assertNull(info.deltaDownloadUrl)
+        assertEquals(10_000_000L, info.apkSizeBytes)
+    }
+
+    @Test
+    fun `executeWithValidatedRedirects blocks untrusted redirect before connecting`() {
+        val allowedServer = MockWebServer()
+        val evilServer = MockWebServer()
+        allowedServer.start()
+        evilServer.start()
+        try {
+            val allowedStartUrl = allowedServer.url("/release.apk").toString()
+            val evilTargetUrl = evilServer.url("/steal").toString()
+            allowedServer.enqueue(
+                MockResponse()
+                    .setResponseCode(302)
+                    .addHeader("Location", evilTargetUrl)
+            )
+            evilServer.enqueue(MockResponse().setResponseCode(200).setBody("evil"))
+
+            val testClient = OkHttpClient.Builder()
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build()
+
+            assertThrows(IOException::class.java) {
+                AppUpdateManager.executeWithValidatedRedirects(
+                    initialUrl = allowedStartUrl,
+                    userAgent = "SwonalTest",
+                    client = testClient,
+                    isUrlAllowed = { url -> url == allowedStartUrl }
+                ).close()
+            }
+            // Crucially, evilServer must never receive a connection!
+            assertEquals(0, evilServer.requestCount)
+        } finally {
+            allowedServer.shutdown()
+            evilServer.shutdown()
+        }
     }
 
     private fun buildBsdiff40Patch(

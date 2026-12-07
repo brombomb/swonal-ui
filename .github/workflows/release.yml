@@ -225,7 +225,9 @@ jobs:
           RELEASE_TAG: ${{ needs.release-please.outputs.tag_name || github.ref_name }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq bsdiff
+          if ! command -v bsdiff >/dev/null 2>&1 || ! command -v bspatch >/dev/null 2>&1; then
+            (sudo apt-get update -qq && sudo apt-get install -y -qq bsdiff) || echo "::warning::Could not install bsdiff; continuing with full APK and checksum manifest only."
+          fi
           python3 - <<'PY'
           import hashlib, json, os, shutil, subprocess, tempfile
 
@@ -256,106 +258,107 @@ jobs:
 
           tmp_dir = tempfile.mkdtemp(prefix="swonal-delta-")
           try:
-              res = subprocess.run(
-                  ["gh", "api", f"repos/{repo}/releases?per_page=15"],
-                  capture_output=True,
-                  text=True,
-                  check=False,
-              )
-              if res.returncode != 0:
-                  print(f"::warning::Could not list previous releases ({res.stderr.strip()}); skipping delta patch.")
+              if not (shutil.which("bsdiff") and shutil.which("bspatch")):
+                  print("::warning::bsdiff/bspatch not available; skipping delta patch.")
               else:
-                  releases = json.loads(res.stdout or "[]")
-                  prev_tag = None
-                  prev_asset_name = None
-                  for rel in releases:
-                      if rel.get("draft"):
-                          continue
-                      rel_tag = (rel.get("tag_name") or "").strip()
-                      if not rel_tag or rel_tag == tag:
-                          continue
-                      if not is_prerelease and rel.get("prerelease"):
-                          continue
-                      for asset in rel.get("assets") or []:
-                          name = (asset.get("name") or "").strip()
-                          if name.lower().endswith(".apk"):
-                              prev_tag = rel_tag
-                              prev_asset_name = name
-                              break
-                      if prev_tag:
-                          break
-
-                  if not prev_tag or not prev_asset_name:
-                      print("No previous release with an APK asset found; skipping delta patch.")
+                  res = subprocess.run(
+                      ["gh", "api", f"repos/{repo}/releases?per_page=15"],
+                      capture_output=True,
+                      text=True,
+                      check=False,
+                  )
+                  if res.returncode != 0:
+                      print(f"::warning::Could not list previous releases ({res.stderr.strip()}); skipping delta patch.")
                   else:
-                      print(f"Fetching previous release APK {prev_tag}/{prev_asset_name} for delta generation...")
-                      dl = subprocess.run(
-                          [
-                              "gh", "release", "download", prev_tag,
-                              "--repo", repo,
-                              "--pattern", prev_asset_name,
-                              "--dir", tmp_dir,
-                              "--clobber",
-                          ],
-                          capture_output=True,
-                          text=True,
-                          check=False,
-                      )
-                      prev_apk_path = os.path.join(tmp_dir, prev_asset_name)
-                      if dl.returncode != 0 or not os.path.isfile(prev_apk_path):
-                          print(f"::warning::Failed to download previous APK ({dl.stderr.strip()}); skipping delta patch.")
+                      releases = json.loads(res.stdout or "[]")
+                      prev_tag = None
+                      prev_asset_name = None
+                      for rel in releases:
+                          if rel.get("draft"):
+                              continue
+                          rel_tag = (rel.get("tag_name") or "").strip()
+                          if not rel_tag or rel_tag == tag:
+                              continue
+                          if not is_prerelease and rel.get("prerelease"):
+                              continue
+                          for asset in rel.get("assets") or []:
+                              name = (asset.get("name") or "").strip()
+                              if name.lower().endswith(".apk"):
+                                  prev_tag = rel_tag
+                                  prev_asset_name = name
+                                  break
+                          if prev_tag:
+                              break
+
+                      if not prev_tag or not prev_asset_name:
+                          print("No previous release with an APK asset found; skipping delta patch.")
                       else:
-                          prev_sha256 = sha256_file(prev_apk_path)
-                          patch_name = f"swonal-kiosk-delta-from-{prev_tag}.bsdiff"
-                          patch_path = os.path.join("release-artifacts", patch_name)
-                          print(f"Generating BSDIFF40 delta {patch_name}...")
-                          diff_res = subprocess.run(
-                              ["bsdiff", prev_apk_path, new_apk_path, patch_path],
+                          print(f"Fetching previous release APK {prev_tag}/{prev_asset_name} for delta generation...")
+                          dl = subprocess.run(
+                              [
+                                  "gh", "release", "download", prev_tag,
+                                  "--repo", repo,
+                                  "--pattern", prev_asset_name,
+                                  "--dir", tmp_dir,
+                                  "--clobber",
+                              ],
                               capture_output=True,
                               text=True,
                               check=False,
                           )
-                          if diff_res.returncode != 0 or not os.path.isfile(patch_path):
-                              print(f"::warning::bsdiff failed ({diff_res.stderr.strip()}); skipping delta patch.")
-                              if os.path.exists(patch_path):
-                                  os.remove(patch_path)
+                          prev_apk_path = os.path.join(tmp_dir, prev_asset_name)
+                          if dl.returncode != 0 or not os.path.isfile(prev_apk_path):
+                              print(f"::warning::Failed to download previous APK ({dl.stderr.strip()}); skipping delta patch.")
                           else:
-                              patch_size = os.path.getsize(patch_path)
-                              if patch_size >= full_size:
-                                  print(
-                                      f"Delta patch ({patch_size} bytes) is not smaller than full APK ({full_size} bytes); omitting delta."
-                                  )
-                                  os.remove(patch_path)
+                              prev_sha256 = sha256_file(prev_apk_path)
+                              patch_name = f"swonal-kiosk-delta-from-{prev_tag}.bsdiff"
+                              staged_patch_path = os.path.join(tmp_dir, patch_name)
+                              final_patch_path = os.path.join("release-artifacts", patch_name)
+                              print(f"Generating BSDIFF40 delta {patch_name}...")
+                              diff_res = subprocess.run(
+                                  ["bsdiff", prev_apk_path, new_apk_path, staged_patch_path],
+                                  capture_output=True,
+                                  text=True,
+                                  check=False,
+                              )
+                              if diff_res.returncode != 0 or not os.path.isfile(staged_patch_path):
+                                  print(f"::warning::bsdiff failed ({diff_res.stderr.strip()}); skipping delta patch.")
                               else:
-                                  reconstructed = os.path.join(tmp_dir, "reconstructed.apk")
-                                  verify_res = subprocess.run(
-                                      ["bspatch", prev_apk_path, reconstructed, patch_path],
-                                      capture_output=True,
-                                      text=True,
-                                      check=False,
-                                  )
-                                  reconstructed_sha = sha256_file(reconstructed) if (
-                                      verify_res.returncode == 0 and os.path.isfile(reconstructed)
-                                  ) else ""
-                                  if reconstructed_sha != full_sha256:
-                                      print("::warning::Delta round-trip verification failed; omitting delta.")
-                                      os.remove(patch_path)
-                                  else:
-                                      patch_sha256 = sha256_file(patch_path)
-                                      savings_pct = (1.0 - (patch_size / float(full_size))) * 100.0
+                                  patch_size = os.path.getsize(staged_patch_path)
+                                  if patch_size >= full_size:
                                       print(
-                                          f"Verified delta patch {patch_name}: "
-                                          f"{patch_size / (1024 * 1024):.1f} MB vs {full_size / (1024 * 1024):.1f} MB full "
-                                          f"({savings_pct:.1f}% smaller)."
+                                          f"Delta patch ({patch_size} bytes) is not smaller than full APK ({full_size} bytes); omitting delta."
                                       )
-                                      manifest.update({
-                                          "patchFromVersion": prev_tag.lstrip("vV"),
-                                          "patchFromTag": prev_tag,
-                                          "patchFromSha256": prev_sha256,
-                                          "patchAssetName": patch_name,
-                                          "patchSha256": patch_sha256,
-                                          "patchSizeBytes": patch_size,
-                                      })
+                                  else:
+                                      reconstructed = os.path.join(tmp_dir, "reconstructed.apk")
+                                      verify_res = subprocess.run(
+                                          ["bspatch", prev_apk_path, reconstructed, staged_patch_path],
+                                          capture_output=True,
+                                          text=True,
+                                          check=False,
+                                      )
+                                      reconstructed_sha = sha256_file(reconstructed) if (
+                                          verify_res.returncode == 0 and os.path.isfile(reconstructed)
+                                      ) else ""
+                                      if reconstructed_sha != full_sha256:
+                                          print("::warning::Delta round-trip verification failed; omitting delta.")
+                                      else:
+                                          patch_sha256 = sha256_file(staged_patch_path)
+                                          shutil.move(staged_patch_path, final_patch_path)
+                                          savings_pct = (1.0 - (patch_size / float(full_size))) * 100.0
+                                          print(
+                                              f"Verified delta patch {patch_name}: "
+                                              f"{patch_size / (1024 * 1024):.1f} MB vs {full_size / (1024 * 1024):.1f} MB full "
+                                              f"({savings_pct:.1f}% smaller)."
+                                          )
+                                          manifest.update({
+                                              "patchFromVersion": prev_tag.lstrip("vV"),
+                                              "patchFromTag": prev_tag,
+                                              "patchFromSha256": prev_sha256,
+                                              "patchAssetName": patch_name,
+                                              "patchSha256": patch_sha256,
+                                              "patchSizeBytes": patch_size,
+                                          })
           except Exception as exc:
               print(f"::warning::Unexpected error during delta generation ({exc}); continuing with full APK only.")
           finally:

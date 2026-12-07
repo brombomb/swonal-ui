@@ -104,15 +104,9 @@ object ApkDeltaPatcher {
         val digest = MessageDigest.getInstance("SHA-256")
 
         RandomAccessFile(baseFile, "r").use { oldRaf ->
-            BZip2CompressorInputStream(
-                BufferedInputStream(FileSliceInputStream(patchFile, HEADER_SIZE, ctrlLen), BUFFER_SIZE)
-            ).use { ctrlStream ->
-                BZip2CompressorInputStream(
-                    BufferedInputStream(FileSliceInputStream(patchFile, diffStart, diffLen), BUFFER_SIZE)
-                ).use { diffStream ->
-                    BZip2CompressorInputStream(
-                        BufferedInputStream(FileSliceInputStream(patchFile, extraStart, extraLen), BUFFER_SIZE)
-                    ).use { extraStream ->
+            openBzip2Section(patchFile, HEADER_SIZE, ctrlLen).use { ctrlStream ->
+                openBzip2Section(patchFile, diffStart, diffLen).use { diffStream ->
+                    openBzip2Section(patchFile, extraStart, extraLen).use { extraStream ->
                         BufferedOutputStream(FileOutputStream(outputFile), BUFFER_SIZE).use { outStream ->
                             val ctrlBuf = ByteArray(24)
                             val diffBuf = ByteArray(BUFFER_SIZE)
@@ -185,6 +179,15 @@ object ApkDeltaPatcher {
 
                                 // 3. Adjust oldFile position
                                 oldPos += seekDelta
+                            }
+
+                            // Read past the end of each BZip2 stream so the decoder verifies the
+                            // final block CRC and stream footer rather than silently accepting
+                            // truncated or corrupted trailers.
+                            for (stream in listOf(ctrlStream, diffStream, extraStream)) {
+                                if (stream.read() != -1) {
+                                    throw IOException("BSDIFF40 section did not end cleanly")
+                                }
                             }
 
                             outStream.flush()
@@ -264,6 +267,17 @@ object ApkDeltaPatcher {
             return pct
         }
         return lastReportedPct
+    }
+
+    @Throws(IOException::class)
+    private fun openBzip2Section(file: File, start: Long, length: Long): BZip2CompressorInputStream {
+        val slice = FileSliceInputStream(file, start, length)
+        return try {
+            BZip2CompressorInputStream(BufferedInputStream(slice, BUFFER_SIZE))
+        } catch (e: Throwable) {
+            runCatching { slice.close() }
+            throw e
+        }
     }
 
     @Throws(IOException::class)
