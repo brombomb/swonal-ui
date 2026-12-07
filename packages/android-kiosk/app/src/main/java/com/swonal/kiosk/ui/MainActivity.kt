@@ -18,6 +18,9 @@ import android.view.ViewGroup
 import android.view.ViewOutlineProvider
 import android.view.WindowManager
 import android.widget.LinearLayout
+import android.widget.PopupWindow
+import android.widget.ScrollView
+import com.swonal.kiosk.model.User
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
@@ -72,7 +75,6 @@ import com.swonal.kiosk.ui.dialogs.CompanionQrDialog
 import com.swonal.kiosk.ui.dialogs.DiagnosticsDialog
 import com.swonal.kiosk.ui.dialogs.MusicPickerDialog
 import com.swonal.kiosk.ui.dialogs.PostWorkoutSummaryDialog
-import com.swonal.kiosk.ui.dialogs.ProfileStyleDialog
 import com.swonal.kiosk.ui.dialogs.RepCountDialog
 import com.swonal.kiosk.ui.dialogs.showRepPromptClosedNotice
 import com.swonal.kiosk.ui.dialogs.SafetyDisclaimerDialog
@@ -106,6 +108,7 @@ class MainActivity : AppCompatActivity() {
      */
     private var workoutSummaries = SummaryQueue<KioskEffect.ShowWorkoutSummary>()
     private var lastPaletteKey: String = ""
+    private var profileMenu: PopupWindow? = null
     private var lastUsersKey: String = ""
     private var lastMediaUrl: String? = null
     private var lastAlbumArtUrl: String? = null
@@ -160,6 +163,7 @@ class MainActivity : AppCompatActivity() {
     /** Startup release of a stale daemon maintenance lock; a power action waits for it before locking. */
     private var startupLockReleaseJob: kotlinx.coroutines.Job? = null
     private var pendingAutoUpdateInfo: com.swonal.kiosk.net.AppUpdateInfo? = null
+    private var stockHandoffInProgress: Boolean = false
     private var lastObservedWeightEngaged: Boolean = false
     private var lastObservedAuthRequired: Boolean = false
 
@@ -341,6 +345,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        profileMenu?.dismiss()
         super.onStop()
         app.repository.markUiHeartbeat(false)
         // Physical safety: disengage live resistance if user switches away from kiosk
@@ -690,7 +695,19 @@ class MainActivity : AppCompatActivity() {
         val repo = app.repository
 
         // Top Bar Controls
-        binding.btnPartnerMode.setOnClickListener { repo.togglePartnerMode() }
+        binding.btnPartnerMode.setOnClickListener { anchor ->
+            val ui = repo.uiStateFlow.value
+            if (ui.sessionState.partnerModeEnabled) {
+                repo.setPartnerMode(false)
+            } else if (ui.users.size > 2) {
+                val activeId = ui.activeUser?.id ?: return@setOnClickListener
+                showProfileMenu(anchor, ui.users.filter { it.id != activeId }, null) { partner ->
+                    repo.setPartnerMode(true, partner.id, activeId)
+                }
+            } else {
+                repo.setPartnerMode(true)
+            }
+        }
         binding.btnCompanionQr.setOnClickListener {
             showDialogOnce("qr") { CompanionQrDialog() }
         }
@@ -705,44 +722,16 @@ class MainActivity : AppCompatActivity() {
                 context = this,
                 anchor = anchor,
                 palette = currentPalette,
-                onOpenProfiles = { showDialogOnce("profiles") { ProfileStyleDialog() } },
-                onOpenMenu = { showDialogOnce("app_drawer") { AppDrawerDialog() } },
-                onOpenWebPath = { path, title ->
-                    when (path) {
-                        "/settings" -> showDialogOnce("app_settings") { com.swonal.kiosk.ui.dialogs.AppSettingsDialog() }
-                        "/history" -> com.swonal.kiosk.ui.history.HistoryEntry.show(supportFragmentManager, app)
-                        "/admin" -> showDialogOnce("admin") { com.swonal.kiosk.ui.dialogs.AdminDialog() }
-                        else -> openServerWebPath(path, title)
-                    }
+                developerMode = repo.uiStateFlow.value.developerMode,
+                onOpenApplicationSettings = {
+                    showDialogOnce("app_settings") { com.swonal.kiosk.ui.dialogs.AppSettingsDialog() }
                 },
-                onCheckUpdates = {
-                    Toast.makeText(this, "Checking for updates...", Toast.LENGTH_SHORT).show()
-                    lifecycleScope.launch {
-                        when (val res = com.swonal.kiosk.net.AppUpdateManager.checkForUpdate()) {
-                            is com.swonal.kiosk.net.UpdateCheckResult.UpdateAvailable -> {
-                                showDialogOnce("app_update") {
-                                    com.swonal.kiosk.ui.dialogs.UpdateDialog.newInstance(res.info)
-                                }
-                            }
-                            is com.swonal.kiosk.net.UpdateCheckResult.UpToDate -> {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "Swonal v${res.currentVersion} is up to date ✓",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                            is com.swonal.kiosk.net.UpdateCheckResult.Error -> {
-                                Toast.makeText(
-                                    this@MainActivity,
-                                    "Update check failed: ${res.message}",
-                                    Toast.LENGTH_SHORT
-                                ).show()
-                            }
-                        }
-                    }
-                },
+                onLaunchStockTonal = { launchStockTonalUi() },
                 onOpenBugReport = {
                     showDialogOnce("bug_report") { com.swonal.kiosk.ui.dialogs.BugReportDialog() }
+                },
+                onOpenDeveloperTools = {
+                    showDialogOnce("app_drawer") { AppDrawerDialog() }
                 },
                 onSleep = {
                     lifecycleScope.launch {
@@ -865,8 +854,26 @@ class MainActivity : AppCompatActivity() {
         binding.btnModeSpotter.setOnClickListener { repo.setDynamicMode("spotter") }
         binding.btnModeBurnout.setOnClickListener { repo.setDynamicMode("burnout") }
         binding.btnModeSmartFlex.setOnClickListener { repo.setDynamicMode("smart_flex") }
+        binding.btnModeBellEccentric.setOnClickListener { repo.setDynamicMode("bell_eccentric") }
+        binding.btnModeRevChainsEcc.setOnClickListener { repo.setDynamicMode("reverse_chains_eccentric") }
+        binding.btnModeChainsEcc.setOnClickListener { repo.setDynamicMode("chains_eccentric") }
+        binding.btnModeQuadEcc.setOnClickListener { repo.setDynamicMode("quadratic_eccentric") }
+        binding.btnModePerturbation.setOnClickListener { repo.setDynamicMode("perturbation") }
+        binding.btnModeRevChains.setOnClickListener { repo.setDynamicMode("reverse_chains") }
+        binding.btnModeEccReduction.setOnClickListener { repo.setDynamicMode("eccentric_reduction") }
         binding.btnModifierMinus.setOnClickListener { repo.stepModifierPct(-5) }
         binding.btnModifierPlus.setOnClickListener { repo.stepModifierPct(5) }
+
+        // Heart Rate & Wearables
+        binding.btnHeartRatePill.setOnClickListener {
+            if (repo.isWeightCurrentlyEngaged()) {
+                Toast.makeText(this, "Turn weight off before opening Heart Rate settings", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            showDialogOnce(com.swonal.kiosk.ui.dialogs.HeartRateDialog.TAG) {
+                com.swonal.kiosk.ui.dialogs.HeartRateDialog.newInstance()
+            }
+        }
 
         // Voice Coach
         binding.btnOpenCoachModal.setOnClickListener {
@@ -1033,6 +1040,7 @@ class MainActivity : AppCompatActivity() {
                         renderTelemetryHotPath(frame, repo.uiStateFlow.value)
                         val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
                         if (engagedNow) {
+                            profileMenu?.dismiss()
                             dismissWorkoutSummaryForWeight()
                         } else if (lastObservedWeightEngaged) {
                             if (!app.prefs.hasAcceptedSafetyDisclaimer) {
@@ -1050,6 +1058,7 @@ class MainActivity : AppCompatActivity() {
                     repo.localDaemon.localTelemetry.collect { frame ->
                         val engagedNow = frame.weightEnabled || repo.isWeightCurrentlyEngaged()
                         if (engagedNow) {
+                            profileMenu?.dismiss()
                             dismissWorkoutSummaryForWeight()
                         } else if (lastObservedWeightEngaged) {
                             if (!app.prefs.hasAcceptedSafetyDisclaimer) {
@@ -1075,6 +1084,27 @@ class MainActivity : AppCompatActivity() {
                         .collect { text -> LastTimeLine.render(binding.tvLastTime, text) }
                 }
 
+                // 1d. Live Heart Rate & Wearable status pill (filtered to active lifter)
+                fun visibleHeartRate(live: com.swonal.kiosk.heartrate.HeartRateLiveSnapshot?): com.swonal.kiosk.heartrate.HeartRateLiveSnapshot? {
+                    val activeId = repo.uiStateFlow.value.activeUser?.id
+                    return if (live != null && activeId != null && live.userId != null && live.userId != activeId) null else live
+                }
+                launch {
+                    repo.liveHeartRateFlow.collect { live ->
+                        renderHeartRatePill(visibleHeartRate(live), app.bleHeartRateMonitor.status.value)
+                    }
+                }
+                launch {
+                    app.bleHeartRateMonitor.status.collect { st ->
+                        renderHeartRatePill(visibleHeartRate(repo.liveHeartRateFlow.value), st)
+                    }
+                }
+                launch {
+                    repo.uiStateFlow.map { it.activeUser?.id }.distinctUntilChanged().collect {
+                        renderHeartRatePill(visibleHeartRate(repo.liveHeartRateFlow.value), app.bleHeartRateMonitor.status.value)
+                    }
+                }
+
                 // 2. High-Frequency 30Hz VBT & Symmetry Metrics
                 launch {
                     repo.vbtFlow.collect { vbt ->
@@ -1085,7 +1115,15 @@ class MainActivity : AppCompatActivity() {
                 // 3. Discrete UI / Session / Music / Theme State
                 launch {
                     repo.uiStateFlow.collect { ui ->
-                        renderDiscreteUiState(ui, repo.telemetryFlow.value)
+                        val frame = repo.telemetryFlow.value
+                        renderDiscreteUiState(ui, frame)
+                        renderDynamicModeButtonsIfChanged(
+                            frame.profileMode,
+                            frame.modifierPct,
+                            frame.targetWeightLb,
+                            ui.activeUnit,
+                            ui.experimentalModesEnabled
+                        )
                         if (lastObservedAuthRequired && !ui.authRequired) {
                             if (!app.prefs.hasAcceptedSafetyDisclaimer) {
                                 maybeShowSafetyDisclaimer()
@@ -1168,6 +1206,14 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                 }
+
+                // 6. Weekly streak flame on the active lifter's pill ("Try new History" only): read on IO
+                // when the lifter, week start, logged-set count, local day, time zone or switch changes.
+                launch {
+                    val pills = binding.profilePillsContainer
+                    StreakFlame.streaks(this@MainActivity, pills, repo.localDb, repo.uiStateFlow, repo.setsLoggedFlow, app.prefs)
+                        .collect { shown -> StreakFlame.show(pills, shown, currentPalette) }
+                }
             }
         }
     }
@@ -1234,7 +1280,13 @@ class MainActivity : AppCompatActivity() {
 
         renderArmAlignmentBadgeIfChanged(frame, ui)
         renderAccessoryButtonsIfChanged(frame.accessory)
-        renderDynamicModeButtonsIfChanged(frame.profileMode, frame.modifierPct, frame.targetWeightLb, unit)
+        renderDynamicModeButtonsIfChanged(
+            frame.profileMode,
+            frame.modifierPct,
+            frame.targetWeightLb,
+            unit,
+            ui.experimentalModesEnabled
+        )
         renderAutoCompleteCountdown(ui)
     }
 
@@ -1369,6 +1421,7 @@ class MainActivity : AppCompatActivity() {
         // 1. Opaque Auth Lock Privacy Scrim + Dialog
         binding.authLockScrim.visibility = if (ui.authRequired) View.VISIBLE else View.GONE
         if (ui.authRequired) {
+            profileMenu?.dismiss()
             prCelebration?.dismiss()
             hideWorkoutSummaryForLock()
         } else {
@@ -1396,6 +1449,7 @@ class MainActivity : AppCompatActivity() {
         if (usersKey != lastUsersKey) {
             lastUsersKey = usersKey
             rebuildProfilePills(ui)
+            StreakFlame.onPillsRebuilt(binding.profilePillsContainer, ui, currentPalette)
         }
 
         // 4. Partner Work-In Toggle (diffed to avoid per-second drawable reallocations)
@@ -1843,11 +1897,12 @@ class MainActivity : AppCompatActivity() {
         activeMode: String,
         modifierPct: Int,
         targetWeightLb: Double,
-        unit: String
+        unit: String,
+        experimentalEnabled: Boolean
     ) {
         val norm = activeMode.lowercase(Locale.US)
         val effPct = Units.effectiveModifierPct(norm, modifierPct)
-        val key = "$norm|$effPct|$targetWeightLb|$unit"
+        val key = "$norm|$effPct|$targetWeightLb|$unit|$experimentalEnabled"
         if (key == lastModeKey) return
         lastModeKey = key
 
@@ -1867,7 +1922,34 @@ class MainActivity : AppCompatActivity() {
             view.background = if (selected) p.accentPillDrawable(d, 12f) else p.elevatedPillDrawable(d, 12f)
             view.setTextColor(if (selected) p.accentTextColor else p.textPrimary)
         }
-        val showModifierRow = norm in setOf("eccentric", "chains", "smart_flex")
+
+        binding.experimentalModesRow.visibility = if (experimentalEnabled) View.VISIBLE else View.GONE
+        if (experimentalEnabled) {
+            binding.tvExperimentalModesBadge.background = GradientDrawable().apply {
+                setColor(ColorMath.withAlpha(0xFFF59E0B.toInt(), if (p.isDark) 0.18f else 0.15f))
+                cornerRadius = 8f * d
+                setStroke((1f * d).toInt(), ColorMath.withAlpha(0xFFF59E0B.toInt(), 0.7f))
+            }
+            binding.tvExperimentalModesBadge.setTextColor(if (p.isDark) 0xFFFBBF24.toInt() else 0xFFB45309.toInt())
+
+            val expModes = listOf(
+                Triple("bell_eccentric", "Bell + Ecc", binding.btnModeBellEccentric),
+                Triple("reverse_chains_eccentric", "Rev Chains + Ecc", binding.btnModeRevChainsEcc),
+                Triple("chains_eccentric", "Chains + Ecc", binding.btnModeChainsEcc),
+                Triple("quadratic_eccentric", "Quad + Ecc", binding.btnModeQuadEcc),
+                Triple("perturbation", "Perturbation", binding.btnModePerturbation),
+                Triple("reverse_chains", "Rev Chains", binding.btnModeRevChains),
+                Triple("eccentric_reduction", "Ecc Reduction", binding.btnModeEccReduction)
+            )
+            expModes.forEach { (id, label, view) ->
+                val selected = norm == id
+                view.text = label
+                view.background = if (selected) p.accentPillDrawable(d, 10f) else p.elevatedPillDrawable(d, 10f)
+                view.setTextColor(if (selected) p.accentTextColor else p.textPrimary)
+            }
+        }
+
+        val showModifierRow = Units.modeSupportsModifier(norm)
         binding.modifierControlRow.visibility = if (showModifierRow) View.VISIBLE else View.GONE
         if (showModifierRow) {
             val addedLb = Units.calculateDynamicAddedWeightLb(targetWeightLb, norm, effPct)
@@ -1881,66 +1963,121 @@ class MainActivity : AppCompatActivity() {
             "spotter" -> "Spotter — Automatically reduces weight if you slow down or stall mid-rep"
             "burnout" -> "Burnout — Gradually drops weight as you fatigue so you can push further"
             "smart_flex" -> "Smart Flex — Dynamically adds up to +$effPct% at your strongest point"
+            "bell_eccentric" -> "Experimental: Bell + Eccentric — Bell curve resistance with +$effPct% eccentric load"
+            "reverse_chains_eccentric" -> "Experimental: Rev Chains + Ecc — Heavier at start with +$effPct% eccentric load"
+            "chains_eccentric" -> "Experimental: Chains + Ecc — Progressive chains with +$effPct% eccentric load"
+            "quadratic_eccentric" -> "Experimental: Quad + Ecc — Quadratic ascending curve with +$effPct% eccentric load"
+            "perturbation" -> "Experimental: Perturbation — Oscillating stability load up to +$effPct%"
+            "reverse_chains" -> "Experimental: Reverse Chains — Heavier at the bottom (+$effPct%), lighter at full extension"
+            "eccentric_reduction" -> "Experimental: Eccentric Reduction — Reduces resistance during the lowering phase ($effPct%)"
             else -> "Standard — Constant resistance through the full range of motion"
         }
     }
 
     private fun rebuildProfilePills(ui: KioskUiState) {
+        profileMenu?.dismiss()
         val container = binding.profilePillsContainer
         container.removeAllViews()
+        if (ui.users.size > 2) {
+            val user = ui.users.firstOrNull { it.id == ui.activeUser?.id } ?: ui.users.first()
+            container.addView(profilePill(user, user.id == ui.activeUser?.id, isTrigger = true) { anchor ->
+                showProfileMenu(anchor, ui.users, ui.activeUser?.id) { app.repository.switchUser(it.id) }
+            })
+        } else {
+            ui.users.forEach { user ->
+                container.addView(profilePill(user, user.id == ui.activeUser?.id) { app.repository.switchUser(user.id) })
+            }
+        }
+    }
+
+    private fun profilePill(user: User, isActive: Boolean, isTrigger: Boolean = false, onClick: (View) -> Unit): View {
         val p = currentPalette
         val d = resources.displayMetrics.density
         fun dp(v: Int) = (v * d).toInt()
-
-        ui.users.forEach { user ->
-            val isActive = user.id == ui.activeUser?.id
-            val userAccent = ColorMath.parseHexColor(user.accentColor)
-            // Use darkened accentInk border in Light Mode so Volt Lime/Cyan remain crisp on white
-            val ringBorderColor = if (p.isDark) userAccent else ColorMath.mixAccentInkLight(userAccent)
-            val pill = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = if (isActive) {
-                    GradientDrawable().apply {
-                        setColor(ColorMath.withAlpha(userAccent, 0.16f))
-                        cornerRadius = 12f * d
-                        setStroke(dp(2), ringBorderColor)
-                    }
-                } else {
-                    p.elevatedPillDrawable(d, 12f)
+        val userAccent = ColorMath.parseHexColor(user.accentColor)
+        // Use darkened accentInk border in Light Mode so Volt Lime/Cyan remain crisp on white
+        val ringBorderColor = if (p.isDark) userAccent else ColorMath.mixAccentInkLight(userAccent)
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = if (isActive) {
+                GradientDrawable().apply {
+                    setColor(ColorMath.withAlpha(userAccent, 0.16f))
+                    cornerRadius = 12f * d
+                    setStroke(dp(2), ringBorderColor)
                 }
-                alpha = if (isActive) 1f else 0.75f
-                setPadding(dp(8), dp(5), dp(12), dp(5))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.WRAP_CONTENT,
-                    dp(40)
-                ).apply { marginEnd = dp(8) }
-                isClickable = true
-                isFocusable = true
-                setOnClickListener { app.repository.switchUser(user.id) }
+            } else {
+                p.elevatedPillDrawable(d, 12f)
+            }
+            alpha = if (isActive) 1f else 0.75f
+            setPadding(dp(8), dp(5), dp(12), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                dp(48)
+            ).apply { marginEnd = dp(8) }
+            isClickable = true
+            isFocusable = true
+            if (isTrigger) {
+                contentDescription = "Switch profile, current profile: ${if (isActive) user.name else "none"}"
+            }
+            setOnClickListener(onClick)
 
-                addView(TextView(this@MainActivity).apply {
-                    text = user.name.take(1).uppercase(Locale.US)
-                    textSize = 12f
-                    gravity = Gravity.CENTER
-                    typeface = SwonalFonts.interBlack(this@MainActivity)
-                    setTextColor(ColorMath.getContrastTextColor(userAccent))
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.OVAL
-                        setColor(userAccent)
-                    }
-                    layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginEnd = dp(8) }
-                })
+            addView(TextView(this@MainActivity).apply {
+                text = user.name.take(1).uppercase(Locale.US)
+                textSize = 12f
+                gravity = Gravity.CENTER
+                typeface = SwonalFonts.interBlack(this@MainActivity)
+                setTextColor(ColorMath.getContrastTextColor(userAccent))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(userAccent)
+                }
+                layoutParams = LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginEnd = dp(8) }
+            })
 
-                addView(TextView(this@MainActivity).apply {
-                    text = user.name
-                    textSize = 13f
-                    typeface = SwonalFonts.interBold(this@MainActivity)
-                    setTextColor(p.textPrimary)
-                })
-            }.also { PressFeedback.attachSingle(it) }
-            container.addView(pill)
+            addView(TextView(this@MainActivity).apply {
+                text = if (isTrigger && !isActive) "Select profile ▾" else if (isTrigger) "${user.name} ▾" else user.name
+                textSize = 13f
+                typeface = SwonalFonts.interBold(this@MainActivity)
+                setTextColor(p.textPrimary)
+            })
+        }.also { PressFeedback.attachSingle(it) }
+    }
+
+    private fun showProfileMenu(anchor: View, users: List<User>, activeId: String?, onSelect: (User) -> Unit) {
+        val repo = app.repository
+        if (repo.uiStateFlow.value.authRequired || repo.isWeightCurrentlyEngaged()) return
+        val density = resources.displayMetrics.density
+        fun dp(value: Int) = (value * density).toInt()
+        val rows = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(4))
         }
+        val scroll = ScrollView(this).apply { addView(rows) }
+        val popup = PopupWindow(scroll, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true)
+        users.forEach { user ->
+            val row = profilePill(user, user.id == activeId) {
+                popup.dismiss()
+                if (!repo.isWeightCurrentlyEngaged()) onSelect(user)
+            }
+            rows.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply {
+                topMargin = dp(4)
+                bottomMargin = dp(4)
+            })
+        }
+        rows.measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+        popup.width = maxOf(rows.measuredWidth, anchor.width)
+        popup.height = minOf(rows.measuredHeight, binding.rootContainer.height / 2)
+        popup.setBackgroundDrawable(currentPalette.surfaceCardDrawable(density, 14f))
+        popup.elevation = dp(6).toFloat()
+        popup.isOutsideTouchable = true
+        popup.setTouchInterceptor { _, _ ->
+            com.swonal.kiosk.util.IdleActivityTracker.noteActivity()
+            false
+        }
+        popup.setOnDismissListener { profileMenu = null }
+        profileMenu = popup
+        popup.showAsDropDown(anchor)
     }
 
     private fun applyPaletteToAllViews(p: SwonalPalette) {
@@ -2114,6 +2251,7 @@ class MainActivity : AppCompatActivity() {
 
         // Inline Coach (uses emerald successPillDrawable matching web bg-emerald-500/25)
         binding.inlineCoachRow.background = p.elevatedPillDrawable(d, 12f, interactive = false)
+        renderHeartRatePill(app.repository.liveHeartRateFlow.value, app.bleHeartRateMonitor.status.value)
         binding.ivCoachBot.setColorFilter(p.accentInk)
         binding.tvCoachPreview.setTextColor(p.textPrimary)
         binding.btnCoachSuggestedAction.background = p.successPillDrawable(d, 8f)
@@ -2264,6 +2402,72 @@ class MainActivity : AppCompatActivity() {
     private fun openServerWebPath(path: String, title: String = "Swonal") {
         val url = "${app.repository.uiStateFlow.value.serverUrl.trimEnd('/')}$path"
         InAppWebLauncher.open(this, url, title, currentPalette)
+    }
+
+    /**
+     * Hardware-safe handoff to Stock Tonal UI from Quick Preferences:
+     * refuses while locked, while weight is engaged, or during boot motor takeover, confirms
+     * resistance is disengaged, hands off tonal-daemon, starts the Return-to-Swonal overlay,
+     * and launches the stock Tonal package.
+     */
+    private fun launchStockTonalUi() {
+        val repo = app.repository
+        if (repo.uiStateFlow.value.authRequired) {
+            Toast.makeText(this, "Unlock Swonal before switching to Stock Tonal UI", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (repo.isWeightCurrentlyEngaged()) {
+            Toast.makeText(this, "Disengage weight before switching to Stock Tonal UI", Toast.LENGTH_LONG).show()
+            return
+        }
+        if (stockHandoffInProgress) return
+        stockHandoffInProgress = true
+        repo.setEngageBlockedForStockHandoff(true)
+        lifecycleScope.launch {
+            try {
+                if (repo.stockHandoffBlockedByBoot()) return@launch
+                if (repo.isWeightCurrentlyEngaged()) {
+                    Toast.makeText(
+                        applicationContext,
+                        "Disengage weight before switching to Stock Tonal UI",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@launch
+                }
+                val confirmResult = repo.disableWeightAndConfirmOff()
+                if (confirmResult != com.swonal.kiosk.util.WeightOffConfirmation.Result.CONFIRMED_OFF ||
+                    repo.isWeightCurrentlyEngaged()
+                ) {
+                    Toast.makeText(
+                        applicationContext,
+                        "Could not confirm weight disengage — aborting Stock Tonal launch",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@launch
+                }
+                val switched = repo.switchToStockMode()
+                if (!switched) {
+                    Toast.makeText(
+                        applicationContext,
+                        "Stock mode handoff failed — check tonal-daemon before launching Tonal",
+                        Toast.LENGTH_LONG
+                    ).show()
+                    return@launch
+                }
+                // Launch escape hatch overlay so user is never trapped in stock mode
+                com.swonal.kiosk.service.StockOverlayService.start(applicationContext)
+                if (isFinishing || isDestroyed) return@launch
+                val intent = packageManager.getLaunchIntentForPackage("com.tonal.apps.machineclient2.beta")
+                if (intent != null) {
+                    startActivity(intent)
+                } else {
+                    Toast.makeText(applicationContext, "Stock Tonal UI is not installed", Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                repo.setEngageBlockedForStockHandoff(false)
+                stockHandoffInProgress = false
+            }
+        }
     }
 
     /**
@@ -2432,6 +2636,49 @@ class MainActivity : AppCompatActivity() {
         open.forEach { it.dismissAllowingStateLoss() }
         // Only when it dismissed one: a dialog that closed itself first already told the lifter.
         showRepPromptClosedNotice(this)
+    }
+
+    private fun renderHeartRatePill(
+        live: com.swonal.kiosk.heartrate.HeartRateLiveSnapshot?,
+        ble: com.swonal.kiosk.heartrate.HeartRateStatus
+    ) {
+        val p = currentPalette ?: return
+        val d = resources.displayMetrics.density
+        val text: String
+        val accentHex: String?
+        if (live != null) {
+            text = "♥ ${live.bpm} BPM  ·  Z${live.zone} ${live.zoneName}"
+            accentHex = com.swonal.kiosk.heartrate.HeartRateZones.zoneColorHex(live.zone)
+        } else {
+            accentHex = null
+            text = when (ble.connection) {
+                com.swonal.kiosk.heartrate.HeartRateConnection.SCANNING -> "♥ Scanning for wearable…"
+                com.swonal.kiosk.heartrate.HeartRateConnection.CONNECTING -> "♥ Connecting to ${ble.sensorName ?: "wearable"}…"
+                com.swonal.kiosk.heartrate.HeartRateConnection.BONDING -> "♥ Confirm pairing on ${ble.sensorName ?: "watch"}…"
+                com.swonal.kiosk.heartrate.HeartRateConnection.STREAMING -> "♥ ${ble.sensorName ?: "Wearable"} · Waiting for BPM"
+                com.swonal.kiosk.heartrate.HeartRateConnection.IDLE -> "♥ Heart Rate · Connect Wearable"
+            }
+        }
+        if (binding.btnHeartRatePill.text?.toString() != text) {
+            binding.btnHeartRatePill.text = text
+        }
+        val tagKey = "${accentHex ?: "idle"}_${p.bgElevated}_${p.textPrimary}"
+        if (binding.btnHeartRatePill.tag != tagKey) {
+            binding.btnHeartRatePill.tag = tagKey
+            if (accentHex != null) {
+                val zoneColor = android.graphics.Color.parseColor(accentHex)
+                val bg = android.graphics.drawable.GradientDrawable().apply {
+                    cornerRadius = 12f * d
+                    setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(zoneColor, 36))
+                    setStroke((1.5f * d).toInt().coerceAtLeast(1), zoneColor)
+                }
+                binding.btnHeartRatePill.background = bg
+                binding.btnHeartRatePill.setTextColor(p.textPrimary)
+            } else {
+                binding.btnHeartRatePill.background = p.elevatedPillDrawable(d, 12f, interactive = true)
+                binding.btnHeartRatePill.setTextColor(p.textMuted)
+            }
+        }
     }
 
     private fun showDialogOnce(tag: String, factory: () -> androidx.fragment.app.DialogFragment) {

@@ -613,6 +613,14 @@ class LocalDaemonFailSafeClient(
         }
     }
 
+    suspend fun setExperimentalModesDirect(enabled: Boolean): Boolean = withContext(Dispatchers.IO) {
+        runCatching {
+            val body = SwonalJson.encodeToString(buildJsonObject { put("enabled", enabled) })
+            val (code, _) = postDirectJson("/api/motor/experimental-modes", body)
+            code in 200..299
+        }.getOrDefault(false)
+    }
+
     /**
      * Tries a dedicated `/api/motor/disable` endpoint first (if supported by daemon),
      * then falls back to `/api/mock/ble-event` `emergency_stop`.

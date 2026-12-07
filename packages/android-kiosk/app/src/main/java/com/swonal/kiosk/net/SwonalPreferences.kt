@@ -128,6 +128,14 @@ class SwonalPreferences(context: Context) {
             }
         }
 
+    fun hasPendingWorkInStop(server: String): Boolean = prefs.getBoolean("workInStop:$server", false)
+
+    fun setPendingWorkInStop(server: String, pending: Boolean) {
+        val editor = prefs.edit()
+        if (pending) editor.putBoolean("workInStop:$server", true) else editor.remove("workInStop:$server")
+        editor.apply()
+    }
+
     /** Local web host URL for in-app GeckoView and Companion links. */
     val localWebBaseUrl: String
         get() = "http://127.0.0.1:$embeddedPort"
@@ -169,6 +177,18 @@ class SwonalPreferences(context: Context) {
         get() = prefs.getBoolean(KEY_LOCAL_HTTPS_ENABLED, false)
         set(value) {
             prefs.edit().putBoolean(KEY_LOCAL_HTTPS_ENABLED, value).apply()
+        }
+
+    var experimentalModesEnabled: Boolean
+        get() = prefs.getBoolean(KEY_EXPERIMENTAL_MODES_ENABLED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_EXPERIMENTAL_MODES_ENABLED, value).apply()
+        }
+
+    var experimentalModesSyncPending: Boolean
+        get() = prefs.getBoolean(KEY_EXPERIMENTAL_MODES_SYNC_PENDING, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_EXPERIMENTAL_MODES_SYNC_PENDING, value).apply()
         }
 
     var lastKnownAuthEnabled: Boolean
@@ -277,13 +297,6 @@ class SwonalPreferences(context: Context) {
             prefs.edit().putBoolean(KEY_DEV_MODE, value).apply()
         }
 
-    /** Device-local opt-in to the new History screen while it is built (not synced). */
-    var tryNewHistory: Boolean
-        get() = prefs.getBoolean(KEY_TRY_NEW_HISTORY, false)
-        set(value) {
-            prefs.edit().putBoolean(KEY_TRY_NEW_HISTORY, value).apply()
-        }
-
     /** Version of the Safety & Liability Notice acknowledged by the user (0 = not yet accepted). */
     var safetyDisclaimerAcceptedVersion: Int
         get() = prefs.getInt(KEY_SAFETY_DISCLAIMER_VERSION, 0)
@@ -387,6 +400,51 @@ class SwonalPreferences(context: Context) {
         String(cipher.doFinal(ct), Charsets.UTF_8)
     }
 
+    // --- Heart Rate Preferences (per profile + workout checkpoint) ---
+
+    var heartRateDraft: String?
+        get() = prefs.getString(KEY_HEART_RATE_DRAFT, null)
+        set(value) {
+            if (value.isNullOrBlank()) prefs.edit().remove(KEY_HEART_RATE_DRAFT).apply()
+            else prefs.edit().putString(KEY_HEART_RATE_DRAFT, value).apply()
+        }
+
+    fun getHeartRateMaxHr(userId: String): Int =
+        prefs.getInt("$KEY_HR_MAX_PREFIX$userId", 190).coerceIn(110, 230)
+
+    fun setHeartRateMaxHr(userId: String, maxHr: Int) {
+        prefs.edit().putInt("$KEY_HR_MAX_PREFIX$userId", maxHr.coerceIn(110, 230)).apply()
+    }
+
+    fun getHeartRateZonesCsv(userId: String): String? =
+        prefs.getString("$KEY_HR_ZONES_PREFIX$userId", null)
+
+    fun setHeartRateZonesCsv(userId: String, csv: String?) {
+        val key = "$KEY_HR_ZONES_PREFIX$userId"
+        if (csv.isNullOrBlank()) prefs.edit().remove(key).apply()
+        else prefs.edit().putString(key, csv).apply()
+    }
+
+    fun getHeartRateSensor(userId: String): Pair<String, String>? {
+        val addr = prefs.getString("$KEY_HR_SENSOR_ADDR_PREFIX$userId", null)?.takeIf { it.isNotBlank() } ?: return null
+        val name = prefs.getString("$KEY_HR_SENSOR_NAME_PREFIX$userId", null)?.takeIf { it.isNotBlank() } ?: "Heart rate sensor"
+        return addr to name
+    }
+
+    fun setHeartRateSensor(userId: String, address: String, name: String) {
+        prefs.edit()
+            .putString("$KEY_HR_SENSOR_ADDR_PREFIX$userId", address)
+            .putString("$KEY_HR_SENSOR_NAME_PREFIX$userId", name)
+            .apply()
+    }
+
+    fun clearHeartRateSensor(userId: String) {
+        prefs.edit()
+            .remove("$KEY_HR_SENSOR_ADDR_PREFIX$userId")
+            .remove("$KEY_HR_SENSOR_NAME_PREFIX$userId")
+            .apply()
+    }
+
     companion object {
         const val DEFAULT_SERVER_URL = "http://127.0.0.1:3000"
         const val DEFAULT_DAEMON_URL = "http://127.0.0.1:8765"
@@ -410,7 +468,6 @@ class SwonalPreferences(context: Context) {
         private const val KEY_SOUND_MUTED = "sound_muted"
         private const val KEY_ROUTINE_SORT = "routine_sort"
         private const val KEY_DEV_MODE = "developer_mode"
-        private const val KEY_TRY_NEW_HISTORY = "try_new_history"
         private const val KEY_CACHED_USERS = "cached_users_json"
         private const val KEY_CACHED_EXERCISES = "cached_exercises_json"
         private const val KEY_BUG_REPORT_WEBHOOK_URL = "bug_report_webhook_url"
@@ -422,6 +479,13 @@ class SwonalPreferences(context: Context) {
         private const val KEY_LAST_BOOT_DAEMON_PRESENCE = "last_boot_daemon_presence"
         private const val KEY_BOOT_MOTOR_NOTICE_DISMISSED = "boot_motor_notice_dismissed"
         private const val KEY_SAFETY_DISCLAIMER_VERSION = "safety_disclaimer_accepted_version"
+        private const val KEY_HEART_RATE_DRAFT = "heart_rate_draft_json"
+        private const val KEY_HR_MAX_PREFIX = "hr_max_"
+        private const val KEY_HR_ZONES_PREFIX = "hr_zones_"
+        private const val KEY_HR_SENSOR_ADDR_PREFIX = "hr_sensor_addr_"
+        private const val KEY_HR_SENSOR_NAME_PREFIX = "hr_sensor_name_"
+        private const val KEY_EXPERIMENTAL_MODES_ENABLED = "experimental_modes_enabled"
+        private const val KEY_EXPERIMENTAL_MODES_SYNC_PENDING = "experimental_modes_sync_pending"
 
         fun normalizeBaseUrl(raw: String, fallback: String = DEFAULT_SERVER_URL): String {
             val trimmed = raw.trim().removeSuffix("/")

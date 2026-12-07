@@ -28,11 +28,11 @@ object KioskPopups {
         context: Context,
         anchor: View,
         palette: SwonalPalette,
-        onOpenProfiles: () -> Unit,
-        onOpenMenu: () -> Unit,
-        onOpenWebPath: (path: String, title: String) -> Unit,
-        onCheckUpdates: () -> Unit,
+        developerMode: Boolean,
+        onOpenApplicationSettings: () -> Unit,
+        onLaunchStockTonal: () -> Unit,
         onOpenBugReport: () -> Unit,
+        onOpenDeveloperTools: () -> Unit,
         onSleep: () -> Unit,
         onRestart: () -> Unit,
         onShutDown: () -> Unit
@@ -81,7 +81,7 @@ object KioskPopups {
                 setPadding(dp(14), 0, dp(14), 0)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
-                    dp(38)
+                    dp(48)
                 ).apply { bottomMargin = dp(bottomMarginDp) }
                 isClickable = true
                 isFocusable = true
@@ -92,13 +92,13 @@ object KioskPopups {
                 addView(android.widget.ImageView(context).apply {
                     setImageResource(iconRes)
                     setColorFilter(palette.accentInk)
-                    layoutParams = LinearLayout.LayoutParams(dp(15), dp(15)).apply {
+                    layoutParams = LinearLayout.LayoutParams(dp(16), dp(16)).apply {
                         marginEnd = dp(10)
                     }
                 })
                 addView(TextView(context).apply {
                     text = label
-                    textSize = 12f
+                    textSize = 12.5f
                     typeface = SwonalFonts.interBold(context)
                     setTextColor(palette.textPrimary)
                 })
@@ -106,20 +106,23 @@ object KioskPopups {
             root.addView(row)
         }
 
-        addIconRow("User Prefs", com.swonal.kiosk.R.drawable.ic_users) {
-            onOpenProfiles()
-        }
-        addIconRow("Menu & Stock Tonal", com.swonal.kiosk.R.drawable.ic_apps) {
-            onOpenMenu()
-        }
         addIconRow("Application Settings", com.swonal.kiosk.R.drawable.ic_settings) {
-            onOpenWebPath("/settings", "Application Settings")
+            onOpenApplicationSettings()
         }
-        addIconRow("Check for Updates", com.swonal.kiosk.R.drawable.ic_sparkles) {
-            onCheckUpdates()
+        addIconRow("Stock Tonal UI", com.swonal.kiosk.R.drawable.ic_apps) {
+            onLaunchStockTonal()
         }
-        addIconRow("Send Bug Report", com.swonal.kiosk.R.drawable.ic_alert_triangle, bottomMarginDp = 0) {
+        addIconRow(
+            "Send Bug Report",
+            com.swonal.kiosk.R.drawable.ic_alert_triangle,
+            bottomMarginDp = if (developerMode) 6 else 0
+        ) {
             onOpenBugReport()
+        }
+        if (developerMode) {
+            addIconRow("Developer Tools", com.swonal.kiosk.R.drawable.ic_gauge, bottomMarginDp = 0) {
+                onOpenDeveloperTools()
+            }
         }
 
         addPowerSection(context, root, palette, d, { popup.dismiss() }, onSleep, onRestart, onShutDown)
