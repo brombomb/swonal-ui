@@ -1,0 +1,209 @@
+package com.swonal.kiosk.ui.dialogs
+
+import android.text.TextUtils
+import android.view.View
+import android.view.ViewGroup
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.fragment.app.Fragment
+import androidx.lifecycle.lifecycleScope
+import com.swonal.kiosk.achievements.AwardText
+import com.swonal.kiosk.achievements.AwardsGate
+import com.swonal.kiosk.db.achievements.LifterAwards
+import com.swonal.kiosk.db.achievements.awardsEarnedInWorkout
+import com.swonal.kiosk.model.User
+import com.swonal.kiosk.model.WorkoutSession
+import com.swonal.kiosk.net.SwonalRepository
+import com.swonal.kiosk.theme.SwonalFonts
+import com.swonal.kiosk.theme.SwonalPalette
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.Locale
+import java.util.TimeZone
+
+/**
+ * The post-workout summary's "AWARDS EARNED" card: the awards each lifter earned in the finished
+ * workout, with their points, score and weekly streak as of that workout. Computed when the summary
+ * shows ([awardsEarnedInWorkout]); nothing is stored or added to the dialog's arguments, so a summary
+ * shown again reads them again.
+ */
+internal object AwardsSummaryCard {
+
+    /**
+     * How long the summary waits for the awards before leaving the card hidden. The read waits for the
+     * database lock (a sync or History load may hold it right after Finish) and then reads every lifter's
+     * whole history; on a JVM it takes well under 100 ms for 30,000 sets, and the kiosk's CPU is many
+     * times slower. Past this, a card would pop in long after the lifter started reading the summary.
+     */
+    internal const val LOAD_TIMEOUT_MS = 5_000L
+
+    private const val LOG_TAG = "SwonalAwards"
+
+    private const val CARD_RADIUS_DP = 14f
+    private const val CARD_PADDING_H_DP = 14
+    private const val CARD_PADDING_V_DP = 12
+    private const val CARD_MARGIN_TOP_DP = 6
+    private const val CARD_MARGIN_BOTTOM_DP = 10
+    private const val LINE_GAP_DP = 5
+    private const val SECTION_GAP_DP = 10
+    private const val POINTS_GAP_DP = 8
+    private const val HEADER_SP = 11.5f
+    private const val NAME_SP = 12f
+    private const val AWARD_SP = 12.5f
+    private const val DETAIL_SP = 11.5f
+
+    /**
+     * Adds the card to [content], hidden, and fills it in when the awards of [session] arrive: only when
+     * awards are on ([AwardsGate]). It stays hidden when the read fails, takes longer than
+     * [LOAD_TIMEOUT_MS] or finds nothing earned. The load runs in the dialog's view scope, so a result
+     * that arrives after the view is gone is dropped.
+     */
+    fun attach(fragment: Fragment, content: LinearLayout, session: WorkoutSession, repo: SwonalRepository, palette: SwonalPalette) {
+        if (!AwardsGate.enabled(repo.prefs)) return
+        val card = LinearLayout(content.context).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        content.addView(card)
+        val db = repo.localDb
+        fragment.viewLifecycleOwner.lifecycleScope.launch {
+            try {
+                val lifters = loadAwards(LOAD_TIMEOUT_MS) {
+                    withContext(Dispatchers.IO) {
+                        db.awardsEarnedInWorkout(session.id, System.currentTimeMillis(), TimeZone.getDefault())
+                    }
+                }
+                // The gate is asked again: turning awards off while this loaded hides them.
+                if (!fragment.isAdded || fragment.view == null || !AwardsGate.enabled(repo.prefs)) return@launch
+                val ui = repo.uiStateFlow.value
+                val sections = awardsCardSections(lifters, session.userId, ui.users, ui.activeUnit)
+                if (sections.isEmpty()) return@launch
+                fill(card, sections, palette)
+                card.visibility = View.VISIBLE
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Never let the card break the summary: it stays hidden. Class name only, no ids.
+                runCatching { android.util.Log.w(LOG_TAG, "awards card: failed (${e.javaClass.simpleName})") }
+            }
+        }
+    }
+
+    private fun fill(card: LinearLayout, sections: List<AwardsCardSection>, p: SwonalPalette) {
+        val ctx = card.context
+        val d = ctx.resources.displayMetrics.density
+        fun dp(v: Int) = (v * d).toInt()
+        card.background = p.elevatedPillDrawable(d, CARD_RADIUS_DP, interactive = false)
+        card.setPadding(dp(CARD_PADDING_H_DP), dp(CARD_PADDING_V_DP), dp(CARD_PADDING_H_DP), dp(CARD_PADDING_V_DP))
+        card.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            .apply { topMargin = dp(CARD_MARGIN_TOP_DP); bottomMargin = dp(CARD_MARGIN_BOTTOM_DP) }
+        fun label(value: String, sp: Float, color: Int, bold: Boolean, topDp: Int): TextView = TextView(ctx).apply {
+            text = value
+            textSize = sp
+            typeface = if (bold) SwonalFonts.interExtraBold(ctx) else SwonalFonts.monoBold(ctx)
+            setTextColor(color)
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                .apply { topMargin = dp(topDp) }
+        }
+        card.addView(label(AWARDS_CARD_HEADER, HEADER_SP, p.accentInk, bold = true, topDp = 0))
+        sections.forEach { section ->
+            section.name?.let { card.addView(label(it, NAME_SP, p.textPrimary, bold = true, topDp = SECTION_GAP_DP)) }
+            section.awards.forEach { award ->
+                // Only the title ellipsizes: the points always show in full.
+                card.addView(LinearLayout(ctx).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    contentDescription = award.spoken
+                    layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                        .apply { topMargin = dp(LINE_GAP_DP) }
+                    addView(label(award.title, AWARD_SP, p.textPrimary, bold = false, topDp = 0).apply {
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    })
+                    addView(label(award.points, AWARD_SP, p.accentInk, bold = false, topDp = 0).apply {
+                        importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                        ellipsize = null
+                        layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+                            .apply { marginStart = dp(POINTS_GAP_DP) }
+                    })
+                })
+            }
+            card.addView(label(section.totals, DETAIL_SP, p.textMuted, bold = false, topDp = LINE_GAP_DP).apply { maxLines = 2 })
+            section.streak?.let { card.addView(label(it, DETAIL_SP, p.textMuted, bold = false, topDp = 0)) }
+        }
+    }
+}
+
+internal const val AWARDS_CARD_HEADER = "AWARDS EARNED"
+
+/** Shown for a lifter of the workout whose profile the kiosk doesn't have (deleted, or not synced yet). */
+internal const val UNKNOWN_LIFTER_NAME = "Partner"
+
+/** One earned award as the card shows it: [title] (ellipsized if long), [points] (always whole), and what TalkBack reads. */
+internal data class AwardsCardLine(val title: String, val points: String, val spoken: String)
+
+/** One lifter's part of the card. [name] is null for the workout's owner when no one else is listed. */
+internal data class AwardsCardSection(
+    val name: String?,
+    val awards: List<AwardsCardLine>,
+    /** "+N points · Score S after this workout". */
+    val totals: String,
+    /** "N-week streak" as of this workout; null when there is none. */
+    val streak: String?
+)
+
+/**
+ * [read] with a time limit: its result, or empty when it took longer than [timeoutMs] or failed (the
+ * card then stays hidden; it never shows zeros). Cancellation of the caller propagates.
+ */
+internal suspend fun loadAwards(timeoutMs: Long, read: suspend () -> List<LifterAwards>): List<LifterAwards> = try {
+    withTimeoutOrNull(timeoutMs) { read() }.orEmpty()
+} catch (e: CancellationException) {
+    throw e
+} catch (e: Exception) {
+    emptyList()
+}
+
+/**
+ * The card's text: one section per lifter of [lifters] who earned something, in the order given (the
+ * workout's owner first). Each lifter's awards use their own weight unit, or [fallbackUnit] when their
+ * profile is unknown. A lifter other than [ownerId] is listed under their name ([UNKNOWN_LIFTER_NAME]
+ * when unknown); the owner is named only when someone else is listed too. Empty when nobody earned
+ * anything: the card stays hidden.
+ */
+internal fun awardsCardSections(
+    lifters: List<LifterAwards>,
+    ownerId: String,
+    users: List<User>,
+    fallbackUnit: String
+): List<AwardsCardSection> {
+    val earning = lifters.filter { it.earned.isNotEmpty() }
+    val othersListed = earning.any { it.userId != ownerId }
+    return earning.map { lifter ->
+        val user = users.firstOrNull { it.id == lifter.userId }
+        val knownName = user?.name?.takeIf { it.isNotBlank() }
+        val unit = user?.weightUnit ?: fallbackUnit
+        AwardsCardSection(
+            name = when {
+                lifter.userId != ownerId -> knownName ?: UNKNOWN_LIFTER_NAME
+                othersListed -> knownName
+                else -> null
+            },
+            awards = lifter.earned.map { award ->
+                val title = AwardText.title(award, unit)
+                AwardsCardLine(title, AwardText.pointsText(award.points), "$title, ${pointsWord(award.points)}")
+            },
+            totals = "+${pointsWord(lifter.pointsGained)} · Score ${grouped(lifter.scoreAfter)} after this workout",
+            streak = lifter.streak.current.takeIf { it > 0 }?.let { "${grouped(it)}-week streak" }
+        )
+    }
+}
+
+/** "1 point", "1,250 points". */
+private fun pointsWord(n: Int): String = "${grouped(n)} ${if (n == 1) "point" else "points"}"
+
+private fun grouped(n: Int): String = String.format(Locale.US, "%,d", n)
