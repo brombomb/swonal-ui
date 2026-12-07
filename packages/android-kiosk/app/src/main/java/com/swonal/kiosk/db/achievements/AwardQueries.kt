@@ -16,6 +16,8 @@ import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.model.Accessories
 import com.swonal.kiosk.util.IsoTime
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 import java.util.TimeZone
 
@@ -26,7 +28,8 @@ import java.util.TimeZone
 //  - PRs are `pr` events in the PR log, matched on the lifter twice (the event's and the set's);
 //  - bodyweight comes from the exercise's catalog accessory;
 //  - a workout whose start can't be normalized (or is before 1970) is left out everywhere.
-// Each public read takes the database lock once, reads everything it needs, and folds after the lock.
+// Each public read takes the database lock once, reads everything it needs, and folds after the lock
+// on Dispatchers.Default.
 // The rows read grow with workouts × exercises, not with sets: sets are grouped in SQL, and the
 // per-set joins (exercise, PR event) are replaced by one read of each.
 
@@ -39,7 +42,7 @@ private val AWARD_STARTED_AT = awardUtcIso("ws.started_at")
 private const val EARLIEST_START_ISO = "1970-01-01T00:00:00.000Z"
 
 /** SQL that is 1 when [accessory] names the bodyweight accessory (case-insensitive, trimmed), as the PR log decides it; else 0. */
-private fun isBodyweight(accessory: String) =
+private fun bodyweightSql(accessory: String) =
     "UPPER(TRIM(COALESCE($accessory, ''), char(32, 9, 10, 13))) = '${Accessories.BODYWEIGHT}'"
 
 /**
@@ -47,10 +50,10 @@ private fun isBodyweight(accessory: String) =
  * arrive as NULL, which fails this too); [awardWorkoutOf] ignores a non-finite weight or volume, so
  * the aggregates here do as well.
  */
-private fun isFinite(column: String) = "ABS($column) <= ${Double.MAX_VALUE}"
+private fun finiteSql(column: String) = "ABS($column) <= ${Double.MAX_VALUE}"
 
 /**
- * Live workouts with a readable start (alias ws: id, user_id, started). Materialized, so each start
+ * CTE `live_ws`: live workouts with a readable start (id, user_id, started). Materialized, so each start
  * is normalized once per query rather than once per set.
  */
 private val LIVE_WORKOUTS = """
@@ -99,6 +102,10 @@ data class SetAwards(
     val sessionId: String,
     /** Awards earned by this set, in [AwardEngine] order; empty when it earned none. */
     val earned: List<EarnedAward>,
+    /**
+     * [scoreAfter] minus the points of [earned]. Not always the score with the workout cut just before
+     * this set: see [awardsEarnedBySet] for a tier a future-dated workout already reached.
+     */
     val scoreBefore: Int,
     /** The lifter's score through this set's workout, this set included. */
     val scoreAfter: Int
@@ -106,10 +113,12 @@ data class SetAwards(
 
 /**
  * [userId]'s awards as of [nowMs] ([tz] buckets days and weeks with their own week start), or null
- * when the read failed: callers hide awards rather than show zeros. Like every award read here, it
- * rethrows cancellation, which is also how a closed database ends it.
+ * when the read failed or [userId] is empty (an empty lifter is no one): callers hide awards rather
+ * than show zeros. Like every award read here, it folds off the caller's thread and rethrows
+ * cancellation, which is also how a closed database ends it.
  */
 suspend fun SwonalDatabase.awardsFor(userId: String, nowMs: Long, tz: TimeZone): AwardState? = awardRead(null) {
+    if (userId.isEmpty()) return@awardRead null
     val read = withDb { c ->
         val started = System.nanoTime()
         PrLog.replayMarkedUnlocked(c)
@@ -117,10 +126,12 @@ suspend fun SwonalDatabase.awardsFor(userId: String, nowMs: Long, tz: TimeZone):
         afterAwardReadsForTest?.invoke()
         Timed(lifter, System.nanoTime() - started)
     }
-    val foldStarted = System.nanoTime()
-    val state = AwardEngine.compute(read.value.inputs(nowMs, tz))
-    logTiming(read.value.workouts.size, read.nanos, System.nanoTime() - foldStarted)
-    state
+    withContext(Dispatchers.Default) {
+        val foldStarted = System.nanoTime()
+        val state = AwardEngine.compute(read.value.inputs(nowMs, tz))
+        logTiming(read.value.workouts.size, read.nanos, System.nanoTime() - foldStarted)
+        state
+    }
 }
 
 /**
@@ -140,21 +151,23 @@ suspend fun SwonalDatabase.awardsEarnedInWorkout(sessionId: String, nowMs: Long,
             afterAwardReadsForTest?.invoke()
             Timed(lifters, System.nanoTime() - started)
         }
-        val foldStarted = System.nanoTime()
-        val out = read.value.map { lifter ->
-            val inputs = lifter.inputs(nowMs, tz)
-            val state = AwardEngine.compute(inputs)
-            val earned = state.earned.filter { it.sessionId == sessionId }
-            LifterAwards(
-                userId = lifter.userId,
-                earned = earned,
-                pointsGained = earned.sumOf { it.points },
-                scoreAfter = AwardEngine.scoreThrough(state, sessionId, inputs),
-                streak = AwardEngine.streakThrough(inputs, sessionId)
-            )
+        withContext(Dispatchers.Default) {
+            val foldStarted = System.nanoTime()
+            val out = read.value.map { lifter ->
+                val inputs = lifter.inputs(nowMs, tz)
+                val state = AwardEngine.compute(inputs)
+                val earned = state.earned.filter { it.sessionId == sessionId }
+                LifterAwards(
+                    userId = lifter.userId,
+                    earned = earned,
+                    pointsGained = earned.sumOf { it.points },
+                    scoreAfter = AwardEngine.scoreThrough(state, sessionId, inputs),
+                    streak = AwardEngine.streakThrough(inputs, sessionId)
+                )
+            }
+            logTiming(read.value.sumOf { it.workouts.size }, read.nanos, System.nanoTime() - foldStarted)
+            out
         }
-        logTiming(read.value.sumOf { it.workouts.size }, read.nanos, System.nanoTime() - foldStarted)
-        out
     }
 
 /**
@@ -167,6 +180,10 @@ suspend fun SwonalDatabase.awardsEarnedInWorkout(sessionId: String, nowMs: Long,
  * So if a future-dated workout already crossed a ladder tier (ladders count future-dated workouts), a
  * set logged now in an earlier workout earns nothing for that tier, even though the tier's date moves
  * to this workout.
+ *
+ * The workout counts as shared (Work-in) in both cuts once any other lifter has a set in it, so a
+ * Work-in completed by a partner's set is never reported for this lifter's later sets (a limitation the
+ * design accepts).
  */
 suspend fun SwonalDatabase.awardsEarnedBySet(setId: String, nowMs: Long, tz: TimeZone): SetAwards? = awardRead(null) {
     val read = withDb { c ->
@@ -184,10 +201,12 @@ suspend fun SwonalDatabase.awardsEarnedBySet(setId: String, nowMs: Long, tz: Tim
         Timed(snapshot, System.nanoTime() - started)
     }
     val snapshot = read.value ?: return@awardRead null
-    val foldStarted = System.nanoTime()
-    val result = snapshot.awardsOf(setId, nowMs, tz)
-    logTiming(snapshot.lifter.workouts.size, read.nanos, System.nanoTime() - foldStarted)
-    result
+    withContext(Dispatchers.Default) {
+        val foldStarted = System.nanoTime()
+        val result = snapshot.awardsOf(setId, nowMs, tz)
+        logTiming(snapshot.lifter.workouts.size, read.nanos, System.nanoTime() - foldStarted)
+        result
+    }
 }
 
 /** One lifter's fold inputs, read under the lock. */
@@ -230,7 +249,8 @@ private class Timed<T>(val value: T, val nanos: Long)
 internal class ExerciseInfo(val muscleGroup: String?, val bodyweight: Boolean)
 
 /**
- * Runs [block]; any failure but cancellation is logged (class name only) and becomes [fallback].
+ * Runs [block]; any exception but cancellation (in the reads or the fold) is logged, class name only, and
+ * becomes [fallback].
  * Cancellation propagates, including a closed database ([com.swonal.kiosk.db.DatabaseClosedException]).
  */
 private inline fun <T> awardRead(fallback: T, block: () -> T): T = try {
@@ -238,7 +258,7 @@ private inline fun <T> awardRead(fallback: T, block: () -> T): T = try {
 } catch (e: CancellationException) {
     throw e
 } catch (e: Exception) {
-    runCatching { android.util.Log.w(TAG, "awards: read failed (${e.javaClass.simpleName})") }
+    runCatching { android.util.Log.w(TAG, "awards: failed (${e.javaClass.simpleName})") }
     fallback
 }
 
@@ -265,7 +285,7 @@ private fun weekStartUnlocked(c: SQLiteConnection, userId: String): Int? =
  * still count). A set whose exercise has no row has no group and isn't bodyweight, as a LEFT JOIN reads it.
  */
 internal fun exercisesUnlocked(c: SQLiteConnection): Map<String, ExerciseInfo> =
-    c.prepare("SELECT id, muscle_group, ${isBodyweight("accessory")} FROM exercises").useStmt { s ->
+    c.prepare("SELECT id, muscle_group, ${bodyweightSql("accessory")} FROM exercises").useStmt { s ->
         val out = HashMap<String, ExerciseInfo>()
         while (s.step()) out[s.getText(0)] = ExerciseInfo(if (s.isNull(1)) null else s.getText(1), s.getLong(2) != 0L)
         out
@@ -285,8 +305,8 @@ internal fun awardWorkoutsUnlocked(c: SQLiteConnection, userId: String, exercise
         $LIVE_WORKOUTS
         SELECT sl.session_id, ws.started, sl.exercise_id, sl.mode,
                COUNT(*), COALESCE(SUM(sl.reps_completed), 0),
-               COALESCE(SUM(CASE WHEN ${isFinite("sl.volume_lb")} THEN sl.volume_lb END), 0.0),
-               MAX(CASE WHEN sl.reps_completed >= 1 AND ${isFinite("sl.weight_lb")} THEN sl.weight_lb END)
+               COALESCE(SUM(CASE WHEN ${finiteSql("sl.volume_lb")} THEN sl.volume_lb END), 0.0),
+               MAX(CASE WHEN sl.reps_completed >= 1 AND ${finiteSql("sl.weight_lb")} THEN sl.weight_lb END)
         FROM live_ws ws
         JOIN set_logs sl ON sl.session_id = ws.id
         WHERE COALESCE(sl.user_id, ws.user_id) = ?1 AND sl.deleted_at_ms IS NULL
@@ -368,7 +388,8 @@ private fun partnerJoinsUnlocked(c: SQLiteConnection, userId: String, sessionIds
 
 /**
  * The lifters with a live set in workout [sessionId] (live, readable start): the workout's owner
- * first, then by their first set's time and id. An empty lifter belongs to no one and is left out.
+ * first, then by their first set's time (unreadable times last), then by lifter id. An empty lifter
+ * belongs to no one and is left out.
  */
 private fun workoutLiftersUnlocked(c: SQLiteConnection, sessionId: String): List<String> =
     c.prepare(
@@ -382,7 +403,8 @@ private fun workoutLiftersUnlocked(c: SQLiteConnection, sessionId: String): List
           AND COALESCE(sl.user_id, ws.user_id) <> ''
         GROUP BY COALESCE(sl.user_id, ws.user_id)
         ORDER BY MAX(COALESCE(sl.user_id, ws.user_id) = ws.user_id) DESC,
-                 MIN(${awardUtcIso("sl.timestamp")}), COALESCE(sl.user_id, ws.user_id)
+                 MIN(${awardUtcIso("sl.timestamp")}) IS NULL, MIN(${awardUtcIso("sl.timestamp")}),
+                 COALESCE(sl.user_id, ws.user_id)
         """.trimIndent()
     ).useStmt { s ->
         s.bindText(1, sessionId)
@@ -416,7 +438,7 @@ internal fun workoutSetRowsUnlocked(c: SQLiteConnection, userId: String, session
     c.prepare(
         """
         SELECT sl.id, sl.exercise_id, sl.weight_lb, sl.reps_completed, COALESCE(sl.volume_lb, 0.0), sl.mode,
-               ex.muscle_group, ${isBodyweight("ex.accessory")}, pe.id IS NOT NULL
+               ex.muscle_group, ${bodyweightSql("ex.accessory")}, pe.id IS NOT NULL
         $AWARD_OWN_SETS
           AND sl.session_id = ?2
         ORDER BY ${awardUtcIso("sl.timestamp")} ASC, sl.rowid ASC

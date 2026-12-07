@@ -24,11 +24,11 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.Timeout
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 import java.util.TimeZone
-import java.util.concurrent.CountDownLatch
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -39,6 +39,7 @@ class AwardQueriesDbTest {
 
     private val alex = runBlocking { db.createUser("Alex", weekStart = Calendar.MONDAY).id }
     private val taylor = runBlocking { db.createUser("Taylor", weekStart = Calendar.SUNDAY).id }
+    private val sam = runBlocking { db.createUser("Sam", weekStart = Calendar.MONDAY).id }
     private val press = runBlocking { db.createExercise("Award Press", "Chest").id }
     private val row = runBlocking { db.createExercise("Award Row", "Back").id }
     private val grip = runBlocking { db.createExercise("Award Grip", "Forearms (custom)").id }
@@ -276,9 +277,11 @@ class AwardQueriesDbTest {
     }
 
     @Test
-    fun `the reads run under one lock and a write waits until they are done`() = runBlocking {
+    @Timeout(30)
+    fun `the reads run under the lock and a concurrent write lands only after them`() = runBlocking {
         val now = at("2026-11-10 12:00")
         session("w1", at("2026-11-02 09:00")); rawSet("a1", "w1", at("2026-11-02 09:05"))
+        session("w2", at("2026-11-04 09:00"))
         var lockHeld = false
         val writeDone = AtomicBoolean(false)
         var writeDoneDuringReads = true
@@ -287,17 +290,19 @@ class AwardQueriesDbTest {
         db.afterAwardReadsForTest = {
             db.afterAwardReadsForTest = null
             lockHeld = db.dbMutex.isLocked
-            val running = CountDownLatch(1)
-            writer = Thread {
-                running.countDown()
+            val w = Thread {
                 try {
-                    session("w2", at("2026-11-04 09:00"))
+                    rawSet("b1", "w2", at("2026-11-04 09:05"))
                     writeDone.set(true)
                 } catch (t: Throwable) {
                     writerError = t
                 }
-            }.apply { start() }
-            running.await()
+            }
+            writer = w
+            w.start()
+            // Wait (no sleep) until the writer has stopped running: parked on the lock, or done if
+            // nothing held it back.
+            while (w.state == Thread.State.NEW || w.state == Thread.State.RUNNABLE) Thread.yield()
             writeDoneDuringReads = writeDone.get()
         }
         val s = try {
@@ -309,12 +314,13 @@ class AwardQueriesDbTest {
         writerError?.let { throw it }
         assertTrue(lockHeld, "the award reads didn't hold the database lock")
         assertFalse(writeDoneDuringReads, "a write landed while the award reads held the lock")
-        assertTrue(writeDone.get())
+        // The reads saw the database before the write, and the next read sees it.
         assertEquals(1.0, progress(s, AwardId.WORKOUTS))
+        assertEquals(2.0, progress(awards(now = now), AwardId.WORKOUTS))
     }
 
     @Test
-    fun `every award read takes one snapshot under the lock`() = runBlocking {
+    fun `every award read runs its reads once, under the lock`() = runBlocking {
         val now = at("2026-11-10 12:00")
         session("w1", at("2026-11-02 09:00")); rawSet("a1", "w1", at("2026-11-02 09:05"))
         val calls = AtomicInteger()
@@ -398,10 +404,12 @@ class AwardQueriesDbTest {
         // Taylor logs first, but Alex owns the workout.
         rawSet("t2", "w2", at("2026-11-09 09:01"), weight = 60, lifter = taylor)
         rawSet("a2", "w2", at("2026-11-09 09:05"), weight = 100)
+        // A third lifter whose only set has a time that can't be read comes last.
+        rawSet("s2", "w2", "not a time", weight = "40", lifter = sam)
         session("w3", at("2026-11-16 09:00")); rawSet("a3", "w3", at("2026-11-16 09:05"), weight = 150)
 
         val lifters = db.awardsEarnedInWorkout("w2", now, ny)
-        assertEquals(listOf(alex, taylor), lifters.map { it.userId })
+        assertEquals(listOf(alex, taylor, sam), lifters.map { it.userId })
         val (a, t) = lifters
         assertEquals(listOf(AwardId.HEAVY_HITTER to 1), a.earned.map { it.id to it.tier })
         // Score and streak as of w2: w3's Heavy hitter 150 and third week aren't in them.
@@ -478,6 +486,7 @@ class AwardQueriesDbTest {
 
         assertEquals(listOf(alex, taylor), db.awardsEarnedInWorkout("w1", now, ny).map { it.userId })
         assertNull(db.awardsEarnedBySet("e1", now, ny))
+        assertNull(db.awardsFor("", now, ny))
         // Every mode used in w1: Mode explorer, earned by c6, the burnout set without a lifter.
         val byC6 = db.awardsEarnedBySet("c6", now, ny)!!
         assertEquals(alex, byC6.userId)

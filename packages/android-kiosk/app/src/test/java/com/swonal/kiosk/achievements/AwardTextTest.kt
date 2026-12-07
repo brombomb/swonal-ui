@@ -50,12 +50,13 @@ class AwardTextTest {
 
     @Test
     fun `kg labels for every weight tier`() {
-        val total = (1..7).map { AwardText.tierLabel(ladder(AwardId.TOTAL_WEIGHT, it), "KG") }
+        // Every fixed tier and the first endless repeat.
+        val total = (1..AwardCatalog.TOTAL_WEIGHT.tierCount + 1).map { AwardText.tierLabel(ladder(AwardId.TOTAL_WEIGHT, it), "KG") }
         assertEquals(
             listOf("4,536 kg", "45,360 kg", "226,797 kg", "453,593 kg", "1,133,981 kg", "2,267,962 kg", "2,721,555 kg"),
             total
         )
-        val heavy = (1..3).map { AwardText.tierLabel(ladder(AwardId.HEAVY_HITTER, it), "kg") }
+        val heavy = (1..AwardCatalog.HEAVY_HITTER.tierCount).map { AwardText.tierLabel(ladder(AwardId.HEAVY_HITTER, it), "kg") }
         assertEquals(listOf("45.5 kg", "68 kg", "91 kg"), heavy)
         assertEquals("45,360 kg lifted", AwardText.title(ladder(AwardId.TOTAL_WEIGHT, 2), "KG"))
         assertEquals("Heavy hitter: 68 kg", AwardText.title(ladder(AwardId.HEAVY_HITTER, 2), "KG"))
@@ -65,15 +66,15 @@ class AwardTextTest {
 
     @Test
     fun `a kg label is never a value a kg lifter can reach without earning the award`() {
-        // Whole-kg labels: one kg less is below the threshold.
-        for (tier in 1..7) {
+        // Whole-kg labels: one kg less is below the threshold (every fixed tier and the first endless one).
+        for (tier in 1..AwardCatalog.TOTAL_WEIGHT.tierCount + 1) {
             val lb = AwardCatalog.TOTAL_WEIGHT.thresholdOf(tier)!!
             val kg = AwardText.weightLabel(lb, "KG").removeSuffix(" kg").replace(",", "").toLong()
             assertTrue(kg * Units.KG_TO_LB + AwardCatalog.EPS >= lb, "$kg kg doesn't reach $lb lb")
             assertTrue((kg - 1) * Units.KG_TO_LB < lb, "${kg - 1} kg already reaches $lb lb")
         }
         // Heavy hitter: the label logs at least the tier on the kg dial; one dial step less doesn't.
-        for (tier in 1..3) {
+        for (tier in 1..AwardCatalog.HEAVY_HITTER.tierCount) {
             val lb = AwardCatalog.HEAVY_HITTER.thresholdOf(tier)!!
             val kg = AwardText.weightLabel(lb, "KG").removeSuffix(" kg").toDouble()
             assertTrue(Units.parseDisplayWeightToLb(kg, "KG") + AwardCatalog.EPS >= lb, "$kg kg doesn't log $lb lb")
@@ -95,7 +96,7 @@ class AwardTextTest {
         assertEquals("Set 3 PRs in one workout", AwardText.rule(AwardId.PR_HAUL, "LB"))
         assertEquals("Share 10 workouts with another lifter", AwardText.rule(AwardId.WORK_IN, "LB"))
         assertEquals(
-            "Train all 7 muscle groups in one week (custom exercises don't count)",
+            "Train every muscle group in one week: Chest, Back, Shoulders, Arms, Core, Legs (squat) and Legs (hinge)",
             AwardText.rule(AwardId.FULL_BODY_WEEK, "LB")
         )
         assertEquals("Work out again after 4 or more weeks in a row without a workout", AwardText.rule(AwardId.COMEBACK, "LB"))

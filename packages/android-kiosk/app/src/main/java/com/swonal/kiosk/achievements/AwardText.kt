@@ -99,14 +99,11 @@ object AwardText {
         AwardId.PR_HAUL -> "Set ${AwardCatalog.PR_HAUL_PRS} PRs in one workout"
         AwardId.BIG_DAY -> "Lift ${weightLabel(AwardCatalog.BIG_DAY_LB.toLong(), unit)} in one workout"
         AwardId.WORK_IN -> "Share ${AwardCatalog.WORK_IN_WORKOUTS} workouts with another lifter"
-        AwardId.FULL_BODY_WEEK ->
-            "Train all ${AwardCatalog.FULL_BODY_GROUPS.size} muscle groups in one week (custom exercises don't count)"
+        AwardId.FULL_BODY_WEEK -> "Train every muscle group in one week: ${listed(AwardCatalog.FULL_BODY_GROUPS)}"
         AwardId.COMEBACK -> "Work out again after $COMEBACK_EMPTY_WEEKS or more weeks in a row without a workout"
         AwardId.STRONG_WEEK -> "Work out on ${AwardCatalog.STRONG_WEEK_DAYS} different days in one week"
-        AwardId.MODE_EXPLORER -> {
-            val modes = AwardCatalog.EXPLORER_MODES.map { ExerciseHistoryRules.modeLabel(it) }
-            "Do a set in each mode: ${modes.dropLast(1).joinToString(", ")} and ${modes.last()}"
-        }
+        AwardId.MODE_EXPLORER ->
+            "Do a set in each mode: ${listed(AwardCatalog.EXPLORER_MODES.map { ExerciseHistoryRules.modeLabel(it) })}"
     }
 
     /** "+N pts", grouped ("+1,250 pts"). */
@@ -130,6 +127,10 @@ object AwardText {
         val instance = instanceLabel(award)
         return if (instance.isEmpty()) name(award.id) else "${name(award.id)} $instance"
     }
+
+    /** "a, b and c" (one item: just it). */
+    private fun listed(items: Collection<String>): String =
+        if (items.size <= 1) items.joinToString() else "${items.toList().dropLast(1).joinToString(", ")} and ${items.last()}"
 
     private fun count(n: Long, one: String, many: String): String = "${grouped(n)} ${if (n == 1L) one else many}"
 
