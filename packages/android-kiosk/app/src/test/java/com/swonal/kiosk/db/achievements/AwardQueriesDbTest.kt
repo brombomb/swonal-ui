@@ -494,6 +494,36 @@ class AwardQueriesDbTest {
     }
 
     @Test
+    fun `a partner whose set times cannot be read still shares the workout`() = runBlocking {
+        val now = at("2026-11-20 12:00")
+        // Taylor's only set has a time that can't be read: Taylor was there, so it is shared from the start.
+        session("w1", at("2026-11-02 09:00")); rawSet("a1", "w1", at("2026-11-02 09:05"))
+        rawSet("t1", "w1", "not a time", lifter = taylor)
+        // One readable and one unreadable partner set: the readable time is the join.
+        session("w2", at("2026-11-04 09:00")); rawSet("a2", "w2", at("2026-11-04 09:05"))
+        rawSet("t2", "w2", "not a time", lifter = taylor)
+        rawSet("t3", "w2", at("2026-11-04 09:07"), lifter = taylor)
+        // A deleted partner set and an empty-lifter set share nothing.
+        session("w3", at("2026-11-06 09:00")); rawSet("a3", "w3", at("2026-11-06 09:05"))
+        rawSet("t4", "w3", at("2026-11-06 09:06"), lifter = taylor)
+        exec("UPDATE set_logs SET deleted_at_ms = 1 WHERE id = 't4'")
+        session("w4", at("2026-11-08 09:00")); rawSet("a4", "w4", at("2026-11-08 09:05"))
+        rawSet("e4", "w4", "not a time", lifter = "")
+
+        val joins = db.withDb { c -> awardWorkoutsUnlocked(c, alex, exercisesUnlocked(c)) }
+            .associate { it.sessionId to it.partnerJoinMs }
+        assertEquals(
+            mapOf("w1" to at("2026-11-02 09:00"), "w2" to at("2026-11-04 09:07"), "w3" to null, "w4" to null),
+            joins
+        )
+        assertEquals(2, awards(now = now).partnerWorkouts)
+        // Taylor's side: w1 counts though Taylor's own set time is unreadable (Alex's a1 is the partner).
+        assertEquals(2, awards(taylor, now).partnerWorkouts)
+        // The workout's lifters agree: Taylor is listed in w1.
+        assertEquals(listOf(alex, taylor), db.awardsEarnedInWorkout("w1", now, ny).map { it.userId })
+    }
+
+    @Test
     fun `a missing or deleted set earns nothing`() = runBlocking {
         val now = at("2026-11-10 12:00")
         session("w1", at("2026-11-02 09:00"))
