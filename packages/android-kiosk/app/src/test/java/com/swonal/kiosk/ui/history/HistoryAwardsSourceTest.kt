@@ -44,9 +44,9 @@ class HistoryAwardsSourceTest {
     }
 
     @Test
-    fun `the Lifetime tab gains one hook line, after the totals are shown, with their now and zone`() {
+    fun `the Lifetime tab gains one hook line, after the totals are shown, with their now, zone and streak`() {
         assertEquals(
-            listOf("LifetimeAwardsLine.attach(host, lifetimeBody, lifterId, now, tz) { label, value -> infoRow(label, value) }"),
+            listOf("LifetimeAwardsLine.attach(host, lifetimeBody, lifterId, now, tz, stats.longestStreakWeeks) { label, value -> infoRow(label, value) }"),
             awardLines(lifetime)
         )
         assertTrue(Regex("""renderLifetime\(stats\)\n[ \t]*LifetimeAwardsLine\.attach\(""").containsMatchIn(lifetime),
@@ -67,14 +67,14 @@ class HistoryAwardsSourceTest {
         assertTrue(card.contains("lastShown?.takeIf { it.lifterId == lifterId }?.let { show(host, card, it.section) }"))
         val result = indexOf(card, "lastShown = section?.let { Shown(lifterId, it) }")
         val hidden = indexOf(card, "if (section == null) {")
-        assertTrue(result < hidden && hidden < indexOf(card, "card.visibility = View.GONE\n                    return@launch"))
+        assertTrue(result < hidden && hidden < indexOf(card, "card.visibility = View.GONE\n                    } else {"))
         val hide = card.substring(indexOf(card, "private fun hide("))
         assertTrue(hide.contains("lastShown = null") && hide.contains("card.visibility = View.GONE"))
         assertEquals(1, Regex("""visibility = View\.VISIBLE""").findAll(card).count(), "the card is made visible in one place")
     }
 
     @Test
-    fun `the card reads on IO in the page's scope, time-limited, re-checked, and keeps the content in place when it appears`() {
+    fun `the card reads on IO in the page's scope, time-limited, re-checked, and keeps the content in place however it changes`() {
         assertTrue(card.contains("host.scope.launch {"))
         assertTrue(Regex("""workoutAwardsSection\(\s*readScope = host\.scope,\s*timeoutMs = AwardsSummaryCard\.LOAD_TIMEOUT_MS,\s*""" +
             """read = \{ db\.awardsEarnedInWorkout\(sessionId,""").containsMatchIn(card), "the page's read, time-limited, in its scope")
@@ -89,7 +89,13 @@ class HistoryAwardsSourceTest {
             "a read past the limit or of a closed page is cancelled")
         assertTrue(Regex("""stillWanted = \{ showsWorkoutAwards\(sessionId, host\.repo\.uiStateFlow\.value\.sessionState\.activeSessionId\) \}""")
             .containsMatchIn(card), "the active workout must be re-checked once the read is done")
-        assertTrue(card.contains("val appearing = card.visibility != View.VISIBLE\n                if (show(host, card, section) && appearing) keepContentInPlace(card)"))
+        assertTrue(Regex("""changeInPlace\(card\) \{\s*if \(section == null\) \{(\s*//[^\n]*)*\s*card\.visibility = View\.GONE\s*\} else \{\s*show\(host, card, section\)\s*\}\s*\}""")
+            .containsMatchIn(card), "the fresh section, shown or hidden, keeps the content in view in place")
+        assertTrue(card.contains("changeInPlace(card) { hide(card, e) }"), "so does a failure hiding a kept card")
+        assertTrue(Regex("""if \(\(card\.parent as\? View\)\?\.isLaidOut == false\) \{\s*card\.post \{ changeNow\(card, change\) \}\s*\} else \{\s*changeNow\(card, change\)\s*\}""")
+            .containsMatchIn(card), "on a page not laid out yet, the change waits for the scroll restore")
+        assertTrue(Regex("""val before = placementOf\(card\)\s*change\(\)\s*before\?\.let \{ keepContentInPlace\(card, it\) \}""")
+            .containsMatchIn(card), "the card's place is taken before the change and corrected after it")
     }
 
     @Test
@@ -97,7 +103,7 @@ class HistoryAwardsSourceTest {
         assertTrue(line.contains("host.scope.launch {"))
         assertTrue(Regex("""withTimeoutOrNull\(AwardsSummaryCard\.LOAD_TIMEOUT_MS\) \{\s*withContext\(Dispatchers\.IO\) \{ db\.awardsFor\(lifterId, nowMs, tz\) \}""")
             .containsMatchIn(line), "the read must run time-limited inside withContext(Dispatchers.IO), with the totals' now and zone")
-        val text = indexOf(line, "val text = lifetimeAwardsText(state) ?: return@launch")
+        val text = indexOf(line, "val text = lifetimeAwardsText(state, longestStreakWeeks) ?: return@launch")
         assertTrue(text < indexOf(line, "into.addView(line)"))
         assertTrue(indexOf(line, "into.addView(line)") < indexOf(line, "keepContentInPlace(line)"))
     }
@@ -113,17 +119,25 @@ class HistoryAwardsSourceTest {
 
     @Test
     fun `the scroll is checked once, just before the next draw (after layout), and the listener never lingers`() {
-        assertFalse(views.contains("added.post"))
-        assertTrue(views.contains("observer.addOnPreDrawListener(once)") && views.contains("added.addOnAttachStateChangeListener(once)"))
+        assertFalse(views.contains("view.post"))
+        assertTrue(views.contains("observer.addOnPreDrawListener(once)") && views.contains("view.addOnAttachStateChangeListener(once)"))
         assertTrue(Regex("""override fun onPreDraw\(\): Boolean \{\s*stop\(\)\s*""" +
-            """if \(added\.visibility == View\.VISIBLE\) scrollPastIfAbove\(added\)\s*return true\s*\}""").containsMatchIn(views),
-            "the listener removes itself first, checks a shown view, and never cancels the draw")
+            """scrollByChange\(view, before, scrollYAtChange\)\s*return true\s*\}""").containsMatchIn(views),
+            "the listener removes itself first, corrects by the change, and never cancels the draw")
         assertTrue(views.contains("override fun onViewDetachedFromWindow(v: View) = stop()"), "a view gone before a draw drops it too")
         val stop = views.substring(indexOf(views, "fun stop() {"), indexOf(views, "observer.addOnPreDrawListener(once)"))
-        assertTrue(stop.contains("added.removeOnAttachStateChangeListener(this)"))
-        assertTrue(stop.contains("(if (observer.isAlive) observer else added.viewTreeObserver).removeOnPreDrawListener(this)"),
+        assertTrue(stop.contains("view.removeOnAttachStateChangeListener(this)"))
+        assertTrue(stop.contains("(if (observer.isAlive) observer else view.viewTreeObserver).removeOnPreDrawListener(this)"),
             "removed from the observer it was added to while that one is alive")
-        assertTrue(views.contains("val by = scrollCorrection(top, added.height, lp?.topMargin ?: 0, lp?.bottomMargin ?: 0, parent.scrollY)"))
+        assertTrue(views.contains("val top = before.top ?: contentTop(view) ?: return\n") &&
+            views.contains("val y = scrolledAfterChange(top, before.occupied, occupiedOf(view), scrollYAtChange, scroll.scrollY)\n") &&
+            views.contains("if (y != scroll.scrollY) scroll.scrollTo(scroll.scrollX, y)\n"),
+            "the correction is the change in the space taken, at the view's place before the change")
+        assertTrue(indexOf(views, "val scrollYAtChange = enclosingScrollView(view)?.scrollY ?: 0") < indexOf(views, "observer.addOnPreDrawListener(once)"),
+            "where the page was is read at the change, before a layout can clamp it")
+        assertTrue(Regex("""view\.visibility == View\.GONE -> Placement\.NOT_SHOWN\s*!view\.isLaidOut -> null""").containsMatchIn(views),
+            "a hidden view took no space; a shown one not laid out since has nothing to correct")
+        assertTrue(views.contains("shown = view.visibility != View.GONE && view.isLaidOut,"))
     }
 
     @Test

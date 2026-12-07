@@ -28,7 +28,8 @@ import java.util.TimeZone
  *
  * One instance per workout page: it keeps the section it showed last, so a page rebuilt after an edit (or
  * shown again on Back) shows the card at once, keeping its height for the scroll position it restores,
- * while the awards are read again.
+ * while the awards are read again. When they arrive the card appears, changes height or goes, and if it
+ * sits above the part of the page in view, the page scrolls by that change so the content stays put.
  */
 internal class WorkoutAwardsCard {
 
@@ -70,31 +71,52 @@ internal class WorkoutAwardsCard {
                     workoutAwardsSections(lifters, lifterId, ui.users, ui.activeUnit)
                 }
                 lastShown = section?.let { Shown(lifterId, it) }
-                if (section == null) {
-                    // Nothing earned, the read failed or timed out, or the workout became the active one: a card
-                    // kept from before goes too, never stale.
-                    card.visibility = View.GONE
-                    return@launch
+                changeInPlace(card) {
+                    if (section == null) {
+                        // Nothing earned, the read failed or timed out, or the workout became the active one: a
+                        // card kept from before goes too, never stale.
+                        card.visibility = View.GONE
+                    } else {
+                        show(host, card, section)
+                    }
                 }
-                val appearing = card.visibility != View.VISIBLE
-                if (show(host, card, section) && appearing) keepContentInPlace(card)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                hide(card, e)
+                changeInPlace(card) { hide(card, e) }
             }
         }
     }
 
-    /** Fills [card] with [section] and shows it; false (and hidden) when that failed. */
-    private fun show(host: HistoryHost, card: LinearLayout, section: AwardsCardSection): Boolean = try {
-        card.removeAllViews()
-        fill(host, card, section)
-        card.visibility = View.VISIBLE
-        true
-    } catch (e: Exception) {
-        hide(card, e)
-        false
+    /**
+     * Runs [change] on the card, then keeps the content the lifter is looking at in place ([keepContentInPlace]):
+     * the card appeared, or a card kept from before changed height or went. On a page not laid out yet, which
+     * hasn't restored its scroll position either (that runs once it is, see [WorkoutDetailScreen]), the change
+     * waits until after both ([View.post], queued behind the restore), so it is measured from the restored place.
+     */
+    private fun changeInPlace(card: View, change: () -> Unit) {
+        if ((card.parent as? View)?.isLaidOut == false) {
+            card.post { changeNow(card, change) }
+        } else {
+            changeNow(card, change)
+        }
+    }
+
+    private fun changeNow(card: View, change: () -> Unit) {
+        val before = placementOf(card)
+        change()
+        before?.let { keepContentInPlace(card, it) }
+    }
+
+    /** Fills [card] with [section] and shows it; hidden ([hide]) when that failed. */
+    private fun show(host: HistoryHost, card: LinearLayout, section: AwardsCardSection) {
+        try {
+            card.removeAllViews()
+            fill(host, card, section)
+            card.visibility = View.VISIBLE
+        } catch (e: Exception) {
+            hide(card, e)
+        }
     }
 
     /** Never lets the card break the page: it is hidden and not shown again from [lastShown]. Class name only, no ids. */

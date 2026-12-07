@@ -27,18 +27,45 @@ internal fun readAsOneStop(view: View, sentence: String) {
 internal fun spokenText(shown: String): String = shown.replace(" · ", ", ")
 
 /**
- * Keeps what the lifter is looking at in place when [added] has just appeared above it: once laid out (just
- * before the next draw), if [added] starts above the top of the enclosing [ScrollView]'s viewport, the page
- * scrolls down by its height with margins ([scrollCorrection]). Content the lifter can see the new view from
- * (or nothing scrolled) moves as usual. Call it right after [added] is added or shown. It checks once: the
- * listener goes at the first pre-draw, or when [added] leaves the window before one.
+ * Where a view sat before a change: its top within the enclosing [ScrollView]'s content ([top], null when it
+ * wasn't shown, so the top is taken after the change) and the space it took ([occupied], 0 when not shown).
  */
-internal fun keepContentInPlace(added: View) {
-    val observer = added.viewTreeObserver
+internal class Placement(val top: Int?, val occupied: Int) {
+    companion object {
+        /** A view that wasn't shown: it took no space. */
+        val NOT_SHOWN = Placement(null, 0)
+    }
+}
+
+/**
+ * [view]'s [Placement] now, taken just before a change to it, for [keepContentInPlace]. Null when it can't
+ * be measured: shown but not laid out since it was attached (nothing on screen has moved for it yet), or
+ * outside a [ScrollView].
+ */
+internal fun placementOf(view: View): Placement? = when {
+    view.visibility == View.GONE -> Placement.NOT_SHOWN
+    !view.isLaidOut -> null
+    else -> contentTop(view)?.let { Placement(it, occupiedOf(view)) }
+}
+
+/**
+ * Keeps what the lifter is looking at in place when [view] has just changed above it: it appeared, changed
+ * height or went. Once laid out (just before the next draw), if [view] starts above the top of the enclosing
+ * [ScrollView]'s viewport ([before]'s top, or its new one when it wasn't shown), the page scrolls by the
+ * change in the space it takes, margins included ([scrolledAfterChange]): down when it grew or appeared, up
+ * when it shrank or went. Content the lifter can see the change from (or nothing scrolled) moves as usual.
+ * Call it right after [view] is changed, before the next layout, with its [placementOf] from just before; a
+ * view just added or shown passes [Placement.NOT_SHOWN]. It checks once: the listener goes at the first
+ * pre-draw, or when [view] leaves the window before one.
+ */
+internal fun keepContentInPlace(view: View, before: Placement = Placement.NOT_SHOWN) {
+    val observer = view.viewTreeObserver
+    // Where the page was before the change: a layout that shortens the page clamps the scroll to its new end.
+    val scrollYAtChange = enclosingScrollView(view)?.scrollY ?: 0
     val once = object : ViewTreeObserver.OnPreDrawListener, View.OnAttachStateChangeListener {
         override fun onPreDraw(): Boolean {
             stop()
-            if (added.visibility == View.VISIBLE) scrollPastIfAbove(added)
+            scrollByChange(view, before, scrollYAtChange)
             return true
         }
 
@@ -47,35 +74,73 @@ internal fun keepContentInPlace(added: View) {
         override fun onViewDetachedFromWindow(v: View) = stop()
 
         fun stop() {
-            added.removeOnAttachStateChangeListener(this)
+            view.removeOnAttachStateChangeListener(this)
             // The observer it was added to; once merged into the window's (dead), the live one holds it.
-            (if (observer.isAlive) observer else added.viewTreeObserver).removeOnPreDrawListener(this)
+            (if (observer.isAlive) observer else view.viewTreeObserver).removeOnPreDrawListener(this)
         }
     }
     observer.addOnPreDrawListener(once)
-    added.addOnAttachStateChangeListener(once)
+    view.addOnAttachStateChangeListener(once)
 }
 
-private fun scrollPastIfAbove(added: View) {
+private fun scrollByChange(view: View, before: Placement, scrollYAtChange: Int) {
+    val scroll = enclosingScrollView(view) ?: return
+    val top = before.top ?: contentTop(view) ?: return
+    val y = scrolledAfterChange(top, before.occupied, occupiedOf(view), scrollYAtChange, scroll.scrollY)
+    // scrollTo keeps the page within its ends.
+    if (y != scroll.scrollY) scroll.scrollTo(scroll.scrollX, y)
+}
+
+/** The space [view] takes in its parent: [occupiedHeight] of what it shows now. */
+private fun occupiedOf(view: View): Int {
+    val lp = view.layoutParams as? ViewGroup.MarginLayoutParams
+    return occupiedHeight(
+        shown = view.visibility != View.GONE && view.isLaidOut,
+        height = view.height,
+        topMargin = lp?.topMargin ?: 0,
+        bottomMargin = lp?.bottomMargin ?: 0
+    )
+}
+
+private fun enclosingScrollView(view: View): ScrollView? {
+    var parent = view.parent
+    while (parent is View) {
+        if (parent is ScrollView) return parent
+        parent = parent.parent
+    }
+    return null
+}
+
+/** [view]'s top within the content of the [ScrollView] around it; null outside one. */
+private fun contentTop(view: View): Int? {
     var top = 0
-    var child: View = added
+    var child: View = view
     while (true) {
         top += child.top
-        val parent = child.parent as? View ?: return
-        if (parent is ScrollView) {
-            val lp = added.layoutParams as? ViewGroup.MarginLayoutParams
-            val by = scrollCorrection(top, added.height, lp?.topMargin ?: 0, lp?.bottomMargin ?: 0, parent.scrollY)
-            if (by > 0) parent.scrollBy(0, by)
-            return
-        }
+        val parent = child.parent as? View ?: return null
+        if (parent is ScrollView) return top
         child = parent
     }
 }
 
 /**
- * How far to scroll so the content in view stays put when a view [height] px tall (plus its margins) has
- * appeared at [top] within the scrolled content: all of it when it starts above the viewport's top
- * ([scrollY]), else 0. Also 0 before the view has a height.
+ * The space a view takes in a vertical list: its [height] and margins when [shown], else 0. A height of 0
+ * (not laid out yet) takes nothing too.
  */
-internal fun scrollCorrection(top: Int, height: Int, topMargin: Int, bottomMargin: Int, scrollY: Int): Int =
-    if (height > 0 && top < scrollY) height + topMargin + bottomMargin else 0
+internal fun occupiedHeight(shown: Boolean, height: Int, topMargin: Int, bottomMargin: Int): Int =
+    if (shown && height > 0) height + topMargin + bottomMargin else 0
+
+/**
+ * Where the page should be scrolled so the content in view stays put, after a view at [top] within the
+ * scrolled content went from taking [occupiedBefore] px to [occupiedAfter] px. [scrollYAtChange] is where the
+ * page was when the view changed and [scrollYNow] where it is after the layout. When the view starts above
+ * the viewport's top, the page moves by the difference (negative when it shrank or went); else it stays at
+ * [scrollYNow]. A view that shrank or went can shorten the page, and the layout then clamps the scroll to the
+ * page's new end ([scrollYNow] below [scrollYAtChange]): the move starts from where the page was, so it
+ * isn't counted twice. The caller keeps the result within the page's ends.
+ */
+internal fun scrolledAfterChange(top: Int, occupiedBefore: Int, occupiedAfter: Int, scrollYAtChange: Int, scrollYNow: Int): Int {
+    val by = occupiedAfter - occupiedBefore
+    val from = if (by < 0) maxOf(scrollYNow, scrollYAtChange) else scrollYNow
+    return if (top < from) from + by else scrollYNow
+}
