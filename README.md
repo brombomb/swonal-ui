@@ -72,6 +72,8 @@ adb install -r swonal-kiosk.apk
 
 Everything works locally on the Tonal tablet with zero external server required — on-device SQLite DB (145 exercises + SVG diagrams), native Routine Builder, Spotify Keymaster PKCE speaker pairing, offline/BYOK AI Voice Coach, Home Assistant webhooks, Nostr Swocial, and the embedded `:53013` Companion Web UI (`http://<TONAL_IP>:53013/companion`).
 
+**Incremental In-App Delta Updates:** After initial installation, Swonal Kiosk checks GitHub Releases and downloads compact `BSDIFF40` binary delta patches (`swonal-kiosk-delta-from-<prevTag>.bsdiff`) when upgrading from the previous release, reconstructing the exact signed `arm64-v8a` APK locally in bounded memory and verifying SHA-256 against `swonal-kiosk-checksums.json` before root installation. If no matching delta is available or verification fails, the updater automatically falls back to downloading the full APK.
+
 ### 2. Optional Pre-Built Sync Server Container (Power Users)
 Run `server-app` optionally on your home server, NAS, or VPS if you want **24/7 always-on MCP workout queuing** (delivering routines even when the Tonal was asleep), centralized Home Assistant MQTT discovery, multi-device web access, and daily rotating SQLite backups.
 
