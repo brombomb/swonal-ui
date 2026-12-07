@@ -32,7 +32,10 @@ class AwardsCollectionSourceTest {
     @Test
     fun `the sections never read on their own`() {
         for (forbidden in listOf("awardsFor", "localDb", "withContext", "launch", "Dispatchers", "System.currentTimeMillis", "TimeZone.getDefault")) {
-            assertFalse(views.contains(forbidden), "AwardsCollection must render only from the state and key it is given: found $forbidden")
+            assertFalse(
+                Regex("""\b${Regex.escape(forbidden)}\b""").containsMatchIn(views),
+                "AwardsCollection must render only from the state and key it is given: found $forbidden"
+            )
         }
         assertTrue(views.contains("TimeZone.getTimeZone(key.tzId)"), "dates use the load key's time zone")
         assertTrue(views.contains("AwardsCollectionModel.ladders(state.earned, key.unit, tz)"))
@@ -57,6 +60,8 @@ class AwardsCollectionSourceTest {
         assertTrue(body.contains("view.isFocusable = true"))
         assertTrue(body.contains("PressFeedback.attachSingle(view)"))
         assertTrue(body.contains("android.R.attr.state_focused"))
+        assertTrue(body.contains("focusRing(radiusDp)"), "the focused state draws the focus ring")
+        assertTrue(views.contains("setStroke(host.dp(FOCUS_RING_DP), p.textPrimary)"))
         // Nothing else takes D-pad focus: greyed items aren't tappable.
         assertEquals(1, Regex("""isFocusable = true""").findAll(views).count())
         assertEquals(1, Regex("""isClickable = true""").findAll(views).count())

@@ -13,6 +13,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
@@ -26,17 +27,20 @@ class AwardsCollectionModelTest {
     private fun ladder(id: AwardId) = AwardCatalog.LADDERS.single { it.id == id }
 
     /** The engine's award for [tier] of ladder [id], earned in [sessionId] at [startMs]. */
-    private fun tier(id: AwardId, tier: Int, sessionId: String, startMs: Long): EarnedAward {
+    private fun tier(id: AwardId, number: Int, sessionId: String, startMs: Long): EarnedAward {
         val l = ladder(id)
-        return EarnedAward(id, tier, l.thresholdOf(tier)!!, l.pointsOf(tier)!!, sessionId, startMs, weekKey = null)
+        return EarnedAward(id, number, l.thresholdOf(number)!!, l.pointsOf(number)!!, sessionId, startMs, weekKey = null)
     }
+
+    /** [ms] as the sections write a date in [tz]. */
+    private fun date(ms: Long, tz: TimeZone): String = AwardsCollectionModel.dateFormat(tz).format(Date(ms))
 
     /** The [instance]-th earning of badge [id]. */
     private fun badge(id: AwardId, instance: Int, sessionId: String, startMs: Long) =
         EarnedAward(id, instance, threshold = null, points = AwardCatalog.badgePoints(id), sessionId = sessionId, sessionStartMs = startMs, weekKey = null)
 
     /** How [AwardText] labels tier [tier] of ladder [id], earned or not. */
-    private fun label(id: AwardId, tier: Int, unit: String) = AwardText.tierLabel(tier(id, tier, "any", 0L), unit)
+    private fun label(id: AwardId, number: Int, unit: String) = AwardText.tierLabel(tier(id, number, "any", 0L), unit)
 
     // --- Ladders ---
 
@@ -50,7 +54,7 @@ class AwardsCollectionModelTest {
             assertEquals((1..l.tierCount).map { label(row.id, it, "LB") }, row.pips.map { it.label })
             assertTrue(row.pips.all { it.sessionId == null && it.date == null && it.repeats.isEmpty() })
             assertEquals(
-                (1..l.tierCount).map { "${AwardText.name(row.id)} ${label(row.id, it, "LB")}: not earned yet" },
+                (1..l.tierCount).map { "${AwardText.name(row.id)}: ${label(row.id, it, "LB")}, not earned yet" },
                 row.pips.map { it.description }
             )
         }
@@ -65,7 +69,7 @@ class AwardsCollectionModelTest {
         assertEquals(listOf("s1", "s10", null, null, null, null), row.pips.map { it.sessionId })
         assertEquals(listOf("Jan 5, 2026", "Mar 3, 2026", null, null, null, null), row.pips.map { it.date })
         assertEquals("${AwardText.title(earned[1], "LB")}, earned on Mar 3, 2026", row.pips[1].description)
-        assertEquals("Mar 4, 2026", AwardsCollectionModel.dateText(start, TimeZone.getTimeZone("UTC")))
+        assertEquals("Mar 4, 2026", date(start, TimeZone.getTimeZone("UTC")))
     }
 
     @Test
@@ -180,7 +184,6 @@ class AwardsCollectionModelTest {
             badge(AwardId.STRONG_WEEK, 3, "c", iso("2026-01-21T23:30:00-05:00"))
         )
         val tile = AwardsCollectionModel.badges(earned, "LB", ny).single { it.id == AwardId.STRONG_WEEK }
-        assertEquals("${AwardText.tierLabel(earned.last(), "LB")} · Jan 21, 2026", tile.detail)
         assertEquals("×3 · Jan 21, 2026", tile.detail)
         assertEquals("c", tile.sessionId)
         assertEquals("Strong week: earned 3 times, latest on Jan 21, 2026", tile.description)
@@ -193,8 +196,8 @@ class AwardsCollectionModelTest {
         val saved = Locale.getDefault()
         try {
             Locale.setDefault(Locale.forLanguageTag("ar-EG"))
-            assertEquals("Dec 31, 2025", AwardsCollectionModel.dateText(iso("2026-01-01T03:00:00Z"), ny))
-            assertEquals("Jan 1, 2026", AwardsCollectionModel.dateText(iso("2026-01-01T03:00:00Z"), TimeZone.getTimeZone("UTC")))
+            assertEquals("Dec 31, 2025", date(iso("2026-01-01T03:00:00Z"), ny))
+            assertEquals("Jan 1, 2026", date(iso("2026-01-01T03:00:00Z"), TimeZone.getTimeZone("UTC")))
         } finally {
             Locale.setDefault(saved)
         }

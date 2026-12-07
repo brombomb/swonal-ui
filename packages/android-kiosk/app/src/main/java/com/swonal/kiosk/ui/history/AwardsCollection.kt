@@ -1,5 +1,8 @@
 package com.swonal.kiosk.ui.history
 
+import android.graphics.drawable.Drawable
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.StateListDrawable
 import android.text.TextUtils
 import android.view.Gravity
@@ -13,11 +16,12 @@ import com.swonal.kiosk.ui.PressFeedback
 import java.util.TimeZone
 
 /**
- * The Awards tab's Ladders and Badges sections, appended to [AwardsTab]'s body after "Next up" in the
- * same render pass, from the same [AwardState] and load key (no read of its own). An earned pip or
+ * The Awards tab's Ladders and Badges sections, appended to [AwardsTab]'s body after "Next up" (after
+ * the header when Next up is empty) in the same render pass, from the same [AwardState] and load key (no read of its own). An earned pip or
  * tile opens the workout that earned it (its latest instance) through History's navigator, so
- * History's own weight-engaged and lock handling apply. Earned items are D-pad focusable with a
- * focused outline and [PressFeedback]; awards not earned yet are greyed, read by TalkBack but not focusable.
+ * History's own weight-engaged and lock handling apply. Earned items are accent cards, D-pad focusable
+ * with a focus ring and [PressFeedback]; awards not earned yet are greyed, read by TalkBack but not focusable.
+ * Text on the accent cards is [com.swonal.kiosk.theme.SwonalPalette.textPrimary], readable on every accent.
  *
  * @param sectionTitle the tab's own section heading, so these sections look like the ones above them.
  */
@@ -48,7 +52,7 @@ internal class AwardsCollection(
         layoutParams = fullWidth()
         addView(TextView(ctx).apply {
             text = row.name
-            textSize = 16f
+            textSize = LADDER_NAME_SP
             typeface = SwonalFonts.interBold(ctx)
             setTextColor(p.textPrimary)
             maxLines = 1
@@ -73,8 +77,8 @@ internal class AwardsCollection(
         minimumHeight = host.dp(PIP_MIN_HEIGHT_DP)
         setPadding(host.dp(4), host.dp(6), host.dp(4), host.dp(6))
         val earned = pip.sessionId != null
-        addView(line(pip.label, PIP_LABEL_SP, if (earned) p.accentInk else p.textMuted, bold = true))
-        if (pip.repeats.isNotEmpty()) addView(line(pip.repeats, PIP_LABEL_SP, p.accentInk, bold = true))
+        addView(line(pip.label, PIP_LABEL_SP, if (earned) p.textPrimary else p.textMuted, bold = true))
+        if (pip.repeats.isNotEmpty()) addView(line(pip.repeats, PIP_LABEL_SP, p.textPrimary, bold = true))
         pip.date?.let { addView(line(it, PIP_DATE_SP, p.textPrimary, bold = false)) }
         describe(this, pip.description)
         if (pip.sessionId != null) opensWorkout(this, pip.sessionId, PIP_RADIUS_DP)
@@ -101,7 +105,7 @@ internal class AwardsCollection(
         minimumHeight = host.dp(BADGE_MIN_HEIGHT_DP)
         setPadding(host.dp(14), host.dp(10), host.dp(14), host.dp(10))
         val earned = tile.sessionId != null
-        addView(line(tile.name, BADGE_NAME_SP, if (earned) p.accentInk else p.textMuted, bold = true))
+        addView(line(tile.name, BADGE_NAME_SP, if (earned) p.textPrimary else p.textMuted, bold = true).apply { gravity = Gravity.START })
         addView(line(tile.detail, BADGE_DETAIL_SP, if (earned) p.textPrimary else p.textMuted, bold = false).apply {
             gravity = Gravity.START
             maxLines = if (earned) 1 else RULE_MAX_LINES
@@ -121,18 +125,24 @@ internal class AwardsCollection(
 
     /**
      * Makes [view] open [sessionId]'s workout: clickable and D-pad focusable, an accent card with a
-     * thicker outline while focused (the pressed tint comes with the interactive drawables), and
+     * [focusRing] while focused (the pressed tint comes with the interactive accent drawable), and
      * [PressFeedback] as History's other tappable cards.
      */
     private fun opensWorkout(view: View, sessionId: String, radiusDp: Float) {
         view.background = StateListDrawable().apply {
-            addState(intArrayOf(android.R.attr.state_focused), p.accentMutedDrawable(density, radiusDp, FOCUSED_STROKE_DP))
+            addState(intArrayOf(android.R.attr.state_focused), LayerDrawable(arrayOf(p.accentMutedDrawable(density, radiusDp), focusRing(radiusDp))))
             addState(intArrayOf(), p.accentMutedDrawable(density, radiusDp))
         }
         view.isClickable = true
         view.isFocusable = true
         view.setOnClickListener { host.navigator.openWorkout(sessionId) }
         PressFeedback.attachSingle(view)
+    }
+
+    /** A [FOCUS_RING_DP] outline in the text color (light on dark, dark on light), so focus shows on any accent. */
+    private fun focusRing(radiusDp: Float): Drawable = GradientDrawable().apply {
+        cornerRadius = radiusDp * density
+        setStroke(host.dp(FOCUS_RING_DP), p.textPrimary)
     }
 
     private fun line(value: String, sizeSp: Float, color: Int, bold: Boolean): TextView = TextView(ctx).apply {
@@ -157,16 +167,19 @@ internal class AwardsCollection(
 
         /** Above the 48 dp touch target, with room for the label and the date. */
         const val PIP_MIN_HEIGHT_DP = 56
+
+        /** Above the 48 dp touch target, with room for the name and a two-line rule. */
         const val BADGE_MIN_HEIGHT_DP = 88
+        const val LADDER_NAME_SP = 16f
         const val PIP_LABEL_SP = 12f
         const val PIP_DATE_SP = 11f
         const val BADGE_NAME_SP = 16f
         const val BADGE_DETAIL_SP = 13f
 
-        /** A badge's rule is a sentence; the longest (Full-body week) needs three lines on half the tab. */
+        /** A badge's rule is a sentence: the longest (Full-body week) takes two lines on half the tab, three at a larger font scale. */
         const val RULE_MAX_LINES = 3
 
-        /** The focused card's outline, thicker than the normal 1.5 dp so D-pad focus is visible. */
-        const val FOCUSED_STROKE_DP = 3f
+        /** The focus ring's width. */
+        const val FOCUS_RING_DP = 3
     }
 }
