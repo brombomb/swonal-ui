@@ -19,6 +19,7 @@ class AwardEngineTest {
 
     private val utc: TimeZone = TimeZone.getTimeZone("UTC")
     private val ny: TimeZone = TimeZone.getTimeZone("America/New_York")
+    private val stJohns: TimeZone = TimeZone.getTimeZone("America/St_Johns")
     private val sun = Calendar.SUNDAY
     private val mon = Calendar.MONDAY
 
@@ -599,7 +600,6 @@ class AwardEngineTest {
 
     @Test
     fun `St John's 2010 fall-back steps back into last week without breaking this week`() {
-        val stJohns = TimeZone.getTimeZone("America/St_Johns")
         val wed = ms(2010, 11, 3, 15, 0) // Wednesday 12:30 NDT
         val sunday = ms(2010, 11, 7, 2, 30) + 30_000L // Sunday 00:00:30 NDT, just before the 00:01 fall-back
         val saturday = ms(2010, 11, 7, 3, 0) // 23:30 NST on Saturday the 6th, after the fall-back
@@ -712,7 +712,6 @@ class AwardEngineTest {
     fun `comeback is judged in time order when the date steps back`() {
         // St John's: last workout the week of Oct 3, then Sunday Nov 7 00:00:30 (5 weeks later: a comeback),
         // then the fall-back puts a workout on Saturday Nov 6 (week of Oct 31). The comeback stays on Sunday.
-        val stJohns = TimeZone.getTimeZone("America/St_Johns")
         val ws = listOf(
             wo("oct3", ms(2010, 10, 5, 15, 0)),
             wo("sun", ms(2010, 11, 7, 2, 30) + 30_000L),
@@ -843,6 +842,34 @@ class AwardEngineTest {
         // A future-dated workout: only workouts started by now count, and its own week is still open,
         // so the run ending the week before is current.
         assertEquals(HistoryCalendar.Streak(3, 3), AwardEngine.streakThrough(inp, "future"))
+    }
+
+    @Test
+    fun `streak through goes by instant when the date steps back`() {
+        // St John's: Wednesday Oct 27 (week of Oct 24), Sunday Nov 7 00:00:30 NDT (week of Nov 7), then the
+        // 00:01 fall-back puts the next workout on Saturday Nov 6 23:30 NST (week of Oct 31). "sun0" starts at
+        // the same instant as "sun" and orders before it.
+        val sundayMs = ms(2010, 11, 7, 2, 30) + 30_000L
+        val ws = listOf(
+            wo("oct27", ms(2010, 10, 27, 15, 0)),
+            wo("sun", sundayMs),
+            wo("sun0", sundayMs),
+            wo("sat", ms(2010, 11, 7, 3, 0))
+        )
+        assertEquals(listOf(20101027, 20101107, 20101107, 20101106), ws.map { HistoryCalendar.dayKey(it.startMs, stJohns) })
+        val inp = inputs(ws, weekStart = sun, tz = stJohns, now = ms(2010, 11, 7, 3, 30))
+        // As of Sunday: Saturday's workout hadn't happened yet, despite its earlier date. Weeks Oct 24 and
+        // Nov 7 only, with Oct 31 empty.
+        assertEquals(HistoryCalendar.Streak(1, 1), AwardEngine.streakThrough(inp, "sun"))
+        // A workout at the same instant shares the day, so the tie order doesn't matter.
+        assertEquals(HistoryCalendar.Streak(1, 1), AwardEngine.streakThrough(inp, "sun0"))
+        // As of Saturday: Sunday's workout had already happened, despite its later date. Today is Nov 6, so
+        // the run is Oct 24 + Oct 31; Nov 7 also counts toward the longest.
+        assertEquals(HistoryCalendar.Streak(2, 3), AwardEngine.streakThrough(inp, "sat"))
+        // Each equals History's own streak at that instant (compute with nowMs set to its start).
+        for (w in ws) {
+            assertEquals(AwardEngine.compute(inp.copy(nowMs = w.startMs)).streak, AwardEngine.streakThrough(inp, w.sessionId), w.sessionId)
+        }
     }
 
     // ---- Earning set (cut a workout before/after a set) ---------------------------------------

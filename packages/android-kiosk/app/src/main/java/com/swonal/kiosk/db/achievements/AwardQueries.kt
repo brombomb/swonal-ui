@@ -92,7 +92,7 @@ data class LifterAwards(
     val pointsGained: Int,
     /** The lifter's score through this workout (later workouts left out). */
     val scoreAfter: Int,
-    /** History's streak as it stood on the day this workout started. */
+    /** History's streak as it stood when this workout started. */
     val streak: HistoryCalendar.Streak
 )
 
@@ -136,7 +136,7 @@ suspend fun SwonalDatabase.awardsFor(userId: String, nowMs: Long, tz: TimeZone):
 
 /**
  * The awards each lifter of workout [sessionId] earned in it, as of that workout (score through it,
- * streak on its day). Every lifter with a live set in it is listed, the workout's owner first, then by
+ * streak when it started). Every lifter with a live set in it is listed, the workout's owner first, then by
  * their first set. Empty when the workout is missing, deleted or has an unreadable start, when
  * nobody has a live set in it, or when the read failed.
  */

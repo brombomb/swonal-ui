@@ -130,6 +130,13 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         ) { _, _ ->
             if (isAdded) dismissAllowingStateLoss()
         }
+        parentFragmentManager.clearFragmentResult(UpdateDialog.RESULT_KEY_SAFETY_DISMISSED)
+        parentFragmentManager.setFragmentResultListener(
+            UpdateDialog.RESULT_KEY_SAFETY_DISMISSED,
+            viewLifecycleOwner
+        ) { _, _ ->
+            if (isAdded) dismissAllowingStateLoss()
+        }
         return rootView
     }
 

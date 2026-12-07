@@ -219,16 +219,175 @@ jobs:
         run: |
           mv release-artifacts/app-release.apk "release-artifacts/swonal-kiosk-${RELEASE_TAG}.apk"
 
+      - name: Generate Incremental Delta Patch & Checksums
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ needs.release-please.outputs.tag_name || github.ref_name }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          if ! command -v bsdiff >/dev/null 2>&1 || ! command -v bspatch >/dev/null 2>&1; then
+            (timeout 60 sudo apt-get update -qq && timeout 60 sudo apt-get install -y -qq bsdiff) || echo "::warning::Could not install bsdiff; continuing with full APK and checksum manifest only."
+          fi
+          python3 - <<'PY'
+          import hashlib, json, os, shutil, subprocess, tempfile
+
+          repo = os.environ["GITHUB_REPOSITORY"].strip()
+          tag = os.environ["RELEASE_TAG"].strip()
+          version = tag.lstrip("vV")
+          is_prerelease = "-" in tag
+          new_apk_name = f"swonal-kiosk-{tag}.apk"
+          new_apk_path = os.path.join("release-artifacts", new_apk_name)
+          manifest_path = os.path.join("release-artifacts", "swonal-kiosk-checksums.json")
+
+          def sha256_file(path):
+              h = hashlib.sha256()
+              with open(path, "rb") as f:
+                  for chunk in iter(lambda: f.read(1024 * 1024), b""):
+                      h.update(chunk)
+              return h.hexdigest()
+
+          full_size = os.path.getsize(new_apk_path)
+          full_sha256 = sha256_file(new_apk_path)
+          manifest = {
+              "version": version,
+              "tagName": tag,
+              "fullAssetName": new_apk_name,
+              "fullSha256": full_sha256,
+              "fullSizeBytes": full_size,
+          }
+
+          tmp_dir = tempfile.mkdtemp(prefix="swonal-delta-")
+          try:
+              if not (shutil.which("bsdiff") and shutil.which("bspatch")):
+                  print("::warning::bsdiff/bspatch not available; skipping delta patch.")
+              else:
+                  res = subprocess.run(
+                      ["gh", "api", f"repos/{repo}/releases?per_page=15"],
+                      capture_output=True,
+                      text=True,
+                      check=False,
+                      timeout=30,
+                  )
+                  if res.returncode != 0:
+                      print(f"::warning::Could not list previous releases ({res.stderr.strip()}); skipping delta patch.")
+                  else:
+                      releases = json.loads(res.stdout or "[]")
+                      prev_tag = None
+                      prev_asset_name = None
+                      for rel in releases:
+                          if rel.get("draft"):
+                              continue
+                          rel_tag = (rel.get("tag_name") or "").strip()
+                          if not rel_tag or rel_tag == tag:
+                              continue
+                          if not is_prerelease and rel.get("prerelease"):
+                              continue
+                          for asset in rel.get("assets") or []:
+                              name = (asset.get("name") or "").strip()
+                              if name.lower().endswith(".apk"):
+                                  prev_tag = rel_tag
+                                  prev_asset_name = name
+                                  break
+                          if prev_tag:
+                              break
+
+                      if not prev_tag or not prev_asset_name:
+                          print("No previous release with an APK asset found; skipping delta patch.")
+                      else:
+                          print(f"Fetching previous release APK {prev_tag}/{prev_asset_name} for delta generation...")
+                          dl = subprocess.run(
+                              [
+                                  "gh", "release", "download", prev_tag,
+                                  "--repo", repo,
+                                  "--pattern", prev_asset_name,
+                                  "--dir", tmp_dir,
+                                  "--clobber",
+                              ],
+                              capture_output=True,
+                              text=True,
+                              check=False,
+                              timeout=180,
+                          )
+                          prev_apk_path = os.path.join(tmp_dir, prev_asset_name)
+                          if dl.returncode != 0 or not os.path.isfile(prev_apk_path):
+                              print(f"::warning::Failed to download previous APK ({dl.stderr.strip()}); skipping delta patch.")
+                          else:
+                              prev_sha256 = sha256_file(prev_apk_path)
+                              patch_name = f"swonal-kiosk-delta-from-{prev_tag}.bsdiff"
+                              staged_patch_path = os.path.join(tmp_dir, patch_name)
+                              final_patch_path = os.path.join("release-artifacts", patch_name)
+                              print(f"Generating BSDIFF40 delta {patch_name}...")
+                              diff_res = subprocess.run(
+                                  ["bsdiff", prev_apk_path, new_apk_path, staged_patch_path],
+                                  capture_output=True,
+                                  text=True,
+                                  check=False,
+                                  timeout=180,
+                              )
+                              if diff_res.returncode != 0 or not os.path.isfile(staged_patch_path):
+                                  print(f"::warning::bsdiff failed ({diff_res.stderr.strip()}); skipping delta patch.")
+                              else:
+                                  patch_size = os.path.getsize(staged_patch_path)
+                                  if patch_size >= full_size:
+                                      print(
+                                          f"Delta patch ({patch_size} bytes) is not smaller than full APK ({full_size} bytes); omitting delta."
+                                      )
+                                  else:
+                                      reconstructed = os.path.join(tmp_dir, "reconstructed.apk")
+                                      verify_res = subprocess.run(
+                                          ["bspatch", prev_apk_path, reconstructed, staged_patch_path],
+                                          capture_output=True,
+                                          text=True,
+                                          check=False,
+                                          timeout=120,
+                                      )
+                                      reconstructed_sha = sha256_file(reconstructed) if (
+                                          verify_res.returncode == 0 and os.path.isfile(reconstructed)
+                                      ) else ""
+                                      if reconstructed_sha != full_sha256:
+                                          print("::warning::Delta round-trip verification failed; omitting delta.")
+                                      else:
+                                          patch_sha256 = sha256_file(staged_patch_path)
+                                          shutil.move(staged_patch_path, final_patch_path)
+                                          savings_pct = (1.0 - (patch_size / float(full_size))) * 100.0
+                                          print(
+                                              f"Verified delta patch {patch_name}: "
+                                              f"{patch_size / (1024 * 1024):.1f} MB vs {full_size / (1024 * 1024):.1f} MB full "
+                                              f"({savings_pct:.1f}% smaller)."
+                                          )
+                                          manifest.update({
+                                              "patchFromVersion": prev_tag.lstrip("vV"),
+                                              "patchFromTag": prev_tag,
+                                              "patchFromSha256": prev_sha256,
+                                              "patchAssetName": patch_name,
+                                              "patchSha256": patch_sha256,
+                                              "patchSizeBytes": patch_size,
+                                          })
+          except Exception as exc:
+              print(f"::warning::Unexpected error during delta generation ({exc}); continuing with full APK only.")
+          finally:
+              shutil.rmtree(tmp_dir, ignore_errors=True)
+
+          with open(manifest_path, "w", encoding="utf-8") as mf:
+              json.dump(manifest, mf, indent=2)
+              mf.write("\n")
+          print(f"Wrote checksum manifest: {manifest_path}")
+          PY
+
       - name: Attach Assets to Release Please Release
         if: needs.release-please.outputs.release_created == 'true'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_TAG: ${{ needs.release-please.outputs.tag_name }}
         run: |
-          gh release upload "$RELEASE_TAG" \
-            "release-artifacts/swonal-kiosk-${RELEASE_TAG}.apk" \
-            "release-artifacts/swonal-server-bundle.tar.gz" \
-            --clobber
+          shopt -s nullglob
+          ASSETS=(
+            "release-artifacts/swonal-kiosk-${RELEASE_TAG}.apk"
+            "release-artifacts/swonal-kiosk-checksums.json"
+            "release-artifacts/swonal-server-bundle.tar.gz"
+            release-artifacts/swonal-kiosk-delta-from-*.bsdiff
+          )
+          gh release upload "$RELEASE_TAG" "${ASSETS[@]}" --clobber
 
       - name: Extract Human-Readable Changelog
         env:
@@ -257,6 +416,8 @@ jobs:
           generate_release_notes: true
           files: |
             release-artifacts/swonal-kiosk-${{ github.ref_name }}.apk
+            release-artifacts/swonal-kiosk-checksums.json
+            release-artifacts/swonal-kiosk-delta-from-*.bsdiff
             release-artifacts/swonal-server-bundle.tar.gz
 
       - name: Notify Discord (if configured)
