@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.24.0](https://github.com/brombomb/swonal-ui/compare/v2.23.0...v2.24.0) (2026-12-07)
+
+
+### New Features
+
+* **docker:** build and publish multi-arch server/MCP container images to GHCR ([#194](https://github.com/brombomb/swonal-ui/issues/194)) ([9bad831](https://github.com/brombomb/swonal-ui/commit/9bad831a4c070f7c9a8e594e295e8a9438e9aedf))
+
 ## [2.23.0](https://github.com/brombomb/swonal-ui/compare/v2.22.0...v2.23.0) (2026-12-07)
 
 
