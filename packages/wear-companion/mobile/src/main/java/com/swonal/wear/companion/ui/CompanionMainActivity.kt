@@ -11,18 +11,25 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -43,6 +50,11 @@ import com.swonal.wear.companion.net.MobileNsdDiscovery
 import com.swonal.wear.companion.sync.MobileSecureStore
 import com.swonal.wear.companion.sync.PhoneConfigSync
 import com.swonal.wear.companion.sync.SyncedWorkoutLogEntry
+import com.swonal.wear.companion.update.MobileAppUpdateManager
+import com.swonal.wear.companion.update.MobileUpdateCheckResult
+import com.swonal.wear.companion.update.MobileUpdateInfo
+import com.swonal.wear.companion.update.MobileUpdateInstallResult
+import com.swonal.wear.companion.update.WearApkDownloadResult
 import com.swonal.wear.shared.DEFAULT_MAX_HR_BPM
 import com.swonal.wear.shared.SwonalPersonalRecord
 import com.swonal.wear.shared.SwonalWorkoutSession
@@ -50,6 +62,8 @@ import com.swonal.wear.shared.WearConnectionConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.util.Locale
 
 private enum class NativeCompanionTab(val label: String) {
     LIFT("Lift"),
@@ -91,6 +105,7 @@ class CompanionMainActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         nsdDiscovery.startDiscovery()
+        companionClient.ensureConnected()
     }
 
     override fun onStop() {
@@ -123,6 +138,24 @@ class CompanionMainActivity : ComponentActivity() {
         var sessions by remember { mutableStateOf<List<SwonalWorkoutSession>>(emptyList()) }
         var prs by remember { mutableStateOf<List<SwonalPersonalRecord>>(emptyList()) }
         var historyLoading by remember { mutableStateOf(false) }
+
+        // Mobile app auto-update state (delta diffs + full fallback)
+        var availableUpdate by remember { mutableStateOf<MobileUpdateInfo?>(null) }
+        var showUpdateDialog by remember { mutableStateOf(false) }
+        var isCheckingUpdate by remember { mutableStateOf(false) }
+        var isInstallingUpdate by remember { mutableStateOf(false) }
+        var updateProgressPct by remember { mutableIntStateOf(0) }
+        var updateStatusMessage by remember { mutableStateOf<String?>(null) }
+        var updateStatusIsError by remember { mutableStateOf(false) }
+
+        // Matching-version Wear OS APK download & watch push state
+        var isDownloadingWearApk by remember { mutableStateOf(false) }
+        var isPushingWearApk by remember { mutableStateOf(false) }
+        var wearProgressPct by remember { mutableIntStateOf(0) }
+        var downloadedWearApk by remember { mutableStateOf<File?>(null) }
+        var downloadedWearVersion by remember { mutableStateOf<String?>(null) }
+        var wearStatusMessage by remember { mutableStateOf<String?>(null) }
+        var wearStatusIsError by remember { mutableStateOf(false) }
 
         val hcAvailability = remember { healthConnect.availability() }
         val hcGranted by hcGrantedState
@@ -166,13 +199,80 @@ class CompanionMainActivity : ComponentActivity() {
             } else {
                 activeTab = NativeCompanionTab.WATCH
             }
+
+            // Silently check GitHub Releases for a newer mobile companion APK (just like Kiosk).
+            when (val check = MobileAppUpdateManager.checkForUpdate()) {
+                is MobileUpdateCheckResult.UpdateAvailable -> {
+                    availableUpdate = check.info
+                    if (!liveState.weightEnabled) {
+                        showUpdateDialog = true
+                    }
+                }
+                is MobileUpdateCheckResult.UpToDate -> Unit
+                is MobileUpdateCheckResult.Error -> Unit
+            }
         }
 
-        // Clear any offline WEIGHT OFF warning once weight disengages
+        // Hardware Safety Invariant: never let update modal obstruct emergency WEIGHT OFF
         LaunchedEffect(liveState.weightEnabled) {
-            if (!liveState.weightEnabled) {
+            if (liveState.weightEnabled) {
+                showUpdateDialog = false
+            } else {
                 weightOffError = null
             }
+        }
+
+        val startMobileUpdateInstall: (MobileUpdateInfo) -> Unit = { info ->
+            if (!isInstallingUpdate) {
+                scope.launch {
+                    isInstallingUpdate = true
+                    updateStatusIsError = false
+                    updateProgressPct = 0
+                    updateStatusMessage = "Preparing update…"
+                    val res = MobileAppUpdateManager.downloadAndInstallMobileUpdate(
+                        context = this@CompanionMainActivity,
+                        update = info
+                    ) { pct, msg ->
+                        updateProgressPct = pct
+                        updateStatusMessage = msg
+                    }
+                    isInstallingUpdate = false
+                    when (res) {
+                        is MobileUpdateInstallResult.InstallerLaunched -> {
+                            updateStatusIsError = false
+                            updateStatusMessage = if (res.usedDelta) {
+                                "Delta patch applied — confirm install in Android prompt."
+                            } else {
+                                "APK downloaded — confirm install in Android prompt."
+                            }
+                            showUpdateDialog = false
+                        }
+                        is MobileUpdateInstallResult.PermissionRequired -> {
+                            updateStatusIsError = true
+                            updateStatusMessage = res.message
+                        }
+                        is MobileUpdateInstallResult.Failed -> {
+                            updateStatusIsError = true
+                            updateStatusMessage = res.message
+                        }
+                    }
+                }
+            }
+        }
+
+        if (showUpdateDialog && !liveState.weightEnabled && availableUpdate != null) {
+            val info = availableUpdate!!
+            MobileUpdateDialog(
+                info = info,
+                isInstalling = isInstallingUpdate,
+                progressPct = updateProgressPct,
+                statusMessage = updateStatusMessage,
+                statusIsError = updateStatusIsError,
+                onInstall = { startMobileUpdateInstall(info) },
+                onDismiss = {
+                    if (!isInstallingUpdate) showUpdateDialog = false
+                }
+            )
         }
 
         // Refresh history when opening the History tab or switching profiles
@@ -198,6 +298,10 @@ class CompanionMainActivity : ComponentActivity() {
                         isConfigured = currentConfig().isConfigured(),
                         actionFeedback = liftFeedback,
                         onOpenSetup = { activeTab = NativeCompanionTab.WATCH },
+                        onReconnect = {
+                            val cfg = currentConfig()
+                            if (cfg.isConfigured()) companionClient.connect(cfg)
+                        },
                         onSwitchUser = { uid ->
                             companionClient.switchUser(uid)
                         },
@@ -304,14 +408,24 @@ class CompanionMainActivity : ComponentActivity() {
                         autoStart = autoStart,
                         onAutoStartChange = { autoStart = it },
                         discoveredKiosks = discoveredKiosks,
+                        onRescanLan = { nsdDiscovery.restartDiscovery() },
                         onSelectDiscoveredKiosk = { kiosk ->
                             baseUrl = kiosk.baseUrl
                             val cfg = currentConfig().copy(baseUrl = kiosk.baseUrl)
                             scope.launch {
                                 withContext(Dispatchers.IO) { store.saveConfig(cfg) }
-                                companionClient.connect(cfg)
                                 statusIsError = false
-                                statusMessage = "Connected to ${kiosk.serviceName} (${kiosk.baseUrl})"
+                                statusMessage = "Connecting to ${kiosk.serviceName} (${kiosk.baseUrl})…"
+                                companionClient.connect(cfg)
+                                companionClient.checkHealth(cfg.baseUrl, cfg.apiToken)
+                                    .onSuccess { h ->
+                                        statusIsError = false
+                                        statusMessage = "Connected to ${kiosk.serviceName} (status=${h.status}, daemon=${h.daemonConnected})"
+                                    }
+                                    .onFailure { err ->
+                                        statusIsError = true
+                                        statusMessage = "Could not reach ${kiosk.serviceName} (${kiosk.baseUrl}): ${err.message}"
+                                    }
                             }
                         },
                         statusMessage = statusMessage,
@@ -356,6 +470,120 @@ class CompanionMainActivity : ComponentActivity() {
                                         statusIsError = true
                                         statusMessage = "Watch push failed: ${err.message}"
                                     }
+                            }
+                        },
+                        availableUpdate = availableUpdate,
+                        isCheckingUpdate = isCheckingUpdate,
+                        isInstallingUpdate = isInstallingUpdate,
+                        updateProgressPct = updateProgressPct,
+                        updateStatusMessage = updateStatusMessage,
+                        updateStatusIsError = updateStatusIsError,
+                        onCheckForUpdate = {
+                            if (!isCheckingUpdate && !isInstallingUpdate) {
+                                scope.launch {
+                                    isCheckingUpdate = true
+                                    updateStatusIsError = false
+                                    updateStatusMessage = "Checking GitHub Releases…"
+                                    when (val check = MobileAppUpdateManager.checkForUpdate()) {
+                                        is MobileUpdateCheckResult.UpdateAvailable -> {
+                                            availableUpdate = check.info
+                                            updateStatusIsError = false
+                                            updateStatusMessage = if (check.info.hasDeltaForCurrentVersion) {
+                                                "v${check.info.versionName} available (delta saves ${check.info.deltaSavingsPercent}%)"
+                                            } else {
+                                                "v${check.info.versionName} available"
+                                            }
+                                            if (!liveState.weightEnabled) {
+                                                showUpdateDialog = true
+                                            }
+                                        }
+                                        is MobileUpdateCheckResult.UpToDate -> {
+                                            availableUpdate = null
+                                            updateStatusIsError = false
+                                            updateStatusMessage = "Up to date (v${check.currentVersion})"
+                                        }
+                                        is MobileUpdateCheckResult.Error -> {
+                                            updateStatusIsError = true
+                                            updateStatusMessage = check.message
+                                        }
+                                    }
+                                    isCheckingUpdate = false
+                                }
+                            }
+                        },
+                        onInstallUpdate = { info -> startMobileUpdateInstall(info) },
+                        isDownloadingWearApk = isDownloadingWearApk,
+                        isPushingWearApk = isPushingWearApk,
+                        wearProgressPct = wearProgressPct,
+                        downloadedWearApk = downloadedWearApk,
+                        downloadedWearVersion = downloadedWearVersion,
+                        wearStatusMessage = wearStatusMessage,
+                        wearStatusIsError = wearStatusIsError,
+                        onDownloadWearApk = {
+                            if (!isDownloadingWearApk && !isPushingWearApk) {
+                                scope.launch {
+                                    isDownloadingWearApk = true
+                                    wearStatusIsError = false
+                                    wearProgressPct = 0
+                                    wearStatusMessage = "Fetching matching Wear OS APK…"
+                                    val res = MobileAppUpdateManager.downloadMatchingWearApk(
+                                        context = this@CompanionMainActivity
+                                    ) { pct, msg ->
+                                        wearProgressPct = pct
+                                        wearStatusMessage = msg
+                                    }
+                                    isDownloadingWearApk = false
+                                    when (res) {
+                                        is WearApkDownloadResult.Ready -> {
+                                            downloadedWearApk = res.file
+                                            downloadedWearVersion = res.versionName
+                                            wearStatusIsError = false
+                                            val matchNote = if (res.matchedExactVersion) {
+                                                "Exact match v${res.versionName}"
+                                            } else {
+                                                "Latest release v${res.versionName}"
+                                            }
+                                            val dlNote = if (res.savedToDownloads) " · saved to Downloads" else ""
+                                            wearStatusMessage = "$matchNote ready$dlNote"
+                                        }
+                                        is WearApkDownloadResult.Failed -> {
+                                            wearStatusIsError = true
+                                            wearStatusMessage = res.message
+                                        }
+                                    }
+                                }
+                            }
+                        },
+                        onPushWearApkToWatch = { file ->
+                            if (!isPushingWearApk && !isDownloadingWearApk) {
+                                scope.launch {
+                                    isPushingWearApk = true
+                                    wearStatusIsError = false
+                                    wearProgressPct = 0
+                                    wearStatusMessage = "Connecting to Pixel Watch…"
+                                    MobileAppUpdateManager.pushWearApkToWatch(
+                                        context = this@CompanionMainActivity,
+                                        apkFile = file
+                                    ) { pct, msg ->
+                                        wearProgressPct = pct
+                                        wearStatusMessage = msg
+                                    }.onSuccess { count ->
+                                        wearStatusIsError = false
+                                        wearStatusMessage = "Sent APK to $count Pixel Watch(es) — confirm install on watch (or use Share / Sideload for first-time installs)"
+                                    }.onFailure { err ->
+                                        wearStatusIsError = true
+                                        wearStatusMessage = "Direct push failed: ${err.message}"
+                                    }
+                                    isPushingWearApk = false
+                                }
+                            }
+                        },
+                        onShareWearApk = { file ->
+                            runCatching {
+                                startActivity(MobileAppUpdateManager.createShareWearApkIntent(this@CompanionMainActivity, file))
+                            }.onFailure { err ->
+                                wearStatusIsError = true
+                                wearStatusMessage = "Could not open share sheet: ${err.message}"
                             }
                         }
                     )
@@ -426,4 +654,104 @@ class CompanionMainActivity : ComponentActivity() {
             }
         }
     }
+}
+
+@Composable
+private fun MobileUpdateDialog(
+    info: MobileUpdateInfo,
+    isInstalling: Boolean,
+    progressPct: Int,
+    statusMessage: String?,
+    statusIsError: Boolean,
+    onInstall: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SwonalMobileColors.CardTop,
+        titleContentColor = SwonalMobileColors.TextPrimary,
+        textContentColor = SwonalMobileColors.TextMuted,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Update Available — v${info.versionName}",
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = SwonalMobileColors.TextPrimary
+                )
+                val sizeSummary = if (info.hasDeltaForCurrentVersion) {
+                    val deltaMb = info.deltaSizeBytes / (1024.0 * 1024.0)
+                    val fullMb = info.apkSizeBytes / (1024.0 * 1024.0)
+                    String.format(
+                        Locale.US,
+                        "Delta patch: %.1f MB (saves %d%% vs %.1f MB full)",
+                        deltaMb,
+                        info.deltaSavingsPercent,
+                        fullMb
+                    )
+                } else if (info.apkSizeBytes > 0L) {
+                    String.format(Locale.US, "Full APK: %.1f MB", info.apkSizeBytes / (1024.0 * 1024.0))
+                } else {
+                    "New Swonal Companion release"
+                }
+                Text(
+                    text = sizeSummary,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    color = SwonalMobileColors.Cyan
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                info.changelogBullets.take(5).forEach { bullet ->
+                    Text(
+                        text = "• $bullet",
+                        fontSize = 12.5.sp,
+                        color = SwonalMobileColors.TextPrimary,
+                        lineHeight = 18.sp
+                    )
+                }
+                if (isInstalling) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    LinearProgressIndicator(
+                        progress = { (progressPct / 100f).coerceIn(0f, 1f) },
+                        color = SwonalMobileColors.Cyan,
+                        trackColor = SwonalMobileColors.FieldBg,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                statusMessage?.let { msg ->
+                    Text(
+                        text = msg,
+                        fontSize = 12.sp,
+                        color = if (statusIsError) SwonalMobileColors.Amber else SwonalMobileColors.Emerald
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onInstall,
+                enabled = !isInstalling,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = SwonalMobileColors.Cyan,
+                    contentColor = Color(0xFF020617)
+                )
+            ) {
+                Text(
+                    text = if (isInstalling) "Updating…" else "Update Now",
+                    fontWeight = FontWeight.ExtraBold
+                )
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isInstalling
+            ) {
+                Text("Later", color = SwonalMobileColors.TextMuted)
+            }
+        }
+    )
 }

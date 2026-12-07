@@ -69,6 +69,7 @@ fun LiftScreen(
     isConfigured: Boolean,
     actionFeedback: String?,
     onOpenSetup: () -> Unit,
+    onReconnect: () -> Unit,
     onSwitchUser: (String) -> Unit,
     onAdjustWeight: (Double) -> Unit,
     onSelectMode: (String) -> Unit,
@@ -127,7 +128,18 @@ fun LiftScreen(
                     KioskConnectionStatus.ERROR -> "OFFLINE" to SwonalMobileColors.DangerRed
                     KioskConnectionStatus.DISCONNECTED -> "SETUP" to SwonalMobileColors.TextMuted
                 }
-                StatusPill(text = connLabel, color = connColor)
+                val canReconnect = isConfigured && liveState.connectionStatus != KioskConnectionStatus.CONNECTED
+                StatusPill(
+                    text = connLabel,
+                    color = connColor,
+                    modifier = if (canReconnect) {
+                        Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(onClick = onReconnect)
+                    } else {
+                        Modifier
+                    }
+                )
             }
 
             if (!isConfigured) {
@@ -157,6 +169,52 @@ fun LiftScreen(
                     }
                 }
                 return@Column
+            }
+
+            // Compact, non-obstructive connection status strip while not connected
+            if (liveState.connectionStatus != KioskConnectionStatus.CONNECTED) {
+                val stripColor = when (liveState.connectionStatus) {
+                    KioskConnectionStatus.CONNECTING -> SwonalMobileColors.Amber
+                    KioskConnectionStatus.AUTH_REQUIRED,
+                    KioskConnectionStatus.ERROR -> SwonalMobileColors.DangerRed
+                    else -> SwonalMobileColors.TextMuted
+                }
+                val stripShape = RoundedCornerShape(12.dp)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(stripShape)
+                        .background(stripColor.copy(alpha = 0.14f))
+                        .border(1.dp, stripColor.copy(alpha = 0.45f), stripShape)
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = liveState.statusMessage.ifBlank { "Connecting to Kiosk…" },
+                        color = SwonalMobileColors.TextPrimary,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 10.dp)
+                    )
+                    OutlinedButton(
+                        onClick = onReconnect,
+                        shape = RoundedCornerShape(10.dp),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, stripColor.copy(alpha = 0.7f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = stripColor),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "Reconnect",
+                            fontSize = 11.5.sp,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    }
+                }
             }
 
             // Lifter profile switcher row

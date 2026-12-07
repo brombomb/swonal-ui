@@ -58,6 +58,15 @@ data class AppUpdateInfo(
             (apkSizeBytes <= 0L || deltaSizeBytes < apkSizeBytes)
 }
 
+data class DeltaChecksumEntry(
+    val fromVersion: String? = null,
+    val fromTag: String? = null,
+    val fromSha256: String,
+    val assetName: String,
+    val sha256: String,
+    val sizeBytes: Long = 0L
+)
+
 data class UpdateChecksums(
     val fullSha256: String? = null,
     val fullSizeBytes: Long = 0L,
@@ -65,8 +74,32 @@ data class UpdateChecksums(
     val patchFromSha256: String? = null,
     val patchAssetName: String? = null,
     val patchSha256: String? = null,
-    val patchSizeBytes: Long = 0L
-)
+    val patchSizeBytes: Long = 0L,
+    val deltas: List<DeltaChecksumEntry> = emptyList()
+) {
+    /**
+     * Finds the verified delta checksum entry matching [assetName], checking the multi-release
+     * [deltas] list first and falling back to the legacy single-delta top-level fields.
+     */
+    fun findDeltaForAsset(assetName: String?): DeltaChecksumEntry? {
+        val target = assetName?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        deltas.firstOrNull { it.assetName.equals(target, ignoreCase = true) }?.let { return it }
+        if (!patchAssetName.isNullOrBlank() &&
+            patchAssetName.equals(target, ignoreCase = true) &&
+            !patchFromSha256.isNullOrBlank() &&
+            !patchSha256.isNullOrBlank()
+        ) {
+            return DeltaChecksumEntry(
+                fromVersion = patchFromVersion,
+                fromSha256 = patchFromSha256,
+                assetName = patchAssetName,
+                sha256 = patchSha256,
+                sizeBytes = patchSizeBytes
+            )
+        }
+        return null
+    }
+}
 
 sealed class UpdateCheckResult {
     data class UpdateAvailable(val info: AppUpdateInfo) : UpdateCheckResult()
@@ -304,7 +337,10 @@ object AppUpdateManager {
         val assets = (obj["assets"] as? JsonArray).orEmpty().mapNotNull { it as? JsonObject }
         val apkAsset = assets.firstOrNull { asset ->
             val name = asset["name"].stringOrNull()?.lowercase(Locale.US).orEmpty()
-            name.endsWith(".apk")
+            name.startsWith("swonal-kiosk-") && name.endsWith(".apk")
+        } ?: assets.firstOrNull { asset ->
+            val name = asset["name"].stringOrNull()?.lowercase(Locale.US).orEmpty()
+            name.endsWith(".apk") && !name.contains("wear") && !name.contains("mobile")
         } ?: return UpdateCheckResult.Error("Release $tag has no APK asset yet")
 
         val downloadUrl = apkAsset["browser_download_url"].stringOrNull().orEmpty()
@@ -363,6 +399,23 @@ object AppUpdateManager {
     internal fun parseChecksumManifest(rawJson: String): UpdateChecksums? {
         return runCatching {
             val obj = json.parseToJsonElement(rawJson) as? JsonObject ?: return null
+            val deltas = (obj["deltas"] as? JsonArray).orEmpty().mapNotNull { elem ->
+                val d = elem as? JsonObject ?: return@mapNotNull null
+                val fromSha = d["fromSha256"].stringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return@mapNotNull null
+                val assetName = d["assetName"].stringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return@mapNotNull null
+                val sha = d["sha256"].stringOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: return@mapNotNull null
+                DeltaChecksumEntry(
+                    fromVersion = d["fromVersion"].stringOrNull()?.trim()?.takeIf { it.isNotEmpty() },
+                    fromTag = d["fromTag"].stringOrNull()?.trim()?.takeIf { it.isNotEmpty() },
+                    fromSha256 = fromSha,
+                    assetName = assetName,
+                    sha256 = sha,
+                    sizeBytes = d["sizeBytes"].longOrNullSafe() ?: 0L
+                )
+            }
             UpdateChecksums(
                 fullSha256 = obj["fullSha256"].stringOrNull()?.trim()?.takeIf { it.isNotEmpty() },
                 fullSizeBytes = obj["fullSizeBytes"].longOrNullSafe() ?: 0L,
@@ -370,7 +423,8 @@ object AppUpdateManager {
                 patchFromSha256 = obj["patchFromSha256"].stringOrNull()?.trim()?.takeIf { it.isNotEmpty() },
                 patchAssetName = obj["patchAssetName"].stringOrNull()?.trim()?.takeIf { it.isNotEmpty() },
                 patchSha256 = obj["patchSha256"].stringOrNull()?.trim()?.takeIf { it.isNotEmpty() },
-                patchSizeBytes = obj["patchSizeBytes"].longOrNullSafe() ?: 0L
+                patchSizeBytes = obj["patchSizeBytes"].longOrNullSafe() ?: 0L,
+                deltas = deltas
             )
         }.getOrNull()
     }
@@ -515,13 +569,9 @@ object AppUpdateManager {
         try {
             onProgress(0, "Connecting to GitHub Releases...")
             val checksums = update.checksumManifestUrl?.let { fetchChecksumManifest(it) }
-            val manifestMatchesDelta = checksums != null &&
-                !checksums.patchAssetName.isNullOrBlank() &&
-                checksums.patchAssetName.equals(update.deltaAssetName, ignoreCase = true)
-            val deltaInputsVerifiable = manifestMatchesDelta &&
-                !checksums?.patchFromSha256.isNullOrBlank() &&
-                !checksums?.patchSha256.isNullOrBlank() &&
-                !checksums?.fullSha256.isNullOrBlank()
+            val matchedDelta = checksums?.findDeltaForAsset(update.deltaAssetName)
+            val deltaInputsVerifiable = matchedDelta != null &&
+                !checksums.fullSha256.isNullOrBlank()
 
             var deltaSucceeded = false
             val deltaUrl = update.deltaDownloadUrl
@@ -536,7 +586,7 @@ object AppUpdateManager {
 
                 if (baseApk != null && baseApk.isFile && baseApk.canRead()) {
                     try {
-                        val expectedBaseSha = if (manifestMatchesDelta) checksums?.patchFromSha256 else null
+                        val expectedBaseSha = matchedDelta?.fromSha256
                         if (!expectedBaseSha.isNullOrBlank()) {
                             onProgress(0, "Verifying installed APK for delta patch...")
                             val actualBaseSha = ApkDeltaPatcher.computeSha256(baseApk)
@@ -561,7 +611,7 @@ object AppUpdateManager {
                             )
                         }
 
-                        val expectedPatchSha = if (manifestMatchesDelta) checksums?.patchSha256 else null
+                        val expectedPatchSha = matchedDelta?.sha256
                         if (!expectedPatchSha.isNullOrBlank()) {
                             val actualPatchSha = ApkDeltaPatcher.computeSha256(patchFile)
                             if (!actualPatchSha.equals(expectedPatchSha, ignoreCase = true)) {

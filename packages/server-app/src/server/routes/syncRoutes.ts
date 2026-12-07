@@ -28,6 +28,12 @@ import {
   TRACKING,
 } from '../utils/exerciseFields';
 
+/**
+ * Monotonic sync wire protocol version shared with Android Kiosk (`CloudSyncManager.SYNC_PROTOCOL_VERSION`).
+ * Additive fields stay backward-compatible within the same version; bump only on breaking wire changes.
+ */
+export const SYNC_PROTOCOL_VERSION = 1;
+
 type BroadcastFn = (payload: Record<string, unknown>) => void;
 
 const SyncUserSchema = z.object({
@@ -324,6 +330,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
       const pending = await getPendingQueuedWorkout();
       res.json({
         ok: true,
+        syncProtocolVersion: SYNC_PROTOCOL_VERSION,
         serverTimeMs: Date.now(),
         tonalSyncConnected: deps.isTonalSyncConnected?.() ?? false,
         hasPendingQueuedWorkout: pending !== null,
@@ -780,6 +787,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
 
       res.json({
         ok: true,
+        syncProtocolVersion: SYNC_PROTOCOL_VERSION,
         serverTimeMs: Date.now(),
         exerciseIdRemap,
         acceptedCounts,
@@ -849,17 +857,25 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         }),
         getPendingQueuedWorkout(),
       ]);
-    // A lifter profile created from a set push keeps its source version, which can be older than
-    // this cursor: add every profile a pulled set names that the delta doesn't already carry.
+    // A profile created from a set push or epoch-0 demo seed can have updatedAt older than this
+    // cursor: include every profile referenced by pulled sets, templates, or sessions so foreign
+    // keys on the tablet always resolve cleanly on incremental pulls.
     const pulledUserIds = new Set(users.map((u) => u.id));
     const missingLifterIds = [
-      ...new Set(setLogs.map((l) => l.userId).filter((id): id is string => !!id && !pulledUserIds.has(id))),
+      ...new Set(
+        [
+          ...setLogs.map((l) => l.userId),
+          ...templates.map((t) => t.userId),
+          ...sessions.map((s) => s.userId),
+        ].filter((id): id is string => !!id && !pulledUserIds.has(id))
+      ),
     ];
     const lifterUsers = missingLifterIds.length > 0
       ? await prisma.user.findMany({ where: { id: { in: missingLifterIds } } })
       : [];
 
     return {
+      syncProtocolVersion: SYNC_PROTOCOL_VERSION,
       serverTimeMs,
       users: [...users, ...lifterUsers].map((u) => ({
         id: u.id,
