@@ -56,11 +56,13 @@ jobs:
         id: filter
         run: |
           if [ "${{ github.event_name }}" != "pull_request" ]; then
-            echo "server_app=true" >> "$GITHUB_OUTPUT"
-            echo "tonal_daemon=true" >> "$GITHUB_OUTPUT"
-            echo "android_kiosk=true" >> "$GITHUB_OUTPUT"
-            echo "wear_companion=true" >> "$GITHUB_OUTPUT"
-            echo "scripts=true" >> "$GITHUB_OUTPUT"
+            {
+              echo "server_app=true"
+              echo "tonal_daemon=true"
+              echo "android_kiosk=true"
+              echo "wear_companion=true"
+              echo "scripts=true"
+            } >> "$GITHUB_OUTPUT"
             exit 0
           fi
 

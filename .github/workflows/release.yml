@@ -319,9 +319,11 @@ jobs:
               ;;
           esac
 
-          echo "is_latest=$IS_LATEST" >> "$GITHUB_OUTPUT"
-          echo "is_latest_major=$IS_LATEST_MAJOR" >> "$GITHUB_OUTPUT"
-          echo "is_latest_minor=$IS_LATEST_MINOR" >> "$GITHUB_OUTPUT"
+          {
+            echo "is_latest=$IS_LATEST"
+            echo "is_latest_major=$IS_LATEST_MAJOR"
+            echo "is_latest_minor=$IS_LATEST_MINOR"
+          } >> "$GITHUB_OUTPUT"
           echo "Mutable tag eligibility: latest=$IS_LATEST major=$IS_LATEST_MAJOR minor=$IS_LATEST_MINOR"
 
       - name: Set up QEMU
