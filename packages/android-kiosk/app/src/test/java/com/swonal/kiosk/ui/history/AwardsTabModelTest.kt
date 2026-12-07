@@ -295,7 +295,7 @@ class AwardsTabModelTest {
             AwardsTabModel.MIN_RELOAD_WAIT_MS + slack,
             AwardsTabModel.reloadWaitMs(at("2026-12-04 13:30:00"), ny, at("2026-12-04 12:00:00"))
         )
-        // The clock stepped back before the read: capped at an hour (the check itself reloads at once).
+        // The clock stepped back before the read: the day check's hour bounds it (the check itself reloads at once).
         assertEquals(
             AwardsTabModel.MAX_RELOAD_WAIT_MS + slack,
             AwardsTabModel.reloadWaitMs(at("2026-12-04 11:00:00"), ny, at("2026-12-04 12:00:00"))
@@ -311,6 +311,11 @@ class AwardsTabModelTest {
         assertEquals(20101106, HistoryCalendar.dayKey(now, stJohns))
         assertTrue(AwardsTabModel.nextDayStartMs(now, stJohns) <= now, "precondition: the first Nov 7 midnight is past")
         assertEquals(AwardsTabModel.PAST_MIDNIGHT_WAIT_MS, AwardsTabModel.reloadWaitMs(now, stJohns, loadedAtMs = now))
+        // An expiry due sooner than that still wins.
+        assertEquals(
+            10_000L + AwardsTabModel.BOUNDARY_SLACK_MS,
+            AwardsTabModel.reloadWaitMs(now, stJohns, loadedAtMs = now - AwardsTabModel.RESULT_MAX_AGE_MS + 10_000L)
+        )
     }
 
     @Test

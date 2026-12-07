@@ -63,6 +63,10 @@ class AwardsTabSourceTest {
         // A result also expires by age: a workout stamped ahead starts counting mid-day.
         assertTrue(Regex("""AwardsTabModel\.isStale\(loadedKey, loadedAtMs, currentKey\(now, TimeZone\.getDefault\(\)\), now\)""").containsMatchIn(tab))
         assertTrue(Regex("""loadedAtMs = now\s""").containsMatchIn(tab))
+        // A timed reload keeps shown content ("Loading…" only when nothing is shown), and an unchanged
+        // result leaves the views (focus, scroll) as they are.
+        assertTrue(tab.contains("if (!hasContent) showMessage(\"Loading…\", retry = false)"))
+        assertTrue(tab.contains("if (hasContent && state == shownState && key == shownKey) return true"))
         // A value equal to the one loaded doesn't reload again (deduplicated with the page re-render).
         assertTrue(tab.contains("if (sets != loadedSetsVersion || isStale()) load()"))
     }

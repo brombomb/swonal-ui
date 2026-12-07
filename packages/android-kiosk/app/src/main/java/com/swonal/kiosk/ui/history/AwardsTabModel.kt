@@ -16,7 +16,7 @@ import kotlin.math.floor
 
 /**
  * Pure logic for the Awards tab ([AwardsTab]), unit-tested without Android views: the text and row
- * builders, and the reload key and day-boundary wait. Award names and weight thresholds come from
+ * builders, and the reload key, result expiry and day-boundary wait. Award names and weight thresholds come from
  * [AwardText]; this file only adds the tab's own wording (header, this-week line, progress numbers).
  * Each section has its own builder, so a new section is a new function and the existing ones don't change.
  */
@@ -25,20 +25,20 @@ internal object AwardsTabModel {
     /** How many "Next up" rows the tab shows. */
     const val NEXT_UP_COUNT = 3
 
-    /** The longest wait before checking again whether the local day (or zone) changed, before [BOUNDARY_SLACK_MS]. */
+    /** The longest wait before checking again for a new local day (or zone) or an expired result, before [BOUNDARY_SLACK_MS]. */
     const val MAX_RELOAD_WAIT_MS = 60L * 60L * 1000L
 
-    /** Never wait less than this between day checks, so a clock oddity can't spin the loop. */
+    /** Never wait less than this between checks, so a clock oddity or an expired result can't spin the loop. */
     const val MIN_RELOAD_WAIT_MS = 1_000L
 
-    /** Wake a little after midnight, so the new day's key is the one read. */
+    /** Wake a little after midnight or expiry, so the new day's key is the one read and the result has expired. */
     const val BOUNDARY_SLACK_MS = 100L
 
     /** The day check's interval while the next midnight's first occurrence is already past (see [reloadWaitMs]). */
     const val PAST_MIDNIGHT_WAIT_MS = 60L * 1000L
 
     /** A result older than this is read again even when nothing in its [LoadKey] changed (see [isStale]). */
-    const val RESULT_MAX_AGE_MS = MAX_RELOAD_WAIT_MS
+    const val RESULT_MAX_AGE_MS = 60L * 60L * 1000L
 
     /** Everything a load reads: when any of it differs from what is shown, the tab reloads. */
     data class LoadKey(
@@ -202,7 +202,8 @@ internal object AwardsTabModel {
             untilMidnight.coerceIn(MIN_RELOAD_WAIT_MS, MAX_RELOAD_WAIT_MS) + BOUNDARY_SLACK_MS
         }
         val untilExpiry = loadedAtMs + RESULT_MAX_AGE_MS - nowMs
-        val expiryWait = untilExpiry.coerceIn(MIN_RELOAD_WAIT_MS, MAX_RELOAD_WAIT_MS) + BOUNDARY_SLACK_MS
+        // No upper bound needed: dayWait is never above an hour, and the smaller one wins.
+        val expiryWait = untilExpiry.coerceAtLeast(MIN_RELOAD_WAIT_MS) + BOUNDARY_SLACK_MS
         return minOf(dayWait, expiryWait)
     }
 

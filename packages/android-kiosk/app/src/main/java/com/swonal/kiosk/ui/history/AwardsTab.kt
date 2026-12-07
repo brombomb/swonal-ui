@@ -68,10 +68,11 @@ private data class AwardsLoaded(
  * STARTED it reloads when anything the load read changes ([AwardsTabModel.LoadKey]): a set logged,
  * edited or undone (`setsLoggedFlow`, which History edits and sync pulls also bump), the lifter's week
  * start or weight unit, and the local day or time zone (checked just after local midnight, at least
- * hourly, and on every start). A result also expires an hour after its read ([AwardsTabModel.isStale]):
- * week-based awards count only workouts started by "now", so a workout stamped ahead by a skewed clock
- * becomes eligible mid-day with nothing else changing. A reload keeps the content and scroll on screen
- * until its result arrives.
+ * hourly, and on every start). A result also expires an hour after its read, or when the clock steps
+ * back before it ([AwardsTabModel.isStale]): week-based awards count only workouts started by "now", so
+ * a workout stamped ahead by a skewed clock becomes eligible mid-day with nothing else changing. The
+ * same expiry retries a failed read hourly. A reload keeps the content and scroll on screen until its
+ * result arrives, and a result equal to the one shown leaves the views untouched.
  *
  * After an edit or Undo, History re-renders the page itself. When the edit's `setsLoggedFlow` bump
  * reaches this panel first, it starts a read that the re-render then cancels, and the new panel reads
@@ -112,6 +113,10 @@ private class AwardsPanel(
 
     /** Content is on screen (not just "Loading…"), so a reload keeps it until the new result arrives. */
     private var hasContent = false
+
+    /** What the content on screen was rendered from, while [hasContent]. */
+    private var shownState: AwardState? = null
+    private var shownKey: AwardsTabModel.LoadKey? = null
 
     private val body = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
 
@@ -253,19 +258,28 @@ private class AwardsPanel(
         })
     }
 
-    /** The lifter, week start, unit, local day or time zone differs from what was loaded, or the result expired. */
+    /** What was loaded differs from now (lifter, week start, unit, day, zone), or it expired ([AwardsTabModel.isStale]). */
     private fun isStale(): Boolean {
         val now = System.currentTimeMillis()
         return AwardsTabModel.isStale(loadedKey, loadedAtMs, currentKey(now, TimeZone.getDefault()), now)
     }
 
-    /** Renders [state]; false (logged) if building the views failed, so the kiosk never crashes on it. */
-    private fun show(state: AwardState, key: AwardsTabModel.LoadKey): Boolean = try {
-        render(state, key)
-        true
-    } catch (e: Exception) {
-        logFailure("render", e)
-        false
+    /**
+     * Renders [state]; false (logged) if building the views failed, so the kiosk never crashes on it.
+     * A result equal to the one on screen (an hourly re-read with nothing new) leaves the views as they
+     * are, so focus and scroll aren't disturbed.
+     */
+    private fun show(state: AwardState, key: AwardsTabModel.LoadKey): Boolean {
+        if (hasContent && state == shownState && key == shownKey) return true
+        return try {
+            render(state, key)
+            shownState = state
+            shownKey = key
+            true
+        } catch (e: Exception) {
+            logFailure("render", e)
+            false
+        }
     }
 
     private fun render(state: AwardState, key: AwardsTabModel.LoadKey) {
