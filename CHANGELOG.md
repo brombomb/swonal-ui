@@ -2,6 +2,14 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.26.0](https://github.com/brombomb/swonal-ui/compare/v2.25.0...v2.26.0) (2026-12-07)
+
+
+### New Features
+
+* **kiosk,release:** generate and verify BSDIFF40 deltas from the last 5 stable releases ([#225](https://github.com/brombomb/swonal-ui/issues/225)) ([8c75442](https://github.com/brombomb/swonal-ui/commit/8c75442a0f427a742b724f1ed5b9085994437c26))
+* **server-app:** responsive desktop Sync Hub workspace, live Tonal status, and catalog-only Docker seeding ([#224](https://github.com/brombomb/swonal-ui/issues/224)) ([7fbb14a](https://github.com/brombomb/swonal-ui/commit/7fbb14a1c451c18d4c4c3aa05e29e56e9d8242bc))
+
 ## [2.25.0](https://github.com/brombomb/swonal-ui/compare/v2.24.0...v2.25.0) (2026-12-07)
 
 
