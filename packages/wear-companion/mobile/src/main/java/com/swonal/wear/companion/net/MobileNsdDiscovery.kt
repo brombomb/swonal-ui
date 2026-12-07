@@ -149,6 +149,11 @@ class MobileNsdDiscovery(context: Context) {
         if (next != null) resolveNext(manager, next)
     }
 
+    fun restartDiscovery() {
+        stopDiscovery()
+        startDiscovery()
+    }
+
     fun stopDiscovery() {
         val manager = nsdManager ?: return
         synchronized(lock) {

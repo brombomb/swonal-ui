@@ -593,6 +593,126 @@ jobs:
               json.dump(manifest, mf, indent=2)
               mf.write("\n")
           print(f"Wrote checksum manifest: {manifest_path}")
+
+          # Also generate BSDIFF40 delta patch & checksum manifest for the Android Mobile Companion APK
+          # (including SHA-256 metadata for the matching Wear OS APK).
+          mobile_apk_name = f"swonal-wear-mobile-{tag}.apk"
+          mobile_apk_path = os.path.join("release-artifacts", mobile_apk_name)
+          mobile_manifest_path = os.path.join("release-artifacts", "swonal-wear-mobile-checksums.json")
+          wear_apk_name = f"swonal-wear-{tag}.apk"
+          wear_apk_path = os.path.join("release-artifacts", wear_apk_name)
+          if os.path.isfile(mobile_apk_path):
+              mobile_full_size = os.path.getsize(mobile_apk_path)
+              mobile_full_sha256 = sha256_file(mobile_apk_path)
+              mobile_manifest = {
+                  "version": version,
+                  "tagName": tag,
+                  "fullAssetName": mobile_apk_name,
+                  "fullSha256": mobile_full_sha256,
+                  "fullSizeBytes": mobile_full_size,
+              }
+              if os.path.isfile(wear_apk_path):
+                  mobile_manifest.update({
+                      "wearAssetName": wear_apk_name,
+                      "wearSha256": sha256_file(wear_apk_path),
+                      "wearSizeBytes": os.path.getsize(wear_apk_path),
+                  })
+
+              mobile_tmp = tempfile.mkdtemp(prefix="swonal-mobile-delta-")
+              try:
+                  if shutil.which("bsdiff") and shutil.which("bspatch"):
+                      res_m = subprocess.run(
+                          ["gh", "api", f"repos/{repo}/releases?per_page=15"],
+                          capture_output=True,
+                          text=True,
+                          check=False,
+                          timeout=30,
+                      )
+                      releases_m = json.loads(res_m.stdout or "[]") if res_m.returncode == 0 else []
+                      prev_m_tag = None
+                      prev_m_asset = None
+                      for rel in releases_m:
+                          if rel.get("draft"):
+                              continue
+                          rel_tag = (rel.get("tag_name") or "").strip()
+                          if not rel_tag or rel_tag == tag:
+                              continue
+                          if not is_prerelease and rel.get("prerelease"):
+                              continue
+                          m_asset = next(
+                              (
+                                  (a.get("name") or "").strip()
+                                  for a in (rel.get("assets") or [])
+                                  if (a.get("name") or "").strip().lower().startswith("swonal-wear-mobile-")
+                                  and (a.get("name") or "").strip().lower().endswith(".apk")
+                              ),
+                              None,
+                          )
+                          if m_asset:
+                              prev_m_tag = rel_tag
+                              prev_m_asset = m_asset
+                              break
+
+                      if prev_m_tag and prev_m_asset:
+                          print(f"[mobile] Fetching previous release APK {prev_m_tag}/{prev_m_asset} for delta generation...")
+                          dl_m = subprocess.run(
+                              [
+                                  "gh", "release", "download", prev_m_tag,
+                                  "--repo", repo,
+                                  "--pattern", prev_m_asset,
+                                  "--dir", mobile_tmp,
+                                  "--clobber",
+                              ],
+                              capture_output=True,
+                              text=True,
+                              check=False,
+                              timeout=180,
+                          )
+                          prev_m_path = os.path.join(mobile_tmp, prev_m_asset)
+                          if dl_m.returncode == 0 and os.path.isfile(prev_m_path):
+                              prev_m_sha = sha256_file(prev_m_path)
+                              m_patch_name = f"swonal-wear-mobile-delta-from-{prev_m_tag}.bsdiff"
+                              staged_m_patch = os.path.join(mobile_tmp, m_patch_name)
+                              final_m_patch = os.path.join("release-artifacts", m_patch_name)
+                              diff_m = subprocess.run(
+                                  ["bsdiff", prev_m_path, mobile_apk_path, staged_m_patch],
+                                  capture_output=True,
+                                  text=True,
+                                  check=False,
+                                  timeout=180,
+                              )
+                              if diff_m.returncode == 0 and os.path.isfile(staged_m_patch):
+                                  m_patch_size = os.path.getsize(staged_m_patch)
+                                  if m_patch_size < mobile_full_size:
+                                      m_recon = os.path.join(mobile_tmp, "reconstructed-mobile.apk")
+                                      ver_m = subprocess.run(
+                                          ["bspatch", prev_m_path, m_recon, staged_m_patch],
+                                          capture_output=True,
+                                          text=True,
+                                          check=False,
+                                          timeout=120,
+                                      )
+                                      if ver_m.returncode == 0 and os.path.isfile(m_recon) and sha256_file(m_recon) == mobile_full_sha256:
+                                          m_patch_sha = sha256_file(staged_m_patch)
+                                          shutil.move(staged_m_patch, final_m_patch)
+                                          mobile_manifest.update({
+                                              "patchFromVersion": prev_m_tag.lstrip("vV"),
+                                              "patchFromTag": prev_m_tag,
+                                              "patchFromSha256": prev_m_sha,
+                                              "patchAssetName": m_patch_name,
+                                              "patchSha256": m_patch_sha,
+                                              "patchSizeBytes": m_patch_size,
+                                          })
+                                          print(f"[mobile] Verified delta patch {m_patch_name} ({m_patch_size} B vs {mobile_full_size} B).")
+              except Exception as exc:
+                  print(f"::warning::[mobile] Unexpected error during delta generation ({exc}); continuing with full APK only.")
+              finally:
+                  shutil.rmtree(mobile_tmp, ignore_errors=True)
+
+              with open(mobile_manifest_path, "w", encoding="utf-8") as mmf:
+                  json.dump(mobile_manifest, mmf, indent=2)
+                  mmf.write("\n")
+              print(f"[mobile] Wrote checksum manifest: {mobile_manifest_path}")
           PY
 
       - name: Generate SHA256SUMS.txt
@@ -643,6 +763,8 @@ jobs:
             release-artifacts/swonal-kiosk-delta-from-*.bsdiff
             release-artifacts/swonal-wear-${{ github.ref_name }}.apk
             release-artifacts/swonal-wear-mobile-${{ github.ref_name }}.apk
+            release-artifacts/swonal-wear-mobile-checksums.json
+            release-artifacts/swonal-wear-mobile-delta-from-*.bsdiff
             release-artifacts/swonal-server-bundle.tar.gz
             release-artifacts/SHA256SUMS.txt
 
