@@ -20,16 +20,23 @@ import java.util.TimeZone
 /**
  * The Calendar tab's award reads, one per lifter, kept on the tab (it lives as long as History) so a
  * calendar shown again with nothing changed (a tab switch, a switch back to a lifter, Back from a
- * workout) reuses its medals without a read while the [CalendarAwardMarks.Key] still holds. An edit or
- * Undo bumps `setsLoggedFlow` before History re-renders, so it reads again.
+ * workout) reuses its medals without a read while the [CalendarAwardMarks.Key] still holds and the read
+ * hasn't expired ([CalendarAwardMarks.isExpired]). An edit or Undo bumps `setsLoggedFlow` before
+ * History re-renders, so it reads again.
  */
 internal class CalendarAwardCache {
-    private val byLifter = HashMap<String, Pair<CalendarAwardMarks.Key, Map<Int, Int>>>()
+    /** One lifter's read: its key, the "now" it was made for, and its awards per day. */
+    class Entry(val key: CalendarAwardMarks.Key, val readAtMs: Long, val marks: Map<Int, Int>)
 
-    fun marksFor(key: CalendarAwardMarks.Key): Map<Int, Int>? = byLifter[key.lifterId]?.takeIf { it.first == key }?.second
+    private val byLifter = HashMap<String, Entry>()
 
-    fun store(key: CalendarAwardMarks.Key, marks: Map<Int, Int>) {
-        byLifter[key.lifterId] = key to marks
+    /** The read for [key], or null when there is none or it expired at [nowMs]. */
+    fun entryFor(key: CalendarAwardMarks.Key, nowMs: Long): Entry? =
+        byLifter[key.lifterId]?.takeIf { it.key == key && !CalendarAwardMarks.isExpired(it.readAtMs, nowMs) }
+
+    /** Replaces the lifter's entry with the read for [key] made at [readAtMs]. */
+    fun store(key: CalendarAwardMarks.Key, readAtMs: Long, marks: Map<Int, Int>) {
+        byLifter[key.lifterId] = Entry(key, readAtMs, marks)
     }
 }
 
@@ -40,14 +47,16 @@ internal class CalendarAwardCache {
  * and taps stay the grid's; the cell's size doesn't change (the medal is a layer of its background).
  *
  * The grid registers its workout days ([attach]) and calls [refresh] once it has rendered. [refresh]
- * reads [awardsFor] only when the key changed and [cache] has no result for it, on Dispatchers.IO
- * in the page's scope. It starts after the grid's own read, so the grid it follows never waits for it
- * (a later load, such as a quick month step, can wait for the database lock while it reads). A result
- * lands only while its key is still the wanted one and the view is still shown ([isShown]). A
- * replaced page (tab, lifter, workout opened) cancels the read with its scope; its result is not
- * cached, so the next calendar for that key reads again. A failed read leaves the days without
- * medals and this view doesn't retry it for the same key, so month steps never read again; a new
- * view does.
+ * reads [awardsFor] only when the key changed or the marks shown expired, and [cache] has no
+ * unexpired result for the key, on Dispatchers.IO in the page's scope. It starts after the grid's own
+ * read, so the grid it follows never waits for it (a later load, such as a quick month step, can wait
+ * for the database lock while it reads). A result lands only while it is the latest read (its key is
+ * still the wanted one and its time is [readAtMs]) and the view is still shown ([isShown]). A replaced
+ * page (tab, lifter, workout opened) cancels the read with its scope; its result is not cached, so the
+ * next calendar for that key reads again. A failed read leaves the days without medals and this view
+ * doesn't retry it for the same key until it expires, so month steps within the hour don't read
+ * again; a new view does. After an expiry the rebuilt grid shows no medals until the new read lands,
+ * as on a first load.
  */
 internal class CalendarAwardMedals(
     private val host: HistoryHost,
@@ -70,6 +79,9 @@ internal class CalendarAwardMedals(
     /** Awards per day for [wantedKey]; null while reading or after a failed read (no medals). */
     private var marks: Map<Int, Int>? = null
 
+    /** The "now" of the read behind [marks] (or of the read running or failed for [wantedKey]). */
+    private var readAtMs = 0L
+
     /** The grid is about to be rebuilt: its old cells are gone. */
     fun forgetCells() {
         cells.clear()
@@ -88,10 +100,12 @@ internal class CalendarAwardMedals(
     /** After the grid rendered for [nowMs]: shows the marks for the current key, reading them if needed. */
     fun refresh(nowMs: Long) {
         val key = CalendarAwardMarks.key(lifterId, weekStart, host.repo.setsLoggedFlow.value, nowMs, tz)
-        if (key != wantedKey) {
+        if (key != wantedKey || CalendarAwardMarks.isExpired(readAtMs, nowMs)) {
             wantedKey = key
-            marks = cache.marksFor(key)
-            if (marks == null) read(key, nowMs)
+            val cached = cache.entryFor(key, nowMs)
+            marks = cached?.marks
+            readAtMs = cached?.readAtMs ?: nowMs
+            if (cached == null) read(key, nowMs)
         }
         cells.forEach(::showMarks)
     }
@@ -108,9 +122,10 @@ internal class CalendarAwardMedals(
             } catch (_: Exception) {
                 null
             }
-            // Null (failed or no lifter): no medals. A newer key or a removed view drops a late result.
-            if (read == null || key != wantedKey || !isShown()) return@launch
-            cache.store(key, read)
+            // Null (failed or no lifter): no medals. A newer key, a newer read for the same key (after
+            // an expiry) or a removed view drops a late result.
+            if (read == null || key != wantedKey || nowMs != readAtMs || !isShown()) return@launch
+            cache.store(key, nowMs, read)
             marks = read
             cells.forEach(::showMarks)
         }
@@ -118,7 +133,8 @@ internal class CalendarAwardMedals(
 
     /**
      * Gives [cell] its medal and spoken count. Marks only ever arrive for cells without one: [marks]
-     * changes in [refresh], right after the grid built new cells, or when a read lands while it was null.
+     * changes in [refresh], right after the grid built new cells, or when the latest read lands while it
+     * was null.
      */
     private fun showMarks(cell: Cell) {
         val count = CalendarAwardMarks.medalCount(marks, cell.dayKey, cell.todayKey)

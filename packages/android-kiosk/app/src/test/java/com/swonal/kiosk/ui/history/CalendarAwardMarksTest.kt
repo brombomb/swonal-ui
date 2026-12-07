@@ -5,6 +5,7 @@ import com.swonal.kiosk.achievements.AwardState
 import com.swonal.kiosk.achievements.EarnedAward
 import com.swonal.kiosk.history.HistoryCalendar
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -109,18 +110,45 @@ class CalendarAwardMarksTest {
         val a = CalendarAwardMarks.key("u1", Calendar.MONDAY, 7L, now, ny)
         val b = CalendarAwardMarks.key("u2", Calendar.MONDAY, 7L, now, ny)
         val cache = CalendarAwardCache()
-        assertNull(cache.marksFor(a))
-        cache.store(a, mapOf(20261205 to 2))
-        cache.store(b, mapOf(20261201 to 1))
-        // Switching lifters back and forth reuses each lifter's read.
-        assertEquals(mapOf(20261205 to 2), cache.marksFor(a))
-        assertEquals(mapOf(20261201 to 1), cache.marksFor(b))
+        assertNull(cache.entryFor(a, now))
+        cache.store(a, now, mapOf(20261205 to 2))
+        cache.store(b, now, mapOf(20261201 to 1))
+        // Switching lifters back and forth reuses each lifter's read, with the time it was made for.
+        assertEquals(mapOf(20261205 to 2), cache.entryFor(a, now)?.marks)
+        assertEquals(now, cache.entryFor(a, now)?.readAtMs)
+        assertEquals(mapOf(20261201 to 1), cache.entryFor(b, now)?.marks)
         // A set logged since (a newer version) misses; the newer read replaces the lifter's entry.
         val a2 = a.copy(setsVersion = 8L)
-        assertNull(cache.marksFor(a2))
-        cache.store(a2, emptyMap())
-        assertEquals(emptyMap<Int, Int>(), cache.marksFor(a2))
-        assertNull(cache.marksFor(a))
+        assertNull(cache.entryFor(a2, now))
+        cache.store(a2, now, emptyMap())
+        assertEquals(emptyMap<Int, Int>(), cache.entryFor(a2, now)?.marks)
+        assertNull(cache.entryFor(a, now))
+    }
+
+    @Test
+    fun `a read expires after an hour or when the clock steps back before it`() {
+        // A workout synced at 10:00 from a device whose clock ran ahead starts at 10:40: a read at 10:00
+        // leaves it out of week awards, and nothing in the key changes when 10:40 passes.
+        val readAt = at("2026-12-06T10:00:00-05:00")
+        assertEquals(60L * 60L * 1000L, CalendarAwardMarks.RESULT_MAX_AGE_MS)
+        assertFalse(CalendarAwardMarks.isExpired(readAt, readAt))
+        assertFalse(CalendarAwardMarks.isExpired(readAt, at("2026-12-06T10:59:59-05:00")))
+        assertTrue(CalendarAwardMarks.isExpired(readAt, at("2026-12-06T11:00:00-05:00")), "an hour old")
+        assertTrue(CalendarAwardMarks.isExpired(readAt, at("2026-12-06T09:59:59-05:00")), "the clock stepped back")
+
+        val key = CalendarAwardMarks.key("u1", Calendar.MONDAY, 7L, readAt, ny)
+        val cache = CalendarAwardCache()
+        cache.store(key, readAt, mapOf(20261204 to 1))
+        val later = at("2026-12-06T10:59:59-05:00")
+        // Same key all morning (a month step reuses the read) until the hour is up.
+        assertEquals(key, CalendarAwardMarks.key("u1", Calendar.MONDAY, 7L, later, ny))
+        assertEquals(mapOf(20261204 to 1), cache.entryFor(key, later)?.marks)
+        assertNull(cache.entryFor(key, at("2026-12-06T11:00:00-05:00")))
+        assertNull(cache.entryFor(key, at("2026-12-06T09:30:00-05:00")))
+        // The new read replaces it.
+        val reread = at("2026-12-06T11:00:00-05:00")
+        cache.store(key, reread, mapOf(20261204 to 1, 20261206 to 1))
+        assertEquals(mapOf(20261204 to 1, 20261206 to 1), cache.entryFor(key, at("2026-12-06T11:30:00-05:00"))?.marks)
     }
 
     @Test

@@ -51,12 +51,19 @@ class CalendarAwardMedalsSourceTest {
         assertTrue(medals.contains("withContext(Dispatchers.IO) { db.awardsFor(lifterId, nowMs, tz)?.let { CalendarAwardMarks.byDay(it, tz) } }"))
         assertTrue(medals.contains("host.scope.launch {"), "the read runs in the page's scope")
         assertTrue(Regex("""catch \(e: CancellationException\) \{\n\s*throw e""").containsMatchIn(medals), "cancellation is rethrown")
-        assertTrue(medals.contains("if (read == null || key != wantedKey || !isShown()) return@launch"))
         assertTrue(
-            Regex("""if \(key != wantedKey\) \{\n\s*wantedKey = key\n\s*marks = cache\.marksFor\(key\)\n\s*if \(marks == null\) read\(key, nowMs\)""")
-                .containsMatchIn(medals),
-            "a read starts only for a new key without a cached result"
+            medals.contains("if (read == null || key != wantedKey || nowMs != readAtMs || !isShown()) return@launch"),
+            "only the latest read lands: same key and same read time"
         )
+        assertTrue(
+            Regex(
+                """if \(key != wantedKey \|\| CalendarAwardMarks\.isExpired\(readAtMs, nowMs\)\) \{\n\s*wantedKey = key\n""" +
+                    """\s*val cached = cache\.entryFor\(key, nowMs\)\n\s*marks = cached\?\.marks\n""" +
+                    """\s*readAtMs = cached\?\.readAtMs \?: nowMs\n\s*if \(cached == null\) read\(key, nowMs\)\n"""
+            ).containsMatchIn(medals),
+            "a read starts only for a new key or expired marks, without an unexpired cached result"
+        )
+        assertTrue(medals.contains("cache.store(key, nowMs, read)"), "the cache keeps the read's own now")
     }
 
     @Test

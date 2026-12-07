@@ -12,18 +12,32 @@ import java.util.TimeZone
 internal object CalendarAwardMarks {
 
     /**
-     * Everything one award read depends on. A read is reused while its key holds, so month steps never
-     * read again; a set logged, edited or undone (`setsLoggedFlow`, which History edits and sync pulls
-     * also bump), another lifter, week start or time zone, or a new local day reads again. The day
-     * matters because week-based awards count only workouts started by now. [weekStart] is the one
-     * the grid shows and only signals a change: the read takes the lifter's stored week start, which
-     * the kiosk saves before its UI state shows the new value (and a sync refresh reads it from the
-     * database), so a read keyed by a new week start already sees it.
+     * Everything one award read depends on. A read is reused while its key holds and it hasn't expired
+     * ([isExpired]), so month steps within [RESULT_MAX_AGE_MS] don't read again; a set logged, edited or
+     * undone (`setsLoggedFlow`, which History edits and sync pulls also bump), another lifter, week
+     * start or time zone, or a new local day reads again. The day matters because week-based awards
+     * count only workouts started by now (which is also why a read expires after [RESULT_MAX_AGE_MS]).
+     * [weekStart] is the one the grid shows and only signals a change: the read takes the lifter's
+     * stored week start, which the kiosk saves before its UI state shows the new value (and a sync
+     * refresh reads it from the database), so a read keyed by a new week start already sees it.
      */
     data class Key(val lifterId: String, val tzId: String, val weekStart: Int, val todayKey: Int, val setsVersion: Long)
 
     fun key(lifterId: String, weekStart: Int, setsVersion: Long, nowMs: Long, tz: TimeZone): Key =
         Key(lifterId, tz.id, weekStart, HistoryCalendar.dayKey(nowMs, tz), setsVersion)
+
+    /** A read older than this is made again even while its [Key] still holds (see [isExpired]). */
+    const val RESULT_MAX_AGE_MS = 60L * 60L * 1000L
+
+    /**
+     * Whether a read made at [readAtMs] must be made again at [nowMs]: it is at least
+     * [RESULT_MAX_AGE_MS] old, or the clock has stepped back before it. Week-based awards count only
+     * workouts started by now ([com.swonal.kiosk.achievements.AwardEngine]), so a workout stamped ahead
+     * by a skewed clock becomes eligible mid-day with no change to its [Key]; the first calendar refresh
+     * (a month step, Today, a tab or lifter round trip) at least [RESULT_MAX_AGE_MS] after the read
+     * shows its medal.
+     */
+    fun isExpired(readAtMs: Long, nowMs: Long): Boolean = nowMs < readAtMs || nowMs - readAtMs >= RESULT_MAX_AGE_MS
 
     /**
      * Awards earned per day key of the earning workout's local start in [tz]. Empty for a null state
