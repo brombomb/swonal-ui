@@ -2,6 +2,13 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.26.1](https://github.com/brombomb/swonal-ui/compare/v2.26.0...v2.26.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **kiosk:** save local DB backups and exports natively and handle GeckoView downloads ([#228](https://github.com/brombomb/swonal-ui/issues/228)) ([029cbf0](https://github.com/brombomb/swonal-ui/commit/029cbf0b7c2e7d41faadf359dca90d21e235f914))
+
 ## [2.26.0](https://github.com/brombomb/swonal-ui/compare/v2.25.0...v2.26.0) (2026-12-07)
 
 
