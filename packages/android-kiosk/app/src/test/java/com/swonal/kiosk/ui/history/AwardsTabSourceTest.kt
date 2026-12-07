@@ -47,7 +47,7 @@ class AwardsTabSourceTest {
         assertTrue(tab.contains("val shown = state != null && show(state, key)"))
         assertTrue(tab.contains("if (!shown) showMessage(\"Couldn't load awards.\", retry = true)"))
         // Building the views is guarded too, so a render failure shows the error row instead of crashing.
-        assertTrue(Regex("""private fun show\(state: AwardState, key: AwardsTabModel\.LoadKey\): Boolean = try \{\s*render\(state, key\)""").containsMatchIn(tab))
+        assertTrue(Regex("""return try \{\s*render\(state, key\)[\s\S]*?catch \(e: Exception\) \{\s*logFailure\("render", e\)\s*false""").containsMatchIn(tab))
     }
 
     @Test
