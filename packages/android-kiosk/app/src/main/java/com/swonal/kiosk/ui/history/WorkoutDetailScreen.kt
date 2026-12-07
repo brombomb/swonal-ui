@@ -82,6 +82,7 @@ class WorkoutDetailScreen(private val sessionId: String) : HistoryPage {
             val editable = HistoryEditGate(ui.authRequired, ui.sessionState.activeSessionId).canEdit(sessionId)
             body.addView(header(host, detail, unit, editable, active))
             detail.exercises.forEach { body.addView(exerciseCard(host, it, unit, editable)) }
+            WorkoutAwardsCard.attach(host, body, sessionId, lifterId, active)
             // After layout, so the content is tall enough to scroll back to where it was.
             scroller.post { scroller.scrollTo(0, scroll.restoreTarget()); scroll.restored() }
         }
