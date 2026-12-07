@@ -19,6 +19,7 @@ import com.swonal.kiosk.model.ExercisePref
 import com.swonal.kiosk.model.PersonalRecord
 import com.swonal.kiosk.model.QueuedWorkoutPayload
 import com.swonal.kiosk.model.ArchivedFilter
+import com.swonal.kiosk.model.RoutineCopy
 import com.swonal.kiosk.model.RoutineListOrder
 import com.swonal.kiosk.model.RoutineSort
 import com.swonal.kiosk.model.SessionTemplateSummary
@@ -1263,6 +1264,25 @@ class SwonalDatabase(
         val blocksJson = SwonalJson.encodeToString(finalBlocks)
         val cleanDays = scheduleDays.filter { it in 0..6 }.distinct().sorted()
         val daysJson = SwonalJson.encodeToString(cleanDays)
+        insertTemplateUnlocked(c, id, userId, name, description, blocksJson, daysJson, nowMs, nowIso)
+        WorkoutTemplate(id, userId, name, description, blocksJson, finalBlocks, cleanDays, nowIso, nowIso)
+    }
+
+    /**
+     * Inserts a new routine row as given, marked for sync (`dirty_sync = 1`), not archived. Callers
+     * have already validated it; [blocksJson] and [daysJson] are stored as they are.
+     */
+    private fun insertTemplateUnlocked(
+        c: SQLiteConnection,
+        id: String,
+        userId: String,
+        name: String,
+        description: String?,
+        blocksJson: String,
+        daysJson: String,
+        nowMs: Long,
+        nowIso: String
+    ) {
         c.prepare(
             """
             INSERT INTO workout_templates(
@@ -1281,8 +1301,43 @@ class SwonalDatabase(
             s.bindLong(9, nowMs)
             s.step()
         }
-        WorkoutTemplate(id, userId, name, description, blocksJson, finalBlocks, cleanDays, nowIso, nowIso)
     }
+
+    /**
+     * Copies a live routine (archived or not) to the lifter [targetUserId], or duplicates it when
+     * that is its own lifter. The copy is a new routine: the same name ([RoutineCopy.copyName] adds
+     * [RoutineCopy.DUPLICATE_SUFFIX] for a duplicate) and description, and `blocks_json` stored
+     * verbatim, so weights (canonical lb), modes, accessories and AUTO flags are unchanged whatever
+     * the target lifter's unit. It is not scheduled, not archived, has no history, and is marked for
+     * sync. Everything is checked and inserted in one transaction.
+     *
+     * Null (nothing inserted) when the routine is missing or deleted, or the target lifter is.
+     * Throws [IllegalArgumentException] when the routine has no steps (no block with an exercise in
+     * it, or blocks that can't be read), and [UnknownExerciseException] when a step uses a missing
+     * or deleted exercise.
+     */
+    suspend fun copyTemplate(templateId: String, targetUserId: String): WorkoutTemplate? = withTx { c ->
+        val source = liveTemplateUnlocked(c, templateId) ?: return@withTx null
+        if (!liveUserExistsUnlocked(c, targetUserId)) return@withTx null
+        // readTemplateFromRow decodes unreadable blocks_json as no blocks.
+        require(source.blocks.any { it.items.isNotEmpty() }) { "Routine has no steps to copy" }
+        requireKnownExercisesUnlocked(c, source.blocks)
+        val id = UUID.randomUUID().toString()
+        val name = RoutineCopy.copyName(source.name, sameLifter = targetUserId == source.userId)
+        val nowMs = System.currentTimeMillis()
+        val nowIso = IsoTime.formatUtc(nowMs)
+        // No schedule, encoded as createTemplate stores an empty one.
+        val noDaysJson = SwonalJson.encodeToString(emptyList<Int>())
+        insertTemplateUnlocked(c, id, targetUserId, name, source.description, source.blocksJson, noDaysJson, nowMs, nowIso)
+        WorkoutTemplate(id, targetUserId, name, source.description, source.blocksJson, source.blocks, emptyList(), nowIso, nowIso)
+    }
+
+    /** Whether [userId] is a lifter that isn't deleted. */
+    private fun liveUserExistsUnlocked(c: SQLiteConnection, userId: String): Boolean =
+        c.prepare("SELECT 1 FROM users WHERE id = ? AND deleted_at_ms IS NULL").useStmt { s ->
+            s.bindText(1, userId)
+            s.step()
+        }
 
     suspend fun updateTemplate(
         templateId: String,
