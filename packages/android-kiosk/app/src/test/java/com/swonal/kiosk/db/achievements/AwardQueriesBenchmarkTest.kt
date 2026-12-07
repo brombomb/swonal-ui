@@ -15,8 +15,9 @@ import java.util.TimeZone
 
 /**
  * A size check, not a timing assertion: 30,000 sets for 2 lifters (600 workouts each, 25 sets per
- * workout, every 10th of Alex's shared with Taylor). Prints the median read and fold times of the
- * award reads on this JVM; the kiosk's own numbers come from its `awards:` log line.
+ * workout, every 10th of Alex's shared with Taylor), plus Sam with one 5-set workout. Prints the median
+ * read and fold times of the award reads on this JVM; the kiosk's own numbers come from its `awards:`
+ * log line. Sam's read shows the cost for a lifter with little history in a large database.
  */
 class AwardQueriesBenchmarkTest {
 
@@ -24,6 +25,7 @@ class AwardQueriesBenchmarkTest {
     private val tz = TimeZone.getTimeZone("America/New_York")
     private val alex = runBlocking { db.createUser("Alex", weekStart = Calendar.MONDAY).id }
     private val taylor = runBlocking { db.createUser("Taylor", weekStart = Calendar.SUNDAY).id }
+    private val sam = runBlocking { db.createUser("Sam", weekStart = Calendar.MONDAY).id }
     private val exercises = runBlocking {
         listOf("Chest", "Back", "Shoulders", "Arms", "Core", "Legs").mapIndexed { i, group -> db.createExercise("Bench Ex $i", group).id }
     }
@@ -59,6 +61,16 @@ class AwardQueriesBenchmarkTest {
                             }
                         }
                     }
+                    val samStart = firstStart + WORKOUTS_PER_LIFTER * 2 * DAY - DAY
+                    ws.bindText(1, "sam-0"); ws.bindText(2, sam); ws.bindText(3, IsoTime.formatUtc(samStart))
+                    ws.step(); ws.reset(); ws.clearBindings()
+                    for (k in 0 until SAM_SETS) {
+                        sl.bindText(1, "sam-0-$k"); sl.bindText(2, "sam-0"); sl.bindText(3, exercises[k % exercises.size])
+                        sl.bindInt(4, 1); sl.bindText(5, "standard"); sl.bindDouble(6, 40.0); sl.bindInt(7, 10)
+                        sl.bindDouble(8, 400.0); sl.bindText(9, IsoTime.formatUtc(samStart + (k + 1) * MINUTE))
+                        sl.bindText(10, sam)
+                        sl.step(); sl.reset(); sl.clearBindings()
+                    }
                 }
             }
             PrLog.rebuildUnlocked(c)
@@ -92,10 +104,12 @@ class AwardQueriesBenchmarkTest {
         val forMs = medianMs { runBlocking { db.awardsFor(alex, now, tz)!! } }
         val bySetMs = medianMs { runBlocking { db.awardsEarnedBySet(lastSet, now, tz)!! } }
         val inWorkoutMs = medianMs { runBlocking { db.awardsEarnedInWorkout("s0-0", now, tz) } }
+        assertEquals(SAM_SETS, db.withDb { c -> awardWorkoutsUnlocked(c, sam, exercisesUnlocked(c)) }.single().sets)
+        val samForMs = medianMs { runBlocking { db.awardsFor(sam, now, tz)!! } }
         println(
             "awards benchmark (JVM, 30,000 sets, 2 lifters, $WORKOUTS_PER_LIFTER workouts each): " +
                 "read $readMs ms, fold $foldMs ms, awardsFor $forMs ms, awardsEarnedBySet $bySetMs ms, " +
-                "awardsEarnedInWorkout (2 lifters) $inWorkoutMs ms"
+                "awardsEarnedInWorkout (2 lifters) $inWorkoutMs ms, awardsFor (1 workout) $samForMs ms"
         )
         assertEquals(alex, db.awardsEarnedBySet(lastSet, now, tz)!!.userId)
         assertEquals(listOf(alex, taylor), db.awardsEarnedInWorkout("s0-0", now, tz).map { it.userId })
@@ -104,6 +118,7 @@ class AwardQueriesBenchmarkTest {
     private companion object {
         const val WORKOUTS_PER_LIFTER = 600
         const val SETS_PER_WORKOUT = 25
+        const val SAM_SETS = 5
         const val WARMUPS = 2
         const val RUNS = 5
         const val MINUTE = 60_000L

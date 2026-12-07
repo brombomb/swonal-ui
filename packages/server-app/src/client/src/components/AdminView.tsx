@@ -35,6 +35,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ swonal }) => {
     wsConnected,
     sendWs,
     refreshBootstrap,
+    isSyncHub,
     experimentalModesEnabled,
     setExperimentalModesEnabled,
   } = swonal;
@@ -242,21 +243,31 @@ export const AdminView: React.FC<AdminViewProps> = ({ swonal }) => {
             <div>
               <h1 className="text-xl sm:text-2xl font-black tracking-tight flex items-center gap-2">
                 <Wrench size={20} style={{ color: 'var(--accent-primary)' }} />
-                <span>Hardware Admin &amp; Exercise Manager</span>
+                <span>{isSyncHub ? 'Exercise Catalog & Media' : 'Hardware Admin & Exercise Manager'}</span>
               </h1>
               <p className="text-xs opacity-70">
-                Real-hardware calibration, latency tuning, and custom exercise/media catalog
+                {isSyncHub
+                  ? 'Manage synced custom exercises and form demo media'
+                  : 'Real-hardware calibration, latency tuning, and custom exercise/media catalog'}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 text-xs font-bold">
-            <a href="/" className="elevated-pill px-3 py-1.5 rounded-xl">
-              Kiosk
-            </a>
-            <a href="/companion" className="elevated-pill px-3 py-1.5 rounded-xl">
-              Companion
-            </a>
+            {isSyncHub ? (
+              <a href="/" className="elevated-pill px-3 py-1.5 rounded-xl">
+                Hub
+              </a>
+            ) : (
+              <>
+                <a href="/" className="elevated-pill px-3 py-1.5 rounded-xl">
+                  Kiosk
+                </a>
+                <a href="/companion" className="elevated-pill px-3 py-1.5 rounded-xl">
+                  Companion
+                </a>
+              </>
+            )}
           </div>
         </div>
       </header>
@@ -399,6 +410,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ swonal }) => {
         </section>
 
         {/* 1. Hardware Calibration, Latency & Mode Switching */}
+        {!isSyncHub && (
         <section className="surface-card rounded-3xl p-6 space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-2.5">
@@ -534,6 +546,7 @@ export const AdminView: React.FC<AdminViewProps> = ({ swonal }) => {
 
           {hwMsg && <p className="text-xs font-bold text-emerald-400">{hwMsg}</p>}
         </section>
+        )}
 
         {/* 2. Manage Exercises & Form Demo Media */}
         <section className="surface-card rounded-3xl p-6 space-y-5">
