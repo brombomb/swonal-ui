@@ -6,6 +6,7 @@ import com.swonal.kiosk.achievements.EarnedAward
 import com.swonal.kiosk.history.HistoryCalendar
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotEquals
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.text.SimpleDateFormat
@@ -108,7 +109,7 @@ class CalendarAwardMarksTest {
         val a = CalendarAwardMarks.key("u1", Calendar.MONDAY, 7L, now, ny)
         val b = CalendarAwardMarks.key("u2", Calendar.MONDAY, 7L, now, ny)
         val cache = CalendarAwardCache()
-        assertEquals(null, cache.marksFor(a))
+        assertNull(cache.marksFor(a))
         cache.store(a, mapOf(20261205 to 2))
         cache.store(b, mapOf(20261201 to 1))
         // Switching lifters back and forth reuses each lifter's read.
@@ -116,10 +117,10 @@ class CalendarAwardMarksTest {
         assertEquals(mapOf(20261201 to 1), cache.marksFor(b))
         // A set logged since (a newer version) misses; the newer read replaces the lifter's entry.
         val a2 = a.copy(setsVersion = 8L)
-        assertEquals(null, cache.marksFor(a2))
+        assertNull(cache.marksFor(a2))
         cache.store(a2, emptyMap())
         assertEquals(emptyMap<Int, Int>(), cache.marksFor(a2))
-        assertEquals(null, cache.marksFor(a))
+        assertNull(cache.marksFor(a))
     }
 
     @Test

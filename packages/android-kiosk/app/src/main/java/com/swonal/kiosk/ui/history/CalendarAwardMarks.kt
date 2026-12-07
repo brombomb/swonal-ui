@@ -15,7 +15,10 @@ internal object CalendarAwardMarks {
      * Everything one award read depends on. A read is reused while its key holds, so month steps never
      * read again; a set logged, edited or undone (`setsLoggedFlow`, which History edits and sync pulls
      * also bump), another lifter, week start or time zone, or a new local day reads again. The day
-     * matters because week-based awards count only workouts started by now.
+     * matters because week-based awards count only workouts started by now. [weekStart] is the one
+     * the grid shows and only signals a change: the read takes the lifter's stored week start, which
+     * the kiosk saves before its UI state shows the new value (and a sync refresh reads it from the
+     * database), so a read keyed by a new week start already sees it.
      */
     data class Key(val lifterId: String, val tzId: String, val weekStart: Int, val todayKey: Int, val setsVersion: Long)
 

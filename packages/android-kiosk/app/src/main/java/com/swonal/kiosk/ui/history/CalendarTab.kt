@@ -33,11 +33,11 @@ import java.util.TimeZone
 
 /**
  * Calendar tab (design §5): a month grid starting on the lifter's week start, today highlighted,
- * future days greyed, workout days shaded by volume, days with an award earned marked with a medal
- * ([CalendarAwardMedals]). Tapping a day with one workout opens it; with
- * several, a short list opens over the grid. The list lives inside the History screen's own view,
- * so it closes together with History when weight engages (WEIGHT OFF rule) — it is never a separate
- * window that could outlive the screen.
+ * future days greyed, workout days shaded by volume, and days with an award earned marked with a
+ * medal ([CalendarAwardMedals]). Tapping a day with one workout opens it; with several, a short
+ * list opens over the grid. The list lives inside the History screen's own view, so it closes
+ * together with History when weight engages (WEIGHT OFF rule) — it is never a separate window that
+ * could outlive the screen.
  */
 class CalendarTab : HistoryPage {
     override val title: String = "Calendar"
@@ -153,7 +153,7 @@ class CalendarTab : HistoryPage {
                 // A lifter or tab switch removes this view; its late result is dropped.
                 if (token != loadToken || root.parent == null) return@launch
                 renderGrid(month, shownMonth, now)
-                medals.refresh(now)
+                if (month != null) medals.refresh(now)
                 val firstRender = renderedToken == 0
                 renderedToken = token
                 grid.alpha = 1f

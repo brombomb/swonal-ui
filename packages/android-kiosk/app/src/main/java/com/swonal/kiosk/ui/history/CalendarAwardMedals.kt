@@ -7,6 +7,7 @@ import android.graphics.drawable.LayerDrawable
 import android.view.Gravity
 import android.view.View
 import androidx.appcompat.content.res.AppCompatResources
+import androidx.core.graphics.ColorUtils
 import com.swonal.kiosk.R
 import com.swonal.kiosk.db.achievements.awardsFor
 import com.swonal.kiosk.theme.AwardColors
@@ -18,8 +19,9 @@ import java.util.TimeZone
 
 /**
  * The Calendar tab's award reads, one per lifter, kept on the tab (it lives as long as History) so a
- * calendar shown again, for a tab switch, a lifter switch or a re-render after an edit, reuses its
- * medals without a read while the [CalendarAwardMarks.Key] still holds.
+ * calendar shown again with nothing changed (a tab switch, a switch back to a lifter, Back from a
+ * workout) reuses its medals without a read while the [CalendarAwardMarks.Key] still holds. An edit or
+ * Undo bumps `setsLoggedFlow` before History re-renders, so it reads again.
  */
 internal class CalendarAwardCache {
     private val byLifter = HashMap<String, Pair<CalendarAwardMarks.Key, Map<Int, Int>>>()
@@ -38,11 +40,14 @@ internal class CalendarAwardCache {
  * and taps stay the grid's; the cell's size doesn't change (the medal is a layer of its background).
  *
  * The grid registers its workout days ([attach]) and calls [refresh] once it has rendered. [refresh]
- * reads [awardsFor] only when the key changed and [cache] has no result for it: on Dispatchers.IO in
- * the page's scope, after the grid's own read, so the grid never waits for it. A result lands only
- * while its key is still the wanted one and the view is still shown ([isShown]); a replaced page
- * cancels the read with its scope. A failed read leaves the days without medals and is not retried
- * for the same key, so month steps never read again.
+ * reads [awardsFor] only when the key changed and [cache] has no result for it, off the main thread
+ * in the page's scope. It starts after the grid's own read, so the grid it follows never waits for it
+ * (a later load, such as a quick month step, can wait for the database lock while it reads). A result
+ * lands only while its key is still the wanted one and the view is still shown ([isShown]). A
+ * replaced page (tab, lifter, workout opened) cancels the read with its scope; its result is not
+ * cached, so the next calendar for that key reads again. A failed read leaves the days without
+ * medals and this view doesn't retry it for the same key, so month steps never read again; a new
+ * view does.
  */
 internal class CalendarAwardMedals(
     private val host: HistoryHost,
@@ -52,6 +57,7 @@ internal class CalendarAwardMedals(
     private val cache: CalendarAwardCache,
     private val isShown: () -> Boolean
 ) {
+    /** A workout day of the grid shown, as the grid built it; cells start without a medal. */
     private class Cell(val view: View, val dayKey: Int, val todayKey: Int, val description: CharSequence?, val background: Drawable) {
         var marked = false
     }
@@ -87,50 +93,59 @@ internal class CalendarAwardMedals(
             marks = cache.marksFor(key)
             if (marks == null) read(key, nowMs)
         }
-        cells.forEach(::apply)
+        cells.forEach(::showMarks)
     }
 
     private fun read(key: CalendarAwardMarks.Key, nowMs: Long) {
         val db = host.repo.localDb
         host.scope.launch {
+            // awardsFor already returns null on failure; the catch also covers byDay, so nothing here
+            // can crash History.
             val read = try {
-                withContext(Dispatchers.IO) { db.awardsFor(lifterId, nowMs, tz)?.let { CalendarAwardMarks.byDay(it, tz) } }
+                withContext(Dispatchers.Default) { db.awardsFor(lifterId, nowMs, tz)?.let { CalendarAwardMarks.byDay(it, tz) } }
             } catch (e: CancellationException) {
                 throw e // History closed or the page was replaced: stop
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 null
             }
             // Null (failed or no lifter): no medals. A newer key or a removed view drops a late result.
             if (read == null || key != wantedKey || !isShown()) return@launch
             cache.store(key, read)
             marks = read
-            cells.forEach(::apply)
+            cells.forEach(::showMarks)
         }
     }
 
-    private fun apply(cell: Cell) {
+    /**
+     * Gives [cell] its medal and spoken count. Marks only ever arrive for cells without one: [marks]
+     * changes in [refresh], right after the grid built new cells, or when a read lands while it was null.
+     */
+    private fun showMarks(cell: Cell) {
         val count = CalendarAwardMarks.medalCount(marks, cell.dayKey, cell.todayKey)
         cell.view.contentDescription = cell.description?.let { "$it${CalendarAwardMarks.spokenSuffix(count)}" }
-        val marked = count > 0
-        if (marked == cell.marked) return
-        cell.view.background = if (marked) withMedal(cell.background) else cell.background
-        cell.marked = marked
+        if (count == 0 || cell.marked) return
+        cell.view.background = withMedal(cell.background)
+        cell.marked = true
     }
 
     /**
-     * [base] with the medal on top in the top-end corner, on a chip in the card's colour ringed in
-     * award gold, so it reads on every shading level and inside the today ring, in light and dark.
-     * The medal is drawn in greys and multiplied by [AwardColors.GOLD], as its drawable intends.
+     * [base] with the medal on top in the top-end corner, on an opaque chip in an empty day's colour
+     * ringed in award gold, so it reads the same on every shading level and inside the today ring.
+     * The medal is drawn in greys and multiplied by gold, as its drawable intends: [AwardColors.goldInk],
+     * which is plain [AwardColors.GOLD] on dark and darkened for contrast on light (AGENTS.md §4), since
+     * plain gold on the light chip is too faint at this size.
      */
     private fun withMedal(base: Drawable): Drawable {
         val medal = AppCompatResources.getDrawable(host.context, R.drawable.ic_award_medal)?.mutate() ?: return base
-        medal.setTint(AwardColors.GOLD)
-        medal.setTintMode(PorterDuff.Mode.MULTIPLY)
         val p = host.palette
+        val gold = AwardColors.goldInk(p.isDark)
+        medal.setTint(gold)
+        medal.setTintMode(PorterDuff.Mode.MULTIPLY)
         val chip = GradientDrawable().apply {
             shape = GradientDrawable.OVAL
-            setColor(p.bgElevated)
-            setStroke(host.dp(CHIP_STROKE_DP), AwardColors.goldInk(p.isDark))
+            // bgElevated is translucent: settle it on the canvas so shading never shows through.
+            setColor(ColorUtils.compositeColors(p.bgElevated, p.bgCanvas))
+            setStroke(host.dp(CHIP_STROKE_DP), gold)
         }
         return LayerDrawable(arrayOf(base, chip, medal)).apply {
             corner(CHIP_LAYER, CHIP_DP, CORNER_INSET_DP)
@@ -150,7 +165,7 @@ internal class CalendarAwardMedals(
         const val CHIP_DP = 18
         const val CHIP_STROKE_DP = 1
 
-        /** Clear of the cell's 12 dp rounded corner and its 3 dp today ring. */
+        /** Clear of the 12 dp rounded corner and 3 dp today ring that CalendarTab.dayCell draws. */
         const val CORNER_INSET_DP = 5
         const val CHIP_LAYER = 1
         const val MEDAL_LAYER = 2

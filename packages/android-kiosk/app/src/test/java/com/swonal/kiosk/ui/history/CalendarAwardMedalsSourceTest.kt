@@ -8,8 +8,8 @@ import java.io.File
 
 /**
  * Unit tests can't run History's views, so this guards the calendar medals' wiring in the source:
- * CalendarTab only has hook lines, the award read runs on IO after the grid's own token check and
- * drops stale results, colors come from the theme layer, and TalkBack hears the award count.
+ * CalendarTab only has hook lines, the award read runs off the main thread after the grid's own
+ * token check and drops stale results, colors come from the theme layer, and TalkBack hears the award count.
  */
 class CalendarAwardMedalsSourceTest {
 
@@ -40,15 +40,15 @@ class CalendarAwardMedalsSourceTest {
     }
 
     @Test
-    fun `the award read runs after the grid's token check, on IO, and drops stale results`() {
+    fun `the award read runs after the grid's token check, off the main thread, and drops stale results`() {
         assertTrue(
             Regex(
-                """if \(token != loadToken \|\| root\.parent == null\) return@launch\n\s*renderGrid\(month, shownMonth, now\)\n\s*medals\.refresh\(now\)\n"""
+                """if \(token != loadToken \|\| root\.parent == null\) return@launch\n\s*renderGrid\(month, shownMonth, now\)\n\s*if \(month != null\) medals\.refresh\(now\)\n"""
             ).containsMatchIn(tab),
-            "medals refresh only for the grid that rendered, right after it"
+            "medals refresh only for a grid that rendered a month, right after it"
         )
         assertEquals(1, Regex("""\bawardsFor\(""").findAll(medals).count(), "one read site")
-        assertTrue(medals.contains("withContext(Dispatchers.IO) { db.awardsFor(lifterId, nowMs, tz)?.let { CalendarAwardMarks.byDay(it, tz) } }"))
+        assertTrue(medals.contains("withContext(Dispatchers.Default) { db.awardsFor(lifterId, nowMs, tz)?.let { CalendarAwardMarks.byDay(it, tz) } }"))
         assertTrue(medals.contains("host.scope.launch {"), "the read runs in the page's scope")
         assertTrue(Regex("""catch \(e: CancellationException\) \{\n\s*throw e""").containsMatchIn(medals), "cancellation is rethrown")
         assertTrue(medals.contains("if (read == null || key != wantedKey || !isShown()) return@launch"))
@@ -66,10 +66,11 @@ class CalendarAwardMedalsSourceTest {
                 assertFalse(Regex(pattern).containsMatchIn(text), "$name must take colors from the theme: $pattern")
             }
         }
-        assertTrue(medals.contains("medal.setTint(AwardColors.GOLD)"))
+        assertTrue(medals.contains("val gold = AwardColors.goldInk(p.isDark)"))
+        assertTrue(medals.contains("medal.setTint(gold)"))
         assertTrue(medals.contains("medal.setTintMode(PorterDuff.Mode.MULTIPLY)"))
-        assertTrue(medals.contains("setStroke(host.dp(CHIP_STROKE_DP), AwardColors.goldInk(p.isDark))"))
-        assertTrue(medals.contains("setColor(p.bgElevated)"))
+        assertTrue(medals.contains("setStroke(host.dp(CHIP_STROKE_DP), gold)"))
+        assertTrue(medals.contains("setColor(ColorUtils.compositeColors(p.bgElevated, p.bgCanvas))"), "an opaque chip")
     }
 
     @Test
