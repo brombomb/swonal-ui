@@ -18,6 +18,7 @@ import androidx.lifecycle.lifecycleScope
 import com.swonal.kiosk.R
 import com.swonal.kiosk.model.Accessories
 import com.swonal.kiosk.model.AutoAdjust
+import com.swonal.kiosk.model.RestTimerSettings
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.WorkoutBlock
@@ -105,7 +106,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
             val firstEx = ui.exercises.firstOrNull()?.id.orEmpty()
             draftBlocks += DraftBlock(
                 blockType = "STRAIGHT_SET",
-                restSeconds = 60,
+                restSeconds = repo.uiStateFlow.value.restTimerPrefs.defaultSec,
                 items = if (firstEx.isNotEmpty()) {
                     mutableListOf(
                         DraftItem(
@@ -172,7 +173,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
             val defaultEx = repo.uiStateFlow.value.exercises.firstOrNull()?.id.orEmpty()
             draftBlocks += DraftBlock(
                 blockType = "STRAIGHT_SET",
-                restSeconds = 60,
+                restSeconds = repo.uiStateFlow.value.restTimerPrefs.defaultSec,
                 items = if (defaultEx.isNotEmpty()) {
                     mutableListOf(
                         DraftItem(
@@ -308,10 +309,9 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                     marginEnd = dp(6)
                 }
             })
-            topRow.addView(makePillButton("Rest ${blk.restSeconds}s", mono = true) {
-                val presets = listOf(30, 45, 60, 90, 120, 180)
-                val next = presets.firstOrNull { it > blk.restSeconds } ?: presets.first()
-                blk.restSeconds = next
+            topRow.addView(makePillButton(RestTimerSettings.builderLabel(blk.restSeconds), mono = true) {
+                // Off (0) / 30 / 45 / 60 / 75 / 90 / 120 / 180, then back to Off
+                blk.restSeconds = RestTimerSettings.nextBuilderRest(blk.restSeconds)
                 renderBlocks()
             }.apply {
                 textSize = 10.5f
@@ -428,15 +428,29 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1.2f).apply { marginEnd = dp(4) }
                 })
-                val modes = listOf("standard", "chains", "eccentric", "spotter", "burnout", "smart_flex")
+                val baseModes = listOf("standard", "chains", "eccentric", "spotter", "burnout", "smart_flex")
+                val modes = if (ui.experimentalModesEnabled) {
+                    baseModes + listOf(
+                        "bell_eccentric",
+                        "reverse_chains_eccentric",
+                        "chains_eccentric",
+                        "quadratic_eccentric",
+                        "perturbation",
+                        "reverse_chains",
+                        "eccentric_reduction"
+                    )
+                } else {
+                    baseModes
+                }
                 val modeLower = item.mode.lowercase(Locale.US)
-                val supportsModifierPct = Units.supportsModifierPct(modeLower)
-                paramsRow.addView(makeStepperButton(item.mode.uppercase(Locale.US)) {
-                    val nextIdx = (modes.indexOf(modeLower) + 1) % modes.size
+                val supportsModifierPct = Units.modeSupportsModifier(modeLower)
+                paramsRow.addView(makeStepperButton(item.mode.replace('_', ' ').uppercase(Locale.US)) {
+                    val curIdx = modes.indexOf(modeLower)
+                    val nextIdx = if (curIdx < 0) 0 else (curIdx + 1) % modes.size
                     val nextMode = modes[nextIdx]
                     item.mode = nextMode
-                    if (Units.supportsModifierPct(nextMode)) {
-                        if (item.modifierPct <= 0) item.modifierPct = 20
+                    if (Units.modeSupportsModifier(nextMode)) {
+                        if (item.modifierPct <= 0) item.modifierPct = Units.dynamicModeDefaultPct(nextMode)
                     } else {
                         item.modifierPct = 0
                     }
