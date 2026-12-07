@@ -358,6 +358,34 @@ class AwardCelebrationTest {
     }
 
     @Test
+    fun `another client's card stays off a newer set's award card after a later set is saved with no card`() {
+        val checks = Checks { earned(workouts10()) }
+        // The companion's set is saved, then a kiosk set with no PR is saved and its award shows ...
+        checks.awards.noteSetSaved("set-c")
+        checks.log("set-k2")
+        assertEquals(AwardCelebrations.Outcome.SHOWN, checks.nextOutcome())
+        // ... then another kiosk set is saved with no card (its award check not started yet) ...
+        assertNull(checks.awards.emitForSet(null, "set-k3"))
+        // ... and the companion's late card would still replace set-k2's award card: it stays off.
+        assertNull(checks.awards.emitForSavedSet(pr, "set-c"))
+        assertEquals(listOf("set-k2"), checks.emitted.map { it.key })
+        assertEquals(1, checks.reads.get())
+    }
+
+    @Test
+    fun `another client's card still shows when only sets saved before it have shown`() {
+        val checks = Checks { earned(workouts10()) }
+        // A kiosk PR set shows first; only then is the companion's set saved, then a kiosk set with no card.
+        assertEquals(pr.copy(key = "set-k1"), checks.awards.emitForSet(pr, "set-k1"))
+        checks.awards.noteSetSaved("set-c")
+        assertNull(checks.awards.emitForSet(null, "set-k2"))
+        // Nothing saved after the companion's set has shown: its late card shows.
+        assertEquals(pr.copy(key = "set-c"), checks.awards.emitForSavedSet(pr, "set-c"))
+        assertEquals(listOf("set-k1", "set-c"), checks.emitted.map { it.key })
+        assertEquals(0, checks.reads.get())
+    }
+
+    @Test
     fun `an older set whose check starts late never cancels a newer set's check`() {
         val release = CompletableDeferred<Unit>()
         val checks = Checks { release.await(); earned(workouts10()) }

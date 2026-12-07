@@ -110,12 +110,24 @@ internal class AwardCelebrations(
      */
     private var newestSetId: String? = null
 
+    /** The save order: each save ([emitForSet], [noteSetSaved]) takes the next number. Guarded by [lock]. */
+    private var saveSeq = 0L
+
     /**
-     * Whether a celebration of [newestSetId] has been emitted: its own card ([emitForSet],
-     * [emitForSavedSet]) or its award ([show]). An older set's late card then stays off the overlay
-     * ([emitForSavedSet]). Guarded by [lock].
+     * The save numbers of the last [RECENT_SAVES] sets saved, oldest first: an older set's late card
+     * ([emitForSavedSet]) is placed in save order by them. Guarded by [lock].
      */
-    private var newestSetShown = false
+    private val recentSaves = object : LinkedHashMap<String, Long>() {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Long>?) = size > RECENT_SAVES
+    }
+
+    /**
+     * The highest save number of a set whose celebration has been emitted, its own card ([emitForSet],
+     * [emitForSavedSet], which uses the place it gives a set it no longer remembers) or its award
+     * ([show]); 0 for none. An older set's late card stays off the overlay once a set saved after it has
+     * shown ([emitForSavedSet]). Guarded by [lock].
+     */
+    private var newestShownSeq = 0L
 
     /**
      * Held for a check's whole read, fold included, so checks never read or fold at once: cancelling a
@@ -153,9 +165,11 @@ internal class AwardCelebrations(
     fun emitForSet(event: PrCelebration.Event?, setId: String): PrCelebration.Event? {
         val keyed = event?.withKey(setId)
         synchronized(lock) {
-            newestSetId = setId
-            newestSetShown = keyed != null
-            keyed?.let(emit)
+            val seq = recordSaveLocked(setId)
+            if (keyed != null) {
+                newestShownSeq = seq
+                emit(keyed)
+            }
         }
         return keyed
     }
@@ -167,28 +181,34 @@ internal class AwardCelebrations(
      * back from it ([emitForSavedSet]).
      */
     fun noteSetSaved(setId: String) {
-        synchronized(lock) {
-            newestSetId = setId
-            newestSetShown = false
-        }
+        synchronized(lock) { recordSaveLocked(setId) }
+    }
+
+    /** Records [setId] as the newest set saved and returns its save number. Call under [lock]. */
+    private fun recordSaveLocked(setId: String): Long {
+        val seq = ++saveSeq
+        newestSetId = setId
+        recentSaves.remove(setId)
+        recentSaves[setId] = seq
+        return seq
     }
 
     /**
      * Emits [event] (the PR or first-time celebration of a set [noteSetSaved] marked) keyed by [setId],
      * and returns the keyed event, or null when nothing was emitted. Unlike [emitForSet] it never marks
      * [setId] as the newest set. If a newer set was saved since, [afterSetLogged] checks no awards for
-     * [setId], and this card shows only while nothing of the newer set has: an older set's card would
-     * replace the newer set's card or award card. After the newer set's card, the overlay would then
-     * also drop that set's award as an earlier set's.
+     * [setId], and this card shows only while no set saved after [setId] has shown anything: it would
+     * replace that set's card or award card, and after its card the overlay would also drop that set's
+     * award as an earlier set's. A set not remembered ([recentSaves]: saved more than [RECENT_SAVES]
+     * saves ago, or never noted) is placed just before the oldest remembered save, or first when none
+     * is remembered yet.
      */
     fun emitForSavedSet(event: PrCelebration.Event?, setId: String): PrCelebration.Event? {
         val keyed = event?.withKey(setId) ?: return null
         synchronized(lock) {
-            if (newestSetId == setId) {
-                newestSetShown = true
-            } else if (newestSetShown) {
-                return null
-            }
+            val seq = recentSaves[setId] ?: recentSaves.values.firstOrNull()?.minus(1) ?: 0L
+            if (newestShownSeq > seq) return null
+            newestShownSeq = seq
             emit(keyed)
         }
         return keyed
@@ -261,7 +281,8 @@ internal class AwardCelebrations(
         )
         synchronized(lock) {
             if (newestSetId != set.setId || !canShow(set.sessionId)) return Outcome.DROPPED
-            newestSetShown = true
+            // The newest set: its save number is the last one taken.
+            newestShownSeq = saveSeq
             emit(event)
         }
         return Outcome.SHOWN
@@ -273,6 +294,12 @@ internal class AwardCelebrations(
     companion object {
         /** How long a celebration waits for the award read; past it the award only shows in the summary. */
         const val AWARD_CHECK_BUDGET_MS = 1_500L
+
+        /**
+         * How many recent saves [emitForSavedSet] can place in save order: far more than the sets that
+         * can be saved between a companion set's save and its card (one refresh and lifter switch).
+         */
+        private const val RECENT_SAVES = 16
 
         /** The award reads' log tag (db/achievements logs under the same one). */
         private const val TAG = "SwonalAwards"
