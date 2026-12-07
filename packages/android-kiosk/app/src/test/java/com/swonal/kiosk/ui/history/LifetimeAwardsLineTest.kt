@@ -37,8 +37,14 @@ class LifetimeAwardsLineTest {
     }
 
     @Test
-    fun `no awards yet reads zero, and zero weeks are plural`() {
-        assertEquals("0 · longest streak 0 weeks", lifetimeAwardsText(state(score = 0, longest = 0))!!.value)
+    fun `nothing counted yet gives no line`() {
+        assertNull(lifetimeAwardsText(state(score = 0, longest = 0)))
+    }
+
+    @Test
+    fun `a streak without points still shows, and points without a streak read zero plural weeks`() {
+        assertEquals("0 · longest streak 2 weeks", lifetimeAwardsText(state(score = 0, longest = 2))!!.value)
+        assertEquals("10 · longest streak 0 weeks", lifetimeAwardsText(state(score = 10, longest = 0))!!.value)
     }
 
     @Test

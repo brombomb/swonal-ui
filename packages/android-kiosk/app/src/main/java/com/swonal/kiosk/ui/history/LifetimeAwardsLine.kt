@@ -66,9 +66,13 @@ internal data class LifetimeAwardsText(val label: String, val value: String) {
     val spoken: String get() = spokenText(full)
 }
 
-/** "Award score" + "1,250 · longest streak 12 weeks" (a singular "1 week"); null when [state] is null (the read failed or timed out). */
+/**
+ * "Award score" + "1,250 · longest streak 12 weeks" (a singular "1 week"). Null when [state] is null (the
+ * read failed or timed out), and when the lifter has nothing counted yet (no points and no streak): the tab
+ * already says "No workouts yet", so a line of zeros would add nothing.
+ */
 internal fun lifetimeAwardsText(state: AwardState?): LifetimeAwardsText? {
-    if (state == null) return null
+    if (state == null || (state.score == 0 && state.streak.longest == 0)) return null
     val longest = state.streak.longest
     return LifetimeAwardsText(
         label = "Award score",
