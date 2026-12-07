@@ -857,11 +857,18 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
         }),
         getPendingQueuedWorkout(),
       ]);
-    // A lifter profile created from a set push keeps its source version, which can be older than
-    // this cursor: add every profile a pulled set names that the delta doesn't already carry.
+    // A profile created from a set push or epoch-0 demo seed can have updatedAt older than this
+    // cursor: include every profile referenced by pulled sets, templates, or sessions so foreign
+    // keys on the tablet always resolve cleanly on incremental pulls.
     const pulledUserIds = new Set(users.map((u) => u.id));
     const missingLifterIds = [
-      ...new Set(setLogs.map((l) => l.userId).filter((id): id is string => !!id && !pulledUserIds.has(id))),
+      ...new Set(
+        [
+          ...setLogs.map((l) => l.userId),
+          ...templates.map((t) => t.userId),
+          ...sessions.map((s) => s.userId),
+        ].filter((id): id is string => !!id && !pulledUserIds.has(id))
+      ),
     ];
     const lifterUsers = missingLifterIds.length > 0
       ? await prisma.user.findMany({ where: { id: { in: missingLifterIds } } })

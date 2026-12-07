@@ -273,6 +273,7 @@ export function useSwonalState() {
   const [telemetry, setTelemetry] = useState<TelemetryFrame>(DEFAULT_TELEMETRY);
   const [daemonConnected, setDaemonConnected] = useState(false);
   const [tonalSyncConnected, setTonalSyncConnected] = useState(false);
+  const tonalSyncWsSeqRef = useRef(0);
   const serverModeRef = useRef<'kiosk' | 'sync-hub'>('kiosk');
   const [heartRate, setHeartRate] = useState<HeartRateLive | null>(null);
   const heartRateStaleTimerRef = useRef<number | null>(null);
@@ -692,11 +693,12 @@ export function useSwonalState() {
    */
   const sendStepIntent = useCallback(
     (accessory: AccessoryType | null, load: WeightLoad | null, userId?: string): boolean => {
-      // A Docker Sync Hub has no local motor daemon; workouts are queued for the Tonal kiosk instead,
-      // so never fire app-made motor commands that would only bounce back as LINK_LOST.
-      if (serverModeRef.current === 'sync-hub') return false;
       const ws = wsRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+      // A Docker Sync Hub has no local motor daemon; workouts are queued for the Tonal kiosk instead,
+      // so treat app-made motor loads as an accepted no-op when the socket is open (never LINK_LOST
+      // or LOAD_NOT_SENT).
+      if (serverModeRef.current === 'sync-hub') return true;
       if (!accessory && !load) return true;
       if (stepLoadsSupportedRef.current) {
         stepLoadCounterRef.current += 1;
@@ -720,6 +722,7 @@ export function useSwonalState() {
   const refreshBootstrap = useCallback(async () => {
     const seq = ++bootstrapSeqRef.current;
     const wsSeqAtStart = heartRateWsSeqRef.current;
+    const tonalSyncSeqAtStart = tonalSyncWsSeqRef.current;
     const expSeqBefore = experimentalModesSeqRef.current;
     bootstrapAbortRef.current?.abort();
     if (bootstrapSlowTimerRef.current) {
@@ -776,7 +779,7 @@ export function useSwonalState() {
       applySharedSessionId(data.sessionState?.activeSessionId);
       setSessionState(data.sessionState);
       setDaemonConnected(data.daemonConnected);
-      if (typeof data.tonalSyncConnected === 'boolean') {
+      if (typeof data.tonalSyncConnected === 'boolean' && tonalSyncWsSeqRef.current === tonalSyncSeqAtStart) {
         setTonalSyncConnected(data.tonalSyncConnected);
       }
       if (data.heartRate !== undefined && heartRateWsSeqRef.current === wsSeqAtStart) {
@@ -1088,6 +1091,7 @@ export function useSwonalState() {
             setDaemonConnected(Boolean(msg.connected));
             stepLoadsSupportedRef.current = msg.stepLoads === true;
           } else if (msg.type === 'tonal_sync_status') {
+            tonalSyncWsSeqRef.current += 1;
             setTonalSyncConnected(Boolean(msg.connected));
           } else if (msg.type === 'heart_rate') {
             applyHeartRate((msg.heartRate as HeartRateLive | null | undefined) ?? null, true);

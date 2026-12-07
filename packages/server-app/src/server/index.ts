@@ -1138,6 +1138,8 @@ export async function createSwonalServer(
     app.get(
       [
         '/',
+        '/kiosk',
+        '/kiosk/*',
         '/companion',
         '/companion/*',
         '/settings',
@@ -1152,7 +1154,7 @@ export async function createSwonalServer(
       }
     );
   } else {
-    app.get(['/', '/companion'], (_req, res) => {
+    app.get(['/', '/kiosk', '/companion'], (_req, res) => {
       res
         .status(200)
         .send(
