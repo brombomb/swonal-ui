@@ -46,19 +46,22 @@ open class SwonalNetworkClient private constructor(
     private val ownsHttpClient: Boolean,
     private val scope: CoroutineScope,
     private val ownsScope: Boolean,
-    private val clockMs: () -> Long
+    private val clockMs: () -> Long,
+    private val handshakeTimeoutMs: Long
 ) : Closeable {
 
     constructor(
         httpClient: OkHttpClient? = null,
         scope: CoroutineScope? = null,
-        clockMs: () -> Long = { System.currentTimeMillis() }
+        clockMs: () -> Long = { System.currentTimeMillis() },
+        handshakeTimeoutMs: Long = DEFAULT_HANDSHAKE_TIMEOUT_MS
     ) : this(
         wsHttpClient = httpClient ?: defaultHttpClient(),
         ownsHttpClient = httpClient == null,
         scope = scope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO),
         ownsScope = scope == null,
-        clockMs = clockMs
+        clockMs = clockMs,
+        handshakeTimeoutMs = handshakeTimeoutMs.coerceAtLeast(50L)
     )
 
     // Bounded read timeout for synchronous REST calls so stalled LAN sockets never hang threads.
@@ -71,6 +74,8 @@ open class SwonalNetworkClient private constructor(
 
     private val socketLock = Any()
     private var activeSocket: WebSocket? = null
+    private var activeSocketOpened = false
+    private var handshakeTimeoutJob: Job? = null
     private var reconnectJob: Job? = null
     private var currentConfig: WearConnectionConfig? = null
 
@@ -259,10 +264,42 @@ open class SwonalNetworkClient private constructor(
             reconnectAttempt = 0
             reconnectJob?.cancel()
             reconnectJob = null
+            handshakeTimeoutJob?.cancel()
+            handshakeTimeoutJob = null
+            activeSocketOpened = false
             activeSocket?.close(1000, "Reconnecting")
             activeSocket = null
         }
         openWebSocketInternal(config.copy(baseUrl = normalized))
+    }
+
+    /**
+     * Ensures an active WebSocket connection when returning to the foreground.
+     * No-op if already CONNECTED, manually disconnected, unconfigured, or actively handshaking.
+     */
+    fun ensureConnected() {
+        if (_liveState.value.connectionStatus == KioskConnectionStatus.CONNECTED) return
+
+        val (cfg, staleSocket) = synchronized(socketLock) {
+            if (manuallyClosed) return
+            val config = currentConfig ?: return
+            val currentStatus = _liveState.value.connectionStatus
+            if (currentStatus == KioskConnectionStatus.CONNECTED) return
+            val existing = activeSocket
+            if (existing != null && currentStatus != KioskConnectionStatus.ERROR) {
+                return
+            }
+            reconnectJob?.cancel()
+            reconnectJob = null
+            handshakeTimeoutJob?.cancel()
+            handshakeTimeoutJob = null
+            activeSocket = null
+            activeSocketOpened = false
+            reconnectAttempt = 0
+            config to existing
+        }
+        staleSocket?.cancel()
+        openWebSocketInternal(cfg)
     }
 
     /** Closes the WebSocket stream and cancels pending reconnect attempts. */
@@ -272,6 +309,9 @@ open class SwonalNetworkClient private constructor(
             pendingDisableWeight = false
             reconnectJob?.cancel()
             reconnectJob = null
+            handshakeTimeoutJob?.cancel()
+            handshakeTimeoutJob = null
+            activeSocketOpened = false
             activeSocket?.close(1000, "Client disconnect")
             activeSocket = null
         }
@@ -312,6 +352,9 @@ open class SwonalNetworkClient private constructor(
             pendingDisableWeight = false
             reconnectJob?.cancel()
             reconnectJob = null
+            handshakeTimeoutJob?.cancel()
+            handshakeTimeoutJob = null
+            activeSocketOpened = false
             val s = activeSocket
             activeSocket = null
             s
@@ -361,17 +404,52 @@ open class SwonalNetworkClient private constructor(
 
         // Refresh exercise catalog, users, templates, and live HR asynchronously
         scope.launch {
-            fetchState(config.baseUrl, config.apiToken).onSuccess { state ->
-                _liveState.update { current ->
-                    current.copy(
-                        users = state.users,
-                        exercises = state.exercises,
-                        templates = state.templates,
-                        liveHeartRate = state.heartRate ?: current.liveHeartRate
-                    )
+            fetchState(config.baseUrl, config.apiToken)
+                .onSuccess { state ->
+                    _liveState.update { current ->
+                        current.copy(
+                            users = state.users,
+                            exercises = state.exercises,
+                            templates = state.templates,
+                            liveHeartRate = state.heartRate ?: current.liveHeartRate
+                        )
+                    }
+                    applySessionState(state.sessionState, state.daemonConnected)
                 }
-                applySessionState(state.sessionState, state.daemonConnected)
-            }
+                .onFailure { err ->
+                    val isStillCurrent = synchronized(socketLock) {
+                        !manuallyClosed && currentConfig?.baseUrl == config.baseUrl
+                    }
+                    if (!isStillCurrent) return@onFailure
+                    if (err is UnauthorizedException) {
+                        val socketToCancel = synchronized(socketLock) {
+                            reconnectJob?.cancel()
+                            reconnectJob = null
+                            handshakeTimeoutJob?.cancel()
+                            handshakeTimeoutJob = null
+                            activeSocketOpened = false
+                            val s = activeSocket
+                            activeSocket = null
+                            s
+                        }
+                        socketToCancel?.cancel()
+                        _liveState.update {
+                            it.copy(
+                                connectionStatus = KioskConnectionStatus.AUTH_REQUIRED,
+                                statusMessage = "Passcode / API token required"
+                            )
+                        }
+                    } else if (_liveState.value.connectionStatus == KioskConnectionStatus.CONNECTING) {
+                        val detail = err.message?.takeIf { it.isNotBlank() } ?: "Kiosk unreachable"
+                        _liveState.update { current ->
+                            if (current.connectionStatus == KioskConnectionStatus.CONNECTING) {
+                                current.copy(statusMessage = "Connecting… ($detail)")
+                            } else {
+                                current
+                            }
+                        }
+                    }
+                }
         }
 
         val listener = object : WebSocketListener() {
@@ -382,6 +460,9 @@ open class SwonalNetworkClient private constructor(
                         webSocket.close(1000, "Stale socket")
                         return
                     }
+                    activeSocketOpened = true
+                    handshakeTimeoutJob?.cancel()
+                    handshakeTimeoutJob = null
                     reconnectAttempt = 0
                     shouldFlushDisable = pendingDisableWeight
                     if (shouldFlushDisable) pendingDisableWeight = false
@@ -425,7 +506,25 @@ open class SwonalNetworkClient private constructor(
 
         synchronized(socketLock) {
             if (manuallyClosed) return
-            activeSocket = wsHttpClient.newWebSocket(req, listener)
+            handshakeTimeoutJob?.cancel()
+            activeSocketOpened = false
+            val socket = wsHttpClient.newWebSocket(req, listener)
+            activeSocket = socket
+            handshakeTimeoutJob = scope.launch {
+                delay(handshakeTimeoutMs)
+                if (!isActive) return@launch
+                val timedOut = synchronized(socketLock) {
+                    activeSocket === socket && !activeSocketOpened && !manuallyClosed
+                }
+                if (timedOut) {
+                    handleSocketDrop(
+                        webSocket = socket,
+                        authFailed = false,
+                        message = "WebSocket handshake timed out — retrying…"
+                    )
+                    socket.cancel()
+                }
+            }
         }
     }
 
@@ -435,6 +534,9 @@ open class SwonalNetworkClient private constructor(
         synchronized(socketLock) {
             if (activeSocket !== webSocket) return
             activeSocket = null
+            activeSocketOpened = false
+            handshakeTimeoutJob?.cancel()
+            handshakeTimeoutJob = null
             shouldReconnect = !manuallyClosed && !authFailed
             cfg = currentConfig
         }
@@ -556,6 +658,7 @@ open class SwonalNetworkClient private constructor(
     class UnauthorizedException(message: String) : IllegalStateException(message)
 
     companion object {
+        const val DEFAULT_HANDSHAKE_TIMEOUT_MS = 10_000L
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
         fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()

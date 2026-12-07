@@ -2,6 +2,37 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.27.0](https://github.com/brombomb/swonal-ui/compare/v2.26.1...v2.27.0) (2026-12-07)
+
+
+### New Features
+
+* **wear-mobile:** auto-update with BSDIFF40 deltas, matching Wear APK push, and Find Tonal rescan ([#226](https://github.com/brombomb/swonal-ui/issues/226)) ([e413d1e](https://github.com/brombomb/swonal-ui/commit/e413d1e6661d1daafaf1d44c8c943fb44b3c84ab))
+
+## [2.26.1](https://github.com/brombomb/swonal-ui/compare/v2.26.0...v2.26.1) (2026-12-07)
+
+
+### Bug Fixes
+
+* **kiosk:** save local DB backups and exports natively and handle GeckoView downloads ([#228](https://github.com/brombomb/swonal-ui/issues/228)) ([029cbf0](https://github.com/brombomb/swonal-ui/commit/029cbf0b7c2e7d41faadf359dca90d21e235f914))
+
+## [2.26.0](https://github.com/brombomb/swonal-ui/compare/v2.25.0...v2.26.0) (2026-12-07)
+
+
+### New Features
+
+* **kiosk,release:** generate and verify BSDIFF40 deltas from the last 5 stable releases ([#225](https://github.com/brombomb/swonal-ui/issues/225)) ([8c75442](https://github.com/brombomb/swonal-ui/commit/8c75442a0f427a742b724f1ed5b9085994437c26))
+* **server-app:** responsive desktop Sync Hub workspace, live Tonal status, and catalog-only Docker seeding ([#224](https://github.com/brombomb/swonal-ui/issues/224)) ([7fbb14a](https://github.com/brombomb/swonal-ui/commit/7fbb14a1c451c18d4c4c3aa05e29e56e9d8242bc))
+
+## [2.25.0](https://github.com/brombomb/swonal-ui/compare/v2.24.0...v2.25.0) (2026-12-07)
+
+
+### New Features
+
+* **kiosk:** award rules engine for achievements ([#202](https://github.com/brombomb/swonal-ui/issues/202)) ([b61808a](https://github.com/brombomb/swonal-ui/commit/b61808aee0cbdaf4c61ea331cea08d6049f378e6))
+* **kiosk:** copy a routine to another lifter from the Workout Library ([#213](https://github.com/brombomb/swonal-ui/issues/213)) ([f566c01](https://github.com/brombomb/swonal-ui/commit/f566c0129c8bbaa6fce137fc274b4b47e88e62c3))
+* **wear-mobile:** native Jetpack Compose 4-tab Android Companion with Swonal branding and mDNS discovery ([#198](https://github.com/brombomb/swonal-ui/issues/198)) ([185e456](https://github.com/brombomb/swonal-ui/commit/185e456f250325f74c5d7c2ae66bd3858a90e308))
+
 ## [2.24.0](https://github.com/brombomb/swonal-ui/compare/v2.23.0...v2.24.0) (2026-12-07)
 
 
