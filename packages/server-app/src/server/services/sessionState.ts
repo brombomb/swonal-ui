@@ -13,7 +13,20 @@ export interface QueuedWorkoutPayload {
       exerciseId: string;
       sets: number;
       targetReps: number;
-      mode: 'standard' | 'eccentric' | 'chains' | 'spotter' | 'burnout' | 'smart_flex';
+      mode:
+        | 'standard'
+        | 'eccentric'
+        | 'chains'
+        | 'spotter'
+        | 'burnout'
+        | 'smart_flex'
+        | 'bell_eccentric'
+        | 'reverse_chains_eccentric'
+        | 'chains_eccentric'
+        | 'quadratic_eccentric'
+        | 'perturbation'
+        | 'reverse_chains'
+        | 'eccentric_reduction';
       modifierPct: number;
       targetWeightLb: number;
     }>;

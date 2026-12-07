@@ -150,6 +150,11 @@ When running the optional `server-app` sync server, the built-in MCP server expo
 - **Live Audio Encouragement & VBT Coaching**: Speaks real-time coaching cues directly into your AirPods on weight engage, rep milestones (first rep, halfway, final 2 reps, target reached), PR celebrations (*"Boom! New personal record!"*), and >=25% velocity drop fatigue alerts.
 - **Built-In Offline Coach + BYOK LLM Support**: Works 100% offline out-of-the-box on the Tonal, or connect OpenAI, Anthropic, Google Gemini, or local Ollama directly from the tablet (API keys encrypted at rest with **Android Keystore AES-256-GCM** via `SecretCipher`, and `0600` encrypted storage if using the optional server).
 
+### Experimental Resistance Modes (Explicit Admin Opt-In)
+- **Disabled by default** across `tonal-daemon`, Android Kiosk, and the Web Companion / Server App.
+- Opting in from **Settings → Admin & System → Experimental Resistance Modes** (on Kiosk) or **`/admin`** (in the Web UI) requires acknowledging an explicit experimental warning before unlocking 7 additional Tonal V1 motor-controller ROM curves (`0x0013` flags `1–3`, `5–8`): **Bell + Eccentric**, **Reverse Chains + Eccentric**, **Chains + Eccentric**, **Quadratic + Eccentric**, **Perturbation**, **Reverse Chains**, and **Eccentric Reduction**.
+- All experimental modes are conservatively capped at **0–60% modifier** (default 25%) and remain strictly bounded by the configured maximum resistance limit; disabling the opt-in while disengaged automatically reverts the active mode to `standard`.
+
 ---
 
 ## Getting Started

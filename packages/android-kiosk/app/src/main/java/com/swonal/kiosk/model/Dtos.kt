@@ -324,6 +324,7 @@ data class SharedSessionState(
 data class AppStateResponse(
     val sessionState: SharedSessionState = SharedSessionState(),
     val daemonConnected: Boolean = false,
+    val experimentalModesEnabled: Boolean = false,
     val users: List<User> = emptyList(),
     val exercises: List<Exercise> = emptyList(),
     val templates: List<WorkoutTemplate> = emptyList(),

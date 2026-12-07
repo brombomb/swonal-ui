@@ -214,11 +214,11 @@ object StreakFlame {
         ) { user, n, tick, on -> keyOf(user, n, tick, on) }.distinctUntilChanged()
 
     /**
-     * The one place the flame's gate is read: awards (this streak flame included) show only in the
-     * new History (the "Try new History" preview switch). Upstream PR #200 makes the new History the
-     * only History and removes that switch; once it merges this returns true (or the gate goes away).
+     * Awards (this streak flame included) are always enabled now that PR #200 made the new History
+     * the only History and removed the preview switch.
      */
-    private fun awardsEnabled(prefs: SwonalPreferences): Boolean = prefs.tryNewHistory
+    @Suppress("UNUSED_PARAMETER")
+    private fun awardsEnabled(prefs: SwonalPreferences): Boolean = true
 
     /**
      * The lifter's current weekly streak exactly as History's Summary counts it, for [weekStart] (the

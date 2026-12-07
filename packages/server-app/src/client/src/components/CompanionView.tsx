@@ -47,7 +47,15 @@ import { RepCountDialog } from './RepCountDialog';
 import { RoutineListControls, useRoutineSort } from './RoutineListControls';
 import { shouldShowBootstrapScreen } from '../utils/bootstrapState';
 import { isArchived, setRoutineArchived, visibleRoutines } from '../utils/routineList';
-import { BlockType, CoachSuggestedAction, DynamicMode, WorkoutBlock, WorkoutTemplate } from '../types';
+import {
+  BlockType,
+  CoachSuggestedAction,
+  DynamicMode,
+  EXPERIMENTAL_DYNAMIC_MODES,
+  modeSupportsModifier,
+  WorkoutBlock,
+  WorkoutTemplate,
+} from '../types';
 import { normalizeAccessory, SELECTABLE_ACCESSORIES } from '../utils/accessories';
 import { soundEngine } from '../utils/soundEngine';
 import { sidesOf, sidesRepsSuffix, sidesTag } from '../utils/sidesLabel';
@@ -87,6 +95,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     heartRate,
     daemonConnected,
     wsConnected,
+    experimentalModesEnabled,
     activeExercise,
     activeAccessory,
     currentStep,
@@ -1506,9 +1515,42 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                 })}
               </div>
 
-              {(telemetry.profile_mode === 'eccentric' ||
-                telemetry.profile_mode === 'chains' ||
-                telemetry.profile_mode === 'smart_flex') && (
+              {/* Experimental Firmware ROM Modes (only shown when opted in from Admin) */}
+              {experimentalModesEnabled && (
+                <div className="space-y-1.5 pt-1">
+                  <div className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-amber-400">
+                    <span className="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-500/40">
+                      EXP
+                    </span>
+                    <span>Experimental Firmware Modes</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {EXPERIMENTAL_DYNAMIC_MODES.map((m) => {
+                      const active = telemetry.profile_mode === m.id;
+                      return (
+                        <button
+                          key={m.id}
+                          type="button"
+                          title={m.description}
+                          onClick={() => setWeight(telemetry.target_weight_lb, m.id, m.defaultPct)}
+                          className={`px-3 py-1.5 rounded-xl text-xs font-bold ${
+                            active ? '' : 'elevated-pill opacity-80 border border-amber-500/30'
+                          }`}
+                          style={
+                            active
+                              ? { backgroundColor: 'var(--accent-primary)', color: accentTextColor }
+                              : undefined
+                          }
+                        >
+                          {m.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {modeSupportsModifier(telemetry.profile_mode) && (
                 <div className="elevated-pill rounded-xl px-3 py-2 flex items-center justify-between text-xs">
                   <span className="font-bold uppercase tracking-wider opacity-75">
                     {telemetry.profile_mode.replace('_', ' ')} Extra Load
@@ -2232,10 +2274,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                     const m = e.target.value as DynamicMode;
                                     updateBlockItem(bIdx, iIdx, {
                                       mode: m,
-                                      modifierPct:
-                                        m === 'eccentric' || m === 'chains' || m === 'smart_flex'
-                                          ? 25
-                                          : 0,
+                                      modifierPct: modeSupportsModifier(m) ? 25 : 0,
                                     });
                                   }}
                                   className="elevated-pill px-1.5 py-1.5 rounded-lg"
@@ -2245,12 +2284,19 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                                       {m.label}
                                     </option>
                                   ))}
+                                  {experimentalModesEnabled && (
+                                    <optgroup label="Experimental (Firmware ROM)">
+                                      {EXPERIMENTAL_DYNAMIC_MODES.map((m) => (
+                                        <option key={m.id} value={m.id}>
+                                          [EXP] {m.label}
+                                        </option>
+                                      ))}
+                                    </optgroup>
+                                  )}
                                 </select>
                               </label>
                             </div>
-                            {(item.mode === 'eccentric' ||
-                              item.mode === 'chains' ||
-                              item.mode === 'smart_flex') && (
+                            {modeSupportsModifier(item.mode) && (
                               <div className="mt-2 flex items-center justify-between text-[11px] elevated-pill px-2.5 py-1.5 rounded-lg">
                                 <span className="opacity-75 font-bold uppercase">
                                   Modifier %

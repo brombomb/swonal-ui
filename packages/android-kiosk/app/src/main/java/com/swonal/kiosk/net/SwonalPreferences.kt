@@ -171,6 +171,18 @@ class SwonalPreferences(context: Context) {
             prefs.edit().putBoolean(KEY_LOCAL_HTTPS_ENABLED, value).apply()
         }
 
+    var experimentalModesEnabled: Boolean
+        get() = prefs.getBoolean(KEY_EXPERIMENTAL_MODES_ENABLED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_EXPERIMENTAL_MODES_ENABLED, value).apply()
+        }
+
+    var experimentalModesSyncPending: Boolean
+        get() = prefs.getBoolean(KEY_EXPERIMENTAL_MODES_SYNC_PENDING, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_EXPERIMENTAL_MODES_SYNC_PENDING, value).apply()
+        }
+
     var lastKnownAuthEnabled: Boolean
         get() = prefs.getBoolean(KEY_AUTH_ENABLED, false)
         set(value) {
@@ -464,6 +476,8 @@ class SwonalPreferences(context: Context) {
         private const val KEY_HR_ZONES_PREFIX = "hr_zones_"
         private const val KEY_HR_SENSOR_ADDR_PREFIX = "hr_sensor_addr_"
         private const val KEY_HR_SENSOR_NAME_PREFIX = "hr_sensor_name_"
+        private const val KEY_EXPERIMENTAL_MODES_ENABLED = "experimental_modes_enabled"
+        private const val KEY_EXPERIMENTAL_MODES_SYNC_PENDING = "experimental_modes_sync_pending"
 
         fun normalizeBaseUrl(raw: String, fallback: String = DEFAULT_SERVER_URL): String {
             val trimmed = raw.trim().removeSuffix("/")

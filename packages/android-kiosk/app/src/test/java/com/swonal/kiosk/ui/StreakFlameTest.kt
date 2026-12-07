@@ -428,9 +428,8 @@ class StreakFlameTest {
         assertTrue(Regex("""catch \(e: CancellationException\) \{\s*throw e\s*}""").containsMatchIn(flame))
         // The switch is re-read on resume and when a dialog such as Settings closes.
         assertTrue("onFragmentDetached" in flame && "Lifecycle.Event.ON_RESUME" in flame)
-        // The gate is read in one function only (upstream #200 removes the switch).
-        assertEquals(1, Regex("""\btryNewHistory\b""").findAll(flame).count())
-        assertTrue("private fun awardsEnabled(prefs: SwonalPreferences): Boolean = prefs.tryNewHistory" in flame)
+        // PR #200 removed the tryNewHistory preview switch, so awardsEnabled() always returns true.
+        assertTrue("private fun awardsEnabled(prefs: SwonalPreferences): Boolean = true" in flame)
         assertTrue("tryNewHistory" !in main.substringAfter("private fun observeStateFlows()").substringBefore("\n    private fun resetHotPathCaches()"))
         // Only top-level dialogs closing re-check the switch, not a dialog's inner tabs and editors.
         assertTrue("registerFragmentLifecycleCallbacks(fragments, false)" in flame)
