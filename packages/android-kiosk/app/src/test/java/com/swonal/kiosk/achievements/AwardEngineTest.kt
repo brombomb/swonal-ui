@@ -51,6 +51,9 @@ class AwardEngineTest {
         partner: Long? = null
     ) = AwardWorkout(id, start, 1, reps, volume, prs, heaviest, exercises, groups, modes, partner)
 
+    /** Fixture session id with ASCII digits whatever the default locale. */
+    private fun fixtureId(pattern: String, n: Int): String = String.format(Locale.ROOT, pattern, n)
+
     private fun inputs(ws: List<AwardWorkout>, weekStart: Int = sun, tz: TimeZone = utc, now: Long = farFuture) =
         AwardInputs(ws, weekStart, tz, now)
 
@@ -70,8 +73,9 @@ class AwardEngineTest {
     @Test
     fun `catalog holds the agreed numbers`() {
         fun check(l: AwardCatalog.Ladder, t: LongArray, p: IntArray, step: Long?) {
-            assertArrayEquals(t, l.thresholds, "${l.id} thresholds")
-            assertArrayEquals(p, l.points, "${l.id} points")
+            assertEquals(t.size, l.tierCount, "${l.id} tier count")
+            assertArrayEquals(t, LongArray(l.tierCount) { l.thresholdOf(it + 1)!! }, "${l.id} thresholds")
+            assertArrayEquals(p, IntArray(l.tierCount) { l.pointsOf(it + 1)!! }, "${l.id} points")
             assertEquals(step, l.endlessStep, "${l.id} endless step")
         }
         check(
@@ -127,6 +131,19 @@ class AwardEngineTest {
     }
 
     @Test
+    fun `a ladder keeps its own copy of the tiers`() {
+        val t = longArrayOf(5, 10)
+        val p = intArrayOf(1, 2)
+        val ladder = AwardCatalog.Ladder(AwardId.REPS, t, p, endlessStep = 5)
+        t[0] = 99
+        p[0] = 99
+        assertEquals(5L, ladder.thresholdOf(1))
+        assertEquals(1, ladder.pointsOf(1))
+        assertEquals(2, ladder.tierCount)
+        assertEquals(15L, ladder.thresholdOf(3))
+    }
+
+    @Test
     fun `catalog rejects malformed ladders and ladder ids as badges`() {
         assertThrows<IllegalArgumentException> { AwardCatalog.Ladder(AwardId.REPS, longArrayOf(1, 2), intArrayOf(1), null) }
         assertThrows<IllegalArgumentException> { AwardCatalog.Ladder(AwardId.REPS, longArrayOf(), intArrayOf(), null) }
@@ -143,8 +160,8 @@ class AwardEngineTest {
     /** Workouts whose ladder [id] metric equals [value]. */
     private fun build(id: AwardId, value: Double): List<AwardWorkout> = when (id) {
         AwardId.TOTAL_WEIGHT -> listOf(wo("w", day(0), volume = value))
-        AwardId.WORKOUTS -> (0 until value.toInt()).map { wo("w%04d".format(it), day(it)) }
-        AwardId.WEEKLY_STREAK -> (0 until value.toInt()).map { wo("w%04d".format(it), day(7 * it)) }
+        AwardId.WORKOUTS -> (0 until value.toInt()).map { wo(fixtureId("w%04d", it), day(it)) }
+        AwardId.WEEKLY_STREAK -> (0 until value.toInt()).map { wo(fixtureId("w%04d", it), day(7 * it)) }
         AwardId.PRS_SET -> listOf(wo("w", day(0), prs = value.toInt()))
         AwardId.EXERCISES_TRIED -> listOf(wo("w", day(0), exercises = (1..value.toInt()).map { "e$it" }.toSet()))
         AwardId.REPS -> listOf(wo("w", day(0), reps = value.toLong()))
@@ -156,12 +173,12 @@ class AwardEngineTest {
     fun `every ladder tier is earned exactly at its threshold and not just below`() {
         for (ladder in AwardCatalog.LADDERS) {
             val fractional = ladder.id == AwardId.TOTAL_WEIGHT || ladder.id == AwardId.HEAVY_HITTER
-            ladder.thresholds.forEachIndexed { i, t ->
-                val tier = i + 1
+            for (tier in 1..ladder.tierCount) {
+                val t = ladder.thresholdOf(tier)!!
                 val at = compute(build(ladder.id, t.toDouble()))
                 assertEquals((1..tier).toList(), at.tiers(ladder.id), "${ladder.id} at $t")
                 assertEquals(t, at.of(ladder.id).last().threshold)
-                assertEquals(ladder.points[i], at.of(ladder.id).last().points)
+                assertEquals(ladder.pointsOf(tier), at.of(ladder.id).last().points)
                 val below = compute(build(ladder.id, if (fractional) t - 0.01 else t - 1.0))
                 assertEquals((1 until tier).toList(), below.tiers(ladder.id), "${ladder.id} below $t")
                 if (fractional) {
@@ -306,7 +323,7 @@ class AwardEngineTest {
 
     @Test
     fun `work-in is earned once, at the 10th partner workout`() {
-        val ws = (0 until 12).map { i -> wo("w%02d".format(i), day(i), partner = if (i == 3) null else day(i) + 1) }
+        val ws = (0 until 12).map { i -> wo(fixtureId("w%02d", i), day(i), partner = if (i == 3) null else day(i) + 1) }
         val nine = compute(ws.take(10))
         assertTrue(nine.of(AwardId.WORK_IN).isEmpty())
         assertEquals(9, nine.partnerWorkouts)
@@ -616,7 +633,7 @@ class AwardEngineTest {
         val t = day(0)
         val a = compute(listOf(wo("b", t), wo("a", t)))
         assertEquals("a", a.of(AwardId.WORKOUTS).single().sessionId)
-        val ws = (0 until 30).map { wo("s%02d".format(it), day(it / 3)) }
+        val ws = (0 until 30).map { wo(fixtureId("s%02d", it), day(it / 3)) }
         assertEquals(compute(ws), compute(ws.reversed()))
         assertEquals(compute(ws), compute(ws.shuffled(Random(7))))
     }

@@ -10,20 +10,30 @@ import com.swonal.kiosk.db.history.HistoryRules
 object AwardCatalog {
 
     /**
-     * A ladder: tier `t` (1-based) is reached at [thresholds]`[t - 1]` and is worth [points]`[t - 1]`.
-     * After the top tier, an [endlessStep] ladder repeats every [endlessStep] for [ENDLESS_POINTS] each,
-     * up to [MAX_ENDLESS_REPEATS] repeats.
+     * A ladder of [tierCount] fixed tiers: tier `t` (1-based) is reached at `thresholds[t - 1]` and is
+     * worth `points[t - 1]`. After the top tier, an [endlessStep] ladder repeats every [endlessStep] for
+     * [ENDLESS_POINTS] each, up to [MAX_ENDLESS_REPEATS] repeats. Both arrays are copied and validated on
+     * construction and never exposed, so no caller can change the catalog; read it with [thresholdOf]
+     * and [pointsOf].
      */
-    class Ladder(val id: AwardId, val thresholds: LongArray, val points: IntArray, val endlessStep: Long?) {
+    class Ladder(val id: AwardId, thresholds: LongArray, points: IntArray, val endlessStep: Long?) {
+        private val thresholds: LongArray = thresholds.copyOf()
+        private val points: IntArray = points.copyOf()
+
+        /** Number of fixed tiers; tier `tierCount + k` is the k-th endless repeat. */
+        val tierCount: Int = this.thresholds.size
+
         init {
-            require(thresholds.isNotEmpty() && thresholds.size == points.size) { "tiers and points must match" }
-            require((1 until thresholds.size).all { thresholds[it] > thresholds[it - 1] }) { "thresholds must rise" }
-            require(points.all { it >= 0 }) { "points can't be negative" }
+            val t = this.thresholds
+            val p = this.points
+            require(t.isNotEmpty() && t.size == p.size) { "tiers and points must match" }
+            require((1 until t.size).all { t[it] > t[it - 1] }) { "thresholds must rise" }
+            require(p.all { it >= 0 }) { "points can't be negative" }
             require(endlessStep == null || endlessStep > 0) { "the endless step must be positive" }
         }
 
         /**
-         * The threshold of [tier] (1-based; tier `thresholds.size + k` is the k-th endless repeat), or null
+         * The threshold of [tier] (1-based; tier `tierCount + k` is the k-th endless repeat), or null
          * when the ladder has no such tier (below 1, past the top without an endless step, or past the cap).
          */
         fun thresholdOf(tier: Int): Long? {
