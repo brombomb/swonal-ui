@@ -91,8 +91,24 @@ internal class PeriodSummaryPanel(
     /** The week start the shown summary was built with; compared on every emission, so no change is missed. */
     private var loadedWeekStart = 0
 
+    // The state refresh() writes. It must stay above `init`, which calls refresh(): Kotlin runs
+    // initializers in source order, so a property declared below would be unset while init runs
+    // (refreshDue null -> crash) and then reset, undoing the first refresh (InitOrderSourceTest).
+
     /** The period currently displayed on screen; navigation steps relative to this period until refreshed. */
     private var displayedPeriod: HistoryCalendar.Period? = null
+
+    /** Whether the period shown, when it was built, could step forward (it was already over). */
+    private var canGoForwardShown = false
+
+    /**
+     * When the period shown must be reloaded, or null when it never goes stale (a past period).
+     * A flow, so the watcher follows it as the user steps between past and current periods.
+     */
+    private val refreshDue = MutableStateFlow<Long?>(null)
+
+    /** The clock time the period shown was built at. */
+    private var loadedAtMs = 0L
 
     /** The lifter's week start as the repository has it now (sync can change it while History is open). */
     private val weekStart: Int
@@ -173,17 +189,6 @@ internal class PeriodSummaryPanel(
             }
         })
     }
-
-    private var canGoForwardShown = false
-
-    /**
-     * When the period shown must be reloaded, or null when it never goes stale (a past period).
-     * A flow, so the watcher follows it as the user steps between past and current periods.
-     */
-    private val refreshDue = MutableStateFlow<Long?>(null)
-
-    /** The clock time the period shown was built at. */
-    private var loadedAtMs = 0L
 
     private fun currentPeriod(nowMs: Long, ws: Int = weekStart): HistoryCalendar.Period =
         HistoryCalendar.periodContaining(kind, anchorMs ?: nowMs, tz, ws)
