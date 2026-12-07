@@ -91,6 +91,7 @@ object AppUpdateManager {
     private const val DEFAULT_LATEST_RELEASE_URL =
         "https://api.github.com/repos/brombomb/swonal-ui/releases/latest"
     private const val CHECKSUM_MANIFEST_ASSET = "swonal-kiosk-checksums.json"
+    private const val MAX_CHECKSUM_MANIFEST_BYTES = 64 * 1024L
     private const val MAX_REDIRECTS = 5
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -374,6 +375,20 @@ object AppUpdateManager {
         }.getOrNull()
     }
 
+    internal fun readBoundedUtf8(input: java.io.InputStream, maxBytes: Long): String? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(4 * 1024)
+        var total = 0L
+        while (true) {
+            val n = input.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
     private suspend fun fetchChecksumManifest(manifestUrl: String): UpdateChecksums? {
         if (!isAllowedDownloadUrl(manifestUrl)) return null
         val activeJob = coroutineContext[Job]
@@ -385,8 +400,19 @@ object AppUpdateManager {
                 isUrlAllowed = ::isAllowedDownloadUrl
             ).use { resp ->
                 if (!resp.isSuccessful) return@use null
-                val raw = resp.body?.string().orEmpty()
-                if (raw.isBlank()) return@use null
+                val body = resp.body ?: return@use null
+                val contentLength = body.contentLength()
+                if (contentLength > MAX_CHECKSUM_MANIFEST_BYTES) {
+                    Log.w(TAG, "Ignoring oversized checksum manifest ($contentLength bytes)")
+                    return@use null
+                }
+                val raw = body.byteStream().use { stream ->
+                    readBoundedUtf8(stream, MAX_CHECKSUM_MANIFEST_BYTES)
+                }
+                if (raw.isNullOrBlank()) {
+                    Log.w(TAG, "Ignoring empty or oversized checksum manifest")
+                    return@use null
+                }
                 parseChecksumManifest(raw)
             }
         }.onFailure { err ->

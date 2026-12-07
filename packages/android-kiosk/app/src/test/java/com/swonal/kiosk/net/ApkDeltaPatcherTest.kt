@@ -373,6 +373,14 @@ class ApkDeltaPatcherTest {
         )
     }
 
+    @Test
+    fun `readBoundedUtf8 enforces byte cap`() {
+        val exact = "a".repeat(64)
+        assertEquals(exact, AppUpdateManager.readBoundedUtf8(exact.byteInputStream(), 64L))
+        val over = "a".repeat(65)
+        assertNull(AppUpdateManager.readBoundedUtf8(over.byteInputStream(), 64L))
+    }
+
     private fun buildBsdiff40Patch(
         newSize: Long,
         controls: List<Triple<Long, Long, Long>>,
