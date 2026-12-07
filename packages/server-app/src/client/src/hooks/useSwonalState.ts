@@ -1320,12 +1320,10 @@ export function useSwonalState() {
 
   const togglePartnerMode = useCallback(
     (enabled: boolean, partnerIds?: string[]) => {
-      const ids =
-        partnerIds ??
-        (users.length >= 2 ? [users[0].id, users[1].id] : users.map((u) => u.id));
-      sendWs({ type: 'set_partner_mode', enabled, partnerUserIds: ids });
+      sendWs({ type: 'set_partner_mode', enabled, partnerUserIds: partnerIds,
+        expectedActiveUserId: enabled ? partnerIds?.[0] : undefined });
     },
-    [sendWs, users]
+    [sendWs]
   );
 
   // Workout Routine & Logging

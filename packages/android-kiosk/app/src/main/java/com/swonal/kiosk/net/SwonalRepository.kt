@@ -614,7 +614,7 @@ class SwonalRepository(
         // apply during the lookup too, and send its own weight. Once sent, the weight is the
         // partner's only, so a refusal's owed copy never goes out for another lifter.
         daemonSetLifterWeight = { lifterId, w, p, m, stillValid ->
-            sendLifterWeight(lifterId, stillValid = stillValid) {
+            sendLifterWeight(lifterId, workIn = true, stillValid = stillValid) {
                 setWeightTracked(w, p, m, allowWhileEngaged = false, owedIfLinkLost = false)
             }
         },
@@ -1400,6 +1400,10 @@ class SwonalRepository(
     private val exerciseChangeSeq = AtomicLong(0L)
     /** The last [exerciseChangeSeq] request that changed the screen. Guarded by [telemetryLock]. */
     private var appliedExerciseChangeSeq = 0L
+    // A server state may legitimately show another lifter than the local engine. That overlay
+    // can select a partner only while both the screen and the underlying engine snapshot still match.
+    private var serverLifterOverlay: Pair<SharedSessionState, SharedSessionState>? = null
+
     /** The exercise the server's last session_state named (null: none, or not since connecting). Guarded by [telemetryLock]. */
     private var lastServerExerciseId: String? = null
     /**
@@ -1938,8 +1942,7 @@ class SwonalRepository(
 
         // 2. Start or stop optional background Home / Cloud Server sync without blocking offline lifting
         cloudSyncManager.startOrReconfigure()
-        val externalSyncConfigured = prefs.syncMode == SyncMode.SERVER_SYNC && prefs.syncServerUrl.isNotBlank()
-        if (externalSyncConfigured && hasApiClientOverride) {
+        if (usesServerControlSocket()) {
             startServerWsLoop()
         }
     }
@@ -2075,6 +2078,8 @@ class SwonalRepository(
 
     private fun hasRemoteSync(): Boolean =
         prefs.syncMode == SyncMode.SERVER_SYNC && prefs.syncServerUrl.isNotBlank()
+
+    private fun usesServerControlSocket(): Boolean = hasApiClientOverride && hasRemoteSync()
 
     private suspend fun fetchMusicStateForProvider(provider: String, userId: String): MusicPlaybackState {
         if (provider == "spotify") {
@@ -2311,7 +2316,8 @@ class SwonalRepository(
     }
 
     private fun openServerSocket() {
-        val wsUrl = SwonalPreferences.toWebSocketUrl(prefs.serverUrl)
+        val server = prefs.serverUrl
+        val wsUrl = SwonalPreferences.toWebSocketUrl(server)
         val reqBuilder = Request.Builder().url(wsUrl)
         api.buildAuthHeaders(reqBuilder, prefs.serverUrl)
         serverWs = api.okHttpClient.newWebSocket(reqBuilder.build(), object : WebSocketListener() {
@@ -2331,6 +2337,7 @@ class SwonalRepository(
             override fun onMessage(ws: WebSocket, text: String) {
                 lastServerFrameAtMs = System.currentTimeMillis()
                 val msg = WsMessageParser.parse(text) ?: return
+                if (msg is WsInboundMessage.SessionStateUpdate && (ws !== serverWs || server != prefs.serverUrl)) return
                 handleServerWsMessage(msg, ws)
             }
 
@@ -2390,12 +2397,20 @@ class SwonalRepository(
                     _uiStateFlow.update { it.copy(wsConnected = false) }
                     break
                 }
+                synchronized(telemetryLock) { retryPendingWorkInStop() }
                 if (isUiAliveForWatchdog()) {
                     sendWs(buildJsonObject { put("type", "ping") })
                 }
                 delay(1500L)
             }
         }
+    }
+
+    private fun retryPendingWorkInStop() {
+        if (!hasRemoteSync() || _uiStateFlow.value.authRequired || !prefs.hasPendingWorkInStop(prefs.syncServerUrl)) return
+        val ws = serverWs ?: return
+        val configured = Request.Builder().url(SwonalPreferences.toWebSocketUrl(prefs.syncServerUrl)).build().url
+        if (ws.request().url == configured) ws.send("""{"type":"set_partner_mode","enabled":false}""")
     }
 
     private fun sendWs(payload: JsonObject): Boolean {
@@ -2570,8 +2585,22 @@ class SwonalRepository(
      * shown ends the set shown ([resetSetRepsLocked]), so its reps are never logged into that
      * session; the server's first session, a repeat of it, or none leaves the set alone.
      */
-    private fun applyServerSessionState(state: SharedSessionState, kioskUserId: String) {
+    private fun applyServerSessionState(received: SharedSessionState, kioskUserId: String) {
         synchronized(telemetryLock) {
+            val server = prefs.syncServerUrl
+            val state = if (hasRemoteSync() && prefs.hasPendingWorkInStop(server)) {
+                if (!received.partnerModeEnabled) prefs.setPendingWorkInStop(server, false)
+                received.copy(partnerModeEnabled = false)
+            } else received
+            val local = localEngine.getSessionState()
+            if (state.partnerModeEnabled || local.partnerModeEnabled) {
+                localEngine.applyServerWorkIn(state)
+                if (local.activeUserId != state.activeUserId && state.activeUserId.isNotBlank()) {
+                    scope.launch { localEngine.persistCurrentActiveUser() }
+                }
+            }
+            val engine = localEngine.getSessionState()
+            serverLifterOverlay = if (state.activeUserId != engine.activeUserId) state to engine else null
             val serverEx = state.activeExerciseId?.takeIf { it.isNotBlank() }
             val realChange = serverEx != lastServerExerciseId ||
                 (state.activeUserId.isNotBlank() && state.activeUserId != kioskUserId)
@@ -3904,6 +3933,7 @@ class SwonalRepository(
      */
     private var lifterWeightSeq = 0L
     private var lifterWeightUserId: String? = null
+    private var lifterWeightPairRevision: Long? = null
 
     /** [userId] is the lifter now: a Work-In partner's weight for someone else no longer goes out ([lifterWeightSeq]). */
     private fun endLifterWeightIntent(userId: String) {
@@ -3929,7 +3959,9 @@ class SwonalRepository(
     private fun dropOwedWeightForAnotherLifterLocked(owed: OwedWeight): Boolean {
         if (owed.seq != lifterWeightSeq) return false
         val forUser = lifterWeightUserId ?: return false
-        if (forUser == activeLifterKey()) return false
+        if (forUser == activeLifterKey() &&
+            (lifterWeightPairRevision == null || lifterWeightPairRevision == localEngine.workInRevision())
+        ) return false
         owedWeight = null
         weightIntentSeq.incrementAndGet()
         lifterWeightUserId = null
@@ -3951,6 +3983,7 @@ class SwonalRepository(
             synchronized(weightSendLock) {
                 if (switchUserSeq.get() != seq || _uiStateFlow.value.authRequired) return
                 if (localEngine.getSessionState().activeUserId != userId) return
+                val revision = localEngine.workInRevision() ?: return
                 val c = load() ?: return
                 if (motorHasLoad(c)) {
                     // Already the motor's load: nothing to send, but it is the newest weight, so one
@@ -3965,8 +3998,7 @@ class SwonalRepository(
                         message = loadRefusedMessage(LOAD_REFUSED_LINK_LOST, monotonicNowMs())
                     }
                 }
-                lifterWeightSeq = weightIntentSeq.get()
-                lifterWeightUserId = userId
+                recordLifterWeightLocked(weightIntentSeq.get(), userId, revision)
             }
         }
         message?.let { _effectsFlow.tryEmit(KioskEffect.ShowMessage(it)) }
@@ -4120,8 +4152,7 @@ class SwonalRepository(
                     // For this lifter only, or for no lifter if there is none: a switch ends it
                     // ([endLifterWeightIntent]), and it never goes out once another is active
                     // ([dropOwedWeightForAnotherLifterLocked]).
-                    lifterWeightSeq = weightIntentSeq.get()
-                    lifterWeightUserId = activeUserId.orEmpty()
+                    recordLifterWeightLocked(weightIntentSeq.get(), activeUserId.orEmpty(), pairRevision = null)
                 }
                 step.seq = weightIntentSeq.get()
                 step.owing = step.accessory != null || (step.hasWeight && owedWeight?.seq == step.seq)
@@ -4382,11 +4413,16 @@ class SwonalRepository(
      * for another lifter ([dropOwedWeightForAnotherLifterLocked]). Takes [weightSendLock]: callable
      * under [telemetryLock], never under [weightSendLock].
      */
-    private fun registerLifterWeightIntent(lifterId: String, seq: Long) = synchronized(weightSendLock) {
+    private fun registerLifterWeightIntent(lifterId: String, seq: Long, pairRevision: Long?) = synchronized(weightSendLock) {
         if (lifterId.isNotBlank() && weightIntentSeq.get() == seq) {
-            lifterWeightSeq = seq
-            lifterWeightUserId = lifterId
+            recordLifterWeightLocked(seq, lifterId, pairRevision)
         }
+    }
+
+    private fun recordLifterWeightLocked(seq: Long, lifterId: String, pairRevision: Long?) {
+        lifterWeightSeq = seq
+        lifterWeightUserId = lifterId
+        lifterWeightPairRevision = pairRevision
     }
 
     /**
@@ -4407,16 +4443,18 @@ class SwonalRepository(
      */
     private fun sendLifterWeight(
         lifterId: String,
+        workIn: Boolean = false,
         stillValid: () -> Boolean = { true },
         send: () -> WeightSendResult
     ): MotorSend =
         synchronized(telemetryLock) {
             if (lifterId.isBlank() || localEngine.getSessionState().activeUserId != lifterId) return MotorSend.REFUSED
+            val revision = if (workIn) localEngine.workInRevision() ?: return MotorSend.REFUSED else null
             if (!stillValid()) return MotorSend.REFUSED
             val sent = send()
             afterLifterWeightSendForTest?.invoke()
             val seq = sent.seq
-            if (sent.result != MotorSend.REFUSED && seq != null) registerLifterWeightIntent(lifterId, seq)
+            if (sent.result != MotorSend.REFUSED && seq != null) registerLifterWeightIntent(lifterId, seq, revision)
             sent.result
         }
 
@@ -6333,7 +6371,11 @@ class SwonalRepository(
                     // switch, so a guarded one (a Work-In rotation) checks again here, in the same
                     // section as the publish. If not, it ends the chain like the commit below, with
                     // nothing to apply: no lifter was published.
-                    if (onlyIf != null && !onlyIf(seq - 1)) {
+                    val nextState = localEngine.withSessionStateLocked { state ->
+                        if (onlyIf != null && !onlyIf(seq - 1)) null
+                        else user?.let { localEngine.activateUser(it) } ?: state
+                    }
+                    if (nextState == null) {
                         switchStartAccessory = null
                         switchStartStep = null
                         settledSwitchSeq = seq
@@ -6341,7 +6383,7 @@ class SwonalRepository(
                     }
                     settledSwitchSeq = seq
                     // A Work-In partner's weight still on its way (or owed) is theirs alone: ended
-                    // before the new lifter is published, so no frame or engage puts it on them
+                    // before the new lifter reaches the UI, so no frame or engage puts it on them
                     // meanwhile. (weightSendLock may be taken under telemetryLock.) Only for a lifter
                     // who is actually published: an unknown id leaves the current lifter, and their
                     // weight, in place.
@@ -6350,7 +6392,6 @@ class SwonalRepository(
                     // as the next lifter is shown (its count is no longer logged). Not for an unknown
                     // id, which leaves the current lifter, and their set, in place.
                     if (user != null && userId != _uiStateFlow.value.activeUser?.id) dismissRepPromptLocked()
-                    val nextState = user?.let { localEngine.activateUser(it) } ?: localEngine.getSessionState()
                     _uiStateFlow.update { it.copy(sessionState = nextState) }
                     // A Companion's step load for the previous lifter ends with the switch, not on the next frame:
                     // with none between, a switch back would otherwise find it theirs again and send it.
@@ -6466,23 +6507,59 @@ class SwonalRepository(
         return "$routine:${ui.activeExerciseId}:${ui.currentStepIdx}"
     }
 
-    fun togglePartnerMode() {
-        val ui = _uiStateFlow.value
-        if (ui.authRequired || ui.users.size < 2) return
-        val nextEnabled = !ui.sessionState.partnerModeEnabled
-        val ids = listOf(ui.users[0].id, ui.users[1].id)
-        val nextState = localEngine.setPartnerMode(nextEnabled, ids)
-        _uiStateFlow.update { it.copy(sessionState = nextState) }
-        if (canSendMotorViaServer()) {
-            sendWs(
-                buildJsonObject {
-                    put("type", "set_partner_mode")
-                    put("enabled", nextEnabled)
-                    putJsonArray("partnerUserIds") {
-                        ids.forEach { add(JsonPrimitive(it)) }
-                    }
+    fun setPartnerMode(enabled: Boolean, partnerId: String? = null, expectedActiveUserId: String? = null) {
+        synchronized(telemetryLock) {
+            val ui = _uiStateFlow.value
+            if (ui.authRequired || (enabled && ui.sessionState.partnerModeEnabled)) return
+            val server = prefs.syncServerUrl
+            val usesControlSocket = usesServerControlSocket()
+            if (!usesControlSocket && prefs.hasPendingWorkInStop(server)) {
+                prefs.setPendingWorkInStop(server, false)
+            }
+            if (enabled && usesControlSocket && prefs.hasPendingWorkInStop(server)) {
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage("Waiting for the server to confirm Work In stopped."))
+                return
+            }
+            val engine = localEngine.getSessionState()
+            val ids = if (enabled) {
+                if (isWeightCurrentlyEngaged()) return
+                val active = ui.activeUser ?: return
+                if (active.id != engine.activeUserId &&
+                    serverLifterOverlay?.let { (shown, underlying) -> shown === ui.sessionState && underlying === engine } != true
+                ) return
+                if (expectedActiveUserId != null && active.id != expectedActiveUserId) return
+                val others = ui.users.filter { it.id != active.id }
+                val partner = if (partnerId == null) others.singleOrNull() else others.find { it.id == partnerId }
+                listOf(active.id, partner?.id ?: return)
+            } else null
+            // A legacy enable can already be in the engine while the screen still shows Work In off.
+            if (!enabled) {
+                val off = localEngine.setPartnerMode(false)
+                _uiStateFlow.update { it.copy(sessionState = it.sessionState.copy(partnerModeEnabled = off.partnerModeEnabled)) }
+                if (usesControlSocket) {
+                    prefs.setPendingWorkInStop(server, true)
+                    retryPendingWorkInStop()
+                    return
                 }
-            )
+            }
+            if (ui.wsConnected) {
+                val sent = sendWs(
+                    buildJsonObject {
+                        put("type", "set_partner_mode")
+                        put("enabled", enabled)
+                        if (ids != null) {
+                            put("expectedActiveUserId", ids.first())
+                            putJsonArray("partnerUserIds") { ids.forEach { add(JsonPrimitive(it)) } }
+                        }
+                    }
+                )
+                if (!sent) _effectsFlow.tryEmit(KioskEffect.ShowMessage("Work In could not reach the server. Try again."))
+                return
+            }
+            if (!enabled) return
+            val nextState = localEngine.setPartnerMode(true, ids, displayedLifterId = ids?.first(), expectedState = engine)
+            _uiStateFlow.update { it.copy(sessionState = nextState) }
+            if (engine.activeUserId != nextState.activeUserId) scope.launch { localEngine.persistCurrentActiveUser() }
         }
     }
 
@@ -7938,6 +8015,7 @@ class SwonalRepository(
             // one's weight). A routine: the logged step of the same run, with no change asked for or
             // applied since. The lifter is checked by the send itself ([sendLifterWeight]).
             val loggedSessionId = sessionId
+            val pairAtLog = localEngine.workInRevision()
             val loggedSetShown: () -> Boolean = {
                 val nowUi = _uiStateFlow.value
                 val noChangeSince = appliedExerciseChangeSeq == appliedAtLog
@@ -8015,7 +8093,7 @@ class SwonalRepository(
                 put("newPr", resp.newPr)
                 put("totalVolume", resp.totalVolume)
             }
-            resp.partnerRotation?.let { prRot ->
+            resp.partnerRotation?.takeIf { localEngine.workInRevision() == pairAtLog }?.let { prRot ->
                 emitLocalBroadcast("partner_rotated") {
                     put("userId", prRot.rotatedToUserId)
                     put("targetWeightLb", prRot.targetWeightLb)
@@ -8064,8 +8142,11 @@ class SwonalRepository(
             // rotation and the lifter picker (switchUser) both update it synchronously, while the
             // UI copy follows through a collector and can still show the previous lifter right
             // after the rotation, which would skip the owed weight for no reason.
+            val loggedPairIsCurrent = {
+                if (pairAtLog == null) rotation == null else localEngine.workInRevision() == pairAtLog
+            }
             val onRotatedLifter = {
-                rotation == null || localEngine.getSessionState().activeUserId == rotation.rotatedToUserId
+                loggedPairIsCurrent() && (rotation == null || localEngine.getSessionState().activeUserId == rotation.rotatedToUserId)
             }
 
             // Advance routine step if active. The advance is from the step this set was logged
@@ -8083,7 +8164,8 @@ class SwonalRepository(
             // Nor if they asked for another step, exercise or workout that is still waiting for the
             // weight to go off (the screen only changes once it is).
             val stillOnLoggedStep = { now: KioskUiState ->
-                showsLoggedStep(now) && exerciseChangeSeq.get() == changeSeqAtLog
+                showsLoggedStep(now) && exerciseChangeSeq.get() == changeSeqAtLog &&
+                    loggedPairIsCurrent()
             }
             // Not advancing while the logged step is still shown: don't log it again meanwhile.
             // Unless a change has applied since the log: then the lifter came back to this step
@@ -8111,7 +8193,7 @@ class SwonalRepository(
                     val nowUi = _uiStateFlow.value
                     val ex = nowUi.activeExercise
                     val stillTheirTurn = localEngine.getSessionState().activeUserId == effectiveUid
-                    if (nowUi.routineSteps.isEmpty() && ex != null && ex.id == exercise.id && stillTheirTurn) {
+                    if (nowUi.routineSteps.isEmpty() && ex != null && ex.id == exercise.id && stillTheirTurn && onRotatedLifter()) {
                         nowUi.rotationAccessoryChange(ex, user.id, effectiveUid)?.let { change ->
                             if (motorAccessoryGate.applyIfUnchangedSince(change, gateGeneration)) noteGateAttachment(change)
                         }
@@ -8138,7 +8220,7 @@ class SwonalRepository(
                         // Sent, or owed while the board link is down: for the partner rotated to only,
                         // and only while the logged set is still shown, checked with the send under
                         // telemetryLock (an exercise change applies under it, and sends its own weight).
-                        sendLifterWeight(rotation.rotatedToUserId, stillValid = stillOnLoggedSet) {
+                        sendLifterWeight(rotation.rotatedToUserId, workIn = true, stillValid = stillOnLoggedSet) {
                             setWeightTracked(rotation.targetWeightLb, telemetry.profileMode, telemetry.modifierPct, allowWhileEngaged = false)
                         }
                     }
@@ -8215,7 +8297,7 @@ class SwonalRepository(
                                     allowWhileEngaged = false, owedIfLinkLost = false
                                 )
                                 // For the partner rotated to only.
-                                rotationWeightOwed && onRotatedLifter() -> sendLifterWeight(rotation.rotatedToUserId) {
+                                rotationWeightOwed && onRotatedLifter() -> sendLifterWeight(rotation.rotatedToUserId, workIn = true, stillValid = onRotatedLifter) {
                                     setWeightTracked(
                                         rotation.targetWeightLb, telemetry.profileMode, telemetry.modifierPct,
                                         allowWhileEngaged = false, owedIfLinkLost = false
@@ -8373,6 +8455,8 @@ class SwonalRepository(
         var resetGen = 0L
         var frameAtLog = _telemetryFlow.value
         var switchSeqAtLog = 0L
+        var workInLifterAtLog: String? = null
+        var pairAtLog: Long? = null
         // No switch still on its way when the log began: a tap made before it, not shown yet, is
         // still the lifter's choice, and the rotation must not overtake it.
         var switchSettledAtLog = false
@@ -8407,6 +8491,8 @@ class SwonalRepository(
             val alreadyLogged = synchronized(telemetryLock) {
                 changeSeqAtLog = exerciseChangeSeq.get()
                 appliedAtLog = appliedExerciseChangeSeq
+                pairAtLog = localEngine.workInRevision()
+                workInLifterAtLog = localEngine.getSessionState().let { if (it.partnerModeEnabled) it.activeUserId else null }
                 switchSeqAtLog = switchUserSeq.get()
                 switchSettledAtLog = settledSwitchSeq == switchSeqAtLog
                 liftFrameAtLog = _telemetryFlow.value
@@ -8522,7 +8608,9 @@ class SwonalRepository(
             // a step, exercise or workout change has applied since, or the kiosk no longer shows
             // that set (read under telemetryLock, where those apply).
             onlyIf = { switchSeqBefore ->
-                switchSeqBefore == switchSeqAtLog && switchSettledAtLog && settledSwitchSeq == switchSeqBefore &&
+                pairAtLog != null && localEngine.workInRevision() == pairAtLog &&
+                    localEngine.getSessionState().activeUserId == lifterId &&
+                    switchSeqBefore == switchSeqAtLog && switchSettledAtLog && settledSwitchSeq == switchSeqBefore &&
                     _uiStateFlow.value.activeUser?.id == lifterId &&
                     appliedExerciseChangeSeq == appliedAtLog &&
                     _uiStateFlow.value.showsSet(sessionId, exerciseId, lifterId, setNumber)
@@ -8535,7 +8623,8 @@ class SwonalRepository(
             val frame = _telemetryFlow.value
             val load = weightCommandFor(rotation.targetWeightLb, frame.profileMode, frame.modifierPct)
             load.takeIf {
-                ui.routineSteps === stepsAtLog && ui.currentStepIdx == idxAtLog &&
+                localEngine.workInRevision() == pairAtLog &&
+                    ui.routineSteps === stepsAtLog && ui.currentStepIdx == idxAtLog &&
                     ui.activeExerciseId == exerciseId &&
                     ui.sessionState.activeSessionId == sessionId &&
                     frame.targetWeightLb == frameAtLog.targetWeightLb &&
@@ -8547,7 +8636,12 @@ class SwonalRepository(
         // Work-In is on, but this log moved no one (the lifter it logged for isn't the active one,
         // say a second client's log of a set the first already rotated, or its rotation didn't
         // apply): the logging web client must not load its next step over the partner's turn.
-        val turnHeld = applied == null && localEngine.getSessionState().let { it.partnerModeEnabled && it.partnerUserIds.size >= 2 }
+        val turnHeld = applied == null && synchronized(telemetryLock) {
+            val now = localEngine.getSessionState()
+            rotation != null || (now.partnerModeEnabled && now.partnerUserIds.size >= 2) ||
+                // Switching outside the pair ends Work In but keeps its roster. Deletion removes the lifter.
+                (workInLifterAtLog in now.partnerUserIds && now.activeUserId != workInLifterAtLog)
+        }
         return Result.success(resp.copy(partnerRotation = applied, partnerTurnHeld = turnHeld))
     }
 

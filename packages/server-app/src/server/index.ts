@@ -113,6 +113,8 @@ export async function createSwonalServer(
     await seedDatabase(prisma);
   }
 
+  await sessionCoordinator.selectFallbackIfMissing(prisma);
+
   const daemonHttpUrl =
     options.daemonHttpUrl ?? serverConfig.TONAL_DAEMON_URL;
   const daemonWsUrl =
@@ -438,6 +440,8 @@ export async function createSwonalServer(
     });
   };
 
+  const resetOutgoingReps = () => sendToDaemon({ type: 'reset_reps' });
+  sessionCoordinator.on('work_in_lifter_changing', resetOutgoingReps);
   sessionCoordinator.on('state_changed', onStateChanged);
   sessionCoordinator.on('workout_queued', onWorkoutQueued);
 
@@ -662,7 +666,7 @@ export async function createSwonalServer(
     // it as the motor's current state (it can be the startup default or predate a daemon restart).
     client.send(JSON.stringify({ ...latestTelemetry, snapshot: true }));
 
-    client.on('message', (raw) => {
+    client.on('message', async (raw) => {
       try {
         const msg = JSON.parse(raw.toString()) as Record<string, unknown>;
         const type = String(msg.type || '');
@@ -852,10 +856,13 @@ export async function createSwonalServer(
         if (type === 'set_active_user' && typeof msg.userId === 'string') {
           sessionCoordinator.setActiveUser(msg.userId);
         } else if (type === 'set_partner_mode') {
-          sessionCoordinator.setPartnerMode(
+          const applied = await sessionCoordinator.setPartnerModeFromClient(
+            prisma,
             Boolean(msg.enabled),
-            Array.isArray(msg.partnerUserIds) ? (msg.partnerUserIds as string[]) : undefined
+            Array.isArray(msg.partnerUserIds) ? (msg.partnerUserIds as string[]) : undefined,
+            typeof msg.expectedActiveUserId === 'string' ? msg.expectedActiveUserId : undefined
           );
+          if (!applied) client.send(JSON.stringify({ type: 'session_state', state: sessionCoordinator.getState() }));
         } else if (type === 'skip_rest_timer') {
           sessionCoordinator.setRestTimer(null);
         } else if (type === 'start_rest_timer') {
@@ -1176,6 +1183,7 @@ export async function createSwonalServer(
     browserClientCount: () => browserClients.size,
     close: async () => {
       closing = true;
+      sessionCoordinator.off('work_in_lifter_changing', resetOutgoingReps);
       sessionCoordinator.off('state_changed', onStateChanged);
       sessionCoordinator.off('workout_queued', onWorkoutQueued);
       if (reconnectTimer) clearTimeout(reconnectTimer);

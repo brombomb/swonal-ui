@@ -1,3 +1,4 @@
+import { WorkInControl } from './WorkInControl';
 import { ProfileSwitcher } from './ProfileSwitcher';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import QRCode from 'qrcode';
@@ -965,11 +966,6 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
     }
   };
 
-  const partnerUser = useMemo(() => {
-    if (!activeUser || users.length < 2) return null;
-    return users.find((u) => u.id !== activeUser.id) ?? null;
-  }, [users, activeUser]);
-
   const isLightTheme =
     activeUser?.themeMode === 'light' ||
     (activeUser?.themeMode === 'system' &&
@@ -1130,30 +1126,14 @@ export const KioskView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }) =>
             weightEnabled={telemetry.weight_enabled}
           />
 
-          {/* Partner Work-In Mode Toggle */}
-          {users.length >= 2 && (
-            <button
-              type="button"
-              onClick={() => togglePartnerMode(!sessionState.partnerModeEnabled)}
-              className="flex items-center gap-2 px-4 py-3 rounded-2xl text-sm font-extrabold transition elevated-pill"
-              style={
-                sessionState.partnerModeEnabled
-                  ? {
-                      backgroundColor: 'var(--accent-primary)',
-                      color: accentTextColor,
-                      boxShadow: '0 0 18px var(--accent-glow)',
-                    }
-                  : undefined
-              }
-            >
-              <Users size={18} />
-              <span>
-                {sessionState.partnerModeEnabled && partnerUser
-                  ? `Work In: ${activeUser?.name} ⇄ ${partnerUser.name}`
-                  : 'Work In'}
-              </span>
-            </button>
-          )}
+          <WorkInControl
+            users={users}
+            activeUser={activeUser}
+            sessionState={sessionState}
+            weightEnabled={telemetry.weight_enabled}
+            accentTextColor={accentTextColor}
+            onChange={togglePartnerMode}
+          />
         </div>
 
         {/* Right Utility Controls (Consolidated Quick-Settings Popover + AirPods Voice + Phone + Hardware + Original Tonal) */}
