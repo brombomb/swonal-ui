@@ -2,6 +2,15 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.25.0](https://github.com/brombomb/swonal-ui/compare/v2.24.0...v2.25.0) (2026-12-07)
+
+
+### New Features
+
+* **kiosk:** award rules engine for achievements ([#202](https://github.com/brombomb/swonal-ui/issues/202)) ([b61808a](https://github.com/brombomb/swonal-ui/commit/b61808aee0cbdaf4c61ea331cea08d6049f378e6))
+* **kiosk:** copy a routine to another lifter from the Workout Library ([#213](https://github.com/brombomb/swonal-ui/issues/213)) ([f566c01](https://github.com/brombomb/swonal-ui/commit/f566c0129c8bbaa6fce137fc274b4b47e88e62c3))
+* **wear-mobile:** native Jetpack Compose 4-tab Android Companion with Swonal branding and mDNS discovery ([#198](https://github.com/brombomb/swonal-ui/issues/198)) ([185e456](https://github.com/brombomb/swonal-ui/commit/185e456f250325f74c5d7c2ae66bd3858a90e308))
+
 ## [2.24.0](https://github.com/brombomb/swonal-ui/compare/v2.23.0...v2.24.0) (2026-12-07)
 
 
