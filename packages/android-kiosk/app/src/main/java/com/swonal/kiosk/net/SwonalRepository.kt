@@ -511,6 +511,7 @@ class SwonalRepository(
             val prLabels = sessionPrHits.ownedBy(completed.userId).map {
                 "${it.exerciseName}: ${round(it.oneRepMaxEst).toInt()} lb 1RM"
             }
+            workoutPrLabelsForTest?.invoke(completed.id, prLabels)
             runCatching { localNostr.publishWorkout(completed, prLabels) }
             runCatching {
                 localHaClient.publishEvent("workout_completed", workoutCompletedHaPayload(completed, sessionPrHits))
@@ -612,6 +613,10 @@ class SwonalRepository(
     /** Unit tests only: the PRs a completed workout publishes ([handleLocalSessionCompleted]). */
     @Volatile
     internal var completedPrHitsForTest: ((sessionId: String, hits: List<PrHit>) -> Unit)? = null
+
+    /** Unit tests only: the PR labels a completed workout's Nostr post gets ([handleLocalSessionCompleted]). */
+    @Volatile
+    internal var workoutPrLabelsForTest: ((sessionId: String, labels: List<String>) -> Unit)? = null
 
     fun emitLocalBroadcast(type: String, extra: kotlinx.serialization.json.JsonObjectBuilder.() -> Unit = {}) {
         val obj = buildJsonObject {

@@ -18,12 +18,17 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -407,6 +412,7 @@ class CompanionPrCelebrationTest {
             repo.beforePutBackUiForTest = null
             repo.afterFinishWorkoutForTest = null
             repo.completedPrHitsForTest = null
+            repo.workoutPrLabelsForTest = null
             repo.beforeWorkoutPrReadForTest = null
             repo.beforeSummaryPrReadForTest = null
             collector.cancel()
@@ -540,9 +546,35 @@ class CompanionPrCelebrationTest {
         withWorkout("kiosk-finish-publish") {
             val published = CompletableDeferred<List<PrHit>>()
             repo.completedPrHitsForTest = { id, hits -> if (id == sessionId) published.complete(hits) }
+            val nostrLabels = CompletableDeferred<List<String>>()
+            repo.workoutPrLabelsForTest = { id, labels -> if (id == sessionId) nostrLabels.complete(labels) }
             assertTrue(companionSet(110.0).newPr)
-            assertEquals(listOf("Bench Press"), kioskFinish().prHits.map { it.exerciseName })
-            assertEquals(listOf("Bench Press"), withTimeout(10_000) { published.await() }.map { it.exerciseName })
+            // A partner's PR in the same workout (partner mode): Taylor's first set, then a heavier one.
+            val taylor = repo.localEngine.listUsers().first { it.name == "Taylor" }.id
+            val taylorFirst = repo.localEngine.logSet(sessionId = sessionId, userId = taylor, exerciseId = bench,
+                setNumber = 1, mode = "standard", weightLb = 60.0, repsCompleted = 8, restSeconds = 0)
+            pinToSecond(repo, taylorFirst.setLog.id, 1)
+            assertTrue(repo.localEngine.logSet(sessionId = sessionId, userId = taylor, exerciseId = bench,
+                setNumber = 2, mode = "standard", weightLb = 70.0, repsCompleted = 8, restSeconds = 0).newPr)
+            // The summary lists the workout owner's PR only; the publish reads both.
+            assertEquals(listOf("Bench Press" to alex), kioskFinish().prHits.map { it.exerciseName to it.userId })
+            assertEquals(setOf(alex, taylor), withTimeout(10_000) { published.await() }.map { it.userId }.toSet())
+            // Nostr: only the completing lifter's own PRs, as labels.
+            assertEquals(listOf("Bench Press: 139 lb 1RM"), withTimeout(10_000) { nostrLabels.await() })
+            // Home Assistant: the count of every PR in the workout.
+            val haEvent = withTimeout(10_000) {
+                var found: JsonObject? = null
+                while (found == null) {
+                    found = repo.localHaClient.getStatus().recentEvents.firstOrNull {
+                        it["event"]?.jsonPrimitive?.content == "workout_completed" &&
+                            it["payload"]?.jsonObject?.get("sessionId")?.jsonPrimitive?.content == sessionId &&
+                            it["payload"]?.jsonObject?.containsKey("prCount") == true
+                    }
+                    if (found == null) delay(20)
+                }
+                found!!
+            }
+            assertEquals(2, haEvent["payload"]!!.jsonObject["prCount"]!!.jsonPrimitive.int)
         }
 
     @Test
