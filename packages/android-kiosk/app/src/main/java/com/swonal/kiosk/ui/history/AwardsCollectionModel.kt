@@ -12,14 +12,14 @@ import java.util.TimeZone
 /**
  * Pure logic for the Awards tab's Ladders and Badges sections ([AwardsCollection]), unit-tested
  * without Android views. Every award name, label, title and rule comes from [AwardText]; this file
- * adds only the dates, the endless "×N" and what TalkBack reads. Rows are built from [EarnedAward]s in the engine's
- * workout order (oldest first), so the last instance of an award is its latest.
+ * adds only the dates, the endless "×N" and what TalkBack reads. Rows are built from [EarnedAward]s
+ * in the engine's workout order (oldest first), so the last instance of an award is its latest.
  */
 internal object AwardsCollectionModel {
 
     /** One listed tier of a ladder, or one pip for all of its endless repeats past the listed tiers. */
     data class Pip(
-        /** The tier's threshold in the lifter's unit ([AwardText.tierLabel]), e.g. "100,000 lb"; the latest repeat's on the endless pip. */
+        /** The tier's threshold in the lifter's unit ([AwardText.tierLabel]), e.g. "100,000 lb"; on the endless pip, the latest repeat's. */
         val label: String,
         /** "×N" on the endless pip (N repeats earned past the listed tiers); "" on a listed tier. */
         val repeats: String,

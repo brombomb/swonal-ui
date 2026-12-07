@@ -17,11 +17,12 @@ import java.util.TimeZone
 
 /**
  * The Awards tab's Ladders and Badges sections, appended to [AwardsTab]'s body after "Next up" (after
- * the header when Next up is empty) in the same render pass, from the same [AwardState] and load key (no read of its own). An earned pip or
- * tile opens the workout that earned it (its latest instance) through History's navigator, so
- * History's own weight-engaged and lock handling apply. Earned items are accent cards, D-pad focusable
- * with a focus ring and [PressFeedback]; awards not earned yet are greyed, read by TalkBack but not focusable.
- * Text on the accent cards is [com.swonal.kiosk.theme.SwonalPalette.textPrimary], readable on every accent.
+ * the header when Next up is empty) in the same render pass, from the same [AwardState] and load key
+ * (no read of its own). An earned pip or tile opens the workout that earned it (its latest instance)
+ * through History's navigator, so History's own weight-engaged and lock handling apply. Earned items
+ * are accent cards, D-pad focusable with a focus ring and [PressFeedback]; awards not earned yet are
+ * greyed, read by TalkBack but not focusable. Text on the accent cards is
+ * [com.swonal.kiosk.theme.SwonalPalette.textPrimary], readable on every accent.
  *
  * @param sectionTitle the tab's own section heading, so these sections look like the ones above them.
  */
