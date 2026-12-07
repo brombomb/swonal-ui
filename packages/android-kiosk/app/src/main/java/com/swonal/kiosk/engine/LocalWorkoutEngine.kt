@@ -590,6 +590,15 @@ class LocalWorkoutEngine(
     suspend fun setTemplateArchived(templateId: String, archived: Boolean): WorkoutTemplate? =
         db.setTemplateArchived(templateId, archived)
 
+    /**
+     * Copies a routine to a lifter, or duplicates it for its own lifter ([SwonalDatabase.copyTemplate]).
+     * Steps are stored as they are: not through [createTemplate], whose unit normalization would rescale
+     * a kg lifter's copy. Null = the routine or the lifter doesn't exist or was deleted; throws as
+     * [SwonalDatabase.copyTemplate] does for a routine without steps or with missing exercises.
+     */
+    suspend fun copyTemplate(templateId: String, targetUserId: String): WorkoutTemplate? =
+        db.copyTemplate(templateId, targetUserId)
+
     suspend fun createTemplate(
         userId: String,
         name: String,

@@ -244,6 +244,7 @@ const STEP_LOAD_ID_PREFIX = Math.random().toString(36).slice(2, 10);
 
 export function useSwonalState() {
   const [users, setUsers] = useState<UserProfile[]>([]);
+  const [serverMode, setServerMode] = useState<'sync-hub' | 'kiosk'>('kiosk');
   const [exercises, setExercises] = useState<Exercise[]>([]);
   // False until the first /api/state load, so an empty list can mean "still loading" or "no exercises".
   const [exercisesLoaded, setExercisesLoaded] = useState(false);
@@ -749,6 +750,7 @@ export function useSwonalState() {
         return;
       }
       const data = (await resp.json()) as {
+        serverMode?: 'sync-hub' | 'kiosk';
         users: UserProfile[];
         exercises: Exercise[];
         templates: WorkoutTemplate[];
@@ -758,6 +760,7 @@ export function useSwonalState() {
         experimentalModesEnabled?: boolean;
       };
       if (bootstrapSeqRef.current !== seq) return;
+      setServerMode(data.serverMode === 'sync-hub' ? 'sync-hub' : 'kiosk');
       setUsers(data.users);
       setExercises(data.exercises);
       setExercisesLoaded(true);
@@ -863,6 +866,12 @@ export function useSwonalState() {
       }
     };
   }, [refreshBootstrap]);
+
+  useEffect(() => {
+    if (wsConnected && !exercisesLoaded) {
+      void refreshBootstrap();
+    }
+  }, [wsConnected, exercisesLoaded, refreshBootstrap]);
 
   useEffect(() => {
     if (activeUser?.id) {
@@ -2243,6 +2252,9 @@ export function useSwonalState() {
     refreshBootstrap,
     refreshUserHistory,
     subscribeLiveTelemetry,
+    exercisesLoaded,
+    serverMode,
+    isSyncHub: serverMode === 'sync-hub',
     experimentalModesEnabled,
     setExperimentalModesEnabled,
   };

@@ -6,6 +6,13 @@ on:
       - main
     tags:
       - 'v*'
+  workflow_dispatch:
+    inputs:
+      publish_latest:
+        description: 'Also update the :latest Docker tag (only recommended for main or latest stable release)'
+        required: false
+        type: boolean
+        default: false
 
 jobs:
   release-please:
@@ -65,7 +72,7 @@ jobs:
     needs: [release-please]
     # Run builds & Discord notification only on tag pushes (refs/tags/v*) to avoid duplicate
     # runs when RELEASE_PLEASE_TOKEN (PAT) pushes a tag after release-please on main.
-    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.release-please.result == 'skipped' }}
+    if: ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.release-please.result == 'skipped' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
@@ -186,7 +193,7 @@ jobs:
   build-server:
     name: Build Server App Bundle
     needs: [release-please]
-    if: ${{ !cancelled() && startsWith(github.ref, 'refs/tags/v') && needs.release-please.result == 'skipped' }}
+    if: ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.release-please.result == 'skipped' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Code
@@ -214,10 +221,124 @@ jobs:
           name: swonal-server-bundle
           path: swonal-server-bundle.tar.gz
 
+  build-docker:
+    name: Build & Publish Server / MCP Docker Image
+    needs: [release-please]
+    if: ${{ !cancelled() && ((github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.release-please.result == 'skipped') || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-latest
+    # Serialize GHCR publishes so mutable tags (:latest, :X, :X.Y) cannot race or regress across runs.
+    concurrency:
+      group: docker-publish-ghcr
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Determine Mutable Tag Eligibility
+        id: latest_check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_PUBLISH_LATEST: ${{ inputs.publish_latest }}
+        run: |
+          IS_LATEST=false
+          IS_LATEST_MAJOR=false
+          IS_LATEST_MINOR=false
+
+          case "$REF" in
+            refs/tags/v*)
+              case "$REF_NAME" in
+                *-*)
+                  # Never promote prerelease tags to mutable tags (:latest, :X, :X.Y).
+                  ;;
+                *)
+                  git fetch --tags --force --quiet
+                  STABLE_TAGS=$(git tag --list 'v*' --sort=-v:refname | grep -v '-' || true)
+                  NEWEST_STABLE=$(printf '%s\n' "$STABLE_TAGS" | head -n 1 || true)
+                  VER="${REF_NAME#v}"
+                  IFS='.' read -r MAJ MIN _ <<< "$VER"
+                  NEWEST_MAJOR=$(printf '%s\n' "$STABLE_TAGS" | grep -E "^v${MAJ}\." | head -n 1 || true)
+                  NEWEST_MINOR=$(printf '%s\n' "$STABLE_TAGS" | grep -E "^v${MAJ}\.${MIN}\." | head -n 1 || true)
+                  [ "$REF_NAME" = "$NEWEST_MAJOR" ] && IS_LATEST_MAJOR=true
+                  [ "$REF_NAME" = "$NEWEST_MINOR" ] && IS_LATEST_MINOR=true
+                  if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+                    if [ "$INPUT_PUBLISH_LATEST" = "true" ] && [ "$REF_NAME" = "$NEWEST_STABLE" ]; then
+                      IS_LATEST=true
+                    fi
+                  elif [ "$REF_NAME" = "$NEWEST_STABLE" ]; then
+                    IS_LATEST=true
+                  fi
+                  ;;
+              esac
+              ;;
+            *)
+              if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$REF" = "refs/heads/main" ] && [ "$INPUT_PUBLISH_LATEST" = "true" ]; then
+                git fetch origin main --quiet
+                if [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ]; then
+                  IS_LATEST=true
+                else
+                  echo "Pinned SHA $(git rev-parse --short HEAD) is behind origin/main; skipping :latest promotion."
+                fi
+              fi
+              ;;
+          esac
+
+          echo "is_latest=$IS_LATEST" >> "$GITHUB_OUTPUT"
+          echo "is_latest_major=$IS_LATEST_MAJOR" >> "$GITHUB_OUTPUT"
+          echo "is_latest_minor=$IS_LATEST_MINOR" >> "$GITHUB_OUTPUT"
+          echo "Mutable tag eligibility: latest=$IS_LATEST major=$IS_LATEST_MAJOR minor=$IS_LATEST_MINOR"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker Metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=false
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}},enable=${{ steps.latest_check.outputs.is_latest_minor == 'true' }}
+            type=semver,pattern={{major}},enable=${{ steps.latest_check.outputs.is_latest_major == 'true' }}
+            type=raw,value=latest,enable=${{ steps.latest_check.outputs.is_latest == 'true' }}
+            type=sha,prefix=sha-
+
+      - name: Build and Push Multi-Arch Server / MCP Image
+        uses: docker/build-push-action@v6
+        with:
+          context: packages/server-app
+          file: packages/server-app/Dockerfile
+          build-contexts: |
+            catalog=packages/catalog
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
   create-release:
     name: Publish GitHub Release Assets
-    needs: [release-please, build-apk, build-server]
-    if: ${{ !cancelled() && needs.build-apk.result == 'success' && needs.build-server.result == 'success' && (needs.release-please.result == 'success' || needs.release-please.result == 'skipped') }}
+    needs: [release-please, build-apk, build-server, build-docker]
+    if: ${{ !cancelled() && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && needs.build-apk.result == 'success' && needs.build-server.result == 'success' && needs.build-docker.result == 'success' && (needs.release-please.result == 'success' || needs.release-please.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -486,6 +607,8 @@ jobs:
           is_pre = "-" in tag
           release_url = f"https://github.com/{repo}/releases/tag/{tag}"
           apk_url = f"https://github.com/{repo}/releases/download/{tag}/swonal-kiosk-{tag}.apk"
+          image_tag = tag.lstrip("v")
+          docker_image = f"ghcr.io/{repo.lower()}:{image_tag}"
 
           notes = ""
           if os.path.exists("release-notes.md"):
@@ -511,6 +634,11 @@ jobs:
                           {
                               "name": "Android Kiosk APK",
                               "value": f"[swonal-kiosk-{tag}.apk]({apk_url})",
+                              "inline": True,
+                          },
+                          {
+                              "name": "Server / MCP Docker Image",
+                              "value": f"`{docker_image}`",
                               "inline": True,
                           },
                           {
