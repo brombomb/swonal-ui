@@ -4,11 +4,15 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.util.Log
 import com.swonal.wear.shared.WearDataPaths
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.net.Inet4Address
+import java.net.Inet6Address
+import java.net.InetAddress
 
 data class MobileDiscoveredKiosk(
     val serviceName: String,
@@ -115,7 +119,13 @@ class MobileNsdDiscovery(context: Context) {
                 }
 
                 override fun onServiceResolved(resolved: NsdServiceInfo) {
-                    val host = resolved.host?.hostAddress
+                    val candidates = buildList {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                            addAll(resolved.hostAddresses)
+                        }
+                        resolved.host?.let { add(it) }
+                    }
+                    val host = selectPreferredAddress(candidates)?.hostAddress
                     val port = resolved.port.takeIf { it in 1..65535 }
                     if (host != null && port != null) {
                         val kiosk = MobileDiscoveredKiosk(
@@ -149,6 +159,11 @@ class MobileNsdDiscovery(context: Context) {
         if (next != null) resolveNext(manager, next)
     }
 
+    fun restartDiscovery() {
+        stopDiscovery()
+        startDiscovery()
+    }
+
     fun stopDiscovery() {
         val manager = nsdManager ?: return
         synchronized(lock) {
@@ -162,7 +177,23 @@ class MobileNsdDiscovery(context: Context) {
         }
     }
 
-    private companion object {
-        const val TAG = "MobileNsdDiscovery"
+    companion object {
+        private const val TAG = "MobileNsdDiscovery"
+
+        /**
+         * Selects the best reachable LAN address from NSD results:
+         * - Rejects loopback, wildcard, and link-local IPv6 (`fe80::...`, which becomes unreachable
+         *   once the interface scope `%wlan0` is stripped for HTTP URLs).
+         * - Prefers IPv4 (`Inet4Address`) over IPv6 when both are advertised.
+         */
+        internal fun selectPreferredAddress(addresses: List<InetAddress>): InetAddress? {
+            val usable = addresses.filter { addr ->
+                !addr.isLoopbackAddress &&
+                    !addr.isAnyLocalAddress &&
+                    !(addr is Inet6Address && addr.isLinkLocalAddress)
+            }
+            if (usable.isEmpty()) return null
+            return usable.firstOrNull { it is Inet4Address } ?: usable.first()
+        }
     }
 }

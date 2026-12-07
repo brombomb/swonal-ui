@@ -381,6 +381,108 @@ class ApkDeltaPatcherTest {
         assertNull(AppUpdateManager.readBoundedUtf8(over.byteInputStream(), 64L))
     }
 
+    @Test
+    fun `parseChecksumManifest resolves multi-release deltas and preserves legacy fallback`() {
+        val multiJson = """
+            {
+              "version": "2.26.0",
+              "tagName": "v2.26.0",
+              "fullAssetName": "swonal-kiosk-v2.26.0.apk",
+              "fullSha256": "fullsha226",
+              "fullSizeBytes": 235000000,
+              "patchFromVersion": "2.25.0",
+              "patchFromSha256": "basesha225",
+              "patchAssetName": "swonal-kiosk-delta-from-v2.25.0.bsdiff",
+              "patchSha256": "patchsha225",
+              "patchSizeBytes": 3500000,
+              "deltas": [
+                {
+                  "fromVersion": "2.25.0",
+                  "fromTag": "v2.25.0",
+                  "fromSha256": "basesha225",
+                  "assetName": "swonal-kiosk-delta-from-v2.25.0.bsdiff",
+                  "sha256": "patchsha225",
+                  "sizeBytes": 3500000
+                },
+                {
+                  "fromVersion": "2.22.0",
+                  "fromTag": "v2.22.0",
+                  "fromSha256": "basesha222",
+                  "assetName": "swonal-kiosk-delta-from-v2.22.0.bsdiff",
+                  "sha256": "patchsha222",
+                  "sizeBytes": 5100000
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val checksums = AppUpdateManager.parseChecksumManifest(multiJson)!!
+        assertEquals(2, checksums.deltas.size)
+        val older = checksums.findDeltaForAsset("swonal-kiosk-delta-from-v2.22.0.bsdiff")!!
+        assertEquals("basesha222", older.fromSha256)
+        assertEquals("patchsha222", older.sha256)
+        assertEquals(5100000L, older.sizeBytes)
+        assertNull(checksums.findDeltaForAsset("swonal-kiosk-delta-from-v2.19.0.bsdiff"))
+
+        val legacyJson = """
+            {
+              "fullSha256": "fullsha225",
+              "patchFromVersion": "2.24.0",
+              "patchFromSha256": "basesha224",
+              "patchAssetName": "swonal-kiosk-delta-from-v2.24.0.bsdiff",
+              "patchSha256": "patchsha224",
+              "patchSizeBytes": 3600000
+            }
+        """.trimIndent()
+        val legacy = AppUpdateManager.parseChecksumManifest(legacyJson)!!
+        assertTrue(legacy.deltas.isEmpty())
+        val fallback = legacy.findDeltaForAsset("swonal-kiosk-delta-from-v2.24.0.bsdiff")!!
+        assertEquals("basesha224", fallback.fromSha256)
+        assertEquals("patchsha224", fallback.sha256)
+    }
+
+    @Test
+    fun `parseReleaseUpdate selects kiosk APK over wear APKs and matches older multi-release delta`() {
+        val releaseJson = """
+            {
+              "tag_name": "v2.26.0",
+              "name": "Swonal v2.26.0",
+              "body": "- Multi-release delta support",
+              "published_at": "2026-12-07T00:00:00Z",
+              "assets": [
+                {
+                  "name": "swonal-wear-v2.26.0.apk",
+                  "size": 3100000,
+                  "browser_download_url": "https://github.com/brombomb/swonal-ui/releases/download/v2.26.0/swonal-wear-v2.26.0.apk"
+                },
+                {
+                  "name": "swonal-kiosk-v2.26.0.apk",
+                  "size": 235000000,
+                  "browser_download_url": "https://github.com/brombomb/swonal-ui/releases/download/v2.26.0/swonal-kiosk-v2.26.0.apk"
+                },
+                {
+                  "name": "swonal-kiosk-delta-from-v2.25.0.bsdiff",
+                  "size": 3500000,
+                  "browser_download_url": "https://github.com/brombomb/swonal-ui/releases/download/v2.26.0/swonal-kiosk-delta-from-v2.25.0.bsdiff"
+                },
+                {
+                  "name": "swonal-kiosk-delta-from-v2.22.0.bsdiff",
+                  "size": 5200000,
+                  "browser_download_url": "https://github.com/brombomb/swonal-ui/releases/download/v2.26.0/swonal-kiosk-delta-from-v2.22.0.bsdiff"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val result = AppUpdateManager.parseReleaseUpdate(releaseJson, currentVersion = "2.22.0")
+        assertTrue(result is UpdateCheckResult.UpdateAvailable)
+        val info = (result as UpdateCheckResult.UpdateAvailable).info
+        assertTrue(info.apkDownloadUrl.endsWith("swonal-kiosk-v2.26.0.apk"))
+        assertTrue(info.hasDeltaForCurrentVersion)
+        assertEquals("swonal-kiosk-delta-from-v2.22.0.bsdiff", info.deltaAssetName)
+        assertEquals(5200000L, info.deltaSizeBytes)
+    }
+
     private fun buildBsdiff40Patch(
         newSize: Long,
         controls: List<Triple<Long, Long, Long>>,
