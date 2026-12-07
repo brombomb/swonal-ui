@@ -53,6 +53,7 @@ import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.VbtMetrics
 import com.swonal.kiosk.model.CardMode
+import com.swonal.kiosk.ui.dialogs.StockLayoutDialog
 import com.swonal.kiosk.model.WorkoutCard
 import com.swonal.kiosk.model.WorkoutLayout
 import com.swonal.kiosk.model.WeightOffGate
@@ -101,6 +102,9 @@ private const val NO_ARM_TARGET_KEY = "no-exercise"
 
 class MainActivity : AppCompatActivity() {
 
+    internal lateinit var stockElements: StockWorkoutElements
+        private set
+    private var editingLayout: StockLayoutDialog? = null
     private lateinit var binding: ActivityKioskBinding
     private lateinit var app: SwonalApp
 
@@ -242,6 +246,7 @@ class MainActivity : AppCompatActivity() {
         binding.rightCableBar.label = "RIGHT"
         applyTypographyAndClipping()
         wireClickListeners()
+        stockElements = StockWorkoutElements(binding.mainColumn)
         syncDeviceVolumeSlider()
 
         app.repository.start()
@@ -581,6 +586,7 @@ class MainActivity : AppCompatActivity() {
         }
 
     override fun onDestroy() {
+        if (::stockElements.isInitialized) stockElements.stopCheckingFit()
         audioPopup?.dismiss()
         audioPopup = null
         bootMotorOutcomeListener?.let { app.prefs.unregisterBootMotorOutcomeListener(it) }
@@ -749,6 +755,16 @@ class MainActivity : AppCompatActivity() {
                 onOpenMenu = { showDialogOnce("app_drawer") { AppDrawerDialog() } },
                 onOpenWebPath = { path, title ->
                     when (path) {
+                        "/workout-layout" -> {
+                            val ui = repo.uiStateFlow.value
+                            val profile = ui.activeUser?.id
+                            if (profile != null && !ui.authRequired && !ui.authChecking &&
+                                !repo.isWeightCurrentlyEngaged() && repo.workoutScreenMayChange()) {
+                                showDialogOnce(StockLayoutDialog.TAG) {
+                                    StockLayoutDialog.newInstance(profile, ui.activeThemeMode)
+                                }
+                            } else Toast.makeText(this, "Select a profile and turn weight off to edit the layout.", Toast.LENGTH_SHORT).show()
+                        }
                         "/settings" -> showDialogOnce("app_settings") { com.swonal.kiosk.ui.dialogs.AppSettingsDialog() }
                         "/history" -> com.swonal.kiosk.ui.history.HistoryEntry.show(supportFragmentManager, app)
                         "/admin" -> showDialogOnce("admin") { com.swonal.kiosk.ui.dialogs.AdminDialog() }
@@ -1466,7 +1482,10 @@ class MainActivity : AppCompatActivity() {
         val d = resources.displayMetrics.density
 
         // 2b. The lifter's workout-screen layout (applied only while live telemetry confirms the weight off)
-        syncWorkoutLayout(ui, !telemetry.weightEnabled && app.repository.workoutScreenMayChange())
+        val mayChange = !telemetry.weightEnabled && app.repository.workoutScreenMayChange()
+        syncWorkoutLayout(ui, mayChange)
+        if (mayChange) refreshElementLayout(ui)
+        editingLayout?.let { if (it.isAdded && !it.allowed()) it.dismissAllowingStateLoss() }
 
         // 3. Household Profile Pills
         val usersKey = ui.users.joinToString("|") { "${it.id}:${it.name}:${it.accentColor}" } +
@@ -1738,11 +1757,21 @@ class MainActivity : AppCompatActivity() {
         return true
     }
 
-    /**
-     * Per telemetry frame: closes the audio popup while the weight is on, applies a held layout (or
-     * coach bar change) once live telemetry confirms the weight off ([com.swonal.kiosk.net.SwonalRepository.workoutScreenMayChange]).
-     */
+    internal fun layoutPicker(onPick: (String) -> Unit) = WorkoutElementPicker(binding.mainColumn, onPick)
+
+    internal fun layoutEditorStarted(editor: StockLayoutDialog) { editingLayout = editor }
+    internal fun layoutEditorStopped(editor: StockLayoutDialog) {
+        if (editingLayout === editor) editingLayout = null
+    }
+
+    private fun refreshElementLayout(ui: KioskUiState) {
+        stockElements.apply(ui.workoutLayout.elements(ui.activeThemeMode))
+    }
+
+    /** Apply held changes once live telemetry permits the workout screen to change. */
     private fun onWeightObserved(engagedNow: Boolean) {
+        editingLayout?.let { if (it.isAdded && (engagedNow || !it.allowed())) it.dismissAllowingStateLoss() }
+        if (!engagedNow && app.repository.workoutScreenMayChange()) refreshElementLayout(app.repository.uiStateFlow.value)
         if (engagedNow) {
             if (audioPopup?.isShowing == true) audioPopup?.dismiss()
         } else if (layoutGate.pending != null || coachBarGate.pending != null) {
