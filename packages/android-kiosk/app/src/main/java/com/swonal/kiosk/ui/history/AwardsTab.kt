@@ -20,6 +20,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -53,7 +54,8 @@ private data class AwardsLoaded(val key: AwardsTabModel.LoadKey, val setsVersion
 /**
  * The Awards tab's body for one lifter. One loader ([load]) reads on Dispatchers.IO in the page's
  * scope, one read at a time: a reload asked for while a read runs waits for it, drops its result and
- * then reads the latest state once, however many were asked for. A replaced page cancels its scope.
+ * then reads the latest state once, however many were asked for (on the page's next start if it has
+ * stopped meanwhile, so nothing is read unseen). A replaced page cancels its scope.
  * A panel built while [cached] still matches shows it without reading. While the panel is on screen and
  * STARTED it reloads when anything the load read changes ([AwardsTabModel.LoadKey]): a set logged,
  * edited or undone (`setsLoggedFlow`, which History edits and sync pulls also bump), the lifter's week
@@ -78,8 +80,17 @@ private class AwardsPanel(
     /** The read in flight, if any; the panel never runs two, so stale reads don't queue on the database lock. */
     private var loadJob: Job? = null
 
-    /** A reload was asked for while [loadJob] ran; it runs once that read ends. */
+    /**
+     * A reload was asked for while [loadJob] ran. It runs once that read ends if the panel is still
+     * watched ([watchers] > 0); otherwise it waits for the panel's next start.
+     */
     private var reloadPending = false
+
+    /**
+     * Running watcher sets: above 0 while the panel is attached and STARTED. A count, not a flag, so a
+     * stopped set that finishes after its replacement started can't mark the panel unwatched.
+     */
+    private var watchers = 0
 
     /** What the content shown (or loading) was read with; null before the first load. */
     private var loadedKey: AwardsTabModel.LoadKey? = null
@@ -159,7 +170,8 @@ private class AwardsPanel(
             }
             loadJob = null
             if (reloadPending) {
-                load()
+                // A stopped page keeps the reread pending for its next start instead of reading unseen.
+                if (watchers > 0) load()
                 return@launch
             }
             val shown = state != null && show(state, key)
@@ -186,7 +198,18 @@ private class AwardsPanel(
                 job?.cancel()
                 val owner = v.findViewTreeLifecycleOwner()
                 job = host.scope.launch {
-                    val watchers: suspend CoroutineScope.() -> Unit = {
+                    val runWatchers: suspend CoroutineScope.() -> Unit = {
+                        watchers++
+                        launch {
+                            try {
+                                awaitCancellation()
+                            } finally {
+                                watchers--
+                            }
+                        }
+                        // A reread held back while stopped runs first; it records what it reads, so the
+                        // replayed flows below don't start a second one.
+                        if (reloadPending) load()
                         launch {
                             host.repo.uiStateFlow
                                 .map { ui -> ui.users.firstOrNull { it.id == lifterId }?.weekStart to unitOf(ui) }
@@ -202,7 +225,7 @@ private class AwardsPanel(
                             }
                         }
                     }
-                    if (owner != null) owner.repeatOnLifecycle(Lifecycle.State.STARTED) { watchers() } else watchers()
+                    if (owner != null) owner.repeatOnLifecycle(Lifecycle.State.STARTED) { runWatchers() } else runWatchers()
                 }
             }
 

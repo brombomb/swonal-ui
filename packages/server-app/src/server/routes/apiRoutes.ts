@@ -7,6 +7,7 @@ import { Exercise, Prisma } from '@prisma/client';
 import { AccessorySchema } from '../accessories';
 import { SetPlanSchema, setPlanColumns } from '../setPlan';
 import { prisma } from '../db';
+import { getServerMode } from '../config';
 import {
   createCustomWorkoutTemplate,
   getExercisesCatalog,
@@ -229,6 +230,7 @@ export function createApiRouter(
   router.get('/health', (_req, res) => {
     res.json({
       status: 'ok',
+      serverMode: getServerMode(),
       daemonConnected: bridge.isDaemonConnected(),
       sessionState: sessionCoordinator.getState(),
       timestamp: new Date().toISOString(),
@@ -266,6 +268,7 @@ const PUBLIC_USER_SELECT = {
         listWorkoutTemplates({ archived: 'include', sort: 'newest' }),
       ]);
       res.json({
+        serverMode: getServerMode(),
         sessionState: sessionCoordinator.getState(),
         daemonConnected: bridge.isDaemonConnected(),
         experimentalModesEnabled: getExperimentalModesEnabled(),
