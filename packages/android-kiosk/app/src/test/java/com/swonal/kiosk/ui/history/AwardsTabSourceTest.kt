@@ -19,12 +19,10 @@ class AwardsTabSourceTest {
 
     @Test
     fun `the Awards tab is registered last in History`() {
-        val screen = source("HistoryScreen.kt")
-        val line = screen.lines().singleOrNull { it.contains("private val tabs: List<HistoryPage> = listOf(") }
-        assertTrue(line != null, "HistoryScreen's tab list not found")
-        val names = Regex("""(\w+Tab)\(\)""").findAll(line!!).map { it.groupValues[1] }.toList()
-        assertEquals(listOf("CalendarTab", "SummaryTab", "ExercisesTab", "PrsTab", "LifetimeTab", "AwardsTab"), names)
-        assertEquals("Awards", AwardsTab().title)
+        val tabs = historyTabs()
+        assertTrue(tabs.last() is AwardsTab)
+        assertEquals(1, tabs.count { it is AwardsTab })
+        assertEquals("Awards", tabs.last().title)
     }
 
     @Test

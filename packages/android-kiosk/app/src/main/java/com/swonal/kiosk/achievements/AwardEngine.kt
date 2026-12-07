@@ -208,17 +208,21 @@ object AwardEngine {
     }
 
     /**
-     * History's streak as it stood on the day [sessionId] started: day keys of workouts started by now
-     * and on or before that day, with that day as today. Zero if it isn't one of [inputs]' workouts.
+     * History's streak as it stood when [sessionId] started: day keys of workouts started by now and at
+     * or before that instant, with that workout's day as today. Zero if it isn't one of [inputs]' workouts.
+     *
+     * Filtered by instant, not by local day: for a workout started by now this equals [compute]'s streak
+     * with `nowMs` set to its start. Workouts at the same instant share its day, so ties don't matter.
+     * A DST fall-back across midnight can give a workout that started after this one an earlier local
+     * date, and it must not count.
      */
     fun streakThrough(inputs: AwardInputs, sessionId: String): HistoryCalendar.Streak {
         val anchor = inputs.workouts.firstOrNull { it.sessionId == sessionId } ?: return HistoryCalendar.Streak(0, 0)
         val anchorDay = HistoryCalendar.dayKey(anchor.startMs, inputs.tz)
+        val cutoffMs = minOf(inputs.nowMs, anchor.startMs)
         val days = HashSet<Int>()
         for (w in inputs.workouts) {
-            if (w.startMs > inputs.nowMs) continue
-            val day = HistoryCalendar.dayKey(w.startMs, inputs.tz)
-            if (day <= anchorDay) days += day
+            if (w.startMs <= cutoffMs) days += HistoryCalendar.dayKey(w.startMs, inputs.tz)
         }
         return HistoryCalendar.weeklyStreak(days, anchorDay, HistoryCalendar.resolveWeekStart(inputs.weekStart))
     }
