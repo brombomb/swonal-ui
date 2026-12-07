@@ -40,13 +40,23 @@ class AwardsSummaryCardSourceTest {
 
     @Test
     fun `the read runs on IO, time-limited, in the dialog's view scope, and is re-checked before showing`() {
-        assertTrue(card.contains("fragment.viewLifecycleOwner.lifecycleScope.launch {"))
+        assertTrue(card.contains("fragment.viewLifecycleOwner.lifecycleScope.launch("))
         assertTrue(Regex("""awardsCardContent\(\s*LOAD_TIMEOUT_MS,""").containsMatchIn(card))
         assertTrue(Regex("""withContext\(Dispatchers\.IO\)\s*\{\s*db\.awardsEarnedInWorkout\(""").containsMatchIn(card),
             "the read must run inside withContext(Dispatchers.IO)")
         assertTrue(Regex("""stillWanted = \{[^}]*fragment\.isAdded[^}]*fragment\.view != null""")
             .containsMatchIn(card), "the view must be re-checked once the read is done")
         assertFalse(card.contains("GlobalScope"))
+    }
+
+    @Test
+    fun `the load is posted to Main, so it never runs inline in onCreateView before the view is set`() {
+        // The scope's default Main.immediate would start the load inside onCreateView; a read that finished
+        // before withContext suspended would then reach `fragment.view != null` while the view is still null.
+        assertEquals(1, Regex("""lifecycleScope\.launch\b""").findAll(card).count(), "the card launches one load")
+        assertTrue(card.contains("fragment.viewLifecycleOwner.lifecycleScope.launch(Dispatchers.Main) {"),
+            "the load must be launched with Dispatchers.Main")
+        assertFalse(card.contains("Main.immediate)"), "Main.immediate would run the load inline")
     }
 
     @Test
