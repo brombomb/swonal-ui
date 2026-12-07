@@ -23,10 +23,10 @@ class AwardsSummaryCardSourceTest {
         src.indexOf(needle).also { assertTrue(it >= 0, "missing: $needle") }
 
     @Test
-    fun `the card goes right after the PR card block, before the blank line above the muscle groups`() {
-        // Keeps the heart-rate card PR's insertion (after that blank line) merging cleanly: PR, Awards, HR.
+    fun `the card goes right after the PR card block, before the heart-rate card`() {
+        // Order: PR, Awards, heart rate.
         val placement = Regex(
-            """content\.addView\(prCard\)\n[ \t]*\}\n[ \t]*AwardsSummaryCard\.attach\(this, content, session, repo, p\)\n\n[ \t]*val muscleVols = ownSets"""
+            """content\.addView\(prCard\)\n[ \t]*\}\n[ \t]*AwardsSummaryCard\.attach\(this, content, session, repo, p\)\n\n[ \t]*session\.heartRateSummary\?\.let"""
         )
         assertTrue(placement.containsMatchIn(dialog), "AwardsSummaryCard.attach must follow the PR card block directly")
         assertEquals(1, Regex("""AwardsSummaryCard\.attach\(""").findAll(dialog).count(), "the dialog attaches the card once")
