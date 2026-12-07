@@ -23,7 +23,6 @@ import java.util.TimeZone
 /**
  * Workout detail's "AWARDS EARNED" card: what the selected lifter earned in this workout, worded as the
  * post-workout summary's card ([awardsCardSections]). Not tappable: the lifter is already on that workout.
- * No gate of its own: workout detail exists only inside the new History.
  *
  * One instance per workout page: it keeps the section it showed last, so a page rebuilt after an edit (or
  * shown again on Back) shows the card at once, keeping its height for the scroll position it restores,

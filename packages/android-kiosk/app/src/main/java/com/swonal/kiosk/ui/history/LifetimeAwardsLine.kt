@@ -15,8 +15,7 @@ import java.util.TimeZone
 
 /**
  * The Lifetime tab's "Award score N · longest streak N weeks" line, under the all-time totals. Not tappable:
- * History has no way to switch tabs from a page. No gate of its own: the Lifetime tab exists only inside the
- * new History.
+ * History has no way to switch tabs from a page.
  */
 internal object LifetimeAwardsLine {
 
