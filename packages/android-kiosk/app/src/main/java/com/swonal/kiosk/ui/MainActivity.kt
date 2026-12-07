@@ -52,6 +52,7 @@ import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.VbtMetrics
 import com.swonal.kiosk.model.CardMode
+import com.swonal.kiosk.ui.dialogs.StockLayoutDialog
 import com.swonal.kiosk.model.WorkoutCard
 import com.swonal.kiosk.model.WorkoutLayout
 import com.swonal.kiosk.model.WorkoutLayoutGate
@@ -98,6 +99,9 @@ private const val NO_ARM_TARGET_KEY = "no-exercise"
 
 class MainActivity : AppCompatActivity() {
 
+    internal lateinit var stockElements: StockWorkoutElements
+        private set
+    private var editingLayout: StockLayoutDialog? = null
     private lateinit var binding: ActivityKioskBinding
     private lateinit var app: SwonalApp
 
@@ -237,6 +241,7 @@ class MainActivity : AppCompatActivity() {
         binding.rightCableBar.label = "RIGHT"
         applyTypographyAndClipping()
         wireClickListeners()
+        stockElements = StockWorkoutElements(binding.mainColumn)
         syncDeviceVolumeSlider()
 
         app.repository.start()
@@ -572,6 +577,7 @@ class MainActivity : AppCompatActivity() {
         }
 
     override fun onDestroy() {
+        if (::stockElements.isInitialized) stockElements.stopCheckingFit()
         audioPopup?.dismiss()
         audioPopup = null
         bootMotorOutcomeListener?.let { app.prefs.unregisterBootMotorOutcomeListener(it) }
@@ -739,6 +745,16 @@ class MainActivity : AppCompatActivity() {
                 onOpenMenu = { showDialogOnce("app_drawer") { AppDrawerDialog() } },
                 onOpenWebPath = { path, title ->
                     when (path) {
+                        "/workout-layout" -> {
+                            val ui = repo.uiStateFlow.value
+                            val profile = ui.activeUser?.id
+                            if (profile != null && !ui.authRequired && !ui.authChecking &&
+                                !repo.isWeightCurrentlyEngaged() && repo.isWeightConfirmedOff()) {
+                                showDialogOnce(StockLayoutDialog.TAG) {
+                                    StockLayoutDialog.newInstance(profile, ui.activeThemeMode)
+                                }
+                            } else Toast.makeText(this, "Select a profile and turn weight off to edit the layout.", Toast.LENGTH_SHORT).show()
+                        }
                         "/settings" -> showDialogOnce("app_settings") { com.swonal.kiosk.ui.dialogs.AppSettingsDialog() }
                         "/history" -> com.swonal.kiosk.ui.history.HistoryEntry.show(supportFragmentManager, app)
                         "/admin" -> showDialogOnce("admin") { com.swonal.kiosk.ui.dialogs.AdminDialog() }
@@ -1442,6 +1458,8 @@ class MainActivity : AppCompatActivity() {
 
         // 2b. The lifter's workout-screen layout (applied only while the weight is off)
         syncWorkoutLayout(ui, telemetry.weightEnabled || app.repository.isWeightCurrentlyEngaged())
+        refreshElementLayout(ui)
+        editingLayout?.let { if (it.isAdded && !it.allowed()) it.dismissAllowingStateLoss() }
 
         // 3. Household Profile Pills
         val usersKey = ui.users.joinToString("|") { "${it.id}:${it.name}:${it.accentColor}" } +
@@ -1702,7 +1720,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Per telemetry frame: closes the audio popup while the weight is on, applies a held layout once it is off. */
+    internal fun layoutPicker(onPick: (String) -> Unit) = WorkoutElementPicker(binding.mainColumn, onPick)
+
+    internal fun layoutEditorStarted(editor: StockLayoutDialog) { editingLayout = editor }
+    internal fun layoutEditorStopped(editor: StockLayoutDialog) {
+        if (editingLayout === editor) editingLayout = null
+    }
+
+    private fun refreshElementLayout(ui: KioskUiState) {
+        if (app.repository.isWeightConfirmedOff() && !app.repository.isWeightCurrentlyEngaged()) {
+            stockElements.apply(ui.workoutLayout.elements(ui.activeThemeMode))
+        }
+    }
+
     private fun onWeightObserved(engagedNow: Boolean) {
+        if (engagedNow) editingLayout?.let { if (it.isAdded) it.dismissAllowingStateLoss() }
+        if (!engagedNow) refreshElementLayout(app.repository.uiStateFlow.value)
         if (engagedNow) {
             if (audioPopup?.isShowing == true) audioPopup?.dismiss()
         } else if (layoutGate.pending != null) {

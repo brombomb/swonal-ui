@@ -100,19 +100,22 @@ enum class WorkoutCard(
  * default are kept, so two layouts that look the same are equal, and [DEFAULT] (today's screen)
  * is the empty layout.
  */
-class WorkoutLayout private constructor(private val modes: Map<WorkoutCard, CardMode>) {
+class WorkoutLayout private constructor(
+    private val modes: Map<WorkoutCard, CardMode>,
+    internal val themes: Map<String, Map<String, ElementAppearance>> = emptyMap()
+) {
 
     fun modeOf(card: WorkoutCard): CardMode = modes[card] ?: card.defaultMode
 
     fun isShown(card: WorkoutCard): Boolean = modeOf(card) == CardMode.SHOWN
     fun isHidden(card: WorkoutCard): Boolean = modeOf(card) == CardMode.HIDDEN
 
-    val isDefault: Boolean get() = modes.isEmpty()
+    val isDefault: Boolean get() = modes.isEmpty() && themes.isEmpty()
 
     /** This layout with [card] set to [mode]; a mode the card doesn't offer is refused. */
     fun with(card: WorkoutCard, mode: CardMode): WorkoutLayout {
         require(mode in card.modes) { "${card.wire} has no ${mode.wire} mode" }
-        return of(modes + (card to mode))
+        return of(modes + (card to mode), themes)
     }
 
     /** The next mode in [card]'s list (wrapping round to the default), as the Settings row cycles. */
@@ -125,8 +128,15 @@ class WorkoutLayout private constructor(private val modes: Map<WorkoutCard, Card
     /** Cards set away from their default, in [WorkoutCard] order. */
     fun changedCards(): List<WorkoutCard> = WorkoutCard.values().filter { it in modes }
 
-    override fun equals(other: Any?): Boolean = other is WorkoutLayout && other.modes == modes
-    override fun hashCode(): Int = modes.hashCode()
+    internal fun elements(theme: String) = themes[theme].orEmpty()
+
+    internal fun withElements(theme: String, entries: Map<String, ElementAppearance>): WorkoutLayout {
+        val updated = if (entries.isEmpty()) themes - theme else themes + (theme to entries.toMap())
+        return of(modes, updated)
+    }
+
+    override fun equals(other: Any?): Boolean = other is WorkoutLayout && other.modes == modes && other.themes == themes
+    override fun hashCode(): Int = 31 * modes.hashCode() + themes.hashCode()
     override fun toString(): String =
         "WorkoutLayout(" + changedCards().joinToString { "${it.wire}=${modes.getValue(it).wire}" } + ")"
 
@@ -134,9 +144,9 @@ class WorkoutLayout private constructor(private val modes: Map<WorkoutCard, Card
         val DEFAULT = WorkoutLayout(emptyMap())
 
         /** Builds a layout, dropping default modes and any mode a card doesn't offer (it stays default). */
-        fun of(modes: Map<WorkoutCard, CardMode>): WorkoutLayout {
+        fun of(modes: Map<WorkoutCard, CardMode>, themes: Map<String, Map<String, ElementAppearance>> = emptyMap()): WorkoutLayout {
             val kept = modes.filter { (card, mode) -> mode != card.defaultMode && mode in card.modes }
-            return if (kept.isEmpty()) DEFAULT else WorkoutLayout(kept)
+            return if (kept.isEmpty() && themes.isEmpty()) DEFAULT else WorkoutLayout(kept, themes)
         }
     }
 }
@@ -151,12 +161,17 @@ object WorkoutLayoutCodec {
     const val VERSION = 1
 
     /** A full layout is well under 1 KiB; anything far bigger isn't one of ours. */
-    const val MAX_CHARS = 4096
+    const val MAX_CHARS = 65536
 
     private val json = Json { ignoreUnknownKeys = true }
 
     fun encode(layout: WorkoutLayout): String = buildJsonObject {
         put("v", VERSION)
+        if (layout.themes.isNotEmpty()) put("elements", buildJsonObject {
+            for ((theme, entries) in layout.themes) put(theme, buildJsonObject {
+                for ((id, style) in entries) put(id, if (style.minimized) -style.percent else style.percent)
+            })
+        })
         put("cards", buildJsonObject {
             layout.changedCards().forEach { card ->
                 put(card.wire, buildJsonObject { put("mode", layout.modeOf(card).wire) })
@@ -179,7 +194,19 @@ object WorkoutLayoutCodec {
             val mode = CardMode.fromWire(modeWire) ?: continue
             modes[card] = mode
         }
-        return WorkoutLayout.of(modes)
+        val themes = mutableMapOf<String, Map<String, ElementAppearance>>()
+        for ((theme, rawTheme) in (root["elements"] as? JsonObject).orEmpty()) {
+            val entries = mutableMapOf<String, ElementAppearance>()
+            for ((key, value) in (rawTheme as? JsonObject).orEmpty()) {
+                val number = (value as? JsonPrimitive)?.intOrNull ?: continue
+                val size = kotlin.math.abs(number)
+                if (size in ElementAppearance.SIZES) {
+                    entries[key] = ElementAppearance(size, minimized = number < 0)
+                }
+            }
+            if (entries.isNotEmpty()) themes[theme] = entries
+        }
+        return WorkoutLayout.of(modes, themes)
     }
 }
 

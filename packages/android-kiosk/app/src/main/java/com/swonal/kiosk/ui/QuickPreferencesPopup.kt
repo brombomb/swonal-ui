@@ -112,6 +112,9 @@ object KioskPopups {
         addIconRow("Menu & Stock Tonal", com.swonal.kiosk.R.drawable.ic_apps) {
             onOpenMenu()
         }
+        addIconRow("Edit workout layout", com.swonal.kiosk.R.drawable.ic_settings) {
+            onOpenWebPath("/workout-layout", "Edit workout layout")
+        }
         addIconRow("Application Settings", com.swonal.kiosk.R.drawable.ic_settings) {
             onOpenWebPath("/settings", "Application Settings")
         }
