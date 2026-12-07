@@ -25,7 +25,7 @@ import java.util.TimeZone
  * Logging never waits for the check: the kiosk starts it ([afterSetLogged]) once `logSetMutex` is
  * released, and it reads ([awardsEarnedBySet]) on [Dispatchers.IO]. The set's own PR or first-time
  * celebration is not waited for either: it is emitted at once, keyed by the set's id ([emitForSet];
- * [emitForSavedSet] for another client's set).
+ * [emitForSavedSet] for another client's set, skipped if a newer set's celebration went out first).
  * The award then arrives with the same key: an award line on the PR card still playing, or the award
  * card ([PrCelebration.withAwards], [PrCelebration.updateAction]).
  *
@@ -111,6 +111,13 @@ internal class AwardCelebrations(
     private var newestSetId: String? = null
 
     /**
+     * Whether a celebration of [newestSetId] has been emitted: its own card ([emitForSet],
+     * [emitForSavedSet]) or its award ([show]). An older set's late card then stays off the overlay
+     * ([emitForSavedSet]). Guarded by [lock].
+     */
+    private var newestSetShown = false
+
+    /**
      * Held for a check's whole read, fold included, so checks never read or fold at once: cancelling a
      * check can't stop a fold that is already running (it doesn't suspend). A newer check waits for it
      * within its own budget, and stops waiting when it is cancelled or past that budget.
@@ -147,6 +154,7 @@ internal class AwardCelebrations(
         val keyed = event?.withKey(setId)
         synchronized(lock) {
             newestSetId = setId
+            newestSetShown = keyed != null
             keyed?.let(emit)
         }
         return keyed
@@ -159,17 +167,30 @@ internal class AwardCelebrations(
      * back from it ([emitForSavedSet]).
      */
     fun noteSetSaved(setId: String) {
-        synchronized(lock) { newestSetId = setId }
+        synchronized(lock) {
+            newestSetId = setId
+            newestSetShown = false
+        }
     }
 
     /**
      * Emits [event] (the PR or first-time celebration of a set [noteSetSaved] marked) keyed by [setId],
-     * and returns the keyed event. Unlike [emitForSet] it marks nothing: if a newer set was saved since,
-     * this card still shows, but [afterSetLogged] then checks no awards for [setId].
+     * and returns the keyed event, or null when nothing was emitted. Unlike [emitForSet] it never marks
+     * [setId] as the newest set. If a newer set was saved since, [afterSetLogged] checks no awards for
+     * [setId], and this card shows only while nothing of the newer set has: an older set's card would
+     * replace the newer set's card or award card. After the newer set's card, the overlay would then
+     * also drop that set's award as an earlier set's.
      */
     fun emitForSavedSet(event: PrCelebration.Event?, setId: String): PrCelebration.Event? {
         val keyed = event?.withKey(setId) ?: return null
-        synchronized(lock) { emit(keyed) }
+        synchronized(lock) {
+            if (newestSetId == setId) {
+                newestSetShown = true
+            } else if (newestSetShown) {
+                return null
+            }
+            emit(keyed)
+        }
         return keyed
     }
 
@@ -240,6 +261,7 @@ internal class AwardCelebrations(
         )
         synchronized(lock) {
             if (newestSetId != set.setId || !canShow(set.sessionId)) return Outcome.DROPPED
+            newestSetShown = true
             emit(event)
         }
         return Outcome.SHOWN

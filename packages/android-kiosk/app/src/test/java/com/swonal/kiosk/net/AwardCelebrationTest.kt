@@ -113,6 +113,24 @@ class AwardCelebrationTest {
 
     private val pr = PrCelebration.Celebrate("New PR!", "Bench Press · 110 lb × 8 · +10 lb", ACCENT)
 
+    /**
+     * What the overlay does with [events] in order, each arriving while the last one still plays
+     * (as `PrCelebrationOverlay.show` decides it).
+     */
+    private fun overlayActions(events: List<PrCelebration.Event>): List<PrCelebration.UpdateAction> {
+        val earlierKeys = ArrayDeque<String>()
+        var lastKey: String? = null
+        var lastStyle: PrCelebration.Style? = null
+        return events.map { event ->
+            PrCelebration.updateAction(lastKey, true, lastStyle, event, earlierKeys).also {
+                if (it == PrCelebration.UpdateAction.SHOW) {
+                    lastKey = PrCelebration.rememberKey(earlierKeys, lastKey, event.key, OVERLAY_EARLIER_KEYS)
+                    lastStyle = PrCelebration.styleOf(event)
+                }
+            }
+        }
+    }
+
     @Test
     fun `an award-only set gets the award card, keyed by the set`() {
         val checks = Checks { earned(workouts10(), strongWeek()) }
@@ -298,6 +316,44 @@ class AwardCelebrationTest {
         assertEquals(AwardCelebrations.Outcome.SHOWN, checks.nextOutcome())
         assertEquals(pr.copy(key = "set-c"), checks.emitted.first())
         assertEquals(listOf("set-c", "set-k"), checks.emitted.map { it.key })
+        assertEquals(1, checks.reads.get())
+    }
+
+    @Test
+    fun `another client's card celebrated after a newer kiosk set's card stays off, so that set's award still shows`() {
+        val release = CompletableDeferred<Unit>()
+        val checks = Checks { release.await(); earned(workouts10()) }
+        try {
+            // The companion's set is saved first, then a kiosk PR set is saved, shown and checked ...
+            checks.awards.noteSetSaved("set-c")
+            checks.log("set-k", pr)
+            // ... and only then is the companion's set celebrated. Its card would replace set-k's, and
+            // the overlay would then drop set-k's award as an earlier set's: it stays off.
+            assertNull(checks.awards.emitForSavedSet(pr, "set-c"))
+            checks.awards.afterSetLogged(checks.toCheck("set-c"))
+            assertEquals(AwardCelebrations.Outcome.DROPPED, checks.nextOutcome())
+        } finally {
+            release.complete(Unit)
+        }
+        assertEquals(AwardCelebrations.Outcome.SHOWN, checks.nextOutcome())
+        assertEquals(listOf("set-k", "set-k"), checks.emitted.map { it.key })
+        assertEquals(
+            listOf(PrCelebration.UpdateAction.SHOW, PrCelebration.UpdateAction.UPDATE_IN_PLACE),
+            overlayActions(checks.emitted)
+        )
+        assertEquals(1, checks.reads.get())
+    }
+
+    @Test
+    fun `another client's card celebrated after a newer set's award card stays off`() {
+        val checks = Checks { earned(workouts10()) }
+        // The companion's set is saved first, then a kiosk set with no PR is saved and its award shows ...
+        checks.awards.noteSetSaved("set-c")
+        checks.log("set-k")
+        assertEquals(AwardCelebrations.Outcome.SHOWN, checks.nextOutcome())
+        // ... and the companion's late card would replace that award card: it stays off.
+        assertNull(checks.awards.emitForSavedSet(pr, "set-c"))
+        assertEquals(listOf("set-k"), checks.emitted.map { it.key })
         assertEquals(1, checks.reads.get())
     }
 
@@ -650,6 +706,8 @@ class AwardCelebrationTest {
         const val BENCH = "ex-bench"
         const val WORKOUT = "w-today"
         const val ACCENT = "#FF007A"
+        /** As `PrCelebrationOverlay`'s: how many replaced keys it remembers. */
+        const val OVERLAY_EARLIER_KEYS = 8
 
         val SEED = """
             {
