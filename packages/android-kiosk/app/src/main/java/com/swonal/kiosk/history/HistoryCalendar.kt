@@ -139,7 +139,7 @@ object HistoryCalendar {
     }
 
     /** Days since 1970-01-01 of the first day of the week containing [dayKey] (time-zone free). */
-    private fun weekStartEpochDay(dayKey: Int, weekStart: Int): Long {
+    internal fun weekStartEpochDay(dayKey: Int, weekStart: Int): Long {
         val c = Calendar.getInstance(UTC, Locale.US).apply {
             clear()
             set(dayKey / 10000, dayKey / 100 % 100 - 1, dayKey % 100)
