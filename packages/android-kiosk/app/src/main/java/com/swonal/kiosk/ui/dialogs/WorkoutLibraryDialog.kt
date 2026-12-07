@@ -221,6 +221,8 @@ class WorkoutLibraryDialog : BaseSwonalDialog() {
                     when {
                         copy == null -> "Could not copy \"${tpl.name}\": the routine or lifter no longer exists."
                         target.duplicate -> "Duplicated \"${tpl.name}\" for ${target.name} as \"${copy.name}\"."
+                        // The copy's name differs (shortened past the sync limit, or renamed meanwhile).
+                        copy.name != tpl.name -> "Copied \"${tpl.name}\" to ${target.name} as \"${copy.name}\"."
                         else -> "Copied \"${tpl.name}\" to ${target.name}."
                     }
                 }

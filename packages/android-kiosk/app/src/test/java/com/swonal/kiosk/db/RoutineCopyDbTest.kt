@@ -192,6 +192,30 @@ class RoutineCopyDbTest {
     }
 
     @Test
+    fun `a name past the sync limit is shortened in the stored copy and the push, the source keeps it`() = runBlocking {
+        val f = fixture()
+        try {
+            val longName = buildString { for (i in 0 until 13) append("Long name ") }
+            check(longName.length == 130)
+            f.db.updateTemplate(f.source.id, name = longName)
+            exec(f.db, "UPDATE workout_templates SET dirty_sync = 0")
+
+            val copy = f.db.copyTemplate(f.source.id, f.other.id)!!
+            val dup = f.db.copyTemplate(f.source.id, f.owner.id)!!
+
+            assertEquals(longName.take(120), copy.name)
+            assertEquals(longName.take(120), stored(f.db, copy.id).name)
+            assertEquals(longName.take(113) + " (copy)", stored(f.db, dup.id).name)
+            assertEquals(longName, stored(f.db, f.source.id).name)
+            val pushed = f.db.collectSyncPushRequest().templates
+            assertEquals(setOf(copy.id, dup.id), pushed.map { it.id }.toSet())
+            assertTrue(pushed.all { it.name.length <= 120 }, pushed.map { it.name.length }.toString())
+        } finally {
+            f.db.close()
+        }
+    }
+
+    @Test
     fun `an archived, scheduled and completed routine copies as not archived, unscheduled and never done`() = runBlocking {
         val f = fixture()
         try {

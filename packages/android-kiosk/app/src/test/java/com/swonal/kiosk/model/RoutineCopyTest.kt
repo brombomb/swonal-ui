@@ -54,12 +54,27 @@ class RoutineCopyTest {
 
         val long = "b".repeatTo(150)
         assertEquals("b".repeatTo(113) + " (copy)", RoutineCopy.copyName(long, sameLifter = true))
-        // Another lifter's copy keeps the name as it is.
-        assertEquals(long, RoutineCopy.copyName(long, sameLifter = false))
 
         // An emoji (two chars) straddling the cut is dropped whole.
         val emoji = "c".repeatTo(112) + "💪" + "tail"
         assertEquals("c".repeatTo(112) + " (copy)", RoutineCopy.copyName(emoji, sameLifter = true))
+    }
+
+    @Test
+    fun `another lifter's copy keeps a name that fits and shortens a longer one to the sync limit`() {
+        val fits = "d".repeatTo(120)
+        assertEquals(fits, RoutineCopy.copyName(fits, sameLifter = false))
+
+        val long = "e".repeatTo(150)
+        assertEquals("e".repeatTo(120), RoutineCopy.copyName(long, sameLifter = false))
+        assertEquals(RoutineCopy.MAX_NAME_LENGTH, RoutineCopy.copyName(long, sameLifter = false).length)
+
+        // An emoji (two chars) straddling the cut is dropped whole.
+        val emoji = "f".repeatTo(119) + "💪" + "tail"
+        assertEquals("f".repeatTo(119), RoutineCopy.copyName(emoji, sameLifter = false))
+        // One ending right at the limit is kept.
+        val emojiAtEnd = "g".repeatTo(118) + "💪" + "tail"
+        assertEquals("g".repeatTo(118) + "💪", RoutineCopy.copyName(emojiAtEnd, sameLifter = false))
     }
 
     /** [n] copies of this string, without `String.repeat`, which the repo's API 23 rules flag. */

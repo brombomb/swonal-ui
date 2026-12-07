@@ -1306,10 +1306,11 @@ class SwonalDatabase(
     /**
      * Copies a live routine (archived or not) to the lifter [targetUserId], or duplicates it when
      * that is its own lifter. The copy is a new routine: the same name ([RoutineCopy.copyName] adds
-     * [RoutineCopy.DUPLICATE_SUFFIX] for a duplicate) and description, and `blocks_json` stored
-     * verbatim, so weights (canonical lb), modes, accessories and AUTO flags are unchanged whatever
-     * the target lifter's unit. It is not scheduled, not archived, has no history, and is marked for
-     * sync. Everything is checked and inserted in one transaction.
+     * [RoutineCopy.DUPLICATE_SUFFIX] for a duplicate and shortens a name past the sync limit) and
+     * description, and `blocks_json` stored verbatim, so weights (canonical lb), modes, accessories
+     * and AUTO flags are unchanged whatever the target lifter's unit. It is not scheduled, not
+     * archived, has no history, and is marked for sync. Everything is checked and inserted in one
+     * transaction.
      *
      * Null (nothing inserted) when the routine is missing or deleted, or the target lifter is.
      * Throws [IllegalArgumentException] when the routine has no steps (no block with an exercise in

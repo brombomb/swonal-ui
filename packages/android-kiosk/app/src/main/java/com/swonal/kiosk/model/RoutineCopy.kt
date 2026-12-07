@@ -9,17 +9,19 @@ object RoutineCopy {
     const val MAX_NAME_LENGTH = 120
 
     /**
-     * The copy's name: unchanged for another lifter, [DUPLICATE_SUFFIX] added for the routine's own
-     * lifter. A duplicate's name is shortened to fit [MAX_NAME_LENGTH] with the suffix, so it can't
-     * make a sync push fail.
+     * The copy's name: the same for another lifter, with [DUPLICATE_SUFFIX] added for the routine's
+     * own lifter. Either way it fits [MAX_NAME_LENGTH]: a longer name is shortened (before the
+     * suffix), since one routine whose name the server refuses fails the whole sync push.
      */
-    fun copyName(name: String, sameLifter: Boolean): String {
-        if (!sameLifter) return name
-        val room = MAX_NAME_LENGTH - DUPLICATE_SUFFIX.length
-        if (name.length <= room) return name + DUPLICATE_SUFFIX
-        // Never end on half of a surrogate pair (an emoji, say).
-        val base = name.take(room).let { if (it.last().isHighSurrogate()) it.dropLast(1) else it }
-        return base + DUPLICATE_SUFFIX
+    fun copyName(name: String, sameLifter: Boolean): String =
+        if (sameLifter) shorten(name, MAX_NAME_LENGTH - DUPLICATE_SUFFIX.length) + DUPLICATE_SUFFIX
+        else shorten(name, MAX_NAME_LENGTH)
+
+    /** [name] cut to at most [max] chars, never ending on half of a surrogate pair (an emoji, say). */
+    private fun shorten(name: String, max: Int): String {
+        if (name.length <= max) return name
+        val cut = name.take(max)
+        return if (cut.last().isHighSurrogate()) cut.dropLast(1) else cut
     }
 
     /** One lifter a routine can be copied to; [duplicate] = the routine's own lifter. */
