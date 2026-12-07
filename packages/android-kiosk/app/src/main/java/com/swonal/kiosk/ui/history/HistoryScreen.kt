@@ -66,7 +66,7 @@ class HistoryScreen : BaseSwonalDialog(), HistoryNavigator {
 
     override val isFullScreen: Boolean = true
 
-    private val tabs: List<HistoryPage> = listOf(CalendarTab(), SummaryTab(), ExercisesTab(), PrsTab(), LifetimeTab())
+    private val tabs: List<HistoryPage> = listOf(CalendarTab(), SummaryTab(), ExercisesTab(), PrsTab(), LifetimeTab(), AwardsTab())
     private val backStack = HistoryBackStack()
     private var selectedLifterId = ""
     private var selectedTab = 0
