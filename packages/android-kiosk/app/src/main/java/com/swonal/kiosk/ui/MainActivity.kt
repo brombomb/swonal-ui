@@ -695,7 +695,19 @@ class MainActivity : AppCompatActivity() {
         val repo = app.repository
 
         // Top Bar Controls
-        binding.btnPartnerMode.setOnClickListener { repo.togglePartnerMode() }
+        binding.btnPartnerMode.setOnClickListener { anchor ->
+            val ui = repo.uiStateFlow.value
+            if (ui.sessionState.partnerModeEnabled) {
+                repo.setPartnerMode(false)
+            } else if (ui.users.size > 2) {
+                val activeId = ui.activeUser?.id ?: return@setOnClickListener
+                showProfileMenu(anchor, ui.users.filter { it.id != activeId }, null) { partner ->
+                    repo.setPartnerMode(true, partner.id, activeId)
+                }
+            } else {
+                repo.setPartnerMode(true)
+            }
+        }
         binding.btnCompanionQr.setOnClickListener {
             showDialogOnce("qr") { CompanionQrDialog() }
         }
@@ -1969,7 +1981,7 @@ class MainActivity : AppCompatActivity() {
         if (ui.users.size > 2) {
             val user = ui.users.firstOrNull { it.id == ui.activeUser?.id } ?: ui.users.first()
             container.addView(profilePill(user, user.id == ui.activeUser?.id, isTrigger = true) { anchor ->
-                showProfileMenu(anchor, ui)
+                showProfileMenu(anchor, ui.users, ui.activeUser?.id) { app.repository.switchUser(it.id) }
             })
         } else {
             ui.users.forEach { user ->
@@ -2032,7 +2044,7 @@ class MainActivity : AppCompatActivity() {
         }.also { PressFeedback.attachSingle(it) }
     }
 
-    private fun showProfileMenu(anchor: View, ui: KioskUiState) {
+    private fun showProfileMenu(anchor: View, users: List<User>, activeId: String?, onSelect: (User) -> Unit) {
         val repo = app.repository
         if (repo.uiStateFlow.value.authRequired || repo.isWeightCurrentlyEngaged()) return
         val density = resources.displayMetrics.density
@@ -2043,10 +2055,10 @@ class MainActivity : AppCompatActivity() {
         }
         val scroll = ScrollView(this).apply { addView(rows) }
         val popup = PopupWindow(scroll, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, true)
-        ui.users.forEach { user ->
-            val row = profilePill(user, user.id == ui.activeUser?.id) {
+        users.forEach { user ->
+            val row = profilePill(user, user.id == activeId) {
                 popup.dismiss()
-                if (!repo.isWeightCurrentlyEngaged()) repo.switchUser(user.id)
+                if (!repo.isWeightCurrentlyEngaged()) onSelect(user)
             }
             rows.addView(row, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48)).apply {
                 topMargin = dp(4)

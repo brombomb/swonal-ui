@@ -104,6 +104,14 @@ class LocalWorkoutEngine(
 
     @Volatile
     private var sessionState = SharedSessionState()
+    // Stopping and re-enabling even the same roster revokes the old pair's pending loads.
+    private var pairRevision = 0L
+    internal fun workInRevision(): Long? = synchronized(stateLock) {
+        pairRevision.takeIf { sessionState.partnerModeEnabled }
+    }
+
+    // Under stateLock, the removed lifter whose replacement was selected without a handoff.
+    private var fallbackFromUserId: String? = null
 
     private val _sessionStateFlow = MutableStateFlow(SharedSessionState())
     val sessionStateFlow: StateFlow<SharedSessionState> = _sessionStateFlow.asStateFlow()
@@ -178,25 +186,39 @@ class LocalWorkoutEngine(
         // were made: a slow update can't publish its older state over a newer one (e.g. an old
         // session's completion over a new routine's session). Setting a StateFlow never blocks.
         synchronized(stateLock) {
-            sessionState = sessionState.transform()
+            val next = sessionState.transform()
+            if (next.partnerModeEnabled != sessionState.partnerModeEnabled || next.partnerUserIds != sessionState.partnerUserIds) {
+                pairRevision++
+            }
+            sessionState = next
             beforeSessionStatePublishForTest?.invoke()
             _sessionStateFlow.value = sessionState
             sessionState
         }
 
     suspend fun getAppState(daemonConnected: Boolean): AppStateResponse {
+        val beforeRead = getSessionState()
         val users = db.listUsers()
+        val liveIds = users.mapTo(mutableSetOf()) { it.id }
+        val missingPartners = beforeRead.partnerUserIds.filterNot(liveIds::contains)
+        val state = if (missingPartners.isEmpty() && beforeRead.activeUserId in liveIds) {
+            getSessionState()
+        } else {
+            updateSessionState {
+                // A sync pull can remove profiles without calling deleteUser. Reconcile the roster
+                // before selecting a fallback, even if the active lifter survived the pull.
+                val roster = if (partnerUserIds.any { it in missingPartners }) {
+                    copy(partnerModeEnabled = false, partnerUserIds = emptyList(), activePartnerIndex = 0)
+                } else this
+                if (activeUserId == beforeRead.activeUserId && activeUserId !in liveIds) {
+                    roster.withActiveUser(users.firstOrNull()?.id.orEmpty(), fallback = true)
+                } else roster
+            }
+        }
         val exercises = db.listExercises()
         val templates = db.listTemplates()
-        val state = getSessionState()
-        val validActive = if (users.any { it.id == state.activeUserId }) {
-            state
-        } else {
-            val fallback = users.firstOrNull()?.id.orEmpty()
-            updateSessionState { copy(activeUserId = fallback) }
-        }
         return AppStateResponse(
-            sessionState = validActive,
+            sessionState = state,
             daemonConnected = daemonConnected,
             users = users,
             exercises = exercises,
@@ -223,8 +245,7 @@ class LocalWorkoutEngine(
      */
     fun activateUser(user: User): SharedSessionState =
         updateSessionState {
-            val idx = partnerUserIds.indexOf(user.id).let { if (it >= 0) it else 0 }
-            copy(activeUserId = user.id, activePartnerIndex = idx)
+            withActiveUser(user.id)
         }
 
     /**
@@ -250,9 +271,14 @@ class LocalWorkoutEngine(
         }
     }
 
-    private fun SharedSessionState.withActiveUser(userId: String): SharedSessionState {
-        val idx = partnerUserIds.indexOf(userId).let { if (it >= 0) it else 0 }
-        return copy(activeUserId = userId, activePartnerIndex = idx)
+    private fun SharedSessionState.withActiveUser(userId: String, fallback: Boolean = false): SharedSessionState {
+        fallbackFromUserId = if (fallback) activeUserId else null
+        val index = partnerUserIds.indexOf(userId)
+        return copy(
+            activeUserId = userId,
+            activePartnerIndex = index.coerceAtLeast(0),
+            partnerModeEnabled = partnerModeEnabled && index >= 0
+        )
     }
 
     /**
@@ -268,14 +294,35 @@ class LocalWorkoutEngine(
             }
         }
 
-    fun setPartnerMode(enabled: Boolean, partnerUserIds: List<String>? = null): SharedSessionState {
+    fun setPartnerMode(
+        enabled: Boolean,
+        partnerUserIds: List<String>? = null,
+        displayedLifterId: String? = null,
+        expectedState: SharedSessionState? = null
+    ): SharedSessionState {
         return updateSessionState {
+            if (expectedState != null && this !== expectedState) return@updateSessionState this
             val ids = if (!partnerUserIds.isNullOrEmpty()) partnerUserIds else this.partnerUserIds
+            val lifterId = displayedLifterId ?: activeUserId
+            if (enabled || lifterId != activeUserId) fallbackFromUserId = null
             copy(
+                activeUserId = lifterId,
                 partnerModeEnabled = enabled && ids.size >= 2,
-                partnerUserIds = ids
+                partnerUserIds = ids,
+                activePartnerIndex = ids.indexOf(lifterId).coerceAtLeast(0)
             )
         }
+    }
+
+    /** Mirror the confirmed participants while keeping the local workout, exercise and timer. */
+    fun applyServerWorkIn(state: SharedSessionState): SharedSessionState = updateSessionState {
+        if (state.partnerModeEnabled || state.activeUserId != activeUserId) fallbackFromUserId = null
+        copy(
+            activeUserId = state.activeUserId.ifBlank { activeUserId },
+            partnerModeEnabled = state.partnerModeEnabled,
+            partnerUserIds = state.partnerUserIds,
+            activePartnerIndex = state.activePartnerIndex
+        )
     }
 
     fun setRestTimer(endsAtMs: Long?): SharedSessionState {
@@ -366,10 +413,17 @@ class LocalWorkoutEngine(
 
     suspend fun deleteUser(userId: String): Boolean {
         val deleted = db.deleteUser(userId)
-        if (deleted && getSessionState().activeUserId == userId) {
+        if (!deleted) return false
+        updateSessionState {
+            if (userId in partnerUserIds) {
+                copy(partnerModeEnabled = false, partnerUserIds = partnerUserIds - userId, activePartnerIndex = 0)
+            } else this
+        }
+        if (getSessionState().activeUserId == userId) {
             val next = db.listUsers().firstOrNull()
             if (next != null) {
-                setActiveUser(next.id)
+                updateSessionState { if (activeUserId == userId) withActiveUser(next.id, fallback = true) else this }
+                persistCurrentActiveUser()
             }
         }
         return deleted
@@ -667,8 +721,7 @@ class LocalWorkoutEngine(
         activeWorkoutGuard.activating {
             updateSessionState {
                 val user = prepared.user ?: return@updateSessionState copy(activeSessionId = prepared.session.id)
-                val idx = partnerUserIds.indexOf(user.id).let { if (it >= 0) it else 0 }
-                copy(activeUserId = user.id, activePartnerIndex = idx, activeSessionId = prepared.session.id)
+                withActiveUser(user.id).copy(activeSessionId = prepared.session.id)
             }
         }
 
@@ -769,7 +822,7 @@ class LocalWorkoutEngine(
         val safeReps = repsCompleted.coerceIn(0, 500)
         val volumeLb = round(safeWeight * safeReps * 10.0) / 10.0
         val oneRepMaxEst = Units.estimateEpley1Rm(safeWeight, safeReps)
-        val state = getSessionState()
+        val (state, revision) = withSessionStateLocked { it to workInRevision() }
         // An explicit lifter must be a live profile (the session owner included), as on the server.
         // Without one, the active lifter applies only to the active session, and only while it is
         // a live profile (Work In can rotate to a partner deleted since); otherwise the set belongs
@@ -829,12 +882,15 @@ class LocalWorkoutEngine(
             // Read and rotated in one step under stateLock (nothing here suspends): only from the
             // lifter who logged, on the logged session. A lifter picked while the set saved (or
             // another session made active) stays, as on server-app.
-            var workIn = false
+            var keepCurrentReps = false
             var rotatedTo: String? = null
             updateSessionState {
-                workIn = partnerModeEnabled && partnerUserIds.size >= 2
-                if (workIn && activeUserId == effectiveUserId && activeSessionId == sessionId) {
+                val workIn = partnerModeEnabled && partnerUserIds.size >= 2
+                keepCurrentReps = workIn || (state.partnerModeEnabled && activeUserId != effectiveUserId &&
+                    fallbackFromUserId != effectiveUserId)
+                if (workIn && revision == pairRevision && activeUserId == effectiveUserId && activeSessionId == sessionId) {
                     val nextIdx = (activePartnerIndex + 1) % partnerUserIds.size
+                    fallbackFromUserId = null
                     rotatedTo = partnerUserIds[nextIdx]
                     copy(activePartnerIndex = nextIdx, activeUserId = partnerUserIds[nextIdx])
                 } else this
@@ -843,7 +899,7 @@ class LocalWorkoutEngine(
             if (nextUserId == null) {
                 // Not Work-In: the set ends here. Work-In with another lifter picked meanwhile:
                 // nothing changes, their set and weight are theirs.
-                if (!workIn) resetReps()
+                if (!keepCurrentReps) resetReps()
             } else {
                 // Ends the logged set right after the rotation, before anything suspends.
                 resetReps()
@@ -852,8 +908,9 @@ class LocalWorkoutEngine(
                 beforeWorkInPartnerWeightForTest?.invoke()
                 val partnerTargetLb = partnerTargetLb(nextUserId, exerciseId, safeWeight, mode, modifierPct, rememberedPartnerWeightLb)
                 val setLifterWeight = daemonSetLifterWeight
-                if (setLifterWeight != null) setLifterWeight(nextUserId, partnerTargetLb, mode, modifierPct, partnerWeightStillValid)
-                else daemonSetWeight(partnerTargetLb, mode, modifierPct)
+                val stillValid = { workInRevision() == revision && partnerWeightStillValid() }
+                if (setLifterWeight != null) setLifterWeight(nextUserId, partnerTargetLb, mode, modifierPct, stillValid)
+                else if (stillValid()) daemonSetWeight(partnerTargetLb, mode, modifierPct)
                 rotation = PartnerRotation(nextUserId, partnerTargetLb)
             }
         }

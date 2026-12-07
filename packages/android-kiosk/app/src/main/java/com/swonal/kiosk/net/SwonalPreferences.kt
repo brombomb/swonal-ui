@@ -128,6 +128,14 @@ class SwonalPreferences(context: Context) {
             }
         }
 
+    fun hasPendingWorkInStop(server: String): Boolean = prefs.getBoolean("workInStop:$server", false)
+
+    fun setPendingWorkInStop(server: String, pending: Boolean) {
+        val editor = prefs.edit()
+        if (pending) editor.putBoolean("workInStop:$server", true) else editor.remove("workInStop:$server")
+        editor.apply()
+    }
+
     /** Local web host URL for in-app GeckoView and Companion links. */
     val localWebBaseUrl: String
         get() = "http://127.0.0.1:$embeddedPort"

@@ -405,14 +405,12 @@ const PUBLIC_USER_SELECT = {
           data: { deletedAt: now },
         }),
       ]);
+      const deletingWorkInLifter = sessionCoordinator.getState().partnerModeEnabled;
+      sessionCoordinator.removeWorkInParticipant(req.params.id);
       if (sessionCoordinator.getState().activeUserId === req.params.id) {
-        const nextUser = await prisma.user.findFirst({
-          where: { deletedAt: null },
-          orderBy: { createdAt: 'asc' },
+        await sessionCoordinator.selectFallbackIfMissing(prisma, () => {
+          if (deletingWorkInLifter) bridge.sendToDaemon({ type: 'reset_reps' });
         });
-        if (nextUser) {
-          sessionCoordinator.setActiveUser(nextUser.id);
-        }
       }
       bridge.broadcastToClients({ type: 'users_updated' });
       res.json({ ok: true });
@@ -1093,6 +1091,8 @@ const PUBLIC_USER_SELECT = {
         rotationState.activeSessionId === session.id &&
         effectiveUserId === rotationState.activeUserId
       ) {
+        // End the outgoing set before the load lookup yields to the next lifter.
+        bridge.sendToDaemon({ type: 'reset_reps' });
         const nextState = sessionCoordinator.rotatePartner();
         // This rotation supersedes any older one's weight, held or still being looked up.
         const rotationToken = rotationWeightHold.beginRotation();
@@ -1102,6 +1102,7 @@ const PUBLIC_USER_SELECT = {
         const rotationScope = {
           userId: nextState.activeUserId ?? null,
           sessionId: nextState.activeSessionId ?? null,
+          partnerUserIds: nextState.partnerUserIds,
         };
         // A client's set_weight forwarded to the daemon during the lookup is newer than this rotation's weight.
         const otherSetWeightsAtRotation = rotationWeightHold.otherSetWeightRevision();
@@ -1139,13 +1140,16 @@ const PUBLIC_USER_SELECT = {
           (stateNow.activeUserId ?? null) === rotationScope.userId &&
           (stateNow.activeSessionId ?? null) === rotationScope.sessionId &&
           rotationWeightHold.isLatestRotation(rotationToken);
-        if (!stillThisRotation || rotationWeightHold.otherSetWeightRevision() !== otherSetWeightsAtRotation) {
+        if (!stateNow.partnerModeEnabled || stateNow.partnerUserIds !== rotationScope.partnerUserIds) {
+          // The pair ended during the lookup. Its weight and announcement are no longer due.
+          // The handoff already happened. The outgoing client's next step no longer owns the motor.
+          partnerRotationSuperseded = true;
+        } else if (!stillThisRotation || rotationWeightHold.otherSetWeightRevision() !== otherSetWeightsAtRotation) {
           // The active lifter or session changed during the lookup, a client set a weight meanwhile, or a newer
           // rotation began: this weight is no longer the active lifter's (or is older than the client's or the
           // newer rotation's, even if the lifter and session match again), so it isn't sent (or held), and whatever
           // changed it owns the weight and any held one. The rotation itself stands (it was made above), so the
           // response still says so, and the logging client loads no next step over that weight.
-          bridge.sendToDaemon({ type: 'reset_reps' });
           partnerRotationSuperseded = true;
           if (stillThisRotation) {
             // Only a client's set_weight came in between: the partner is still the active lifter of this
@@ -1168,7 +1172,6 @@ const PUBLIC_USER_SELECT = {
           } else {
             rotationWeightHold.unsentRotation();
           }
-          bridge.sendToDaemon({ type: 'reset_reps' });
 
           partnerRotation = {
             rotatedToUserId: nextUserId,
@@ -1177,8 +1180,10 @@ const PUBLIC_USER_SELECT = {
           announceRotation();
         }
       } else {
-        bridge.sendToDaemon({ type: 'reset_reps' });
-        partnerTurnHeld = rotationState.partnerModeEnabled && rotationState.partnerUserIds.length >= 2;
+        const handoff = sessionCoordinator.workInHandoffSince(activeState);
+        if (handoff.resetReps) bridge.sendToDaemon({ type: 'reset_reps' });
+        partnerTurnHeld = handoff.holdNextLoad ||
+          (rotationState.partnerModeEnabled && rotationState.partnerUserIds.length >= 2);
       }
 
       bridge.broadcastToClients({
