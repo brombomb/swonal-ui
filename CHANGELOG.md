@@ -2,6 +2,28 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.23.0](https://github.com/brombomb/swonal-ui/compare/v2.22.0...v2.23.0) (2026-12-07)
+
+
+### New Features
+
+* **daemon,kiosk,server-app:** add opt-in experimental Tonal V1 firmware ROM resistance modes ([#128](https://github.com/brombomb/swonal-ui/issues/128)) ([b6978ee](https://github.com/brombomb/swonal-ui/commit/b6978ee62e9cb46b6dc08aaef71c5d5f38a1839c))
+* group household profiles in a dropdown ([#193](https://github.com/brombomb/swonal-ui/issues/193)) ([e8a5d76](https://github.com/brombomb/swonal-ui/commit/e8a5d76908f9e9bf14eff81397b312e358bc4af3))
+* **kiosk,server-app,wear:** add wearable heart rate monitoring, Pixel Watch 5 Wear OS companion, and Google Health Connect ([#160](https://github.com/brombomb/swonal-ui/issues/160)) ([9072cbf](https://github.com/brombomb/swonal-ui/commit/9072cbffc1fd43a2c534cacf88b00d1c2c9232ed))
+* **kiosk:** award celebration design for the PR overlay ([#203](https://github.com/brombomb/swonal-ui/issues/203)) ([20b6bba](https://github.com/brombomb/swonal-ui/commit/20b6bba68798537eb863bffc240af397d5ddbbd7))
+* **kiosk:** History Summary opens on the last 7 days, with 7/30-day windows ([#201](https://github.com/brombomb/swonal-ui/issues/201)) ([dd3ba36](https://github.com/brombomb/swonal-ui/commit/dd3ba36b4f4364dbf23986e6f236fb6a8cab65ae))
+* **kiosk:** make the new History the only History; open it on Summary (History PR 16) ([#200](https://github.com/brombomb/swonal-ui/issues/200)) ([ee9e00c](https://github.com/brombomb/swonal-ui/commit/ee9e00c4e3f0cb92b9640208d7ecb9b45e9ab94e))
+* **kiosk:** per-profile rest timer settings (On/Off and Default Rest) ([#191](https://github.com/brombomb/swonal-ui/issues/191)) ([e374122](https://github.com/brombomb/swonal-ui/commit/e37412287f8281daf7ff0554cc3f50adecc64354))
+* **kiosk:** weekly streak flame on the active lifter's pill ([#204](https://github.com/brombomb/swonal-ui/issues/204)) ([62096ed](https://github.com/brombomb/swonal-ui/commit/62096edc8aac9ac73dddb93081296da15eb1a63a))
+
+
+### Bug Fixes
+
+* **kiosk:** enable StreakFlame unconditionally after PR [#200](https://github.com/brombomb/swonal-ui/issues/200) removed tryNewHistory ([cfec4eb](https://github.com/brombomb/swonal-ui/commit/cfec4eb22569bd6592a5516bf9821aa0e7a59519))
+* **kiosk:** PR celebration review fixes that [#184](https://github.com/brombomb/swonal-ui/issues/184) left out ([#178](https://github.com/brombomb/swonal-ui/issues/178)) ([b72b893](https://github.com/brombomb/swonal-ui/commit/b72b8930e82c3f62d4269600a98e163135f7aacb))
+* **kiosk:** read the Lifetime tab's numbers under one database lock ([#187](https://github.com/brombomb/swonal-ui/issues/187)) ([89db9e0](https://github.com/brombomb/swonal-ui/commit/89db9e01cdfd577cec0d763a41fbd379debd5a71))
+* **work-in:** let lifters choose their partner ([#195](https://github.com/brombomb/swonal-ui/issues/195)) ([004fb70](https://github.com/brombomb/swonal-ui/commit/004fb703771d4b18d177c41839b02781b4947222))
+
 ## [2.22.0](https://github.com/brombomb/swonal-ui/compare/v2.21.0...v2.22.0) (2026-12-07)
 
 

@@ -118,8 +118,7 @@ function AuthenticatedApp({ onAuthLock }: { onAuthLock: () => void }) {
     return () => window.removeEventListener('resize', updateScale);
   }, [isCompanion, isSettings, isAdmin, isHistory]);
 
-  const showBootstrapGate =
-    (isHistory || isAdmin || isSettings) && shouldShowBootstrapScreen(swonal.bootstrapState);
+  const showBootstrapGate = shouldShowBootstrapScreen(swonal.bootstrapState);
 
   let content: React.ReactNode;
   if (showBootstrapGate) {
@@ -130,7 +129,7 @@ function AuthenticatedApp({ onAuthLock }: { onAuthLock: () => void }) {
     content = <AdminView swonal={swonal} />;
   } else if (isSettings) {
     content = <SettingsView swonal={swonal} onAuthLock={onAuthLock} />;
-  } else if (isCompanion) {
+  } else if (isCompanion || swonal.isSyncHub) {
     content = <CompanionView swonal={swonal} />;
   } else {
     content = (
