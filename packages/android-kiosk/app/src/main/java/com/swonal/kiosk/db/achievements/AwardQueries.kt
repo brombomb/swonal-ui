@@ -132,7 +132,9 @@ suspend fun SwonalDatabase.awardsFor(userId: String, nowMs: Long, tz: TimeZone):
     val read = withDb { c ->
         val started = System.nanoTime()
         PrLog.replayMarkedUnlocked(c)
-        val lifter = readLifterUnlocked(c, userId, exercisesUnlocked(c))
+        val exercises = exercisesUnlocked(c)
+        beforeAwardLifterReadForTest?.invoke()
+        val lifter = readLifterUnlocked(c, userId, exercises)
         afterAwardReadsForTest?.invoke()
         Timed(lifter, System.nanoTime() - started)
     }
