@@ -14,8 +14,12 @@ import java.io.File
  */
 class PrCelebrationOverlaySourceTest {
 
-    private val src = File("src/main/java/com/swonal/kiosk/ui/history/PrCelebrationOverlay.kt").readText()
-    private val modelSrc = File("src/main/java/com/swonal/kiosk/ui/history/PrCelebration.kt").readText()
+    private val src = source("PrCelebrationOverlay.kt")
+    private val modelSrc = source("PrCelebration.kt")
+
+    /** A source with LF line ends, so the matching below holds on a CRLF (Windows autocrlf) checkout too. */
+    private fun source(name: String): String =
+        File("src/main/java/com/swonal/kiosk/ui/history/$name").readText().replace("\r\n", "\n")
 
     /** The body of `fun <name>(`: its `{ ... }` block, or the expression after `=` up to the blank line. */
     private fun body(name: String, src: String = this.src): String {
