@@ -147,9 +147,16 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
     toggleFavoritePlaylist,
     refreshMusicNow,
     refreshBootstrap,
+    isSyncHub,
   } = swonal;
 
-  const [tab, setTab] = useState<CompanionTab>('remote');
+  const [tab, setTab] = useState<CompanionTab>(() => (isSyncHub ? 'history' : 'remote'));
+
+  useEffect(() => {
+    if (isSyncHub && tab === 'remote') {
+      setTab('history');
+    }
+  }, [isSyncHub, tab]);
   const [selectedRpe, setSelectedRpe] = useState<number>(8);
   const [toast, setToast] = useState<string | null>(null);
   const [holdingEngage, setHoldingEngage] = useState(false);
@@ -1000,32 +1007,36 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
           )}
 
           <div className="flex items-center gap-1.5 shrink-0">
-            <WorkInControl
-              users={users}
-              activeUser={activeUser}
-              sessionState={sessionState}
-              weightEnabled={telemetry.weight_enabled}
-              accentTextColor={accentTextColor}
-              onChange={togglePartnerMode}
-              compact
-            />
-            <button
-              type="button"
-              onClick={() => {
-                void refreshMusicNow();
-                musicDialogRef.current?.showModal();
-              }}
-              title="Spotify Playlists & Tonal Speakers"
-              aria-label="Open Music & Speakers"
-              className="elevated-pill px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1"
-            >
-              <Music size={14} style={{ color: 'var(--accent-ink)' }} />
-              <span>Music</span>
-            </button>
+            {!isSyncHub && (
+              <>
+                <WorkInControl
+                  users={users}
+                  activeUser={activeUser}
+                  sessionState={sessionState}
+                  weightEnabled={telemetry.weight_enabled}
+                  accentTextColor={accentTextColor}
+                  onChange={togglePartnerMode}
+                  compact
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    void refreshMusicNow();
+                    musicDialogRef.current?.showModal();
+                  }}
+                  title="Spotify Playlists & Tonal Speakers"
+                  aria-label="Open Music & Speakers"
+                  className="elevated-pill px-2.5 py-1.5 rounded-xl text-xs font-bold flex items-center gap-1"
+                >
+                  <Music size={14} style={{ color: 'var(--accent-ink)' }} />
+                  <span>Music</span>
+                </button>
+              </>
+            )}
             <a
               href="/settings"
-              title="Application Settings"
-              aria-label="Application Settings"
+              title={isSyncHub ? 'Server Settings' : 'Application Settings'}
+              aria-label={isSyncHub ? 'Server Settings' : 'Application Settings'}
               className="elevated-pill p-1.5 rounded-xl flex items-center justify-center hover:opacity-90"
             >
               <Settings size={15} style={{ color: 'var(--accent-ink)' }} />
@@ -1084,14 +1095,29 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
               </span>
             )}
             <span
-              className="elevated-pill p-2 rounded-xl flex items-center justify-center"
-              title={daemonConnected ? 'Connected to Tonal' : 'Daemon waiting'}
+              className="elevated-pill px-2 py-1.5 rounded-xl flex items-center justify-center gap-1.5 text-[10px] font-bold"
+              title={
+                isSyncHub
+                  ? wsConnected
+                    ? 'Sync & MCP Hub Online'
+                    : 'Reconnecting to Sync Hub...'
+                  : daemonConnected
+                    ? 'Connected to Tonal'
+                    : 'Daemon waiting'
+              }
             >
               <span
-                className={`w-2.5 h-2.5 rounded-full ${
-                  wsConnected && daemonConnected ? 'bg-emerald-400' : 'bg-amber-400'
+                className={`w-2 h-2 rounded-full ${
+                  isSyncHub
+                    ? wsConnected
+                      ? 'bg-emerald-400'
+                      : 'bg-amber-400'
+                    : wsConnected && daemonConnected
+                      ? 'bg-emerald-400'
+                      : 'bg-amber-400'
                 }`}
               />
+              {isSyncHub && <span className="hidden sm:inline opacity-80">Sync Hub</span>}
             </span>
           </div>
         </div>
@@ -1156,7 +1182,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
               aria-live="polite"
               className="surface-card rounded-3xl p-6 text-center space-y-4 mt-4"
             >
-              {telemetry.weight_enabled ? (
+              {!isSyncHub && telemetry.weight_enabled ? (
                 <button
                   type="button"
                   onClick={() => setWeightEnabled(false)}
@@ -1219,7 +1245,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
             </section>
           ) : null}
 
-          {!showInitialBootstrapState && tab === 'remote' && (
+          {!showInitialBootstrapState && !isSyncHub && tab === 'remote' && (
           <>
             {/* Live Telemetry & Big Weight Toggle Card */}
             <section className="surface-card rounded-3xl p-5 space-y-5">
@@ -1998,7 +2024,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
                           style={{ backgroundColor: 'var(--accent-primary)' }}
                         >
                           <Send size={13} />
-                          <span>Send to Tonal</span>
+                          <span>{isSyncHub ? 'Queue for Kiosk' : 'Send to Tonal'}</span>
                         </button>
                         <button
                           type="button"
@@ -2836,17 +2862,19 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
         className="companion-bottom-nav relative z-20 shrink-0 border-t"
         style={{ borderColor: 'var(--border-subtle)', backgroundColor: 'var(--bg-surface-solid)' }}
       >
-        <div className="max-w-lg mx-auto grid grid-cols-4 h-[4.25rem]">
-          <button
-            type="button"
-            onClick={() => selectTab('remote')}
-            aria-current={tab === 'remote' ? 'page' : undefined}
-            className="flex flex-col items-center justify-center gap-1 text-xs font-bold"
-            style={{ color: tab === 'remote' ? 'var(--accent-primary)' : 'var(--text-muted)' }}
-          >
-            <Radio size={20} />
-            <span>Remote</span>
-          </button>
+        <div className={`max-w-lg mx-auto grid ${isSyncHub ? 'grid-cols-3' : 'grid-cols-4'} h-[4.25rem]`}>
+          {!isSyncHub && (
+            <button
+              type="button"
+              onClick={() => selectTab('remote')}
+              aria-current={tab === 'remote' ? 'page' : undefined}
+              className="flex flex-col items-center justify-center gap-1 text-xs font-bold"
+              style={{ color: tab === 'remote' ? 'var(--accent-primary)' : 'var(--text-muted)' }}
+            >
+              <Radio size={20} />
+              <span>Remote</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => selectTab('history')}
@@ -2875,7 +2903,7 @@ export const CompanionView: React.FC<{ swonal: SwonalHookReturn }> = ({ swonal }
             style={{ color: tab === 'builder' ? 'var(--accent-primary)' : 'var(--text-muted)' }}
           >
             <Dumbbell size={20} />
-            <span>Builder</span>
+            <span>{isSyncHub ? 'Workouts' : 'Builder'}</span>
           </button>
         </div>
       </nav>

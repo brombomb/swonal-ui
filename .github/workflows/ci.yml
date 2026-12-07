@@ -69,7 +69,7 @@ jobs:
             printf '%s\n' "$CHANGED" | grep -qE "$1"
           }
 
-          if has_match '^(packages/server-app/|packages/catalog/|\.github/workflows/ci\.yml$)'; then
+          if has_match '^(packages/server-app/|packages/catalog/|docker-compose(\.server)?\.yml$|\.github/workflows/ci\.yml$)'; then
             echo "server_app=true" >> "$GITHUB_OUTPUT"
           else
             echo "server_app=false" >> "$GITHUB_OUTPUT"
@@ -144,6 +144,60 @@ jobs:
           DATABASE_URL: file:./data/swonal.db
           SWONAL_SKIP_DOTENV: '1'
         run: npm test
+
+  server-docker:
+    name: Server / MCP Docker Image (Build & Smoke Test)
+    needs: changes
+    if: needs.changes.outputs.server_app == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v7
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build Server / MCP Docker Image
+        uses: docker/build-push-action@v6
+        with:
+          context: packages/server-app
+          file: packages/server-app/Dockerfile
+          build-contexts: |
+            catalog=packages/catalog
+          load: true
+          push: false
+          tags: swonal-server:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Smoke Test Container Health & MCP Endpoints
+        run: |
+          docker run -d --name swonal-server-ci -p 127.0.0.1:3000:3000 swonal-server:ci
+          trap 'docker logs swonal-server-ci || true; docker rm -f swonal-server-ci || true' EXIT
+
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/api/health | grep -q '"status":"ok"'; then
+              echo "Health endpoint is ready."
+              break
+            fi
+            if [ "$i" -eq 30 ]; then
+              echo "ERROR: Container did not become healthy in time."
+              exit 1
+            fi
+            sleep 1
+          done
+
+          # Verify Streamable HTTP MCP endpoint (/mcp) responds to initialize handshake
+          MCP_STATUS=$(curl -sS -o /tmp/mcp-init.json -w '%{http_code}' \
+            -X POST http://127.0.0.1:3000/mcp \
+            -H 'Content-Type: application/json' \
+            -H 'Accept: application/json, text/event-stream' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"ci-smoke","version":"1.0.0"}}}')
+          echo "MCP /mcp initialize HTTP status: $MCP_STATUS"
+          cat /tmp/mcp-init.json
+          echo
+          test "$MCP_STATUS" -eq 200
+          grep -q '"serverInfo"' /tmp/mcp-init.json
 
   tonal-daemon:
     name: Tonal Daemon (Lint & Safety Tests)
@@ -264,7 +318,7 @@ jobs:
 
   ci-gate:
     name: CI Gate
-    needs: [changes, server-app, tonal-daemon, android-kiosk, wear-companion, scripts]
+    needs: [changes, server-app, server-docker, tonal-daemon, android-kiosk, wear-companion, scripts]
     if: always()
     runs-on: ubuntu-latest
     steps:
@@ -286,6 +340,7 @@ jobs:
           fi
 
           check_result "server-app" "${{ needs.server-app.result }}"
+          check_result "server-docker" "${{ needs.server-docker.result }}"
           check_result "tonal-daemon" "${{ needs.tonal-daemon.result }}"
           check_result "android-kiosk" "${{ needs.android-kiosk.result }}"
           check_result "wear-companion" "${{ needs.wear-companion.result }}"

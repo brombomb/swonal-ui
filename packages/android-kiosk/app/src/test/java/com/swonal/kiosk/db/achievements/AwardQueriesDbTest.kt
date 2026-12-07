@@ -12,6 +12,7 @@ import com.swonal.kiosk.db.history.deleteHistorySet
 import com.swonal.kiosk.db.history.deleteHistoryWorkout
 import com.swonal.kiosk.db.history.historyWeeklyStreak
 import com.swonal.kiosk.db.history.undoHistoryEdit
+import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.history.HistoryCalendar
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.util.IsoTime
@@ -521,6 +522,69 @@ class AwardQueriesDbTest {
         assertEquals(2, awards(taylor, now).partnerWorkouts)
         // The workout's lifters agree: Taylor is listed in w1.
         assertEquals(listOf(alex, taylor), db.awardsEarnedInWorkout("w1", now, ny).map { it.userId })
+    }
+
+    @Test
+    fun `another lifter's history never changes a lifter's awards, and sets in someone else's workout still count`() = runBlocking {
+        val now = at("2026-11-20 12:00")
+        // Taylor owns no workout: their only set is in Alex's w1.
+        session("w1", at("2026-11-02 09:00")); rawSet("a1", "w1", at("2026-11-02 09:05"))
+        rawSet("t1", "w1", at("2026-11-02 09:10"), exercise = row, lifter = taylor)
+        // A set with no lifter is the owner's.
+        session("w2", at("2026-11-04 09:00")); rawSet("n1", "w2", at("2026-11-04 09:05"), lifter = null)
+        rebuildPrLog()
+
+        suspend fun read() = Triple(
+            db.withDb { c -> listOf(alex, taylor).map { awardWorkoutsUnlocked(c, it, exercisesUnlocked(c)) } },
+            listOf(awards(alex, now), awards(taylor, now)),
+            db.awardsEarnedInWorkout("w1", now, ny)
+        )
+        val before = read()
+        val (alexWorkouts, taylorWorkouts) = before.first
+        assertEquals(listOf("w1" to 1, "w2" to 1), alexWorkouts.map { it.sessionId to it.sets })
+        assertEquals(listOf("w1" to 1), taylorWorkouts.map { it.sessionId to it.sets })
+        assertEquals(setOf(row), taylorWorkouts.single().exerciseIds)
+        assertEquals(listOf(Triple(AwardId.WORKOUTS, 1, "w1")), earned(before.second[1]))
+
+        // Sam: 300 workouts of 4 sets (every other set with no lifter, so Sam's as owner), one deleted.
+        exec(
+            """
+            WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 299)
+            INSERT INTO workout_sessions(id, user_id, started_at, updated_at_ms)
+            SELECT 'sam-' || i, '$sam', strftime('%Y-%m-%dT%H:%M:%fZ', '2026-06-01T13:00:00Z', '+' || i || ' hours'), 0 FROM n
+            """.trimIndent()
+        )
+        exec(
+            """
+            WITH RECURSIVE k(j) AS (SELECT 0 UNION ALL SELECT j + 1 FROM k WHERE j < 3)
+            INSERT INTO set_logs(id, session_id, exercise_id, set_number, mode, weight_lb, reps_completed, volume_lb, timestamp, updated_at_ms, user_id)
+            SELECT ws.id || '-' || j, ws.id, CASE WHEN j % 2 = 0 THEN '$press' ELSE '$row' END, j + 1, 'standard',
+                   60 + j, 10, (60 + j) * 10, ws.started_at, 0, CASE WHEN j % 2 = 0 THEN '$sam' END
+            FROM workout_sessions ws, k WHERE ws.user_id = '$sam'
+            """.trimIndent()
+        )
+        exec("UPDATE workout_sessions SET deleted_at_ms = 1 WHERE id = 'sam-0'")
+        rebuildPrLog()
+        assertEquals(299, db.withDb { c -> awardWorkoutsUnlocked(c, sam, exercisesUnlocked(c)) }.size)
+
+        assertEquals(before, read())
+    }
+
+    @Test
+    fun `the workouts read reaches only the lifter's workouts, through indexes`() = runBlocking {
+        val plan = db.withDb { c ->
+            c.prepare("EXPLAIN QUERY PLAN $AWARD_WORKOUTS_SQL").useStmt { s ->
+                s.bindText(1, alex)
+                val out = ArrayList<Pair<Long, String>>()
+                while (s.step()) out += s.getLong(1) to s.getText(3)
+                out
+            }
+        }
+        // The one scan is of the materialized live_ws itself; workout_sessions and set_logs are only searched.
+        assertEquals(listOf(0L to "SCAN ws"), plan.filter { it.second.startsWith("SCAN") }, plan.toString())
+        assertTrue(plan.any { it.second.startsWith("SEARCH workout_sessions USING INDEX idx_sessions_user_started") }, plan.toString())
+        assertTrue(plan.any { it.second.startsWith("SEARCH set_logs USING INDEX idx_setlogs_user_") }, plan.toString())
+        assertTrue(plan.any { it.second.startsWith("SEARCH sl USING INDEX idx_setlogs_session") }, plan.toString())
     }
 
     @Test
