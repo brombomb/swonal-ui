@@ -31,6 +31,18 @@ class RepAdjustPolicyTest {
     }
 
     @Test
+    fun `a weight-off auto-log in flight for the set - neither, weight on or off`() {
+        assertEquals(
+            Buttons(minus = false, plus = false),
+            RepAdjustPolicy.buttons(locked = false, weightOn = false, setReps = 5, held = true, releaseLogPending = true)
+        )
+        assertEquals(
+            Buttons(minus = false, plus = false),
+            RepAdjustPolicy.buttons(locked = false, weightOn = true, setReps = 5, held = true, releaseLogPending = true)
+        )
+    }
+
+    @Test
     fun `+1 stops at the most a set can log`() {
         assertEquals(
             Buttons(minus = true, plus = false),

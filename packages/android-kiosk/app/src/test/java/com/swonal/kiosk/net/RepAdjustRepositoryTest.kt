@@ -27,6 +27,7 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import okhttp3.mockwebserver.RecordedRequest
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -274,6 +275,51 @@ class RepAdjustRepositoryTest {
         // Logged: the next set starts at 0 with no correction.
         withTimeout(5_000) { while (repo.setRepCountFlow.value != 0) delay(20) }
         assertEquals(0, repo.setRepAdjustmentFlow.value)
+        // The release log is done: −1 / +1 are no longer held off by it.
+        withTimeout(5_000) { while (repo.setRepReleaseLogPendingFlow.value) delay(20) }
+    }
+
+    @Test
+    fun `a tap while the weight-off auto-log waits for another log is refused, and taps work again after it`() = withRepo {
+        startRoutine(targetReps = 5)
+        lift(listOf(1, 2, 3, 4, 5))
+        // Another log (a partner's phone log, say) holds the set-log lock as the weight goes off:
+        // the release's auto-log takes the held 5 and waits for it.
+        val logSetMutex = SwonalRepository::class.java.getDeclaredField("logSetMutex")
+            .apply { isAccessible = true }.get(repo) as kotlinx.coroutines.sync.Mutex
+        val busy = AtomicInteger(0)
+        val retried = AtomicBoolean(false)
+        repo.onLogSetBusyForTest = { busy.incrementAndGet() }
+        repo.afterLogSetBusyRetryForTest = { retried.set(true) }
+        try {
+            assertTrue(logSetMutex.tryLock())
+            try {
+                weightOff()
+                withTimeout(5_000) { while (busy.get() < 1) delay(10) }
+                assertTrue(repo.setRepReleaseLogPendingFlow.value, "the buttons show disabled")
+                // Refused, and nothing changes: the log will store the released 5.
+                assertFalse(repo.adjustSetReps(+1), "+1 accepted while the release log waits")
+                assertFalse(repo.adjustSetReps(-1), "-1 accepted while the release log waits")
+                assertNoCorrection(reps = 5)
+                delay(200)
+                assertEquals(emptyList<Int>(), loggedReps())
+            } finally {
+                logSetMutex.unlock()
+            }
+            withTimeout(5_000) { while (!retried.get()) delay(10) }
+        } finally {
+            repo.onLogSetBusyForTest = null
+            repo.afterLogSetBusyRetryForTest = null
+        }
+        assertEquals(listOf(5), loggedReps())
+        assertFalse(repo.setRepReleaseLogPendingFlow.value)
+
+        // The next set: taps work as before.
+        withTimeout(5_000) { while (repo.uiStateFlow.value.currentStepIdx != 1) delay(20) }
+        lift(listOf(1, 2))
+        assertTrue(repo.adjustSetReps(+1))
+        assertEquals(3, repo.setRepCountFlow.value)
+        assertEquals(1, repo.setRepAdjustmentFlow.value)
     }
 
     @Test

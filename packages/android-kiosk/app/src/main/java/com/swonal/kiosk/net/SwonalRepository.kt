@@ -704,6 +704,13 @@ class SwonalRepository(
     private val _setRepHeldFlow = MutableStateFlow(false)
     val setRepHeldFlow: StateFlow<Boolean> = _setRepHeldFlow.asStateFlow()
 
+    /**
+     * Whether a weight-off auto-log is queued or running for the set shown ([releaseLogClaim]): it
+     * logs the count taken at the release, so −1 / +1 are refused until it completes or gives up.
+     */
+    private val _setRepReleaseLogPendingFlow = MutableStateFlow(false)
+    val setRepReleaseLogPendingFlow: StateFlow<Boolean> = _setRepReleaseLogPendingFlow.asStateFlow()
+
     private val initialCachedUsers: List<User> = runCatching {
         prefs.cachedUsersJson?.let { SwonalJson.decodeFromString<List<User>>(it) }
     }.getOrNull().orEmpty()
@@ -749,6 +756,13 @@ class SwonalRepository(
     private var prevRepCount = 0
     private var activeTelemetrySource = TelemetrySource.NONE
     private var lastAutoLoggedStepKey: String? = null
+    /**
+     * The claim of the weight-off auto-log queued at the last release, until that log completes or
+     * gives up (including its wait behind another log, up to [LOG_SET_WAIT_MS]). It logs the count
+     * taken at the release, so [adjustSetReps] refuses a tap on that set meanwhile: a correction it
+     * would show and the log then drop. Guarded by [telemetryLock].
+     */
+    private var releaseLogClaim: SetClaim? = null
     /**
      * When ([monotonicNowMs]) the weight-off cue last played, or -1: a set-complete or PR chime
      * right after it waits for it to end (see [RepCuePolicy.endOfSetCueDelayMs]).
@@ -2457,6 +2471,10 @@ class SwonalRepository(
                         lastAutoLoggedStepKey = stepKey
                         shouldAutoLogReps = autoReps
                         shouldAutoLogClaim = SetClaim(setRepTracker.generation, ui.sessionState.activeSessionId)
+                        // In this block, before the log is launched: no tap lands between the count it
+                        // takes and the refusal (see adjustSetReps).
+                        releaseLogClaim = shouldAutoLogClaim
+                        publishSetRepsLocked()
                         // What was logged so far: a log of this set that ends the claim first is quiet.
                         shouldAutoLogTap = SetTap(setKeyOf(ui), committedSetSeq.get(), null)
                     }
@@ -2519,31 +2537,39 @@ class SwonalRepository(
             // Bound to the set and workout the reps were counted in: either can change before this runs.
             val setChanged = "The set changed before it was auto-logged. Nothing was logged."
             scope.launch {
-                logCompletedSetInternal(
-                    repsToLog,
-                    claim = claimToLog,
-                    setChangedMessage = setChanged,
-                    quietIfLoggedSince = tapToLog,
-                    // Another log is running (e.g. a phone's set for a partner, [logRemoteSet]): wait
-                    // for it like a tap does, then log this release. Not twice if that log was this
-                    // set: it used the set up (a new generation), so the claim no longer matches,
-                    // and nothing is said either, since the set was logged.
-                    onBusy = {
-                        scope.launch {
-                            try {
-                                logCompletedSetInternal(
-                                    repsToLog,
-                                    waitIfBusy = true,
-                                    claim = claimToLog,
-                                    setChangedMessage = setChanged,
-                                    quietIfLoggedSince = tapToLog
-                                )
-                            } finally {
-                                afterLogSetBusyRetryForTest?.invoke()
+                // Whether the log handed off to its retry, which then ends the release log instead.
+                var retried = false
+                try {
+                    logCompletedSetInternal(
+                        repsToLog,
+                        claim = claimToLog,
+                        setChangedMessage = setChanged,
+                        quietIfLoggedSince = tapToLog,
+                        // Another log is running (e.g. a phone's set for a partner, [logRemoteSet]): wait
+                        // for it like a tap does, then log this release. Not twice if that log was this
+                        // set: it used the set up (a new generation), so the claim no longer matches,
+                        // and nothing is said either, since the set was logged.
+                        onBusy = {
+                            retried = true
+                            scope.launch {
+                                try {
+                                    logCompletedSetInternal(
+                                        repsToLog,
+                                        waitIfBusy = true,
+                                        claim = claimToLog,
+                                        setChangedMessage = setChanged,
+                                        quietIfLoggedSince = tapToLog
+                                    )
+                                } finally {
+                                    endReleaseLog(claimToLog)
+                                    afterLogSetBusyRetryForTest?.invoke()
+                                }
                             }
                         }
-                    }
-                )
+                    )
+                } finally {
+                    if (!retried) endReleaseLog(claimToLog)
+                }
             }
         } else if (fired != null) {
             // Exactly what the "Complete & Log Set" button does, but only if the countdown is still
@@ -2770,14 +2796,22 @@ class SwonalRepository(
      * to finish correcting; a ✕ still holds it off. A tap never starts a countdown by itself: with
      * the timer on, a set counted only by hand starts it when the weight turns off
      * ([updateAutoCompleteTimer]).
+     *
+     * Also refused while the weight-off auto-log for this set is queued or running
+     * ([releaseLogClaim]): it logs the count taken at the release, so a tap then would show and be
+     * dropped. Once that log completes or gives up, taps work again (the next set's, or this one's
+     * if it wasn't logged).
+     *
+     * @return whether the tap was accepted (false: nothing changed).
      */
-    fun adjustSetReps(delta: Int) {
+    fun adjustSetReps(delta: Int): Boolean {
         val ui = _uiStateFlow.value
-        if (ui.authRequired || ui.authChecking) return
+        if (ui.authRequired || ui.authChecking) return false
         synchronized(telemetryLock) {
             // Applies a lifter, step or exercise change no frame has seen yet: the tap is for the set shown.
             syncSetRepKey(_uiStateFlow.value)
-            if (!setRepTracker.adjust(delta)) return
+            if (releaseLogPendingLocked()) return false
+            if (!setRepTracker.adjust(delta)) return false
             // With the weight on, a count of this engagement corrected by hand is this lift's (a set
             // the board counted nothing for is remembered at release, as a counted one): not a held
             // count from an earlier engagement, which a re-grip that counted nothing doesn't own.
@@ -2785,6 +2819,24 @@ class SwonalRepository(
             if (prevWeightEnabled && !setRepTracker.heldFromEarlierEngagement) repsCountedThisLift = true
             publishSetRepsLocked()
             if (autoCompleteTimer.countdown != null) interruptAutoComplete()
+            return true
+        }
+    }
+
+    /**
+     * Whether the weight-off auto-log queued for the set shown is still to complete or give up
+     * ([releaseLogClaim]). One for a set that has ended since (a new generation) no longer counts:
+     * its claim no longer matches, so it logs nothing and leaves the new set alone. Under [telemetryLock].
+     */
+    private fun releaseLogPendingLocked(): Boolean =
+        releaseLogClaim?.generation == setRepTracker.generation
+
+    /** The release log for [claim] completed or gave up: −1 / +1 work again. */
+    private fun endReleaseLog(claim: SetClaim) {
+        synchronized(telemetryLock) {
+            if (releaseLogClaim !== claim) return
+            releaseLogClaim = null
+            publishSetRepsLocked()
         }
     }
 
@@ -2984,6 +3036,7 @@ class SwonalRepository(
         _setRepCountFlow.value = setRepTracker.setReps
         _setRepAdjustmentFlow.value = setRepTracker.adjustment
         _setRepHeldFlow.value = setRepTracker.isHeld
+        _setRepReleaseLogPendingFlow.value = releaseLogPendingLocked()
     }
 
     /** Whether [claim] still names the current set: same generation, and the same workout. */
