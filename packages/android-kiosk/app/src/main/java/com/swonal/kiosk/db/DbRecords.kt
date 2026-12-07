@@ -322,6 +322,7 @@ data class SyncPushRequest(
 @Serializable
 data class SyncPushResponse(
     val ok: Boolean = true,
+    val syncProtocolVersion: Int? = null,
     val serverTimeMs: Long = 0L,
     val exerciseIdRemap: Map<String, String> = emptyMap(),
     val acceptedCounts: Map<String, Int> = emptyMap(),
@@ -331,6 +332,7 @@ data class SyncPushResponse(
 
 @Serializable
 data class SyncPullResponse(
+    val syncProtocolVersion: Int? = null,
     val serverTimeMs: Long = 0L,
     val users: List<StoredUserSyncRecord> = emptyList(),
     val exercises: List<StoredExerciseSyncRecord> = emptyList(),

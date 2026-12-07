@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import { SYNC_PROTOCOL_VERSION } from './syncRoutes';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -200,6 +201,7 @@ export function createApiRouter(bridge: DaemonCommandSender): Router {
   router.get('/health', (_req, res) => {
     res.json({
       status: 'ok',
+      syncProtocolVersion: SYNC_PROTOCOL_VERSION,
       daemonConnected: bridge.isDaemonConnected(),
       sessionState: sessionCoordinator.getState(),
       timestamp: new Date().toISOString(),

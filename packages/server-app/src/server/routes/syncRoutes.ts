@@ -28,6 +28,12 @@ import {
   TRACKING,
 } from '../utils/exerciseFields';
 
+/**
+ * Monotonic sync wire protocol version shared with Android Kiosk (`CloudSyncManager.SYNC_PROTOCOL_VERSION`).
+ * Additive fields stay backward-compatible within the same version; bump only on breaking wire changes.
+ */
+export const SYNC_PROTOCOL_VERSION = 1;
+
 type BroadcastFn = (payload: Record<string, unknown>) => void;
 
 const SyncUserSchema = z.object({
@@ -323,6 +329,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
       const pending = await getPendingQueuedWorkout();
       res.json({
         ok: true,
+        syncProtocolVersion: SYNC_PROTOCOL_VERSION,
         serverTimeMs: Date.now(),
         tonalSyncConnected: deps.isTonalSyncConnected?.() ?? false,
         hasPendingQueuedWorkout: pending !== null,
@@ -777,6 +784,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
 
       res.json({
         ok: true,
+        syncProtocolVersion: SYNC_PROTOCOL_VERSION,
         serverTimeMs: Date.now(),
         exerciseIdRemap,
         acceptedCounts,
@@ -857,6 +865,7 @@ export function createSyncRouter(deps: SyncRouterDeps): Router {
       : [];
 
     return {
+      syncProtocolVersion: SYNC_PROTOCOL_VERSION,
       serverTimeMs,
       users: [...users, ...lifterUsers].map((u) => ({
         id: u.id,

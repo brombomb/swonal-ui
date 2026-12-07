@@ -167,6 +167,17 @@ class EmbeddedSwonalServerTest {
         val jsonType = "application/json; charset=utf-8".toMediaType()
 
         try {
+            // 0. Health endpoint includes syncProtocolVersion
+            http.newCall(Request.Builder().url("$baseUrl/api/health").get().build()).execute().use { r ->
+                assertEquals(200, r.code)
+                val body = SwonalJson.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
+                assertEquals("ok", body["status"]?.jsonPrimitive?.contentOrNull)
+                assertEquals(
+                    com.swonal.kiosk.sync.CloudSyncManager.SYNC_PROTOCOL_VERSION,
+                    body["syncProtocolVersion"]?.jsonPrimitive?.int
+                )
+            }
+
             // 1. SPA HTML + bundled SVG asset
             http.newCall(Request.Builder().url("$baseUrl/companion").get().build()).execute().use { r ->
                 assertEquals(200, r.code)
