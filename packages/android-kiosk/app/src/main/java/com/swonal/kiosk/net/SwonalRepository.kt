@@ -36,6 +36,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -1016,6 +1017,16 @@ class SwonalRepository(
 
     private val _vbtFlow = MutableStateFlow(VbtMetrics())
     val vbtFlow: StateFlow<VbtMetrics> = _vbtFlow.asStateFlow()
+
+    /**
+     * Emits once a live server frame reading the weight off has been reconciled and its timestamp
+     * stamped. [telemetryFlow] publishes the frame before then, so a check made as it arrives (such
+     * as [workoutScreenMayChange]) can't count it yet, and a following frame that is the same doesn't
+     * emit again: a change held for the weight to go off is checked again here. Conflated.
+     */
+    private val _serverFrameReconciledFlow =
+        MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+    val serverFrameReconciledFlow: SharedFlow<Unit> = _serverFrameReconciledFlow.asSharedFlow()
 
     /**
      * Reps of the current set (COMPLETED REPS). Unlike the raw [TelemetryFrame.repCount] it is kept
@@ -3017,6 +3028,7 @@ class SwonalRepository(
                 reconcilingServerFrame = false
             }
         }
+        if (source == TelemetrySource.SERVER && !frame.weightEnabled) _serverFrameReconciledFlow.tryEmit(Unit)
         // A server frame's "off" confirms nothing until its timestamp is stamped (above), so a Companion's owed
         // step attachment (and its weight, which waits for it) found no send on it then: tried again now, under the
         // same gates, still before any newer frame (frameAdmissionLock). Only for a frame that came in fresh and after

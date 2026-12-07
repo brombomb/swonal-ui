@@ -2,12 +2,14 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.model.WeightOffGate
 import com.swonal.kiosk.ui.dialogs.CoachRowSync
 import com.swonal.kiosk.util.IdleActivityTracker
 import com.swonal.kiosk.util.PlaintextTestCipher
 import fi.iki.elonen.NanoHTTPD
 import fi.iki.elonen.NanoWSD
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -170,6 +172,124 @@ class WorkoutScreenSettingsRepositoryTest {
             assertEquals(listOf(false, true, false), shown.toList(), "the row redrew without a change")
         } finally {
             collector.cancel()
+        }
+    }
+
+    @Test
+    fun `a change held for the weight to go off applies once a server frame is reconciled`() {
+        // Server telemetry only (no local link). telemetryFlow publishes a server frame before its
+        // timestamp is stamped, so a check made as it arrives can't count it yet; the same frame
+        // again doesn't emit, so the held change is checked again on serverFrameReconciledFlow.
+        val server = FakeSwonalServer()
+        val deadPort = java.net.ServerSocket(0).use { it.localPort }
+        val deadDaemon = LocalDaemonFailSafeClient(
+            daemonBaseUrlProvider = { "http://127.0.0.1:$deadPort" }, scope = scope, uiAliveCheck = { true }
+        )
+        val dir = Files.createTempDirectory("swonal-workout-screen-server-test-").toFile()
+        val prefs = SwonalPreferences(testContext(dir)).also {
+            it.syncMode = SyncMode.SERVER_SYNC
+            it.syncServerUrl = server.baseUrl
+        }
+        val r = SwonalRepository(
+            prefs = prefs,
+            scope = scope,
+            apiClientOverride = SwonalApiClient(baseUrlProvider = { server.baseUrl }),
+            localDaemonOverride = deadDaemon,
+            localDbPath = ":memory:",
+            seedCatalogJson = SEED,
+            secretCipherOverride = PlaintextTestCipher
+        )
+        try {
+            runBlocking { r.localEngine.initialize(SEED, includeDemoUsersAndRoutines = false) }
+            r.start()
+            awaitTrue("the server link up") { r.uiStateFlow.value.wsConnected }
+            // The kiosk's state refresh on connect can write back an older daemonConnected: say it
+            // again until it holds. A daemon_status also clears the server frame stamp.
+            awaitTrue("the server's daemon connected") {
+                server.send(FakeSwonalServer.DAEMON_CONNECTED)
+                Thread.sleep(300)
+                r.uiStateFlow.value.daemonConnected
+            }
+            assertFalse(r.workoutScreenMayChange(), "no frame since the daemon_status")
+
+            // MainActivity's coach bar gate: a coach was set up mid-set, so the bar waits.
+            val gate = WeightOffGate(false)
+            gate.offer(true, weightEngaged = true)
+            val seenOnFrame = CopyOnWriteArrayList<Boolean>()
+            val appliedOnSignal = CopyOnWriteArrayList<Boolean>()
+            fun recheck(): Boolean = synchronized(gate) {
+                if (gate.pending == null || !r.workoutScreenMayChange()) return false
+                gate.offer(true, weightEngaged = false)
+            }
+            // Unconfined: each runs on the socket's thread as the frame is handled, like the
+            // Activity's collectors at their earliest.
+            val frames = scope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                r.telemetryFlow.collect { frame ->
+                    if (frame.targetWeightLb == 77.0) seenOnFrame += r.workoutScreenMayChange()
+                    recheck()
+                }
+            }
+            val signals = scope.launch(Dispatchers.Unconfined, start = CoroutineStart.UNDISPATCHED) {
+                r.serverFrameReconciledFlow.collect { if (recheck()) appliedOnSignal += true }
+            }
+            try {
+                server.send("""{"type":"telemetry","weight_enabled":false,"target_weight_lb":77}""")
+                awaitTrue("the frame in") { seenOnFrame.isNotEmpty() }
+                assertEquals(listOf(false), seenOnFrame.toList(), "the frame counted before it was reconciled")
+                awaitTrue("the held change applied") { gate.applied }
+                assertEquals(listOf(true), appliedOnSignal.toList(), "applied, but not on the reconciled signal")
+                assertTrue(r.workoutScreenMayChange())
+            } finally {
+                frames.cancel()
+                signals.cancel()
+            }
+        } finally {
+            runCatching { r.stop() }
+            deadDaemon.stop()
+            server.close()
+            dir.deleteRecursively()
+        }
+    }
+
+    /** A Swonal server's `/ws` link that answers pings and sends what the test tells it to. Anything else gets 404. */
+    private class FakeSwonalServer : AutoCloseable {
+        private val sockets = CopyOnWriteArrayList<okhttp3.WebSocket>()
+        private val server = okhttp3.mockwebserver.MockWebServer()
+
+        init {
+            server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+                override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse {
+                    if (!request.getHeader("Upgrade").equals("websocket", ignoreCase = true) ||
+                        request.path?.substringBefore('?') != "/ws"
+                    ) {
+                        return okhttp3.mockwebserver.MockResponse().setResponseCode(404)
+                    }
+                    return okhttp3.mockwebserver.MockResponse().withWebSocketUpgrade(object : okhttp3.WebSocketListener() {
+                        override fun onOpen(webSocket: okhttp3.WebSocket, response: okhttp3.Response) {
+                            sockets += webSocket
+                        }
+                        override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
+                            if (text.contains("\"ping\"")) webSocket.send("""{"type":"pong"}""")
+                        }
+                        override fun onClosed(webSocket: okhttp3.WebSocket, code: Int, reason: String) { sockets -= webSocket }
+                        override fun onFailure(webSocket: okhttp3.WebSocket, t: Throwable, response: okhttp3.Response?) { sockets -= webSocket }
+                    })
+                }
+            }
+            server.start()
+        }
+
+        val baseUrl: String get() = "http://127.0.0.1:${server.port}"
+
+        fun send(text: String) = sockets.forEach { it.send(text) }
+
+        override fun close() {
+            sockets.forEach { runCatching { it.close(1000, "done") } }
+            runCatching { server.shutdown() }
+        }
+
+        companion object {
+            const val DAEMON_CONNECTED = """{"type":"daemon_status","connected":true}"""
         }
     }
 
