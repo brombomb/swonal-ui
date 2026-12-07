@@ -8,7 +8,7 @@ import java.io.File
 
 /**
  * Unit tests can't run History's views, so this guards the Awards tab's wiring in the source: where
- * it is registered, that it reads on IO through one loader with a generation check, and that its
+ * it is registered, that it reads on IO through one loader running one read at a time, and that its
  * reloads follow the page's lifecycle like [PeriodSummaryPanel]'s week-start watch.
  */
 class AwardsTabSourceTest {
@@ -26,11 +26,15 @@ class AwardsTabSourceTest {
     }
 
     @Test
-    fun `one loader reads awards on IO and drops stale results`() {
+    fun `one loader reads awards on IO, one read at a time, and rereads once after stale requests`() {
         assertEquals(1, Regex("""\.awardsFor\(""").findAll(tab).count(), "the tab reads awards in exactly one place")
         assertTrue(Regex("""withContext\(Dispatchers\.IO\)\s*\{\s*db\.awardsFor\(lifterId, now, tz\)""").containsMatchIn(tab))
-        assertTrue(Regex("""val gen = \+\+generation""").containsMatchIn(tab))
-        assertTrue(Regex("""if \(gen != generation\) return@launch""").containsMatchIn(tab))
+        // A load asked for while a read runs only marks a reload pending, so reads never queue on dbMutex.
+        assertTrue(Regex("""if \(loadJob\?\.isActive == true\)\s*\{\s*reloadPending = true\s*return\s*}""").containsMatchIn(tab))
+        assertTrue(tab.contains("loadJob = host.scope.launch {"))
+        // When the read ends, a pending reload drops its result and reads the latest state once.
+        assertTrue(Regex("""loadJob = null\s*if \(reloadPending\)\s*\{\s*load\(\)\s*return@launch\s*}""").containsMatchIn(tab))
+        assertFalse(tab.contains("generation"))
         assertTrue(Regex("""catch \(e: CancellationException\)\s*\{\s*throw e\s*}""").containsMatchIn(tab))
         assertFalse(tab.contains("GlobalScope"))
     }
