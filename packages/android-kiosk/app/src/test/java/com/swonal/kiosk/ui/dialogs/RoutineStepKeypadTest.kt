@@ -130,6 +130,16 @@ class RoutineStepKeypadTest {
     }
 
     @Test
+    fun `a keypad matches only the builder drafts it was opened for`() {
+        assertEquals(
+            listOf(true, false, false, false, false),
+            listOf("a" to "a", "a" to "b", null to "a", "a" to null, null to null).map { (keypad, builder) ->
+                RoutineStepKeypad.isSameDraft(keypad, builder)
+            }
+        )
+    }
+
+    @Test
     fun `titles name the exercise and the value`() {
         assertEquals("Bench Press: Target Weight (LB)", RoutineStepKeypad.title(RoutineStepField.WEIGHT, "Bench Press", "lb"))
         assertEquals("Bench Press: Target Weight (KG)", RoutineStepKeypad.title(RoutineStepField.WEIGHT, "Bench Press", "KG"))

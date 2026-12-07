@@ -26,6 +26,7 @@ import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.theme.SwonalFonts
 import kotlinx.coroutines.launch
 import java.util.Locale
+import java.util.UUID
 
 /**
  * Native Kiosk Routine Builder Dialog (100% offline-first):
@@ -69,6 +70,12 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
      * Companion mid-edit doesn't relabel the drafts in another unit.
      */
     private var draftUnit = "LB"
+
+    /**
+     * Identifies this instance's drafts to the step keypad. Not saved: a recreated builder rebuilds its
+     * drafts, gets a new token, and so refuses (and closes) a keypad opened for the old drafts.
+     */
+    internal val draftToken: String = UUID.randomUUID().toString()
 
     /** Set once [closeWithLibraryForWeight] has run, so a second call doesn't toast again. */
     private var closedForWeight = false
@@ -518,6 +525,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
         val fm = childFragmentManager
         if (fm.isStateSaved || fm.findFragmentByTag(RoutineStepKeypadDialog.TAG) != null) return
         RoutineStepKeypadDialog.newInstance(
+            draftToken = draftToken,
             field = field,
             blockIndex = bIdx,
             itemIndex = iIdx,
@@ -535,14 +543,17 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
     }
 
     /**
-     * Puts a keypad value into the step it was opened for. Refused (and the lifter told) if that step
-     * is gone, now holds another exercise, or the drafts are in another unit than the value.
+     * Puts a keypad value into the step it was opened for. Refused (and the lifter told) if it was
+     * opened for drafts this builder no longer has ([draftToken]), that step is gone, now holds another
+     * exercise, or the drafts are in another unit than the value.
      */
     private fun applyKeypadResult(bundle: Bundle) {
         if (!isAdded) return
         val result = RoutineStepKeypadDialog.readResult(bundle) ?: return
         val item = draftBlocks.getOrNull(result.blockIndex)?.items?.getOrNull(result.itemIndex)
-        if (item == null || item.exerciseId != result.exerciseId || result.unit != draftUnit) {
+        if (!RoutineStepKeypad.isSameDraft(result.draftToken, draftToken) || item == null ||
+            item.exerciseId != result.exerciseId || result.unit != draftUnit
+        ) {
             Toast.makeText(requireContext(), "That step changed, so the new value wasn't used", Toast.LENGTH_SHORT).show()
             return
         }

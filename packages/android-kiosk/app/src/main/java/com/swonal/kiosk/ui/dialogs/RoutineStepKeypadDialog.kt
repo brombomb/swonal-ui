@@ -20,8 +20,9 @@ import java.util.Locale
  * Keypad for one routine-builder step's target weight, sets or target reps ([RoutineStepField]),
  * shown in [RoutineBuilderDialog]'s child fragment manager. Everything it edits comes in its
  * arguments ([newInstance]); the chosen value goes back to the builder as a fragment result
- * ([REQUEST_KEY], read with [readResult]), which the builder applies only if the step still matches.
- * Closing it (X, or a tap outside) sends nothing.
+ * ([REQUEST_KEY], read with [readResult]), which the builder applies only if it was opened for the
+ * builder's current drafts and the step still matches. Restored after recreation for drafts the
+ * builder no longer has, it closes itself. Closing it (X, or a tap outside) sends nothing.
  *
  * It opens showing the step's value, and the first digit typed starts a new number. Weight is in the
  * builder's unit, goes to the nearest 0.5 kg or 0.5 lb, and is kept inside the daemon's range. When
@@ -134,6 +135,13 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
 
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
+        // Restored after recreation for drafts the rebuilt builder no longer has: nothing typed here
+        // could be applied, so close instead of taking input.
+        val builder = parentFragment as? RoutineBuilderDialog
+        if (!RoutineStepKeypad.isSameDraft(requireArguments().getString(KEY_DRAFT_TOKEN), builder?.draftToken)) {
+            dismissAllowingStateLoss()
+            return
+        }
         viewLifecycleOwner.lifecycleScope.launch {
             viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
                 launch { repo.telemetryFlow.collect { if (it.weightEnabled || repo.isWeightCurrentlyEngaged()) closeForWeight() } }
@@ -184,6 +192,7 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
         if (parentFragment !is RoutineBuilderDialog) return
         val args = requireArguments()
         parentFragmentManager.setFragmentResult(REQUEST_KEY, Bundle().apply {
+            putString(KEY_DRAFT_TOKEN, args.getString(KEY_DRAFT_TOKEN))
             putString(KEY_FIELD, stepField.name)
             putInt(KEY_BLOCK_INDEX, args.getInt(KEY_BLOCK_INDEX))
             putInt(KEY_ITEM_INDEX, args.getInt(KEY_ITEM_INDEX))
@@ -205,6 +214,8 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
 
     /** A value chosen on the keypad, for the step it was opened for. */
     internal data class Result(
+        /** The builder drafts it was opened for ([RoutineBuilderDialog.draftToken]). */
+        val draftToken: String,
         val field: RoutineStepField,
         val blockIndex: Int,
         val itemIndex: Int,
@@ -221,6 +232,7 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
         const val REQUEST_KEY = "routine_step_keypad_result"
 
         // Keys of the arguments and of the result (which repeats the step's identity).
+        private const val KEY_DRAFT_TOKEN = "draft_token"
         private const val KEY_FIELD = "field"
         private const val KEY_BLOCK_INDEX = "block_index"
         private const val KEY_ITEM_INDEX = "item_index"
@@ -241,11 +253,12 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
 
         /**
          * A keypad for [field] of the step at [blockIndex] / [itemIndex] (exercise [exerciseId], shown
-         * as [exerciseName]). [value] is the step's weight in [unit] or its count; [auto] whether the
+         * as [exerciseName]) in the builder drafts [draftToken]. [value] is the step's weight in [unit] or its count; [auto] whether the
          * step is AUTO weight; [offerAuto] whether to show the AUTO choice (the lifter's Auto-Adjust
          * Weights is on).
          */
         fun newInstance(
+            draftToken: String,
             field: RoutineStepField,
             blockIndex: Int,
             itemIndex: Int,
@@ -257,6 +270,7 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
             offerAuto: Boolean
         ): RoutineStepKeypadDialog = RoutineStepKeypadDialog().apply {
             arguments = Bundle().apply {
+                putString(KEY_DRAFT_TOKEN, draftToken)
                 putString(KEY_FIELD, field.name)
                 putInt(KEY_BLOCK_INDEX, blockIndex)
                 putInt(KEY_ITEM_INDEX, itemIndex)
@@ -274,6 +288,7 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
             val field = result.getString(KEY_FIELD)
                 ?.let { name -> RoutineStepField.entries.firstOrNull { it.name == name } } ?: return null
             return Result(
+                draftToken = result.getString(KEY_DRAFT_TOKEN) ?: return null,
                 field = field,
                 blockIndex = result.getInt(KEY_BLOCK_INDEX, -1),
                 itemIndex = result.getInt(KEY_ITEM_INDEX, -1),

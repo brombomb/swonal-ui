@@ -87,6 +87,14 @@ object RoutineStepKeypad {
      */
     fun mayChooseAuto(stepIsAuto: Boolean, autoAdjustOn: Boolean): Boolean = stepIsAuto || autoAdjustOn
 
+    /**
+     * Whether a keypad opened for drafts [keypadToken] belongs to the builder now showing drafts
+     * [builderToken]. A recreated builder rebuilds its drafts under a new token, so a keypad restored
+     * with it no longer matches.
+     */
+    fun isSameDraft(keypadToken: String?, builderToken: String?): Boolean =
+        keypadToken != null && keypadToken == builderToken
+
     /** Whether the quick weight [presetDisplay] is the step's current weight (never while the step is AUTO). */
     fun isWeightPresetActive(presetDisplay: Double, currentDisplay: Double, auto: Boolean): Boolean =
         !auto && abs(presetDisplay - currentDisplay) < WEIGHT_EPSILON
