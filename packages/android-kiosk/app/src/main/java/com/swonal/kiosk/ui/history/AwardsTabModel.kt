@@ -16,7 +16,7 @@ import kotlin.math.floor
 
 /**
  * Pure logic for the Awards tab ([AwardsTab]), unit-tested without Android views: the text and row
- * builders, and the reload key and day-boundary wait. Award names and weight thresholds come from
+ * builders, and the reload key, result expiry and day-boundary wait. Award names and weight thresholds come from
  * [AwardText]; this file only adds the tab's own wording (header, this-week line, progress numbers).
  * Each section has its own builder, so a new section is a new function and the existing ones don't change;
  * the Ladders and Badges sections' builders are in [AwardsCollectionModel].
@@ -26,17 +26,20 @@ internal object AwardsTabModel {
     /** How many "Next up" rows the tab shows. */
     const val NEXT_UP_COUNT = 3
 
-    /** The longest wait before checking again whether the local day (or zone) changed, before [BOUNDARY_SLACK_MS]. */
+    /** The longest wait before checking again for a new local day (or zone) or an expired result, before [BOUNDARY_SLACK_MS]. */
     const val MAX_RELOAD_WAIT_MS = 60L * 60L * 1000L
 
-    /** Never wait less than this between day checks, so a clock oddity can't spin the loop. */
+    /** Never wait less than this between checks, so a clock oddity or an expired result can't spin the loop. */
     const val MIN_RELOAD_WAIT_MS = 1_000L
 
-    /** Wake a little after midnight, so the new day's key is the one read. */
+    /** Wake a little after midnight or expiry, so the new day's key is the one read and the result has expired. */
     const val BOUNDARY_SLACK_MS = 100L
 
     /** The day check's interval while the next midnight's first occurrence is already past (see [reloadWaitMs]). */
     const val PAST_MIDNIGHT_WAIT_MS = 60L * 1000L
+
+    /** A result older than this is read again even when nothing in its [LoadKey] changed (see [isStale]). */
+    const val RESULT_MAX_AGE_MS = 60L * 60L * 1000L
 
     /** Everything a load reads: when any of it differs from what is shown, the tab reloads. */
     data class LoadKey(
@@ -176,15 +179,33 @@ internal object AwardsTabModel {
     }
 
     /**
-     * How long to wait before the next day check: until just after local midnight, at most an hour.
-     * Where a DST fall-back steps the clock back past midnight (America/St_Johns, 2010-11-07 00:01 →
-     * 23:01 the day before), the next midnight's first occurrence is already past: check again after
+     * Whether a result read at [loadedAtMs] with [loaded] must be read again at [nowMs]: its key
+     * differs from [current], it is [RESULT_MAX_AGE_MS] old, or the clock has stepped back before the
+     * read. Week-based awards count only workouts started by "now" ([com.swonal.kiosk.achievements.AwardEngine]),
+     * so a workout stamped ahead by a skewed clock becomes eligible mid-day with no set, key or day
+     * change; the age limit shows it within the hour.
+     */
+    fun isStale(loaded: LoadKey?, loadedAtMs: Long, current: LoadKey, nowMs: Long): Boolean =
+        loaded != current || nowMs < loadedAtMs || nowMs - loadedAtMs >= RESULT_MAX_AGE_MS
+
+    /**
+     * How long to wait before the next check: until just after local midnight or just after the result
+     * read at [loadedAtMs] expires ([isStale]), whichever is first, and at most an hour. Where a DST
+     * fall-back steps the clock back past midnight (America/St_Johns, 2010-11-07 00:01 → 23:01 the day
+     * before), the next midnight's first occurrence is already past: check again within
      * [PAST_MIDNIGHT_WAIT_MS] until the day really changes.
      */
-    fun reloadWaitMs(nowMs: Long, tz: TimeZone): Long {
+    fun reloadWaitMs(nowMs: Long, tz: TimeZone, loadedAtMs: Long): Long {
         val untilMidnight = nextDayStartMs(nowMs, tz) - nowMs
-        if (untilMidnight <= 0L) return PAST_MIDNIGHT_WAIT_MS
-        return untilMidnight.coerceIn(MIN_RELOAD_WAIT_MS, MAX_RELOAD_WAIT_MS) + BOUNDARY_SLACK_MS
+        val dayWait = if (untilMidnight <= 0L) {
+            PAST_MIDNIGHT_WAIT_MS
+        } else {
+            untilMidnight.coerceIn(MIN_RELOAD_WAIT_MS, MAX_RELOAD_WAIT_MS) + BOUNDARY_SLACK_MS
+        }
+        val untilExpiry = loadedAtMs + RESULT_MAX_AGE_MS - nowMs
+        // No upper bound needed: dayWait is never above an hour, and the smaller one wins.
+        val expiryWait = untilExpiry.coerceAtLeast(MIN_RELOAD_WAIT_MS) + BOUNDARY_SLACK_MS
+        return minOf(dayWait, expiryWait)
     }
 
     fun weeks(n: Int): String = if (n == 1) "1 week" else "${grouped(n.toLong())} weeks"

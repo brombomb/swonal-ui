@@ -47,7 +47,7 @@ class AwardsTabSourceTest {
         assertTrue(tab.contains("val shown = state != null && show(state, key)"))
         assertTrue(tab.contains("if (!shown) showMessage(\"Couldn't load awards.\", retry = true)"))
         // Building the views is guarded too, so a render failure shows the error row instead of crashing.
-        assertTrue(Regex("""private fun show\(state: AwardState, key: AwardsTabModel\.LoadKey\): Boolean = try \{\s*render\(state, key\)""").containsMatchIn(tab))
+        assertTrue(Regex("""return try \{\s*render\(state, key\)[\s\S]*?catch \(e: Exception\) \{\s*logFailure\("render", e\)\s*false""").containsMatchIn(tab))
     }
 
     @Test
@@ -59,15 +59,24 @@ class AwardsTabSourceTest {
         // Sets logged/edited/undone, week start and unit, and the day/zone loop.
         assertTrue(tab.contains(".combine(host.repo.setsLoggedFlow)"))
         assertTrue(Regex("""\?\.weekStart to unitOf\(ui\)""").containsMatchIn(tab))
-        assertTrue(tab.contains("AwardsTabModel.reloadWaitMs("))
+        assertTrue(tab.contains("AwardsTabModel.reloadWaitMs(System.currentTimeMillis(), tz, loadedAtMs)"))
+        // A result also expires by age: a workout stamped ahead starts counting mid-day.
+        assertTrue(Regex("""AwardsTabModel\.isStale\(loadedKey, loadedAtMs, currentKey\(now, TimeZone\.getDefault\(\)\), now\)""").containsMatchIn(tab))
+        assertTrue(Regex("""loadedAtMs = now\s""").containsMatchIn(tab))
+        // A timed reload keeps shown content ("Loading…" only when nothing is shown), and an unchanged
+        // result leaves the views (focus, scroll) as they are.
+        assertTrue(tab.contains("if (!hasContent) showMessage(\"Loading…\", retry = false)"))
+        assertTrue(tab.contains("if (hasContent && state == shownState && key == shownKey) return true"))
         // A value equal to the one loaded doesn't reload again (deduplicated with the page re-render).
         assertTrue(tab.contains("if (sets != loadedSetsVersion || isStale()) load()"))
     }
 
     @Test
-    fun `coming back to the tab reuses the last result only while nothing it read has changed`() {
-        assertTrue(Regex("""it\.key == currentKey\([^)]*\)[^&]*&&\s*it\.setsVersion == host\.repo\.setsLoggedFlow\.value""").containsMatchIn(tab))
-        assertTrue(tab.contains("onLoaded(if (shown && state != null) AwardsLoaded(key, setsVersion, state) else null)"))
+    fun `coming back to the tab reuses the last result only while nothing it read has changed and it is fresh`() {
+        // Reused only while the key, the logged-sets count and the result's age all still hold.
+        assertTrue(Regex("""!AwardsTabModel\.isStale\(it\.key, it\.loadedAtMs, currentKey\(now, TimeZone\.getDefault\(\)\), now\)\s*&&\s*it\.setsVersion == host\.repo\.setsLoggedFlow\.value""").containsMatchIn(tab))
+        assertTrue(tab.contains("loadedAtMs = reusable.loadedAtMs"))
+        assertTrue(tab.contains("onLoaded(if (shown && state != null) AwardsLoaded(key, setsVersion, now, state) else null)"))
     }
 
     @Test
