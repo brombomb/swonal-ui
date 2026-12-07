@@ -517,6 +517,8 @@ class AwardQueriesDbTest {
             joins
         )
         assertEquals(2, awards(now = now).partnerWorkouts)
+        // Taylor's side: w1 counts though Taylor's own set time is unreadable (Alex's a1 is the partner).
+        assertEquals(2, awards(taylor, now).partnerWorkouts)
         // The workout's lifters agree: Taylor is listed in w1.
         assertEquals(listOf(alex, taylor), db.awardsEarnedInWorkout("w1", now, ny).map { it.userId })
     }
