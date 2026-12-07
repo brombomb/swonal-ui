@@ -8,7 +8,7 @@ import java.io.File
 
 /**
  * Unit tests can't show a dialog, so these guard the source: where the awards card sits in the summary,
- * that it does nothing with awards off, loads off the main thread in the view's scope, and only shows
+ * that it loads off the main thread in the view's scope, and only shows
  * once there is something to show.
  */
 class AwardsSummaryCardSourceTest {
@@ -33,13 +33,6 @@ class AwardsSummaryCardSourceTest {
     }
 
     @Test
-    fun `awards off adds nothing and reads nothing`() {
-        val gate = indexOf(card, "if (!AwardsGate.enabled(repo.prefs)) return\n")
-        assertTrue(gate < indexOf(card, "content.addView(card)"), "the gate must come before the placeholder")
-        assertTrue(gate < indexOf(card, "awardsEarnedInWorkout(session.id"), "the gate must come before the read")
-    }
-
-    @Test
     fun `the placeholder is added hidden`() {
         assertTrue(Regex("""val card = LinearLayout\([^)]*\)\.apply \{[^}]*visibility = View\.GONE[^}]*\}\s*content\.addView\(card\)""")
             .containsMatchIn(card), "the placeholder must be GONE when it is added")
@@ -51,8 +44,8 @@ class AwardsSummaryCardSourceTest {
         assertTrue(Regex("""awardsCardContent\(\s*LOAD_TIMEOUT_MS,""").containsMatchIn(card))
         assertTrue(Regex("""withContext\(Dispatchers\.IO\)\s*\{\s*db\.awardsEarnedInWorkout\(""").containsMatchIn(card),
             "the read must run inside withContext(Dispatchers.IO)")
-        assertTrue(Regex("""stillWanted = \{[^}]*fragment\.isAdded[^}]*fragment\.view != null[^}]*AwardsGate\.enabled""")
-            .containsMatchIn(card), "the view and the gate must be re-checked once the read is done")
+        assertTrue(Regex("""stillWanted = \{[^}]*fragment\.isAdded[^}]*fragment\.view != null""")
+            .containsMatchIn(card), "the view must be re-checked once the read is done")
         assertFalse(card.contains("GlobalScope"))
     }
 

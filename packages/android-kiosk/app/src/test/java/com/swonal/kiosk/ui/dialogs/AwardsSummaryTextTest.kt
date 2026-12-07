@@ -197,7 +197,7 @@ class AwardsSummaryTextTest {
     }
 
     @Test
-    fun `awards turned off or the view gone during the load shows nothing and builds nothing`() = runTest {
+    fun `the view gone during the load shows nothing and builds nothing`() = runTest {
         var wanted = true
         var built = false
         val shown = awardsCardContent(

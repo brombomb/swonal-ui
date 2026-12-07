@@ -8,7 +8,6 @@ import android.widget.TextView
 import androidx.fragment.app.Fragment
 import androidx.lifecycle.lifecycleScope
 import com.swonal.kiosk.achievements.AwardText
-import com.swonal.kiosk.achievements.AwardsGate
 import com.swonal.kiosk.db.achievements.LifterAwards
 import com.swonal.kiosk.db.achievements.awardsEarnedInWorkout
 import com.swonal.kiosk.model.User
@@ -63,13 +62,11 @@ internal object AwardsSummaryCard {
     private const val TOTALS_MAX_LINES = 2
 
     /**
-     * Adds the card to [content], hidden, and fills it in when the awards of [session] arrive: only when
-     * awards are on ([AwardsGate]). It stays hidden when the read fails, takes longer than
-     * [LOAD_TIMEOUT_MS] or finds nothing earned. The load runs in the dialog's view scope, so a result
-     * that arrives after the view is gone is dropped.
+     * Adds the card to [content], hidden, and fills it in when the awards of [session] arrive. It stays
+     * hidden when the read fails, takes longer than [LOAD_TIMEOUT_MS] or finds nothing earned. The load
+     * runs in the dialog's view scope, so a result that arrives after the view is gone is dropped.
      */
     fun attach(fragment: Fragment, content: LinearLayout, session: WorkoutSession, repo: SwonalRepository, palette: SwonalPalette) {
-        if (!AwardsGate.enabled(repo.prefs)) return
         val card = LinearLayout(content.context).apply {
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
@@ -86,8 +83,7 @@ internal object AwardsSummaryCard {
                             db.awardsEarnedInWorkout(session.id, System.currentTimeMillis(), TimeZone.getDefault())
                         }
                     },
-                    // The gate is asked again: turning awards off while this loaded hides them.
-                    stillWanted = { fragment.isAdded && fragment.view != null && AwardsGate.enabled(repo.prefs) }
+                    stillWanted = { fragment.isAdded && fragment.view != null }
                 ) { lifters ->
                     val ui = repo.uiStateFlow.value
                     awardsCardSections(lifters, session.userId, ui.users, ui.activeUnit)
@@ -186,7 +182,7 @@ internal suspend fun loadAwards(timeoutMs: Long, read: suspend () -> List<Lifter
 
 /**
  * What the card shows once loaded: [build] over what [loadAwards] read, or nothing (the card stays
- * hidden) when [stillWanted] says no by then, e.g. the view is gone or awards were turned off meanwhile.
+ * hidden) when [stillWanted] says no by then, e.g. the dialog's view is gone.
  */
 internal suspend fun awardsCardContent(
     timeoutMs: Long,
