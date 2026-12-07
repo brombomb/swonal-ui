@@ -1,7 +1,6 @@
 package com.swonal.kiosk.net
 
 import com.swonal.kiosk.achievements.AwardText
-import com.swonal.kiosk.achievements.AwardsGate
 import com.swonal.kiosk.achievements.EarnedAward
 import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.achievements.SetAwards
@@ -32,7 +31,6 @@ import java.util.TimeZone
  * any read's would: a set logged at that moment waits for that SQL, not for the budget.
  *
  * Nothing is shown for the award (the workout's summary still lists it) when:
- *  - awards are off ([AwardsGate]) when the set is logged or when the result arrives;
  *  - the read takes longer than the budget, fails, or reports another lifter or workout;
  *  - a newer set was logged since ([emitForSet] marks each one); a newer set's check also cancels
  *    this one, while an older set's never cancels a newer one's;
@@ -43,8 +41,6 @@ import java.util.TimeZone
  */
 internal class AwardCelebrations(
     private val scope: CoroutineScope,
-    /** Whether awards show at all; read when a set is logged and again before anything is shown. */
-    val enabled: () -> Boolean,
     private val readAwards: suspend (setId: String, nowMs: Long, tz: TimeZone) -> SetAwards?,
     /** Whether a celebration for a set of workout `sessionId` may still show now. Must not block. */
     private val canShow: (sessionId: String) -> Boolean,
@@ -74,8 +70,6 @@ internal class AwardCelebrations(
 
     /** How a check ended (for tests: nothing reads it otherwise). */
     enum class Outcome {
-        /** Awards were off when the set was logged: nothing was read. */
-        GATE_OFF,
         /**
          * The set earned nothing, or the read found no such set, failed (it logs that itself) or
          * reported another lifter or workout.
@@ -85,7 +79,7 @@ internal class AwardCelebrations(
         SHOWN,
         /**
          * Not shown: a newer set was logged (before the check started or before its result), the
-         * workout changed, the kiosk locked or awards were turned off.
+         * workout changed or the kiosk locked.
          */
         DROPPED,
         /** The read took longer than the budget and was cancelled. */
@@ -120,9 +114,8 @@ internal class AwardCelebrations(
 
     /**
      * Marks [setId] as the newest logged set and emits [event] (its PR or first-time celebration, if
-     * any) keyed by it; returns the keyed event. Called where a logged set's celebration is decided:
-     * always on the kiosk, and for a companion set only with awards on (otherwise it emits unkeyed,
-     * as before awards).
+     * any) keyed by it; returns the keyed event. Called where a logged set's celebration is decided,
+     * on the kiosk and for a companion set.
      * Both happen under the lock an award's final check takes, so an older set's award is either out
      * before this card or dropped: it can never replace this set's card. No I/O and nothing that
      * waits: an award's emit holds the lock only for a non-blocking check and emit.
@@ -139,19 +132,13 @@ internal class AwardCelebrations(
     /**
      * Starts the award check for [set], once its celebration went out through [emitForSet], and
      * cancels the check of an earlier set. If a newer set was logged meanwhile, [set]'s check is not
-     * started and the newer one's is left running. While awards are off, or when [set] can no longer
-     * show ([canShow]: its workout ended or the kiosk locked), nothing is read and only any running
-     * check is cancelled. Returns at once: the check runs on [scope].
+     * started and the newer one's is left running. When [set] can no longer show ([canShow]: its
+     * workout ended or the kiosk locked), nothing is read and only any running check is cancelled.
+     * Returns at once: the check runs on [scope].
      */
     fun afterSetLogged(set: SetToCheck) {
-        val on = enabled()
         val skipped = synchronized(lock) {
             when {
-                !on -> {
-                    job?.cancel()
-                    job = null
-                    Outcome.GATE_OFF
-                }
                 newestSetId != set.setId -> Outcome.DROPPED
                 !canShow(set.sessionId) -> {
                     job?.cancel()
@@ -206,7 +193,7 @@ internal class AwardCelebrations(
             PrCelebration.withAwards(set.prEvent, lines, awards.scoreBefore, awards.scoreAfter, set.lifterName, set.accentHex, set.setId)
         )
         synchronized(lock) {
-            if (newestSetId != set.setId || !enabled() || !canShow(set.sessionId)) return Outcome.DROPPED
+            if (newestSetId != set.setId || !canShow(set.sessionId)) return Outcome.DROPPED
             emit(event)
         }
         return Outcome.SHOWN
@@ -224,14 +211,12 @@ internal class AwardCelebrations(
 
         /** The repository's checks: [db]'s award read, shown on the kiosk's effects through [emit]. */
         fun of(
-            prefs: SwonalPreferences,
             db: SwonalDatabase,
             scope: CoroutineScope,
             uiState: StateFlow<KioskUiState>,
             emit: (PrCelebration.Event) -> Unit
         ) = AwardCelebrations(
             scope = scope,
-            enabled = { AwardsGate.enabled(prefs) },
             readAwards = { setId, nowMs, tz -> db.awardsEarnedBySet(setId, nowMs, tz) },
             canShow = { sessionId ->
                 val ui = uiState.value

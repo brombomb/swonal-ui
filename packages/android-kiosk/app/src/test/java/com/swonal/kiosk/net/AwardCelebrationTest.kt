@@ -68,14 +68,12 @@ class AwardCelebrationTest {
         title: (EarnedAward, String) -> String = AwardText::title,
         private val read: suspend (setId: String) -> SetAwards?
     ) {
-        @Volatile var on = true
         @Volatile var showable = true
         val emitted = CopyOnWriteArrayList<PrCelebration.Event>()
         val reads = AtomicInteger()
         val outcomes = Channel<AwardCelebrations.Outcome>(Channel.UNLIMITED)
         val awards = AwardCelebrations(
             scope = scope,
-            enabled = { on },
             readAwards = { setId, _, _ -> reads.incrementAndGet(); read(setId) },
             canShow = { showable },
             emit = { emitted += it },
@@ -166,31 +164,6 @@ class AwardCelebrationTest {
         assertEquals(AwardCelebrations.Outcome.FAILED, checks.nextOutcome())
         runBlocking { checks.awards.jobForTest!!.join() }
         assertEquals(listOf<PrCelebration.Event>(pr.copy(key = "set-1")), checks.emitted)
-    }
-
-    @Test
-    fun `with awards off nothing is read`() {
-        val checks = Checks { earned(workouts10()) }
-        checks.on = false
-        checks.log("set-1", pr)
-        assertEquals(AwardCelebrations.Outcome.GATE_OFF, checks.nextOutcome())
-        assertNull(checks.awards.jobForTest)
-        assertEquals(0, checks.reads.get())
-        assertEquals(listOf<PrCelebration.Event>(pr.copy(key = "set-1")), checks.emitted)
-    }
-
-    @Test
-    fun `awards turned off before the result arrives show nothing`() {
-        val release = CompletableDeferred<Unit>()
-        val checks = Checks { release.await(); earned(workouts10()) }
-        try {
-            checks.log("set-1")
-            checks.on = false
-        } finally {
-            release.complete(Unit)
-        }
-        assertEquals(AwardCelebrations.Outcome.DROPPED, checks.nextOutcome())
-        assertTrue(checks.emitted.isEmpty())
     }
 
     @Test
@@ -308,10 +281,10 @@ class AwardCelebrationTest {
 
     // --- Real sets, through the repository -------------------------------------------------------
 
-    /** A repository on an in-memory database: Alex and Taylor (Monday weeks) and Bench Press; awards on unless [awardsOn] is false. */
-    private inner class Kiosk(awardsOn: Boolean = true) {
+    /** A repository on an in-memory database: Alex and Taylor (Monday weeks) and Bench Press. */
+    private inner class Kiosk {
         private val dir: File = Files.createTempDirectory("swonal-award-celebration-test-").toFile().also { tempDirs += it }
-        val prefs = SwonalPreferences(testContext(dir)).also { it.tryNewHistory = awardsOn }
+        val prefs = SwonalPreferences(testContext(dir))
         val repo = SwonalRepository(
             prefs = prefs,
             scope = scope,
@@ -387,10 +360,10 @@ class AwardCelebrationTest {
          * Alex's set as the companion logs it through the embedded API's set route: saved by
          * [SwonalRepository.logRemoteSet] (under logSetMutex), then [SwonalRepository.noteSetLoggedElsewhere].
          */
-        fun companionSet(sessionId: String, weightLb: Double, locked: Boolean = false): SetLogResponse = runBlocking {
-            val res = repo.logRemoteSet(sessionId, BENCH, ALEX, setNumber = 1) { lifterId ->
+        fun companionSet(sessionId: String, weightLb: Double, locked: Boolean = false, setNumber: Int = 1): SetLogResponse = runBlocking {
+            val res = repo.logRemoteSet(sessionId, BENCH, ALEX, setNumber = setNumber) { lifterId ->
                 repo.localEngine.logSet(
-                    sessionId = sessionId, userId = lifterId, exerciseId = BENCH, setNumber = 1,
+                    sessionId = sessionId, userId = lifterId, exerciseId = BENCH, setNumber = setNumber,
                     mode = "standard", weightLb = weightLb, repsCompleted = 5, restSeconds = 0, remote = true
                 )
             }.getOrThrow()
@@ -472,22 +445,6 @@ class AwardCelebrationTest {
     }
 
     @Test
-    fun `with awards off a kiosk set reads no awards and shows its PR as before`() {
-        val kiosk = Kiosk(awardsOn = false)
-        val today = kiosk.nineEarlierWorkouts(weightLb = 20.0)
-        kiosk.countReads()
-        kiosk.repo.logCompletedSet(5)
-        assertEquals(AwardCelebrations.Outcome.GATE_OFF, kiosk.nextOutcome())
-        assertEquals(0, kiosk.awardReads.get())
-        val shown = kiosk.celebrations()
-        assertEquals(1, shown.size, "shown: $shown")
-        val prCard = shown.single() as PrCelebration.Celebrate
-        assertNull(prCard.award)
-        // Keyed by its set, which shows exactly as an unkeyed event (a new key always shows).
-        assertEquals(kiosk.loggedSetId(today), prCard.key)
-    }
-
-    @Test
     fun `an ordinary companion set that earns an award celebrates it`() {
         val kiosk = Kiosk()
         val today = kiosk.nineEarlierWorkouts(weightLb = 50.0)
@@ -544,14 +501,19 @@ class AwardCelebrationTest {
     }
 
     @Test
-    fun `with awards off an ordinary companion set checks nothing`() {
-        val kiosk = Kiosk(awardsOn = false)
+    fun `an ordinary set that earns nothing new reads its awards and shows nothing`() {
+        val kiosk = Kiosk()
         val today = kiosk.nineEarlierWorkouts(weightLb = 50.0)
-        kiosk.countReads()
         kiosk.companionSet(today, weightLb = 25.0)
-        assertNull(kiosk.repo.awardCelebrations.jobForTest)
-        assertEquals(0, kiosk.awardReads.get())
-        assertTrue(kiosk.celebrations().isEmpty())
+        assertEquals(AwardCelebrations.Outcome.SHOWN, kiosk.nextOutcome())
+        kiosk.countReads()
+        // The workout's 10th-workout and Comeback awards came with its first set.
+        val second = kiosk.companionSet(today, weightLb = 25.0, setNumber = 2)
+        assertFalse(second.newPr)
+        assertFalse(second.firstTime)
+        assertEquals(AwardCelebrations.Outcome.NONE, kiosk.nextOutcome())
+        assertEquals(1, kiosk.awardReads.get())
+        assertEquals(1, kiosk.celebrations().size)
     }
 
     private class MemoryPrefs : SharedPreferences {
