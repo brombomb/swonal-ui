@@ -205,4 +205,24 @@ class WorkoutLayoutTest {
         assertTrue(gate.offer(WorkoutLayout.DEFAULT, weightEngaged = false))
         assertEquals(WorkoutLayout.DEFAULT, gate.applied)
     }
+
+    @Test
+    fun `a coach set up or removed mid-set shows or hides the bar only once the weight is off`() {
+        val coachBar = WeightOffGate(false)
+        // Saved while the weight is on (or not yet confirmed off): the bar stays as shown
+        assertFalse(coachBar.offer(true, weightEngaged = true))
+        assertFalse(coachBar.applied)
+        assertEquals(true, coachBar.pending)
+        // Weight confirmed off: it shows
+        assertTrue(coachBar.offer(true, weightEngaged = false))
+        assertTrue(coachBar.applied)
+        assertNull(coachBar.pending)
+        // Removed mid-set: still shown until the weight is off
+        assertFalse(coachBar.offer(false, weightEngaged = true))
+        assertTrue(coachBar.applied)
+        assertEquals(false, coachBar.pending)
+        assertTrue(coachBar.offer(false, weightEngaged = false))
+        assertFalse(coachBar.applied)
+        assertNull(coachBar.pending)
+    }
 }

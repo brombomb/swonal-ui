@@ -58,6 +58,7 @@ import com.swonal.kiosk.model.VbtMetrics
 import com.swonal.kiosk.model.CardMode
 import com.swonal.kiosk.model.WorkoutCard
 import com.swonal.kiosk.model.WorkoutLayout
+import com.swonal.kiosk.model.WeightOffGate
 import com.swonal.kiosk.model.WorkoutLayoutGate
 import com.swonal.kiosk.model.PrHit
 import com.swonal.kiosk.model.RepAdjustPolicy
@@ -181,6 +182,8 @@ class MainActivity : AppCompatActivity() {
      */
     private val layoutGate = WorkoutLayoutGate()
     private val shownLayout: WorkoutLayout get() = layoutGate.applied
+    /** Whether the AI coach bar can show ([KioskUiState.coachConfigured]), held like [layoutGate]. */
+    private val coachBarGate = WeightOffGate(false)
     private var layoutShowsSymmetry = true
     private var layoutShowsVelocity = true
     private var lastTimeText: String? = null
@@ -1865,7 +1868,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         val coachCfg = ui.coachConfig
-        val showCoach = ui.coachConfigured
+        // A coach set up or removed mid-set shows or hides the bar once the weight is off (syncWorkoutLayout).
+        val showCoach = coachBarGate.applied
         binding.inlineCoachRow.visibility =
             if (showCoach && !shownLayout.isHidden(WorkoutCard.COACH)) View.VISIBLE else View.GONE
         if (showCoach) {
@@ -1890,22 +1894,24 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Offers the lifter's layout to [layoutGate] and, if it changed, lays the optional cards out
-     * again. Only hides or shrinks optional cards ([WorkoutCard]); returns true when it changed.
+     * again. Only hides or shrinks optional cards ([WorkoutCard]). Also offers whether a coach is set
+     * up to [coachBarGate] (the bar itself is shown by the render). Returns true when either changed.
      */
     private fun syncWorkoutLayout(ui: KioskUiState, mayChange: Boolean): Boolean {
-        if (!layoutGate.offer(ui.workoutLayout, weightEngaged = !mayChange)) return false
+        val coachChanged = coachBarGate.offer(ui.coachConfigured, weightEngaged = !mayChange)
+        if (!layoutGate.offer(ui.workoutLayout, weightEngaged = !mayChange)) return coachChanged
         applyWorkoutLayout(layoutGate.applied)
         return true
     }
 
     /**
-     * Per telemetry frame: closes the audio popup while the weight is on, applies a held layout once
-     * live telemetry confirms the weight off ([com.swonal.kiosk.net.SwonalRepository.workoutScreenMayChange]).
+     * Per telemetry frame: closes the audio popup while the weight is on, applies a held layout (or
+     * coach bar change) once live telemetry confirms the weight off ([com.swonal.kiosk.net.SwonalRepository.workoutScreenMayChange]).
      */
     private fun onWeightObserved(engagedNow: Boolean) {
         if (engagedNow) {
             if (audioPopup?.isShowing == true) audioPopup?.dismiss()
-        } else if (layoutGate.pending != null) {
+        } else if (layoutGate.pending != null || coachBarGate.pending != null) {
             val repo = app.repository
             if (!repo.workoutScreenMayChange()) return
             val ui = repo.uiStateFlow.value

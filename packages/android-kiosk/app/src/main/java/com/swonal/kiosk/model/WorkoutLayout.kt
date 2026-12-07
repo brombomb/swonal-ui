@@ -190,14 +190,22 @@ object WorkoutLayoutCodec {
  * the kiosk's own check, `frame.weightEnabled || repo.isWeightCurrentlyEngaged()`, which counts stale
  * live telemetry as engaged) it keeps [applied] and remembers the newest wish in [pending].
  */
-class WorkoutLayoutGate(initial: WorkoutLayout = WorkoutLayout.DEFAULT) {
-    var applied: WorkoutLayout = initial
+class WorkoutLayoutGate(initial: WorkoutLayout = WorkoutLayout.DEFAULT) : WeightOffGate<WorkoutLayout>(initial)
+
+/**
+ * [WorkoutLayoutGate]'s rule for any shown state of the workout screen: [applied] changes only when
+ * [offer] is told the weight is off; with it engaged (or not confirmed off) the newest wish waits
+ * in [pending]. MainActivity also holds whether the AI coach bar shows in one, so a coach set up or
+ * removed mid-set adds or removes the bar only once the weight is off.
+ */
+open class WeightOffGate<T>(initial: T) {
+    var applied: T = initial
         private set
-    var pending: WorkoutLayout? = null
+    var pending: T? = null
         private set
 
-    /** Returns true when [applied] changed and the screen should re-render its cards. */
-    fun offer(desired: WorkoutLayout, weightEngaged: Boolean): Boolean {
+    /** Returns true when [applied] changed and the screen should re-render. */
+    fun offer(desired: T, weightEngaged: Boolean): Boolean {
         if (desired == applied) {
             pending = null
             return false
