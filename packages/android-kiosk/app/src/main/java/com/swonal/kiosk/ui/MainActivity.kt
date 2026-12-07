@@ -1122,6 +1122,15 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
+                // 1a'. A server frame's "off" counts only once the repository has stamped it, after
+                // telemetryFlow published it (and a same frame after it doesn't emit): check a held
+                // layout or coach bar change again then, instead of waiting for a frame that differs.
+                launch {
+                    repo.serverFrameReconciledFlow.collect {
+                        onWeightObserved(repo.isWeightCurrentlyEngaged())
+                    }
+                }
+
                 // 1b. COMPLETED REPS: the held set count (kept after weight off, when the V1 board zeroes
                 // its counter). A StateFlow, so this only runs when the count changes.
                 launch {
