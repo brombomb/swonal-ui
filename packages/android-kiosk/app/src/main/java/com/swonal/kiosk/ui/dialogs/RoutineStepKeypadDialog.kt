@@ -22,7 +22,8 @@ import java.util.Locale
  * arguments ([newInstance]); the chosen value goes back to the builder as a fragment result
  * ([REQUEST_KEY], read with [readResult]), which the builder applies only if it was opened for the
  * builder's current drafts and the step still matches. Restored after recreation for drafts the
- * builder no longer has, it closes itself. Closing it (X, or a tap outside) sends nothing.
+ * builder no longer has, it closes itself (and the builder and Library too if weight is engaged).
+ * Closing it (X, or a tap outside) sends nothing.
  *
  * It opens showing the step's value, and the first digit typed starts a new number. Weight is in the
  * builder's unit, goes to the nearest 0.5 kg or 0.5 lb, and is kept inside the daemon's range. When
@@ -78,6 +79,7 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
     override val maxDigits: Int
         get() = if (stepField == RoutineStepField.WEIGHT) super.maxDigits else COUNT_MAX_DIGITS
     override val presetHeightDp: Int = TOUCH_TARGET_DP
+    override val clearHeightDp: Int = TOUCH_TARGET_DP
 
     /** It opens on the step's value; typing starts a new number ("3 sets", then 5, is 5 sets). */
     override val replaceDraftOnFirstKey: Boolean = true
@@ -136,10 +138,11 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         super.onViewCreated(view, savedInstanceState)
         // Restored after recreation for drafts the rebuilt builder no longer has: nothing typed here
-        // could be applied, so close instead of taking input.
+        // could be applied, so close instead of taking input. The weight watch below never starts
+        // then, so if weight is already engaged, close the builder and Library too.
         val builder = parentFragment as? RoutineBuilderDialog
         if (!RoutineStepKeypad.isSameDraft(requireArguments().getString(KEY_DRAFT_TOKEN), builder?.draftToken)) {
-            dismissAllowingStateLoss()
+            if (repo.isWeightCurrentlyEngaged()) closeForWeight() else dismissAllowingStateLoss()
             return
         }
         viewLifecycleOwner.lifecycleScope.launch {
@@ -247,7 +250,7 @@ class RoutineStepKeypadDialog : NumericKeypadDialog() {
         private const val WEIGHT_PRESET_COLUMNS = 3
         private const val COUNT_PRESET_COLUMNS = 4
         private const val COUNT_MAX_DIGITS = 3
-        /** Height of the quick choices and the AUTO choice: the kiosk's touch-target minimum. */
+        /** Height of the quick choices, the AUTO choice and the kg Clear button: the kiosk's touch-target minimum. */
         private const val TOUCH_TARGET_DP = 48
         private const val AUTO_EXPLANATION_TEXT_SP = 11.5f
 

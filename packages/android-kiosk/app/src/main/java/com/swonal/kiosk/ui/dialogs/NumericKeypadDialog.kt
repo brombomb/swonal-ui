@@ -32,6 +32,8 @@ abstract class NumericKeypadDialog : BaseSwonalDialog() {
     protected open val presetColumns: Int = 3
     /** Height of a quick-preset button (and its row filler), in dp. */
     protected open val presetHeightDp: Int = 42
+    /** Height of the Clear button next to the display (shown when [allowDecimal]), in dp. */
+    protected open val clearHeightDp: Int = 34
 
     /** Allows one decimal digit (adds a "." key; Clear moves next to the display). */
     protected open val allowDecimal: Boolean = false
@@ -108,7 +110,7 @@ abstract class NumericKeypadDialog : BaseSwonalDialog() {
         if (allowDecimal) {
             displayBox.addView(makePillButton(KeypadDraft.CLEAR) { handleKey(KeypadDraft.CLEAR) }.apply {
                 textSize = 11.5f
-                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34))
+                layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(clearHeightDp))
             })
         }
         root.addView(displayBox)
