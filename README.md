@@ -232,7 +232,8 @@ Verify that the dashboard opens cleanly at `http://<SERVER_IP>:3000`, then enter
 
 Once installed, Swonal Kiosk automatically boots on the Tonal wall display:
 
-- **Switching Between Swonal & Stock Tonal**: Tap the gear icon at the top right of the screen and choose **"Stock Tonal UI"**. A floating button allows you to return to Swonal at any time without rebooting.
+- **Switching Between Swonal & Stock Tonal**: Tap the gear icon at the top right of the screen and choose **"Stock Tonal UI"**. A floating button allows you to return to Swonal at any time without rebooting. If you prefer Swonal-only operation, toggle **Disable Stock Tonal (System)** under **Settings → Application Settings → Admin & System → Boot & Motor Handoff** to disable the stock Tonal packages (`pm disable`) persistently across reboots and hide the Quick Preferences shortcut.
+- **Screen Brightness**: Drag the **Brightness** slider (5%–100%) in the top-right gear popup or under **Settings → Application Settings → Admin & System → Display & Screen Sleep** to adjust screen brightness live and persist it system-wide.
 - **Phone Companion & Swocial**: Open `http://<TONAL_IP>:53013/companion` on your smartphone (or scan the on-screen **Companion QR** modal) to queue exercises, adjust weight, build routines, view friends' workouts, and share routines directly over local Wi-Fi.
 - **Hardware Safety**: Pressing **WEIGHT OFF** immediately cuts cable tension locally (`<5ms`). Weights also automatically disengage when switching workouts/exercises, when the kiosk app disconnects (or the `tonal-daemon` watchdog triggers — while remote `/companion` phone disconnects leave active Kiosk resistance untouched), or after 45 seconds of cable inactivity. Optional `DAEMON_API_TOKEN` authentication protects `:8765` across the LAN.
 - **Remote Screen View**: View and control the Tonal display remotely from your computer using:

@@ -262,6 +262,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         applyImmersiveFullscreen()
+        com.swonal.kiosk.util.ScreenBrightnessControl.applyToWindow(window, app.prefs.screenBrightnessPct)
         syncDeviceVolumeSlider()
         renderBootMotorNotice()
         // If the user returned after cancelling or dismissing the fallback system installer,
@@ -734,11 +735,27 @@ class MainActivity : AppCompatActivity() {
             com.swonal.kiosk.ui.history.HistoryEntry.show(supportFragmentManager, app)
         }
         binding.btnQuickPrefs.setOnClickListener { anchor ->
+            val stockDisabled = com.swonal.kiosk.util.StockTonalControl.isStockTonalDisabled(
+                this,
+                app.prefs.stockTonalDisabled
+            )
             KioskPopups.showQuickPreferences(
                 context = this,
                 anchor = anchor,
                 palette = currentPalette,
                 developerMode = repo.uiStateFlow.value.developerMode,
+                stockTonalDisabled = stockDisabled,
+                initialBrightnessPct = app.prefs.screenBrightnessPct,
+                onBrightnessChanged = { pct ->
+                    app.prefs.screenBrightnessPct = pct
+                    com.swonal.kiosk.util.ScreenBrightnessControl.applyToWindow(window, pct)
+                },
+                onBrightnessCommitted = { pct ->
+                    app.prefs.screenBrightnessPct = pct
+                    lifecycleScope.launch {
+                        com.swonal.kiosk.util.ScreenBrightnessControl.persistSystemBrightness(pct)
+                    }
+                },
                 onOpenApplicationSettings = {
                     showDialogOnce("app_settings") { com.swonal.kiosk.ui.dialogs.AppSettingsDialog() }
                 },

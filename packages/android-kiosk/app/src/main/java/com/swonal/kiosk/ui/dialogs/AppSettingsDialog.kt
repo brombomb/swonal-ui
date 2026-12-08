@@ -1438,13 +1438,85 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     }
 
     private fun renderScreenSleepCard() {
+        val p = palette
+        val d = resources.displayMetrics.density
         val card = createSurfaceCard()
         card.addView(makeCardHeading(
             "Display & Screen Sleep",
-            "Blank the screen after a period of inactivity. A 30-second countdown appears first — " +
+            "Adjust screen brightness and blank the screen after a period of inactivity. A 30-second countdown appears first — " +
                 "tap anywhere to stay awake. Tap the dark screen to wake it. " +
                 "Never sleeps while weight is engaged or a rest timer is running."
         ))
+
+        // Screen Brightness slider (5%..100%)
+        val initialPct = app.prefs.screenBrightnessPct
+        val brightnessBox = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.VERTICAL
+            background = p.elevatedPillDrawable(d, 14f)
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
+        }
+        val brightnessHeader = LinearLayout(requireContext()).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(8) }
+        }
+        brightnessHeader.addView(TextView(requireContext()).apply {
+            text = "Screen brightness"
+            textSize = 15f
+            typeface = SwonalFonts.interBold(requireContext())
+            setTextColor(p.textPrimary)
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        val brightnessValueTv = TextView(requireContext()).apply {
+            text = "$initialPct%"
+            textSize = 14f
+            typeface = SwonalFonts.monoBold(requireContext())
+            setTextColor(p.accentInk)
+        }
+        brightnessHeader.addView(brightnessValueTv)
+        brightnessBox.addView(brightnessHeader)
+
+        val minPct = com.swonal.kiosk.util.ScreenBrightnessControl.MIN_PERCENT
+        val maxPct = com.swonal.kiosk.util.ScreenBrightnessControl.MAX_PERCENT
+        val seekBar = android.widget.SeekBar(requireContext()).apply {
+            max = maxPct - minPct
+            progress = (initialPct - minPct).coerceIn(0, maxPct - minPct)
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(48)
+            )
+            progressTintList = android.content.res.ColorStateList.valueOf(p.accentPrimary)
+            thumbTintList = android.content.res.ColorStateList.valueOf(p.accentPrimary)
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                    val pct = com.swonal.kiosk.util.ScreenBrightnessControl.clampPercent(progress + minPct)
+                    brightnessValueTv.text = "$pct%"
+                    if (fromUser) {
+                        app.prefs.screenBrightnessPct = pct
+                        com.swonal.kiosk.util.ScreenBrightnessControl.applyToWindow(activity?.window, pct)
+                        com.swonal.kiosk.util.ScreenBrightnessControl.applyToWindow(dialog?.window, pct)
+                    }
+                }
+                override fun onStartTrackingTouch(sb: android.widget.SeekBar?) = Unit
+                override fun onStopTrackingTouch(sb: android.widget.SeekBar?) {
+                    val pct = com.swonal.kiosk.util.ScreenBrightnessControl.clampPercent((sb?.progress ?: 0) + minPct)
+                    app.prefs.screenBrightnessPct = pct
+                    viewLifecycleOwner.lifecycleScope.launch {
+                        com.swonal.kiosk.util.ScreenBrightnessControl.persistSystemBrightness(pct)
+                    }
+                }
+            })
+        }
+        brightnessBox.addView(seekBar)
+        card.addView(brightnessBox)
+
         var minutes = app.prefs.screenSleepTimeoutMinutes
         val (row, valueTv) = makeLargeToggleRow(
             "Sleep screen after inactivity",
@@ -1637,6 +1709,66 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                 ).apply { bottomMargin = dp(14) }
             })
         }
+
+        var stockDisabled = com.swonal.kiosk.util.StockTonalControl.isStockTonalDisabled(
+            requireContext(),
+            app.prefs.stockTonalDisabled
+        )
+        var stockBusy = false
+        fun stockLabel(disabled: Boolean) = if (disabled) "Disabled" else "Enabled"
+        val (stockRow, stockValueTv) = makeLargeToggleRow(
+            "Disable Stock Tonal (System)",
+            stockLabel(stockDisabled)
+        )
+        stockRow.setOnClickListener {
+            if (stockBusy) return@setOnClickListener
+            if (repo.uiStateFlow.value.authRequired) {
+                Toast.makeText(requireContext(), "Unlock Swonal before changing Stock Tonal state", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            if (repo.isWeightCurrentlyEngaged()) {
+                Toast.makeText(requireContext(), "Disengage weight before changing Stock Tonal state", Toast.LENGTH_LONG).show()
+                return@setOnClickListener
+            }
+            val nextDisabled = !stockDisabled
+            stockBusy = true
+            stockValueTv.text = if (nextDisabled) "Disabling..." else "Enabling..."
+            viewLifecycleOwner.lifecycleScope.launch {
+                try {
+                    val result = com.swonal.kiosk.util.StockTonalControl.applyDisabled(nextDisabled)
+                    if (!isAdded) return@launch
+                    if (result.exitCode == 0) {
+                        stockDisabled = nextDisabled
+                        app.prefs.stockTonalDisabled = nextDisabled
+                        stockValueTv.text = stockLabel(nextDisabled)
+                        Toast.makeText(
+                            requireContext(),
+                            if (nextDisabled) {
+                                "Stock Tonal disabled system-wide (persists across reboots)"
+                            } else {
+                                "Stock Tonal re-enabled"
+                            },
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else {
+                        stockValueTv.text = stockLabel(stockDisabled)
+                        val detail = result.stderr.ifBlank { result.stdout }.trim().take(120)
+                        Toast.makeText(
+                            requireContext(),
+                            if (detail.isNotEmpty()) "Root command failed: $detail" else "Root command failed — grant Superuser access first",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                } finally {
+                    stockBusy = false
+                }
+            }
+        }
+        card.addView(stockRow)
+        addDescription(
+            "Immediately runs `pm disable` / `pm enable` as root on Stock Tonal (machineclient2, launcher, and mcb.service). " +
+                "Persists across reboots and hides the Stock Tonal UI shortcut while disabled."
+        )
 
         var takeOver = app.prefs.takeOverMotorOnBoot
         val (motorRow, motorValueTv) = makeLargeToggleRow("Take over motor on boot", onOff(takeOver))
