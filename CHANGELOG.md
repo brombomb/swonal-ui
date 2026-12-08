@@ -2,6 +2,14 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.29.0](https://github.com/brombomb/swonal-ui/compare/v2.28.0...v2.29.0) (2026-12-08)
+
+
+### New Features
+
+* **kiosk,release:** sync tonal-daemon in OTA updates and fix Update Available click handling ([#233](https://github.com/brombomb/swonal-ui/issues/233)) ([72f3403](https://github.com/brombomb/swonal-ui/commit/72f34039c0d070c1a6dd25ee7c318f5f69326401))
+* **kiosk:** add system Disable Stock Tonal toggle and Screen Brightness slider ([#232](https://github.com/brombomb/swonal-ui/issues/232)) ([6a18c42](https://github.com/brombomb/swonal-ui/commit/6a18c425e4a3f53984e5a584750e501b23b261ac))
+
 ## [2.28.0](https://github.com/brombomb/swonal-ui/compare/v2.27.0...v2.28.0) (2026-12-08)
 
 
