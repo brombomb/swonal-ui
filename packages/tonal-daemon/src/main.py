@@ -178,8 +178,8 @@ async def handle_ble_event(event: dict) -> None:
             await _broadcast_payload(json.dumps(refusal))
         except Exception as exc:  # e.g. motor board link lost: refused, weight_enabled unchanged
             # Still broadcast below so the kiosk sees the button press. While the link is down the
-            # board drops resistance when it stops hearing the host, and the reconnect sends a
-            # disengage before anything else.
+            # board may keep its last resistance (it does not reliably drop it when it stops
+            # hearing the host), so the reconnect sends a disengage before anything else.
             logger.critical("BLE %s could not be applied to the motor: %s", action, exc)
     await _broadcast_payload(json.dumps(event))
 
@@ -191,8 +191,8 @@ async def _disengage_after_ws_loss(client_host: str) -> None:
     except Exception as exc:
         # Nothing to report to: the client is gone. A failed disengage leaves weight_enabled True
         # and the state FAULT, so nothing believes the weight is off. If the board link is down,
-        # the board drops resistance when it stops hearing the host, and the reconnect disengages
-        # before anything else.
+        # the board may keep its last resistance (it does not reliably drop it when it stops
+        # hearing the host), so the reconnect disengages before anything else.
         logger.critical(
             "Safety disengage after WebSocket client (%s) loss FAILED: %s", client_host, exc
         )
