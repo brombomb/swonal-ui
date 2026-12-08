@@ -491,7 +491,7 @@ class RepAdjustRepositoryTest {
 
     @Test
     fun `a Work-In rotation starts the next lifter with no correction, from the kiosk or the server`() = withRepo {
-        repo.togglePartnerMode()
+        repo.setPartnerMode(true)
         assertTrue(repo.uiStateFlow.value.sessionState.partnerModeEnabled)
         startRoutine(targetReps = 5)
         awaitLifter("u-alex")
