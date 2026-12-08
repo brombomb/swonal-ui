@@ -785,11 +785,19 @@ object AppUpdateManager {
                             }
                             is DaemonBundleInstaller.DeployResult.SkippedNotInstalled -> Unit
                             is DaemonBundleInstaller.DeployResult.Failed -> {
-                                Log.w(TAG, "tonal-daemon OTA sync skipped: ${deployRes.message}")
+                                runCatching { RootShell.run("rm -f \"$stagedPath\"") }
+                                return@withContext UpdateInstallResult.Failed(
+                                    "Could not update tonal-daemon: ${deployRes.message}. Please retry."
+                                )
                             }
                         }
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (e: Exception) {
-                        Log.w(TAG, "tonal-daemon OTA download skipped: ${e.message}")
+                        runCatching { RootShell.run("rm -f \"$stagedPath\"") }
+                        return@withContext UpdateInstallResult.Failed(
+                            "Could not download tonal-daemon bundle: ${e.message ?: "network error"}. Please retry."
+                        )
                     } finally {
                         runCatching { daemonTarFile.delete() }
                         runCatching { daemonStageDir.deleteRecursively() }
@@ -815,6 +823,9 @@ object AppUpdateManager {
                 }
                 val errDetail = installRes.stderr.ifBlank { installRes.stdout }.ifBlank { "pm install exited ${installRes.exitCode}" }
                 Log.e(TAG, "Root pm install failed: $errDetail")
+                if (shouldRestartDaemon) {
+                    DaemonBundleInstaller.rollbackBackup()
+                }
                 runCatching { RootShell.run("rm -f \"$stagedPath\"") }
                 return@withContext UpdateInstallResult.Failed("Install failed: $errDetail")
             }

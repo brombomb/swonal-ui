@@ -21,7 +21,10 @@ object DaemonBundleInstaller {
     private const val TAR_BLOCK_SIZE = 512
     private const val MAX_EXTRACTED_BYTES = 16L * 1024L * 1024L
     private const val DAEMON_DIR = "/data/swonal/packages/tonal-daemon"
+    private const val DAEMON_STAGING_DIR = "/data/swonal/packages/tonal-daemon.new"
+    private const val DAEMON_BACKUP_DIR = "/data/swonal/packages/tonal-daemon.bak"
     private const val BOOT_SCRIPT = "/data/adb/service.d/98-swonal-daemon.sh"
+    private const val BOOT_SCRIPT_BACKUP = "/data/adb/service.d/98-swonal-daemon.sh.bak"
 
     private val ALLOWED_ROOT_FILES = setOf(
         "pyproject.toml",
@@ -148,20 +151,27 @@ object DaemonBundleInstaller {
             }
 
             val stagePath = stageDir.absolutePath
+            // Build the replacement tree in a separate directory first, preserve existing config.yaml,
+            // then atomically swap while retaining a rollback backup until pm install commits.
             val cmd = buildString {
-                append("mkdir -p \"$DAEMON_DIR/src\" \"$DAEMON_DIR/swolectl\" /data/adb/service.d && ")
-                append("cp -R \"$stagePath/src/.\" \"$DAEMON_DIR/src/\" && ")
-                append("([ ! -d \"$stagePath/swolectl\" ] || cp -R \"$stagePath/swolectl/.\" \"$DAEMON_DIR/swolectl/\") && ")
+                append("rm -rf \"$DAEMON_STAGING_DIR\" \"$DAEMON_BACKUP_DIR\" && ")
+                append("mkdir -p \"$DAEMON_STAGING_DIR/src\" \"$DAEMON_STAGING_DIR/swolectl\" /data/adb/service.d && ")
+                append("cp -R \"$stagePath/src/.\" \"$DAEMON_STAGING_DIR/src/\" && ")
+                append("([ ! -d \"$stagePath/swolectl\" ] || cp -R \"$stagePath/swolectl/.\" \"$DAEMON_STAGING_DIR/swolectl/\") && ")
                 for (f in ALLOWED_ROOT_FILES) {
-                    append("([ ! -f \"$stagePath/$f\" ] || cp \"$stagePath/$f\" \"$DAEMON_DIR/$f\") && ")
+                    append("([ ! -f \"$stagePath/$f\" ] || cp \"$stagePath/$f\" \"$DAEMON_STAGING_DIR/$f\") && ")
                 }
-                append("([ ! -f \"$stagePath/start-daemon.sh\" ] || (cp \"$stagePath/start-daemon.sh\" \"$BOOT_SCRIPT\" && chown 0:0 \"$BOOT_SCRIPT\" && chmod 0700 \"$BOOT_SCRIPT\")) && ")
-                append("chown -R 0:0 \"$DAEMON_DIR\" && ")
-                append("chmod -R go-w \"$DAEMON_DIR\" && ")
-                append("([ ! -f \"$DAEMON_DIR/config.yaml\" ] || chmod 0600 \"$DAEMON_DIR/config.yaml\")")
+                append("([ ! -f \"$DAEMON_DIR/config.yaml\" ] || cp \"$DAEMON_DIR/config.yaml\" \"$DAEMON_STAGING_DIR/config.yaml\") && ")
+                append("chown -R 0:0 \"$DAEMON_STAGING_DIR\" && ")
+                append("chmod -R go-w \"$DAEMON_STAGING_DIR\" && ")
+                append("([ ! -f \"$DAEMON_STAGING_DIR/config.yaml\" ] || chmod 0600 \"$DAEMON_STAGING_DIR/config.yaml\") && ")
+                append("mv \"$DAEMON_DIR\" \"$DAEMON_BACKUP_DIR\" && ")
+                append("(mv \"$DAEMON_STAGING_DIR\" \"$DAEMON_DIR\" || (mv \"$DAEMON_BACKUP_DIR\" \"$DAEMON_DIR\"; exit 1)) && ")
+                append("([ ! -f \"$stagePath/start-daemon.sh\" ] || (([ ! -f \"$BOOT_SCRIPT\" ] || cp \"$BOOT_SCRIPT\" \"$BOOT_SCRIPT_BACKUP\") && cp \"$stagePath/start-daemon.sh\" \"$BOOT_SCRIPT\" && chown 0:0 \"$BOOT_SCRIPT\" && chmod 0700 \"$BOOT_SCRIPT\"))")
             }
             val copyRes = RootShell.run(cmd)
             if (!copyRes.isSuccess) {
+                runCatching { RootShell.run("rm -rf \"$DAEMON_STAGING_DIR\"") }
                 val err = copyRes.stderr.ifBlank { copyRes.stdout }.ifBlank { "exit ${copyRes.exitCode}" }
                 Log.e(TAG, "Root deploy of tonal-daemon failed: $err")
                 DeployResult.Failed("Daemon deploy failed: $err")
@@ -176,9 +186,23 @@ object DaemonBundleInstaller {
         }
     }
 
-    /** Shell snippet appended after `pm install -r` succeeds to restart the updated daemon. */
+    /** Restores the previous daemon tree if APK installation fails after staging the daemon. */
+    suspend fun rollbackBackup() {
+        runCatching {
+            RootShell.run(
+                "if [ -d \"$DAEMON_BACKUP_DIR\" ]; then " +
+                    "rm -rf \"$DAEMON_STAGING_DIR\" && " +
+                    "mv \"$DAEMON_DIR\" \"$DAEMON_STAGING_DIR\" 2>/dev/null || true; " +
+                    "mv \"$DAEMON_BACKUP_DIR\" \"$DAEMON_DIR\" && rm -rf \"$DAEMON_STAGING_DIR\"; " +
+                    "fi; " +
+                    "if [ -f \"$BOOT_SCRIPT_BACKUP\" ]; then mv \"$BOOT_SCRIPT_BACKUP\" \"$BOOT_SCRIPT\" && chmod 0700 \"$BOOT_SCRIPT\"; fi"
+            )
+        }
+    }
+
+    /** Shell snippet appended after `pm install -r` succeeds to clean up rollback backup and restart the updated daemon. */
     const val POST_INSTALL_RESTART_SNIPPET: String =
-        "([ ! -f \"$BOOT_SCRIPT\" ] || nohup sh \"$BOOT_SCRIPT\" >/dev/null 2>&1 &)"
+        "rm -rf \"$DAEMON_BACKUP_DIR\" \"$BOOT_SCRIPT_BACKUP\"; ([ ! -f \"$BOOT_SCRIPT\" ] || nohup sh \"$BOOT_SCRIPT\" >/dev/null 2>&1 &)"
 
     private fun isWithinDir(target: File, root: File): Boolean {
         val rootPath = root.path

@@ -764,6 +764,7 @@ jobs:
             release-artifacts/swonal-kiosk-*.apk
             release-artifacts/swonal-wear-*.apk
             release-artifacts/swonal-server-bundle.tar.gz
+            release-artifacts/swonal-tonal-daemon.tar.gz
             release-artifacts/SHA256SUMS.txt
 
       - name: Extract Human-Readable Changelog
@@ -799,6 +800,7 @@ jobs:
             release-artifacts/swonal-wear-mobile-checksums.json
             release-artifacts/swonal-wear-mobile-delta-from-*.bsdiff
             release-artifacts/swonal-server-bundle.tar.gz
+            release-artifacts/swonal-tonal-daemon.tar.gz
             release-artifacts/SHA256SUMS.txt
 
       - name: Notify Discord (if configured)

@@ -70,6 +70,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
     private var liveDiagStatusTv: TextView? = null
     private var liveSyncStatusTv: TextView? = null
     private var latestVersionTv: TextView? = null
+    private var liveOutdatedDaemonBanner: TextView? = null
     // Live value of the active profile's Auto-Complete Set timer row (Tab 0)
     private var liveAutoCompleteTimerTv: TextView? = null
     private var liveAutoAdjustTv: TextView? = null
@@ -234,6 +235,8 @@ open class AppSettingsDialog : BaseSwonalDialog() {
                     repo.uiStateFlow.collect { st ->
                         updateLiveSyncCard(st)
                         updateLiveDiagCard(st)
+                        liveOutdatedDaemonBanner?.visibility =
+                            if (st.daemonExperimentalModesUnsupported) View.VISIBLE else View.GONE
                         liveAutoCompleteTimerTv?.let { tv ->
                             val label = AutoCompleteSetTimer.label(st.autoCompleteTimerSec)
                             if (tv.text.toString() != label) tv.text = label
@@ -328,6 +331,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         liveDiagStatusTv = null
         liveSyncStatusTv = null
         latestVersionTv = null
+        liveOutdatedDaemonBanner = null
         liveAutoCompleteTimerTv = null
         liveAutoAdjustTv = null
         liveRestTimerTv = null
@@ -1315,21 +1319,21 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         })
         card.addView(warningBox)
 
-        if (repo.uiStateFlow.value.daemonExperimentalModesUnsupported) {
-            val outdatedBanner = TextView(requireContext()).apply {
-                text = "Motor daemon (tonal-daemon) update required: the running daemon on this Tonal does not yet support experimental resistance profiles. Install the latest App Update above (which now syncs tonal-daemon) or run ./scripts/install-device.sh --sync."
-                textSize = 13f
-                setTextColor(p.criticalText)
-                setLineSpacing(dpf(2f), 1f)
-                background = p.criticalBannerDrawable(d, 12f, interactive = false)
-                setPadding(dp(14), dp(10), dp(14), dp(10))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(12) }
-            }
-            card.addView(outdatedBanner)
+        val outdatedBanner = TextView(requireContext()).apply {
+            text = "Motor daemon (tonal-daemon) update required: the running daemon on this Tonal does not yet support experimental resistance profiles. Install the latest App Update above (which now syncs tonal-daemon) or run ./scripts/install-device.sh --sync."
+            textSize = 13f
+            setTextColor(p.criticalText)
+            setLineSpacing(dpf(2f), 1f)
+            background = p.criticalBannerDrawable(d, 12f, interactive = false)
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            visibility = if (repo.uiStateFlow.value.daemonExperimentalModesUnsupported) View.VISIBLE else View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { bottomMargin = dp(12) }
         }
+        liveOutdatedDaemonBanner = outdatedBanner
+        card.addView(outdatedBanner)
 
         fun statusText(enabled: Boolean) = if (enabled) "Enabled (Opted In)" else "Disabled"
         var enabled = app.prefs.experimentalModesEnabled
