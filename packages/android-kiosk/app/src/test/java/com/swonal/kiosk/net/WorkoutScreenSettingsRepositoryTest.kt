@@ -2,7 +2,13 @@ package com.swonal.kiosk.net
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.swonal.kiosk.model.CardMode
+import com.swonal.kiosk.model.ElementAppearance
 import com.swonal.kiosk.model.WeightOffGate
+import com.swonal.kiosk.model.WorkoutCard
+import com.swonal.kiosk.model.WorkoutLayout
+import com.swonal.kiosk.model.WorkoutLayoutCodec
+import com.swonal.kiosk.model.editElement
 import com.swonal.kiosk.ui.dialogs.CoachRowSync
 import com.swonal.kiosk.util.IdleActivityTracker
 import com.swonal.kiosk.util.PlaintextTestCipher
@@ -43,6 +49,7 @@ class WorkoutScreenSettingsRepositoryTest {
     private lateinit var mockDaemon: NanoWSD
     private lateinit var localDaemon: LocalDaemonFailSafeClient
     private lateinit var repo: SwonalRepository
+    private lateinit var prefs: SwonalPreferences
 
     @BeforeEach
     fun setUp() {
@@ -67,7 +74,7 @@ class WorkoutScreenSettingsRepositoryTest {
             uiAliveCheck = { true }
         )
         tempDir = Files.createTempDirectory("swonal-workout-screen-test-").toFile()
-        val prefs = SwonalPreferences(testContext(tempDir))
+        prefs = SwonalPreferences(testContext(tempDir))
         prefs.localDaemonUrl = "http://127.0.0.1:${mockDaemon.listeningPort}"
         repo = SwonalRepository(
             prefs = prefs,
@@ -93,6 +100,35 @@ class WorkoutScreenSettingsRepositoryTest {
         // A kiosk starting mid-set: the default frame reads "off" but says nothing about the motor.
         assertFalse(repo.isWeightCurrentlyEngaged())
         assertFalse(repo.workoutScreenMayChange(), "a saved layout would apply before the motor's state is known")
+    }
+
+    @Test
+    fun `restoring and resetting theme elements preserves profile cards and other profiles`() {
+        val dark = mapOf("upNextCard" to ElementAppearance(90, true))
+        val light = mapOf("tvUpNextTitle" to ElementAppearance(75))
+        val first = WorkoutLayout.DEFAULT.with(WorkoutCard.UP_NEXT, CardMode.HIDDEN)
+            .withElements("dark", dark).withElements("light", light)
+        val second = WorkoutLayout.DEFAULT.with(WorkoutCard.UP_NEXT, CardMode.COMPACT)
+            .withElements("dark", dark)
+        repo.setWorkoutLayout("first", first)
+        repo.setWorkoutLayout("second", second)
+        fun persisted(id: String) = WorkoutLayoutCodec.decode(prefs.workoutLayoutJsonByUser().getValue(id))
+
+        val restored = dark.editElement("tvUpNextTitle", ElementAppearance(125), listOf("upNextCard"))
+        repo.setWorkoutLayout("first", persisted("first").withElements("dark", restored))
+        val saved = persisted("first")
+        assertEquals(ElementAppearance(90), saved.elements("dark")["upNextCard"])
+        assertEquals(ElementAppearance(125), saved.elements("dark")["tvUpNextTitle"])
+
+        repo.setWorkoutLayout("first", saved.withElements("dark", emptyMap()))
+        val reset = persisted("first")
+        assertTrue(reset.elements("dark").isEmpty())
+        for (layout in listOf(saved, reset)) {
+            assertEquals(CardMode.HIDDEN, layout.modeOf(WorkoutCard.UP_NEXT))
+            assertEquals(light, layout.elements("light"))
+        }
+        assertEquals(second, persisted("second"))
+        assertEquals(mapOf("first" to reset, "second" to second), repo.uiStateFlow.value.workoutLayoutByUser)
     }
 
     @Test

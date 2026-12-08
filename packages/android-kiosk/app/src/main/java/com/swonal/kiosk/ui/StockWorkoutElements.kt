@@ -1,7 +1,7 @@
 package com.swonal.kiosk.ui
 
-import android.util.TypedValue
 import android.graphics.Rect
+import android.util.TypedValue
 import android.view.View
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
@@ -9,34 +9,60 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.swonal.kiosk.R
 import com.swonal.kiosk.model.ElementAppearance
+import com.swonal.kiosk.model.WorkoutCard
 import kotlin.math.roundToInt
 
 /** Captures stock measurements once. Workout logic keeps ownership of visibility and listeners. */
-internal class StockWorkoutElements(private val root: ViewGroup) {
+internal class StockWorkoutElements(
+    private val root: ViewGroup,
+    private val mayGrow: () -> Boolean
+) {
     data class Entry(val key: String, val label: String, val ancestors: List<String>, val fixed: Boolean)
 
     private val entriesByKey = linkedMapOf<String, Entry>()
     val entries: Collection<Entry> get() = entriesByKey.values
     private val measurements = mutableListOf<Measurement>()
-    private var applied: Map<String, ElementAppearance> = emptyMap()
-    private var checkingFit = false
+    private val observedViews: List<View>
+    private var requested: Map<String, ElementAppearance> = emptyMap()
+    private var fitObserver: ViewTreeObserver? = null
     private var layoutDirty = true
+    private val growth = StockLayoutGrowth()
     private val changedLayout = ViewTreeObserver.OnGlobalLayoutListener { layoutDirty = true }
-    private val protectedViews = listOf(R.id.loadDialView, R.id.btnQuickPrefs, R.id.btnHardwareStatus,
-        R.id.safetyCutoutBanner, R.id.bootMotorNoticeBanner).mapNotNull { root.findViewById<View>(it) }
+    private val protectedViews = mutableListOf<View>()
     private val bounds = Rect()
     private val fitCheck = ViewTreeObserver.OnPreDrawListener {
-        if (!layoutDirty || root.width == 0 || root.height == 0) return@OnPreDrawListener true
+        if (!layoutDirty || !root.isShown || root.width == 0 || root.height == 0) return@OnPreDrawListener true
         layoutDirty = false
-        if (protectedViews.all(::fitsOnScreen)) return@OnPreDrawListener true
-        // This state or viewport has insufficient room. Reflow before drawing the unsafe layout.
-        stopCheckingFit()
-        render(applied, allowGrowth = false)
+        when (growth.afterLayout(mayGrow, { protectedViews.all(::fitsOnScreen) }, ::fitSpace)) {
+            StockLayoutGrowth.Change.NONE -> return@OnPreDrawListener true
+            StockLayoutGrowth.Change.GROW -> render(allowGrowth = true)
+            StockLayoutGrowth.Change.FALL_BACK -> render(allowGrowth = false)
+        }
+        // Reflow before drawing so a trial that clips a required control never reaches the screen.
         false
     }
 
+    /** Compare layouts at fallback size, so resizing itself never triggers another retry. */
+    private fun fitSpace(): IntArray {
+        val space = IntArray(3 + observedViews.size * 5)
+        space[0] = root.width
+        space[1] = root.height
+        space[2] = root.resources.configuration.fontScale.toBits()
+        observedViews.forEachIndexed { index, view ->
+            if (view.isShown) {
+                val start = 3 + index * 5
+                space[start] = 1
+                space[start + 1] = view.width
+                space[start + 2] = view.height
+                space[start + 3] = view.left
+                space[start + 4] = view.top
+            }
+        }
+        return space
+    }
+
     private fun fitsOnScreen(view: View): Boolean {
-        if (!view.isShown) return true
+        if (!view.isShown) return view.id != R.id.loadDialView && view.id != R.id.btnQuickPrefs
         bounds.set(0, 0, view.width, view.height)
         root.offsetDescendantRectToMyCoords(view, bounds)
         val touch = (48 * view.resources.displayMetrics.density).roundToInt()
@@ -47,31 +73,26 @@ internal class StockWorkoutElements(private val root: ViewGroup) {
     }
 
     fun stopCheckingFit() {
-        if (!checkingFit) return
-        root.viewTreeObserver.removeOnGlobalLayoutListener(changedLayout)
-        root.viewTreeObserver.removeOnPreDrawListener(fitCheck)
-        checkingFit = false
+        val observer = fitObserver ?: return
+        val alive = if (observer.isAlive) observer else root.viewTreeObserver
+        alive.removeOnGlobalLayoutListener(changedLayout)
+        alive.removeOnPreDrawListener(fitCheck)
+        fitObserver = null
     }
 
     init {
-        // Keep a recovery path into the editor as well as the existing load controls and alerts.
-        // Structural ancestors stay in place, but their optional children can still be edited.
-        val containers = setOf("mainColumn", "topStatusBar", "centerLoadStage", "setControlDeck")
-        val protected = setOf(
-            "loadDialView", "tvWeightCenterInfo", "btnQuickPrefs", "btnHardwareStatus",
-            "safetyCutoutBanner", "bootMotorNoticeBanner", "btnCancelAutoComplete", "musicErrorRow"
-        )
         fun visit(view: View, ancestors: List<String>, inheritedLock: Boolean) {
             val key = if (view.id == View.NO_ID) null else
                 runCatching { view.resources.getResourceEntryName(view.id) }.getOrNull()
-            val locked = inheritedLock || key in protected
+            val locked = inheritedLock || key in PROTECTED_SUBTREES
             val path = if (key != null) ancestors + key else ancestors
             if (key != null) {
                 val raw = key.replace(Regex("^(?:btn|tv|iv|pv)(?=[A-Z])"), "")
                     .replace(Regex("([a-z0-9])([A-Z])"), "$1 $2")
                 val label = LABELS[key] ?: raw.replaceFirstChar { it.uppercaseChar() }
-                entriesByKey[key] = Entry(key, label, ancestors, locked || key in containers)
+                entriesByKey[key] = Entry(key, label, ancestors, locked || key in STRUCTURAL_VIEWS)
             }
+            if (key in PROTECTED_SUBTREES || (locked && view.isClickable)) protectedViews.add(view)
             if (view !== root && !locked) measurements.add(Measurement(view, path))
             // Third-party media widgets own their internal control and surface hierarchy.
             if (view is ViewGroup && key != "pvFormDemo") {
@@ -79,27 +100,37 @@ internal class StockWorkoutElements(private val root: ViewGroup) {
             }
         }
         visit(root, emptyList(), false)
-        val fixedAncestors = entries.filter { it.key in protected }.flatMap { it.ancestors }.toSet()
+        val fixedAncestors = protectedAncestors(entries.associate { it.key to it.ancestors })
         fixedAncestors.forEach { key -> entriesByKey[key]?.let { entriesByKey[key] = it.copy(fixed = true) } }
+        observedViews = measurements.map { it.view } + protectedViews
     }
 
     fun apply(choices: Map<String, ElementAppearance>) {
-        if (applied == choices) return
+        if (requested == choices) {
+            if (growth.waitingForPermission && !layoutDirty) {
+                layoutDirty = true
+                root.invalidate()
+            }
+            return
+        }
         stopCheckingFit()
-        applied = choices
+        requested = choices
+        growth.reset()
         val grow = choices.any { (key, style) -> style.percent > 100 && entriesByKey[key]?.fixed == false }
         if (grow) {
-            checkingFit = true
-            layoutDirty = true
-            root.viewTreeObserver.addOnGlobalLayoutListener(changedLayout)
-            root.viewTreeObserver.addOnPreDrawListener(fitCheck)
+            fitObserver = root.viewTreeObserver.also {
+                it.addOnGlobalLayoutListener(changedLayout)
+                it.addOnPreDrawListener(fitCheck)
+            }
         }
-        render(choices, allowGrowth = grow)
+        render(allowGrowth = false)
     }
 
-    private fun render(choices: Map<String, ElementAppearance>, allowGrowth: Boolean) {
-        val allowed = choices.filterKeys { entriesByKey[it]?.fixed == false }
+    private fun render(allowGrowth: Boolean) {
+        layoutDirty = true
+        val allowed = requested.filterKeys { entriesByKey[it]?.fixed == false }
         for (node in measurements) node.apply(allowed, allowGrowth)
+        if (fitObserver != null) root.invalidate()
     }
 
     private class Measurement(val view: View, val path: List<String>) {
@@ -169,6 +200,14 @@ internal class StockWorkoutElements(private val root: ViewGroup) {
     }
 
     companion object {
+        // Fix these containers without locking their optional children.
+        internal val STRUCTURAL_VIEWS = setOf("mainColumn", "topStatusBar", "centerLoadStage", "setControlDeck")
+        internal val PROTECTED_SUBTREES = WorkoutCard.SAFETY_SPINE_VIEWS - STRUCTURAL_VIEWS +
+            setOf("tvWeightCenterInfo", "btnQuickPrefs", "musicErrorRow")
+
+        internal fun protectedAncestors(ancestorsByKey: Map<String, List<String>>): Set<String> =
+            PROTECTED_SUBTREES.flatMap { ancestorsByKey[it].orEmpty() }.toSet()
+
         private val LABELS = mapOf(
             "mainColumn" to "Workout screen", "exerciseHeaderCard" to "Exercise header",
             "centerLoadStage" to "Weight controls", "topStatusBar" to "Status bar",

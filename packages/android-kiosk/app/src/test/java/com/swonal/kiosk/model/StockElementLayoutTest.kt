@@ -50,6 +50,14 @@ class StockElementLayoutTest {
         assertEquals(legacy, restored.withElements("light", emptyMap()).withElements("dark", emptyMap()))
     }
 
+    @Test fun `resizing a descendant does not reopen a minimized panel or hide it after restoring the panel`() {
+        val hidden = mapOf("musicDock" to ElementAppearance(90, true))
+        val resized = hidden.editElement("tvTrackTitle", ElementAppearance(125), listOf("musicDock"), restore = false)
+        assertEquals(hidden["musicDock"], resized["musicDock"])
+        val restored = resized.editElement("musicDock", ElementAppearance(90), emptyList())
+        assertEquals(ElementAppearance(125), restored["tvTrackTitle"])
+    }
+
     @Test fun `bad stored sizes do not erase neighboring choices`() {
         val raw = """{"v":1,"cards":{},"elements":{"dark":{"tvExerciseTitle":999,"ivAlbumArt":-75,"tvRepsLabel":-100}}}"""
         val dark = WorkoutLayoutCodec.decode(raw).elements("dark")

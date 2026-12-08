@@ -246,7 +246,7 @@ class MainActivity : AppCompatActivity() {
         binding.rightCableBar.label = "RIGHT"
         applyTypographyAndClipping()
         wireClickListeners()
-        stockElements = StockWorkoutElements(binding.mainColumn)
+        stockElements = StockWorkoutElements(binding.mainColumn) { app.repository.workoutScreenMayChange() }
         syncDeviceVolumeSlider()
 
         app.repository.start()

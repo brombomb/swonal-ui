@@ -232,7 +232,7 @@ Once installed, Swonal Kiosk automatically boots on the Tonal wall display:
   ./scripts/scrcpy.sh
   ```
 - **Application Settings**: Tap the gear icon to manage lifters and their saved workout programs, customize AI voice coach settings (BYOK & MCP server), and configure network preferences.
-- **Workout screen customization.** Open Quick Preferences and choose **Edit workout layout** with weight confirmed off. Pick a displayed element or browse a section, including conditional and minimized items. Choose 75%, 90%, 100%, or 125%, or minimize it. If enlargement would clip the load dial or a warning, the screen uses stock size for enlarged elements. **Restore** reopens its containing panels and remembers the size. **Save layout** stores these element choices on the kiosk for the active lifter and theme mode. The load dial, active fault warnings and the settings entry stay available. The existing **Application Settings → Profiles → Workout Screen** card controls still apply.
+- **Workout screen customization.** Open Quick Preferences and choose **Edit workout layout** with weight confirmed off. Pick a displayed element or browse a section, including conditional and minimized items. Choose 75%, 90%, 100%, or 125%, or minimize it. If enlargement would clip a required control or warning, enlarged elements use stock size. The kiosk retries enlargement when space changes and live telemetry permits. **Restore** reopens minimized panels at their saved sizes. **Save layout** stores element choices on the kiosk for the active lifter and theme mode. **Reset theme elements** resets this theme when saved. Use **Application Settings → Profiles → Workout Screen** to change optional card visibility for the entire profile.
 
 ---
 

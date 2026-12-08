@@ -10,11 +10,11 @@ data class ElementAppearance(val percent: Int = 100, val minimized: Boolean = fa
     }
 }
 
-/** Update a single element. Revealing it also opens minimized ancestors without changing their sizes. */
+/** Update a single element. An explicit restore also opens minimized ancestors at their saved sizes. */
 internal fun Map<String, ElementAppearance>.editElement(
-    key: String, appearance: ElementAppearance, ancestors: List<String>
+    key: String, appearance: ElementAppearance, ancestors: List<String>, restore: Boolean = !appearance.minimized
 ): Map<String, ElementAppearance> = toMutableMap().apply {
-    if (!appearance.minimized) {
+    if (restore) {
         for (ancestor in ancestors) {
             val old = get(ancestor) ?: continue
             if (old.minimized) put(ancestor, old.copy(minimized = false))

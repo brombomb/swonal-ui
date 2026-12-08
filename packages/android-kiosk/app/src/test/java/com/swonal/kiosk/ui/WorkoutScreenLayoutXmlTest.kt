@@ -43,6 +43,26 @@ class WorkoutScreenLayoutXmlTest {
     }
 
     @Test
+    fun `stock editor fixes safety controls and their ancestors while leaving optional siblings editable`() {
+        val paths = allElements().filter { it.id().isNotEmpty() }.associate { element ->
+            element.id() to generateSequence(element.parentNode as? Element) { it.parentNode as? Element }
+                .map { it.id() }.filter { it.isNotEmpty() }.toList()
+        }
+        val locked = StockWorkoutElements.PROTECTED_SUBTREES
+        val fixed = StockWorkoutElements.STRUCTURAL_VIEWS + StockWorkoutElements.protectedAncestors(paths)
+        for (id in WorkoutCard.SAFETY_SPINE_VIEWS + "btnQuickPrefs") {
+            assertTrue(id in locked || id in fixed, "$id must be fixed")
+            assertTrue(paths.getValue(id).filterNot { it == "rootContainer" }.all { it in fixed }, "$id has an editable ancestor")
+        }
+        for (id in listOf("btnAckSafety", "btnRestSkip", "btnModifierMinus", "btnDismissQueued")) {
+            assertTrue(paths.getValue(id).any { it in locked }, "$id must inherit its ancestor's protection")
+        }
+        for (id in listOf("tvCompletedReps", "upNextCard", "prBadgePill", "btnHistory")) {
+            assertTrue(id !in locked && id !in fixed && paths.getValue(id).none { it in locked }, "$id must remain editable")
+        }
+    }
+
+    @Test
     fun `the main column is a plain non-scrolling column`() {
         val main = byId("mainColumn") ?: error("no mainColumn")
         assertEquals("LinearLayout", main.tagName)

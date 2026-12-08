@@ -4,10 +4,10 @@ import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.os.bundleOf
-import com.swonal.kiosk.model.CardMode
 import com.swonal.kiosk.model.ElementAppearance
 import com.swonal.kiosk.model.WorkoutCard
 import com.swonal.kiosk.model.WorkoutLayoutCodec
@@ -21,7 +21,6 @@ class StockLayoutDialog : BaseSwonalDialog() {
     private val profile get() = requireArguments().getString("profile").orEmpty()
     private val theme get() = requireArguments().getString("theme").orEmpty()
     private var choices = emptyMap<String, ElementAppearance>()
-    private val revealCards = mutableSetOf<WorkoutCard>()
     private var section: String? = null
     private var selected: String? = null
     private var picking = false
@@ -57,7 +56,7 @@ class StockLayoutDialog : BaseSwonalDialog() {
         choices = savedInstanceState?.getString("draft")?.let { WorkoutLayoutCodec.decode(it).elements(theme) }
             ?: current.elements(theme)
         section = savedInstanceState?.getString("section")
-        savedInstanceState?.getStringArrayList("reveals")?.mapNotNullTo(revealCards) { WorkoutCard.fromWire(it) }
+        selected = savedInstanceState?.getString("selected")
         val root = createFullScreenRoot()
         root.addView(createFullScreenHeader("Edit workout layout", repo.uiStateFlow.value.activeUser?.name))
         val (scroll, body) = createFullScreenScrollBody()
@@ -65,13 +64,18 @@ class StockLayoutDialog : BaseSwonalDialog() {
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
         val actions = LinearLayout(requireContext())
         fun action(label: String, click: () -> Unit) {
-            actions.addView(makePillButton(label) { click() }, LinearLayout.LayoutParams(0, dp(48), 1f))
+            actions.addView(makePillButton(label) { click() }.apply { minHeight = dp(48) },
+                LinearLayout.LayoutParams(0, -2, 1f))
         }
-        action("Reset elements") { choices = emptyMap(); revealCards.clear(); render() }
+        action("Reset theme elements") {
+            if (allowed()) {
+                choices = emptyMap()
+                render()
+            } else dismissAllowingStateLoss()
+        }
         action("Save layout") {
             if (allowed()) {
-                var updated = repo.uiStateFlow.value.workoutLayout.withElements(theme, choices)
-                for (card in revealCards) updated = updated.with(card, CardMode.SHOWN)
+                val updated = repo.uiStateFlow.value.workoutLayout.withElements(theme, choices)
                 repo.setWorkoutLayout(profile, updated)
             }
             dismissAllowingStateLoss()
@@ -86,7 +90,7 @@ class StockLayoutDialog : BaseSwonalDialog() {
         val draft = com.swonal.kiosk.model.WorkoutLayout.DEFAULT.withElements(theme, choices)
         outState.putString("draft", WorkoutLayoutCodec.encode(draft))
         outState.putString("section", section)
-        outState.putStringArrayList("reveals", ArrayList(revealCards.map { it.wire }))
+        outState.putString("selected", selected)
     }
 
     private fun render() {
@@ -95,8 +99,8 @@ class StockLayoutDialog : BaseSwonalDialog() {
         fun group(entry: StockWorkoutElements.Entry) = entry.ancestors.firstOrNull { it != "mainColumn" } ?: entry.key
         list.addView(makePillButton(if (picking) "Browse all elements" else "Pick on workout screen") {
             picking = !picking
-            render()
-        })
+            renderKeepingFocus("picker")
+        }.apply { tag = "picker"; minHeight = dp(48) })
         if (picking) {
             val preview = host.layoutPicker { key ->
                 val entry = entries.firstOrNull { it.key == key } ?: return@layoutPicker
@@ -104,20 +108,41 @@ class StockLayoutDialog : BaseSwonalDialog() {
                 section = group(entry)
                 picking = false
                 render()
-                val row = list.findViewWithTag<View>(key)
-                row?.post { row.requestFocus(); row.requestRectangleOnScreen(android.graphics.Rect(0, 0, row.width, row.height)) }
+                val target = list.findViewWithTag<View>("size:$key")
+                    ?: list.findViewWithTag<View>("section:$section")
+                target?.post {
+                    target.requestFocus()
+                    target.requestRectangleOnScreen(android.graphics.Rect(0, 0, target.width, target.height))
+                }
             }
             list.addView(preview, LinearLayout.LayoutParams(-1, resources.displayMetrics.heightPixels * 2 / 3))
             return
         }
+        list.addView(TextView(requireContext()).apply {
+            text = "Sizes and minimized elements apply to this theme. Change profile-wide card visibility in Profiles → Workout Screen. 125% uses stock size when space is limited."
+            setTextColor(palette.textPrimary)
+            textSize = 14f
+        })
         for ((key, members) in entries.groupBy(::group)) {
             val title = members.first().label
             list.addView(makePillButton(if (section == key) "▾  $title" else "▸  $title") {
                 section = if (section == key) null else key
-                render()
-            }.apply { minHeight = dp(48) })
+                renderKeepingFocus("section:$key")
+            }.apply { tag = "section:$key"; minHeight = dp(48) })
             if (section != key) continue
             for (entry in members) addEntry(entry)
+        }
+    }
+
+    private fun renderKeepingFocus(tag: String) {
+        val previous = list.findViewWithTag<View>(tag)
+        val keyboard = previous?.isFocused == true
+        val accessibility = previous?.isAccessibilityFocused == true
+        render()
+        val target = list.findViewWithTag<View>(tag) ?: return
+        if (keyboard) target.requestFocus()
+        if (accessibility) {
+            target.post { target.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null) }
         }
     }
 
@@ -126,34 +151,50 @@ class StockLayoutDialog : BaseSwonalDialog() {
         val style = choices[entry.key] ?: ElementAppearance(inherited)
         val path = entry.ancestors + entry.key
         val cards = WorkoutCard.values().filter { c -> path.any { it in c.views } }
-        val hiddenCard = cards.any { it !in revealCards && repo.uiStateFlow.value.workoutLayout.isHidden(it) }
-        val hidden = hiddenCard || path.any { choices[it]?.minimized == true }
+        val hiddenCard = cards.any { repo.uiStateFlow.value.workoutLayout.isHidden(it) }
+        val minimized = path.any { choices[it]?.minimized == true }
         val row = LinearLayout(requireContext()).apply {
             tag = entry.key
             gravity = android.view.Gravity.CENTER_VERTICAL
             if (selected == entry.key) setBackgroundColor(palette.bgDialog)
         }
         row.addView(TextView(requireContext()).apply {
-            text = if (entry.fixed) "${entry.label} · Fixed" else entry.label
+            text = when {
+                entry.fixed -> "${entry.label} · Fixed"
+                hiddenCard -> "${entry.label} · Hidden for this profile"
+                else -> entry.label
+            }
             setTextColor(palette.textPrimary)
             textSize = 15f
         }, LinearLayout.LayoutParams(0, -2, 1f))
         if (!entry.fixed) {
-            fun update(next: ElementAppearance) {
+            fun update(next: ElementAppearance, tag: String, restore: Boolean) {
                 if (!allowed()) { dismissAllowingStateLoss(); return }
-                choices = choices.editElement(entry.key, next, entry.ancestors)
-                if (!next.minimized) revealCards.addAll(cards.filter { repo.uiStateFlow.value.workoutLayout.isHidden(it) })
-                render()
+                choices = choices.editElement(entry.key, next, entry.ancestors, restore)
+                renderKeepingFocus(tag)
             }
+            val sizeTag = "size:${entry.key}"
             val size = makePillButton("${style.percent}%") {
                 val sizes = ElementAppearance.SIZES
-                update(style.copy(percent = sizes[(sizes.indexOf(style.percent) + 1) % sizes.size]))
-            }.apply { contentDescription = "Size of ${entry.label}, ${style.percent} percent" }
-            row.addView(size, LinearLayout.LayoutParams(-2, dp(48)))
-            val verb = if (hidden) "Restore" else "Minimize"
+                // Resizing a minimized descendant updates its size without opening its ancestors.
+                update(style.copy(percent = sizes[(sizes.indexOf(style.percent) + 1) % sizes.size]), sizeTag, restore = false)
+            }.apply {
+                tag = sizeTag
+                minWidth = dp(48)
+                minHeight = dp(48)
+                contentDescription = "Requested size of ${entry.label}, ${style.percent} percent"
+            }
+            row.addView(size, LinearLayout.LayoutParams(-2, -2))
+            val verb = if (minimized) "Restore" else "Minimize"
+            val toggleTag = "minimize:${entry.key}"
             row.addView(makePillButton(verb) {
-                update(style.copy(minimized = !hidden))
-            }.apply { contentDescription = "$verb ${entry.label}" }, LinearLayout.LayoutParams(-2, dp(48)))
+                update(style.copy(minimized = !minimized), toggleTag, restore = minimized)
+            }.apply {
+                tag = toggleTag
+                minWidth = dp(48)
+                minHeight = dp(48)
+                contentDescription = "$verb ${entry.label}"
+            }, LinearLayout.LayoutParams(-2, -2))
         }
         list.addView(row)
     }
