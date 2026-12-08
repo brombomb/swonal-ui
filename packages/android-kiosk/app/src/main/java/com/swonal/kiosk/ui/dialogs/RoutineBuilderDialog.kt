@@ -26,6 +26,7 @@ import com.swonal.kiosk.model.WorkoutBlockItem
 import com.swonal.kiosk.theme.SwonalFonts
 import kotlinx.coroutines.launch
 import java.util.Locale
+import java.util.UUID
 
 /**
  * Native Kiosk Routine Builder Dialog (100% offline-first):
@@ -63,6 +64,22 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
     private val selectedDays = mutableSetOf<Int>()
     private val draftBlocks = mutableListOf<DraftBlock>()
 
+    /**
+     * The unit the drafts' weights are in: the active unit when the builder opened (the same unit
+     * [saveRoutine] gets). The step labels and the keypad use it, so a lifter switch from the
+     * Companion mid-edit doesn't relabel the drafts in another unit.
+     */
+    private var draftUnit = "LB"
+
+    /**
+     * Identifies this instance's drafts to the step keypad. Not saved: a recreated builder rebuilds its
+     * drafts, gets a new token, and so refuses (and closes) a keypad opened for the old drafts.
+     */
+    internal val draftToken: String = UUID.randomUUID().toString()
+
+    /** Set once [closeWithLibraryForWeight] has run, so a second call doesn't toast again. */
+    private var closedForWeight = false
+
     private lateinit var blocksContainer: LinearLayout
     private lateinit var scheduleContainer: LinearLayout
 
@@ -73,6 +90,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
     ): View {
         val ui = repo.uiStateFlow.value
         val unit = ui.activeUnit
+        draftUnit = unit
         editingTemplateId = arguments?.getString(ARG_TEMPLATE_ID)?.takeIf { it.isNotBlank() }
         val existing = editingTemplateId?.let { tid -> ui.templates.firstOrNull { it.id == tid } }
 
@@ -240,6 +258,14 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
         return root
     }
 
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        // The step keypad is a child dialog; its result is applied while this view lives.
+        childFragmentManager.setFragmentResultListener(RoutineStepKeypadDialog.REQUEST_KEY, viewLifecycleOwner) { _, result ->
+            applyKeypadResult(result)
+        }
+    }
+
     private fun renderScheduleRow() {
         val p = palette
         val d = resources.displayMetrics.density
@@ -270,7 +296,7 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
         val p = palette
         val d = resources.displayMetrics.density
         val ui = repo.uiStateFlow.value
-        val unit = ui.activeUnit
+        val unit = draftUnit
         val exMap = ui.exercises.associateBy { it.id }
 
         blocksContainer.removeAllViews()
@@ -386,45 +412,27 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
                 }
                 itemRow.addView(nameRow)
 
-                // Sets, reps, weight, mode and % steppers: 48dp tall, the kiosk's touch-target minimum.
+                // Sets, reps and weight open a keypad; mode and % cycle on each tap. All 48dp tall, the
+                // kiosk's touch-target minimum.
                 val paramHeight = dp(48)
                 val paramsRow = LinearLayout(requireContext()).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                 }
-                paramsRow.addView(makeStepperButton("${item.sets} sets") {
-                    item.sets = if (item.sets >= 6) 1 else item.sets + 1
-                    renderBlocks()
+                paramsRow.addView(makeStepperButton("${item.sets} sets", typeNumberDescription("Sets", "${item.sets}")) {
+                    openStepKeypad(bIdx, iIdx, item, RoutineStepField.SETS, exName)
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1f).apply { marginEnd = dp(4) }
                 })
-                paramsRow.addView(makeStepperButton("${item.targetReps} reps") {
-                    val steps = listOf(5, 6, 8, 10, 12, 15, 20)
-                    item.targetReps = steps.firstOrNull { it > item.targetReps } ?: steps.first()
-                    renderBlocks()
+                paramsRow.addView(makeStepperButton("${item.targetReps} reps", typeNumberDescription("Reps", "${item.targetReps}")) {
+                    openStepKeypad(bIdx, iIdx, item, RoutineStepField.REPS, exName)
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1f).apply { marginEnd = dp(4) }
                 })
-                val weightLabel = if (item.autoWeight) "AUTO" else "${formatWeight(item.targetWeightDisplay)} $unit"
-                paramsRow.addView(makeStepperButton(weightLabel) {
-                    val limits = ui.weightLimits
-                    val step = if (Units.isKg(unit)) 2.5 else 5.0
-                    // Auto-Adjust ON: AUTO -> lowest -> +step ... -> highest -> AUTO (the daemon's weight range, on
-                    // the unit's grid). OFF: numbers only (wraps back to the lowest).
-                    val offerAuto = repo.uiStateFlow.value.autoAdjustWeights
-                    when {
-                        item.autoWeight -> {
-                            item.autoWeight = false
-                            item.targetWeightDisplay = if (offerAuto) {
-                                limits.minDisplay(unit)
-                            } else {
-                                Units.formatDisplayWeight(limits.clamp(AutoAdjust.FIXED_DEFAULT_WEIGHT_LB), unit)
-                            }
-                        }
-                        offerAuto && item.targetWeightDisplay + step > limits.maxDisplay(unit) + 1e-9 -> item.autoWeight = true
-                        else -> item.targetWeightDisplay = limits.nextRoutineWeightDisplay(item.targetWeightDisplay, unit)
-                    }
-                    renderBlocks()
+                val weightLabel =
+                    if (item.autoWeight) "AUTO" else "${RoutineStepKeypad.formatDisplay(item.targetWeightDisplay)} $unit"
+                paramsRow.addView(makeStepperButton(weightLabel, typeNumberDescription("Weight", weightLabel)) {
+                    openStepKeypad(bIdx, iIdx, item, RoutineStepField.WEIGHT, exName)
                 }.apply {
                     layoutParams = LinearLayout.LayoutParams(0, paramHeight, 1.2f).apply { marginEnd = dp(4) }
                 })
@@ -509,11 +517,88 @@ class RoutineBuilderDialog : BaseSwonalDialog() {
         Toast.makeText(requireContext(), "Copied as Block ${bIdx + 2}", Toast.LENGTH_SHORT).show()
     }
 
-    private fun makeStepperButton(label: String, onClick: () -> Unit): TextView =
-        makePillButton(label, mono = true, onClick = onClick).apply { textSize = 10.5f }
+    private fun makeStepperButton(label: String, description: String? = null, onClick: () -> Unit): TextView =
+        makePillButton(label, mono = true, onClick = onClick).apply {
+            textSize = 10.5f
+            if (description != null) contentDescription = description
+        }
 
-    private fun formatWeight(v: Double): String =
-        if (v % 1.0 == 0.0) v.toInt().toString() else String.format(Locale.US, "%.1f", v)
+    /** Spoken label of a step button that opens the keypad, e.g. "Sets: 3. Tap to type a number." */
+    private fun typeNumberDescription(name: String, value: String): String = "$name: $value. Tap to type a number."
+
+    /**
+     * Opens the keypad for [field] of the step [item] (block [bIdx], position [iIdx]). Not while weight
+     * is engaged (the keypad would cover WEIGHT OFF), and only one at a time.
+     */
+    private fun openStepKeypad(bIdx: Int, iIdx: Int, item: DraftItem, field: RoutineStepField, exerciseName: String) {
+        if (!isAdded) return
+        if (repo.isWeightCurrentlyEngaged()) {
+            Toast.makeText(requireContext(), RoutineStepKeypad.weightOnMessage(field), Toast.LENGTH_SHORT).show()
+            return
+        }
+        val fm = childFragmentManager
+        if (fm.isStateSaved || fm.findFragmentByTag(RoutineStepKeypadDialog.TAG) != null) return
+        RoutineStepKeypadDialog.newInstance(
+            draftToken = draftToken,
+            field = field,
+            blockIndex = bIdx,
+            itemIndex = iIdx,
+            exerciseId = item.exerciseId,
+            exerciseName = exerciseName,
+            unit = draftUnit,
+            value = when (field) {
+                RoutineStepField.WEIGHT -> item.targetWeightDisplay
+                RoutineStepField.SETS -> item.sets.toDouble()
+                RoutineStepField.REPS -> item.targetReps.toDouble()
+            },
+            auto = item.autoWeight,
+            offerAuto = repo.uiStateFlow.value.autoAdjustWeights
+        ).showNow(fm, RoutineStepKeypadDialog.TAG)
+    }
+
+    /**
+     * Puts a keypad value into the step it was opened for. Refused (and the lifter told) if it was
+     * opened for drafts this builder no longer has ([draftToken]), that step is gone, now holds another
+     * exercise, or the drafts are in another unit than the value.
+     */
+    private fun applyKeypadResult(bundle: Bundle) {
+        if (!isAdded) return
+        val result = RoutineStepKeypadDialog.readResult(bundle) ?: return
+        val item = draftBlocks.getOrNull(result.blockIndex)?.items?.getOrNull(result.itemIndex)
+        if (!RoutineStepKeypad.isSameDraft(result.draftToken, draftToken) || item == null ||
+            item.exerciseId != result.exerciseId || result.unit != draftUnit
+        ) {
+            Toast.makeText(requireContext(), "That step changed, so the new value wasn't used", Toast.LENGTH_SHORT).show()
+            return
+        }
+        when (result.field) {
+            RoutineStepField.SETS -> item.sets = result.value.toInt()
+            RoutineStepField.REPS -> item.targetReps = result.value.toInt()
+            RoutineStepField.WEIGHT -> if (result.auto) {
+                item.autoWeight = true
+            } else {
+                item.autoWeight = false
+                item.targetWeightDisplay = result.value
+            }
+        }
+        renderBlocks()
+    }
+
+    /**
+     * Weight engaged while the step keypad was open: closes this builder and the Workout Library under
+     * it (same fragment manager), so WEIGHT OFF is exposed. Unsaved edits are lost; a toast says so.
+     */
+    internal fun closeWithLibraryForWeight() {
+        if (closedForWeight || !isAdded || isRemoving) return
+        closedForWeight = true
+        val fm = parentFragmentManager
+        val appContext = requireContext().applicationContext
+        dismissAllowingStateLoss()
+        fm.fragments.filterIsInstance<WorkoutLibraryDialog>()
+            .filter { it.isAdded && !it.isRemoving }
+            .forEach { it.dismissAllowingStateLoss() }
+        Toast.makeText(appContext, "Weight turned on, so the routine builder closed without saving", Toast.LENGTH_LONG).show()
+    }
 
     /**
      * Tapping cycles Default -> HANDLES -> BAR -> ROPE -> Default. "Default" shows what the item will

@@ -168,6 +168,7 @@ class PostWorkoutSummaryDialog : BaseSwonalDialog() {
             }
             content.addView(prCard)
         }
+        AwardsSummaryCard.attach(this, content, session, repo, p)
 
         session.heartRateSummary?.let { hr ->
             val hrCard = LinearLayout(requireContext()).apply {
