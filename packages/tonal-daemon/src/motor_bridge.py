@@ -1405,8 +1405,8 @@ class MotorBridge:
         self._mock_sim.clear_bar_tilt()
         self.last_interaction = time.monotonic()
         if self._link_lost and not self.mock_mode:
-            # Writes to the dead link only fail with EIO. The board drops resistance itself when
-            # it stops hearing the host, and the reconnect sends a disengage before anything else.
+            # Writes to the dead link only fail with EIO. The board may keep its last resistance
+            # meanwhile; the reconnect sends a disengage before anything else.
             raise RuntimeError(
                 "Motor board link lost: cannot send disengage until it reconnects "
                 "(the reconnect disengages first; use the power switch if in doubt)"
@@ -1448,8 +1448,8 @@ class MotorBridge:
         # fail fast on _link_lost first. If a reconnect holds the lock, waiting lets it finish
         # (bounded by bring_up()'s per-step timeouts, 3 s each, plus LINK_DISENGAGE_CONFIRM_SEC
         # while it waits for the board to report resistance off), so a disengage during an outage
-        # is then sent on the new link and confirmed instead of refused: the old link is dead and
-        # the board drops resistance by itself when it stops hearing the host. If the link is
+        # is then sent on the new link and confirmed instead of refused: the old link is dead, and
+        # the board may keep its last resistance until a disengage reaches it. If the link is
         # still down once we hold the lock, _disable_resistance_unlocked() raises.
         async with self._cmd_lock:
             await self._disable_resistance_unlocked()
