@@ -59,7 +59,7 @@ object HistoryEntry {
 }
 
 /** The tab bar, left to right. History opens on the first tab (Summary) unless a saved tab is restored. */
-internal fun historyTabs(): List<HistoryPage> = listOf(SummaryTab(), CalendarTab(), ExercisesTab(), PrsTab(), LifetimeTab())
+internal fun historyTabs(): List<HistoryPage> = listOf(SummaryTab(), CalendarTab(), ExercisesTab(), PrsTab(), LifetimeTab(), AwardsTab())
 
 /**
  * New full-screen History (design §4): lifter pills that apply to every tab, the tab bar, and a

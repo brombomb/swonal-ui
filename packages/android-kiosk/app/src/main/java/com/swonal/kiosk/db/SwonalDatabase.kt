@@ -98,6 +98,21 @@ class SwonalDatabase(
     @Volatile
     internal var afterDriverOpenForTest: ((SQLiteConnection) -> Unit)? = null
 
+    /**
+     * Test hook: runs in each award read (db/achievements) after its reads, on the reading thread still
+     * holding [dbMutex] (so it must not take the lock itself).
+     */
+    @Volatile
+    internal var afterAwardReadsForTest: (() -> Unit)? = null
+
+    /**
+     * Test hook: runs in `awardsFor` (db/achievements) only, on the reading thread holding [dbMutex],
+     * after the PR replay and the exercise read and before the lifter's own reads (so it must not take
+     * the lock itself).
+     */
+    @Volatile
+    internal var beforeAwardLifterReadForTest: (() -> Unit)? = null
+
     @Volatile
     private var conn: SQLiteConnection? = null
 

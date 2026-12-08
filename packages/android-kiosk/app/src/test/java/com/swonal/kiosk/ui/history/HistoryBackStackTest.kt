@@ -94,7 +94,7 @@ class HistoryEntryTest {
     @Test
     fun `History opens on Summary, the first tab`() {
         val tabs = historyTabs()
-        assertEquals(listOf("Summary", "Calendar", "Exercises", "PRs", "Lifetime"), tabs.map { it.title })
+        assertEquals(listOf("Summary", "Calendar", "Exercises", "PRs", "Lifetime", "Awards"), tabs.map { it.title })
         assertTrue(tabs.first() is SummaryTab)
     }
 
