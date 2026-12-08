@@ -21,6 +21,7 @@ from src.motor_bridge import (
     ButtonEngageRefused,
     MotorBridge,
     MotorLoadRefused,
+    StepLoadPendingRefused,
     decode_arm_position,
     decode_cart_position,
     decode_column_rotation,
@@ -3348,6 +3349,7 @@ async def test_button_engage_refused_while_expected_attachment_differs(monkeypat
         "expected_accessory": "BAR",
         "active_accessory": "HANDLES",
         "button_engage_held": True,
+        "step_load_hold": False,
         "weight_enabled": False,
         "persisted": None,  # --mock with no file configured
         "superseded": False,
@@ -3741,6 +3743,265 @@ def test_websocket_expect_accessory_flags_unsaved_declaration(monkeypatch):
             assert msg["persisted"] is False
             assert msg["code"] == "NOT_PERSISTED"
         daemon_main.motor.expected_accessory = None
+
+
+# --- Opt-in button engage hold: a button press can't engage while an app owes a step load ---
+
+
+@pytest.mark.asyncio
+async def test_button_engage_hold_refuses_engage_and_broadcasts_step_load_pending(monkeypatch):
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    assert bridge.step_load_hold is False  # opt-in: off until an app holds
+    bridge.set_button_engage_hold(True)
+    assert bridge.step_load_hold is True
+
+    with pytest.raises(StepLoadPendingRefused) as refused:
+        await bridge.toggle_resistance(from_button=True)
+    assert refused.value.code == "STEP_LOAD_PENDING"
+    assert bridge.weight_enabled is False
+
+    broadcasts = await _press_button(monkeypatch, bridge)
+    assert bridge.weight_enabled is False
+    assert len(broadcasts) == 2
+    event = broadcasts[0]
+    assert set(event) == {"type", "reason", "source", "message", "timestamp"}
+    assert event["type"] == "safety_event"
+    assert event["reason"] == "STEP_LOAD_PENDING"
+    assert event["source"] == "button"
+    assert event["message"] == str(refused.value)
+    # The press itself is still broadcast, as before.
+    assert broadcasts[1] == {"type": "handle_event", "action": "toggle_weight", "source": "ble"}
+
+
+@pytest.mark.asyncio
+async def test_button_engage_hold_never_holds_turning_the_weight_off(monkeypatch):
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    await bridge.enable_resistance()  # lifting the old step when the app holds the next one
+    bridge.set_button_engage_hold(True)
+
+    broadcasts = await _press_button(monkeypatch, bridge)
+    assert bridge.weight_enabled is False  # weight-off by handle: never held
+    assert [b["type"] for b in broadcasts] == ["handle_event"]
+
+    await bridge.enable_resistance()
+    await daemon_main.handle_ble_event(
+        {"type": "handle_event", "action": "emergency_stop", "source": "ble"}
+    )
+    assert bridge.weight_enabled is False  # emergency stop: never held
+    assert [b.get("action") for b in broadcasts] == ["toggle_weight", "emergency_stop"]
+    assert all(b["type"] == "handle_event" for b in broadcasts)  # no refusal for either
+
+
+@pytest.mark.asyncio
+async def test_button_engage_hold_never_holds_a_press_while_the_board_latch_reads_on(monkeypatch):
+    """In FAULT, a press while the board's own latch reads on is a WEIGHT OFF (weight_enabled
+    can be False there: a WEIGHT OFF whose write returned, or the board latching on by itself).
+    The hold must not refuse it."""
+    monkeypatch.setattr(motor_bridge_mod, "LINK_RECONNECT_INTERVAL_SEC", 1e9)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    bridge = MotorBridge(
+        make_test_config(mock_mode=False, watchdog_timeout_sec=60.0), controller=ctrl
+    )
+    await bridge.initialize()
+    monkeypatch.setattr(bridge, "UNCOMMANDED_LATCH_GRACE_SEC", 1e9)  # only the press acts
+    broadcasts = _capture_broadcasts(monkeypatch, bridge)
+    try:
+        ctrl._new_sample(device_enabled=True)  # the board latched on by itself
+        bridge.state = "FAULT"
+        assert bridge.weight_enabled is False
+        bridge.set_button_engage_hold(True)
+        mark = len(log)
+        await daemon_main.handle_ble_event(dict(HANDLE_TOGGLE))
+        assert _motor_writes(log, "ctrl", mark) == ["disable_resistance"]
+        assert [b["type"] for b in broadcasts] == ["handle_event"]  # not refused
+    finally:
+        await _stop_loop(bridge)
+
+
+@pytest.mark.asyncio
+async def test_button_engage_hold_leaves_app_engages_alone():
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    bridge.set_button_engage_hold(True)
+    # The kiosk's Weight On (enable_weight / toggle_weight) still continues the set.
+    assert await bridge.toggle_resistance() is True
+    await bridge.disable_resistance()
+    await bridge.enable_resistance()
+    assert bridge.weight_enabled is True
+    assert bridge.step_load_hold is True
+
+
+@pytest.mark.asyncio
+async def test_released_button_engage_hold_lets_the_button_engage(monkeypatch):
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    bridge.set_button_engage_hold(True)
+    bridge.set_button_engage_hold(False)  # the owed load was delivered, or the set logged
+    broadcasts = await _press_button(monkeypatch, bridge)
+    assert bridge.weight_enabled is True
+    assert [b["type"] for b in broadcasts] == ["handle_event"]
+
+
+@pytest.mark.asyncio
+async def test_button_engage_hold_rejects_anything_but_a_bool():
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    for held in (True, False):
+        bridge.set_button_engage_hold(held)
+        for bad in (None, 1, 0, "true", "false", [], {}):
+            with pytest.raises(ValueError):
+                bridge.set_button_engage_hold(bad)
+            assert bridge.step_load_hold is held  # unchanged
+
+
+@pytest.mark.asyncio
+async def test_button_engage_hold_holds_a_press_already_waiting_for_the_lock():
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    await bridge._cmd_lock.acquire()  # e.g. a reconnect or an earlier command in flight
+    try:
+        press = asyncio.ensure_future(bridge.toggle_resistance(from_button=True))
+        await asyncio.sleep(0)  # the press passed its first check and waits for the lock
+        assert not press.done()
+        bridge.set_button_engage_hold(True)
+    finally:
+        bridge._cmd_lock.release()
+    with pytest.raises(StepLoadPendingRefused):
+        await press
+    assert bridge.weight_enabled is False
+
+
+@pytest.mark.asyncio
+async def test_step_load_hold_is_reported_before_the_owed_attachment(monkeypatch):
+    """The kiosk declares the attachment of the step load it owes (a HANDLES -> BAR step) and
+    holds button engages until the set is logged: the press is refused for the step load."""
+    bridge = MotorBridge(make_test_config(mock_mode=True))
+    bridge.set_button_engage_hold(True)
+    state = await bridge.set_expected_accessory("BAR")
+    assert state["button_engage_held"] is True
+    assert state["step_load_hold"] is True
+    broadcasts = await _press_button(monkeypatch, bridge)
+    assert broadcasts[0]["reason"] == "STEP_LOAD_PENDING"
+    assert bridge.weight_enabled is False
+
+    # The set is logged: the hold is released, and until the owed BAR lands the press is
+    # still refused, now for the attachment.
+    bridge.set_button_engage_hold(False)
+    state = bridge.accessory_expectation_state()
+    assert state["button_engage_held"] is True  # held for the attachment alone
+    assert state["step_load_hold"] is False
+    broadcasts = await _press_button(monkeypatch, bridge)
+    assert broadcasts[0]["reason"] == "ACCESSORY_PENDING"
+    assert bridge.weight_enabled is False
+
+    await bridge.set_accessory("BAR")
+    assert bridge.accessory_expectation_state()["button_engage_held"] is False
+    broadcasts = await _press_button(monkeypatch, bridge)
+    assert bridge.weight_enabled is True
+    assert [b["type"] for b in broadcasts] == ["handle_event"]
+
+
+@pytest.mark.asyncio
+async def test_button_engage_hold_is_not_kept_across_a_daemon_restart(monkeypatch, tmp_path):
+    config = make_test_config(mock_mode=True)
+    config["daemon"]["expected_accessory_path"] = str(tmp_path / "expected.json")
+    bridge = MotorBridge(config)
+    bridge.set_button_engage_hold(True)
+    assert list(tmp_path.iterdir()) == []  # nothing written to disk
+
+    restarted = MotorBridge(config)  # the daemon restarts: the kiosk sends it again on reconnect
+    assert restarted.step_load_hold is False
+    assert restarted.accessory_expectation_state()["button_engage_held"] is False
+    broadcasts = await _press_button(monkeypatch, restarted)
+    assert restarted.weight_enabled is True
+    assert [b["type"] for b in broadcasts] == ["handle_event"]
+
+
+@pytest.mark.asyncio
+async def test_button_engage_hold_refuses_a_board_relayed_press_without_a_motor_write(
+    monkeypatch, tmp_path
+):
+    """Live-hardware path: the Bar button press the motor board relays (0x2003) is held too,
+    with nothing written to the board, and engages once the hold is released."""
+    log: list = []
+    bridge, _first, _gate = _link_bridge_with_reconnect(monkeypatch, tmp_path, log)
+    broadcasts = _capture_broadcasts(monkeypatch, bridge)
+    await bridge.initialize()
+    try:
+        bridge.set_button_engage_hold(True)
+        writes_before = len(log)
+        for relayed in _bar_button_press(bridge):
+            await daemon_main.handle_ble_event(relayed)
+        assert bridge.weight_enabled is False
+        assert "enable_resistance" not in [what for _, what in log[writes_before:]]
+        assert [b.get("reason") for b in broadcasts if b["type"] == "safety_event"] == [
+            "STEP_LOAD_PENDING"
+        ]
+
+        bridge.set_button_engage_hold(False)
+        for relayed in _bar_button_press(bridge):
+            await daemon_main.handle_ble_event(relayed)
+        assert bridge.weight_enabled is True
+        assert ("old", "enable_resistance") in log[writes_before:]
+    finally:
+        await _stop_loop(bridge)
+
+
+def _next_ws_message_of(ws, msg_type: str) -> dict:
+    """The next message of msg_type, skipping the 30 Hz telemetry frames in between."""
+    msg = _receive_until(ws, lambda m: m.get("type") == msg_type, limit=300)
+    assert msg is not None, f"no {msg_type} message"
+    return msg
+
+
+def test_websocket_hold_button_engage(monkeypatch):
+    monkeypatch.setenv("MOCK_TONAL", "true")
+    daemon_main._cli_mock_override = True
+
+    with TestClient(daemon_main.app) as client:
+        assert client.get("/health").json()["step_load_hold"] is False
+        with client.websocket_connect("/ws") as ws:
+            ws.send_json({"type": "hold_button_engage", "held": True})
+            ws.send_json({"type": "ping"})
+            # A valid hold gets no reply: nothing but broadcasts comes before the ping's answer.
+            seen: list = []
+            pong = _receive_until(
+                ws, lambda m: seen.append(m.get("type")) or m.get("type") == "pong", limit=300
+            )
+            assert pong == {"type": "pong"}
+            assert set(seen[:-1]) <= {"telemetry"}
+            assert client.get("/health").json()["step_load_hold"] is True
+
+            for bad in (
+                {"type": "hold_button_engage"},
+                {"type": "hold_button_engage", "held": None},
+                {"type": "hold_button_engage", "held": 0},
+                {"type": "hold_button_engage", "held": "false"},
+            ):
+                ws.send_json(bad)
+                err = _next_ws_message_of(ws, "error")
+                assert err["command"] == "hold_button_engage"
+                assert err["message"] == "held must be true or false"
+                assert daemon_main.motor.step_load_hold is True  # unchanged
+
+            ws.send_json({"type": "expect_accessory", "accessory": None})
+            ack = _next_ws_message_of(ws, "accessory_expectation")
+            assert ack["step_load_hold"] is True
+            assert ack["button_engage_held"] is True
+
+            ws.send_json({"type": "simulate_ble", "action": "toggle_weight"})
+            event = _next_ws_message_of(ws, "safety_event")
+            assert event["reason"] == "STEP_LOAD_PENDING"
+            assert event["source"] == "button"
+            assert daemon_main.motor.weight_enabled is False
+
+            ws.send_json({"type": "enable_weight"})  # the app's own Weight On is never held
+            ws.send_json({"type": "ping"})
+            _next_ws_message_of(ws, "pong")
+            assert daemon_main.motor.weight_enabled is True
+            ws.send_json({"type": "disable_weight"})
+
+            ws.send_json({"type": "hold_button_engage", "held": False})
+            ws.send_json({"type": "ping"})
+            _next_ws_message_of(ws, "pong")
+            assert client.get("/health").json()["step_load_hold"] is False
 
 
 # --- Re-init (POST /api/mode/custom while already in custom mode) on a live link (tonal-dsx.55) ---

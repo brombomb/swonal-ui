@@ -272,14 +272,28 @@ class TelemetryFrame(BaseModel):
 UNKNOWN_ACCESSORY = "UNKNOWN"
 
 
-class ButtonEngageRefused(RuntimeError):
+class ButtonEngageHeld(RuntimeError):
+    """A Smart Handle / Bar button press asked to engage while an app holds button engages.
+
+    Raised by ``toggle_resistance(from_button=True)``; the subclasses say why (``code`` is the
+    ``reason`` of the ``safety_event`` the daemon broadcasts). Turning the weight off is never
+    refused. A RuntimeError, so callers that already catch RuntimeError from toggle_resistance
+    keep working.
+    """
+
+    code = ""
+
+    def safety_event_fields(self) -> dict:
+        """Extra fields for the broadcast ``safety_event`` (between ``source`` and ``message``)."""
+        return {}
+
+
+class ButtonEngageRefused(ButtonEngageHeld):
     """A Smart Handle / Bar button press asked to engage while the app still owes an attachment.
 
-    Raised by ``toggle_resistance(from_button=True)`` when an app has declared, with
-    ``set_expected_accessory``, the attachment of the step it shows and the daemon's
-    ``active_accessory`` is still another one (the app's ``set_accessory`` hasn't landed yet).
-    Turning the weight off is never refused. A RuntimeError, so callers that already catch
-    RuntimeError from toggle_resistance keep working.
+    Raised when an app has declared, with ``set_expected_accessory``, the attachment of the step
+    it shows and the daemon's ``active_accessory`` is still another one (the app's
+    ``set_accessory`` hasn't landed yet).
     """
 
     code = "ACCESSORY_PENDING"
@@ -291,6 +305,29 @@ class ButtonEngageRefused(RuntimeError):
         )
         self.expected_accessory = expected_accessory
         self.active_accessory = active_accessory
+
+    def safety_event_fields(self) -> dict:
+        return {
+            "expected_accessory": self.expected_accessory,
+            "active_accessory": self.active_accessory,
+        }
+
+
+class StepLoadPendingRefused(ButtonEngageHeld):
+    """A Smart Handle / Bar button press asked to engage while an app holds the next step's load.
+
+    Raised while an app has set ``set_button_engage_hold(True)``: it owes the next step's
+    attachment and weight (the kiosk owes a Companion's step load while the set just lifted
+    isn't logged), so an engage now would lift the old step's load. The app's own engage is not
+    held.
+    """
+
+    code = "STEP_LOAD_PENDING"
+
+    def __init__(self) -> None:
+        super().__init__(
+            "Refused: an app is holding button engages until the next step's load is sent"
+        )
 
 
 class DisengageNotConfirmedError(RuntimeError):
@@ -424,6 +461,10 @@ class MotorBridge:
         else:
             self._expected_persisted = self.expected_accessory != UNKNOWN_ACCESSORY
         self._expected_seq = 0
+        # Opt-in (set_button_engage_hold, WS hold_button_engage): an app owes the next step's
+        # load, so a handle / bar button press can't engage. In memory only: a daemon restart
+        # clears it, and the kiosk sends its current value again after every (re)connect.
+        self.step_load_hold = False
         self.cable_zero_offsets = {"left": 0.0, "right": 0.0}
         self.last_calibrated_at: Optional[float] = None
 
@@ -1524,10 +1565,12 @@ class MotorBridge:
         """Toggle weight ON/OFF and return resulting enabled state.
 
         ``from_button`` marks a Smart Handle / Bar button press. Such a press is refused
-        (ButtonEngageRefused) if it would engage while an app's declared expected attachment
-        differs from the active one; checked again under the command lock, so a declaration that
-        lands while the press waits for the lock still holds it. Turning the weight off is never
-        refused. Without a declaration (or without ``from_button``) it behaves as before.
+        (ButtonEngageHeld) if it would engage while an app holds button engages for a pending
+        step load (StepLoadPendingRefused) or an app's declared expected attachment differs from
+        the active one (ButtonEngageRefused); checked again under the command lock, so a
+        declaration or hold that lands while the press waits for the lock still holds it.
+        Turning the weight off is never refused. Without a declaration or hold (or without
+        ``from_button``) it behaves as before.
         """
         if self._link_lost and not self.mock_mode:  # refuse now, don't queue behind a reconnect
             raise RuntimeError("Cannot toggle resistance: motor board link lost (reconnecting)")
@@ -1580,18 +1623,47 @@ class MotorBridge:
                 self._bar_tilt_start_time = None
 
     def _check_button_engage_allowed(self) -> None:
-        """Raise ButtonEngageRefused while a declared expected attachment isn't the active one."""
+        """Raise StepLoadPendingRefused while an app holds button engages for a pending step
+        load, else ButtonEngageRefused while a declared expected attachment isn't the active one.
+
+        The hold is checked first: the kiosk also declares the attachment of the step load it
+        owes, and that attachment only lands with the load, so the hold, not the attachment, is
+        what the lifter needs to hear about.
+        """
+        if self.step_load_hold:
+            raise StepLoadPendingRefused()
         expected = self.expected_accessory
         if expected is not None and expected != self.active_accessory:
             raise ButtonEngageRefused(expected, self.active_accessory)
 
+    def set_button_engage_hold(self, held: object) -> None:
+        """Hold (True) or release (False) handle / bar button engages while an app owes a step load.
+
+        Opt-in: without a hold (or a declared attachment, see set_expected_accessory) button
+        presses engage as before. Applied at once, so a press already waiting for the command
+        lock is held by it too (it checks again under the lock). Changes no weight, mode or
+        attachment: a press that turns the weight off, and an app's own ``toggle_weight`` /
+        ``enable_weight``, are never held. In memory only. Anything but a bool raises ValueError
+        and leaves the hold unchanged.
+        """
+        if not isinstance(held, bool):
+            raise ValueError("held must be true or false")
+        if held != self.step_load_hold:
+            logger.info(
+                "Button engage hold %s -> %s (weight %s)",
+                self.step_load_hold,
+                held,
+                "on" if self.weight_enabled else "off",
+            )
+        self.step_load_hold = held
+
     async def set_expected_accessory(self, accessory: Optional[str]) -> dict:
         """Declare the attachment of the step an app shows (None clears the declaration).
 
-        Opt-in: until an app declares one, button presses engage as before. Applied at once,
-        before waiting for the command lock, so a button press that queued behind an in-flight
-        command is held by it too. Changes no weight, mode or attachment, so it is never refused
-        for an engaged weight. Returns, under the command lock (after any command that was
+        Opt-in: without a declaration (or a hold, see set_button_engage_hold) button presses
+        engage as before. Applied at once, before waiting for the command lock, so a button press
+        that queued behind an in-flight command is held by it too. Changes no weight, mode or
+        attachment, so it is never refused for an engaged weight. Returns, under the command lock (after any command that was
         already running, such as a button engage), the state the app needs to know whether its
         declaration came in time: if ``weight_enabled`` is True the weight went on before it.
         ``persisted`` says whether it was kept for after a daemon restart: True, False (the save
@@ -1681,7 +1753,10 @@ class MotorBridge:
         return {
             "expected_accessory": expected,
             "active_accessory": self.active_accessory,
-            "button_engage_held": expected is not None and expected != self.active_accessory,
+            # Whether a button press would be held now, for either reason.
+            "button_engage_held": (expected is not None and expected != self.active_accessory)
+            or self.step_load_hold,
+            "step_load_hold": self.step_load_hold,
             "weight_enabled": self.weight_enabled,
             "persisted": self._expected_persisted,
         }

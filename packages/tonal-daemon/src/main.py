@@ -26,7 +26,7 @@ from src.ble_handles import BLEHandleManager
 from src.librespot_bridge import LibrespotBridge
 from src.mode_switcher import ModeSwitcher
 from src.motor_bridge import (
-    ButtonEngageRefused,
+    ButtonEngageHeld,
     DisengageNotConfirmedError,
     LinkLostDuringBringUpError,
     MotorBridge,
@@ -164,24 +164,18 @@ async def handle_ble_event(event: dict) -> None:
                 await motor.toggle_resistance(from_button=True)
             elif action == "emergency_stop":
                 await motor.disable_resistance()
-        except ButtonEngageRefused as exc:
-            # An app declared (expect_accessory) the attachment of the step it shows and its
-            # set_accessory hasn't landed: engaging now would use the old one (on a HANDLES -> BAR
-            # step, with the bar-tilt cutout disarmed). Tell every client why nothing happened.
+        except ButtonEngageHeld as exc:
+            # ACCESSORY_PENDING: an app declared (expect_accessory) the attachment of the step it
+            # shows and its set_accessory hasn't landed: engaging now would use the old one (on a
+            # HANDLES -> BAR step, with the bar-tilt cutout disarmed). STEP_LOAD_PENDING: an app
+            # holds the next step's load (hold_button_engage): engaging now would lift the old
+            # step's weight. Tell every client why nothing happened.
             logger.warning("Button engage refused: %s", exc)
-            await _broadcast_payload(
-                json.dumps(
-                    {
-                        "type": "safety_event",
-                        "reason": exc.code,
-                        "source": "button",
-                        "expected_accessory": exc.expected_accessory,
-                        "active_accessory": exc.active_accessory,
-                        "message": str(exc),
-                        "timestamp": time.time(),
-                    }
-                )
-            )
+            refusal = {"type": "safety_event", "reason": exc.code, "source": "button"}
+            refusal.update(exc.safety_event_fields())
+            refusal["message"] = str(exc)
+            refusal["timestamp"] = time.time()
+            await _broadcast_payload(json.dumps(refusal))
         except Exception as exc:  # e.g. motor board link lost: refused, weight_enabled unchanged
             # Still broadcast below so the kiosk sees the button press. While the link is down the
             # board drops resistance when it stops hearing the host, and the reconnect sends a
@@ -333,6 +327,7 @@ async def get_health():
         "modifier_pct": motor.modifier_pct,
         "accessory": motor.active_accessory,
         "expected_accessory": motor.expected_accessory,
+        "step_load_hold": motor.step_load_hold,
         "rep_count": motor.rep_count,
         "mock_mode": motor.mock_mode,
         # Read-only copy of the configured safety range (safety.minimum/maximum_resistance_lb) so
@@ -446,6 +441,16 @@ async def websocket_endpoint(websocket: WebSocket):
                             "Declared, but not saved: a daemon restart will not keep it"
                         )
                     await websocket.send_text(json.dumps(reply))
+            elif msg_type == "hold_button_engage":
+                # Opt-in: while held, handle / bar button presses can't engage (the app owes the
+                # next step's load). Weight-off presses and app engages are never held. In memory
+                # only; the kiosk sends its current value again after every (re)connect.
+                try:
+                    motor.set_button_engage_hold(data.get("held"))
+                except ValueError as exc:
+                    await websocket.send_text(
+                        json.dumps({"type": "error", "command": msg_type, "message": str(exc)})
+                    )
             elif msg_type == "set_arm_positions":
                 if not motor.mock_mode:
                     await websocket.send_text(
