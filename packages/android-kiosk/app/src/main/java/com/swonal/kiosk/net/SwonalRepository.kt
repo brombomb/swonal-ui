@@ -119,6 +119,7 @@ data class KioskUiState(
     /** Active lifter's "Auto-Adjust Weights" preference: rep-goal driven ±5/10% between routine sets. */
     val autoAdjustWeights: Boolean = false,
     val experimentalModesEnabled: Boolean = false,
+    val daemonExperimentalModesUnsupported: Boolean = false,
     val musicProviders: List<MusicProviderInfo> = emptyList(),
     val musicState: MusicPlaybackState = MusicPlaybackState(),
     val musicDevices: List<MusicDevice> = emptyList(),
@@ -4786,17 +4787,32 @@ class SwonalRepository(
         experimentalSyncMutex.withLock {
             while (true) {
                 val desired = synchronized(experimentalStateLock) { prefs.experimentalModesEnabled }
-                val ok = localDaemon.setExperimentalModesDirect(desired)
-                if (!ok) {
-                    synchronized(experimentalStateLock) { setExperimentalSyncPending(true) }
-                    if (reportFailure) {
-                        _effectsFlow.tryEmit(
-                            KioskEffect.ShowMessage(
-                                "Could not sync experimental modes to motor daemon; will retry on reconnect."
+                when (localDaemon.setExperimentalModesDirectWithResult(desired)) {
+                    LocalDaemonFailSafeClient.ExperimentalModesSyncResult.UNSUPPORTED_DAEMON -> {
+                        _uiStateFlow.update { it.copy(daemonExperimentalModesUnsupported = true) }
+                        if (reportFailure) {
+                            _effectsFlow.tryEmit(
+                                KioskEffect.ShowMessage(
+                                    "Your motor daemon (tonal-daemon) is older than Swonal Kiosk and doesn't support experimental resistance modes yet. Run an App Update or ./scripts/install-device.sh --sync."
+                                )
                             )
-                        )
+                        }
+                        return
                     }
-                    return
+                    LocalDaemonFailSafeClient.ExperimentalModesSyncResult.FAILED -> {
+                        synchronized(experimentalStateLock) { setExperimentalSyncPending(true) }
+                        if (reportFailure) {
+                            _effectsFlow.tryEmit(
+                                KioskEffect.ShowMessage(
+                                    "Could not sync experimental modes to motor daemon; will retry on reconnect."
+                                )
+                            )
+                        }
+                        return
+                    }
+                    LocalDaemonFailSafeClient.ExperimentalModesSyncResult.SYNCED -> {
+                        _uiStateFlow.update { it.copy(daemonExperimentalModesUnsupported = false) }
+                    }
                 }
                 if (!desired) {
                     val current = _telemetryFlow.value

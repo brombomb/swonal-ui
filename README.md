@@ -239,7 +239,7 @@ Once installed, Swonal Kiosk automatically boots on the Tonal wall display:
   ```bash
   ./scripts/scrcpy.sh
   ```
-- **Application Settings**: Tap the gear icon to manage lifters and their saved workout programs, customize AI voice coach settings (BYOK & MCP server), and configure network preferences.
+- **Application Settings**: Tap the gear icon to manage lifters and their saved workout programs, customize AI voice coach settings (BYOK & MCP server), check for in-app OTA updates (which update both the Kiosk APK and the local `tonal-daemon` motor service together), and configure network preferences.
 
 ---
 

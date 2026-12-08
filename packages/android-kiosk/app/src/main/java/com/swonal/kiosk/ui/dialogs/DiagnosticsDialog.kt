@@ -260,12 +260,22 @@ class DiagnosticsDialog : BaseSwonalDialog() {
                 when (res) {
                     is com.swonal.kiosk.net.UpdateCheckResult.UpdateAvailable -> {
                         checkUpdateBtn.text = "Update Available: v${res.info.versionName} →"
+                        if (repo.isWeightCurrentlyEngaged()) {
+                            Toast.makeText(
+                                requireContext(),
+                                "Disengage weight before installing updates",
+                                Toast.LENGTH_LONG
+                            ).show()
+                            return@launch
+                        }
                         val fm = parentFragmentManager
                         if (fm.isStateSaved) return@launch
                         dismiss()
-                        if (fm.findFragmentByTag("app_update") == null) {
-                            UpdateDialog.newInstance(res.info).show(fm, "app_update")
+                        val existing = fm.findFragmentByTag("app_update")
+                        if (existing != null) {
+                            runCatching { fm.beginTransaction().remove(existing).commitNowAllowingStateLoss() }
                         }
+                        UpdateDialog.newInstance(res.info).show(fm, "app_update")
                     }
                     is com.swonal.kiosk.net.UpdateCheckResult.UpToDate -> {
                         checkUpdateBtn.text = "Swonal v${res.currentVersion} is up to date ✓"

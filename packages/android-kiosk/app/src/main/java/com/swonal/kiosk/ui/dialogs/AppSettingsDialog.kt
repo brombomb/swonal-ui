@@ -1150,44 +1150,89 @@ open class AppSettingsDialog : BaseSwonalDialog() {
         latestVersionTv = statusTv
         card.addView(statusTv)
 
-        var latestInfo: com.swonal.kiosk.net.AppUpdateInfo? = null
+        var latestInfo: com.swonal.kiosk.net.AppUpdateInfo? = AppUpdateManager.latestAvailableUpdate
         lateinit var checkBtn: TextView
+
+        fun openUpdateDialog(info: com.swonal.kiosk.net.AppUpdateInfo) {
+            if (!isAdded) return
+            if (repo.isWeightCurrentlyEngaged()) {
+                Toast.makeText(
+                    requireContext(),
+                    "Disengage weight before installing updates",
+                    Toast.LENGTH_LONG
+                ).show()
+                return
+            }
+            if (AppUpdateManager.isUpdateInProgress.get()) {
+                Toast.makeText(
+                    requireContext(),
+                    "An update is already installing",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return
+            }
+            val fm = parentFragmentManager
+            if (fm.isStateSaved) {
+                Toast.makeText(
+                    requireContext(),
+                    "Please try again in a moment",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return
+            }
+            val existing = fm.findFragmentByTag("app_update")
+            if (existing != null) {
+                runCatching { fm.beginTransaction().remove(existing).commitNowAllowingStateLoss() }
+            }
+            UpdateDialog.newInstance(info).show(fm, "app_update")
+        }
+
+        fun applyAvailableUi(info: com.swonal.kiosk.net.AppUpdateInfo) {
+            latestInfo = info
+            statusTv.text = "Installed:      v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})\nLatest on main: v${info.versionName} (UPDATE AVAILABLE — tap to install)"
+            statusTv.isClickable = true
+            statusTv.setOnClickListener { openUpdateDialog(info) }
+            checkBtn.text = "Install Update v${info.versionName}"
+            checkBtn.background = p.accentMutedDrawable(d, 14f, 1.2f, interactive = true)
+            checkBtn.setTextColor(p.accentInk)
+        }
+
         fun runVersionCheck(openIfAvailable: Boolean) {
-            statusTv.text = "Installed:      v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})\nLatest on main: Checking..."
+            if (latestInfo == null) {
+                statusTv.text = "Installed:      v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})\nLatest on main: Checking..."
+            }
             viewLifecycleOwner.lifecycleScope.launch {
                 val res = AppUpdateManager.checkForUpdate()
                 if (!isAdded) return@launch
                 when (res) {
                     is UpdateCheckResult.UpdateAvailable -> {
-                        latestInfo = res.info
-                        statusTv.text = "Installed:      v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})\nLatest on main: v${res.info.versionName} (UPDATE AVAILABLE)"
-                        checkBtn.text = "Install Update v${res.info.versionName}"
+                        applyAvailableUi(res.info)
                         if (openIfAvailable) {
-                            val fm = parentFragmentManager
-                            if (!fm.isStateSaved && fm.findFragmentByTag("app_update") == null) {
-                                UpdateDialog.newInstance(res.info).show(fm, "app_update")
-                            }
+                            openUpdateDialog(res.info)
                         }
                     }
                     is UpdateCheckResult.UpToDate -> {
                         latestInfo = null
+                        statusTv.isClickable = false
+                        statusTv.setOnClickListener(null)
                         statusTv.text = "Installed:      v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})\nLatest on main: v${res.currentVersion} (Up to date)"
                         checkBtn.text = "Check for Updates"
+                        checkBtn.background = p.elevatedPillDrawable(d, 14f, interactive = true)
+                        checkBtn.setTextColor(p.textPrimary)
                     }
                     is UpdateCheckResult.Error -> {
-                        statusTv.text = "Installed:      v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})\nLatest on main: ${res.message}"
+                        if (latestInfo == null) {
+                            statusTv.text = "Installed:      v${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})\nLatest on main: ${res.message}"
+                        }
                     }
                 }
             }
         }
 
         checkBtn = makePillButton("Check for Updates") {
-            val info = latestInfo
+            val info = latestInfo ?: AppUpdateManager.latestAvailableUpdate
             if (info != null) {
-                val fm = parentFragmentManager
-                if (!fm.isStateSaved && fm.findFragmentByTag("app_update") == null) {
-                    UpdateDialog.newInstance(info).show(fm, "app_update")
-                }
+                openUpdateDialog(info)
             } else {
                 runVersionCheck(openIfAvailable = true)
             }
@@ -1195,6 +1240,7 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             textSize = 14.5f
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(48))
         }
+        latestInfo?.let { applyAvailableUi(it) }
         card.addView(checkBtn)
         bodyContainer.addView(card)
 
@@ -1268,6 +1314,22 @@ open class AppSettingsDialog : BaseSwonalDialog() {
             ).apply { topMargin = dp(4) }
         })
         card.addView(warningBox)
+
+        if (repo.uiStateFlow.value.daemonExperimentalModesUnsupported) {
+            val outdatedBanner = TextView(requireContext()).apply {
+                text = "Motor daemon (tonal-daemon) update required: the running daemon on this Tonal does not yet support experimental resistance profiles. Install the latest App Update above (which now syncs tonal-daemon) or run ./scripts/install-device.sh --sync."
+                textSize = 13f
+                setTextColor(p.criticalText)
+                setLineSpacing(dpf(2f), 1f)
+                background = p.criticalBannerDrawable(d, 12f, interactive = false)
+                setPadding(dp(14), dp(10), dp(14), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(12) }
+            }
+            card.addView(outdatedBanner)
+        }
 
         fun statusText(enabled: Boolean) = if (enabled) "Enabled (Opted In)" else "Disabled"
         var enabled = app.prefs.experimentalModesEnabled
