@@ -2,6 +2,27 @@
 
 Short, human-readable release notes for Swonal UI. Each version section below is automatically published to GitHub Releases and displayed inside the Android Kiosk **App Update** dialog.
 
+## [2.28.0](https://github.com/brombomb/swonal-ui/compare/v2.27.0...v2.28.0) (2026-12-08)
+
+
+### New Features
+
+* **kiosk:** −1 / +1 on COMPLETED REPS to correct a rep the board missed ([#190](https://github.com/brombomb/swonal-ui/issues/190)) ([0988287](https://github.com/brombomb/swonal-ui/commit/098828740c2de591a30ec67389ab810fcc990b28))
+* **kiosk:** add Converse with Agent live voice session (Hermes Gateway) ([#131](https://github.com/brombomb/swonal-ui/issues/131)) ([6b8e047](https://github.com/brombomb/swonal-ui/commit/6b8e0478632116e22a3a0b132807e4fe4a7ac972))
+* **kiosk:** award medals on the History calendar ([#216](https://github.com/brombomb/swonal-ui/issues/216)) ([831e979](https://github.com/brombomb/swonal-ui/commit/831e979f83fb669c111f1a907d14a797acc1c872))
+* **kiosk:** award queries and award text ([#205](https://github.com/brombomb/swonal-ui/issues/205)) ([7b96126](https://github.com/brombomb/swonal-ui/commit/7b96126eb014822f6bd95c1b6a30299483d648ee))
+* **kiosk:** awards card in the post-workout summary ([#207](https://github.com/brombomb/swonal-ui/issues/207)) ([3a4708a](https://github.com/brombomb/swonal-ui/commit/3a4708a58da16115da734ce67ac0fc28d37199a3))
+* **kiosk:** awards on workout detail and Lifetime ([#214](https://github.com/brombomb/swonal-ui/issues/214)) ([0e8e17f](https://github.com/brombomb/swonal-ui/commit/0e8e17fc93ff328a1d1e4ec23579fc45c4b15013))
+* **kiosk:** Awards tab in History ([#209](https://github.com/brombomb/swonal-ui/issues/209)) ([9a7d5e7](https://github.com/brombomb/swonal-ui/commit/9a7d5e792f64bd902b6b16f14437ef0c104573b2))
+* **kiosk:** celebrate awards when a set earns them ([#210](https://github.com/brombomb/swonal-ui/issues/210)) ([b65edfc](https://github.com/brombomb/swonal-ui/commit/b65edfc0a93907d7878bea85667cf1db071bdf00))
+* **kiosk:** turn the backlight fully off while the screen sleeps (root) ([#186](https://github.com/brombomb/swonal-ui/issues/186)) ([55c51a1](https://github.com/brombomb/swonal-ui/commit/55c51a12f9cfac1126b4795b849fb1bc283ee9de))
+* **kiosk:** type a routine step's weight, sets and reps on a keypad ([#212](https://github.com/brombomb/swonal-ui/issues/212)) ([3b3ac7e](https://github.com/brombomb/swonal-ui/commit/3b3ac7e993ac7481114e8777435c14a20df9b78e))
+
+
+### Bug Fixes
+
+* **kiosk:** update RepAdjustRepositoryTest to call setPartnerMode(true) ([374bc00](https://github.com/brombomb/swonal-ui/commit/374bc00e0f7135b669e26db610bf7fc856462bf9))
+
 ## [2.27.0](https://github.com/brombomb/swonal-ui/compare/v2.26.1...v2.27.0) (2026-12-07)
 
 
