@@ -2223,6 +2223,168 @@ async def test_single_io_error_is_not_link_loss_but_repeated_ones_are():
             await bridge._loop_task
 
 
+# --- Telemetry-loop errors that are not link errors: a tick that raises skips the uncommanded-
+# engage, bar-tilt and inactivity checks, so a streak of them must not leave the weight on --------
+
+
+def _loop_fault_events(events: list) -> list:
+    return [e for e in events if e.get("reason") == "TELEMETRY_LOOP_FAULT"]
+
+
+def _loop_log_counts(caplog) -> tuple:
+    """(per-error lines, fail-safe CRITICAL lines) logged so far."""
+    msgs = [r.getMessage() for r in caplog.records]
+    return (
+        sum(m.startswith("Error in hardware telemetry loop") for m in msgs),
+        sum("Hardware telemetry loop has failed" in m for m in msgs),
+    )
+
+
+async def _failing_frames_bridge(monkeypatch, fault_sec: float = 0.3, read_only: bool = False):
+    """A live bridge on a LinkFakeController. Frames stop building (TypeError) once a test sends
+    `ctrl._new_sample(left_cable_position=None)`."""
+    monkeypatch.setattr(motor_bridge_mod, "TELEMETRY_LOOP_FAULT_SEC", fault_sec)
+    log: list = []
+    ctrl = LinkFakeController("ctrl", log)
+    cfg = make_test_config(mock_mode=False, watchdog_timeout_sec=60.0)
+    if read_only:
+        cfg["safety"]["allow_motor_commands"] = False
+
+        def refused():  # swolectl's SafetyPolicy refuses every motor command, disable included
+            log.append(("ctrl", "disable_refused"))
+            raise RuntimeError("motor commands are disabled by SafetyPolicy")
+
+        ctrl.disable_resistance = refused
+    bridge = MotorBridge(cfg, controller=ctrl)
+    events: list = []
+    bridge.register_telemetry_callback(events.append)
+    await bridge.initialize()
+    return bridge, ctrl, log, events
+
+
+async def test_failing_telemetry_frames_turn_the_weight_off_once_and_fault(monkeypatch, caplog):
+    bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch)
+    try:
+        await bridge.enable_resistance()
+        mark = len(log)
+        with caplog.at_level("WARNING", logger="tonal-daemon"):
+            ctrl._new_sample(left_cable_position=None)  # every frame build now raises TypeError
+            assert await _wait_for(lambda: _loop_fault_events(events))
+            await asyncio.sleep(1.0)  # ~10 more failing ticks
+            assert _loop_log_counts(caplog) == (1, 1)  # not one line per failed tick
+        assert log[mark:] == [("ctrl", "disable_resistance")]  # once: the latch then reads off
+        assert bridge.state == "FAULT"
+        assert bridge.weight_enabled is False
+        faults = _loop_fault_events(events)
+        assert len(faults) == 1
+        assert faults[0]["type"] == "safety_event"
+        assert faults[0]["detail"].startswith("TypeError: ")
+        with pytest.raises(RuntimeError, match="FAULT"):
+            await bridge.enable_resistance()
+        assert not bridge._loop_task.done()
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_failing_telemetry_frames_with_the_weight_off_fault_until_reinit(monkeypatch, caplog):
+    """With the weight off nothing is sent, but enables are refused while the checks can't run.
+    A good tick ends the streak without clearing FAULT; a re-init (disengage first, board confirms
+    off) does. A later streak is reported again."""
+    bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch)
+    try:
+        mark = len(log)
+        ctrl._new_sample(left_cable_position=None)
+        assert await _wait_for(lambda: bridge.state == "FAULT")
+        assert len(_loop_fault_events(events)) == 1
+        assert log[mark:] == []
+        with pytest.raises(RuntimeError, match="FAULT"):
+            await bridge.enable_resistance()
+
+        with caplog.at_level("WARNING", logger="tonal-daemon"):
+            ctrl._new_sample(left_cable_position=10.0)  # frames build again
+            assert await _wait_for(
+                lambda: any("recovered after" in r.getMessage() for r in caplog.records)
+            )
+        assert any("stays in FAULT" in r.getMessage() for r in caplog.records)
+        assert bridge.state == "FAULT"
+
+        await bridge.initialize()
+        assert ("ctrl", "disable_resistance") in log[mark:]
+        assert bridge.state == "IDLE_WEIGHT_OFF"
+        await bridge.enable_resistance()
+        assert bridge.state == "ACTIVE_WEIGHT_ON"
+        assert len(_loop_fault_events(events)) == 1
+
+        ctrl._new_sample(left_cable_position=None)
+        assert await _wait_for(lambda: len(_loop_fault_events(events)) == 2)
+        assert await _wait_for(lambda: bridge.state == "FAULT" and not bridge.weight_enabled)
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_brief_telemetry_frame_errors_change_nothing(monkeypatch, caplog):
+    bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch, fault_sec=2.0)
+    try:
+        await bridge.enable_resistance()
+        mark = len(log)
+        with caplog.at_level("WARNING", logger="tonal-daemon"):
+            ctrl._new_sample(left_cable_position=None)
+            await asyncio.sleep(0.5)  # a few failed ticks, well under TELEMETRY_LOOP_FAULT_SEC
+            ctrl._new_sample(left_cable_position=10.0)
+            assert await _wait_for(
+                lambda: any("recovered after" in r.getMessage() for r in caplog.records)
+            )
+            assert _loop_log_counts(caplog) == (1, 0)
+        assert log[mark:] == []
+        assert bridge.state == "ACTIVE_WEIGHT_ON"
+        assert bridge.weight_enabled is True
+        assert _loop_fault_events(events) == []
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_telemetry_loop_failsafe_retries_a_failed_disengage_at_a_bounded_rate(monkeypatch):
+    """A disengage whose write fails leaves the weight counted as possibly on (never reported
+    off). The fail-safe retries it, but not on every failed tick."""
+    bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch)
+    try:
+        await bridge.enable_resistance()
+        attempts: list = []
+
+        def failing_disable():
+            attempts.append(time.monotonic())
+            raise ControllerError("write timed out")
+
+        ctrl.disable_resistance = failing_disable
+        ctrl._new_sample(left_cable_position=None)
+        assert await _wait_for(lambda: attempts)
+        await asyncio.sleep(1.2)  # ~12 failed ticks; retries at most every 0.3 s
+        assert 2 <= len(attempts) <= 6
+        assert all(b - a >= 0.29 for a, b in zip(attempts, attempts[1:]))
+        assert bridge.weight_enabled is True
+        assert bridge.state == "FAULT"
+        assert len(_loop_fault_events(events)) == 1
+        assert not bridge._loop_task.done()
+    finally:
+        await _stop_loop(bridge)
+
+
+async def test_telemetry_loop_failsafe_sends_nothing_on_a_read_only_link(monkeypatch):
+    bridge, ctrl, log, events = await _failing_frames_bridge(monkeypatch, read_only=True)
+    try:
+        state = bridge.state
+        mark = len(log)
+        ctrl._new_sample(device_enabled=True, left_cable_position=None)  # latch on, frames failing
+        assert await _wait_for(lambda: _loop_fault_events(events))
+        await asyncio.sleep(0.5)
+        assert log[mark:] == []
+        assert bridge.state == state
+        assert len(_loop_fault_events(events)) == 1
+        assert not bridge._loop_task.done()
+    finally:
+        await _stop_loop(bridge)
+
+
 # --- Link loss vs. the WebSocket-cleanup and BLE-button paths (review on PR #21) ------------------
 
 import json
