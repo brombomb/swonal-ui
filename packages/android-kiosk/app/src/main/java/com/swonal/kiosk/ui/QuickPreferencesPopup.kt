@@ -172,7 +172,7 @@ object KioskPopups {
             progress = (startPct - minPct).coerceIn(0, maxPct - minPct)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                dp(36)
+                dp(48)
             )
             progressTintList = android.content.res.ColorStateList.valueOf(palette.accentPrimary)
             thumbTintList = android.content.res.ColorStateList.valueOf(palette.accentPrimary)

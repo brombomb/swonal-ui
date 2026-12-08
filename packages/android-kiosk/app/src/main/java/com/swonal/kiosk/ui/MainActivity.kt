@@ -735,16 +735,12 @@ class MainActivity : AppCompatActivity() {
             com.swonal.kiosk.ui.history.HistoryEntry.show(supportFragmentManager, app)
         }
         binding.btnQuickPrefs.setOnClickListener { anchor ->
-            val stockDisabled = com.swonal.kiosk.util.StockTonalControl.isStockTonalDisabled(
-                this,
-                app.prefs.stockTonalDisabled
-            )
             KioskPopups.showQuickPreferences(
                 context = this,
                 anchor = anchor,
                 palette = currentPalette,
                 developerMode = repo.uiStateFlow.value.developerMode,
-                stockTonalDisabled = stockDisabled,
+                stockTonalDisabled = app.prefs.stockTonalDisabled,
                 initialBrightnessPct = app.prefs.screenBrightnessPct,
                 onBrightnessChanged = { pct ->
                     app.prefs.screenBrightnessPct = pct

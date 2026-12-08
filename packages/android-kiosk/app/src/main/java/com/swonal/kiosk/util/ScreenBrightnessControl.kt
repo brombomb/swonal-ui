@@ -3,6 +3,8 @@ package com.swonal.kiosk.util
 import android.content.Context
 import android.provider.Settings
 import android.view.Window
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlin.math.roundToInt
 
 /**
@@ -60,7 +62,9 @@ object ScreenBrightnessControl {
         }
     }
 
+    private val persistLock = Mutex()
+
     /** Persists brightness system-wide via root so it survives dialogs, sleep/wake, and reboots. */
     suspend fun persistSystemBrightness(pct: Int): RootShell.CommandResult =
-        RootShell.run(systemBrightnessCommand(pct))
+        persistLock.withLock { RootShell.run(systemBrightnessCommand(pct)) }
 }

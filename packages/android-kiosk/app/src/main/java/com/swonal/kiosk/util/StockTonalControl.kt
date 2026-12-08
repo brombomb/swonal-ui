@@ -11,18 +11,29 @@ import com.swonal.kiosk.receiver.BootPlanner
 object StockTonalControl {
     const val STOCK_LAUNCHER_PACKAGE = "com.tonal.tonallauncher"
 
-    val DISABLE_NOW_CMD: String =
-        "${BootPlanner.EXIT_TONAL_KIOSK} 2>/dev/null || true; " +
-            "${BootPlanner.DISABLE_STOCK_APPS}; " +
-            "pm disable $STOCK_LAUNCHER_PACKAGE 2>/dev/null || true; " +
-            "am force-stop $STOCK_LAUNCHER_PACKAGE 2>/dev/null || true; " +
-            "pm disable ${BootPlanner.MCB_SERVICE_PACKAGE} 2>/dev/null || true; " +
-            "am force-stop ${BootPlanner.MCB_SERVICE_PACKAGE} 2>/dev/null || true"
+    private val STOCK_PACKAGES = listOf(
+        BootPlanner.STOCK_APP_PACKAGE,
+        "com.tonal.app",
+        STOCK_LAUNCHER_PACKAGE,
+        BootPlanner.MCB_SERVICE_PACKAGE
+    )
 
-    val ENABLE_NOW_CMD: String =
-        "${BootPlanner.ENABLE_STOCK_APPS}; " +
-            "pm enable $STOCK_LAUNCHER_PACKAGE 2>/dev/null || true; " +
-            "pm enable ${BootPlanner.MCB_SERVICE_PACKAGE} 2>/dev/null || true"
+    val DISABLE_NOW_CMD: String = buildString {
+        append("${BootPlanner.EXIT_TONAL_KIOSK} 2>/dev/null || true; ")
+        append("rc=0; ")
+        for (pkg in STOCK_PACKAGES) {
+            append("if pm path $pkg >/dev/null 2>&1; then pm disable $pkg || rc=1; am force-stop $pkg 2>/dev/null || true; fi; ")
+        }
+        append("exit \$rc")
+    }
+
+    val ENABLE_NOW_CMD: String = buildString {
+        append("rc=0; ")
+        for (pkg in STOCK_PACKAGES) {
+            append("if pm path $pkg >/dev/null 2>&1; then pm enable $pkg || rc=1; fi; ")
+        }
+        append("exit \$rc")
+    }
 
     fun commandFor(disabled: Boolean): String = if (disabled) DISABLE_NOW_CMD else ENABLE_NOW_CMD
 

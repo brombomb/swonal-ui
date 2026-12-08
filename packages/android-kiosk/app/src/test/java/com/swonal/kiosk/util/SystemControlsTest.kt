@@ -52,5 +52,18 @@ class SystemControlsTest {
         assertTrue(enableCmd.contains("pm enable ${BootPlanner.STOCK_APP_PACKAGE}"))
         assertTrue(enableCmd.contains("pm enable ${StockTonalControl.STOCK_LAUNCHER_PACKAGE}"))
         assertTrue(enableCmd.contains("pm enable ${BootPlanner.MCB_SERVICE_PACKAGE}"))
+        assertTrue(enableCmd.contains("exit \$rc"))
+    }
+
+    @Test
+    fun `BootPlanner does not re-enable stock when stockTonalDisabled is true`() {
+        val plan = BootPlanner.plan(
+            daemon = com.swonal.kiosk.receiver.DaemonPresence.INSTALLED,
+            takeOverMotor = false,
+            keepWifiAdb = false,
+            stockTonalDisabled = true
+        )
+        assertEquals(com.swonal.kiosk.receiver.MotorBootOutcome.TAKEN_OVER, plan.motorOutcome)
+        assertTrue(BootPlanner.RETURN_MOTOR_TO_STOCK !in plan.afterKioskExit)
     }
 }
