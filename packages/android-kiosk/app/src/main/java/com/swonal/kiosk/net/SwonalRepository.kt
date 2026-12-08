@@ -21,6 +21,7 @@ import com.swonal.kiosk.model.*
 import com.swonal.kiosk.ui.history.PrCelebration
 import com.swonal.kiosk.music.LocalLanMusicProviders
 import com.swonal.kiosk.music.LocalSpotifyController
+import com.swonal.kiosk.receiver.MotorBootOutcome
 import com.swonal.kiosk.social.LocalNostrSwocialEngine
 import com.swonal.kiosk.util.IsoTime
 import com.swonal.kiosk.util.PlaintextTestCipher
@@ -333,6 +334,14 @@ const val MOTOR_UNREACHABLE_NOT_CHANGED = "Can't reach the motor. Try again."
 const val ATTACHMENT_CHANGE_NEEDS_MOTOR = "Can't reach the motor to change the attachment. Reconnect it, then try again."
 /** A routine set was logged, but the next step's attachment or weight couldn't reach the motor. */
 const val SET_LOGGED_MOTOR_UNREACHABLE = "Set logged. Can't reach the motor. Check the connection, then tap Next."
+/**
+ * The lifter pressed WEIGHT OFF while the motor software isn't answering
+ * ([SwonalRepository.isMotorSoftwareUnreachable]), or no route took the disengage. Nothing confirms
+ * it worked: a daemon that died or stopped streaming leaves the motor board holding its last
+ * resistance, so the rear power switch is the way to release it.
+ */
+const val WEIGHT_OFF_UNANSWERED =
+    "The motor software isn't answering, so WEIGHT OFF may not have worked. If the weight is on, use the power switch on the back of the Tonal."
 /** The daemon held a handle / bar button engage: the attachment declared for the step hasn't landed yet. */
 const val ACCESSORY_PENDING_MESSAGE = "Attachment still syncing, press the button again."
 /**
@@ -1038,6 +1047,15 @@ class SwonalRepository(
     private val _effectsFlow = MutableSharedFlow<KioskEffect>(extraBufferCapacity = 32)
     val effectsFlow: SharedFlow<KioskEffect> = _effectsFlow.asSharedFlow()
 
+    private val _motorUnreachableFlow = MutableStateFlow(false)
+
+    /**
+     * [isMotorSoftwareUnreachable], checked every [MOTOR_UNREACHABLE_CHECK_MS] once [start] has run
+     * (frames stopping emit nothing, so it can't follow the telemetry flow): drives the kiosk's
+     * "motor software not responding" banner and the dial's no-status look.
+     */
+    val motorUnreachableFlow: StateFlow<Boolean> = _motorUnreachableFlow.asStateFlow()
+
     private val telemetryLock = Any()
     private val vbtTracker = VbtTracker()
     private val setRepTracker = SetRepTracker()
@@ -1268,7 +1286,7 @@ class SwonalRepository(
 
     /**
      * Whether the daemon reports its link to the motor board down (it streams `link_lost` frames
-     * while it reconnects; the board drops resistance when it stops hearing it): it refuses every
+     * while it reconnects; the board may keep its last resistance meanwhile): it refuses every
      * load sent with require_disengaged then (LINK_LOST), so the kiosk doesn't send one, and a step
      * change waits as if no link could carry it. The frame shown, or the local link's latest while
      * that link is up.
@@ -1621,6 +1639,16 @@ class SwonalRepository(
     /** When the last frame arrived from the local daemon (monotonic, see monotonicNowMs), so the accessory gate knows it is current. */
     @Volatile
     private var lastLocalTelemetryAtMs: Long = 0L
+    /**
+     * When the last live frame from either source reached [handleTelemetryFrame] (monotonic), or 0.
+     * Unlike [lastServerTelemetryAtMs] it isn't cleared when a socket closes, so
+     * [isMotorSoftwareUnreachable] gives a link that drops and comes back its grace.
+     */
+    @Volatile
+    private var lastLiveFrameAtMs: Long = 0L
+    /** From when [isMotorSoftwareUnreachable] counts its startup grace: [start] (monotonic). */
+    @Volatile
+    private var motorStatusSinceMs: Long = monotonicNowMs()
     @Volatile
     private var wsReconnectJob: Job? = null
     @Volatile
@@ -1646,6 +1674,7 @@ class SwonalRepository(
 
     fun start() {
         if (!started.compareAndSet(false, true)) return
+        motorStatusSinceMs = monotonicNowMs()
 
         // The daemon boots on HANDLES, whatever it was told before a restart: on each new local
         // connection, its first frame decides whether to send the attachment again.
@@ -1696,6 +1725,15 @@ class SwonalRepository(
                         declareAttachmentOnFirstConnect()
                     }
                     if (connected) wasConnected = true
+                }
+            }
+
+            managedJobs += scope.launch {
+                // Frames that stop emit nothing, so the "motor software not responding" state is
+                // checked on a timer. A StateFlow: the screen only hears about changes.
+                while (true) {
+                    _motorUnreachableFlow.value = isMotorSoftwareUnreachable()
+                    delay(MOTOR_UNREACHABLE_CHECK_MS)
                 }
             }
 
@@ -2765,6 +2803,7 @@ class SwonalRepository(
     ) {
         // Read before the locks: a frame held up behind a long locked step still dates from when it came in.
         val arrivedAtMs = monotonicNowMs()
+        if (live) lastLiveFrameAtMs = arrivedAtMs
         afterFrameArrivedForTest?.invoke(frame)
         synchronized(frameAdmissionLock) { handleTelemetryFrameLocked(frame, source, live, beforeFlush, arrivedAtMs) }
     }
@@ -3636,23 +3675,61 @@ class SwonalRepository(
      * reads "off", which says nothing about the motor.
      */
     fun isWeightConfirmedOff(): Boolean {
-        val ui = _uiStateFlow.value
         val localLive = localDaemon.connected.value && localDaemon.lastLocalTelemetry.value != null
-        // Same clock as the stamp (monotonicNowMs); 0 means no live server frame since the last daemon_status.
-        val serverAtMs = lastServerTelemetryAtMs
-        val serverLive = ui.wsConnected && ui.daemonConnected && serverAtMs > 0L &&
-            (monotonicNowMs() - serverAtMs) in 0L until TELEMETRY_LIVE_MS
-        return (localLive || serverLive) && !isWeightCurrentlyEngaged()
+        return (localLive || serverTelemetryLive()) && !isWeightCurrentlyEngaged()
     }
 
     /**
+     * Whether the motor software isn't answering: a daemon is expected ([motorSoftwareExpected]), no
+     * telemetry frame has come from the local daemon or the server within the last
+     * [TELEMETRY_LIVE_MS] (the window the kiosk gives server telemetry, and its own stall watchdog
+     * gives the local socket), and [start] ran more than [motorUnansweredStartupGraceMs] ago (time
+     * for the daemon to come up at boot). A daemon that died, hung, or stopped streaming while its
+     * socket stays open (its `pong` replies keep the socket from looking stalled) all show up here,
+     * so the age of the last frame decides, not whether a socket is open. A link that drops and is
+     * back within the window shows nothing; a daemon restart (a few seconds) does show.
+     *
+     * While it holds, the weight shown is the last frame's and may be wrong either way (a daemon that
+     * dies leaves the board holding its resistance): the kiosk says so, and a dial tap only turns the
+     * weight off. Refusals that read the weight as on ([isWeightCurrentlyEngaged]) keep refusing;
+     * only what they tell the lifter changes. Lock-free.
+     */
+    fun isMotorSoftwareUnreachable(): Boolean {
+        if (localDaemon.isLastTelemetryFresh(TELEMETRY_LIVE_MS)) return false
+        val nowMs = monotonicNowMs()
+        // A frame stamped on another thread just after nowMs was read reads as negative age: live.
+        val lastFrameAtMs = lastLiveFrameAtMs
+        if (lastFrameAtMs > 0L && nowMs - lastFrameAtMs <= TELEMETRY_LIVE_MS) return false
+        return nowMs - motorStatusSinceMs > motorUnansweredStartupGraceMs && motorSoftwareExpected()
+    }
+
+    /**
+     * Whether this Tonal should have a daemon answering: one sent a frame this run (the local link's
+     * last frame, kept after it drops, or any live frame shown), or the last boot handed the motor
+     * to the daemon ([MotorBootOutcome.TAKEN_OVER]: found installed). Without either (no daemon
+     * installed, the boot check couldn't run, "Take over motor on boot" off so stock Tonal drives
+     * the motor, a kiosk with no Tonal) a silent link isn't a daemon that stopped answering, and
+     * nothing is said.
+     */
+    private fun motorSoftwareExpected(): Boolean =
+        lastLiveFrameAtMs > 0L || localDaemon.lastLocalTelemetry.value != null ||
+            prefs.lastBootMotorOutcome == MotorBootOutcome.TAKEN_OVER
+
+    /** How long after [start] [isMotorSoftwareUnreachable] waits for a first frame; unit tests shorten it. */
+    @Volatile
+    internal var motorUnansweredStartupGraceMs = MOTOR_SOFTWARE_STARTUP_GRACE_MS
+
+    /**
      * Explicit idempotent engage/disengage:
-     * - If either server or local telemetry reports engaged -> ALWAYS disengage immediately (zero debounce)
+     * - If either server or local telemetry reports engaged, or the motor software isn't answering
+     *   ([isMotorSoftwareUnreachable]) -> ALWAYS disengage immediately (zero debounce), as a WEIGHT OFF press
      * - If idle -> requires unlocked auth, acknowledged safetyEvent, and 350ms enable debounce, then sends `enable_weight`
      */
     fun toggleWeight() {
-        if (isWeightCurrentlyEngaged()) {
-            disableWeight()
+        // No live telemetry: the weight shown may be stale either way, so a tap only ever turns the
+        // weight off (and says WEIGHT OFF may not have worked), never engages.
+        if (isWeightCurrentlyEngaged() || isMotorSoftwareUnreachable()) {
+            disableWeight(reportIfUnanswered = true)
             return
         }
         // A second touch within 350 ms of an engage is a bounce of the same tap, not a new one.
@@ -3852,15 +3929,38 @@ class SwonalRepository(
             )
         }
 
-    /** Always allowed (even while locked or backgrounded): disengages via local fail-safe + server WS in parallel. */
-    fun disableWeight() {
+    /**
+     * Always allowed (even while locked or backgrounded): disengages via local fail-safe + server WS in parallel.
+     *
+     * [reportIfUnanswered]: the lifter pressed a WEIGHT OFF control. The command goes out exactly as
+     * without it, and then the kiosk says it may not have worked ([WEIGHT_OFF_UNANSWERED]) when the
+     * motor software isn't answering ([isMotorSoftwareUnreachable], told at once), or when the local
+     * daemon took neither the socket nor the HTTP disengage and no live server telemetry shows
+     * another route to it (told once that is known). Internal disengages (a step change, the screen
+     * going to sleep, the kiosk leaving the foreground) leave it off: they say what they did themselves.
+     */
+    fun disableWeight(reportIfUnanswered: Boolean = false) {
         // Queue it on the local socket now, so a command sent right after (e.g. a web client's
         // disable_weight then set_accessory) reaches the daemon after the disable, not before.
         localDaemon.disableWeightDirect()
+        val toldUnanswered = reportIfUnanswered && isMotorSoftwareUnreachable()
+        if (toldUnanswered) _effectsFlow.tryEmit(KioskEffect.ShowMessage(WEIGHT_OFF_UNANSWERED))
         scope.launch(Dispatchers.IO) {
-            localDaemon.emergencyDisableWeight()
+            val localTookIt = localDaemon.emergencyDisableWeight()
+            if (reportIfUnanswered && !toldUnanswered && !localTookIt && !serverTelemetryLive()) {
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage(WEIGHT_OFF_UNANSWERED))
+            }
         }
         sendWs(buildJsonObject { put("type", "disable_weight") })
+    }
+
+    /** A live server frame within [TELEMETRY_LIVE_MS], with the server socket open and its daemon connected. */
+    private fun serverTelemetryLive(): Boolean {
+        val ui = _uiStateFlow.value
+        // Same clock as the stamp (monotonicNowMs); 0 means no live server frame since the last daemon_status.
+        val serverAtMs = lastServerTelemetryAtMs
+        return ui.wsConnected && ui.daemonConnected && serverAtMs > 0L &&
+            (monotonicNowMs() - serverAtMs) in 0L until TELEMETRY_LIVE_MS
     }
 
     /**
@@ -3878,6 +3978,13 @@ class SwonalRepository(
 
     fun setWeightEnabled(enabled: Boolean) {
         if (!enabled) {
+            disableWeight()
+            return
+        }
+        // A client's engage request while the motor software isn't answering: the weight shown may be
+        // stale either way, so it only turns the weight off (as a dial tap does), and says nothing on
+        // the kiosk: nobody here pressed WEIGHT OFF, and the banner already shows.
+        if (isMotorSoftwareUnreachable()) {
             disableWeight()
             return
         }
@@ -4076,6 +4183,21 @@ class SwonalRepository(
      */
     private fun motorUnreachableMessage(): String =
         if (motorLinkExpected()) MOTOR_UNREACHABLE_NOT_CHANGED else ATTACHMENT_CHANGE_NEEDS_MOTOR
+
+    /**
+     * What a step, exercise or workout change the kiosk didn't make tells the lifter: that the motor
+     * can't be reached when no link carried its send ([sendResult] [MotorSend.NO_LINK]:
+     * [motorUnreachableMessage]) or the motor software isn't answering ([isMotorSoftwareUnreachable]:
+     * the "on" it was refused for is the last frame, and turning the weight off can't be confirmed:
+     * [MOTOR_UNREACHABLE_NOT_CHANGED]), else to turn the weight off first ([WEIGHT_ON_NOT_CHANGED]).
+     * [sendResult] null: refused before anything was sent.
+     */
+    private fun changeRefusedMessage(sendResult: MotorSend?): String = when {
+        sendResult == MotorSend.NO_LINK -> motorUnreachableMessage()
+        // Not ATTACHMENT_CHANGE_NEEDS_MOTOR: no attachment change need be involved here.
+        isMotorSoftwareUnreachable() -> MOTOR_UNREACHABLE_NOT_CHANGED
+        else -> WEIGHT_ON_NOT_CHANGED
+    }
 
     /** The `set_weight` [setWeight] sends: weight, profile and the profile's effective modifier. */
     private class WeightCommand(val weightLb: Double, val mode: String, val modifierPct: Int) {
@@ -7371,7 +7493,7 @@ class SwonalRepository(
             if (exerciseChangeSeq.get() != request) return@launch
             if (loadBlockedNow() || remoteBlocked()) {
                 // A remote start says nothing on the kiosk: the phone was refused, not the lifter.
-                if (disengage) _effectsFlow.tryEmit(KioskEffect.ShowMessage(WEIGHT_ON_NOT_CHANGED))
+                if (disengage) _effectsFlow.tryEmit(KioskEffect.ShowMessage(changeRefusedMessage(null)))
                 return@launch
             }
             // Saved, but neither it nor its lifter is made active (or listed, or queued for sync)
@@ -7473,7 +7595,7 @@ class SwonalRepository(
                 // says nothing on the kiosk: the phone was refused, and the workout stays queued.
                 if (prepared != null) runCatching { localEngine.discardPreparedSession(prepared.session.id) }
                 if (disengage && !alreadyStarted && exerciseChangeSeq.get() == request && !_uiStateFlow.value.authRequired) {
-                    val msg = if (sendResult == MotorSend.NO_LINK) motorUnreachableMessage() else WEIGHT_ON_NOT_CHANGED
+                    val msg = changeRefusedMessage(sendResult)
                     _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
                 }
                 return@launch
@@ -7651,7 +7773,7 @@ class SwonalRepository(
             ) {
                 // Not superseded, so the weight still reads on (or the send was refused, or reached
                 // no motor). Not shown if the kiosk locked: that refuses the send too.
-                val msg = if (sendResult == MotorSend.NO_LINK) motorUnreachableMessage() else WEIGHT_ON_NOT_CHANGED
+                val msg = changeRefusedMessage(sendResult)
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(msg))
             }
         }
@@ -8074,11 +8196,17 @@ class SwonalRepository(
             val (ui, telemetry) = snapshot ?: return
             afterLogSnapshotForTest?.invoke()
             // This step's set is already logged; it is waiting for the weight to go off (or the
-            // motor to be reachable) and Next. Held for the motor but a link is up again: only Next
-            // (with the weight off) is left to do.
+            // motor to be reachable) and Next. Held for the motor but a link is up again (and the
+            // motor software answers on it): only Next (with the weight off) is left to do. Held for
+            // the weight but the motor software stopped answering: turning it off can't be confirmed.
             val heldMessage = awaitingAdvanceMessage?.let {
-                val linkUp = (localDaemon.connected.value || canSendMotorViaServer()) && !motorBoardLinkLost()
-                if (it == SET_LOGGED_MOTOR_UNREACHABLE && linkUp) SET_LOGGED_WEIGHT_ON else it
+                val unanswered = isMotorSoftwareUnreachable()
+                val linkUp = (localDaemon.connected.value || canSendMotorViaServer()) && !motorBoardLinkLost() && !unanswered
+                when {
+                    it == SET_LOGGED_MOTOR_UNREACHABLE && linkUp -> SET_LOGGED_WEIGHT_ON
+                    it == SET_LOGGED_WEIGHT_ON && unanswered -> SET_LOGGED_MOTOR_UNREACHABLE
+                    else -> it
+                }
             }
             if (heldMessage != null) {
                 if (tellIfAwaitingAdvance) _effectsFlow.tryEmit(KioskEffect.ShowMessage(heldMessage))
@@ -8591,7 +8719,11 @@ class SwonalRepository(
                         // wasn't sent, the attachment went out just before, and the weight was turned
                         // off again); Next applies the next step once it is off (or reachable). Not
                         // told if the kiosk locked (that refuses the send too).
-                        val msg = if (refused && sendResult == MotorSend.NO_LINK) SET_LOGGED_MOTOR_UNREACHABLE else SET_LOGGED_WEIGHT_ON
+                        val msg = if ((refused && sendResult == MotorSend.NO_LINK) || isMotorSoftwareUnreachable()) {
+                            SET_LOGGED_MOTOR_UNREACHABLE
+                        } else {
+                            SET_LOGGED_WEIGHT_ON
+                        }
                         holdLoggedStep(msg)
                         if ((refused || (needsOffAtSend && stillEngaged)) && stillOnLoggedStep(_uiStateFlow.value) &&
                             !_uiStateFlow.value.authRequired
@@ -9959,6 +10091,13 @@ class SwonalRepository(
             "Can't confirm the weight is off: no motor telemetry. Check the daemon, then log the set again."
         /** Server telemetry older than this does not confirm the weight state (local socket uses the same 2.5 s). */
         private const val TELEMETRY_LIVE_MS = 2_500L
+        /** How often [motorUnreachableFlow] checks [isMotorSoftwareUnreachable]. */
+        private const val MOTOR_UNREACHABLE_CHECK_MS = 250L
+        /**
+         * How long after [start] [isMotorSoftwareUnreachable] waits for a first frame: the daemon may
+         * still be coming up (a Magisk boot script, after the kiosk's own start).
+         */
+        private const val MOTOR_SOFTWARE_STARTUP_GRACE_MS = 15_000L
         /** How many admitted queued starts [admittedQueuedStarts] remembers. */
         private const val MAX_ADMITTED_QUEUED_STARTS = 8
         /** How long a tap waits for a set log that is already running (it may be waiting for the weight to go off). */
