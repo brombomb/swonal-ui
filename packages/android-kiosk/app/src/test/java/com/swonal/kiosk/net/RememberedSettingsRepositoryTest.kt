@@ -186,6 +186,51 @@ class RememberedSettingsRepositoryTest {
     }
 
     @Test
+    fun `a release counted only by hand with the weight on is remembered, a count entered with the weight off is not`() {
+        frame(on = false, lb = 50.0)
+        frame(on = true, lb = 60.0)
+        // The board counts nothing; the lifter adds three reps by hand while lifting
+        repeat(3) { repo.adjustSetReps(+1) }
+        frame(on = true, lb = 60.0)
+        frame(on = false, lb = 60.0)
+        awaitTrue("hand-counted release remembered") { savedPref("u-alex", BENCH)?.lastReps == 3 }
+        assertEquals(60.0, savedPref("u-alex", BENCH)?.weightLb)
+
+        // Logged afterwards: remembered as released, with the logged reps
+        repo.logCompletedSet()
+        awaitTrue("set logged") { loggedReps.isNotEmpty() }
+        assertEquals(listOf(3), loggedReps)
+        drainSaves()
+        assertEquals(60.0, savedPref("u-alex", BENCH)?.weightLb)
+
+        // A release with nothing counted, then reps added with the weight off: not a lift, as before
+        frame(on = true, lb = 80.0)
+        frame(on = false, lb = 80.0)
+        repeat(2) { repo.adjustSetReps(+1) }
+        frame(on = false, lb = 80.0)
+        drainSaves()
+        assertEquals(60.0, savedPref("u-alex", BENCH)?.weightLb)
+    }
+
+    @Test
+    fun `a tap on a count held from an earlier lift doesn't make a re-grip that counted nothing a lift`() {
+        frame(on = false, lb = 50.0)
+        frame(on = true, lb = 60.0)
+        frame(on = true, reps = 4, lb = 60.0)
+        frame(on = false, lb = 60.0)
+        awaitTrue("release remembered") { savedPref("u-alex", BENCH)?.lastReps == 4 }
+        // Not logged: the lifter takes the weight again at 80 lb and the board counts nothing; a +1
+        // there edits the held count (now 5), which is the 60 lb lift's
+        frame(on = true, lb = 80.0)
+        repo.adjustSetReps(+1)
+        assertEquals(5, repo.setRepCountFlow.value)
+        frame(on = false, lb = 80.0)
+        drainSaves()
+        assertEquals(60.0, savedPref("u-alex", BENCH)?.weightLb)
+        assertEquals(4, savedPref("u-alex", BENCH)?.lastReps)
+    }
+
+    @Test
     fun `the attachment used for a released set is the lifter's for that exercise next time`() {
         val bench = exercise(BENCH)
         frame(on = false)

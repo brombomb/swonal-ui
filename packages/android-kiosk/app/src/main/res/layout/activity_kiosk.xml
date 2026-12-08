@@ -1318,30 +1318,71 @@
                     <LinearLayout
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:gravity="bottom"
+                        android:gravity="center_vertical"
                         android:orientation="horizontal">
 
+                        <!-- −1 / +1: correct a rep the board missed (short moves such as calf raises) or
+                             miscounted, while a set is live or its count is held. Both sit at the deck's
+                             left edge, with the count between them and Complete & Log Set, so a tap that
+                             misses either lands on the count, never on the log button. -->
                         <TextView
-                            android:id="@+id/tvCompletedReps"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
+                            android:id="@+id/btnRepMinus"
+                            android:layout_width="48dp"
+                            android:layout_height="48dp"
+                            android:clickable="true"
+                            android:contentDescription="Remove a rep from this set"
+                            android:enabled="false"
+                            android:focusable="true"
                             android:fontFamily="monospace"
-                            android:includeFontPadding="false"
-                            android:text="0"
-                            android:textSize="44sp"
+                            android:gravity="center"
+                            android:text="−1"
+                            android:textSize="15sp"
                             android:textStyle="bold" />
 
                         <TextView
-                            android:id="@+id/tvTargetReps"
+                            android:id="@+id/btnRepPlus"
+                            android:layout_width="48dp"
+                            android:layout_height="48dp"
+                            android:layout_marginStart="8dp"
+                            android:clickable="true"
+                            android:contentDescription="Add a rep the counter missed"
+                            android:enabled="false"
+                            android:focusable="true"
+                            android:fontFamily="monospace"
+                            android:gravity="center"
+                            android:text="+1"
+                            android:textSize="15sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:layout_marginStart="4dp"
-                            android:layout_marginBottom="4dp"
-                            android:fontFamily="monospace"
-                            android:text="/ 10"
-                            android:textSize="22sp"
-                            android:textStyle="bold"
-                            android:visibility="gone" />
+                            android:layout_marginStart="14dp"
+                            android:gravity="bottom"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:id="@+id/tvCompletedReps"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:fontFamily="monospace"
+                                android:includeFontPadding="false"
+                                android:text="0"
+                                android:textSize="44sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/tvTargetReps"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="4dp"
+                                android:layout_marginBottom="4dp"
+                                android:fontFamily="monospace"
+                                android:text="/ 10"
+                                android:textSize="22sp"
+                                android:textStyle="bold"
+                                android:visibility="gone" />
+                        </LinearLayout>
                     </LinearLayout>
                 </LinearLayout>
 
@@ -2150,6 +2191,34 @@
                         android:layout_height="wrap_content"
                         android:layout_marginStart="6dp"
                         android:text="Voice"
+                        android:textSize="11.5sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <!-- Conduit-Style Live Agent Call Pill -->
+                <LinearLayout
+                    android:id="@+id/btnCallAgent"
+                    android:layout_width="wrap_content"
+                    android:layout_height="34dp"
+                    android:layout_marginStart="8dp"
+                    android:clickable="true"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="12dp">
+
+                    <ImageView
+                        android:id="@+id/ivCallAgent"
+                        android:layout_width="14dp"
+                        android:layout_height="14dp"
+                        android:src="@drawable/ic_mic" />
+
+                    <TextView
+                        android:id="@+id/tvCallAgent"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:text="Call Agent"
                         android:textSize="11.5sp"
                         android:textStyle="bold" />
                 </LinearLayout>

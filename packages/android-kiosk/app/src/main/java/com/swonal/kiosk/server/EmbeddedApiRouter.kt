@@ -97,6 +97,7 @@ class EmbeddedApiRouter(
             "friends" -> handleFriends(session, m, segs)
             "spotify" -> handleSpotify(session, m, segs, auth)
             "music" -> handleMusic(session, m, segs)
+            "agent-call" -> handleAgentCall(session, m, segs)
             "tls" -> handleTls(m, segs)
             else -> server.jsonError(Status.NOT_FOUND, "Unknown API route: $path")
         }
@@ -1331,6 +1332,58 @@ class EmbeddedApiRouter(
                 }
             }
             else -> server.jsonError(Status.NOT_FOUND, "Music route not found")
+        }
+    }
+
+    private suspend fun handleAgentCall(session: IHTTPSession, m: Method, segs: List<String>): Response {
+        val sub = segs.getOrNull(2).orEmpty()
+        val store = repo.agentCallConfigStore
+        fun toPublicJson(cfg: com.swonal.kiosk.agent.PublicAgentCallConfig): String =
+            SwonalJson.encodeToString(
+                buildJsonObject {
+                    put("backend", cfg.backend.wireId)
+                    put("hermesBaseUrl", cfg.hermesBaseUrl)
+                    put("hasToken", cfg.hasToken)
+                    cfg.tokenHint?.let { put("tokenHint", it) }
+                    put("hermesSessionId", cfg.hermesSessionId)
+                    put("ttsMode", cfg.ttsMode)
+                    put("handsFree", cfg.handsFree)
+                    put("injectWorkoutContext", cfg.injectWorkoutContext)
+                    put("isConfigured", cfg.isConfigured)
+                }
+            )
+        return when {
+            sub == "config" && m == Method.GET -> {
+                jsonOk(toPublicJson(store.getPublicConfig()))
+            }
+            sub == "config" && m == Method.POST -> {
+                val b = parseJsonBody(session)
+                val updated = store.saveConfig(
+                    backend = b["backend"]?.jsonPrimitive?.contentOrNull,
+                    hermesBaseUrl = b["hermesBaseUrl"]?.jsonPrimitive?.contentOrNull,
+                    hermesToken = b["hermesToken"]?.jsonPrimitive?.contentOrNull,
+                    clearToken = b["clearToken"]?.jsonPrimitive?.booleanOrNull == true,
+                    hermesSessionId = b["hermesSessionId"]?.jsonPrimitive?.contentOrNull,
+                    ttsMode = b["ttsMode"]?.jsonPrimitive?.contentOrNull,
+                    handsFree = b["handsFree"]?.jsonPrimitive?.booleanOrNull,
+                    injectWorkoutContext = b["injectWorkoutContext"]?.jsonPrimitive?.booleanOrNull
+                )
+                jsonOk(toPublicJson(updated))
+            }
+            sub == "test" && m == Method.POST -> {
+                val resolved = store.getResolvedConfig()
+                val (ok, msg) = com.swonal.kiosk.agent.HermesConduitTransport(repo.tlsConfig)
+                    .testConnection(resolved)
+                jsonOk(
+                    SwonalJson.encodeToString(
+                        buildJsonObject {
+                            put("ok", ok)
+                            put("message", msg)
+                        }
+                    )
+                )
+            }
+            else -> server.jsonError(Status.NOT_FOUND, "Agent call route not found")
         }
     }
 }

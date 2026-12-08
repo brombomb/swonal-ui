@@ -55,6 +55,7 @@ import com.swonal.kiosk.model.TelemetryFrame
 import com.swonal.kiosk.model.Units
 import com.swonal.kiosk.model.VbtMetrics
 import com.swonal.kiosk.model.PrHit
+import com.swonal.kiosk.model.RepAdjustPolicy
 import com.swonal.kiosk.model.SidesLabel
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.WorkoutSession
@@ -133,6 +134,8 @@ class MainActivity : AppCompatActivity() {
 
     // 30Hz hot-path state caches (eliminates per-frame Drawable allocations & requestLayout() storms!)
     private var lastRepCount: Int = Int.MIN_VALUE
+    /** The −1 / +1 buttons' last rendered state (see [renderRepAdjust]); null forces a render. */
+    private var lastRepAdjustButtons: RepAdjustPolicy.Buttons? = null
     private var lastWeightCenterInfo: String = ""
     private var lastArmSyncKey: String = ""
     private var lastArmExerciseId: String? = null
@@ -458,6 +461,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    fun pauseInlineVoiceForCall() {
+        if (inlineVoiceActive) {
+            stopInlineVoiceControl()
+        }
+    }
+
+    fun openAgentCallDialog() {
+        pauseInlineVoiceForCall()
+        showDialogOnce("agent_call") { com.swonal.kiosk.ui.dialogs.AgentCallDialog() }
+    }
+
     private fun stopInlineVoiceControl() {
         inlineVoiceActive = false
         inlineVoiceLoading = false
@@ -636,6 +650,8 @@ class MainActivity : AppCompatActivity() {
         listOf(
             binding.tvCompletedReps,
             binding.tvTargetReps,
+            binding.btnRepMinus,
+            binding.btnRepPlus,
             binding.tvRestCountdown,
             binding.btnStepMinusLarge,
             binding.btnStepMinusSmall,
@@ -846,6 +862,9 @@ class MainActivity : AppCompatActivity() {
 
         // Set Control Deck
         binding.btnCompleteSet.setOnClickListener { repo.logCompletedSet() }
+        // Correct the count by hand (a rep the board missed, or one it miscounted); never touches the motor.
+        binding.btnRepMinus.setOnClickListener { repo.adjustSetReps(-1) }
+        binding.btnRepPlus.setOnClickListener { repo.adjustSetReps(+1) }
         binding.btnCancelAutoComplete.setOnClickListener { repo.cancelAutoComplete() }
         binding.btnFinishWorkout.setOnClickListener { repo.finishWorkout() }
         binding.btnModeStandard.setOnClickListener { repo.setDynamicMode("standard") }
@@ -881,6 +900,9 @@ class MainActivity : AppCompatActivity() {
         }
         binding.btnVoiceControl.setOnClickListener {
             toggleInlineVoiceControl()
+        }
+        binding.btnCallAgent.setOnClickListener {
+            openAgentCallDialog()
         }
         binding.btnCoachSuggestedAction.setOnClickListener {
             val act = repo.uiStateFlow.value.coachAction ?: return@setOnClickListener
@@ -990,6 +1012,8 @@ class MainActivity : AppCompatActivity() {
             binding.prBadgePill,
             binding.overloadReadyPill,
             binding.btnEnableSpotterAlert,
+            binding.btnRepMinus,
+            binding.btnRepPlus,
             binding.btnCompleteSet,
             binding.btnCancelAutoComplete,
             binding.btnFinishWorkout,
@@ -1009,7 +1033,8 @@ class MainActivity : AppCompatActivity() {
             binding.btnMusicNext,
             binding.btnMuteChimes,
             binding.btnMusicPicker,
-            binding.btnSelectSpeaker
+            binding.btnSelectSpeaker,
+            binding.btnCallAgent
         )
     }
 
@@ -1074,8 +1099,28 @@ class MainActivity : AppCompatActivity() {
                 // 1b. COMPLETED REPS: the held set count (kept after weight off, when the V1 board zeroes
                 // its counter). A StateFlow, so this only runs when the count changes.
                 launch {
-                    repo.setRepCountFlow.collect { reps -> renderCompletedReps(reps) }
+                    repo.setRepCountFlow.collect { reps ->
+                        renderCompletedReps(reps)
+                        // With the count: the repository publishes both together, so the label
+                        // never names a correction the count shown no longer has.
+                        binding.tvRepsLabel.text = RepAdjustPolicy.label(repo.setRepAdjustmentFlow.value)
+                        renderRepAdjust()
+                    }
                 }
+
+                // 1b'. The lifter's −1 / +1 correction: named in the label, and it can enable −1 at 0 reps.
+                launch {
+                    repo.setRepAdjustmentFlow.collect { adjustment ->
+                        binding.tvRepsLabel.text = RepAdjustPolicy.label(adjustment)
+                        renderRepAdjust()
+                    }
+                }
+
+                // 1b''. Whether the set is held (a tap made for it keeps +1 usable at 0 with the weight off).
+                launch { repo.setRepHeldFlow.collect { renderRepAdjust() } }
+
+                // 1b'''. A weight-off auto-log in flight for the set shown: −1 / +1 disabled until it ends.
+                launch { repo.setRepReleaseLogPendingFlow.collect { renderRepAdjust() } }
 
                 // 1c. "Last time" line under the exercise: looked up off the main thread when the
                 // lifter, exercise, workout or logged-set count changes; a newer lookup drops an older one.
@@ -1220,6 +1265,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun resetHotPathCaches() {
         lastRepCount = Int.MIN_VALUE
+        lastRepAdjustButtons = null
         lastWeightCenterInfo = ""
         lastArmSyncKey = ""
         lastAccessory = ""
@@ -1245,8 +1291,36 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Enables the −1 / +1 buttons while a set is live or its count is held ([RepAdjustPolicy]). Runs
+     * on every telemetry frame (the weight state) and count change; does nothing unless it changed.
+     * Disabled shows as dimmed text, not view alpha, which PressFeedback animates back to 1.
+     */
+    private fun renderRepAdjust(weightOn: Boolean = app.repository.telemetryFlow.value.weightEnabled) {
+        val repo = app.repository
+        val ui = repo.uiStateFlow.value
+        val buttons = RepAdjustPolicy.buttons(
+            locked = ui.authRequired || ui.authChecking,
+            weightOn = weightOn,
+            setReps = repo.setRepCountFlow.value,
+            held = repo.setRepHeldFlow.value,
+            releaseLogPending = repo.setRepReleaseLogPendingFlow.value
+        )
+        if (buttons == lastRepAdjustButtons) return
+        lastRepAdjustButtons = buttons
+        styleRepAdjustButton(binding.btnRepMinus, buttons.minus)
+        styleRepAdjustButton(binding.btnRepPlus, buttons.plus)
+    }
+
+    private fun styleRepAdjustButton(button: TextView, enabled: Boolean) {
+        button.isEnabled = enabled
+        val p = currentPalette
+        button.setTextColor(if (enabled) p.textPrimary else ColorMath.withAlpha(p.textMuted, 0.45f))
+    }
+
     /** 30Hz hot path: updates custom Canvas views directly; skips all unchanged Drawables & text! */
     private fun renderTelemetryHotPath(frame: TelemetryFrame, ui: KioskUiState) {
+        renderRepAdjust(frame.weightEnabled)
         val unit = ui.activeUnit
         binding.loadDialView.updateTelemetry(
             enabled = frame.weightEnabled,
@@ -1714,11 +1788,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderMusicDock(ui: KioskUiState) {
+        binding.musicDock.visibility = View.VISIBLE
         if (!ui.musicConfigured) {
-            binding.musicDock.visibility = View.GONE
+            binding.musicErrorRow.visibility = View.GONE
+            binding.ivMuteChimes.setImageResource(if (ui.soundMuted) R.drawable.ic_volume_x else R.drawable.ic_activity)
+            binding.ivMuteChimes.setColorFilter(if (ui.soundMuted) currentPalette.textMuted else currentPalette.accentInk)
+            syncDeviceVolumeSlider()
             return
         }
-        binding.musicDock.visibility = View.VISIBLE
         val ms = ui.musicState
 
         if (!ui.musicError.isNullOrBlank()) {
@@ -2227,6 +2304,10 @@ class MainActivity : AppCompatActivity() {
         binding.tvRepsLabel.setTextColor(p.textMuted)
         binding.tvCompletedReps.setTextColor(p.textPrimary)
         binding.tvTargetReps.setTextColor(p.textMuted)
+        binding.btnRepMinus.background = p.elevatedPillDrawable(d, 12f)
+        binding.btnRepPlus.background = p.elevatedPillDrawable(d, 12f)
+        lastRepAdjustButtons = null
+        renderRepAdjust()
         completeSetIdleBg = p.accentPillDrawable(d, 14f)
         completeSetCountdownBg = createCountdownButtonDrawable(p, d, 14f)
         binding.btnCompleteSet.background =
@@ -2307,6 +2388,9 @@ class MainActivity : AppCompatActivity() {
         binding.tvDeviceVolumePct.setTextColor(p.textPrimary)
 
         updateVoiceButtonStyle()
+        binding.btnCallAgent.background = p.accentMutedDrawable(d, 10f, 1.2f)
+        binding.ivCallAgent.setColorFilter(p.accentInk)
+        binding.tvCallAgent.setTextColor(p.textPrimary)
 
         binding.volumePill.background = p.elevatedPillDrawable(d, 10f, interactive = false)
         binding.ivVolume.setColorFilter(p.accentInk)

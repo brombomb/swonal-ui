@@ -408,6 +408,8 @@ class SwonalRepository(
     val localAiCoach: LocalAiCoachEngine = LocalAiCoachEngine(localDb, secretCipher, tlsConfig)
     val localHaClient: LocalHomeAssistantClient = LocalHomeAssistantClient(localDb, secretCipher, tlsConfig)
     val localNostr: LocalNostrSwocialEngine = LocalNostrSwocialEngine(localDb, tlsConfig)
+    val agentCallConfigStore: com.swonal.kiosk.agent.AgentCallConfigStore =
+        com.swonal.kiosk.agent.AgentCallConfigStore(localDb, secretCipher)
 
     private val _wsBroadcastFlow = MutableSharedFlow<String>(extraBufferCapacity = 64)
     val wsBroadcastFlow: SharedFlow<String> = _wsBroadcastFlow.asSharedFlow()
@@ -975,6 +977,27 @@ class SwonalRepository(
     private val _setRepCountFlow = MutableStateFlow(0)
     val setRepCountFlow: StateFlow<Int> = _setRepCountFlow.asStateFlow()
 
+    /**
+     * The lifter's +1 / −1 correction included in [setRepCountFlow] ([SetRepTracker.adjustment]),
+     * 0 when none: COMPLETED REPS says it was adjusted by hand.
+     */
+    private val _setRepAdjustmentFlow = MutableStateFlow(0)
+    val setRepAdjustmentFlow: StateFlow<Int> = _setRepAdjustmentFlow.asStateFlow()
+
+    /**
+     * Whether the current set is held for the +1 / −1 buttons with the weight off
+     * ([SetRepTracker.isHeld]): reps counted, a correction, or a tap made for it, not yet logged.
+     */
+    private val _setRepHeldFlow = MutableStateFlow(false)
+    val setRepHeldFlow: StateFlow<Boolean> = _setRepHeldFlow.asStateFlow()
+
+    /**
+     * Whether a weight-off auto-log is queued or running for the set shown ([releaseLogClaim]): it
+     * logs the count taken at the release, so −1 / +1 are refused until it completes or gives up.
+     */
+    private val _setRepReleaseLogPendingFlow = MutableStateFlow(false)
+    val setRepReleaseLogPendingFlow: StateFlow<Boolean> = _setRepReleaseLogPendingFlow.asStateFlow()
+
     private val initialCachedUsers: List<User> = runCatching {
         prefs.cachedUsersJson?.let { SwonalJson.decodeFromString<List<User>>(it) }
     }.getOrNull().orEmpty()
@@ -1021,6 +1044,13 @@ class SwonalRepository(
     private var prevRepCount = 0
     private var activeTelemetrySource = TelemetrySource.NONE
     private var lastAutoLoggedStepKey: String? = null
+    /**
+     * The claim of the weight-off auto-log queued at the last release, until that log completes or
+     * gives up (including its wait behind another log, up to [LOG_SET_WAIT_MS]). It logs the count
+     * taken at the release, so [adjustSetReps] refuses a tap on that set meanwhile: a correction it
+     * would show and the log then drop. Guarded by [telemetryLock].
+     */
+    private var releaseLogClaim: SetClaim? = null
     /**
      * When ([monotonicNowMs]) the weight-off cue last played, or -1: a set-complete or PR chime
      * right after it waits for it to end (see [RepCuePolicy.endOfSetCueDelayMs]).
@@ -1435,8 +1465,10 @@ class SwonalRepository(
     private val liftSeq = AtomicLong(0L)
 
     /**
-     * The board's count rose during the current engagement ([noteLiftRepsLocked]); cleared on each
-     * engage. A release remembers the lift only then, and only with reps of its own
+     * The board's count rose during the current engagement ([noteLiftRepsLocked]), or the lifter
+     * corrected this engagement's count by hand with the weight on ([adjustSetReps]; not a count held
+     * from an earlier engagement); cleared on each engage. A release remembers the lift only then, and
+     * only with reps of its own
      * ([onReleaseLocked]): after a mid-lift log, only the reps counted since make a newer lift, and
      * nothing counted since still remembers nothing. Guarded by [telemetryLock].
      */
@@ -2701,6 +2733,18 @@ class SwonalRepository(
     @Volatile
     internal var afterFrameArrivedForTest: ((TelemetryFrame) -> Unit)? = null
 
+    /** Unit tests only: runs once an Auto-Complete countdown ran out, before its log checks it is still current; no locks held. */
+    @Volatile
+    internal var beforeAutoCompleteLogForTest: (() -> Unit)? = null
+
+    /** Unit tests only: runs once that log's guard accepted the fire, under [telemetryLock], before the count is read. */
+    @Volatile
+    internal var afterAutoCompleteGuardForTest: (() -> Unit)? = null
+
+    /** Unit tests only: runs once a log took its snapshot (its guard, if any, accepted it), outside [telemetryLock], before the count is read. */
+    @Volatile
+    internal var afterLogSnapshotForTest: (() -> Unit)? = null
+
     /**
      * Unit tests only: runs as a reconciled server frame is about to retry a Companion's owed step, after its freshness
      * check and before it takes [telemetryLock] (only [frameAdmissionLock] held).
@@ -2752,10 +2796,14 @@ class SwonalRepository(
             // the server replays from its cache (not [live]) can be the startup default or out of
             // date, so it never counts reps for the current set.
             val ui = _uiStateFlow.value
+            // Corrected count (board + the lifter's adjustment) and set generation before this frame,
+            // for the rep cue below.
             val repsBefore = setRepTracker.setReps
             val generationBefore = setRepTracker.generation
-            val setReps = if (live) setRepTracker.onFrame(frame.repCount, setKeyOf(ui)) else setRepTracker.setReps
-            _setRepCountFlow.value = setReps
+            val setReps = if (live) setRepTracker.onFrame(frame.repCount, setKeyOf(ui), frame.weightEnabled) else setRepTracker.setReps
+            // The count and the lifter's correction in it together (a later engagement's first rep
+            // clears the correction, SetRepTracker.onFrame): never a new count with an old "· 3 ADDED".
+            publishSetRepsLocked()
             _telemetryFlow.value = frame
             // Any frame reading the weight on, live or not: closing the prompt only uncovers WEIGHT OFF.
             if (frame.weightEnabled) dismissRepPromptLocked()
@@ -2792,6 +2840,10 @@ class SwonalRepository(
                         lastAutoLoggedStepKey = stepKey
                         shouldAutoLogReps = autoReps
                         shouldAutoLogClaim = SetClaim(setRepTracker.generation, ui.sessionState.activeSessionId)
+                        // In this block, before the log is launched: no tap lands between the count it
+                        // takes and the refusal (see adjustSetReps).
+                        releaseLogClaim = shouldAutoLogClaim
+                        publishSetRepsLocked()
                         // What was logged so far: a log of this set that ends the claim first is quiet.
                         shouldAutoLogTap = SetTap(setKeyOf(ui), committedSetSeq.get(), null)
                     }
@@ -2802,7 +2854,7 @@ class SwonalRepository(
                     val cue = RepCuePolicy.cueFor(previousReps, setReps, repCueTarget(ui))
                     _effectsFlow.tryEmit(KioskEffect.PlayCue(repCueSound(cue)))
                 }
-                autoCompleteFire = updateAutoCompleteTimer(frame, setReps)
+                autoCompleteFire = updateAutoCompleteTimer(frame)
             }
 
             if (live) {
@@ -2854,44 +2906,62 @@ class SwonalRepository(
             // Bound to the set and workout the reps were counted in: either can change before this runs.
             val setChanged = "The set changed before it was auto-logged. Nothing was logged."
             scope.launch {
-                logCompletedSetInternal(
-                    repsToLog,
-                    claim = claimToLog,
-                    setChangedMessage = setChanged,
-                    quietIfLoggedSince = tapToLog,
-                    // Another log is running (e.g. a phone's set for a partner, [logRemoteSet]): wait
-                    // for it like a tap does, then log this release. Not twice if that log was this
-                    // set: it used the set up (a new generation), so the claim no longer matches,
-                    // and nothing is said either, since the set was logged.
-                    onBusy = {
-                        scope.launch {
-                            try {
-                                logCompletedSetInternal(
-                                    repsToLog,
-                                    waitIfBusy = true,
-                                    claim = claimToLog,
-                                    setChangedMessage = setChanged,
-                                    quietIfLoggedSince = tapToLog
-                                )
-                            } finally {
-                                afterLogSetBusyRetryForTest?.invoke()
+                // Whether the log handed off to its retry, which then ends the release log instead.
+                var retried = false
+                try {
+                    logCompletedSetInternal(
+                        repsToLog,
+                        claim = claimToLog,
+                        setChangedMessage = setChanged,
+                        quietIfLoggedSince = tapToLog,
+                        // Another log is running (e.g. a phone's set for a partner, [logRemoteSet]): wait
+                        // for it like a tap does, then log this release. Not twice if that log was this
+                        // set: it used the set up (a new generation), so the claim no longer matches,
+                        // and nothing is said either, since the set was logged.
+                        onBusy = {
+                            retried = true
+                            scope.launch {
+                                try {
+                                    logCompletedSetInternal(
+                                        repsToLog,
+                                        waitIfBusy = true,
+                                        claim = claimToLog,
+                                        setChangedMessage = setChanged,
+                                        quietIfLoggedSince = tapToLog
+                                    )
+                                } finally {
+                                    endReleaseLog(claimToLog)
+                                    afterLogSetBusyRetryForTest?.invoke()
+                                }
                             }
                         }
-                    }
-                )
+                    )
+                } finally {
+                    if (!retried) endReleaseLog(claimToLog)
+                }
             }
         } else if (fired != null) {
             // Exactly what the "Complete & Log Set" button does, but only if the countdown is still
             // current once this log owns the set-log lock (checked atomically with claiming it), and
             // skipped (re-armed) if another log holds it.
             // The guard also drops it (and re-arms) if the kiosk got locked in the meantime.
-            // It never asks "No reps counted": with nothing held (e.g. the set was logged elsewhere
-            // just before it ran out) it logs nothing.
+            // It never asks "No reps counted": with nothing held (e.g. a −1 to 0 just after it ran
+            // out) it logs nothing and re-arms the timer, so a +1 back gets a fresh countdown, unless
+            // a ✕ came after this log took the fire (the ✕ wins).
+            // The claim is the set the countdown ran out for, checked again where the count is read
+            // (and before the write): a set that ended after the guard (Reset Reps from the phone,
+            // say) logs nothing, quietly as the guard would, and never the next set's +1.
             scope.launch {
+                beforeAutoCompleteLogForTest?.invoke()
                 logCompletedSetInternal(
-                    guard = { ui, frame -> consumeAutoCompleteFire(fired, ui, frame) },
+                    guard = { ui, frame ->
+                        consumeAutoCompleteFire(fired, ui, frame).also { if (it) afterAutoCompleteGuardForTest?.invoke() }
+                    },
                     onBusy = { rearmAutoCompleteIfPending(fired) },
-                    askIfNoneCounted = false
+                    askIfNoneCounted = false,
+                    rearmIfNoneCounted = true,
+                    claim = SetClaim(fired.setGeneration, fired.sessionId),
+                    setChangedMessage = null
                 )
             }
         }
@@ -2923,9 +2993,12 @@ class SwonalRepository(
             return@synchronized false
         }
         // Also check the weight state: the frame that turned it back on may have been a source
-        // switch, which the timer skips, so the generation alone wouldn't catch it.
+        // switch, which the timer skips, so the generation alone wouldn't catch it. And the set:
+        // one that ended since (Reset Reps, say) before a frame told the timer is not this fire's,
+        // and a +1 tapped on the next set must not be logged by it.
         val current = autoCompleteTimer.generation == fired.generation &&
             frame.weightEnabled == fired.weightOn &&
+            setRepTracker.generation == fired.setGeneration &&
             autoCompleteKeys(ui, frame) == fired.keys
         if (!current) autoCompleteTimer.rearm()
         current
@@ -2975,8 +3048,17 @@ class SwonalRepository(
                 lifterId in userIds
     }
 
-    /** What an Auto-Complete countdown belonged to when it ran out. */
-    private data class AutoCompleteFire(val generation: Long, val keys: Pair<String, String>, val weightOn: Boolean)
+    /**
+     * What an Auto-Complete countdown belonged to when it ran out, including the set
+     * ([SetRepTracker.generation]) and workout session whose count it logs (its log's [SetClaim]).
+     */
+    private data class AutoCompleteFire(
+        val generation: Long,
+        val keys: Pair<String, String>,
+        val weightOn: Boolean,
+        val setGeneration: Long,
+        val sessionId: String?
+    )
 
     /**
      * (setKey, contextKey) for [AutoCompleteSetTimer.onFrame]: who is lifting what, and with
@@ -2997,10 +3079,20 @@ class SwonalRepository(
     }
 
     /**
-     * Called under [telemetryLock] for every frame, with the set's held rep count ([setRepTracker]).
-     * Returns non-null when the countdown just ran out.
+     * Called under [telemetryLock] for every frame, after [setRepTracker] has seen it. Returns
+     * non-null when the countdown just ran out.
+     *
+     * The countdown's reps are the board's held count ([SetRepTracker.countedReps]), not the
+     * lifter's +1 / −1 correction: a tap is not a rep (the timer reads each new rep as the end of a
+     * cable cycle, and a drop as a reset), so a +1 never re-arms a countdown held off by a ✕ and a
+     * −1 never reads as a reset. A tap restarts a running countdown instead ([adjustSetReps]). One
+     * exception, so that with the timer on a set the board counted nothing for still logs by itself:
+     * turning the weight off with a count held only by hand ([SetRepTracker.setReps] > 0) starts the
+     * weight-off countdown as a counted set's would ([AutoCompleteSetTimer.onFrame]'s `heldReps`).
+     * And a set taken back to 0 by hand runs no countdown until a +1 brings a rep back.
+     * The log the countdown makes stores the corrected count.
      */
-    private fun updateAutoCompleteTimer(frame: TelemetryFrame, setReps: Int): AutoCompleteFire? {
+    private fun updateAutoCompleteTimer(frame: TelemetryFrame): AutoCompleteFire? {
         val ui = _uiStateFlow.value
         // Off while locked, while the lock state is still being checked at startup, during a
         // safety cutout, while a workout is finishing, while the hardware shows as disconnected
@@ -3016,7 +3108,12 @@ class SwonalRepository(
         }
         val keys = autoCompleteKeys(ui, frame)
         val now = AutoCompleteSetTimer.nowMs()
-        val fire = autoCompleteTimer.onFrame(now, frame, keys.first, keys.second, seconds, setReps)
+        val fire = autoCompleteTimer.onFrame(
+            now, frame, keys.first, keys.second, seconds,
+            repCount = setRepTracker.countedReps,
+            heldReps = setRepTracker.setReps,
+            setGeneration = setRepTracker.generation
+        )
         val countdown = autoCompleteTimer.countdown
 
         if (countdown != null) {
@@ -3034,7 +3131,10 @@ class SwonalRepository(
             _uiStateFlow.update { it.copy(autoCompleteCountdown = countdown) }
         }
         if (!fire) return null
-        return AutoCompleteFire(autoCompleteTimer.generation, keys, frame.weightEnabled).also { autoCompleteFired = it }
+        return AutoCompleteFire(
+            autoCompleteTimer.generation, keys, frame.weightEnabled, setRepTracker.generation,
+            ui.sessionState.activeSessionId
+        ).also { autoCompleteFired = it }
     }
 
     /**
@@ -3050,17 +3150,81 @@ class SwonalRepository(
         }
     }
 
+    /**
+     * The +1 / −1 buttons on COMPLETED REPS: add a rep the board missed (short moves such as a calf
+     * raise), or take back one it counted by mistake, without stopping the set. Corrects the current
+     * set's held count ([SetRepTracker.adjust]); the correction ends with the set (logged, reset, a
+     * lifter, step or exercise change, a Work-In rotation, a set logged elsewhere) or when a later
+     * engagement's reps replace the count. Refused below 0, above [SetRepsPolicy.MAX_REPS] and while
+     * the kiosk is locked.
+     *
+     * Changes only the count. Nothing goes to the motor, and nothing is logged here: the corrected
+     * count is what the next log stores, and what the weight-off auto-log compares with the step's
+     * target when the weight next turns off. Plays no rep cue (it isn't a rep the board counted). A
+     * running Auto-Complete countdown restarts, as for a counted rep, so the lifter has its full time
+     * to finish correcting; a ✕ still holds it off. A tap never starts a countdown by itself: with
+     * the timer on, a set counted only by hand starts it when the weight turns off
+     * ([updateAutoCompleteTimer]).
+     *
+     * Also refused while the weight-off auto-log for this set is queued or running
+     * ([releaseLogClaim]): it logs the count taken at the release, so a tap then would show and be
+     * dropped. Once that log completes or gives up, taps work again (the next set's, or this one's
+     * if it wasn't logged).
+     *
+     * @return whether the tap was accepted (false: nothing changed).
+     */
+    fun adjustSetReps(delta: Int): Boolean {
+        val ui = _uiStateFlow.value
+        if (ui.authRequired || ui.authChecking) return false
+        synchronized(telemetryLock) {
+            // Applies a lifter, step or exercise change no frame has seen yet: the tap is for the set shown.
+            syncSetRepKey(_uiStateFlow.value)
+            if (releaseLogPendingLocked()) return false
+            if (!setRepTracker.adjust(delta)) return false
+            // With the weight on, a count of this engagement corrected by hand is this lift's (a set
+            // the board counted nothing for is remembered at release, as a counted one): not a held
+            // count from an earlier engagement, which a re-grip that counted nothing doesn't own.
+            // Only a note for remembered settings; nothing goes to the motor.
+            if (prevWeightEnabled && !setRepTracker.heldFromEarlierEngagement) repsCountedThisLift = true
+            publishSetRepsLocked()
+            if (autoCompleteTimer.countdown != null) interruptAutoComplete()
+            return true
+        }
+    }
+
+    /**
+     * Whether the weight-off auto-log queued for the set shown is still to complete or give up
+     * ([releaseLogClaim]). One for a set that has ended since (a new generation) no longer counts:
+     * its claim no longer matches, so it logs nothing and leaves the new set alone. Under [telemetryLock].
+     */
+    private fun releaseLogPendingLocked(): Boolean =
+        releaseLogClaim?.generation == setRepTracker.generation
+
+    /** The release log for [claim] completed or gave up: −1 / +1 work again. */
+    private fun endReleaseLog(claim: SetClaim) {
+        synchronized(telemetryLock) {
+            if (releaseLogClaim !== claim) return
+            releaseLogClaim = null
+            publishSetRepsLocked()
+        }
+    }
+
     /** The countdown's ✕ button: stop it for this set (the next rep re-arms it). */
     fun cancelAutoComplete() {
         synchronized(telemetryLock) { cancelAutoCompleteLocked() }
     }
 
-    /** [cancelAutoComplete] for a caller that already holds [telemetryLock]. Takes no other lock and never suspends. */
-    private fun cancelAutoCompleteLocked() {
+    /**
+     * [cancelAutoComplete] for a caller that already holds [telemetryLock]. Takes no other lock and
+     * never suspends. Returns [AutoCompleteSetTimer.cancels] after this cancel, for
+     * [AutoCompleteSetTimer.rearmUnlessCancelledSince].
+     */
+    private fun cancelAutoCompleteLocked(): Long {
         autoCompleteTimer.cancel()
         autoCompleteTickSec = 0
         autoCompleteFired = null
         _uiStateFlow.update { it.copy(autoCompleteCountdown = null) }
+        return autoCompleteTimer.cancels
     }
 
     fun setAutoCompleteTimerSec(seconds: Int) {
@@ -3323,7 +3487,7 @@ class SwonalRepository(
     private fun syncSetRepKey(ui: KioskUiState = _uiStateFlow.value): CurrentSet =
         synchronized(telemetryLock) {
             val reps = setRepTracker.onSetKey(setKeyOf(ui))
-            _setRepCountFlow.value = reps
+            publishSetRepsLocked()
             CurrentSet(reps, SetClaim(setRepTracker.generation, ui.sessionState.activeSessionId))
         }
 
@@ -3352,8 +3516,16 @@ class SwonalRepository(
     /** [resetSetReps] for a caller that already holds [telemetryLock]. Takes no other lock and never suspends. */
     private fun resetSetRepsLocked() {
         setRepTracker.reset()
-        _setRepCountFlow.value = setRepTracker.setReps
+        publishSetRepsLocked()
         dismissRepPromptLocked()
+    }
+
+    /** Show the held count ([setRepCountFlow]) and the lifter's correction in it. Under [telemetryLock]. */
+    private fun publishSetRepsLocked() {
+        _setRepCountFlow.value = setRepTracker.setReps
+        _setRepAdjustmentFlow.value = setRepTracker.adjustment
+        _setRepHeldFlow.value = setRepTracker.isHeld
+        _setRepReleaseLogPendingFlow.value = releaseLogPendingLocked()
     }
 
     /** Whether [claim] still names the current set: same generation, and the same workout. */
@@ -4112,9 +4284,10 @@ class SwonalRepository(
             // the target shown, which a send would change first) and during a refusal's backoff: the same
             // gates an owed load goes out under. And unless a fresh frame confirms the weight off: a stalled
             // stream's last "off" says nothing about the motor now, so the weight is owed, as its attachment is
-            // ([sendCompanionPickLocked]), until a live frame reading it off delivers both.
+            // ([sendCompanionPickLocked]), until a live frame reading it off delivers both. The board's count,
+            // as in [deliverOwedWeight]: a +1 / −1 correction never holds back or releases a motor send.
             var owing = _uiStateFlow.value.authRequired || loadBlockedNow() || motorBoardLinkLost() ||
-                _setRepCountFlow.value > 0 || monotonicNowMs() < loadRefusalRetryAtMs ||
+                setRepTracker.countedReps > 0 || monotonicNowMs() < loadRefusalRetryAtMs ||
                 !weightOffConfirmed(monotonicNowMs())
             if (accessory != null && !attachmentSettledOn(accessory, motorReportedAccessory())) {
                 if (!owing && sendCompanionPickLocked(accessory)) {
@@ -4190,7 +4363,7 @@ class SwonalRepository(
     private fun remoteAttachmentHoldsEngageLocked(): String? {
         val step = remoteStepLoad ?: return null
         val accessory = step.accessory ?: return null
-        if (_setRepCountFlow.value > 0 || motorBoardLinkLost()) return null
+        if (setRepTracker.countedReps > 0 || motorBoardLinkLost()) return null
         if (!followRemoteStepLoad(step)) return null
         if (step.userId != activeLifterKey()) return null
         return accessory
@@ -4251,7 +4424,7 @@ class SwonalRepository(
      */
     private fun owedReason(frame: TelemetryFrame): String = when {
         frame.linkLost || motorBoardLinkLost() -> StepLoadStatus.REASON_LINK_LOST
-        !frame.weightEnabled && !isWeightCurrentlyEngaged() && _setRepCountFlow.value > 0 -> StepLoadStatus.REASON_SET_UNLOGGED
+        !frame.weightEnabled && !isWeightCurrentlyEngaged() && setRepTracker.countedReps > 0 -> StepLoadStatus.REASON_SET_UNLOGGED
         else -> StepLoadStatus.REASON_ENGAGED
     }
 
@@ -4330,7 +4503,8 @@ class SwonalRepository(
             step.accessory = null
             return
         }
-        if (sourceSwitched || frame.weightEnabled || frame.linkLost || _setRepCountFlow.value > 0) return
+        // The board's count, as in [deliverOwedWeight].
+        if (sourceSwitched || frame.weightEnabled || frame.linkLost || setRepTracker.countedReps > 0) return
         val ui = _uiStateFlow.value
         if (ui.authRequired || !ui.hardwareConnected || monotonicNowMs() < loadRefusalRetryAtMs) return
         if (isWeightCurrentlyEngaged() || motorBoardLinkLost() || loadBlockedNow()) return
@@ -5517,7 +5691,14 @@ class SwonalRepository(
                 return
             }
             if (dropOwedWeightForAnotherLifterLocked(owed)) return
-            if (sourceSwitched || frame.weightEnabled || frame.linkLost || _setRepCountFlow.value > 0) return
+            // The board's count, by design: a +1 / −1 correction never changes what the motor is
+            // sent. So a set counted only by hand (the board counted nothing) doesn't hold an owed
+            // weight back: it goes out at the next weight-off frame, and that set, if logged after,
+            // is logged at the new weight the frame then shows, not the one it was lifted at, as a
+            // set the board counted nothing for already is when logged through "No reps counted".
+            // Rare: it needs a weight change the daemon refused still owed when such a set's weight
+            // goes off. Reading the corrected count here would let a tap hold back or release a motor send.
+            if (sourceSwitched || frame.weightEnabled || frame.linkLost || setRepTracker.countedReps > 0) return
             if ((monotonicNowMs() - arrivedAtMs) !in 0L..MotorAccessoryGate.TELEMETRY_FRESH_MS) return
             val ui = _uiStateFlow.value
             if (ui.authRequired || !ui.hardwareConnected || monotonicNowMs() < loadRefusalRetryAtMs) return
@@ -5547,7 +5728,9 @@ class SwonalRepository(
     private fun carryOwedWeight(ws: WebSocket, viaLocal: Boolean) {
         val c = synchronized(weightSendLock) {
             val owed = owedWeight ?: return
-            if (owed.seq != weightIntentSeq.get() || _setRepCountFlow.value > 0 || motorBoardLinkLost()) return
+            // The board's count, by design, as in deliverOwedWeight (a set counted only by hand
+            // doesn't hold the owed weight back, and is logged at it if logged after).
+            if (owed.seq != weightIntentSeq.get() || setRepTracker.countedReps > 0 || motorBoardLinkLost()) return
             if (dropOwedWeightForAnotherLifterLocked(owed)) return
             // Not a Companion's step weight ahead of its attachment, which only a frame sends
             // ([deliverOwedRemoteAttachment]): the set would start at the new weight on the old attachment.
@@ -5758,8 +5941,9 @@ class SwonalRepository(
      *
      * A lift released with reps counted is remembered as lifted, for the lifter and exercise shown.
      * A Free Lift lift saves its weight, mode and modifier and its attachment; a routine step only
-     * its attachment. A release with nothing counted in that engagement ([repsCountedThisLift])
-     * remembers nothing, even while the held set count still shows an earlier lift's reps. Notes the in-memory cache
+     * its attachment. A release with nothing counted in that engagement ([repsCountedThisLift]: by
+     * the board, or by hand with the weight on) remembers nothing, even while the held set count
+     * still shows an earlier lift's reps. Notes the in-memory cache
      * and queues the save only.
      */
     private fun onReleaseLocked(frame: TelemetryFrame, ui: KioskUiState, setReps: Int) {
@@ -7770,11 +7954,15 @@ class SwonalRepository(
      *   automatic logs skip it quietly.
      * @param askIfNoneCounted with no [repsOverride] and nothing counted, whether to ask "No reps
      *   counted" (the button does); otherwise nothing is logged.
+     * @param rearmIfNoneCounted the Auto-Complete timer's log: when nothing is logged for want of
+     *   reps, re-arm the timer (its fire and this log's cancel held it off), unless a ✕ came after
+     *   this log's cancel.
      * @param claim for a log queued for a particular set (the release auto-log, the rep prompt):
      *   checked here, after the queueing, so a set that ended meanwhile (logged elsewhere, reset,
      *   workout ended or replaced, user/step/exercise changed) logs nothing and shows
-     *   [setChangedMessage], unless [quietIfLoggedSince] is given and that set was logged since
-     *   ([setLoggedSince]: another log of it ended the claim, so nothing is said).
+     *   [setChangedMessage] (null: nothing, for the Auto-Complete timer), unless [quietIfLoggedSince]
+     *   is given and that set was logged since ([setLoggedSince]: another log of it ended the claim,
+     *   so nothing is said).
      * @param stillValidAtSave checked again under [telemetryLock] just before the save (after a
      *   Free Lift session this call makes): `false` saves nothing, drops that session and says
      *   [PROMPT_SET_CHANGED].
@@ -7789,15 +7977,17 @@ class SwonalRepository(
         onBusy: (() -> Unit)? = null,
         tellIfAwaitingAdvance: Boolean = false,
         askIfNoneCounted: Boolean = true,
+        rearmIfNoneCounted: Boolean = false,
         claim: SetClaim? = null,
-        setChangedMessage: String = PROMPT_SET_CHANGED,
+        setChangedMessage: String? = PROMPT_SET_CHANGED,
         quietIfLoggedSince: SetTap? = null,
         prompted: RememberedLift? = null
     ) {
         // A claim that no longer matches: says so, unless the set was logged since (see the KDoc).
         fun tellSetChanged() {
+            val message = setChangedMessage ?: return
             if (quietIfLoggedSince != null && synchronized(telemetryLock) { setLoggedSince(quietIfLoggedSince) }) return
-            _effectsFlow.tryEmit(KioskEffect.ShowMessage(setChangedMessage))
+            _effectsFlow.tryEmit(KioskEffect.ShowMessage(message))
         }
         if (waitIfBusy) {
             // A flag, not the result: the timeout can still fire once the block has returned.
@@ -7847,6 +8037,7 @@ class SwonalRepository(
             var appliedAtLog = 0L
             var awaitingAdvanceMessage: String? = null
             var liftAtLog = LiftAtLog.NONE
+            var cancelsAtLog = 0L
             val snapshot = synchronized(telemetryLock) {
                 val ui = _uiStateFlow.value
                 val telemetry = _telemetryFlow.value
@@ -7855,14 +8046,17 @@ class SwonalRepository(
                 liftAtLog = liftAtLogLocked(telemetry, ui, ui.activeExercise?.let { attachmentOwedFor(it, ui) })
                 if (guard == null || guard(ui, telemetry)) {
                     awaitingAdvanceMessage = loggedAwaitingAdvance?.takeIf { it.isShownIn(ui) }?.message
+                    // However this set is being logged (button, timer, release, voice), its countdown
+                    // is done. In this block, for the set the snapshot shows: a set that ends after it
+                    // (and the frame that re-arms the timer for the next one) isn't held off by it.
+                    cancelsAtLog = cancelAutoCompleteLocked()
                     ui to telemetry
                 } else {
                     null
                 }
             }
             val (ui, telemetry) = snapshot ?: return
-            // However this set is being logged (button, timer, release, voice), its countdown is done.
-            cancelAutoComplete()
+            afterLogSnapshotForTest?.invoke()
             // This step's set is already logged; it is waiting for the weight to go off (or the
             // motor to be reachable) and Next. Held for the motor but a link is up again: only Next
             // (with the weight off) is left to do.
@@ -7896,7 +8090,12 @@ class SwonalRepository(
                 is SetRepsPolicy.Decision.Log -> decision.reps
                 is SetRepsPolicy.Decision.Confirm -> {
                     // An automatic log (the Auto-Complete timer) with nothing held logs nothing, quietly.
-                    if (!askIfNoneCounted) return
+                    if (!askIfNoneCounted) {
+                        if (rearmIfNoneCounted) {
+                            synchronized(telemetryLock) { autoCompleteTimer.rearmUnlessCancelledSince(cancelsAtLog) }
+                        }
+                        return
+                    }
                     // Nothing counted and no explicit count: never log a guessed rep count; ask instead.
                     // The prompt is modal and covers WEIGHT OFF, and the weight can still be on here
                     // (no rep counted yet, or a set already logged with the weight on), so release it
