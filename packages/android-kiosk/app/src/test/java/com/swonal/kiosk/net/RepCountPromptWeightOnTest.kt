@@ -436,6 +436,27 @@ class RepCountPromptWeightOnTest {
     }
 
     @Test
+    fun `a Smart Handle press the daemon held leaves the prompt open`() {
+        openPromptOverFreshOffFrames()
+
+        // The daemon held the press (a Companion's step load waits for the set to be logged): it says so, then
+        // broadcasts the press as for any other. Nothing was engaged, so the count can still be entered.
+        sendFrame("""{"type":"safety_event","reason":"STEP_LOAD_PENDING","source":"button","message":"Refused","timestamp":1.0}""")
+        sendFrame("""{"type":"handle_event","action":"toggle_weight","source":"ble"}""")
+        sendFrame(telemetry(weightEnabled = false))
+        awaitTrue("the held press's message") {
+            effects.any { it is KioskEffect.ShowMessage && it.message == STEP_LOAD_PENDING_MESSAGE }
+        }
+        Thread.sleep(300L) // room for the handle event's collector to (wrongly) close the prompt
+        assertTrue(effects.none { it is KioskEffect.DismissRepPrompt }, "a held press closed the prompt: $effects")
+        assertTrue(repo.repPromptMayStayOpen(), "a held press counted as an engage request")
+
+        // A press the daemon didn't hold still closes it.
+        sendFrame("""{"type":"handle_event","action":"toggle_weight","source":"ble"}""")
+        awaitTrue("DismissRepPrompt effect") { effects.any { it is KioskEffect.DismissRepPrompt } }
+    }
+
+    @Test
     fun `a Weight On while the prompt is open closes it before any frame reads the weight on`() {
         openPromptOverFreshOffFrames()
         Thread.sleep(400L) // past the tap debounce of the prompt's own WEIGHT OFF

@@ -5232,27 +5232,91 @@ class StepChangeWeightOffTest {
     }
 
     @Test
-    fun `a Companion's step load holds the button only while reps are counted, under load too`() = withRepo {
+    fun `a Companion's step load owed under load holds the button once reps are counted`() = withRepo {
         startRepo()
         startRoutine()
         withEmbeddedServer { port ->
             val (ws, received) = companion(port)
-            // No reps counted, weight off: it goes out at once and nothing is held.
-            whileDaemonStreams(weightOn = false) {
-                ws.send(stepLoad("s0", "ROPE", 45.0))
-                received.awaitStepLoad("s0", "sent")
-                delay(300)
-            }
-            assertEquals(emptyList<Boolean?>(), buttonHolds())
-
-            // Reps counted under load: owed (the weight is on), and held already, so the press that turns the
-            // weight off can't be followed by one that starts the set again at this load.
-            listOf(0, 1, 2).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it, accessory = "ROPE")) }
+            // Owed under load with no reps counted: nothing is held (it goes out at the next weight-off frame).
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = 0))
             ws.send(stepLoad("s1", "ROPE", 60.0))
             assertEquals("ENGAGED", received.awaitStepLoad("s1", "owed").str("reason"))
+            repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = 0))
+            assertEquals(emptyList<Boolean?>(), buttonHolds())
+
+            // Reps counted while it is owed: held, so the press that turns the weight off can't be followed by one
+            // that starts the next set at this load.
+            listOf(1, 2).forEach { repo.handleLocalTelemetryFrame(TelemetryFrame(weightEnabled = true, repCount = it)) }
             awaitButtonHolds(true)
             ws.close(1000, null)
         }
+    }
+
+    @Test
+    fun `a held step load keeps the button held after the log until it goes out`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+            awaitButtonHolds(true)
+
+            // Locked, then the set's reps reset (as a log does): the step load can't go out yet, so the button stays
+            // held. (resetReps does nothing while locked.)
+            setLocked(true)
+            SwonalRepository::class.java.getDeclaredMethod("resetSetReps").apply { isAccessible = true }.invoke(repo)
+            assertEquals(0, repo.setRepCountFlow.value)
+            whileDaemonStreams(weightOn = false) { delay(500) }
+            assertEquals(emptyList<JsonObject>(), motorChanges())
+            assertEquals(listOf<Boolean?>(true), buttonHolds())
+
+            // Unlocked: the weight-off frame sends it, then releases the button.
+            setLocked(false)
+            whileDaemonStreams(weightOn = false) { awaitButtonHolds(true, false) }
+            assertEquals(listOf("set_accessory:ROPE!", "set_weight:45.0!"), motorLog())
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a newer step load keeps the button held and a refused one releases it`() = withRepo {
+        startRepo()
+        startRoutine()
+        withEmbeddedServer { port ->
+            val (ws, received) = companion(port)
+            repsCountedWeightOff()
+            ws.send(stepLoad("s1", "ROPE", 45.0))
+            received.awaitStepLoad("s1", "owed")
+            awaitButtonHolds(true)
+
+            // A newer step load, also waiting for the set: held throughout, never released in between.
+            ws.send(stepLoad("s2", "ROPE", 50.0))
+            received.awaitStepLoad("s1", "superseded")
+            received.awaitStepLoad("s2", "owed")
+            whileDaemonStreams(weightOn = false) { delay(300) }
+            assertEquals(listOf<Boolean?>(true), buttonHolds())
+
+            // A refused one (weight out of range) still asks for a newer step: s2 is superseded and nothing waits.
+            ws.send(stepLoad("s3", "ROPE", 500.0))
+            received.awaitStepLoad("s2", "superseded")
+            awaitButtonHolds(true, false)
+            assertEquals(emptyList<JsonObject>(), motorChanges())
+            ws.close(1000, null)
+        }
+    }
+
+    @Test
+    fun `a new daemon socket clears a button hold an earlier connection or kiosk process left`() = withRepo {
+        startRepo()
+        // Nothing held in this process: the new socket still says so first, as a daemon that outlived a kiosk
+        // process (crash, update) may still hold for a step load this process never saw.
+        dropLink()
+        clearCommands()
+        restoreLink()
+        awaitButtonHolds(false)
+        assertEquals("hold_button_engage", commandTypes().first { it != "expect_accessory" }, "${commandTypes()}")
     }
 
     @Test
@@ -5317,13 +5381,13 @@ class StepChangeWeightOffTest {
             }
             assertEquals(listOf(STEP_LOAD_PENDING_MESSAGE), held)
             assertNull(repo.uiStateFlow.value.safetyEvent)
-            delay(300)
-            assertEquals(emptyList<JsonObject>(), received.ofType("safety_event"), "not passed on as a cutout")
 
-            // A real cutout is handled, and passed on, as before.
+            // A real cutout is handled, and passed on, as before; the held press before it was not passed on (one
+            // daemon socket and one Companion socket keep their order).
             daemonSends("""{"type":"safety_event","reason":"BAR_TILT","delta":30.0,"timestamp":2.0}""")
             withTimeout(5_000) { while (repo.uiStateFlow.value.safetyEvent == null) delay(20) }
             withTimeout(5_000) { while (received.ofType("safety_event").isEmpty()) delay(20) }
+            assertEquals(listOf("BAR_TILT"), received.ofType("safety_event").map { it.str("reason") })
             ws.close(1000, null)
         }
     }

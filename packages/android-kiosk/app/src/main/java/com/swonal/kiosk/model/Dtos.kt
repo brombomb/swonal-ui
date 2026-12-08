@@ -649,7 +649,9 @@ data class SafetyEvent(
 data class HandleEvent(
     val action: String = "",
     val source: String = "ble",
-    val timestamp: Double? = null
+    val timestamp: Double? = null,
+    /** Set by the kiosk, never sent: the daemon held this press (HeldButtonPressMatcher), so nothing toggled. */
+    @kotlinx.serialization.Transient val heldByDaemon: Boolean = false
 )
 
 @Serializable

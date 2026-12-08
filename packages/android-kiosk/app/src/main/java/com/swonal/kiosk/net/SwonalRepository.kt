@@ -1753,7 +1753,7 @@ class SwonalRepository(
                 localDaemon.localSafety.collect { event ->
                     handleSafetyEvent(event)
                     // A held button press is no cutout: don't have the companion show one.
-                    if (heldButtonPressMessage(event.reason) != null) return@collect
+                    if (HeldButtonPressMatcher.heldPressMessage(event.reason) != null) return@collect
                     emitLocalBroadcast("safety_event") {
                         put("reason", event.reason)
                         event.delta?.let { put("delta", it) }
@@ -1771,7 +1771,8 @@ class SwonalRepository(
                     when (ev.action) {
                         "spotify_next" -> refreshMusicNow()
                         "emergency_stop" -> disableWeight()
-                        "toggle_weight" -> noteHandleToggle()
+                        // A press the daemon held engaged nothing: no engage request, the rep prompt stays.
+                        "toggle_weight" -> if (!ev.heldByDaemon) noteHandleToggle()
                     }
                 }
             }
@@ -2512,11 +2513,16 @@ class SwonalRepository(
                     it.copy(sessionState = it.sessionState.copy(queuedWorkout = msg.workout))
                 }
             }
-            is WsInboundMessage.Safety -> handleSafetyEvent(msg.event)
+            is WsInboundMessage.Safety -> {
+                serverHeldPresses.onSafetyEvent(msg.event.reason, monotonicNowMs())
+                handleSafetyEvent(msg.event)
+            }
             is WsInboundMessage.Handle -> {
+                val held = serverHeldPresses.isHeldToggle(msg.event.action, monotonicNowMs())
                 if (msg.event.action == "spotify_next") {
                     refreshMusicNow()
-                } else if (msg.event.action == "toggle_weight") {
+                } else if (msg.event.action == "toggle_weight" && !held) {
+                    // A press the daemon held engaged nothing: no engage request, the rep prompt stays.
                     noteHandleToggle()
                 }
             }
@@ -3541,29 +3547,30 @@ class SwonalRepository(
             SetRepTracker.isSameWorkout(claim.sessionId, activeSessionId)
 
     /**
-     * When the kiosk last said why the daemon held a button engage ([heldButtonPressMessage]; the local and
-     * server links may both relay it).
+     * When the kiosk last said why the daemon held a button engage ([HeldButtonPressMatcher.heldPressMessage]; the
+     * local and server links may both relay it).
      */
     @Volatile
     private var heldPressShownAtMs = 0L
 
-    /** What the kiosk says for a safety_event [reason] that is a held button press, or null if it is not one. */
-    private fun heldButtonPressMessage(reason: String): String? = when (reason) {
-        ACCESSORY_PENDING -> ACCESSORY_PENDING_MESSAGE
-        STEP_LOAD_PENDING -> STEP_LOAD_PENDING_MESSAGE
-        else -> null
-    }
+    /** The safety_event reason [heldPressShownAtMs] was for: another reason's message is never swallowed by it. */
+    @Volatile
+    private var heldPressShownReason: String? = null
+
+    /** Marks the server link's handle events for presses the daemon held, as the local link does. */
+    private val serverHeldPresses = HeldButtonPressMatcher()
 
     private fun handleSafetyEvent(event: SafetyEvent) {
-        val heldMessage = heldButtonPressMessage(event.reason)
+        val heldMessage = HeldButtonPressMatcher.heldPressMessage(event.reason)
         if (heldMessage != null) {
             // The daemon refused a handle / bar button engage (the attachment declared for the step shown
             // hasn't reached it yet, or a Companion's step load waits for the set shown to be logged):
             // nothing engaged, nothing was cut. Not a cutout (no banner to acknowledge, no cutout cue, the
             // countdown keeps running); just say so.
             val now = System.currentTimeMillis()
-            if (now - heldPressShownAtMs > 1_000L) {
+            if (now - heldPressShownAtMs > 1_000L || event.reason != heldPressShownReason) {
                 heldPressShownAtMs = now
+                heldPressShownReason = event.reason
                 _effectsFlow.tryEmit(KioskEffect.ShowMessage(heldMessage))
             }
             return
@@ -4238,6 +4245,8 @@ class SwonalRepository(
         var resendBefore: PendingAttachment? = null
         /** Whether it owed something when last settled: only then is a drop or a supersede worth telling. */
         var owing = false
+        /** Whether it owed something while reps were counted, so it holds button engages ([updateButtonEngageHoldLocked]). */
+        var holdsButton = false
         /** The last answer given ("state:reason"), so the same one isn't sent on every frame. */
         var lastAnswer: String? = null
     }
@@ -4374,16 +4383,18 @@ class SwonalRepository(
 
     /**
      * Under [telemetryLock]: holds Smart Handle / Bar button engages on the daemon
-     * ([LocalDaemonFailSafeClient.setButtonEngageHold]) while a Companion's step load still owes its attachment or
-     * weight and reps are counted on the set shown, so it waits for that set to be logged: a press would otherwise
-     * start a set at the previous step's load. Released once the step load is delivered, superseded or dropped, or
-     * no reps are counted (the set was logged or reset): with the set logged, the weight-off frame that delivers the
-     * step load releases it, after the send. The kiosk's Weight On is not held and still continues the set shown
+     * ([LocalDaemonFailSafeClient.setButtonEngageHold]) once a Companion's step load owes its attachment or weight
+     * while reps are counted on the set shown (it waits for that set to be logged): a press would otherwise start a
+     * set at the previous step's load. Held until that step load no longer owes anything (delivered, superseded or
+     * dropped), not just until the reps are logged: a lock or a refusal's backoff can still keep it from going out
+     * after the log. The kiosk's Weight On is not held and still continues the set shown
      * ([remoteAttachmentHoldsEngageLocked]). Sent only on the kiosk's direct daemon link (server-app doesn't relay
      * it), and only when the value changes.
      */
     private fun updateButtonEngageHoldLocked() {
-        localDaemon.setButtonEngageHold(remoteStepLoad?.owing == true && setRepTracker.countedReps > 0)
+        val step = remoteStepLoad?.takeIf { it.owing }
+        if (step != null && setRepTracker.countedReps > 0) step.holdsButton = true
+        localDaemon.setButtonEngageHold(step?.holdsButton == true)
     }
 
     /**
@@ -4580,7 +4591,7 @@ class SwonalRepository(
      * is what became of it. Another lifter now: `dropped`. Something newer for the motor: `superseded`
      * (only if it still owed something). Otherwise `owed` while a part is, and `sent` once none is;
      * owed again if the daemon refused a part that went out. Then the button-engage hold follows it
-     * ([updateButtonEngageHoldLocked]), also as reps are counted or reset between step loads.
+     * ([updateButtonEngageHoldLocked]), also as reps are counted on the set shown.
      */
     private fun settleRemoteStepLoad(frame: TelemetryFrame) {
         settleRemoteStepLoadAnswer(frame)

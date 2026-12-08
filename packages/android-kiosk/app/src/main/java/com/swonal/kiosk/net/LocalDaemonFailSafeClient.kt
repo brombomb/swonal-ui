@@ -130,8 +130,10 @@ class LocalDaemonFailSafeClient(
     fun isLastTelemetryFresh(windowMs: Long): Boolean {
         val last = lastTelemetryMonotonicMs
         if (last == Long.MIN_VALUE) return false
-        return ((System.nanoTime() / 1_000_000L) - last) in 0L..windowMs
+        return (monotonicMs() - last) in 0L..windowMs
     }
+
+    private fun monotonicMs(): Long = System.nanoTime() / 1_000_000L
 
     /**
      * Called with every telemetry frame, on the socket's reader thread in frame order, so it can't
@@ -196,16 +198,16 @@ class LocalDaemonFailSafeClient(
 
     /**
      * The attachment last declared with [expectAccessoryDirect] (null: cleared), and whether one was
-     * declared at all; likewise the button-engage hold last set with [setButtonEngageHold], and
-     * whether one was ever held. Each is replayed as the first commands on every new socket
-     * ([openSocket]) once set; guarded by [expectationLock], which also covers marking a new socket
-     * connected, so a value set while it opens is either replayed on it or sent over it, never lost.
+     * declared at all; likewise the button-engage hold last set with [setButtonEngageHold]. The
+     * declaration (once made) and the hold (always) are replayed as the first commands on every new
+     * socket ([socketListener]'s onOpen); guarded by [expectationLock], which also covers marking a
+     * new socket connected, so a value set while it opens is either replayed on it or sent over it,
+     * never lost.
      */
     private val expectationLock = Any()
     private var declaredAccessory: String? = null
     private var accessoryDeclared = false
     private var buttonEngageHeld = false
-    private var buttonEngageEverHeld = false
 
     private fun safeLoopbackBaseUrl(): String =
         SwonalPreferences.normalizeLoopbackDaemonUrl(daemonBaseUrlProvider())
@@ -268,6 +270,8 @@ class LocalDaemonFailSafeClient(
 
     private fun socketListener() = object : WebSocketListener() {
         private var awaitingFirstFrame = true
+        /** Marks this socket's handle events for presses the daemon held ([HandleEvent.heldByDaemon]). */
+        private val heldPresses = HeldButtonPressMatcher()
 
         override fun onOpen(ws: WebSocket, response: Response) {
             lastFrameAtMs = System.currentTimeMillis()
@@ -276,9 +280,10 @@ class LocalDaemonFailSafeClient(
                 // _connected): the daemon may have restarted, or the kiosk changed the step
                 // while the link was down. The owed set_accessory follows later, on weight off.
                 if (accessoryDeclared) ws.send(SwonalJson.encodeToString(expectAccessoryPayload(declaredAccessory)))
-                // The daemon keeps the button-engage hold in memory only (a restart clears it), and it
-                // may have changed while the link was down.
-                if (buttonEngageEverHeld) ws.send(SwonalJson.encodeToString(holdButtonEngagePayload(buttonEngageHeld)))
+                // The button-engage hold, always: the daemon keeps it in memory only (a daemon restart
+                // clears it), it may have changed while the link was down, and a daemon that outlived
+                // a kiosk process (crash, update) may still hold for a step load this process never saw.
+                ws.send(SwonalJson.encodeToString(holdButtonEngagePayload(buttonEngageHeld)))
                 _connected.value = true
             }
             startPingLoop()
@@ -292,13 +297,20 @@ class LocalDaemonFailSafeClient(
                     // before it (isLastTelemetryFresh).
                     _lastLocalTelemetry.value = msg.frame
                     betweenTelemetryWritesForTest?.invoke(msg.frame)
-                    lastTelemetryMonotonicMs = System.nanoTime() / 1_000_000L
+                    lastTelemetryMonotonicMs = monotonicMs()
                     noteAccessory(ws, msg.frame)
                     frameCounter.record(msg.frame.weightEnabled)
                     _localTelemetry.tryEmit(msg.frame)
                 }
-                is WsInboundMessage.Safety -> _localSafety.tryEmit(msg.event)
-                is WsInboundMessage.Handle -> _localHandleEvents.tryEmit(msg.event)
+                is WsInboundMessage.Safety -> {
+                    heldPresses.onSafetyEvent(msg.event.reason, monotonicMs())
+                    _localSafety.tryEmit(msg.event)
+                }
+                // Marked here, in socket order: the safety and handle flows are collected separately.
+                is WsInboundMessage.Handle -> _localHandleEvents.tryEmit(
+                    if (heldPresses.isHeldToggle(msg.event.action, monotonicMs())) msg.event.copy(heldByDaemon = true)
+                    else msg.event
+                )
                 is WsInboundMessage.ServerError -> {
                     val refused = onLoadRefused
                     when {
@@ -496,18 +508,16 @@ class LocalDaemonFailSafeClient(
      * Asks the daemon to hold ([held] true) or stop holding Smart Handle / Bar button engages: while
      * held, a press that would turn the weight on is refused (the daemon broadcasts a `safety_event`
      * STEP_LOAD_PENDING instead). A press that turns the weight off, and an app's own Weight On, are
-     * never held. Sent only when [held] differs from the last value set here (a daemon starts not
-     * holding, so nothing goes out until the first hold). Once a hold was set, the current value is
-     * sent again on every new socket, as the declaration is ([expectAccessoryDirect]), since the
-     * daemon keeps it in memory only and it may have changed while the link was down. Cheap when
-     * unchanged: called on every telemetry frame. Fire and forget: nothing waits for a reply, and a
-     * daemon without the command ignores it.
+     * never held. Sent only when [held] differs from the last value set here; the current value
+     * (false until a hold is set) also goes out first on every new socket, before the ping loop
+     * starts, so a hold left on the daemon by an earlier connection or kiosk process never outlives
+     * it. Cheap when unchanged: called on every telemetry frame. Fire and forget: nothing waits for a
+     * reply, and a daemon without the command ignores it.
      */
     fun setButtonEngageHold(held: Boolean) {
         synchronized(expectationLock) {
             if (buttonEngageHeld == held) return
             buttonEngageHeld = held
-            buttonEngageEverHeld = true
             sendIfOpen(holdButtonEngagePayload(held))
         }
     }
