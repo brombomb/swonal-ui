@@ -336,6 +336,12 @@ const val SET_LOGGED_MOTOR_UNREACHABLE = "Set logged. Can't reach the motor. Che
 /** The daemon held a handle / bar button engage: the attachment declared for the step hasn't landed yet. */
 const val ACCESSORY_PENDING_MESSAGE = "Attachment still syncing, press the button again."
 /**
+ * The daemon held a handle / bar button engage: a Companion's next step waits for the set shown to be logged,
+ * so a press would start a set at the previous step's load. The kiosk's Weight On still continues the set.
+ */
+const val STEP_LOAD_PENDING_MESSAGE =
+    "The next step's weight loads once this set is logged. Log the set, or tap Weight On to continue this set."
+/**
  * The daemon refused the attachment or weight of what is shown (require_disengaged, ENGAGED): the
  * weight was on when it ran. Owed, and sent once the weight reads off.
  */
@@ -1747,7 +1753,7 @@ class SwonalRepository(
                 localDaemon.localSafety.collect { event ->
                     handleSafetyEvent(event)
                     // A held button press is no cutout: don't have the companion show one.
-                    if (event.reason == ACCESSORY_PENDING) return@collect
+                    if (heldButtonPressMessage(event.reason) != null) return@collect
                     emitLocalBroadcast("safety_event") {
                         put("reason", event.reason)
                         event.delta?.let { put("delta", it) }
@@ -3534,19 +3540,31 @@ class SwonalRepository(
         synchronized(telemetryLock) { setRepTracker.generation == claim.generation } &&
             SetRepTracker.isSameWorkout(claim.sessionId, activeSessionId)
 
-    /** When the kiosk last said [ACCESSORY_PENDING_MESSAGE] (the local and server links may both relay it). */
+    /**
+     * When the kiosk last said why the daemon held a button engage ([heldButtonPressMessage]; the local and
+     * server links may both relay it).
+     */
     @Volatile
-    private var accessoryPendingShownAtMs = 0L
+    private var heldPressShownAtMs = 0L
+
+    /** What the kiosk says for a safety_event [reason] that is a held button press, or null if it is not one. */
+    private fun heldButtonPressMessage(reason: String): String? = when (reason) {
+        ACCESSORY_PENDING -> ACCESSORY_PENDING_MESSAGE
+        STEP_LOAD_PENDING -> STEP_LOAD_PENDING_MESSAGE
+        else -> null
+    }
 
     private fun handleSafetyEvent(event: SafetyEvent) {
-        if (event.reason == ACCESSORY_PENDING) {
-            // The daemon refused a handle / bar button engage because the attachment declared for
-            // the step shown hasn't reached it yet: nothing engaged, nothing was cut. Not a cutout
-            // (no banner to acknowledge, no cutout cue, the countdown keeps running); just say so.
+        val heldMessage = heldButtonPressMessage(event.reason)
+        if (heldMessage != null) {
+            // The daemon refused a handle / bar button engage (the attachment declared for the step shown
+            // hasn't reached it yet, or a Companion's step load waits for the set shown to be logged):
+            // nothing engaged, nothing was cut. Not a cutout (no banner to acknowledge, no cutout cue, the
+            // countdown keeps running); just say so.
             val now = System.currentTimeMillis()
-            if (now - accessoryPendingShownAtMs > 1_000L) {
-                accessoryPendingShownAtMs = now
-                _effectsFlow.tryEmit(KioskEffect.ShowMessage(ACCESSORY_PENDING_MESSAGE))
+            if (now - heldPressShownAtMs > 1_000L) {
+                heldPressShownAtMs = now
+                _effectsFlow.tryEmit(KioskEffect.ShowMessage(heldMessage))
             }
             return
         }
@@ -4337,6 +4355,7 @@ class SwonalRepository(
             }
             if (step.owing) answerRemoteStep(step, StepLoadStatus.OWED, owedReason(_telemetryFlow.value))
             else answerRemoteStep(step, StepLoadStatus.SENT)
+            updateButtonEngageHoldLocked()
         }
     }
 
@@ -4346,8 +4365,25 @@ class SwonalRepository(
      * accepted one would supersede it. Takes [telemetryLock] itself.
      */
     fun refuseRemoteStepLoad(status: StepLoadStatus, reply: (StepLoadStatus) -> Unit) {
-        synchronized(telemetryLock) { supersedeRemoteStepLoadLocked() }
+        synchronized(telemetryLock) {
+            supersedeRemoteStepLoadLocked()
+            updateButtonEngageHoldLocked()
+        }
         reply(status)
+    }
+
+    /**
+     * Under [telemetryLock]: holds Smart Handle / Bar button engages on the daemon
+     * ([LocalDaemonFailSafeClient.setButtonEngageHold]) while a Companion's step load still owes its attachment or
+     * weight and reps are counted on the set shown, so it waits for that set to be logged: a press would otherwise
+     * start a set at the previous step's load. Released once the step load is delivered, superseded or dropped, or
+     * no reps are counted (the set was logged or reset): with the set logged, the weight-off frame that delivers the
+     * step load releases it, after the send. The kiosk's Weight On is not held and still continues the set shown
+     * ([remoteAttachmentHoldsEngageLocked]). Sent only on the kiosk's direct daemon link (server-app doesn't relay
+     * it), and only when the value changes.
+     */
+    private fun updateButtonEngageHoldLocked() {
+        localDaemon.setButtonEngageHold(remoteStepLoad?.owing == true && setRepTracker.countedReps > 0)
     }
 
     /**
@@ -4485,6 +4521,7 @@ class SwonalRepository(
             remoteStepLoad = null
             answerRemoteStep(step, StepLoadStatus.SUPERSEDED)
         }
+        updateButtonEngageHoldLocked()
     }
 
     /**
@@ -4542,9 +4579,16 @@ class SwonalRepository(
      * [deliverOwedWeight], and as a newer step load comes in: tells the Companion whose step load it
      * is what became of it. Another lifter now: `dropped`. Something newer for the motor: `superseded`
      * (only if it still owed something). Otherwise `owed` while a part is, and `sent` once none is;
-     * owed again if the daemon refused a part that went out.
+     * owed again if the daemon refused a part that went out. Then the button-engage hold follows it
+     * ([updateButtonEngageHoldLocked]), also as reps are counted or reset between step loads.
      */
     private fun settleRemoteStepLoad(frame: TelemetryFrame) {
+        settleRemoteStepLoadAnswer(frame)
+        updateButtonEngageHoldLocked()
+    }
+
+    /** [settleRemoteStepLoad]'s settling and answer, before the hold follows it. */
+    private fun settleRemoteStepLoadAnswer(frame: TelemetryFrame) {
         val step = remoteStepLoad ?: return
         val current = followRemoteStepLoad(step)
         val weightOwed = current && step.hasWeight && synchronized(weightSendLock) { owedWeight?.seq == step.seq }
@@ -9948,6 +9992,8 @@ class SwonalRepository(
         }
         /** safety_event reason for a button engage the daemon held (expect_accessory, see declareAccessory). */
         const val ACCESSORY_PENDING = "ACCESSORY_PENDING"
+        /** safety_event reason for a button engage the daemon held (hold_button_engage, see updateButtonEngageHoldLocked). */
+        const val STEP_LOAD_PENDING = "STEP_LOAD_PENDING"
         /** A cutout reported this soon after a release can be that released lift's ([CutoutAttribution]). */
         private const val CUTOUT_GRACE_MS = 500L
         private const val AUTO_ADJUST_WRITE_ATTEMPTS = 3

@@ -42,6 +42,9 @@ import okhttp3.WebSocketListener
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
+/** The daemon's `/ws` command that holds Smart Handle / Bar button engages ([LocalDaemonFailSafeClient.setButtonEngageHold]). */
+private const val HOLD_BUTTON_ENGAGE = "hold_button_engage"
+
 /**
  * Phase 3 — Local Fail-Safe Fast Path (`tonal-daemon` Direct Control on http://127.0.0.1:8765).
  *
@@ -193,13 +196,16 @@ class LocalDaemonFailSafeClient(
 
     /**
      * The attachment last declared with [expectAccessoryDirect] (null: cleared), and whether one was
-     * declared at all. Replayed as the first command on every new socket ([openSocket]); guarded by
-     * [expectationLock], which also covers marking a new socket connected, so a declaration made
-     * while it opens is either replayed on it or sent over it, never lost.
+     * declared at all; likewise the button-engage hold last set with [setButtonEngageHold], and
+     * whether one was ever held. Each is replayed as the first commands on every new socket
+     * ([openSocket]) once set; guarded by [expectationLock], which also covers marking a new socket
+     * connected, so a value set while it opens is either replayed on it or sent over it, never lost.
      */
     private val expectationLock = Any()
     private var declaredAccessory: String? = null
     private var accessoryDeclared = false
+    private var buttonEngageHeld = false
+    private var buttonEngageEverHeld = false
 
     private fun safeLoopbackBaseUrl(): String =
         SwonalPreferences.normalizeLoopbackDaemonUrl(daemonBaseUrlProvider())
@@ -270,6 +276,9 @@ class LocalDaemonFailSafeClient(
                 // _connected): the daemon may have restarted, or the kiosk changed the step
                 // while the link was down. The owed set_accessory follows later, on weight off.
                 if (accessoryDeclared) ws.send(SwonalJson.encodeToString(expectAccessoryPayload(declaredAccessory)))
+                // The daemon keeps the button-engage hold in memory only (a restart clears it), and it
+                // may have changed while the link was down.
+                if (buttonEngageEverHeld) ws.send(SwonalJson.encodeToString(holdButtonEngagePayload(buttonEngageHeld)))
                 _connected.value = true
             }
             startPingLoop()
@@ -293,8 +302,8 @@ class LocalDaemonFailSafeClient(
                 is WsInboundMessage.ServerError -> {
                     val refused = onLoadRefused
                     when {
-                        // A refused declaration changes nothing on the motor: not worth a message.
-                        msg.command == "expect_accessory" -> Unit
+                        // A refused declaration or hold changes nothing on the motor: not worth a message.
+                        msg.command == "expect_accessory" || msg.command == HOLD_BUTTON_ENGAGE -> Unit
                         msg.isLoadRefusal && refused != null ->
                             runCatching { refused(ws, msg.command.orEmpty(), msg.code.orEmpty()) }
                         else -> _localErrors.tryEmit(msg.message)
@@ -481,6 +490,31 @@ class LocalDaemonFailSafeClient(
     private fun expectAccessoryPayload(accessory: String?): JsonObject = buildJsonObject {
         put("type", "expect_accessory")
         put("accessory", if (accessory == null) JsonNull else JsonPrimitive(accessory))
+    }
+
+    /**
+     * Asks the daemon to hold ([held] true) or stop holding Smart Handle / Bar button engages: while
+     * held, a press that would turn the weight on is refused (the daemon broadcasts a `safety_event`
+     * STEP_LOAD_PENDING instead). A press that turns the weight off, and an app's own Weight On, are
+     * never held. Sent only when [held] differs from the last value set here (a daemon starts not
+     * holding, so nothing goes out until the first hold). Once a hold was set, the current value is
+     * sent again on every new socket, as the declaration is ([expectAccessoryDirect]), since the
+     * daemon keeps it in memory only and it may have changed while the link was down. Cheap when
+     * unchanged: called on every telemetry frame. Fire and forget: nothing waits for a reply, and a
+     * daemon without the command ignores it.
+     */
+    fun setButtonEngageHold(held: Boolean) {
+        synchronized(expectationLock) {
+            if (buttonEngageHeld == held) return
+            buttonEngageHeld = held
+            buttonEngageEverHeld = true
+            sendIfOpen(holdButtonEngagePayload(held))
+        }
+    }
+
+    private fun holdButtonEngagePayload(held: Boolean): JsonObject = buildJsonObject {
+        put("type", HOLD_BUTTON_ENGAGE)
+        put("held", held)
     }
 
     fun resetRepsDirect(): Boolean =
