@@ -74,13 +74,15 @@ LINK_DISENGAGE_SETTLE_SEC = 0.25
 LINK_DISENGAGE_SETTLE_SAMPLES = 3
 
 # A telemetry-loop tick that raises skips the uncommanded-engage, bar-tilt and inactivity checks,
-# which run after the frame is built. If ticks keep failing with errors that are not link errors
-# (e.g. a sample field the frame build can't convert) for this long, the loop's fail-safe enters
-# FAULT and turns the weight off if it is or may be on. Also the minimum time between its
-# disengage attempts while the weight still is or may be on (latch still on, or a failed write).
+# which run after the frame is built. If ticks keep failing for this long and the latest error is
+# not a link error (e.g. a sample field the frame build can't convert), the loop's fail-safe
+# enters FAULT and turns the weight off if it is or may be on.
 TELEMETRY_LOOP_FAULT_SEC = 2.0
-# While the loop keeps failing, the first error is logged with its traceback, then one summary
-# line per this many seconds instead of one line per failed tick (~10 per second).
+# Minimum time between the fail-safe's disengages while the weight still is or may be on (the
+# board's latch doesn't read off yet, or the write failed).
+TELEMETRY_LOOP_FAULT_RETRY_SEC = 2.0
+# Telemetry-loop errors are logged (with their traceback) at most once per this many seconds,
+# with a count of the ones not logged since, instead of one line per failed tick (~10 per second).
 TELEMETRY_LOOP_ERROR_LOG_INTERVAL_SEC = 10.0
 
 
@@ -386,11 +388,13 @@ class MotorBridge:
         self._link_lost = False
         self._link_io_errors = 0
         self._last_reconnect_attempt = 0.0
-        # Telemetry-loop error streak (see _on_telemetry_loop_error()); reset by a good tick.
+        # Telemetry-loop error streak, ended by a good tick, and the error-log throttle
+        # (_loop_errors_unlogged, _loop_errors_logged_at), kept across streaks. See
+        # _on_telemetry_loop_error().
         self._loop_errors_since: Optional[float] = None
         self._loop_errors = 0
         self._loop_errors_unlogged = 0
-        self._loop_errors_logged_at = 0.0
+        self._loop_errors_logged_at: Optional[float] = None
         self._loop_fault_reported = False
         self._loop_fault_disengage_at: Optional[float] = None
 
@@ -2251,10 +2255,12 @@ class MotorBridge:
 
     def _end_loop_error_streak(self, recovered: bool) -> None:
         """The telemetry loop's error streak is over: a tick succeeded (`recovered`), the link
-        was declared lost (its recovery takes over), or a new loop starts."""
+        was declared lost (its recovery takes over), or a new loop starts. The error-log throttle
+        is kept across streaks, so errors that come and go aren't logged more often than errors
+        that repeat."""
         if self._loop_errors_since is None:
             return
-        if recovered and self._loop_errors > 1:
+        if recovered and self._loop_fault_reported:
             logger.warning(
                 "Hardware telemetry loop recovered after %d failed ticks over %.1f s%s",
                 self._loop_errors,
@@ -2266,33 +2272,32 @@ class MotorBridge:
             )
         self._loop_errors_since = None
         self._loop_errors = 0
-        self._loop_errors_unlogged = 0
         self._loop_fault_reported = False
         self._loop_fault_disengage_at = None
 
     async def _on_telemetry_loop_error(self, exc: Exception) -> None:
-        """A telemetry-loop tick raised. Logs at a bounded rate (the first error of a streak with
-        its traceback, then a summary every TELEMETRY_LOOP_ERROR_LOG_INTERVAL_SEC), escalates
-        link errors to link loss, and runs the fail-safe for the other errors."""
+        """A telemetry-loop tick raised. Logs it with its traceback at most once per
+        TELEMETRY_LOOP_ERROR_LOG_INTERVAL_SEC (counting the ones not logged), escalates link
+        errors to link loss, and runs the fail-safe for the other errors."""
         now = time.monotonic()
         if self._loop_errors_since is None:
             self._loop_errors_since = now
+        self._loop_errors += 1
+        logged_at = self._loop_errors_logged_at
+        if logged_at is None or now - logged_at >= TELEMETRY_LOOP_ERROR_LOG_INTERVAL_SEC:
+            unlogged = self._loop_errors_unlogged
+            logger.error(
+                "Error in hardware telemetry loop: %s%s",
+                exc,
+                f" ({unlogged} more not logged in the last {now - logged_at:.0f} s)"
+                if unlogged and logged_at is not None
+                else "",
+                exc_info=exc,
+            )
             self._loop_errors_logged_at = now
-            logger.error("Error in hardware telemetry loop: %s", exc, exc_info=exc)
+            self._loop_errors_unlogged = 0
         else:
             self._loop_errors_unlogged += 1
-            if now - self._loop_errors_logged_at >= TELEMETRY_LOOP_ERROR_LOG_INTERVAL_SEC:
-                logger.error(
-                    "Hardware telemetry loop still failing: %d more failed ticks in %.0f s "
-                    "(latest: %s: %s)",
-                    self._loop_errors_unlogged,
-                    now - self._loop_errors_logged_at,
-                    type(exc).__name__,
-                    exc,
-                )
-                self._loop_errors_unlogged = 0
-                self._loop_errors_logged_at = now
-        self._loop_errors += 1
         if self._is_link_error(exc):
             self._link_io_errors += 1
             if self._link_io_errors >= LINK_LOST_IO_ERRORS:
@@ -2301,36 +2306,41 @@ class MotorBridge:
         await self._telemetry_loop_failsafe(exc, now)
 
     async def _telemetry_loop_failsafe(self, exc: Exception, now: float) -> None:
-        """Ticks have kept failing with errors that are not link errors, so the uncommanded-engage,
-        bar-tilt and inactivity checks have not run. Once that has lasted TELEMETRY_LOOP_FAULT_SEC:
+        """Ticks have kept failing for TELEMETRY_LOOP_FAULT_SEC and this one failed with an error
+        that is not a link error. A failed tick skips the checks after the step that raised (the
+        uncommanded-engage, bar-tilt and inactivity checks run after the frame is built), so:
         FAULT (enables refused), and while the weight is or may be on (weight_enabled, or the
-        board's latch reads on), a disengage, sent again at most every TELEMETRY_LOOP_FAULT_SEC
-        while that is still so (the latch still reads on, or the write failed). The safety_event
-        and the CRITICAL line go out once per streak.
+        board's latch not reading off: on, unknown or no sample yet), a disengage. While it still
+        is or may be on (the latch still doesn't read off, or the write failed), the disengage is
+        sent again at most every TELEMETRY_LOOP_FAULT_RETRY_SEC; after something else took the
+        bridge out of FAULT (a re-init, an enable already past its FAULT check), at once. The
+        safety_event and the CRITICAL line go out once per streak.
 
         FAULT is not cleared when ticks succeed again: like the daemon's other FAULTs it lasts
-        until a re-init (Custom mode), whose bring-up sends a disengage and waits for the board to
-        report resistance off, or a daemon restart. If a re-init clears it while ticks still fail,
-        the next failed tick enters FAULT again. A read-only link sends nothing and keeps its state
-        (see _read_only_link()): only the CRITICAL line and the safety_event."""
+        until a re-init (Custom mode) or a reconnect after a link loss, both of which send a
+        disengage and wait for the board to report resistance off, or a daemon restart. If a
+        re-init clears it while ticks still fail, the next failed tick enters FAULT again. A
+        read-only link sends nothing and keeps its state (see _read_only_link()): only the
+        CRITICAL line and the safety_event."""
         since = self._loop_errors_since
         if since is None or now - since < TELEMETRY_LOOP_FAULT_SEC:
             return
         read_only = self._read_only_link()
-        possibly_on = self.weight_enabled or self._hardware_reports_engaged()
+        # A latch that is unknown (no sample, or not reported) is not off.
+        possibly_on = self.weight_enabled or not self._read_only_latch_off()
         detail = f"{type(exc).__name__}: {exc}"
         first = not self._loop_fault_reported
         if first:
             self._loop_fault_reported = True
             if read_only:
-                action = "Read-only link: no disengage can be sent."
+                action = "Read-only link: nothing can be sent."
             elif possibly_on:
-                action = "Entering FAULT and turning the weight off."
+                action = "FAULT; turning the weight off."
             else:
-                action = "Entering FAULT (weight reads off) so it can't be engaged."
+                action = "FAULT; the board reads the weight off, so nothing is sent."
             logger.critical(
-                "Hardware telemetry loop has failed for %.1f s (%s): the uncommanded-engage, "
-                "bar-tilt and inactivity checks are not running. %s",
+                "Hardware telemetry loop has failed for %.1f s (%s): its safety checks after the "
+                "failing step (uncommanded engage, bar tilt, inactivity) may not be running. %s",
                 now - since,
                 detail,
                 action,
@@ -2343,7 +2353,7 @@ class MotorBridge:
                     "timestamp": time.time(),
                 }
             )
-        if read_only or self.state == "STOCK_MODE":
+        if read_only:
             return
         if self.state != "FAULT":
             if not first:
@@ -2352,16 +2362,23 @@ class MotorBridge:
                 )
             # Before the disengage: one that succeeds must not publish IDLE_WEIGHT_OFF.
             self.state = "FAULT"
+            # Something took the bridge out of FAULT since the last disengage, so whatever is on
+            # now is a new engagement, not a retry: don't wait out the retry interval.
+            self._loop_fault_disengage_at = None
         if not possibly_on:
             return
         last = self._loop_fault_disengage_at
-        if last is not None and now - last < TELEMETRY_LOOP_FAULT_SEC:
+        if last is not None and now - last < TELEMETRY_LOOP_FAULT_RETRY_SEC:
             return
         self._loop_fault_disengage_at = now
         try:
             await self.disable_resistance()
         except Exception as off_exc:
             logger.critical("Telemetry-loop fail-safe disengage failed: %s", off_exc)
+        # An enable already past its FAULT check when FAULT was set can finish while the
+        # disengage waits for _cmd_lock and publish ACTIVE_WEIGHT_ON, and the disengage would
+        # then publish IDLE_WEIGHT_OFF from a returned write. The checks still can't run.
+        self.state = "FAULT"
 
     async def _hardware_telemetry_loop(self) -> None:
         self._end_loop_error_streak(recovered=False)
@@ -2403,7 +2420,11 @@ class MotorBridge:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                await self._on_telemetry_loop_error(exc)
+                try:
+                    await self._on_telemetry_loop_error(exc)
+                except Exception as handler_exc:
+                    # Never let the error path end the loop: the watchdog runs here too.
+                    logger.critical("Telemetry-loop error handling failed: %s", handler_exc)
                 await asyncio.sleep(0.1)
 
     def _build_frame_from_swolectl(self) -> TelemetryFrame:
