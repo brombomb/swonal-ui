@@ -16,8 +16,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.coroutineContext
 import kotlinx.serialization.json.Json
@@ -27,6 +30,7 @@ import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.longOrNull
+import okhttp3.Call
 import okhttp3.ConnectionPool
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -283,45 +287,125 @@ object AppUpdateManager {
 
     /**
      * [setDaemonMaintenanceLock], but tells an error answer from no answer at all (connection
-     * refused, timed out, or dropped before a single byte came back), which Restart handles
-     * differently ([com.swonal.kiosk.util.PowerActionLockPolicy]). A reply cut short after its
-     * first byte (e.g. half a status line) is an answer: something is listening, so it's an error.
+     * refused, or nothing back within [maintenanceLockAnswerTimeoutMs]), which Restart handles
+     * differently ([com.swonal.kiosk.util.PowerActionLockPolicy]). A reply cut short or stalled
+     * after its first byte (e.g. half a status line) is an answer: something is listening, so it's
+     * an error.
      *
-     * At most one maintenance-lock request is on the wire at a time, from any caller: the next one
-     * goes out only once the previous one has finished, its answer read or its timeout fired and
-     * its socket closed ([maintenanceLockRequests]). So repeated acquisitions can't pile up at the
-     * daemon, and a release can't overtake an acquisition sent before it.
+     * At most one maintenance-lock request is on the wire at a time, from any caller, and it stays
+     * there until the daemon answers it or the connection closes: a caller that stops waiting (its
+     * [maintenanceLockAnswerTimeoutMs] ran out, or it was cancelled) doesn't close it. So however
+     * many requests time out on the kiosk's side, at most one acquisition can be waiting at the
+     * daemon. While one is out, a request for the same state waits on it (its answer is the
+     * answer) instead of sending another; a request for the other state goes out once it's
+     * answered. The latest state asked for wins: when the request on the wire finishes, if a
+     * different state was asked for meanwhile, that is sent at once, even if nobody waits for it any
+     * more (so a lock granted after the kiosk gave up and asked for a release is released).
+     *
+     * Every request goes through [maintenanceLockReplies], and every reply byte is recorded there as
+     * it arrives, even when its caller has stopped waiting.
      */
     suspend fun requestDaemonMaintenanceLock(
         localDaemonUrl: String,
         locked: Boolean
-    ): LockAnswer = maintenanceLockRequests.withLock { sendMaintenanceLockRequest(localDaemonUrl, locked) }
+    ): LockAnswer = maintenanceLockReplies.record { awaitMaintenanceLockAnswer(localDaemonUrl, locked) }
 
-    /**
-     * Held for the whole of each maintenance-lock request. The blocking call isn't interrupted by
-     * cancellation, so the lock is only released once its socket is done with.
-     */
-    private val maintenanceLockRequests = Mutex()
+    /** Every maintenance-lock reply, from any caller (see [requestDaemonMaintenanceLock]). */
+    val maintenanceLockReplies = com.swonal.kiosk.util.LockReplyLog()
 
-    private suspend fun sendMaintenanceLockRequest(
-        localDaemonUrl: String,
-        locked: Boolean
-    ): LockAnswer = withContext(Dispatchers.IO) {
-        val base = SwonalPreferences.normalizeLoopbackDaemonUrl(localDaemonUrl).trimEnd('/')
+    /** How long a caller waits for its answer: the daemon client's read timeout. */
+    @Volatile
+    internal var maintenanceLockAnswerTimeoutMs = 10_000L
+
+    private class LockRequest(val url: String, val locked: Boolean) {
+        lateinit var call: Call
+        lateinit var answer: Deferred<LockAnswer>
+        val sockets = ReadDetectingSocketFactory { AppUpdateManager.maintenanceLockReplies.noteReply(LockAnswer.ACKNOWLEDGED) }
+
+        /** What a caller that stops waiting now should take: any byte back makes it an answer. */
+        fun answerSoFar(): LockAnswer = if (sockets.anyByteRead) LockAnswer.ERROR else LockAnswer.NO_ANSWER
+    }
+
+    private val lockSlot = Any()
+    private var onTheWire: LockRequest? = null
+
+    /** The latest state asked for, sent when the request on the wire finishes if it differs. */
+    private var wanted: Pair<String, Boolean>? = null
+    private val lockRequestScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private suspend fun awaitMaintenanceLockAnswer(localDaemonUrl: String, locked: Boolean): LockAnswer {
+        val url = SwonalPreferences.normalizeLoopbackDaemonUrl(localDaemonUrl).trimEnd('/')
+        var current: LockRequest? = null
+        val answer = withTimeoutOrNull(maintenanceLockAnswerTimeoutMs) {
+            var heard: LockAnswer? = null
+            while (heard == null) {
+                val request = synchronized(lockSlot) {
+                    wanted = url to locked
+                    onTheWire?.takeIf { !it.answer.isCompleted } ?: sendLockRequest(url, locked)
+                }
+                current = request
+                val reply = request.answer.await()
+                // Another state's request in the way has finished: ours goes out next (or already
+                // has, sent as the latest state asked for).
+                if (request.url == url && request.locked == locked) heard = reply
+            }
+            heard
+        }
+        return answer ?: current?.answerSoFar() ?: LockAnswer.NO_ANSWER
+    }
+
+    /** Starts a request and puts it on the wire. Holding [lockSlot]. */
+    private fun sendLockRequest(url: String, locked: Boolean): LockRequest {
+        val request = LockRequest(url, locked)
         val body = """{"locked":$locked}""".toRequestBody(jsonMediaType)
         val req = Request.Builder()
-            .url("$base/api/motor/maintenance")
+            .url("$url/api/motor/maintenance")
             .post(body)
             .build()
         // A socket factory of its own also means a fresh connection: never a pooled one the
         // daemon may have dropped since. No pool either: the connection could never be reused.
-        val sockets = ReadDetectingSocketFactory()
+        // No read timeout: the request stays on the wire until the daemon answers or the
+        // connection closes (callers stop waiting on their own), and no silent retry may send it
+        // twice.
         val client = getDaemonHttpClient().newBuilder()
-            .socketFactory(sockets)
+            .socketFactory(request.sockets)
             .connectionPool(ConnectionPool(0, 1, TimeUnit.SECONDS))
+            .readTimeout(0, TimeUnit.MILLISECONDS)
+            .retryOnConnectionFailure(false)
             .build()
-        try {
-            client.newCall(req).execute().use {
+        request.call = client.newCall(req)
+        request.answer = lockRequestScope.async {
+            executeLockRequest(request).also { maintenanceLockReplies.noteReply(it) }
+        }
+        onTheWire = request
+        request.answer.invokeOnCompletion { finished(request) }
+        return request
+    }
+
+    /** The request on the wire finished: send the latest state asked for if it differs. */
+    private fun finished(request: LockRequest) {
+        synchronized(lockSlot) {
+            if (onTheWire === request) onTheWire = null
+            val next = wanted ?: return
+            if (onTheWire == null && (next.first != request.url || next.second != request.locked)) {
+                sendLockRequest(next.first, next.second)
+            }
+        }
+    }
+
+    /** Test only: abandons the request on the wire (closing its connection) and forgets the state asked for. */
+    internal fun resetMaintenanceLockRequestsForTest() {
+        val request = synchronized(lockSlot) {
+            wanted = null
+            onTheWire.also { onTheWire = null }
+        }
+        request?.call?.cancel()
+    }
+
+    private fun executeLockRequest(request: LockRequest): LockAnswer {
+        val sockets = request.sockets
+        return try {
+            request.call.execute().use {
                 if (it.isSuccessful) {
                     LockAnswer.ACKNOWLEDGED
                 } else {

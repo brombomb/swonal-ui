@@ -163,8 +163,11 @@ object DevicePower {
 
     private var lockKeeper: Job? = null
 
-    /** What the lock keeper's requests heard back (see [PowerActionLockPolicy.prepareCommand]). */
-    val lockKeeperReplies = LockReplyLog()
+    /**
+     * Every maintenance-lock reply, the lock keeper's included (see
+     * [PowerActionLockPolicy.prepareCommand]): [com.swonal.kiosk.net.AppUpdateManager.maintenanceLockReplies].
+     */
+    val lockReplies: LockReplyLog get() = com.swonal.kiosk.net.AppUpdateManager.maintenanceLockReplies
 
     /**
      * While locked until reboot, keeps re-asserting the daemon maintenance lock (idempotent): the
@@ -177,9 +180,8 @@ object DevicePower {
         if (lockKeeper?.isActive == true) return
         lockKeeper = scope.launch {
             while (lockedUntilReboot.get()) {
-                val answer = lockKeeperReplies.record {
-                    com.swonal.kiosk.net.AppUpdateManager.requestDaemonMaintenanceLock(daemonUrl, locked = true)
-                }
+                // Recorded in [lockReplies]; waits while a Restart / Shut Down holds admission closed.
+                val answer = com.swonal.kiosk.net.AppUpdateManager.requestDaemonMaintenanceLock(daemonUrl, locked = true)
                 delay(if (answer == PowerActionLockPolicy.LockAnswer.ACKNOWLEDGED) 5_000L else 1_000L)
             }
         }
