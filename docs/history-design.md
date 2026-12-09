@@ -143,6 +143,34 @@ No achievements are built in this project.
   celebrates; the post-workout summary lists them all.
 - Built with built-in Android animation (API 23 safe, light on Tonal V1 hardware).
 
+## 15. Strength Score
+
+A just-for-fun score in the style of Tonal's, computed on the kiosk from logged sets. It is a report
+only: it never changes a weight, an attachment or the motor, and nothing is stored or synced. The rules
+live in `com.swonal.kiosk.strength` (`StrengthMoves`, `StrengthEngine`).
+
+- **Move → group → region → overall.** A move's points are 500 × its estimated 1RM ÷ its movement
+  type's baseline (500 ≈ a typical intermediate lifter on Tonal; no cap). A muscle group is the
+  weighted average of its moves: each weighs its workouts (at most 10), doubled for compound moves.
+  A region (Upper body, Lower body, Core) is the plain average of its trained groups, and the overall
+  is the plain average of the trained regions. Untrained groups and regions are left out, not counted
+  as 0, so one core set gives a core score. Only the shown numbers are rounded (half up).
+- **Estimated 1RM.** Epley, as on the PRs tab, at the logged (dial) weight, so modes add nothing. Reps
+  above 12 count as 12. Alternating moves log both sides' reps, so their reps are halved (rounded up).
+  One-handle moves take the dial number at face value and have about half the two-handle baseline.
+- **Can it go down?** A move uses its best estimate over its last 3 workouts with a counted set of it.
+  A new best counts at once; it drops only after 3 lighter workouts of that move in a row; time off
+  never lowers it.
+- **Region map.** By the move's main muscle group: Chest, Back, Shoulders, Arms → Upper body (82 library
+  moves); Legs and Legs / Posterior → Lower body (47); Core → Core (16). Each library move also has a
+  movement type (press, row, curl, squat, hinge, chop…) that sets its baseline and compound flag; a test
+  pins every catalog key to one. A custom exercise counts when its muscle group is one of the seven
+  standard ones (any case), with a generic type for that group; a library move edited into another
+  region's group scores as that group's generic type.
+- **What doesn't count:** bodyweight moves (Push-Up), off-Tonal moves, time-tracked moves, custom
+  exercises whose group is "Full Body" or other text, and sets at 0 lb. The report still lists them
+  with the reason; they never change a number.
+
 ## PR plan
 
 Rules: each tab/screen in its own file under `ui/history/`, each feature's queries in its own
