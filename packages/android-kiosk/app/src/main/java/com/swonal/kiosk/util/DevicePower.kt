@@ -131,10 +131,11 @@ object DevicePower {
     /**
      * Remembers, across kiosk process restarts, that the motor lock must stay held until the next
      * reboot. Written synchronously, before the command runs, so a crash mid-command can't lose it.
+     * Returns whether it reached the disk.
      */
-    fun markLockedUntilReboot(context: Context) {
+    fun markLockedUntilReboot(context: Context): Boolean {
         lockedUntilReboot.set(true)
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(KEY_BOOT_ID, bootId() ?: "")
             .putLong(KEY_ELAPSED, SystemClock.elapsedRealtime())
             .commit()

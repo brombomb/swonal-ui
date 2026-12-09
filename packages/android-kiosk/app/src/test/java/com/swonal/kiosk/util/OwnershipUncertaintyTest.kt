@@ -1,13 +1,10 @@
 package com.swonal.kiosk.util
 
-import com.swonal.kiosk.net.ApiHttpException
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
-import java.net.ConnectException
-import java.net.SocketTimeoutException
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CancellationException
@@ -68,42 +65,48 @@ class OwnershipUncertaintyTest {
     }
 
     @Test
-    fun `set while a change runs, persisted before it, and cleared by a known result`() {
-        val change = uncertainty.begin()
-        assertTrue(uncertainty.isUncertain())
-        // A crash now: the next process in this boot still sees it.
-        assertTrue(store.uncertain)
-        change.finish(known = true)
-        assertFalse(uncertainty.isUncertain())
-        assertFalse(store.uncertain)
+    fun `every ownership change marks the boot on disk before it runs, whatever its result`() = runTest {
+        for (result in listOf(ok(), ok(exit = 1), ok(exit = RootShell.EXEC_FAILED), ok(exit = RootShell.OUTCOME_UNKNOWN), null)) {
+            val own = OwnershipUncertainty.InMemoryStore()
+            val each = OwnershipUncertainty(own).apply { load() }
+            assertFalse(each.isUncertain())
+            StockTonalControl.applyDisabled(true, each) {
+                // A crash now: the next process in this boot still sees it.
+                assertEquals(own.currentBoot, own.recordedBoot, "marked before the command")
+                result
+            }
+            assertTrue(each.isUncertain(), "toggle result $result")
+        }
+        // A hand-off, sent or not, answered or not.
+        for (sent in listOf(true, false)) {
+            val each = OwnershipUncertainty(OwnershipUncertainty.InMemoryStore()).apply { load() }
+            StockTonalControl.trackOwnershipChange(each) { sent }
+            assertTrue(each.isUncertain(), "hand-off returned $sent")
+        }
     }
 
     @Test
-    fun `a toggle that completes, even with a failing exit status, leaves nothing uncertain`() = runTest {
+    fun `the mark sticks across attempts and kiosk process restarts until the next boot`() = runTest {
         StockTonalControl.applyDisabled(true, uncertainty) { ok() }
-        StockTonalControl.applyDisabled(false, uncertainty) { ok(exit = 1) }
-        // su never started: nothing ran.
-        StockTonalControl.applyDisabled(false, uncertainty) { ok(exit = RootShell.EXEC_FAILED) }
-        assertFalse(uncertainty.isUncertain())
-    }
-
-    @Test
-    fun `a toggle timeout keeps ownership uncertain until reboot`() = runTest {
-        assertEquals(null, StockTonalControl.applyDisabled(false, uncertainty) { null })
-        assertTrue(uncertainty.isUncertain())
-        // A later change that completes doesn't clear it, nor does a process restart.
-        StockTonalControl.applyDisabled(true, uncertainty) { ok() }
+        StockTonalControl.applyDisabled(false, uncertainty) { ok() }
+        StockTonalControl.trackOwnershipChange(uncertainty) { true }
         assertTrue(uncertainty.isUncertain())
         assertTrue(afterProcessRestart().isUncertain())
-        // A reboot (the store drops a marker from an earlier boot) is the only way out.
-        store.uncertain = false
+        // A new boot: the record is for another boot, so it no longer counts.
+        store.currentBoot = "boot-2"
         assertFalse(afterProcessRestart().isUncertain())
     }
 
     @Test
-    fun `an unreadable toggle outcome keeps ownership uncertain`() = runTest {
-        StockTonalControl.applyDisabled(false, uncertainty) { ok(exit = RootShell.OUTCOME_UNKNOWN) }
-        assertTrue(uncertainty.isUncertain())
+    fun `a record from another boot is ignored without being deleted, and overwritten by the next mark`() {
+        store.recordedBoot = "boot-0"
+        val fresh = afterProcessRestart()
+        assertFalse(fresh.isUncertain())
+        assertEquals("boot-0", store.recordedBoot, "not deleted")
+        fresh.mark()
+        assertEquals(store.currentBoot, store.recordedBoot)
+        assertTrue(fresh.isUncertain())
+        assertTrue(afterProcessRestart().isUncertain())
     }
 
     @Test
@@ -116,39 +119,7 @@ class OwnershipUncertaintyTest {
     }
 
     @Test
-    fun `a hand-off fallback that timed out after it was sent keeps ownership uncertain`() = runTest {
-        suspend fun handOff(e: Exception) = StockTonalControl.trackOwnershipChange(uncertainty) {
-            StockTonalControl.Tracked(false, known = StockTonalControl.handOffResultKnown(e))
-        }
-        handOff(ConnectException("refused"))
-        handOff(ApiHttpException(409, "refused"))
-        assertFalse(uncertainty.isUncertain())
-        handOff(SocketTimeoutException("read timed out"))
-        assertTrue(uncertainty.isUncertain())
-    }
-
-    @Test
-    fun `a Home Server 5xx for the hand-off keeps ownership uncertain, a 4xx or refused connection doesn't`() = runTest {
-        // The Home Server answers 502 when forwarding to the daemon failed, which doesn't prove the
-        // daemon never received it; 503/504 and other 5xx prove nothing either.
-        for (status in listOf(500, 502, 503, 504)) {
-            val each = OwnershipUncertainty(OwnershipUncertainty.InMemoryStore()).apply { load() }
-            StockTonalControl.trackOwnershipChange(each) {
-                StockTonalControl.Tracked(false, known = StockTonalControl.handOffResultKnown(ApiHttpException(status, "x")))
-            }
-            assertTrue(each.isUncertain(), "status $status")
-        }
-        for (e in listOf(ApiHttpException(400, "x"), ApiHttpException(401, "x"), ApiHttpException(409, "x"), ConnectException("refused"))) {
-            val each = OwnershipUncertainty(OwnershipUncertainty.InMemoryStore()).apply { load() }
-            StockTonalControl.trackOwnershipChange(each) {
-                StockTonalControl.Tracked(false, known = StockTonalControl.handOffResultKnown(e))
-            }
-            assertFalse(each.isUncertain(), "$e")
-        }
-    }
-
-    @Test
-    fun `an ownership record that can't be saved stops the change before it runs, and stays uncertain`() = runTest {
+    fun `a mark that can't be saved stops the change before it runs, and stays uncertain`() = runTest {
         store.failSaves = true
         var reported = 0
         val failing = OwnershipUncertainty(store) { reported++ }.apply { load() }
@@ -156,35 +127,31 @@ class OwnershipUncertaintyTest {
         val toggle = runCatching { StockTonalControl.applyDisabled(true, failing) { ran = true; ok() } }.exceptionOrNull()
         assertTrue(toggle is OwnershipUncertainty.MarkerNotSavedException, "got $toggle")
         assertFalse(ran, "the root command didn't run")
-        val handOff = runCatching {
-            StockTonalControl.trackOwnershipChange(failing) { ran = true; StockTonalControl.Tracked(true, known = true) }
-        }.exceptionOrNull()
+        val handOff = runCatching { StockTonalControl.trackOwnershipChange(failing) { ran = true; true } }.exceptionOrNull()
         assertTrue(handOff is OwnershipUncertainty.MarkerNotSavedException, "got $handOff")
         assertFalse(ran, "the hand-off wasn't sent")
         assertEquals(2, reported)
         assertTrue(failing.isUncertain())
-        // Once the disk works again, the next change saves the record before it runs.
+        // Once the disk works again, the next change saves the mark before it runs.
         store.failSaves = false
         StockTonalControl.applyDisabled(true, failing) { ran = true; ok() }
         assertTrue(ran)
-        assertTrue(store.uncertain, "saved before it ran")
-        assertTrue(failing.isUncertain(), "an earlier refused change still counts until the process restarts")
+        assertEquals(store.currentBoot, store.recordedBoot, "saved before it ran")
+        assertTrue(failing.isUncertain())
     }
 
     @Test
-    fun `the persisted record is read once by load, uncertain before it, and memory only after it`() {
-        val own = OwnershipUncertainty.InMemoryStore().apply { uncertain = true }
+    fun `the record is read once by load, uncertain before it, and memory only after it`() {
+        val own = OwnershipUncertainty.InMemoryStore().apply { recordedBoot = currentBoot }
         val fresh = OwnershipUncertainty(own)
         assertTrue(fresh.isUncertain(), "before load")
         assertEquals(0, own.loads, "isUncertain doesn't touch the store")
         fresh.load()
         assertEquals(1, own.loads)
         assertTrue(fresh.isUncertain())
-        own.uncertain = false
         fresh.load()
         repeat(3) { fresh.isUncertain() }
         assertEquals(1, own.loads, "later checks use memory only")
-        assertTrue(fresh.isUncertain())
 
         val clean = OwnershipUncertainty(OwnershipUncertainty.InMemoryStore())
         assertTrue(clean.isUncertain(), "before load")
@@ -192,14 +159,42 @@ class OwnershipUncertaintyTest {
         assertFalse(clean.isUncertain())
     }
 
+    /** A store whose read blocks until [release], after opening [reading]. */
+    private class SlowLoadStore(val inner: OwnershipUncertainty.InMemoryStore) : OwnershipUncertainty.Store {
+        val reading = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        override fun markedThisBoot(): Boolean {
+            val marked = inner.markedThisBoot()
+            reading.countDown()
+            release.await(5, TimeUnit.SECONDS)
+            return marked
+        }
+        override fun markThisBoot(): Boolean = inner.markThisBoot()
+    }
+
     @Test
-    fun `two changes at once clear only when both are known`() {
-        val a = uncertainty.begin()
-        val b = uncertainty.begin()
-        a.finish(known = true)
-        assertTrue(uncertainty.isUncertain())
-        b.finish(known = true)
-        assertFalse(uncertainty.isUncertain())
+    fun `a mark made while the startup load is reading isn't lost, and survives a process restart`() {
+        // The load reads "not marked", then a change marks before that read returns.
+        val slow = SlowLoadStore(store)
+        val racing = OwnershipUncertainty(slow)
+        val loader = Thread { racing.load() }.apply { start() }
+        assertTrue(slow.reading.await(5, TimeUnit.SECONDS))
+        val marker = Thread { racing.mark() }.apply { start() }
+        // The mark waits for the load to finish with the store.
+        val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5)
+        while (marker.state != Thread.State.BLOCKED && System.nanoTime() < deadline) Thread.sleep(1)
+        assertEquals(Thread.State.BLOCKED, marker.state)
+        slow.release.countDown()
+        loader.join(5_000L)
+        marker.join(5_000L)
+        assertTrue(racing.isUncertain(), "the load's stale read didn't overwrite the mark")
+        assertTrue(afterProcessRestart().isUncertain(), "the mark is on disk")
+
+        // And a load that runs after a mark doesn't undo it either.
+        val other = OwnershipUncertainty(OwnershipUncertainty.InMemoryStore())
+        other.mark()
+        other.load()
+        assertTrue(other.isUncertain())
     }
 
     @Test
@@ -220,7 +215,7 @@ class OwnershipUncertaintyTest {
             val outcome = runBlocking {
                 PowerActionLockPolicy.resolveLock(
                     action = DevicePower.Action.RESTART,
-                    requestLock = { PowerActionLockPolicy.LockAnswer.ACKNOWLEDGED },
+                    requestLock = { PowerActionLockPolicy.LockAnswer.NO_ANSWER },
                     swonalOwnsMotor = { true },
                     weightReportedOn = { false },
                     ownershipUncertain = { uncertainty.isUncertain() },
@@ -260,7 +255,7 @@ class OwnershipUncertaintyTest {
             val outcome = runBlocking {
                 PowerActionLockPolicy.resolveLock(
                     action = DevicePower.Action.RESTART,
-                    requestLock = { PowerActionLockPolicy.LockAnswer.ACKNOWLEDGED },
+                    requestLock = { PowerActionLockPolicy.LockAnswer.NO_ANSWER },
                     swonalOwnsMotor = { true },
                     weightReportedOn = { false },
                     ownershipUncertain = { uncertainty.isUncertain() },

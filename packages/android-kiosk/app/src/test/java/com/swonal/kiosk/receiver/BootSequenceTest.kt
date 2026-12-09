@@ -1,6 +1,7 @@
 package com.swonal.kiosk.receiver
 
 import com.swonal.kiosk.util.BoundedShell
+import kotlinx.coroutines.launch
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertThrows
@@ -95,19 +96,78 @@ class BootSequenceTest {
         }
     }
 
+    /** A Restart while the daemon isn't answering, with the second tap 1 s after it's asked for. */
+    private fun silenceRestartOutcome(
+        uncertainty: com.swonal.kiosk.util.OwnershipUncertainty
+    ): com.swonal.kiosk.util.PowerActionLockPolicy.Outcome {
+        var outcome: com.swonal.kiosk.util.PowerActionLockPolicy.Outcome? = null
+        kotlinx.coroutines.test.runTest {
+            val confirmation = com.swonal.kiosk.util.RestartConfirmation { testScheduler.currentTime }
+            outcome = com.swonal.kiosk.util.PowerActionLockPolicy.resolveLock(
+                action = com.swonal.kiosk.util.DevicePower.Action.RESTART,
+                requestLock = { com.swonal.kiosk.util.PowerActionLockPolicy.LockAnswer.NO_ANSWER },
+                swonalOwnsMotor = { true },
+                weightReportedOn = { false },
+                ownershipUncertain = { uncertainty.isUncertain() },
+                confirmation = confirmation,
+                nowMs = { testScheduler.currentTime },
+                onAskToConfirmRestart = {
+                    launch {
+                        kotlinx.coroutines.delay(1_000L)
+                        confirmation.answer()
+                    }
+                },
+                onRestartConfirmed = {}
+            )
+        }
+        return outcome!!
+    }
+
     @Test
-    fun `a motor command whose ownership record can't be saved isn't run, and ownership stays uncertain`() {
+    fun `a normal boot leaves the silence-based Restart available, a boot hook that timed out doesn't`() {
         for (takeOver in listOf(true, false)) {
             val motorCommand = if (takeOver) BootPlanner.TAKE_OVER_MOTOR else BootPlanner.RETURN_MOTOR_TO_STOCK
-            val store = com.swonal.kiosk.util.OwnershipUncertainty.InMemoryStore().apply { failSaves = true }
-            val host = FakeHost(takeOver, respond = responder(check = checkStock), ownershipStore = store)
-            BootSequence(host).run()
-            assertFalse(host.events.contains("su:$motorCommand"), "takeOver=$takeOver: ${host.events}")
-            assertTrue(host.ownershipUncertainty.isUncertain(), "takeOver=$takeOver")
-            // The check still runs and the kiosk still launches.
-            assertTrue(host.events.contains("su:${BootPlanner.motorStateCheckCommand()}"), "takeOver=$takeOver: ${host.events}")
-            assertTrue(host.events.last() == LAUNCH, "takeOver=$takeOver: ${host.events}")
+            val base = responder(check = if (takeOver) checkTakenOver else checkStock)
+            // A definitive exit status, even a failing one: it finished before the kiosk launched.
+            for (exit in listOf(ok, failed)) {
+                val normal = FakeHost(takeOver, respond = { if (it == motorCommand) exit else base(it) })
+                BootSequence(normal).run()
+                assertTrue(normal.events.contains("su:$motorCommand"), "takeOver=$takeOver: ${normal.events}")
+                assertEquals(
+                    com.swonal.kiosk.util.PowerActionLockPolicy.Outcome.RESTART_WITHOUT_CONFIRMATION,
+                    silenceRestartOutcome(normal.ownershipUncertainty),
+                    "takeOver=$takeOver exit=${exit.exitCode}"
+                )
+            }
+            // Timed out, or its outcome couldn't be read: it may still be running.
+            val unknown = BoundedShell.Result(com.swonal.kiosk.util.RootShell.OUTCOME_UNKNOWN, "", "", false)
+            for (notDefinitive in listOf(timedOut, unknown)) {
+                val stuck = FakeHost(takeOver, respond = { if (it == motorCommand) notDefinitive else base(it) })
+                BootSequence(stuck).run()
+                assertTrue(stuck.ownershipUncertainty.isUncertain(), "takeOver=$takeOver: ${stuck.events}")
+                assertEquals(stuck.ownershipStore.currentBoot, stuck.ownershipStore.recordedBoot, "on disk for this boot")
+                assertEquals(
+                    com.swonal.kiosk.util.PowerActionLockPolicy.Outcome.REFUSE_OWNERSHIP_UNCERTAIN,
+                    silenceRestartOutcome(stuck.ownershipUncertainty),
+                    "takeOver=$takeOver"
+                )
+            }
         }
+    }
+
+    @Test
+    fun `a boot hook motor command that throws still marks ownership uncertain`() {
+        val host = FakeHost(takeOverMotor = true) { command ->
+            when (command) {
+                BootPlanner.EXIT_TONAL_KIOSK -> ok
+                BootPlanner.daemonProbeCommand() -> probeInstalled
+                BootPlanner.TAKE_OVER_MOTOR -> throw IllegalStateException("su exploded")
+                else -> ok
+            }
+        }
+        assertThrows(IllegalStateException::class.java) { BootSequence(host).run() }
+        assertTrue(host.ownershipUncertainty.isUncertain())
+        assertEquals(LAUNCH, host.events.last())
     }
 
     @Test

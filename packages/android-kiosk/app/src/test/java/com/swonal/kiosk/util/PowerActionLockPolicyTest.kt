@@ -327,20 +327,33 @@ class PowerActionLockPolicyTest {
     }
 
     @Test
-    fun `while ownership is uncertain both actions are refused before any lock request`() = runTest {
+    fun `while ownership is uncertain a no-answer Restart is refused at once, without asking for a second tap`() = runTest {
+        val daemon = FakeDaemon(listOf(LockAnswer.NO_ANSWER))
+        val run = resolve(restart, daemon, ownershipUncertain = { true })
+        assertEquals(Outcome.REFUSE_OWNERSHIP_UNCERTAIN, run.outcome)
+        assertEquals(1, daemon.requests)
+        assertEquals(0, run.asked)
+        assertEquals(0, run.ownershipChecks)
+        // Shut Down without an answer keeps its own refusal.
+        val shutDown = resolve(DevicePower.Action.SHUT_DOWN, FakeDaemon(listOf(LockAnswer.NO_ANSWER)), ownershipUncertain = { true })
+        assertEquals(Outcome.REFUSE_SHUT_DOWN_UNANSWERED, shutDown.outcome)
+    }
+
+    @Test
+    fun `the marker doesn't touch the paths where the daemon answers`() = runTest {
         for (action in listOf(restart, DevicePower.Action.SHUT_DOWN)) {
-            val daemon = FakeDaemon(listOf(LockAnswer.ACKNOWLEDGED))
-            val run = resolve(action, daemon, ownershipUncertain = { true })
-            assertEquals(Outcome.REFUSE_OWNERSHIP_UNCERTAIN, run.outcome)
-            assertEquals(0, daemon.requests)
+            val acknowledged = resolve(action, FakeDaemon(listOf(LockAnswer.ACKNOWLEDGED)), ownershipUncertain = { true })
+            assertEquals(Outcome.CONFIRM_OFF, acknowledged.outcome, "$action")
+            val error = resolve(action, FakeDaemon(listOf(LockAnswer.ERROR)), ownershipUncertain = { true })
+            assertEquals(Outcome.REFUSE, error.outcome, "$action")
         }
     }
 
     @Test
-    fun `an acknowledged lock is still refused if ownership became uncertain meanwhile`() = runTest {
-        val daemon = FakeDaemon(listOf(LockAnswer.ACKNOWLEDGED))
-        val run = resolve(DevicePower.Action.SHUT_DOWN, daemon, ownershipUncertain = { daemon.requests > 0 })
-        assertEquals(Outcome.REFUSE_OWNERSHIP_UNCERTAIN, run.outcome)
+    fun `an acknowledgement after the second tap isn't refused by a marker set meanwhile`() = runTest {
+        val answers = List(4) { LockAnswer.NO_ANSWER } + LockAnswer.ACKNOWLEDGED
+        val late = resolve(restart, FakeDaemon(answers), tapAtMs = 3_000L, ownershipUncertain = { testScheduler.currentTime >= 4_000L })
+        assertEquals(Outcome.CONFIRM_OFF, late.outcome)
     }
 
     @Test
@@ -363,7 +376,8 @@ class PowerActionLockPolicyTest {
         ownershipUncertain: () -> Boolean = { false },
         prepareMs: Long = 50L,
         keeper: LockReplyLog? = null,
-        keeperMark: Long = 0L
+        keeperMark: Long = 0L,
+        recordSaved: Boolean = true
     ): Pair<PowerActionLockPolicy.BeforeCommand, Long> {
         var doneAtMs = -1L
         val job = async {
@@ -374,7 +388,7 @@ class PowerActionLockPolicyTest {
                 ownershipUncertain = ownershipUncertain,
                 otherReplies = keeper,
                 otherRepliesMark = keeperMark,
-                prepare = { delay(prepareMs) }
+                prepare = { delay(prepareMs); recordSaved }
             ).also { doneAtMs = testScheduler.currentTime }
         }
         advanceTimeBy(60_000L)
@@ -501,6 +515,21 @@ class PowerActionLockPolicyTest {
     }
 
     @Test
+    fun `a pending-power record that wasn't saved refuses the no-answer restart`() = runTest {
+        val (silent, _) = prepare(recordSaved = false)
+        assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE_RECORD_NOT_SAVED, silent)
+        // Even when the daemon answers meanwhile: nothing goes ahead on an unsaved record.
+        val (answered, _) = prepare(daemon = FakeDaemon(listOf(LockAnswer.ACKNOWLEDGED)), recordSaved = false)
+        assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE_RECORD_NOT_SAVED, answered)
+        // A weight-on reading still takes its own refusal first.
+        val (weightOn, _) = prepare(recordSaved = false, weightReportedOn = { true })
+        assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE_WEIGHT_ON, weightOn)
+        // The confirm-off path (the daemon acknowledged and the weight was confirmed off) is unchanged.
+        val (confirmed, _) = prepare(listening = false, recordSaved = false)
+        assertEquals(PowerActionLockPolicy.BeforeCommand.GO, confirmed)
+    }
+
+    @Test
     fun `a lock keeper request still out when preparation ends is waited for`() = runTest {
         val keeper = LockReplyLog()
         val mark = keeper.mark()
@@ -533,13 +562,15 @@ class PowerActionLockPolicyTest {
     }
 
     @Test
-    fun `on the confirm-off path nothing is asked again, and uncertain ownership refuses either way`() = runTest {
+    fun `on the confirm-off path nothing is asked again, and the marker refuses only the no-answer path`() = runTest {
         val daemon = FakeDaemon(listOf(LockAnswer.ACKNOWLEDGED))
         val (next, _) = prepare(listening = false, daemon = daemon)
         assertEquals(PowerActionLockPolicy.BeforeCommand.GO, next)
         assertEquals(0, daemon.requests)
-        val (uncertain, _) = prepare(listening = false, ownershipUncertain = { true })
-        assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE_OWNERSHIP_UNCERTAIN, uncertain)
+        val (confirmed, _) = prepare(listening = false, ownershipUncertain = { true })
+        assertEquals(PowerActionLockPolicy.BeforeCommand.GO, confirmed)
+        val (silent, _) = prepare(listening = true, ownershipUncertain = { true })
+        assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE_OWNERSHIP_UNCERTAIN, silent)
     }
 
     @Test
@@ -810,6 +841,22 @@ class PowerActionLockPolicyTest {
         assertEquals(36_000L, run.weightOnToldAtMs)
         assertEquals(Outcome.REFUSE_RESTART_WEIGHT_ON, run.outcome)
         assertEquals(43_000L, run.settledAtMs)
+    }
+
+    @Test
+    fun `after the second tap, an error drained after an acknowledgement refuses`() = runTest {
+        // Requests sent at t=12 s and t=13 s are answered 10 s later: an acknowledgement at 22 s,
+        // then an error at 23 s while the kiosk drains what is still out.
+        val answers = listOf(LockAnswer.NO_ANSWER, LockAnswer.ACKNOWLEDGED, LockAnswer.ERROR, LockAnswer.NO_ANSWER)
+        val run = resolve(restart, FakeDaemon(answers, answerDelayMs = 10_000L), tapAtMs = 12_000L)
+        assertEquals(Outcome.REFUSE, run.outcome)
+    }
+
+    @Test
+    fun `after the second tap, an error drained before an acknowledgement refuses`() = runTest {
+        val reversed = listOf(LockAnswer.NO_ANSWER, LockAnswer.ERROR, LockAnswer.ACKNOWLEDGED, LockAnswer.NO_ANSWER)
+        val other = resolve(restart, FakeDaemon(reversed, answerDelayMs = 10_000L), tapAtMs = 12_000L)
+        assertEquals(Outcome.REFUSE, other.outcome)
     }
 
     @Test

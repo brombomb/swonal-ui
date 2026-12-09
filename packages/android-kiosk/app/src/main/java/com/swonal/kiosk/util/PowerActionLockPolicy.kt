@@ -4,7 +4,6 @@ import com.swonal.kiosk.receiver.DaemonPresence
 import com.swonal.kiosk.receiver.MotorStateCheck
 import com.swonal.kiosk.receiver.StockServiceState
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.async
@@ -167,8 +166,9 @@ object PowerActionLockPolicy {
      *   call returns (after the second tap)
      * @param swonalOwnsMotor the live ownership check ([swonalOwnsMotor]); run only after no answer
      * @param weightReportedOn read before every decision; see [Context.weightReportedOn]
-     * @param ownershipUncertain [OwnershipUncertainty.isUncertain]: checked before the first request
-     *   and again before going ahead, on every path (an acknowledged lock included)
+     * @param ownershipUncertain [OwnershipUncertainty.isUncertain]: gates only the Restart that would
+     *   go ahead without the daemon's answer (checked once the first request goes unanswered, and
+     *   again before it goes ahead); paths where the daemon answers don't look at it
      * @param nowMs monotonic clock
      * @param onAskToConfirmRestart called when a Restart starts waiting for its second tap
      * @param onRestartConfirmed called when the second tap came in time, before the lock is asked again
@@ -187,13 +187,15 @@ object PowerActionLockPolicy {
         onRestartConfirmed: () -> Unit,
         onWeightReadOnAfterTap: () -> Unit = {}
     ): Outcome {
-        if (ownershipUncertain()) return Outcome.REFUSE_OWNERSHIP_UNCERTAIN
         val outcome = resolveAnswer(
-            action, requestLock, swonalOwnsMotor, weightReportedOn, confirmation, nowMs,
+            action, requestLock, swonalOwnsMotor, weightReportedOn, ownershipUncertain, confirmation, nowMs,
             onAskToConfirmRestart, onRestartConfirmed, onWeightReadOnAfterTap
         )
-        val goesAhead = outcome == Outcome.CONFIRM_OFF || outcome == Outcome.RESTART_WITHOUT_CONFIRMATION
-        return if (goesAhead && ownershipUncertain()) Outcome.REFUSE_OWNERSHIP_UNCERTAIN else outcome
+        return if (outcome == Outcome.RESTART_WITHOUT_CONFIRMATION && ownershipUncertain()) {
+            Outcome.REFUSE_OWNERSHIP_UNCERTAIN
+        } else {
+            outcome
+        }
     }
 
     private suspend fun resolveAnswer(
@@ -201,6 +203,7 @@ object PowerActionLockPolicy {
         requestLock: suspend () -> LockAnswer,
         swonalOwnsMotor: suspend () -> Boolean,
         weightReportedOn: () -> Boolean,
+        ownershipUncertain: () -> Boolean,
         confirmation: RestartConfirmation,
         nowMs: () -> Long,
         onAskToConfirmRestart: () -> Unit,
@@ -211,6 +214,9 @@ object PowerActionLockPolicy {
             LockAnswer.NO_ANSWER -> Unit
             else -> return outcomeOf(afterLockRequest(action, first, Context(false, weightReportedOn(), false)))
         }
+        // A Restart without the daemon's answer: not at all once ownership was marked uncertain.
+        // (Shut Down without an answer is refused below anyway.)
+        if (action == DevicePower.Action.RESTART && ownershipUncertain()) return Outcome.REFUSE_OWNERSHIP_UNCERTAIN
         // Read the weight after the ownership check, which can take a moment.
         val owns = swonalOwnsMotor()
         when (val step = afterLockRequest(action, LockAnswer.NO_ANSWER, Context(owns, weightReportedOn(), false))) {
@@ -243,6 +249,9 @@ object PowerActionLockPolicy {
         /** Refuse with [StockTonalControl.OWNERSHIP_UNCERTAIN_MESSAGE]. */
         REFUSE_OWNERSHIP_UNCERTAIN,
 
+        /** Refuse with [RECORD_NOT_SAVED_MESSAGE]: the no-answer path's pending-power record isn't on disk. */
+        REFUSE_RECORD_NOT_SAVED,
+
         /** The daemon acknowledged the lock after all: confirm the weight is off first, as usual. */
         CONFIRM_OFF_FIRST,
 
@@ -262,7 +271,8 @@ object PowerActionLockPolicy {
      * ([otherRepliesMark]) is an answer too. An error from either source refuses, even if an
      * acknowledgement came before or after it. A hung daemon can therefore hold the command back by
      * up to one request's read timeout. [weightReportedOn] should latch any weight-on reading since the
-     * attempt began.
+     * attempt began. [prepare] returns whether the pending-power record was saved to disk; on the
+     * no-answer path a restart goes ahead only if it was ([BeforeCommand.REFUSE_RECORD_NOT_SAVED]).
      */
     suspend fun prepareCommand(
         listening: Boolean,
@@ -271,7 +281,7 @@ object PowerActionLockPolicy {
         ownershipUncertain: () -> Boolean,
         otherReplies: LockReplyLog? = null,
         otherRepliesMark: Long = 0L,
-        prepare: suspend () -> Unit
+        prepare: suspend () -> Boolean
     ): BeforeCommand = coroutineScope {
         val outer = this
         val ownAck = AtomicBoolean(false)
@@ -296,7 +306,7 @@ object PowerActionLockPolicy {
         } else {
             null
         }
-        try {
+        val recordSaved = try {
             prepare()
         } finally {
             sender?.cancel()
@@ -313,8 +323,10 @@ object PowerActionLockPolicy {
             else -> null
         }
         when {
-            ownershipUncertain() -> BeforeCommand.REFUSE_OWNERSHIP_UNCERTAIN
+            // The marker gates only the no-answer path (see resolveLock).
+            listening && ownershipUncertain() -> BeforeCommand.REFUSE_OWNERSHIP_UNCERTAIN
             weightReportedOn() -> BeforeCommand.REFUSE_WEIGHT_ON
+            listening && !recordSaved -> BeforeCommand.REFUSE_RECORD_NOT_SAVED
             late == LockAnswer.ACKNOWLEDGED -> BeforeCommand.CONFIRM_OFF_FIRST
             late == LockAnswer.ERROR -> BeforeCommand.REFUSE
             else -> BeforeCommand.GO
@@ -346,9 +358,10 @@ object PowerActionLockPolicy {
      * done, so the kiosk is still listening while it runs and the last request goes out after it.
      * Stops sending at the first answer, or as soon as the weight reads on (calling
      * [onWeightReadOn] at once), then waits for every request still out, still checking the weight
-     * every [LOCK_RETRY_INTERVAL_MS] meanwhile (a hung daemon can hold them for seconds). A
-     * weight-on reading is latched: an answer after it doesn't change the refusal (the lifter was
-     * already told). The kiosk can't change who owns the motor while the attempt runs
+     * every [LOCK_RETRY_INTERVAL_MS] meanwhile (a hung daemon can hold them for seconds). An error
+     * from any of them is latched too: it refuses even if an acknowledgement came before or after
+     * it. A weight-on reading is latched: an answer after it doesn't change the refusal (the lifter
+     * was already told). The kiosk can't change who owns the motor while the attempt runs
      * ([StockTonalControl.ownershipChangeInProgress]), so the check stays valid through that wait.
      */
     private suspend fun askAfterSecondTap(
@@ -358,23 +371,31 @@ object PowerActionLockPolicy {
         nowMs: () -> Long,
         onWeightReadOn: () -> Unit
     ): AfterTap = coroutineScope {
-        val firstAnswer = AtomicReference<LockAnswer?>(null)
+        val acknowledged = AtomicBoolean(false)
+        val errored = AtomicBoolean(false)
+        fun answered() = acknowledged.get() || errored.get()
         val sent = ArrayList<Deferred<LockAnswer>>()
         var ownership: Deferred<Boolean>? = null
         val startMs = nowMs()
         var weightOn = false
         fun checkWeight() {
-            if (!weightOn && firstAnswer.get() == null && weightReportedOn()) {
+            if (!weightOn && !answered() && weightReportedOn()) {
                 weightOn = true
                 onWeightReadOn()
             }
         }
-        while (firstAnswer.get() == null) {
+        while (!answered()) {
             checkWeight()
             if (weightOn) break
             val sentAtMs = nowMs()
             sent += async {
-                requestLock().also { if (it != LockAnswer.NO_ANSWER) firstAnswer.compareAndSet(null, it) }
+                requestLock().also {
+                    when (it) {
+                        LockAnswer.ACKNOWLEDGED -> acknowledged.set(true)
+                        LockAnswer.ERROR -> errored.set(true)
+                        LockAnswer.NO_ANSWER -> Unit
+                    }
+                }
             }
             val check = ownership
             if (check != null && check.isCompleted) break
@@ -386,7 +407,14 @@ object PowerActionLockPolicy {
         // Not cancelled even when an answer or the weight already settled it: a cancelled root
         // command isn't stopped, so it finishes (within its timeout) instead.
         val owns = ownership?.await() ?: false
-        AfterTap(if (weightOn) null else firstAnswer.get() ?: LockAnswer.NO_ANSWER, owns)
+        // After the drain, any error overrides an acknowledgement.
+        val answer = when {
+            weightOn -> null
+            errored.get() -> LockAnswer.ERROR
+            acknowledged.get() -> LockAnswer.ACKNOWLEDGED
+            else -> LockAnswer.NO_ANSWER
+        }
+        AfterTap(answer, owns)
     }
 
     private const val WINDOW_S = RESTART_ANYWAY_WINDOW_MS / 1_000L
@@ -411,6 +439,10 @@ object PowerActionLockPolicy {
 
     const val RESTART_NOT_CONFIRMED_MESSAGE =
         "Restart cancelled: it wasn't tapped again within $WINDOW_S s."
+
+    const val RECORD_NOT_SAVED_MESSAGE =
+        "Swonal couldn't save its restart record to storage, so Tonal won't restart. Check free storage " +
+            "and try again, or use the power switch on the back of the Tonal."
 
     const val RESTART_WEIGHT_ON_MESSAGE =
         "Swonal's motor software isn't answering and Tonal last reported the weight on, so it won't " +

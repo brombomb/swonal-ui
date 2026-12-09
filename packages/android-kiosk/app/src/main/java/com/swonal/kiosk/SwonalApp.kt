@@ -50,8 +50,8 @@ class SwonalApp : Application(), ImageLoaderFactory {
             }
         )
         com.swonal.kiosk.util.StockTonalControl.ownershipUncertainty = ownership
-        // Read the persisted record off the main thread; until it is read, Restart and Shut Down
-        // count ownership as uncertain, and later checks use memory only.
+        // Read the persisted record off the main thread; until it is read, a Restart without the
+        // daemon's answer counts ownership as uncertain, and later checks use memory only.
         kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.IO).launch { ownership.load() }
         prefs = SwonalPreferences(this)
         tlsConfig = SwonalTlsFactory.create(this)

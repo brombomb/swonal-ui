@@ -140,7 +140,7 @@ class DaemonMaintenanceLockAnswerTest {
                 weightReportedOn = { false },
                 ownershipUncertain = { false },
                 // The marker write: over long before the stalled reply's 10 s read timeout.
-                prepare = { kotlinx.coroutines.delay(100L) }
+                prepare = { kotlinx.coroutines.delay(100L); true }
             )
             assertNotEquals(PowerActionLockPolicy.BeforeCommand.GO, next)
             assertEquals(PowerActionLockPolicy.BeforeCommand.REFUSE, next)
