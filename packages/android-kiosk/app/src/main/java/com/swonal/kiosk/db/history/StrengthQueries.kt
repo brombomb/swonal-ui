@@ -2,19 +2,70 @@ package com.swonal.kiosk.db.history
 
 import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteStatement
+import com.swonal.kiosk.db.SwonalDatabase
 import com.swonal.kiosk.db.useStmt
 import com.swonal.kiosk.model.Units
+import com.swonal.kiosk.strength.StrengthEngine
 import com.swonal.kiosk.strength.StrengthExercise
+import com.swonal.kiosk.strength.StrengthReport
 import com.swonal.kiosk.strength.StrengthSetRow
 import com.swonal.kiosk.util.IsoTime
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 // The read behind the Strength Score (docs/history-design.md, Strength Score): one lifter's counted
-// rows and the exercise rows they name, read on a connection the caller holds. Same rules as History:
+// rows and the exercise rows they name, read under one database lock, then scored by StrengthEngine
+// after the lock. Report-only: nothing here writes. Same rules as History:
 //  - a set belongs to COALESCE(sl.user_id, ws.user_id); deleted sets and deleted workouts never count;
 //  - a workout whose start can't be normalized (or is before 1970) is left out;
 //  - weights come from the sets (never workout_sessions.total_volume or personal_records).
 // Sets are grouped in SQL, so the rows read grow with workouts × exercises × distinct rep counts, not
 // with sets.
+
+private const val TAG = "SwonalStrength"
+
+private const val NANOS_PER_MS = 1_000_000L
+
+/**
+ * [userId]'s Strength Score, or null when [userId] is blank (a blank lifter is no one) or the read or the
+ * scoring failed: callers hide the score rather than show zeros. The rows are read under one `withDb`
+ * and scored on [Dispatchers.Default] once the lock is released. A failure is logged by exception class
+ * name only; cancellation propagates, including a closed database
+ * ([com.swonal.kiosk.db.DatabaseClosedException]).
+ */
+suspend fun SwonalDatabase.strengthReportFor(userId: String): StrengthReport? {
+    if (userId.isBlank()) return null
+    return try {
+        val read = withDb { c ->
+            val started = System.nanoTime()
+            val rows = strengthReadUnlocked(c, userId)
+            rows to (System.nanoTime() - started)
+        }
+        withContext(Dispatchers.Default) {
+            val (rows, readNanos) = read
+            val scoreStarted = System.nanoTime()
+            val report = StrengthEngine.report(rows.sets, rows.exercises)
+            logTiming(rows.sets.size, rows.exercises.size, readNanos, System.nanoTime() - scoreStarted)
+            report
+        }
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        runCatching { android.util.Log.w(TAG, "strength: failed (${e.javaClass.simpleName})") }
+        null
+    }
+}
+
+/** Counts and milliseconds only: no ids or names. */
+private fun logTiming(rows: Int, exercises: Int, readNanos: Long, scoreNanos: Long) {
+    runCatching {
+        android.util.Log.i(
+            TAG,
+            "strength: $rows rows, $exercises exercises, read ${readNanos / NANOS_PER_MS} ms, score ${scoreNanos / NANOS_PER_MS} ms"
+        )
+    }
+}
 
 /** [column] (a stored ISO timestamp) normalized to UTC `yyyy-MM-ddTHH:mm:ss.SSSZ`; NULL if unparseable. */
 private fun strengthUtcIso(column: String) = "strftime('%Y-%m-%dT%H:%M:%fZ', $column)"

@@ -1,13 +1,23 @@
 package com.swonal.kiosk.db.history
 
 import androidx.sqlite.execSQL
+import com.swonal.kiosk.db.DatabaseClosedException
 import com.swonal.kiosk.db.SwonalDatabase
+import com.swonal.kiosk.strength.NotScoredReason
 import com.swonal.kiosk.strength.StrengthExercise
+import com.swonal.kiosk.strength.StrengthGroup
+import com.swonal.kiosk.strength.StrengthMoveScore
+import com.swonal.kiosk.strength.StrengthPoint
+import com.swonal.kiosk.strength.StrengthRegion
+import com.swonal.kiosk.strength.StrengthReport
+import com.swonal.kiosk.strength.StrengthScore
 import com.swonal.kiosk.strength.StrengthSetRow
 import com.swonal.kiosk.util.IsoTime
 import kotlinx.coroutines.runBlocking
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.util.Calendar
@@ -232,6 +242,86 @@ class StrengthQueriesDbTest {
             ),
             read.exercises
         )
+    }
+
+    @Test
+    fun `the report scores a small fixture end to end`() = runBlocking {
+        exercise("bench", name = "Bench Press", muscleGroup = "Chest", catalogKey = "bench-press")
+        exercise("row", name = "Seated Cable Row", muscleGroup = "Back", catalogKey = "seated-cable-row")
+        exercise("crunch", name = "Kneeling Cable Crunch", muscleGroup = "Core", catalogKey = "kneeling-cable-crunch")
+        exercise("pushup", name = "Push-Up", muscleGroup = "Chest", catalogKey = "push-up", accessory = "BODYWEIGHT")
+        session("w1", nov2)
+        set("w1", exerciseId = "bench", weight = "100", reps = 1) // 1RM 100
+        session("w2", "2026-11-04T09:00:00-05:00")
+        set("w2", exerciseId = "bench", weight = "90", reps = 10) // 90 × (1 + 10/30) = 120
+        set("w2", exerciseId = "bench", weight = "200", reps = 10, lifter = taylor) // the partner's: not Alex's
+        set("w2", exerciseId = "row", weight = "60", reps = 15) // capped at 12: 60 × 1.4 = 84
+        set("w2", exerciseId = "crunch", weight = "35", reps = 5) // 35 × (1 + 5/30) = 40.8 (0.1 lb)
+        set("w2", exerciseId = "pushup", weight = "0", reps = 15, lifter = null)
+
+        val report = db.strengthReportFor(alex)!!
+
+        // Points = 500 × strength ÷ baseline: bench 500 × 120/120 = 500, row 500 × 84/120 = 350,
+        // crunch 500 × 40.8/70 = 291.43. Upper = (500 + 350)/2 = 425; overall = (425 + 291.43)/2 = 358.21.
+        val upper = StrengthRegion.UPPER
+        val core = StrengthRegion.CORE
+        assertEquals(
+            StrengthScore(
+                358, mapOf(upper to 425, core to 291),
+                mapOf(StrengthGroup.CHEST to 500, StrengthGroup.BACK to 350, StrengthGroup.CORE to 291)
+            ),
+            report.current
+        )
+        // After w1 only the bench counted: 500 × 100/120 = 416.67.
+        assertEquals(
+            listOf(
+                StrengthPoint("w1", ms(nov2), StrengthScore(417, mapOf(upper to 417), mapOf(StrengthGroup.CHEST to 417))),
+                StrengthPoint("w2", ms("2026-11-04T14:00:00.000Z"), report.current!!)
+            ),
+            report.history
+        )
+        assertEquals(
+            listOf(
+                StrengthMoveScore("bench", "Bench Press", StrengthGroup.CHEST, null, 500, 120.0, 2),
+                StrengthMoveScore("row", "Seated Cable Row", StrengthGroup.BACK, null, 350, 84.0, 1),
+                StrengthMoveScore("crunch", "Kneeling Cable Crunch", StrengthGroup.CORE, null, 291, 40.8, 1),
+                StrengthMoveScore("pushup", "Push-Up", null, NotScoredReason.BODYWEIGHT, null, null, 1)
+            ),
+            report.moves
+        )
+    }
+
+    @Test
+    fun `a lifter with no sets gets an empty report, not null`() = runBlocking {
+        assertEquals(StrengthReport(null, emptyList(), emptyList()), db.strengthReportFor(alex))
+    }
+
+    @Test
+    fun `a blank lifter id is no one`() = runBlocking {
+        exercise("press")
+        session("w1", nov2, owner = alex)
+        set("w1", lifter = "")
+        set("w1", lifter = " ")
+
+        assertNull(db.strengthReportFor(""))
+        assertNull(db.strengthReportFor(" "))
+    }
+
+    @Test
+    fun `a failed read is null rather than zeros`() = runBlocking {
+        exercise("press")
+        session("w1", nov2)
+        set("w1")
+        exec("ALTER TABLE exercises DROP COLUMN tracking")
+
+        assertNull(db.strengthReportFor(alex))
+    }
+
+    @Test
+    fun `a closed database propagates as cancellation`() {
+        db.close()
+
+        assertThrows(DatabaseClosedException::class.java) { runBlocking { db.strengthReportFor(alex) } }
     }
 
     @Test
