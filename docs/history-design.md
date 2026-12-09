@@ -92,10 +92,12 @@ comparisons, and the exercise chart.
   first, filterable by muscle group).
 - Header: PR, "Best in Eccentric: 105 lb · Best in Chains: 105 lb" for each non-Standard mode used
   (information only — not PRs), times done, first date.
-- Chart: best set's weight per workout (optional estimated one-rep max view); 3 months / 1 year /
-  All; PRs marked. Bodyweight exercises chart reps.
+- Chart: best set's weight per workout (optional estimated one-rep max and volume views); 3 months /
+  1 year / All; PRs marked. Bodyweight exercises chart reps only.
   The estimate is the workout's highest Epley estimate of any set; bodyweight charts the most reps in
-  one set. It opens on the shortest range that has a workout; tap the chart to read a workout's value.
+  one set. Volume is the sum of the stored volume of the workout's live sets of the exercise with at
+  least one rep, any mode; its caption reads "Nov 28, 2026 · 3,450 lb · 4 sets" in the lifter's unit.
+  It opens on the shortest range that has a workout; tap the chart to read a workout's value.
 - Workout list below, newest first, 20 at a time; tap to open the workout.
 - Deleted or merged exercises still show, under their current name.
 
