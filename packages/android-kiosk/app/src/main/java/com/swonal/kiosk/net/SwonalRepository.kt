@@ -6111,8 +6111,11 @@ class SwonalRepository(
     }
 
     /** [userId]'s Auto-Adjust setting as known in memory: a toggle still being saved, else the last read or save. */
-    private fun autoAdjustKnownFor(userId: String): Boolean =
-        autoAdjustDesired[userId]?.enabled ?: autoAdjustKnown[userId] ?: false
+    private fun autoAdjustKnownFor(userId: String): Boolean = autoAdjustKnownOrNull(userId) ?: false
+
+    /** As [autoAdjustKnownFor], but null while [userId]'s setting hasn't been read or toggled in memory yet. */
+    private fun autoAdjustKnownOrNull(userId: String): Boolean? =
+        autoAdjustDesired[userId]?.enabled ?: autoAdjustKnown[userId]
 
     /**
      * Under [telemetryLock]: [lift] with its Auto-Adjust fields, for the routine [step] it was lifted on (the
@@ -6156,9 +6159,10 @@ class SwonalRepository(
      * [applyRemoteStepLoad], with the weight the kiosk's own Next loads for that step
      * ([remoteAutoStepWeightLocked]), clamped as any step load's weight; [stepWeightLb], the step's own weight, only
      * with Auto-Adjust OFF. It never loads the step's own weight in place of one the kiosk can't work out. Under
-     * [telemetryLock], so the lifter shown can't change in between: a load for a lifter not shown goes to
-     * [applyRemoteStepLoad] with no weight and is dropped there (`USER_CHANGED`), and one whose weight isn't known
-     * yet is refused (`AUTO_UNKNOWN`), sending nothing.
+     * [telemetryLock], so the lifter shown can't change in between. A load [applyRemoteStepLoad] would answer
+     * before it looks at the weight (the kiosk locked, no motor link, or a lifter not shown) goes there with no
+     * weight, for the same answer (`LOCKED`, `NO_MOTOR`, `USER_CHANGED`); one whose weight isn't known yet is
+     * refused (`AUTO_UNKNOWN`), sending nothing.
      */
     fun applyRemoteAutoStepLoad(
         id: String,
@@ -6171,10 +6175,13 @@ class SwonalRepository(
         reply: (StepLoadStatus) -> Unit
     ) {
         synchronized(telemetryLock) {
-            if (userId != activeLifterKey()) {
+            val answeredBeforeWeight = _uiStateFlow.value.authRequired ||
+                (localDaemon.currentSocket() == null && !canSendMotorViaServer()) ||
+                userId != activeLifterKey()
+            if (answeredBeforeWeight) {
                 return applyRemoteStepLoad(id, accessory, null, profileMode, modifierPct, userId, reply)
             }
-            val weightLb = remoteAutoStepWeightLocked(userId, auto, stepWeightLb)
+            val weightLb = remoteAutoStepWeightLocked(userId, auto, stepWeightLb, profileMode, modifierPct)
             if (weightLb == null) {
                 val reason = StepLoadStatus.REASON_AUTO_UNKNOWN
                 return refuseRemoteStepLoad(StepLoadStatus(id, StepLoadStatus.REFUSED, reason, StepLoadStatus.reasonMessage(reason)), reply)
@@ -6184,22 +6191,36 @@ class SwonalRepository(
     }
 
     /**
-     * Under [telemetryLock]: what the kiosk's own Next loads for [userId] on [auto] ([routineStepWeightLocked]: their
-     * remembered AUTO weight at its rep goal, else a first-time weight from their records, else
+     * Under [telemetryLock]: what the kiosk's own Next loads for [userId] on [auto] (as [routineStepWeightLocked]:
+     * their remembered AUTO weight at its rep goal, else a first-time weight from their records, else
      * [AutoAdjust.AUTO_FIRST_TIME_WEIGHT_LB]; [stepWeightLb] with Auto-Adjust OFF), or null while that can't be
-     * known: their Auto-Adjust setting not read yet, or, with nothing remembered, their records not the ones shown.
-     * In memory, for the lifter shown (a remote start's [refreshAppState] reads both before it answers).
+     * known: their Auto-Adjust setting not read yet, or, with it ON and nothing remembered at that rep goal, their
+     * records not the ones shown. In memory, for the lifter shown (a remote start's [refreshAppState] reads both
+     * before it answers). The setting, the remembered weight and the records are each read once, so the check and the
+     * weight never disagree (a toggle doesn't take [telemetryLock]).
      */
-    private fun remoteAutoStepWeightLocked(userId: String, auto: RemoteAutoStep, stepWeightLb: Double): Double? {
-        val on = autoAdjustDesired[userId]?.enabled ?: autoAdjustKnown[userId] ?: return null
-        val recordsNeeded = on && rememberedCache.routineAuto(userId, auto.exerciseId, auto.targetReps) == null
-        if (recordsNeeded && _uiStateFlow.value.prsUserId != userId) return null
+    private fun remoteAutoStepWeightLocked(
+        userId: String,
+        auto: RemoteAutoStep,
+        stepWeightLb: Double,
+        profileMode: String?,
+        modifierPct: Int?
+    ): Double? {
+        val on = autoAdjustKnownOrNull(userId) ?: return null
+        val remembered = rememberedCache.routineAuto(userId, auto.exerciseId, auto.targetReps)
+        val ui = _uiStateFlow.value
+        val prs = ui.prs.takeIf { ui.prsUserId == userId }
+        if (on && remembered == null && prs == null) return null
+        val pr = prs?.firstOrNull { it.exerciseId == auto.exerciseId }
         val step = RoutineStep(
             blockIndex = 0, blockType = "STRAIGHT_SET", itemIndex = 0, exerciseId = auto.exerciseId, setNumber = 1,
-            totalSetsInItem = 1, targetReps = auto.targetReps, targetWeightLb = stepWeightLb, mode = "standard",
-            modifierPct = 0, restSeconds = 0, autoWeight = true
+            totalSetsInItem = 1, targetReps = auto.targetReps, targetWeightLb = stepWeightLb,
+            mode = profileMode ?: _telemetryFlow.value.profileMode, modifierPct = modifierPct ?: _telemetryFlow.value.modifierPct,
+            restSeconds = 0, autoWeight = true
         )
-        return routineStepWeightLocked(userId, step)
+        return ExerciseSettingsPolicy.routineStepWeightLb(
+            step, remembered, on, pr?.maxWeightLb?.takeIf { it > 0.0 }, pr?.oneRepMaxEst?.takeIf { it > 0.0 }
+        )
     }
 
     /**

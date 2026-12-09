@@ -2,6 +2,7 @@ package com.swonal.kiosk.server
 
 import com.swonal.kiosk.model.AccessoryCatalog
 import com.swonal.kiosk.model.LOAD_REFUSED_ENGAGED
+import com.swonal.kiosk.model.SetPlan
 import com.swonal.kiosk.model.SwonalJson
 import com.swonal.kiosk.model.UnknownExerciseException
 import com.swonal.kiosk.model.WeightLimits
@@ -891,10 +892,12 @@ class EmbeddedSwonalServer(
             // and the step's exercise and rep goal pick the lifter's AUTO weight. Malformed fields are refused.
             var autoStep: SwonalRepository.RemoteAutoStep? = null
             if (weightLb != null && (obj["auto"] as? JsonPrimitive)?.takeIf { !it.isString }?.booleanOrNull == true) {
+                // Only an exercise the kiosk has: on any other, nothing remembered or recorded gives a weight.
                 val exerciseId = (obj["exerciseId"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-                    ?.takeIf { it.isNotEmpty() } ?: return invalid("Invalid exerciseId")
+                    ?.takeIf { id -> repo.uiStateFlow.value.exercises.any { it.id == id } } ?: return invalid("Invalid exerciseId")
+                // A rep goal as a routine's plan takes one (SetPlan), at least 1.
                 val targetReps = (obj["targetReps"] as? JsonPrimitive)?.takeIf { !it.isString }?.intOrNull
-                    ?.takeIf { it in 1..AUTO_TARGET_REPS_MAX } ?: return invalid("Invalid targetReps")
+                    ?.takeIf { it in 1..SetPlan.MAX_TARGET_REPS } ?: return invalid("Invalid targetReps")
                 autoStep = SwonalRepository.RemoteAutoStep(exerciseId, targetReps)
             }
             if (accessory == null && weightLb == null) return invalid("A step load needs an accessory or a weight_lb")
@@ -964,9 +967,6 @@ class EmbeddedSwonalServer(
     companion object {
         /** Unread step_load_status replies one client may have queued before it is closed. */
         const val REPLY_BACKLOG_MAX = 64
-
-        /** The largest rep goal an AUTO step load may name (the engine keeps a remembered rep goal in 1..500). */
-        const val AUTO_TARGET_REPS_MAX = 500
         const val DEFAULT_JSON_MAX_BYTES = 2L * 1024 * 1024
         const val RESTORE_JSON_MAX_BYTES = 10L * 1024 * 1024
         const val SESSION_TTL_MS = 30L * 24 * 60 * 60 * 1000L

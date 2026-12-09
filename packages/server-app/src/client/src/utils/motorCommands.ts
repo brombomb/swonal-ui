@@ -13,7 +13,8 @@ export interface WeightLoad {
   /**
    * An AUTO routine step's exercise and rep goal: a kiosk loads the lifter's own AUTO weight for them (Auto-Adjust),
    * and [weightLb], the step's own weight, only where it has none to give (Auto-Adjust off, or a kiosk too old to
-   * know AUTO step loads). server-app has no Auto-Adjust, so its flagged set_weight carries the step's own weight.
+   * know AUTO step loads). While it can't tell the lifter's AUTO weight yet it refuses the load (AUTO_UNKNOWN) rather
+   * than load [weightLb]. server-app has no Auto-Adjust, so its flagged set_weight carries the step's own weight.
    */
   auto?: { exerciseId: string; targetReps: number };
 }
