@@ -44,14 +44,6 @@ def test_check_uses_start_daemon_environment():
     assert check_exports == start_exports + ["export PYTHONDONTWRITEBYTECODE=1"]
 
 
-def test_check_is_time_limited_with_or_without_timeout():
-    text = CHECK_DAEMON.read_text(encoding="utf-8")
-    assert re.search(r"^LIMIT=60$", text, re.MULTILINE)
-    assert re.search(r"^KILL_AFTER=5$", text, re.MULTILINE)
-    assert 'exec timeout -k "$KILL_AFTER" "$LIMIT" python3 -c "$CHECK"' in text
-    assert re.search(r'^python3 -c "\$CHECK" &$', text, re.MULTILINE), "the fallback runs python under a watchdog"
-
-
 def test_check_imports_what_the_daemon_needs():
     assert "python3 -m src.main" in START_DAEMON.read_text(encoding="utf-8")
     assert _check_code() == "import src.main, uvicorn; from swolectl import Controller, SafetyPolicy"
@@ -76,28 +68,31 @@ def test_check_script_parses():
     subprocess.run([SH, "-n", str(CHECK_DAEMON)], check=True, timeout=30)
 
 
+def test_check_leaves_the_deadline_to_the_kiosk():
+    # The kiosk runs the whole script in a session of its own under one deadline and kills that
+    # session; a second limit in here would only compete with it.
+    code = [
+        line.strip()
+        for line in CHECK_DAEMON.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    assert code[-1] == 'exec python3 -c "$CHECK"'
+    # No `timeout`, and no background job (a lone `&`, not `&&` or a `>&2` redirection).
+    background = re.compile(r"(?<![&>])&(?![&>])")
+    assert not any("timeout" in line or background.search(line) for line in code), code
+
+
 MAGISK_BUSYBOX = "/data/adb/magisk/busybox"
 
 
-def _staged_tree(tmp_path, start_daemon_text, busybox=None, watchdog_limit=None):
-    """A staged tree; with `busybox`, its check-daemon.sh uses that file as Magisk's BusyBox.
-
-    With `watchdog_limit`, the check acts as if there were no timeout(1) and stops the import
-    after that many seconds (SIGKILL 5 s later if needed).
-    """
+def _staged_tree(tmp_path, start_daemon_text, busybox=None):
+    """A staged tree; with `busybox`, its check-daemon.sh uses that file as Magisk's BusyBox."""
     tree = tmp_path / "tonal-daemon.new"
     tree.mkdir()
     check = CHECK_DAEMON.read_text(encoding="utf-8")
     if busybox is not None:
         assert check.count(MAGISK_BUSYBOX) == 1
         check = check.replace(MAGISK_BUSYBOX, str(busybox).replace("\\", "/"))
-    if watchdog_limit is not None:
-        for old, new in (
-            ("command -v timeout ", "command -v no-such-timeout "),
-            ("LIMIT=60\n", f"LIMIT={watchdog_limit}\n"),
-        ):
-            assert check.count(old) == 1, old
-            check = check.replace(old, new)
     (tree / "check-daemon.sh").write_text(check, encoding="utf-8")
     shutil.copy(str(SUPERVISOR), str(tree / "supervise-daemon.sh"))
     (tree / "start-daemon.sh").write_text(start_daemon_text, encoding="utf-8")
@@ -211,36 +206,3 @@ def test_check_refuses_a_boot_script_that_magisk_busybox_cannot_parse(tmp_path):
     assert result.returncode == 1
     assert result.stderr.strip().splitlines()[-1] == "start-daemon.sh: shell syntax check failed (Magisk BusyBox sh)"
     assert not record.exists(), "python is not started when a script does not parse"
-
-
-def _hung_python(tmp_path):
-    """A python3 that never finishes on its own, but ends on SIGTERM like Python does."""
-    bin_dir = tmp_path / "hung-bin"
-    bin_dir.mkdir()
-    fake = bin_dir / "python3"
-    fake.write_text("#!/bin/sh\nwhile :; do sleep 1; done\n", encoding="utf-8")
-    _make_executable(fake)
-    return bin_dir
-
-
-@needs_sh
-def test_check_without_timeout_stops_a_hung_import_like_timeout_does(tmp_path):
-    tree = _staged_tree(tmp_path, START_DAEMON.read_text(encoding="utf-8"), watchdog_limit=1)
-    bin_dir = _hung_python(tmp_path)
-
-    # _run_check gives up after 60 s, so only the watchdog can end this check in time.
-    result = _run_check(tree, bin_dir, tmp_path / "unused.args", cwd=tree)
-
-    assert result.returncode == 124, result.stderr
-
-
-@needs_sh
-def test_check_without_timeout_returns_as_soon_as_the_import_ends(tmp_path):
-    tree = _staged_tree(tmp_path, START_DAEMON.read_text(encoding="utf-8"), watchdog_limit=600)
-    bin_dir, record = _fake_python(tmp_path)
-
-    # _run_check gives up after 60 s, so waiting for the watchdog would fail this test.
-    result = _run_check(tree, bin_dir, record, cwd=tree)
-
-    assert result.returncode == 0, result.stderr
-    assert record.read_text(encoding="utf-8").splitlines()[:2] == ["-c", _check_code()]
